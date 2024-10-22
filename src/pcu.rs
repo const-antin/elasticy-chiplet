@@ -4,17 +4,19 @@ use crate::{alu::{ALUHwConfig, ALURtConfig}, pipeline_stage::PipelineStage, scal
 
 #[derive(Clone)]
 pub struct HwConfig {
-    pub alu_configs: Vec<ALUHwConfig>, // alu_configs[row][column]
+    pub alu_configs: Vec<ALUHwConfig>, // alu_configs[row]
     pub num_simd_lanes: usize,
-    // pub num_registers_per_stage: usize,
+    pub num_register_sets: usize,
     // pub num_scalar_inputs: usize,
     // pub num_scalar_outputs: usize,
-    pub num_vector_input_ports: usize
+    pub num_vector_input_ports: usize,
+    pub num_vector_outputs: usize
 }
 
 #[derive(Clone)]
 pub struct RtConfig {
     pub alu_configs: Vec<ALURtConfig>, // alu_configs[row][column]
+    pub enqueue_to_outputs: Vec<usize> // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
 }
 
 pub struct PCURuntimeData {
@@ -47,7 +49,7 @@ impl PCU {
 
         let rt_data = PCURuntimeData {
             pipeline_stages: rt_cfg.alu_configs.iter().map(
-                |cfg| {PipelineStage::new(cfg.clone(), hw_cfg.num_simd_lanes, 1)}).collect(),
+                |cfg| {PipelineStage::new(cfg.clone(), hw_cfg.num_simd_lanes, hw_cfg.num_register_sets)}).collect(),
             input: input,
             output: output
             
@@ -61,6 +63,7 @@ impl PCU {
         };
         pcu.rt_data.input .iter().for_each(|i| i.attach_receiver(&pcu));
         pcu.rt_data.output.iter().for_each(|i| i.attach_sender(&pcu));
+
         pcu
     }
 
@@ -75,7 +78,8 @@ impl PCU {
         // Run a pipeline iteration.
         let (data_out, t_fin) = self.rt_data.pipeline_stages.iter_mut().fold((input, time),
         |(data, time), stage| {
-            stage.iterate(data, time)
+            let r = stage.iterate(data, time);
+            r
         });
 
         // Enqueue the outputs.
@@ -85,6 +89,7 @@ impl PCU {
             .zip(data_out.iter())
             .filter(|(_, data)| {data.len() > 0})
             .for_each(|(sender, data)| {
+                dbg!(&data, t_fin);
                 sender.enqueue(&self.time, ChannelElement::new(t_fin, PCUData { data: data.clone() })).unwrap();
         });
         t_fin
@@ -97,6 +102,7 @@ impl PCU {
     }
      */
 
+    /*
     fn fill_with_bubbles_until_now(&mut self, mut last_iter_time: Time) -> () {
         let input_time = self.time.tick();
         while last_iter_time < input_time {
@@ -104,6 +110,7 @@ impl PCU {
             last_iter_time += 1;
         }
     }
+     */
 }
 
 impl Context for PCU {
@@ -121,11 +128,13 @@ impl Context for PCU {
                     vec![Scalar::I32(0); self.hw_config.num_simd_lanes]; 
                 self.hw_config.num_vector_input_ports];
 
-            for i in selected_inputs {
-                let next = self.rt_data.input[i].dequeue(&self.time);
+            for input_sel in selected_inputs {
+                let next = self.rt_data.input[input_sel].dequeue(&self.time);
                 match next {
                     Ok(data) => {
-                        input[i] = data.data.data;
+                        for simd_idx in 0..data.data.data.len() {
+                            input[input_sel][simd_idx] = data.data.data[simd_idx].clone();
+                        }
                     }
                     Err(_) => {
                         return; // We currently close the pipeline when the instream is closed.
@@ -150,7 +159,7 @@ mod tests {
     #[test]
     fn simple_pcu_test() {
         let mut parent = ProgramBuilder::default();
-        const CHAN_SIZE: usize = 8;
+        const CHAN_SIZE: usize = 3;
         
         let hw_config = HwConfig {
             alu_configs: vec![ALUHwConfig {
@@ -158,6 +167,8 @@ mod tests {
             };1],
             num_simd_lanes: 1,
             num_vector_input_ports: 2,
+            num_register_sets: 4,
+            num_vector_outputs: 1,
         };
 
         let rt_config = RtConfig {
@@ -166,7 +177,8 @@ mod tests {
                             in_a:ALUInput::PREV(0),
                             in_b:ALUInput::PREV(1),
                             target: 0}
-                ;1]
+                ;1],
+            enqueue_to_outputs: vec![0],
         };
 
         let (snd0, i0) = parent.bounded(CHAN_SIZE);

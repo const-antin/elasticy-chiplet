@@ -1,16 +1,32 @@
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use dam::{channel::ChannelID, types::DAMType};
 use hop::hop::{function::Function, program_graph::ProgramGraph};
 use hop::hop::program_graph::Node;
 use hop::primitives::elem::Elem;
 
-struct Lowered {}
+use crate::{alu, pcu};
+
+struct Lowered {
+    channel_id_to_number: HashMap<ChannelID, usize>,
+}
 
 impl Lowered {
     fn new() -> Self {
-        Lowered {}
+        Lowered {channel_id_to_number: HashMap::new()}
     }
 
-    fn lower_hop_to_hwsim<ST: DAMType>(&mut self, graph: &ProgramGraph<ST>) {
+    fn register_channel_id(&mut self, channel_id: &ChannelID) -> usize {
+        let len = self.channel_id_to_number.len();
+        *self.channel_id_to_number.entry(channel_id.clone()).or_insert(len)
+    }
+
+    fn get_sender(&mut self, channel_id: &ChannelID) -> usize {
+        self.register_channel_id(channel_id)
+    }
+
+    pub fn lower_hop_to_hwsim<ST: DAMType>(&mut self, graph: &ProgramGraph<ST>) {
         graph.nodes.iter().for_each(|node| self.lower_hop_node(node));
     }
     
@@ -52,7 +68,35 @@ impl Lowered {
     
     fn lower_bufferize(&mut self, input: &ChannelID, output: &ChannelID, rank: usize) {todo!()}
     
-    fn lower_enumerate(&mut self, input: &ChannelID, output: &ChannelID, rank: usize) {todo!()}
+    fn lower_enumerate(&mut self, input: &ChannelID, output: &ChannelID, rank: usize) {
+        let sender = self.get_sender(input);
+        let receiver = self.get_sender(output);
+
+        let pcuHwConfig = pcu::HwConfig {
+            alu_configs: vec![alu::ALUHwConfig {
+                supported_ops: vec![alu::ALUOp::ADD_I32].into_iter().collect(),
+            }],
+            num_simd_lanes: 2,
+            num_vector_input_ports: 1,
+            num_register_sets: todo!(),
+            num_vector_outputs: todo!(),
+            
+        };
+
+        let pcuRtConfig = pcu::RtConfig {
+            alu_configs: vec![alu::ALURtConfig {
+                op: alu::ALUOp::ADD_I32,
+                in_a: alu::ALUInput::PREV(0),
+                in_b: alu::ALUInput::NEXT(0),
+                target: 0,
+            }],
+            enqueue_to_outputs: todo!(),
+        };
+
+        let pcu = pcu::PCU::new(pcuHwConfig, pcuRtConfig, vec![todo!()], vec![todo!()]);
+
+        println!("{} -> {}", sender, receiver);
+    }
     
     fn lower_flat_map<ST>(&mut self, input: &ChannelID, fn_snd: &ChannelID, fn_rcv: &ChannelID, output: &ChannelID, rank: &ST) {todo!()}
     

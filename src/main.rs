@@ -57,13 +57,16 @@ mod tests {
                 supported_ops: HashSet::from([ALUOp::ADD_I32, ALUOp::MUL_I32])
             };1],
             num_vector_input_ports: 2,
-            num_simd_lanes: 1
+            num_simd_lanes: 1,
+            num_register_sets: todo!(),
+            num_vector_outputs: todo!(),
         };
 
         let pcu_rt_config_1 = pcu::RtConfig {
             alu_configs: vec![
                 ALURtConfig {op:ALUOp::MUL_I32, in_a:ALUInput::PREV(0), in_b:ALUInput::PREV(1), target: 0 }
-                ]
+                ],
+            enqueue_to_outputs: todo!(),
         };
 
         let pcu_rt_config_2 = pcu_rt_config_1.clone();
@@ -71,7 +74,8 @@ mod tests {
         let pcu_rt_config_3 = pcu::RtConfig {
             alu_configs: vec![
                 ALURtConfig {op:ALUOp::ADD_I32, in_a:ALUInput::PREV(0), in_b:ALUInput::PREV(1), target: 0 }
-                ]
+                ],
+            enqueue_to_outputs: todo!(),
         };
 
 
