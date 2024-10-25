@@ -18,6 +18,7 @@ pub struct HwConfig {
 #[derive(Clone)]
 pub struct RtConfig {
     pub alu_configs: Vec<ALURtConfig>, // alu_configs[row][column]
+    pub dequeue_from_inputs: HashSet<usize>, // The PCU only dequeues from input [register] when dequeue_from_inputs[register] == 1
     pub enqueue_to_outputs: HashSet<usize> // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
 }
 
@@ -120,9 +121,6 @@ impl Context for PCU {
 
     fn run(&mut self) {
         loop {
-            // Dequeue from every ALU selected input:
-            let selected_inputs = self.rt_config.alu_configs[0].get_input_regs();
-
             // Fill an input vector with all zeros except for the selected inputs.
             let mut input = 
                 vec![
@@ -130,8 +128,8 @@ impl Context for PCU {
                 self.hw_config.num_vector_input_ports];
 
             let mut stop_token: Option<usize> = None;
-            for input_sel in selected_inputs {
-                let next = self.rt_data.input[input_sel].dequeue(&self.time);
+            for input_sel in self.rt_config.dequeue_from_inputs.iter() {
+                let next = self.rt_data.input[*input_sel].dequeue(&self.time);
                 match next {
                     Ok(data) => {
                         if let Scalar::StopToken(i) = data.data.data[0] {
@@ -139,7 +137,7 @@ impl Context for PCU {
                         }
 
                         for simd_idx in 0..data.data.data.len() {
-                            input[input_sel][simd_idx] = data.data.data[simd_idx].clone();
+                            input[*input_sel][simd_idx] = data.data.data[simd_idx].clone();
                         }
                     }
                     Err(_) => {
@@ -194,6 +192,7 @@ mod tests {
                             in_b:ALUInput::PREV(1),
                             target: 0}
                 ;1],
+            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
         };
 

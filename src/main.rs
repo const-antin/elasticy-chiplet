@@ -13,7 +13,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, hash::Hash};
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
     use crate::{alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig}, pcu::{self, PCUData}, scalar::Scalar, switch};
@@ -66,7 +66,8 @@ mod tests {
             alu_configs: vec![
                 ALURtConfig {op:ALUOp::MUL_I32, in_a:ALUInput::PREV(0), in_b:ALUInput::PREV(1), target: 0 }
                 ],
-            enqueue_to_outputs: todo!(),
+            enqueue_to_outputs: HashSet::from([0]),
+            dequeue_from_inputs: HashSet::from([0, 1]),
         };
 
         let pcu_rt_config_2 = pcu_rt_config_1.clone();
@@ -75,7 +76,8 @@ mod tests {
             alu_configs: vec![
                 ALURtConfig {op:ALUOp::ADD_I32, in_a:ALUInput::PREV(0), in_b:ALUInput::PREV(1), target: 0 }
                 ],
-            enqueue_to_outputs: todo!(),
+            enqueue_to_outputs: HashSet::from([0]),
+            dequeue_from_inputs: HashSet::from([0, 1]),
         };
 
 
