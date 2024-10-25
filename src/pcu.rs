@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::Time, types::DAMType};
 
 use crate::{alu::{ALUHwConfig, ALURtConfig}, pipeline_stage::PipelineStage, scalar::Scalar};
@@ -16,7 +18,7 @@ pub struct HwConfig {
 #[derive(Clone)]
 pub struct RtConfig {
     pub alu_configs: Vec<ALURtConfig>, // alu_configs[row][column]
-    pub enqueue_to_outputs: Vec<usize> // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
+    pub enqueue_to_outputs: HashSet<usize> // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
 }
 
 pub struct PCURuntimeData {
@@ -87,11 +89,10 @@ impl PCU {
         self.rt_data.output
             .iter()
             .zip(data_out.iter())
-            .filter(|(_, data)| {data.len() > 0})
-            .for_each(|(sender, data)| {
-                dbg!(&data, t_fin);
-                sender.enqueue(&self.time, ChannelElement::new(t_fin, PCUData { data: data.clone() })).unwrap();
-        });
+            .enumerate()
+            .filter(|(i, data)| {self.rt_config.enqueue_to_outputs.contains(i)})
+            .for_each(|(_, (output, data))| {
+                output.enqueue(&self.time, ChannelElement::new(t_fin, PCUData { data: data.clone() })).unwrap()});
         t_fin
     }
 
@@ -128,10 +129,15 @@ impl Context for PCU {
                     vec![Scalar::I32(0); self.hw_config.num_simd_lanes]; 
                 self.hw_config.num_vector_input_ports];
 
+            let mut stop_token: Option<usize> = None;
             for input_sel in selected_inputs {
                 let next = self.rt_data.input[input_sel].dequeue(&self.time);
                 match next {
                     Ok(data) => {
+                        if let Scalar::StopToken(i) = data.data.data[0] {
+                            stop_token = Some(i);
+                        }
+
                         for simd_idx in 0..data.data.data.len() {
                             input[input_sel][simd_idx] = data.data.data[simd_idx].clone();
                         }
@@ -141,7 +147,17 @@ impl Context for PCU {
                     }
                 }
             }
-            self.iterate(&input, self.time.tick());
+            if let Some(i) = stop_token {
+                self.rt_config.enqueue_to_outputs.iter().for_each(|i| {
+                    self.rt_data.output[*i].enqueue(
+                        &self.time, 
+                        ChannelElement::new(self.time.tick(), PCUData{data: vec![Scalar::StopToken(*i); self.hw_config.num_simd_lanes]}))
+                        .unwrap();
+                });
+                break;
+            } else {
+                self.iterate(&input, self.time.tick());
+            }
         }
     }
 }
@@ -178,7 +194,7 @@ mod tests {
                             in_b:ALUInput::PREV(1),
                             target: 0}
                 ;1],
-            enqueue_to_outputs: vec![0],
+            enqueue_to_outputs: vec![0].into_iter().collect(),
         };
 
         let (snd0, i0) = parent.bounded(CHAN_SIZE);
@@ -189,17 +205,17 @@ mod tests {
 
         let snd0_gen = (0..10).map(|x| {
             PCUData{data: vec![Scalar::I32(x)]}
-        });
+        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
 
         let snd1_gen = (0..10).map(|x| {
             PCUData{data: vec![Scalar::I32(2*x)]}
-        });
+        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
 
         let rcv_gen = (0..10).map(|x| {
             PCUData{data: vec![
                 Scalar::I32(3*x)
             ]}
-        });
+        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
 
         let gen0 = GeneratorContext::new(|| {snd0_gen}, snd0);
         let gen1 = GeneratorContext::new(|| {snd1_gen}, snd1);
@@ -215,7 +231,7 @@ mod tests {
             .run(RunOptions::default());
 
         const NUM_ELEMENTS: u64 = 10;
-        assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + ALUOp::ADD_I32.delay() as u64);
+        assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 1 /* Stop token */ + ALUOp::ADD_I32.delay() as u64);
         assert!(executed.passed());
     }
 }

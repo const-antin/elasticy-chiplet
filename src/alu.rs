@@ -14,7 +14,8 @@ pub enum ALUInput {
 #[allow(non_camel_case_types)]
 pub enum ALUOp {
     ADD_I32, SUB_I32, MUL_I32, DIV_I32,
-    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32
+    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, 
+    ID_A, ID_B
 }
 
 #[derive(Clone, Copy)]
@@ -55,7 +56,9 @@ impl ALUOp {
             Self::ADD_FP32 => 2,
             Self::SUB_FP32 => 2,
             Self::MUL_FP32 => 3,
-            Self::DIV_FP32 => 5
+            Self::DIV_FP32 => 5,
+            Self::ID_A => 1,
+            Self::ID_B => 1
         }
     }
 
@@ -69,6 +72,8 @@ impl ALUOp {
             (Self::MUL_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x-y),
             (Self::ADD_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x*y),
             (Self::DIV_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x/y),
+            (Self::ID_A, x, _) => x.clone(),
+            (Self::ID_B, _, x) => x.clone(),
             _ => panic!("Unsupported arithmetic operation!")
         }
     }
