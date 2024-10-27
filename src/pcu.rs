@@ -12,14 +12,28 @@ pub struct HwConfig {
     // pub num_scalar_inputs: usize,
     // pub num_scalar_outputs: usize,
     pub num_vector_input_ports: usize,
-    pub num_vector_outputs: usize
+    pub num_vector_outputs: usize,
+}
+
+#[derive(Clone)]
+pub struct PCUAccumConfig {
+    pub init: Scalar,
+    pub rank: usize
 }
 
 #[derive(Clone)]
 pub struct RtConfig {
     pub alu_configs: Vec<ALURtConfig>, // alu_configs[row][column]
     pub dequeue_from_inputs: HashSet<usize>, // The PCU only dequeues from input [register] when dequeue_from_inputs[register] == 1
-    pub enqueue_to_outputs: HashSet<usize> // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
+    pub enqueue_to_outputs: HashSet<usize>, // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
+    
+    
+    // hold_until_stop is used for accumulation behavior. 
+    // If hold_until_stop is None, the PCU will pass the output immediately.
+    // If hold_until_stop is Some(i), the PCU will not pass the output until a stop token of rank i is received. 
+    // If a stop token of rank(y) with y > i is received, the PCU will output stop token of rank(y-i).
+    // If a stop token of rank(y) with y < i is received, the PCU will just swallow it and not output anything. 
+    pub hold_until_stop: Option<PCUAccumConfig> 
 }
 
 pub struct PCURuntimeData {
@@ -85,6 +99,10 @@ impl PCU {
             r
         });
 
+        if self.rt_config.hold_until_stop.is_some() {
+            return t_fin;
+        }
+
         // Enqueue the outputs.
         let data_out = data_out.clone();
         self.rt_data.output
@@ -95,6 +113,17 @@ impl PCU {
             .for_each(|(_, (output, data))| {
                 output.enqueue(&self.time, ChannelElement::new(t_fin, PCUData { data: data.clone() })).unwrap()});
         t_fin
+    }
+
+    fn fill_pipeline_with_default_value(&mut self) {
+        let r = &self.rt_config.hold_until_stop.as_ref().unwrap();
+
+        self
+        .rt_data.pipeline_stages.iter_mut()
+        .for_each(|stage| {
+            stage.data.iter_mut().for_each(|data| {
+                data.fill(r.init);
+            })});
     }
 
     /*
@@ -117,6 +146,9 @@ impl PCU {
 
 impl Context for PCU {
     fn init(&mut self) {
+        if self.rt_config.hold_until_stop.is_some() {
+            self.fill_pipeline_with_default_value();
+        }
     }
 
     fn run(&mut self) {
@@ -145,17 +177,44 @@ impl Context for PCU {
                     }
                 }
             }
-            if let Some(i) = stop_token {
+
+            let pipeline_delay = self.rt_data.pipeline_stages.iter().fold(0, |acc, stage| {acc + stage.get_delay()});
+
+            let enqueue_output_without_invoking_pipeline = || {
+                self.rt_data.output
+                .iter()
+                .zip(self.rt_data.pipeline_stages.last().unwrap().data.iter())
+                .enumerate()
+                .filter(|(i, data)| {self.rt_config.enqueue_to_outputs.contains(i)})
+                .for_each(|(_, (output, data))| {
+                    output.enqueue(&self.time, ChannelElement::new(self.time.tick() + pipeline_delay, PCUData { data: data.clone() })).unwrap()});
+            };
+
+            let enqueue_input_stop_token = |reduce_by: usize| {
                 self.rt_config.enqueue_to_outputs.iter().for_each(|i| {
                     self.rt_data.output[*i].enqueue(
                         &self.time, 
-                        ChannelElement::new(self.time.tick(), PCUData{data: vec![Scalar::StopToken(*i); self.hw_config.num_simd_lanes]}))
+                        ChannelElement::new(self.time.tick() + pipeline_delay, PCUData{data: vec![Scalar::StopToken(*i - reduce_by); self.hw_config.num_simd_lanes]}))
                         .unwrap();
                 });
+            };
+
+            if let Some(i) = stop_token {
+                if let Some(r) = &self.rt_config.hold_until_stop {
+                    if i == r.rank {
+                        enqueue_output_without_invoking_pipeline();
+                        self.fill_pipeline_with_default_value();
+                    } else if i > r.rank {
+                        enqueue_input_stop_token(r.rank);
+                    }
+                } else {
+                    enqueue_input_stop_token(i);
+                }
                 continue;
             } else {
                 self.iterate(&input, self.time.tick());
             }
+            self.time.incr_cycles(1);
         }
     }
 }
@@ -194,6 +253,7 @@ mod tests {
                 ;1],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
+            hold_until_stop: None,
         };
 
         let (snd0, i0) = parent.bounded(CHAN_SIZE);
@@ -232,5 +292,66 @@ mod tests {
         const NUM_ELEMENTS: u64 = 10;
         assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 1 /* Stop token */ + ALUOp::ADD_I32.delay() as u64);
         assert!(executed.passed());
+    }
+
+    #[test]
+    fn pcu_acc_test() {
+        let mut parent = ProgramBuilder::default();
+        const CHAN_SIZE: usize = 3;
+        
+        let hw_config = HwConfig {
+            alu_configs: vec![ALUHwConfig {
+                supported_ops: HashSet::from([ALUOp::ADD_I32])
+            };1],
+            num_simd_lanes: 1,
+            num_vector_input_ports: 1,
+            num_register_sets: 1,
+            num_vector_outputs: 1,
+        };
+
+        let rt_config = RtConfig {
+            alu_configs: vec![
+                ALURtConfig{op:ALUOp::ADD_I32,
+                            in_a:ALUInput::PREV(0),
+                            in_b:ALUInput::NEXT(0),
+                            target: 0}
+                ;1],
+            dequeue_from_inputs: vec![0].into_iter().collect(),
+            enqueue_to_outputs: vec![0].into_iter().collect(),
+            hold_until_stop: Some(super::PCUAccumConfig{init: Scalar::I32(0), rank: 0}),
+        };
+
+        let (snd0, i0) = parent.bounded(CHAN_SIZE);
+        let (o0, rcv) = parent.bounded(CHAN_SIZE);
+
+        let pcu = PCU::new(hw_config, rt_config, vec![i0], vec![o0]);
+
+        let snd0_gen = (0..10).map(|x| {
+            PCUData{data: vec![Scalar::I32(x)]}
+        })
+        .chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]})
+        .chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(1)]})));
+
+        let rcv_gen = (45..46).map(|x| {
+            PCUData{data: vec![
+                Scalar::I32(x)
+            ]}
+        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+
+        let gen0 = GeneratorContext::new(|| {snd0_gen}, snd0);
+        let rcv = CheckerContext::new(|| {rcv_gen}, rcv);
+
+        parent.add_child(gen0);
+        parent.add_child(rcv);
+        parent.add_child(pcu);
+        let executed = parent
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+
+        const NUM_ELEMENTS: u64 = 10;
+        println!("{:?}", executed.dump_failures());
+        assert!(executed.passed());
+        assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 2 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64);
     }
 }

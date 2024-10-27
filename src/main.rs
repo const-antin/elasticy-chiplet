@@ -68,6 +68,8 @@ mod tests {
                 ],
             enqueue_to_outputs: HashSet::from([0]),
             dequeue_from_inputs: HashSet::from([0, 1]),
+
+            hold_until_stop: todo!(),
         };
 
         let pcu_rt_config_2 = pcu_rt_config_1.clone();
@@ -78,6 +80,7 @@ mod tests {
                 ],
             enqueue_to_outputs: HashSet::from([0]),
             dequeue_from_inputs: HashSet::from([0, 1]),
+            hold_until_stop: todo!(),
         };
 
 
