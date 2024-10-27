@@ -46,6 +46,10 @@ impl PipelineStage {
         (&self.data, time + self.alu_config.op.delay() as u64)
     }
 
+    pub fn get_delay(&self) -> u64 {
+        self.alu_config.op.delay() as u64
+    }
+
     fn get_input(&self, alu_input: &ALUInput, prev_stage: &Vec<Vec<Scalar>>, simd_idx: usize) -> Scalar {
         match alu_input {
             ALUInput::NEXT(register_sel) => self.data
