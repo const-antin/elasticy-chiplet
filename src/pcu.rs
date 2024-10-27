@@ -152,7 +152,7 @@ impl Context for PCU {
                         ChannelElement::new(self.time.tick(), PCUData{data: vec![Scalar::StopToken(*i); self.hw_config.num_simd_lanes]}))
                         .unwrap();
                 });
-                break;
+                continue;
             } else {
                 self.iterate(&input, self.time.tick());
             }
