@@ -3,6 +3,7 @@ use dam::structures::Time;
 
 use crate::{alu::{ALUInput, ALURtConfig}, scalar::Scalar};
 
+#[derive(Debug)]
 pub struct PipelineStage {
     pub alu_config: ALURtConfig, 
     pub simd: usize,             // number of ALUs in the pipeline stage
@@ -40,7 +41,7 @@ impl PipelineStage {
             let lhs = self.get_input(&self.alu_config.in_a, prev_stage, s_idx);
             let rhs = self.get_input(&self.alu_config.in_b, prev_stage, s_idx);
 
-            next_data[s_idx][self.alu_config.target] = self.alu_config.op.apply(&lhs, &rhs)
+            next_data[self.alu_config.target][s_idx] = self.alu_config.op.apply(&lhs, &rhs)
         }
         self.data = next_data;
         (&self.data, time + self.alu_config.op.delay() as u64)
@@ -101,7 +102,7 @@ mod tests {
     fn empty_pipeline_forwards_test() {
         let t_0 = Time::new(0);
         let mut pl = prepare(4, 5);
-        let input = vec![vec![Scalar::I32(1); 5]; 4];
+        let input = vec![vec![Scalar::I32(1); 4]; 5];
 
         let (out_1, t_1) = pl.iterate(&input, t_0);
         assert_eq!(out_1[0][0], Scalar::I32(1));
