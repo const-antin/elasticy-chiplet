@@ -4,7 +4,7 @@ use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_mac
 
 use crate::{alu::{ALUHwConfig, ALURtConfig}, pipeline_stage::PipelineStage, scalar::Scalar};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct HwConfig {
     pub alu_configs: Vec<ALUHwConfig>, // alu_configs[row]
     pub num_simd_lanes: usize,
@@ -15,13 +15,13 @@ pub struct HwConfig {
     pub num_vector_outputs: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct PCUAccumConfig {
     pub init: Scalar,
     pub rank: usize
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RtConfig {
     pub alu_configs: Vec<ALURtConfig>, // alu_configs[row][column]
     pub dequeue_from_inputs: HashSet<usize>, // The PCU only dequeues from input [register] when dequeue_from_inputs[register] == 1

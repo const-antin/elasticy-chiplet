@@ -10,7 +10,7 @@ pub enum ALUInput {
     PREV(usize), PREV_BELOW(usize), NEXT(usize), CONSTANT(Scalar) // The usize is the index of the vector input to use. 
 }
 
-#[derive(PartialEq, Eq, Hash, Copy, Clone)]
+#[derive(PartialEq, Eq, Hash, Copy, Clone, Debug)]
 #[allow(non_camel_case_types)]
 pub enum ALUOp {
     ADD_I32, SUB_I32, MUL_I32, DIV_I32,
@@ -18,7 +18,7 @@ pub enum ALUOp {
     ID_A, ID_B
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct ALURtConfig {
     pub op: ALUOp,
     pub in_a: ALUInput,
@@ -41,7 +41,7 @@ impl ALURtConfig {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ALUHwConfig {
     pub supported_ops: HashSet<ALUOp>
 }
