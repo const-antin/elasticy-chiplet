@@ -781,7 +781,7 @@ impl Context for MemoryNode {
 }
 
 impl MemoryNode {
-    pub fn add_repeat(&mut self, repeats: Vec<(RepeatConfig)>) {
+    pub fn add_repeat(&mut self, repeats: Vec<RepeatConfig>) {
         for repeat in repeats {
             self.read_cnt_chain.repeats.push(repeat);
         }
@@ -861,22 +861,85 @@ impl MemoryNode {
 mod tests {
     use std::collections::HashMap;
 
-    use dam::{
-        simulation::{InitializationOptions, LogFilterKind, ProgramBuilder, RunOptionsBuilder},
-        utility_contexts::*,
-    };
+    use dam::{simulation::ProgramBuilder, utility_contexts::*};
 
     use super::{
         AccessRange, Behavior, BuffId, FillCntBundle, MemoryNode, MemoryNodeConfig, ReadCntBundle,
     };
-    use crate::{
-        scalar::Scalar,
-        // hal::{
-        //     wire::{ Scalar, ScalarRef, ScalarVal, Token},
-        // },
-        scalar_ref,
-        scalar_val,
-    };
+    use crate::{pmu::RepeatConfig, scalar::Scalar, scalar_ref, scalar_val};
+
+    #[test]
+    fn repeat_in_pmu() {
+        const BUFFER_INFO_CAP: usize = 2;
+        const BUFFER_CAP: usize = 2;
+        let mut parent = ProgramBuilder::default();
+        const CHAN_SIZE: usize = 32;
+        let buffer_info_behavior = Behavior {
+            mod_address: false,
+            use_default_value: false,
+        };
+        let buffer_behavior = Behavior {
+            mod_address: false,
+            use_default_value: false,
+        };
+        let (rd_addr_send, rd_addr_recv) = parent.bounded(CHAN_SIZE);
+        let (rd_data_send, rd_data_recv) = parent.bounded(CHAN_SIZE);
+
+        let mut init_buffer_info = HashMap::<BuffId, Vec<AccessRange>>::new();
+        init_buffer_info.insert(
+            BuffId { id: 1 },
+            vec![AccessRange::new(0, 4, 1, 0), AccessRange::new(0, 4, 1, 0)],
+        ); // The AccessRange is the inverse order of the pytorch shape
+        let mut init_buffer_paths = HashMap::<BuffId, String>::new();
+        init_buffer_paths.insert(BuffId { id: 1 }, "data/tensor_v.txt".to_string());
+        let request_gen = GeneratorContext::new(
+            move || [scalar_ref!(Buffer;1)].into_iter(),
+            // move || [scalar_ref!(Buffer;0),Token::Stop(3)].into_iter(),
+            rd_addr_send,
+        );
+
+        let config = MemoryNodeConfig {
+            buffer_info_capacity: BUFFER_INFO_CAP,
+            buffer_info_behavior,
+            init_buffer_info,
+            buffer_capacity: BUFFER_CAP,
+            buffer_behavior,
+            init_buffer_paths,
+        };
+        let mut memorynode = MemoryNode::new(config.clone());
+
+        let read_bundle = ReadCntBundle {
+            replay_req: rd_addr_recv,
+            gen_data: vec![rd_data_send],
+            bandwidth: 1,
+        };
+
+        memorynode.add_read_cnt(read_bundle);
+
+        memorynode.add_repeat(vec![
+            RepeatConfig {
+                rank: 0,
+                repetitions: 1,
+            },
+            RepeatConfig {
+                rank: 1,
+                repetitions: 1,
+            },
+            RepeatConfig {
+                rank: 2,
+                repetitions: 4,
+            },
+        ]);
+        parent.add_child(memorynode);
+        parent.add_child(request_gen);
+
+        parent.add_child(PrinterContext::new(rd_data_recv));
+
+        parent
+            .initialize(Default::default())
+            .unwrap()
+            .run(Default::default());
+    }
 
     #[test]
     fn create_read_test() {
