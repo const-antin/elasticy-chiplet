@@ -6,6 +6,7 @@ mod scalar;
 mod pipeline_stage;
 mod switch;
 mod hop_lower;
+mod eliminate;
 
 fn main() {
     println!("Hello, world!");

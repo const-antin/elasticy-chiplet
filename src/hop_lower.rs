@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use dam::{channel::ChannelID, types::DAMType};
+use dam::channel::ChannelID;
 use hop::hop::function::{Operation, Value};
 use hop::hop::graph::node_visitor::NodeVisitor;
 use hop::hop::graph::nodes::*;
@@ -13,9 +13,12 @@ use crate::scalar::Scalar;
 
 type PMU = usize; // TODO: This is just a filler. We need to define this properly
 
+
+// 1. Idea: Build all Channels <of type Value> and then instantiate the nodes later. 
 struct Lowered {
     nodes: Vec<Box<dyn Node>>,
-    hop_channel_id_to_node: HashMap<ChannelID, usize>,
+    hop_channel_id_to_node_output: HashMap<ChannelID, usize>,
+    hop_channel_id_to_node_input: HashMap<ChannelID, usize>,
     pcus: Vec<pcu::PCU>,
     pmus: Vec<PMU>
 }
@@ -29,7 +32,7 @@ impl NodeVisitor for Lowered {
         // We still need a way to reset the accumulator on a stop token. 
         // Idea: passing stop tokens of right type always reset all accumulators? 
         
-        let input_channel: ChannelID = accum.input.clone();
+        let input_channel: ChannelID = accum.input[0].clone(); // todo
         let output_channel: ChannelID = accum.output.clone();
 
         let function = &accum.fold;
@@ -119,11 +122,11 @@ impl NodeVisitor for Lowered {
         // The Input to this MUST be a Zip(Zip(...), Zip(...))
         // The Output of this MUST be a singular number (for now)
         
-        let zip_id = self.hop_channel_id_to_node.get(&node.step_input).unwrap();
-        let zip_node = self.nodes.get(*zip_id).unwrap().as_any().downcast_ref::<Zip>().unwrap();
+        // let zip_id = self.hop_channel_id_to_node_input.get(&node.step_input).unwrap();
+        // let zip_node = self.nodes.get(*zip_id).unwrap().as_any().downcast_ref::<Zip>().unwrap();
 
         // Sources to the Map node
-        let (input1, input2) = get_map_inputs(zip_node);
+        // let (input1, input2) = get_map_inputs(zip_node);
 
         // Destination of the Map node
         let output = node.output;
@@ -196,12 +199,11 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_unzip(&mut self, node: &Unzip) {
-        // Just register those streams as unzipped streams
-        todo!("Need to do this eventually. Naive attention does not require this, though.");
+        panic!("Unzip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");
     }
     
     fn visit_zip(&mut self, node: &Zip) {
-        return;
+        panic!("Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");
     }
 
     
@@ -209,20 +211,11 @@ impl NodeVisitor for Lowered {
 
 impl Lowered {
     fn new(nodes: Vec<Box<dyn Node>>) -> Self {
-        Lowered {nodes, hop_channel_id_to_node: HashMap::new(), pcus: Vec::new(), pmus: Vec::new()}
-    }
-
-    fn register_channel_id(&mut self, channel_id: &ChannelID) -> usize {
-        let len = self.hop_channel_id_to_node.len();
-        *self.hop_channel_id_to_node.entry(channel_id.clone()).or_insert(len)
+        Lowered {nodes, hop_channel_id_to_node_input: HashMap::new(), hop_channel_id_to_node_output: HashMap::new(), pcus: Vec::new(), pmus: Vec::new()}
     }
 
     fn get_sender(&mut self, channel_id: &ChannelID) -> usize {
-        self.register_channel_id(channel_id)
-    }
-
-    pub fn lower_hop_to_hwsim(&mut self, graph: &ProgramGraph) {
-        graph.nodes.iter().for_each(|node| self.lower_hop_node(node));
+        self.hop_channel_id_to_node_output.get(channel_id).unwrap().clone()
     }
     
     fn lower_hop_node(&mut self, node: &Box<dyn Node>) {
@@ -233,71 +226,12 @@ impl Lowered {
 
 #[cfg(test)]
 mod tests {
-    use dam::utility_contexts::{CheckerContext, GeneratorContext};
-    use hop::{hop::{accum, function::{Operation, StaticArray, Value}, graph::program_graph_2::ProgramGraph}, primitives::elem::Elem};
-    use dam::simulation::ProgramBuilder;
-    use hop::hop::function::Function;
-
-    use crate::hop_lower::Lowered;
+    use crate::{eliminate, hop_lower::Lowered};
 
     #[test]
     fn hop_lower_test() {
-        let mut ctx = ProgramBuilder::default();
-    
-        let (in_snd, in_rcv) = ctx.unbounded();
-        let (out_snd, out_rcv) = ctx.unbounded();
-    
-        let mut pgm = ProgramGraph::new();
-    
-        ctx.add_child(GeneratorContext::new(
-            || {
-                (0..100024i32)
-                    .map(|x| Elem::Val(StaticArray {data: [Value::Int(x);1]}))
-                    .chain(std::iter::once(Elem::Stop(1)))
-            },
-            in_snd,
-        ));
-        ctx.add_child(CheckerContext::new(
-            || {
-                std::iter::once((10..100034i32)
-                    .into_iter()
-                    .sum::<i32>())
-                    .map(|x| Elem::Val(StaticArray { data: [Value::Int(x);1] }))
-                    .chain(std::iter::once(Elem::Stop(1)))
-            },
-            out_rcv,
-        ));
-    
-        let mul = Function {
-            operations: vec![
-                (Operation::Mul(Box::new(Operation::Variable(0)), Box::new(Operation::Constant(Value::Int(1)))), 0)
-            ]
-        };
-    
-        let (add_snd, mul_rcv) = ctx.unbounded();
-
-        let map_node = pgm.add_map_node(in_rcv, add_snd, mul);
-        ctx.add_child(map_node); 
-
+        let nodes = eliminate::test::run_pass();
+        let mut lowered = Lowered::new(nodes);
         
-        let accum = Function {
-            operations: vec![
-                (Operation::Add(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))), 0)
-            ]
-        };
-
-        let init = Function {
-            operations: vec![
-                (Operation::Constant(Value::Int(0)), 0)
-            ]
-        };
-
-        let accum_node = pgm.add_accum_node::<usize, 1, 1, 2>(mul_rcv, out_snd, accum, init, 0);
-
-        ctx.add_child(accum_node);
-
-        dbg!(&pgm.nodes);
-
-        let mut lowered = Lowered::new(pgm.nodes);
     }
 }
