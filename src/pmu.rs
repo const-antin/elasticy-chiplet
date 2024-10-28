@@ -429,6 +429,12 @@ impl Context for FillCntPipeline {
     }
 }
 
+// Configuration for splitting a dimension into chunks
+#[derive(Debug, Clone)]
+struct SplitConfig {
+    rank: usize,       // dimension to split
+    chunk_size: usize, // size of each chunk
+}
 pub struct ReadCntBundle {
     pub replay_req: Receiver<Scalar>,
     pub gen_data: Vec<Sender<Scalar>>,
@@ -442,8 +448,7 @@ struct ReadCntPipeline {
     bufferstore: Arc<Buffstore<BufferStoreElement>>,
     fill_cnt_view: Option<TimeView>,
     repeats: Vec<RepeatConfig>,
-    split_dims: Vec<usize>,
-    chunk_sizes: Vec<usize>,
+    splits: Vec<SplitConfig>,
 }
 
 impl ReadCntPipeline
@@ -495,7 +500,7 @@ impl Context for ReadCntPipeline {
             let _ = self.await_filler();
 
             let deq_counter = self.counters.get(event_ind).unwrap();
-            if self.split_dims.is_empty() {
+            if self.splits.is_empty() {
                 let _ = deq_counter.naive_repeat(&self);
             } else {
                 let _ = deq_counter.naive_reshape(&self);
@@ -655,8 +660,79 @@ impl ReadCntBundle {
     }
 
     fn naive_reshape(&self, pipeline: &ReadCntPipeline) -> bool {
-        todo!();
-        // return false;
+        let timemanager = &pipeline.time;
+        let bufferstore = &pipeline.bufferstore;
+        let buffer_info = &pipeline.buffer_info;
+
+        let replay_req = self.replay_req.dequeue(timemanager).unwrap().data;
+        if replay_req.is_stop() {
+            // This does not implement the stop token manipulation (e.g. flatmap)
+            let s = replay_req.get_rank();
+            let add_rank = match pipeline.splits.binary_search_by_key(&s, |split| split.rank) {
+                Ok(x) => x,
+                Err(x) => x,
+            };
+            self.send_data(Scalar::StopToken(s + add_rank), timemanager);
+
+            timemanager.incr_cycles(1);
+            return true;
+        }
+        let buff_id = replay_req.get_buffer_id();
+        let buff_ptr = bufferstore.read(buff_id, timemanager.tick());
+        let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
+        let rank = cnt_chain.len();
+        let mut cur_rank: usize;
+        let mut cur_1d_addr: usize = 0;
+        let mut batched_transfer: usize = 0;
+        // Counter to track the current chunk size
+        let mut counters: Vec<usize> = vec![0; pipeline.splits.len()];
+        while cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {
+            let addr = cur_1d_addr;
+            let cur_time = timemanager.tick();
+            let rv = buff_ptr[addr];
+            self.send_data_at(rv.into(), timemanager, cur_time);
+            batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+            counters[0] += 1;
+
+            if counters[0] == pipeline.splits[0].chunk_size {
+                counters[0] = 0;
+                if cnt_chain[0].current + cnt_chain[0].step < cnt_chain[0].end {
+                    self.send_data_at(Scalar::StopToken(1), timemanager, cur_time);
+                    batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+                }
+            }
+
+            cnt_chain[0].current += cnt_chain[0].step;
+            cur_1d_addr += 1;
+            cur_rank = 0;
+            for j in 1..rank {
+                if cnt_chain[j - 1].current == cnt_chain[j - 1].end {
+                    cnt_chain[j - 1].current = cnt_chain[j - 1].start;
+                    cnt_chain[j].current += cnt_chain[j].step;
+                    cur_rank = j;
+                }
+            }
+            if cur_rank > 0 {
+                // The shape of each dimension is in cnt_chain.end
+                // When the last dimension is exhausted, the rank will be promoted
+                if cnt_chain[rank - 1].current == cnt_chain[rank - 1].end {
+                    cur_rank += 1;
+                }
+                let s = cur_rank;
+                let add_rank = match pipeline.splits.binary_search_by_key(&s, |split| split.rank) {
+                    Ok(x) => x,
+                    Err(x) => x,
+                };
+                self.send_data(Scalar::StopToken(s + add_rank), timemanager);
+
+                batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+            }
+        }
+        if batched_transfer > 0 {
+            timemanager.incr_cycles(1);
+        }
+
+        return false;
     }
 }
 
@@ -787,13 +863,9 @@ impl MemoryNode {
         }
     }
 
-    pub fn add_split(&mut self, split_dims: Vec<usize>, chunk_sizes: Vec<usize>) {
-        for dim in &split_dims {
-            self.read_cnt_chain.split_dims.push(*dim);
-        }
-        for dim in &chunk_sizes {
-            self.read_cnt_chain.chunk_sizes.push(*dim);
-        }
+    // Add multiple split configurations at once
+    pub fn add_split(&mut self, splits: Vec<SplitConfig>) {
+        self.read_cnt_chain.splits.extend(splits);
     }
 }
 
@@ -829,8 +901,7 @@ impl MemoryNode {
                 fill_cnt_view: None,
                 context_info: Default::default(),
                 repeats: vec![],
-                split_dims: Vec::new(),
-                chunk_sizes: Vec::new(),
+                splits: Vec::new(),
             }
             .into(),
             fill_cnt_chain: FillCntPipeline {
@@ -865,6 +936,7 @@ mod tests {
 
     use super::{
         AccessRange, Behavior, BuffId, FillCntBundle, MemoryNode, MemoryNodeConfig, ReadCntBundle,
+        SplitConfig,
     };
     use crate::{pmu::RepeatConfig, scalar::Scalar, scalar_ref, scalar_val};
 
@@ -894,7 +966,7 @@ mod tests {
         init_buffer_paths.insert(BuffId { id: 1 }, "data/tensor_v.txt".to_string());
         let request_gen = GeneratorContext::new(
             move || [scalar_ref!(Buffer;1)].into_iter(),
-            // move || [scalar_ref!(Buffer;0),Token::Stop(3)].into_iter(),
+            // move || [scalar_ref!(Buffer;0),Scalar::StopToken(3)].into_iter(),
             rd_addr_send,
         );
 
@@ -930,6 +1002,65 @@ mod tests {
                 repetitions: 4,
             },
         ]);
+        parent.add_child(memorynode);
+        parent.add_child(request_gen);
+
+        parent.add_child(PrinterContext::new(rd_data_recv));
+
+        parent
+            .initialize(Default::default())
+            .unwrap()
+            .run(Default::default());
+    }
+
+    #[test]
+    fn reshape_in_pmu() {
+        const BUFFER_INFO_CAP: usize = 2;
+        const BUFFER_CAP: usize = 2;
+        let mut parent = ProgramBuilder::default();
+        const CHAN_SIZE: usize = 32;
+        let buffer_info_behavior = Behavior {
+            mod_address: false,
+            use_default_value: false,
+        };
+        let buffer_behavior = Behavior {
+            mod_address: false,
+            use_default_value: false,
+        };
+        let (rd_addr_send, rd_addr_recv) = parent.bounded(CHAN_SIZE);
+        let (rd_data_send, rd_data_recv) = parent.bounded(CHAN_SIZE);
+
+        let mut init_buffer_info = HashMap::<BuffId, Vec<AccessRange>>::new();
+        init_buffer_info.insert(
+            BuffId { id: 0 },
+            vec![AccessRange::new(0, 4, 1, 0), AccessRange::new(0, 4, 1, 0)],
+        ); // The AccessRange is the inverse order of the pytorch shape
+        let mut init_buffer_paths = HashMap::<BuffId, String>::new();
+        init_buffer_paths.insert(BuffId { id: 0 }, "data/tensor_v.txt".to_string());
+        let request_gen =
+            GeneratorContext::new(move || [scalar_ref!(Buffer;0)].into_iter(), rd_addr_send);
+
+        let config = MemoryNodeConfig {
+            buffer_info_capacity: BUFFER_INFO_CAP,
+            buffer_info_behavior,
+            init_buffer_info,
+            buffer_capacity: BUFFER_CAP,
+            buffer_behavior,
+            init_buffer_paths,
+        };
+        let mut memorynode = MemoryNode::new(config.clone());
+
+        let read_bundle = ReadCntBundle {
+            replay_req: rd_addr_recv,
+            gen_data: vec![rd_data_send],
+            bandwidth: 1,
+        };
+
+        memorynode.add_read_cnt(read_bundle);
+        memorynode.add_split(vec![SplitConfig {
+            rank: 0,
+            chunk_size: 2,
+        }]);
         parent.add_child(memorynode);
         parent.add_child(request_gen);
 
