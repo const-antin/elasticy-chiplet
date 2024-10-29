@@ -736,8 +736,8 @@ impl ReadCntBundle {
     }
 }
 
-pub struct MemoryNode {
-    pub configuration: MemoryNodeConfig,
+pub struct PMU {
+    pub configuration: PMUConfig,
     fill_cnt_chain: ProxyContext<FillCntPipeline>,
     read_cnt_chain: ProxyContext<ReadCntPipeline>,
     // pub reader: ProxyContext<ReadPipeline<DT, BT, ST>>,
@@ -746,17 +746,17 @@ pub struct MemoryNode {
     pub time: TimeManager,
 }
 
-impl Identifiable for MemoryNode {
+impl Identifiable for PMU {
     fn id(&self) -> Identifier {
         self.identifier
     }
 
     fn name(&self) -> String {
-        format!("MemoryNode_{}", self.id())
+        format!("PMU_{}", self.id())
     }
 }
 
-impl TimeViewable for MemoryNode {
+impl TimeViewable for PMU {
     fn view(&self) -> TimeView {
         (ParentView {
             child_views: vec![self.fill_cnt_chain.view(), self.read_cnt_chain.view()],
@@ -765,7 +765,7 @@ impl TimeViewable for MemoryNode {
     }
 }
 
-impl Context for MemoryNode {
+impl Context for PMU {
     fn init(&mut self) {
         self.fill_cnt_chain.init();
         self.read_cnt_chain.init();
@@ -856,7 +856,7 @@ impl Context for MemoryNode {
     }
 }
 
-impl MemoryNode {
+impl PMU {
     pub fn add_repeat(&mut self, repeats: Vec<RepeatConfig>) {
         for repeat in repeats {
             self.read_cnt_chain.repeats.push(repeat);
@@ -870,7 +870,7 @@ impl MemoryNode {
 }
 
 #[derive(Clone)]
-pub struct MemoryNodeConfig {
+pub struct PMUConfig {
     pub buffer_info_capacity: usize,
     pub buffer_info_behavior: Behavior,
     pub init_buffer_info: HashMap<BuffId, Vec<AccessRange>>,
@@ -882,8 +882,8 @@ pub struct MemoryNodeConfig {
 /// TODO: Implement the new() function for MNode by creating new BufferStores
 /// Implement the add_read_cnts() function for MNode by loading buffer_info to the local?
 
-impl MemoryNode {
-    pub fn new(configuration: MemoryNodeConfig) -> MemoryNode {
+impl PMU {
+    pub fn new(configuration: PMUConfig) -> PMU {
         let buffer_info = Arc::new(Buffstore::new(
             configuration.buffer_info_capacity,
             configuration.buffer_info_behavior,
@@ -892,7 +892,7 @@ impl MemoryNode {
             configuration.buffer_capacity,
             configuration.buffer_behavior,
         ));
-        let mut memorynode = MemoryNode {
+        let mut PMU = PMU {
             configuration,
             read_cnt_chain: ReadCntPipeline {
                 counters: Vec::new(),
@@ -915,8 +915,8 @@ impl MemoryNode {
             time: TimeManager::new(),
         };
 
-        memorynode.read_cnt_chain.fill_cnt_view = Some(memorynode.fill_cnt_chain.view());
-        memorynode
+        PMU.read_cnt_chain.fill_cnt_view = Some(PMU.fill_cnt_chain.view());
+        PMU
     }
 
     pub fn add_fill_cnt(&mut self, counter: FillCntBundle) {
@@ -935,7 +935,7 @@ mod tests {
     use dam::{simulation::ProgramBuilder, utility_contexts::*};
 
     use super::{
-        AccessRange, Behavior, BuffId, FillCntBundle, MemoryNode, MemoryNodeConfig, ReadCntBundle,
+        AccessRange, Behavior, BuffId, FillCntBundle, PMU, PMUConfig, ReadCntBundle,
         SplitConfig,
     };
     use crate::{scalar_ref, scalar_val,hwsim::{pmu::RepeatConfig, scalar::Scalar}};
@@ -971,7 +971,7 @@ mod tests {
             rd_addr_send,
         );
 
-        let config = MemoryNodeConfig {
+        let config = PMUConfig {
             buffer_info_capacity: BUFFER_INFO_CAP,
             buffer_info_behavior,
             init_buffer_info,
@@ -979,7 +979,7 @@ mod tests {
             buffer_behavior,
             init_buffer_paths,
         };
-        let mut memorynode = MemoryNode::new(config.clone());
+        let mut PMU = PMU::new(config.clone());
 
         let read_bundle = ReadCntBundle {
             replay_req: rd_addr_recv,
@@ -987,9 +987,9 @@ mod tests {
             bandwidth: 1,
         };
 
-        memorynode.add_read_cnt(read_bundle);
+        PMU.add_read_cnt(read_bundle);
 
-        memorynode.add_repeat(vec![
+        PMU.add_repeat(vec![
             RepeatConfig {
                 rank: 0,
                 repetitions: 1,
@@ -1003,7 +1003,7 @@ mod tests {
                 repetitions: 4,
             },
         ]);
-        parent.add_child(memorynode);
+        parent.add_child(PMU);
         parent.add_child(request_gen);
 
         parent.add_child(PrinterContext::new(rd_data_recv));
@@ -1041,7 +1041,7 @@ mod tests {
         let request_gen =
             GeneratorContext::new(move || [scalar_ref!(Buffer;0)].into_iter(), rd_addr_send);
 
-        let config = MemoryNodeConfig {
+        let config = PMUConfig {
             buffer_info_capacity: BUFFER_INFO_CAP,
             buffer_info_behavior,
             init_buffer_info,
@@ -1049,7 +1049,7 @@ mod tests {
             buffer_behavior,
             init_buffer_paths,
         };
-        let mut memorynode = MemoryNode::new(config.clone());
+        let mut PMU = PMU::new(config.clone());
 
         let read_bundle = ReadCntBundle {
             replay_req: rd_addr_recv,
@@ -1057,12 +1057,12 @@ mod tests {
             bandwidth: 1,
         };
 
-        memorynode.add_read_cnt(read_bundle);
-        memorynode.add_split(vec![SplitConfig {
+        PMU.add_read_cnt(read_bundle);
+        PMU.add_split(vec![SplitConfig {
             rank: 0,
             chunk_size: 2,
         }]);
-        parent.add_child(memorynode);
+        parent.add_child(PMU);
         parent.add_child(request_gen);
 
         parent.add_child(PrinterContext::new(rd_data_recv));
@@ -1105,7 +1105,7 @@ mod tests {
             BuffId { id: 1 },
             "/Users/jungwkim/gits/HAL/data/tensor.txt".to_string(),
         );
-        let config = MemoryNodeConfig {
+        let config = PMUConfig {
             buffer_info_capacity: BUFFER_INFO_CAP,
             buffer_info_behavior,
             init_buffer_info,
@@ -1113,7 +1113,7 @@ mod tests {
             buffer_behavior,
             init_buffer_paths,
         };
-        let mut memorynode = MemoryNode::new(config);
+        let mut PMU = PMU::new(config);
         let (rd_addr_send, rd_addr_recv) = parent.bounded(CHAN_SIZE);
         let (rd_data_send, rd_data_recv) = parent.bounded(CHAN_SIZE);
         let read_bundle = ReadCntBundle {
@@ -1138,9 +1138,9 @@ mod tests {
         );
         let print_data = PrinterContext::new(rd_data_recv);
         let print_data_1 = PrinterContext::new(rd_data_recv_1);
-        memorynode.add_read_cnt(read_bundle);
-        memorynode.add_read_cnt(read_bundle_1);
-        parent.add_child(memorynode);
+        PMU.add_read_cnt(read_bundle);
+        PMU.add_read_cnt(read_bundle_1);
+        parent.add_child(PMU);
         parent.add_child(request_gen);
         parent.add_child(request_gen_1);
         parent.add_child(print_data);
@@ -1165,7 +1165,7 @@ mod tests {
             mod_address: false,
             use_default_value: false,
         };
-        let config = MemoryNodeConfig {
+        let config = PMUConfig {
             buffer_info_capacity: BUFFER_INFO_CAP,
             buffer_info_behavior,
             init_buffer_info: HashMap::<BuffId, Vec<AccessRange>>::new(),
@@ -1173,7 +1173,7 @@ mod tests {
             buffer_behavior,
             init_buffer_paths: HashMap::<BuffId, String>::new(),
         };
-        let mut memorynode = MemoryNode::new(config);
+        let mut PMU = PMU::new(config);
         let (fill_data_send, fill_data_recv) = parent.bounded(CHAN_SIZE);
         let (gen_buff_id_send, gen_buff_id_recv) = parent.bounded(CHAN_SIZE);
         let (read_data_send, read_data_recv) = parent.bounded(CHAN_SIZE);
@@ -1184,7 +1184,7 @@ mod tests {
             bandwidth: 1,
             preserve: false,
         };
-        memorynode.add_fill_cnt(fill_bundle);
+        PMU.add_fill_cnt(fill_bundle);
         let data_gen = GeneratorContext::new(
             move || {
                 [
@@ -1214,9 +1214,9 @@ mod tests {
             gen_data: vec![read_data_send],
             bandwidth: 1,
         };
-        memorynode.add_read_cnt(read_bundle);
+        PMU.add_read_cnt(read_bundle);
         let print_data = PrinterContext::new(read_data_recv);
-        parent.add_child(memorynode);
+        parent.add_child(PMU);
         parent.add_child(data_gen);
         parent.add_child(print_data);
 
