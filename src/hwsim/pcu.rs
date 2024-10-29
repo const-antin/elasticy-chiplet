@@ -203,6 +203,13 @@ impl Context for PCU {
                 if let Some(r) = &self.rt_config.hold_until_stop {
                     if i == r.rank {
                         enqueue_output_without_invoking_pipeline();
+                        // TODO: below code enqueues a stop token and a data in a cycle.
+                        self.rt_config.enqueue_to_outputs.iter().for_each(|i| {
+                            self.rt_data.output[*i].enqueue(
+                                &self.time, 
+                                ChannelElement::new(self.time.tick() + pipeline_delay, PCUData{data: vec![Scalar::StopToken(r.rank); self.hw_config.num_simd_lanes]}))
+                                .unwrap();
+                        });
                         self.fill_pipeline_with_default_value();
                     } else if i > r.rank {
                         enqueue_input_stop_token(r.rank);
@@ -223,9 +230,9 @@ impl Context for PCU {
 mod tests {
     use std::collections::HashSet;
 
-    use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
+    use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{*,CheckerContext, GeneratorContext}};
 
-    use crate::hwsim::{alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig}, pcu::PCUData, scalar::Scalar};
+    use crate::hwsim::{alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig}, pcu::{PCUData, PCUAccumConfig}, scalar::Scalar};
 
     use super::{HwConfig, RtConfig, PCU};
 
@@ -354,4 +361,91 @@ mod tests {
         assert!(executed.passed());
         assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 2 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64);
     }
+
+    #[test]
+    fn pcu_dot_product_test() {
+        let mut parent = ProgramBuilder::default();
+        const CHAN_SIZE: usize = 3;
+
+        let hw_config = HwConfig {
+            alu_configs: vec![ALUHwConfig {
+                supported_ops: HashSet::from([ALUOp::MUL_I32])
+            },ALUHwConfig {
+                supported_ops: HashSet::from([ALUOp::ADD_I32])
+            }],
+            num_simd_lanes: 1,
+            num_vector_input_ports: 2,
+            num_register_sets: 4,
+            num_vector_outputs: 1,
+        };
+
+        let rt_config = RtConfig {
+            alu_configs: vec![
+                ALURtConfig {
+                    op: ALUOp::MUL_I32,
+                    in_a: ALUInput::PREV(0),
+                    in_b: ALUInput::PREV(1),
+                    target: 0
+                },
+                ALURtConfig {
+                    op: ALUOp::ADD_I32,
+                    in_a: ALUInput::PREV(0),
+                    in_b: ALUInput::NEXT(0),
+                    target: 0
+                }
+            ],
+            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
+            enqueue_to_outputs: vec![0].into_iter().collect(),
+            hold_until_stop: Some(PCUAccumConfig { init: Scalar::I32(0), rank: 1 }),
+        };
+
+        let (snd0, i0) = parent.bounded(CHAN_SIZE);
+        let (snd1, i1) = parent.bounded(CHAN_SIZE);
+        let (o0, rcv) = parent.bounded(CHAN_SIZE);
+
+        let pcu = PCU::new(hw_config, rt_config, vec![i0, i1], vec![o0]);
+
+        let snd0_gen = (1..4).map(|x| {
+            PCUData { data: vec![Scalar::I32(x)] }
+        }).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }))
+        .chain((1..4).map(|x| {
+            PCUData { data: vec![Scalar::I32(x)] }
+        })).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }));
+
+        let snd1_gen = (4..7).into_iter().map(|x| {
+            PCUData { data: vec![Scalar::I32(x)] }
+        }).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }))
+        .chain((4..7).into_iter().map(|x| {
+            PCUData { data: vec![Scalar::I32(x)] }
+        })).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }));
+
+
+        let rcv_gen = (32..33).into_iter().map(|x| {
+            PCUData { data: vec![Scalar::I32(x)] }
+        }).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }))
+        .chain((32..33).into_iter().map(|x| {
+            PCUData { data: vec![Scalar::I32(x)] }
+        })).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }));
+
+        let gen0 = GeneratorContext::new(|| {snd0_gen}, snd0);
+        let gen1 = GeneratorContext::new(|| {snd1_gen}, snd1);
+        let rcv = CheckerContext::new(|| {rcv_gen}, rcv);
+
+        parent.add_child(gen0);
+        parent.add_child(gen1);
+        parent.add_child(pcu);
+        parent.add_child(rcv);
+
+        let executed = parent
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+
+        println!("{:?}", executed.dump_failures());
+        assert!(executed.passed());
+        let NUM_ELEMENTS = 6;
+        assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 2 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64 + ALUOp::MUL_I32.delay() as u64);
+    }
+    
+
 }
