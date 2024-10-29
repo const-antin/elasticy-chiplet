@@ -7,12 +7,12 @@ use std::collections::HashMap;
 use dam::channel::ChannelID;
 use hop::hop::graph::{node_visitor::NodeVisitor, nodes::Node};
 
-struct EliminateZips {
+pub struct EliminateZips {
     id_map: HashMap<ChannelID, Vec<ChannelID>>
 }
 
 impl EliminateZips {
-    fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
+    pub fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
         let mut visitor = EliminateZips {
             id_map: HashMap::new()
         };
@@ -124,79 +124,4 @@ impl NodeVisitor for EliminateZips {
         let new_ids = vec![ChannelID::new(), ChannelID::new()];
         self.id_map.insert(old_output, new_ids);
     }
-}
-
-#[cfg(test)]
-pub mod test {
-    use dam::{simulation::ProgramBuilder, utility_contexts::GeneratorContext};
-    use hop::{hop::{function::{Function, Operation, Value}, graph::{nodes::Node, program_graph_2::ProgramGraph}}, primitives::elem::Elem};
-
-    pub fn run_pass() -> Vec<Box<dyn Node>> {
-        // Build a program graph with a zip node and an enumerate node.
-        
-        let mut ctx = ProgramBuilder::default();
-        let mut pgm = ProgramGraph::new();
-
-        // A = 0..10 
-        // B = 0..10
-        // C = zip(A, B)
-        // D = map(A, B; a+b)
-        // E = enumerate(D)        
-        // F = map(A, B; a+b)
-
-        let (gen_a, in_c_1) = ctx.unbounded();
-        let (gen_b, in_c_2) = ctx.unbounded();
-        let (out_c, in_d) = ctx.unbounded();
-        let (out_d, in_f) = ctx.unbounded();
-        let (out_f, in_e) = ctx.unbounded();
-        let (out_e, in_check) = ctx.unbounded();
-
-        ctx.add_child(GeneratorContext::new( || {
-                (0..100024i32)
-                    .map(|x| Elem::Val(Value::Int(x)))
-                    .chain(std::iter::once(Elem::Stop(1)))
-            },
-            gen_a,
-        ));
-
-        ctx.add_child(GeneratorContext::new( || {
-            (0..100024i32)
-                .map(|x| Elem::Val(Value::Int(x)))
-                .chain(std::iter::once(Elem::Stop(1)))
-            },
-            gen_b,
-        ));
-
-        let add = Function::<2, 1> {
-            operations: vec![
-                (Operation::Add(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))), 0),
-            ]
-        };
-
-        let zip_node = pgm.add_zip_node::<usize>(in_c_1, in_c_2, out_c);
-        let map_node = pgm.add_map_node(in_d, out_d, add.clone());
-        let enumerate_node = pgm.add_enumerate_node(in_f, out_f, 0);
-        let map_node_2 = pgm.add_map_node(in_e, out_e, add);
-
-        let nodes = pgm.nodes;
-        let nodes = super::EliminateZips::run(nodes);
-
-        // Only these nodes should be left.
-        let map1 = nodes[0].as_any().downcast_ref::<hop::hop::graph::nodes::Map>().unwrap();
-        let enumerate = nodes[1].as_any().downcast_ref::<hop::hop::graph::nodes::Enumerate>().unwrap();
-        let map2 = nodes[2].as_any().downcast_ref::<hop::hop::graph::nodes::Map>().unwrap();
-        
-        // Outputs should be connected to each other.
-        assert!(map1.get_outputs() == enumerate.get_inputs());
-        assert!(enumerate.get_outputs() == map2.get_inputs());
-
-        dbg!(&nodes);
-        nodes
-    }
-
-    #[test]
-    fn test_eliminate_zips() {
-        run_pass();
-    }
-
 }

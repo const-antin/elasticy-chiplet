@@ -1,23 +1,10 @@
-mod alu;
-mod pcu; 
-mod pmu; 
-mod interconnect;
-mod scalar;
-mod pipeline_stage;
-mod switch;
-mod hop_lower;
-mod eliminate;
-
-fn main() {
-    println!("Hello, world!");
-}
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, hash::Hash};
+    use std::collections::HashSet;
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
-    use crate::{alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig}, pcu::{self, PCUData}, scalar::Scalar, switch};
+    use crate::hwsim::{alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig}, pcu::{self, PCUData}, scalar::Scalar, switch};
 
     #[test]
     fn switch_and_pcu_test() {
@@ -59,8 +46,8 @@ mod tests {
             };1],
             num_vector_input_ports: 2,
             num_simd_lanes: 1,
-            num_register_sets: todo!(),
-            num_vector_outputs: todo!(),
+            num_register_sets: 2,
+            num_vector_outputs: 1,
         };
 
         let pcu_rt_config_1 = pcu::RtConfig {
@@ -70,7 +57,7 @@ mod tests {
             enqueue_to_outputs: HashSet::from([0]),
             dequeue_from_inputs: HashSet::from([0, 1]),
 
-            hold_until_stop: todo!(),
+            hold_until_stop: None,
         };
 
         let pcu_rt_config_2 = pcu_rt_config_1.clone();
@@ -81,7 +68,7 @@ mod tests {
                 ],
             enqueue_to_outputs: HashSet::from([0]),
             dequeue_from_inputs: HashSet::from([0, 1]),
-            hold_until_stop: todo!(),
+            hold_until_stop: None,
         };
 
 

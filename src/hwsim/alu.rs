@@ -1,6 +1,6 @@
 use std::{collections::HashSet, hash::Hash};
 
-use crate::scalar::Scalar;
+use crate::hwsim::scalar::Scalar;
 
 // This should maybe be moved to pcu.rs or to pipeline_stage.rs.
 // TODO: Change the names instead of supressing the warnings.
@@ -81,7 +81,7 @@ impl ALUOp {
 
 #[cfg(test)]
 mod tests {
-    use crate::scalar::Scalar;
+    use crate::hwsim::scalar::Scalar;
     use super::ALUOp;
 
     #[test]

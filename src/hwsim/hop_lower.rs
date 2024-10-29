@@ -6,20 +6,20 @@ use hop::hop::function::{Operation, Value};
 use hop::hop::graph::node_visitor::NodeVisitor;
 use hop::hop::graph::nodes::*;
 
-use crate::alu::{ALUHwConfig, ALUOp, ALURtConfig, ALUInput};
-use crate::pcu::{PCUAccumConfig, PCUData};
-use crate::{pcu, pmu};
-use crate::scalar::Scalar;
+use crate::hwsim::alu::{ALUHwConfig, ALUOp, ALURtConfig, ALUInput};
+use crate::hwsim::pcu::{PCUAccumConfig, PCUData};
+use crate::hwsim::{pcu, pmu};
+use crate::hwsim::scalar::Scalar;
 
 type PMU = usize; // TODO: This is just a filler. We need to define this properly
 
 
 // 1. Idea: Build all Channels <of type Value> and then instantiate the nodes later. 
-struct Lowered {
+pub struct Lowered {
     senders: HashMap<ChannelID, Sender<PCUData>>, // Note: The ChannelID is not Sender.ChannelID, but the ChannelID of the channel in the IR
     receivers: HashMap<ChannelID, Receiver<PCUData>>,  // Note: The ChannelID is not Receiver.ChannelID, but the ChannelID of the channel in the IR
     
-    pcus: Vec<pcu::PCU>,
+    pub pcus: Vec<pcu::PCU>,
     pmus: Vec<PMU>
 }
 
@@ -88,7 +88,7 @@ impl NodeVisitor for Lowered {
 
         let rt_pcu = pcu::RtConfig {
             alu_configs: vec![ALURtConfig { 
-                op: crate::alu::ALUOp::ADD_I32, 
+                op: crate::hwsim::alu::ALUOp::ADD_I32, 
                 in_a: ALUInput::CONSTANT(Scalar::I32(1)),
                 in_b: ALUInput::PREV(1),
                 target: 1}],
@@ -190,19 +190,12 @@ impl NodeVisitor for Lowered {
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
     
-    fn visit_unzip(&mut self, node: &Unzip) {
-        panic!("Unzip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");
-    }
-    
-    fn visit_zip(&mut self, node: &Zip) {
-        panic!("Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");
-    }
-
-    
+    fn visit_unzip(&mut self, node: &Unzip) { panic!("Unzip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
+    fn visit_zip(&mut self, node: &Zip) { panic!("Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
 }
 
 impl Lowered {
-    fn new(nodes: Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (Self, HashMap<ChannelID, Sender<PCUData>>, HashMap<ChannelID, Receiver<PCUData>>) {
+    pub fn new(nodes: Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (Self, HashMap<ChannelID, Sender<PCUData>>, HashMap<ChannelID, Receiver<PCUData>>) {
         
         // Construct all channels.
         let (mut senders, mut receivers) = Lowered::init_channels(&nodes, pgm);
@@ -257,52 +250,5 @@ impl Lowered {
     fn lower_hop_node(&mut self, node: &Box<dyn Node>) {
         // Check which node is passed as an argument and call the corresponding function
         node.accept(self);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use dam::{channel::ChannelID, simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{GeneratorContext, PrinterContext}};
-
-    use crate::{eliminate, hop_lower::Lowered, pcu::PCUData, scalar::Scalar};
-
-    #[test]
-    fn hop_lower_test() {
-        let mut pgm = ProgramBuilder::default();
-        let nodes = eliminate::test::run_pass();
-        let (lowered, mut senders, mut receivers) = Lowered::new(nodes, &mut pgm);
-
-        let sender_ids = senders.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
-        let receiver_ids = receivers.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
-
-        dbg!(&sender_ids);
-        dbg!(&receiver_ids);
-        dbg!(&lowered.pcus.iter().map(|p| (p.hw_config.clone(), p.rt_config.clone())).collect::<Vec<_>>());
-
-        for i in 0..2 {
-            let gen = GeneratorContext::new(
-                || {
-                    (0..10).map(|x| PCUData {
-                        data: vec![Scalar::I32(x)],
-                    })
-                },
-                senders.remove(&sender_ids[i]).unwrap(),
-            );
-            pgm.add_child(gen);
-        }
-        
-        let pc = PrinterContext::new(receivers.remove(&receiver_ids[0]).unwrap());
-        pgm.add_child(pc);
-
-        for pcu in lowered.pcus {
-            pgm.add_child(pcu);
-        }
-
-        let executed = pgm
-        .initialize(InitializationOptionsBuilder::default().build().unwrap())
-        .unwrap()
-        .run(RunOptions::default());
-        executed.dump_failures();
-        assert!(executed.passed());
     }
 }
