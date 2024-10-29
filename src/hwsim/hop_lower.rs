@@ -192,6 +192,10 @@ impl NodeVisitor for Lowered {
     
     fn visit_unzip(&mut self, node: &Unzip) { panic!("Unzip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
     fn visit_zip(&mut self, node: &Zip) { panic!("Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
+    
+    fn visit_streamify(&mut self, node: &Streamify) {
+        todo!()
+    }
 }
 
 impl Lowered {

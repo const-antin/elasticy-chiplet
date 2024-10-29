@@ -124,4 +124,8 @@ impl NodeVisitor for EliminateZips {
         let new_ids = vec![ChannelID::new(), ChannelID::new()];
         self.id_map.insert(old_output, new_ids);
     }
+    
+    fn visit_streamify(&mut self, node: &hop::hop::graph::nodes::Streamify) {
+        todo!()
+    }
 }
