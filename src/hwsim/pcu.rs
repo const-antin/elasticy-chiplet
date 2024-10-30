@@ -327,7 +327,7 @@ mod tests {
                 ;1],
             dequeue_from_inputs: vec![0].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
-            hold_until_stop: Some(super::PCUAccumConfig{init: Scalar::I32(0), rank: 0}),
+            hold_until_stop: Some(super::PCUAccumConfig{init: Scalar::I32(0), rank: 1}),
         };
 
         let (snd0, i0) = parent.bounded(CHAN_SIZE);
@@ -338,8 +338,8 @@ mod tests {
         let snd0_gen = (0..10).map(|x| {
             PCUData{data: vec![Scalar::I32(x)]}
         })
-        .chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]})
-        .chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(1)]})));
+        .chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(1)]})
+        .chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(2)]})));
 
         let rcv_gen = (45..46).map(|x| {
             PCUData{data: vec![
