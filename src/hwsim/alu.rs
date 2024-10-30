@@ -68,13 +68,25 @@ impl ALUOp {
             (Self::SUB_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x-y),
             (Self::MUL_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x*y),
             (Self::DIV_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x/y),
-            (Self::SUB_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x+y),
-            (Self::MUL_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x-y),
-            (Self::ADD_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x*y),
+            (Self::ADD_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x+y),
+            (Self::SUB_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x-y),
+            (Self::MUL_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x*y),
             (Self::DIV_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x/y),
             (Self::ID_A, x, _) => x.clone(),
             (Self::ID_B, _, x) => x.clone(),
-            _ => panic!("Unsupported arithmetic operation!")
+            (Self::ADD_I32 | Self::SUB_I32 | Self::MUL_I32 | Self::DIV_I32 | 
+                Self::ADD_FP32 | Self::SUB_FP32 | Self::MUL_FP32 | Self::DIV_FP32, 
+                Scalar::StopToken(x), Scalar::StopToken(y)) => {
+                   if x == y { 
+                       Scalar::StopToken(*x) 
+                   } else { 
+                       panic!("Stop tokens do not match.") 
+                   }
+               },
+            _ => {
+                println!("Operation: {:?} {:?} {:?}", self, lhs ,rhs);
+                panic!("Unsupported arithmetic operation!")
+            }
         }
     }
 }

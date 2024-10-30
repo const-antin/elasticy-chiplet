@@ -24,6 +24,7 @@ use dam::{
 };
 
 use super::scalar::Scalar;
+use crate::hwsim::pcu::PCUData;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RepeatConfig {
@@ -99,18 +100,17 @@ pub enum ScalarRef {
 #[macro_export]
 macro_rules! scalar_ref {
     (Buffer;$id:expr) => {
-        Scalar::Ref($id)
+        crate::hwsim::pcu::PCUData { data: vec![Scalar::Ref($id)] }
     };
 }
 
-// Use a string to distinguish betwen Int32 and Float32
 #[macro_export]
 macro_rules! scalar_val {
     (i32;$val: expr) => {
-        Scalar::I32($val)
+        crate::hwsim::pcu::PCUData { data: vec![Scalar::I32($val)] }
     };
     (f32;$val: expr) => {
-        Scalar::FP32($val)
+        crate::hwsim::pcu::PCUData { data: vec![Scalar::FP32($val)] }
     };
 }
 
@@ -267,11 +267,12 @@ impl AccessRange {
 type BufferStoreElement = Vec<StorageScalar>;
 type BufferInfoElement = Vec<AccessRange>;
 
+// TODO: PCUData in PMU is currently assumed to be a vector of size one. This should be generalized. 
 pub struct FillCntBundle {
     /// The receiver for the data to be filled
-    pub data: Receiver<Scalar>,
+    pub data: Receiver<PCUData>,
     /// The sender for the generated buffer id
-    pub gen_buff_id: Sender<Scalar>,
+    pub gen_buff_id: Sender<PCUData>,
     /// The rank of bufferize
     pub rank: usize,
     /// The number of available data transfers in a cylce,
@@ -353,8 +354,8 @@ impl Context for FillCntPipeline {
                         data: token,
                     }) => {
                         let cur_time: Time = self.time.tick();
-                        if token.is_stop() {
-                            let i = token.get_rank();
+                        if token.data[0].is_stop() {
+                            let i = token.data[0].get_rank();
                             for j in 1..min(i + 1, bufferize_rank) {
                                 range_vec[j].current += 1;
                             }
@@ -383,7 +384,9 @@ impl Context for FillCntPipeline {
                                     for j in 1..(i - bufferize_rank) {
                                         let _ = deq_counter.gen_buff_id.enqueue(
                                             &self.time,
-                                            ChannelElement::new(cur_time, Scalar::StopToken(j)),
+                                            ChannelElement::new(cur_time, 
+                                                
+                                                PCUData{data: vec![Scalar::StopToken(j)]}),
                                         );
                                     }
                                 }
@@ -392,7 +395,7 @@ impl Context for FillCntPipeline {
                                         &self.time,
                                         ChannelElement::new(
                                             cur_time,
-                                            Scalar::StopToken(token.get_rank()),
+                                            PCUData{data: vec![Scalar::StopToken(token.data[0].get_rank())]},
                                         ),
                                     );
                                 }
@@ -406,7 +409,7 @@ impl Context for FillCntPipeline {
                                 }
                             }
                         } else {
-                            cur_datastore.push(token.into());
+                            cur_datastore.push(token.data[0].into());
                             range_vec[0].current += 1;
                         }
                         // self.time.incr_cycles(1);
@@ -436,8 +439,8 @@ struct SplitConfig {
     chunk_size: usize, // size of each chunk
 }
 pub struct ReadCntBundle {
-    pub replay_req: Receiver<Scalar>,
-    pub gen_data: Vec<Sender<Scalar>>,
+    pub replay_req: Receiver<PCUData>,
+    pub gen_data: Vec<Sender<PCUData>>,
     pub bandwidth: usize,
 }
 
@@ -520,13 +523,13 @@ impl ReadCntBundle {
 
     fn send_data(&self, scalar: Scalar, timemanager: &TimeManager) {
         for sender in &self.gen_data {
-            let _ = sender.enqueue(timemanager, ChannelElement::new(timemanager.tick(), scalar));
+            let _ = sender.enqueue(timemanager, ChannelElement::new(timemanager.tick(), PCUData{ data: vec![scalar]}));
         }
     }
 
     fn send_data_at(&self, scalar: Scalar, timemanager: &TimeManager, tick: Time) {
         for sender in &self.gen_data {
-            let _ = sender.enqueue(timemanager, ChannelElement::new(tick, scalar));
+            let _ = sender.enqueue(timemanager, ChannelElement::new(tick, PCUData{ data: vec![scalar]}));
         }
     }
 
@@ -536,13 +539,13 @@ impl ReadCntBundle {
         let buffer_info = &pipeline.buffer_info;
         // Handle split_dims is empty
         let replay_req = self.replay_req.dequeue(timemanager).unwrap().data;
-        if replay_req.is_stop() {
-            self.send_data(Scalar::StopToken(replay_req.get_rank()), timemanager);
+        if replay_req.data[0].is_stop() {
+            self.send_data(Scalar::StopToken(replay_req.data[0].get_rank()), timemanager);
 
             timemanager.incr_cycles(1);
             return true;
         }
-        let buff_id = replay_req.get_buffer_id();
+        let buff_id = replay_req.data[0].get_buffer_id();
         let buff_ptr = bufferstore.read(buff_id, timemanager.tick());
         let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
         let rank = cnt_chain.len();
@@ -665,9 +668,9 @@ impl ReadCntBundle {
         let buffer_info = &pipeline.buffer_info;
 
         let replay_req = self.replay_req.dequeue(timemanager).unwrap().data;
-        if replay_req.is_stop() {
+        if replay_req.data[0].is_stop() {
             // This does not implement the stop token manipulation (e.g. flatmap)
-            let s = replay_req.get_rank();
+            let s = replay_req.data[0].get_rank();
             let add_rank = match pipeline.splits.binary_search_by_key(&s, |split| split.rank) {
                 Ok(x) => x,
                 Err(x) => x,
@@ -677,7 +680,7 @@ impl ReadCntBundle {
             timemanager.incr_cycles(1);
             return true;
         }
-        let buff_id = replay_req.get_buffer_id();
+        let buff_id = replay_req.data[0].get_buffer_id();
         let buff_ptr = bufferstore.read(buff_id, timemanager.tick());
         let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
         let rank = cnt_chain.len();
@@ -938,8 +941,67 @@ mod tests {
         AccessRange, Behavior, BuffId, FillCntBundle, PMU, PMUConfig, ReadCntBundle,
         SplitConfig,
     };
-    use crate::{scalar_ref, scalar_val,hwsim::{pmu::RepeatConfig, scalar::Scalar}};
+    use crate::{scalar_ref, scalar_val,hwsim::{pmu::RepeatConfig, scalar::Scalar, pcu::PCUData}};
     
+
+    #[test]
+    fn nop_in_pmu() {
+        const BUFFER_INFO_CAP: usize = 2;
+        const BUFFER_CAP: usize = 2;
+        let mut parent = ProgramBuilder::default();
+        const CHAN_SIZE: usize = 32;
+        let buffer_info_behavior = Behavior {
+            mod_address: false,
+            use_default_value: false,
+        };
+        let buffer_behavior = Behavior {
+            mod_address: false,
+            use_default_value: false,
+        };
+        let (rd_addr_send, rd_addr_recv) = parent.bounded(CHAN_SIZE);
+        let (rd_data_send, rd_data_recv) = parent.bounded(CHAN_SIZE);
+
+        let mut init_buffer_info = HashMap::<BuffId, Vec<AccessRange>>::new();
+        init_buffer_info.insert(
+            BuffId { id: 0 },
+            vec![AccessRange::new(0, 3, 1, 0), AccessRange::new(0, 2, 1, 0)],
+        ); // The AccessRange is the inverse order of the pytorch shape
+        let mut init_buffer_paths = HashMap::<BuffId, String>::new();
+        init_buffer_paths.insert(BuffId { id: 0 }, "data/tensor.txt".to_string());
+        let request_gen = GeneratorContext::new(
+            move || [scalar_ref!(Buffer;0), PCUData{ data: vec![Scalar::StopToken(3)]}].into_iter(),
+            // move || [scalar_ref!(Buffer;0),PCUData{ data: vec![Scalar::StopToken(3)]}].into_iter(),
+            rd_addr_send,
+        );
+
+        let config = PMUConfig {
+            buffer_info_capacity: BUFFER_INFO_CAP,
+            buffer_info_behavior,
+            init_buffer_info,
+            buffer_capacity: BUFFER_CAP,
+            buffer_behavior,
+            init_buffer_paths,
+        };
+        let mut PMU = PMU::new(config.clone());
+
+        let read_bundle = ReadCntBundle {
+            replay_req: rd_addr_recv,
+            gen_data: vec![rd_data_send],
+            bandwidth: 1,
+        };
+
+        PMU.add_read_cnt(read_bundle);
+
+        parent.add_child(PMU);
+        parent.add_child(request_gen);
+
+        parent.add_child(PrinterContext::new(rd_data_recv));
+
+        parent
+            .initialize(Default::default())
+            .unwrap()
+            .run(Default::default());
+    }
 
     #[test]
     fn repeat_in_pmu() {
@@ -967,7 +1029,7 @@ mod tests {
         init_buffer_paths.insert(BuffId { id: 1 }, "data/tensor_v.txt".to_string());
         let request_gen = GeneratorContext::new(
             move || [scalar_ref!(Buffer;1)].into_iter(),
-            // move || [scalar_ref!(Buffer;0),Scalar::StopToken(3)].into_iter(),
+            // move || [scalar_ref!(Buffer;0),PCUData{ data: vec![Scalar::StopToken(3)]}].into_iter(),
             rd_addr_send,
         );
 
@@ -1122,7 +1184,7 @@ mod tests {
             bandwidth: 1,
         };
         let request_gen = GeneratorContext::new(
-            move || [scalar_ref!(Buffer;0), Scalar::StopToken(3)].into_iter(),
+            move || [scalar_ref!(Buffer;0), PCUData{ data: vec![Scalar::StopToken(3)]}].into_iter(),
             rd_addr_send,
         );
         let (rd_addr_send_1, rd_addr_recv_1) = parent.bounded(CHAN_SIZE);
@@ -1133,7 +1195,7 @@ mod tests {
             bandwidth: 1,
         };
         let request_gen_1 = GeneratorContext::new(
-            move || [scalar_ref!(Buffer;0), Scalar::StopToken(3)].into_iter(),
+            move || [scalar_ref!(Buffer;0), PCUData{ data: vec![Scalar::StopToken(3)]}].into_iter(),
             rd_addr_send_1,
         );
         let print_data = PrinterContext::new(rd_data_recv);
@@ -1191,19 +1253,19 @@ mod tests {
                     scalar_val!(f32;0.1),
                     scalar_val!(f32;0.2),
                     scalar_val!(f32;0.3),
-                    Scalar::StopToken(1),
+                    PCUData{ data: vec![Scalar::StopToken(1)]},
                     scalar_val!(f32;0.4),
                     scalar_val!(f32;0.5),
                     scalar_val!(f32;0.6),
-                    Scalar::StopToken(2),
+                    PCUData{ data: vec![Scalar::StopToken(2)]},
                     scalar_val!(f32;0.1),
                     scalar_val!(f32;0.2),
                     scalar_val!(f32;0.3),
-                    Scalar::StopToken(1),
+                    PCUData{ data: vec![Scalar::StopToken(1)]},
                     scalar_val!(f32;0.4),
                     scalar_val!(f32;0.5),
                     scalar_val!(f32;0.6),
-                    Scalar::StopToken(3),
+                    PCUData{ data: vec![Scalar::StopToken(3)]},
                 ]
                 .into_iter()
             },
