@@ -190,11 +190,11 @@ impl Context for PCU {
                     output.enqueue(&self.time, ChannelElement::new(self.time.tick() + pipeline_delay, PCUData { data: data.clone() })).unwrap()});
             };
 
-            let enqueue_input_stop_token = |reduce_by: usize| {
+            let enqueue_input_stop_token = |stop_token: usize, reduce_by: usize| {
                 self.rt_config.enqueue_to_outputs.iter().for_each(|i| {
                     self.rt_data.output[*i].enqueue(
                         &self.time, 
-                        ChannelElement::new(self.time.tick() + pipeline_delay, PCUData{data: vec![Scalar::StopToken(*i - reduce_by); self.hw_config.num_simd_lanes]}))
+                        ChannelElement::new(self.time.tick() + pipeline_delay, PCUData{data: vec![Scalar::StopToken(stop_token - reduce_by); self.hw_config.num_simd_lanes]}))
                         .unwrap();
                 });
             };
@@ -213,17 +213,11 @@ impl Context for PCU {
                     if i == r.rank {
                         enqueue_output_without_invoking_pipeline();
                         self.fill_pipeline_with_default_value();
-                    }
-                    else if i >= r.rank {
-                        enqueue_output_without_invoking_pipeline();
-                        // TODO: below code enqueues a stop token and a data in a cycle.
-                        self.time.incr_cycles(1);
-                        enqueue_input_stop_token_level(i-r.rank);
-                        self.fill_pipeline_with_default_value();
+                    } else if i > r.rank {
+                        enqueue_input_stop_token(i, r.rank);
                     }
                 } else {
-                    // If we are not accumulating, we just pass the stop token as its original level.
-                    enqueue_input_stop_token_level(i);
+                    enqueue_input_stop_token(i, 0);
                 }
                 continue;
             } else {
@@ -351,7 +345,7 @@ mod tests {
             PCUData{data: vec![
                 Scalar::I32(x)
             ]}
-        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(1)]}));
 
         let gen0 = GeneratorContext::new(|| {snd0_gen}, snd0);
         let rcv = CheckerContext::new(|| {rcv_gen}, rcv);
