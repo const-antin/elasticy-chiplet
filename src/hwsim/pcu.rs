@@ -190,11 +190,11 @@ impl Context for PCU {
                     output.enqueue(&self.time, ChannelElement::new(self.time.tick() + pipeline_delay, PCUData { data: data.clone() })).unwrap()});
             };
 
-            let enqueue_input_stop_token = |reduce_by: usize| {
+            let enqueue_input_stop_token = |stop_token: usize, reduce_by: usize| {
                 self.rt_config.enqueue_to_outputs.iter().for_each(|i| {
                     self.rt_data.output[*i].enqueue(
                         &self.time, 
-                        ChannelElement::new(self.time.tick() + pipeline_delay, PCUData{data: vec![Scalar::StopToken(*i - reduce_by); self.hw_config.num_simd_lanes]}))
+                        ChannelElement::new(self.time.tick() + pipeline_delay, PCUData{data: vec![Scalar::StopToken(stop_token - reduce_by); self.hw_config.num_simd_lanes]}))
                         .unwrap();
                 });
             };
@@ -212,10 +212,10 @@ impl Context for PCU {
                         });
                         self.fill_pipeline_with_default_value();
                     } else if i > r.rank {
-                        enqueue_input_stop_token(r.rank);
+                        enqueue_input_stop_token(i, r.rank);
                     }
                 } else {
-                    enqueue_input_stop_token(i);
+                    enqueue_input_stop_token(i, 0);
                 }
                 continue;
             } else {
