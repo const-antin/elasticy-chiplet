@@ -126,6 +126,6 @@ impl NodeVisitor for EliminateZips {
     }
     
     fn visit_streamify(&mut self, node: &hop::hop::graph::nodes::Streamify) {
-        todo!()
+        return;
     }
 }
