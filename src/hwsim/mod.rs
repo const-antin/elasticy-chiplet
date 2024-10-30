@@ -7,3 +7,4 @@ pub mod pipeline_stage;
 pub mod switch;
 pub mod hop_lower;
 pub mod eliminate;
+pub mod pmu_utils;

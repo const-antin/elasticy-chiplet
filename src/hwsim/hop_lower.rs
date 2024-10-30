@@ -11,16 +11,13 @@ use crate::hwsim::pcu::{PCUAccumConfig, PCUData};
 use crate::hwsim::{pcu, pmu};
 use crate::hwsim::scalar::Scalar;
 
-type PMU = usize; // TODO: This is just a filler. We need to define this properly
-
-
 // 1. Idea: Build all Channels <of type Value> and then instantiate the nodes later. 
 pub struct Lowered {
     senders: HashMap<ChannelID, Sender<PCUData>>, // Note: The ChannelID is not Sender.ChannelID, but the ChannelID of the channel in the IR
     receivers: HashMap<ChannelID, Receiver<PCUData>>,  // Note: The ChannelID is not Receiver.ChannelID, but the ChannelID of the channel in the IR
     
     pub pcus: Vec<pcu::PCU>,
-    pmus: Vec<PMU>
+    pub pmus: Vec<pmu::PMU>
 }
 
 impl NodeVisitor for Lowered {
@@ -170,7 +167,7 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_promote(&mut self, node: &Promote) {
-        todo!("We need to implement this. This is a very important node.")
+        todo!("")
     }
     
     fn visit_reassemble(&mut self, node: &Reassemble) {
@@ -178,7 +175,8 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_repeat(&mut self, node: &Repeat) {
-        todo!("We actually need to implement this. This is a very important node.")
+        
+        todo!("")
         // Implement this in a switch node, I think
     }
     
@@ -192,6 +190,10 @@ impl NodeVisitor for Lowered {
     
     fn visit_unzip(&mut self, node: &Unzip) { panic!("Unzip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
     fn visit_zip(&mut self, node: &Zip) { panic!("Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
+    
+    fn visit_streamify(&mut self, node: &Streamify) {
+        todo!()
+    }
 }
 
 impl Lowered {

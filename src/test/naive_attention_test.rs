@@ -3,7 +3,13 @@ mod tests {
     use crate::hwsim::{
         alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig},
         pcu::{HwConfig, PCUAccumConfig, PCUData, RtConfig, PCU},
-        pmu::{Behavior, BuffId,AccessRange, PMU, PMUConfig, ReadCntBundle},
+        pmu::{PMU, PMUConfig},
+        pmu_utils::{
+        read_cnt_bundle::ReadCntBundle,
+        access_range::AccessRange,
+        behavior::Behavior,
+        fill_cnt_pipeline::BuffId,
+        },
         scalar::Scalar,
     };
     use crate::{scalar_ref, scalar_val};
