@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
-    use crate::hwsim::{eliminate::EliminateZips, hop_lower::Lowered, pcu::PCUData, scalar::Scalar};
+    use crate::hwsim::{passes::{eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
     use hop::{hop::{function::{Function, Operation, Value}, graph::program_graph::ProgramGraph}, primitives::elem::Elem};
 
     #[test]
@@ -11,8 +11,8 @@ mod tests {
         let mut pgm = ProgramGraph::new();
 
         // A = [[0..10]]
-        // B = Bufferize(A, 0) -> [Buffer(0..10)]
-        // C = RepeatN(B, 2) -> [Buffer(0..10), Buffer(0..10)]
+        // B = Bufferize(A, 0) -> [&ref Buffer(0..10)]
+        // C = RepeatN(B, 2) -> [&ref Buffer(0..10), &ref Buffer(0..10)]
         // D = streamify(C) -> [[0..10], [0..10]]
         // E = accumulate(D) -> [45, 45]
 
@@ -72,7 +72,7 @@ mod tests {
 
         let gen = GeneratorContext::new(
             || {
-                (0..10).map(|x| PCUData {
+                (0..10).map(|x| ScalarVec {
                     data: vec![Scalar::I32(x)],
                 })
             },
@@ -81,7 +81,7 @@ mod tests {
         ctx.add_child(gen);
 
         let checker = CheckerContext::new(||{
-            [45, 45].iter().map(|x| PCUData {
+            [45, 45].iter().map(|x| ScalarVec {
                 data: vec![Scalar::I32(*x)],
             })
         }, receiver);

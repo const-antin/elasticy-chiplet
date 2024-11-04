@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use dam::{channel::{ChannelElement, PeekResult, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::{ContextInfo, Time}};
 
-use crate::hwsim::pcu::PCUData;
+use super::types::ScalarVec;
 
 pub enum SwitchMode {
     SingleEnqueueSingleDequeue, // 1. Dequeue and enqueue exactly one element per clock cycle.
@@ -27,8 +27,8 @@ pub struct RtConfig {
 }
 
 pub struct RtData {
-    receivers: Vec<Receiver<PCUData>>,
-    senders: Vec<Sender<PCUData>>
+    receivers: Vec<Receiver<ScalarVec>>,
+    senders: Vec<Sender<ScalarVec>>
 }
 
 #[context_macro]
@@ -40,7 +40,7 @@ pub struct Switch {
 
 // Cycle-accurate, has backpressure
 impl Switch {
-    pub fn new(hw_config: HwConfig, rt_config: RtConfig, receivers: Vec<Receiver<PCUData>>, senders: Vec<Sender<PCUData>>) -> Switch {
+    pub fn new(hw_config: HwConfig, rt_config: RtConfig, receivers: Vec<Receiver<ScalarVec>>, senders: Vec<Sender<ScalarVec>>) -> Switch {
 
         assert_eq!(hw_config.num_inputs, receivers.len());
         assert_eq!(hw_config.num_outputs, senders.len());
@@ -175,7 +175,7 @@ mod tests {
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
 
-    use crate::hwsim::{pcu::PCUData, scalar::Scalar, switch::{Switch, SwitchMode}};
+    use crate::hwsim::{scalar::Scalar, switch::{Switch, SwitchMode}, types::ScalarVec};
 
     use super::{HwConfig, RtConfig};
 
@@ -209,9 +209,9 @@ mod tests {
         );
         
         let gen = GeneratorContext::new(
-            || {0..10}.map(|x| PCUData {data: vec![Scalar::I32(x)]}), snd);
+            || {0..10}.map(|x| ScalarVec {data: vec![Scalar::I32(x)]}), snd);
         let rcv = CheckerContext::new(
-             || {0..10}.map(|x| PCUData {data: vec![Scalar::I32(x)]}), rcv);
+             || {0..10}.map(|x| ScalarVec {data: vec![Scalar::I32(x)]}), rcv);
 
         parent.add_child(gen);
         parent.add_child(rcv);
@@ -255,11 +255,11 @@ mod tests {
         );
         
         let gen0 = GeneratorContext::new(
-            || {0..10}.map(|x| PCUData {data: vec![Scalar::I32(x)]}), inputs_snd0);
+            || {0..10}.map(|x| ScalarVec {data: vec![Scalar::I32(x)]}), inputs_snd0);
         let gen1 = GeneratorContext::new(|| std::iter::empty(), inputs_snd1);
         let rcv0 = CheckerContext::new(|| std::iter::empty(), outputs_rcv0);
         let rcv1 = CheckerContext::new(
-            || {0..10}.map(|x| PCUData {data: vec![Scalar::I32(x)]}), outputs_rcv1);
+            || {0..10}.map(|x| ScalarVec {data: vec![Scalar::I32(x)]}), outputs_rcv1);
 
         parent.add_child(gen0);
         parent.add_child(gen1);
@@ -308,12 +308,12 @@ mod tests {
         let gen = GeneratorContext::new( 
             // TODO: There is something weird happening here: After _some_ runs, the Generator just does not generate. 
             // Seemingly, it never is scheduled or something? peek() always just returns time(0).
-            || {0..NUM_ELEMENTS}.map(|x| PCUData {data: vec![Scalar::I32(x)]}), snd);
+            || {0..NUM_ELEMENTS}.map(|x| ScalarVec {data: vec![Scalar::I32(x)]}), snd);
 
         let rcv0 = CheckerContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| PCUData {data: vec![Scalar::I32(x)]}), rcv0);
+            || {0..NUM_ELEMENTS}.map(|x| ScalarVec {data: vec![Scalar::I32(x)]}), rcv0);
         let rcv1 = CheckerContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| PCUData {data: vec![Scalar::I32(x)]}), rcv1);
+            || {0..NUM_ELEMENTS}.map(|x| ScalarVec {data: vec![Scalar::I32(x)]}), rcv1);
 
         parent.add_child(gen);
         parent.add_child(rcv0);

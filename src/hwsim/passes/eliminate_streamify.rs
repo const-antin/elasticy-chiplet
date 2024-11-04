@@ -1,0 +1,220 @@
+use std::collections::{HashMap, HashSet};
+
+use dam::channel::ChannelID;
+use hop::hop::graph::{node_visitor::NodeVisitor, nodes::{Bufferize, Node}};
+
+/***
+ * This pass annotates Bufferize nodes with the streamify nodes the reference stream is connected to.
+ * We currently do not support nested bufferize nodes.
+ */
+
+pub struct EliminateStreamify {
+    input_channel_to_output_channel: HashMap<ChannelID, Vec<ChannelID>>,
+    bufferize_token_output_to_streamify_input: HashMap<ChannelID, Vec<ChannelID>>, // Contains all channels that can contain tokens produced by a bufferize node
+    bufferize_token_outputs: HashSet<ChannelID>, // Contains all bufferize node token channels. 
+}
+
+impl EliminateStreamify {
+    pub fn annotate_bufferize(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
+        let mut annotate_bufferize = EliminateStreamify {
+            input_channel_to_output_channel: HashMap::new(),
+            bufferize_token_output_to_streamify_input: HashMap::new(),
+            bufferize_token_outputs: HashSet::new(),
+        };
+
+        // Build Input->Output map and Bufferize Token Output set
+        nodes.iter().for_each(|node| {
+            node.accept(&mut annotate_bufferize);
+        });
+ 
+        // Build Bufferize Output -> Streamify Output map
+        for token_output in annotate_bufferize.bufferize_token_outputs.iter() {
+            let mut queue = vec![token_output.clone()];
+            let mut visited = HashSet::new();
+            while !queue.is_empty() {
+                let current = queue.pop().unwrap();
+                if visited.contains(&current) {
+                    continue;
+                }
+                visited.insert(current.clone());
+                
+
+                if let Some(outputs) = annotate_bufferize.input_channel_to_output_channel.get(&current) {
+                    // annotate_bufferize.channels_containing_bufferize_output_tokens.entry(token_output.clone()).and_modify(|v| v.append(&mut outputs.clone()));
+                    for output in outputs.iter() {
+                        queue.push(output.clone());
+                    }
+                } else {
+                    annotate_bufferize.bufferize_token_output_to_streamify_input.entry(token_output.clone()).or_insert(vec![]).append(&mut vec![current.clone()]);
+                    // This node does not forward the reference stream. It must be a streamify node.
+                }
+            }
+        }
+
+        // Now we know all the streamify outputs associated with a bufferize token output.
+        // This information can be used to rewrite the bufferize nodes to include the streamify nodes.
+        // We assume that each streamify node is fed by exactly one bufferize node.
+        // One bufferize node can feed multiple streamify nodes though. Thats okay.
+        
+        let mut token_input_to_streamify_output = HashMap::<ChannelID, ChannelID>::new();
+
+        // Now we can remove all streamify nodes. Edit bufferize nodes to include channel ids from streamify nodes. 
+        let mut nodes: Vec<_> = nodes.into_iter().filter(|node| {
+            if let Some(s) = node.as_any().downcast_ref::<hop::hop::graph::nodes::Streamify>() {
+                token_input_to_streamify_output.insert(s.input.clone(), s.output.clone());
+                return false;
+            }
+            return true;
+        }).collect();
+
+        dbg!(&annotate_bufferize.bufferize_token_output_to_streamify_input);
+
+        // Rewrite bufferize nodes to include ChannelIDs from streamify nodes.
+        let nodes = nodes.into_iter().map(|node| {
+            match node.as_any().downcast_ref::<hop::hop::graph::nodes::Bufferize>() {
+                Some(bufferize) => {
+                    Box::new(Bufferize {
+                        data_input: bufferize.data_input.clone(),
+                        token_output: bufferize.token_output.clone(),
+                        data_outputs: annotate_bufferize
+                            .bufferize_token_output_to_streamify_input
+                            .get(&bufferize.token_output)
+                            .unwrap().iter()
+                            .map(|c| token_input_to_streamify_output.get(c).unwrap())
+                            .cloned().collect(),
+                        token_requests: annotate_bufferize.bufferize_token_output_to_streamify_input.get(&bufferize.token_output).unwrap().clone(),
+                        rank: bufferize.rank,
+                        size: bufferize.size,
+                    })
+                }
+                None => node,
+            }
+        }).collect();
+        nodes
+    }
+}
+
+impl NodeVisitor for EliminateStreamify{
+    fn visit_accum(&mut self, node: &hop::hop::graph::nodes::Accum) {
+        return; // Accum should not handle reference streams.
+    }
+
+    fn visit_bufferize(&mut self, node: &hop::hop::graph::nodes::Bufferize) {
+        self.bufferize_token_outputs.insert(node.token_output.clone());
+    }
+
+    fn visit_enumerate(&mut self, node: &hop::hop::graph::nodes::Enumerate) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output[0].clone()]);
+    }
+
+    fn visit_flatmap(&mut self, node: &hop::hop::graph::nodes::FlatMap) {
+        return; // FlatMap should not handle reference streams.
+    }
+
+    fn visit_flatten(&mut self, node: &hop::hop::graph::nodes::Flatten) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_fnblock(&mut self, node: &hop::hop::graph::nodes::FnBlock) {
+        panic!("Not implemented yet.")
+    }
+
+    fn visit_map(&mut self, node: &hop::hop::graph::nodes::Map) {
+        return; // Map should not handle reference streams.
+    }
+
+    fn visit_partition(&mut self, node: &hop::hop::graph::nodes::Partition) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+    }
+
+    fn visit_promote(&mut self, node: &hop::hop::graph::nodes::Promote) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_reassemble(&mut self, node: &hop::hop::graph::nodes::Reassemble) {
+        for input in node.inputs.iter() {
+            self.input_channel_to_output_channel.insert(input.clone(), vec![node.output.clone()]);
+        }
+    }
+
+    fn visit_repeat(&mut self, node: &hop::hop::graph::nodes::Repeat) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_reshape(&mut self, node: &hop::hop::graph::nodes::Reshape) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_scan(&mut self, node: &hop::hop::graph::nodes::Scan) {
+        panic!("Not implemented yet. Should scan be able to handle reference streams?")
+    }
+
+    fn visit_streamify(&mut self, node: &hop::hop::graph::nodes::Streamify) {
+        return; // Don't map anything here, since output is not a reference stream.
+    }
+
+    fn visit_unzip(&mut self, node: &hop::hop::graph::nodes::Unzip) {
+        panic!("Pass should run after Eliminate pass. No Unzip nodes should be present.")
+    }
+
+    fn visit_zip(&mut self, node: &hop::hop::graph::nodes::Zip) {
+        panic!("Pass should run after Eliminate pass. No Zip nodes should be present.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hop::hop::graph::nodes::{Bufferize, Partition, Repeat, Streamify};
+
+    #[test]
+    fn test_simple_annotation() {
+        let cids = (0..3).map(|_| ChannelID::new()).collect::<Vec<ChannelID>>();
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(Bufferize::new(cids[0].clone(), cids[1].clone(), 0)),
+            Box::new(Streamify::new(cids[1].clone(), cids[2].clone())),
+        ];
+
+        let annotated_nodes = EliminateStreamify::annotate_bufferize(nodes);
+        assert!(annotated_nodes.len() == 1);
+        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[0] == cids[2]);
+        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[0] == cids[1]);
+    }
+
+    #[test]
+    fn test_annotation_with_repeat() {
+        let cids = (0..5).map(|_| ChannelID::new()).collect::<Vec<ChannelID>>();
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(Bufferize::new(cids[0].clone(), cids[1].clone(), 0)),
+            Box::new(Repeat::new(cids[1].clone(), cids[4].clone(), cids[2].clone())),
+            Box::new(Streamify::new(cids[2].clone(), cids[3].clone())),
+        ];
+
+        let annotated_nodes = EliminateStreamify::annotate_bufferize(nodes);
+        assert!(annotated_nodes.len() == 2);
+        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[0] == cids[3]);
+        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[0] == cids[2]);
+    }
+
+    #[test]
+    fn test_annotation_with_partition() {
+        let cids = (0..7).map(|_| ChannelID::new()).collect::<Vec<ChannelID>>();
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(Bufferize::new(cids[0].clone(), cids[1].clone(), 0)),
+            Box::new(Partition::new(cids[1].clone(), cids[6].clone(), vec![cids[2].clone(), cids[3].clone()], 1)),
+            Box::new(Streamify::new(cids[2].clone(), cids[4].clone())),
+            Box::new(Streamify::new(cids[3].clone(), cids[5].clone())),
+        ];
+
+        let annotated_nodes = EliminateStreamify::annotate_bufferize(nodes);
+        assert!(annotated_nodes.len() == 2);
+        
+        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[0] == cids[5]);
+        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[1] == cids[4]);
+        
+        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[0] == cids[3]);
+        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[1] == cids[2]);
+
+        dbg!(annotated_nodes);
+    }
+}

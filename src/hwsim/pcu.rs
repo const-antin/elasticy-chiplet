@@ -4,6 +4,8 @@ use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_mac
 
 use crate::hwsim::{alu::{ALUHwConfig, ALURtConfig}, pipeline_stage::PipelineStage, scalar::Scalar};
 
+use super::types::ScalarVec;
+
 #[derive(Clone, Debug)]
 pub struct HwConfig {
     pub alu_configs: Vec<ALUHwConfig>, // alu_configs[row]
@@ -36,21 +38,12 @@ pub struct RtConfig {
     pub hold_until_stop: Option<PCUAccumConfig> 
 }
 
+type PCUData = ScalarVec;
+
 pub struct PCURuntimeData {
     pipeline_stages: Vec<PipelineStage>,
     input: Vec<Receiver<PCUData>>,
     output: Vec<Sender<PCUData>>
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PCUData {
-    pub data: Vec<Scalar>
-}
-
-impl DAMType for PCUData {
-    fn dam_size(&self) -> usize {
-        std::mem::size_of_val(&self.data)
-    }
 }
 
 #[context_macro]

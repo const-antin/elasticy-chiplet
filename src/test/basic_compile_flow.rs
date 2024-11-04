@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{GeneratorContext, PrinterContext}};
-    use crate::hwsim::{eliminate::EliminateZips, hop_lower::Lowered, pcu::PCUData, scalar::Scalar};
+    use crate::hwsim::{passes::{eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
     use hop::{hop::{function::{Function, Operation, Value}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
 
     #[test]
@@ -17,10 +17,11 @@ mod tests {
         dbg!(&receiver_ids);
         dbg!(&lowered.pcus.iter().map(|p| (p.hw_config.clone(), p.rt_config.clone())).collect::<Vec<_>>());
 
+
         for i in 0..2 {
             let gen = GeneratorContext::new(
                 || {
-                    (0..10).map(|x| PCUData {
+                    (0..10).map(|x| ScalarVec {
                         data: vec![Scalar::I32(x)],
                     })
                 },

@@ -1,3 +1,4 @@
+use core::panic;
 use std::collections::{HashMap, HashSet};
 
 use dam::channel::{ChannelID, Receiver, Sender};
@@ -7,17 +8,20 @@ use hop::hop::graph::node_visitor::NodeVisitor;
 use hop::hop::graph::nodes::*;
 
 use crate::hwsim::alu::{ALUHwConfig, ALUOp, ALURtConfig, ALUInput};
-use crate::hwsim::pcu::{PCUAccumConfig, PCUData};
-use crate::hwsim::{pcu, pmu};
+use crate::hwsim::pcu::PCUAccumConfig;
+use crate::hwsim::pcu;
 use crate::hwsim::scalar::Scalar;
+
+use super::super::primitive_pmu::{self, PrimitivePMU, PrimitivePMUHwConfig};
+use super::super::types::ScalarVec;
 
 // 1. Idea: Build all Channels <of type Value> and then instantiate the nodes later. 
 pub struct Lowered {
-    senders: HashMap<ChannelID, Sender<PCUData>>, // Note: The ChannelID is not Sender.ChannelID, but the ChannelID of the channel in the IR
-    receivers: HashMap<ChannelID, Receiver<PCUData>>,  // Note: The ChannelID is not Receiver.ChannelID, but the ChannelID of the channel in the IR
+    senders: HashMap<ChannelID, Sender<ScalarVec>>, // Note: The ChannelID is not Sender.ChannelID, but the ChannelID of the channel in the IR
+    receivers: HashMap<ChannelID, Receiver<ScalarVec>>,  // Note: The ChannelID is not Receiver.ChannelID, but the ChannelID of the channel in the IR
     
     pub pcus: Vec<pcu::PCU>,
-    pub pmus: Vec<pmu::PMU>
+    pub pmus: Vec<primitive_pmu::PrimitivePMU>
 }
 
 impl NodeVisitor for Lowered {
@@ -57,7 +61,7 @@ impl NodeVisitor for Lowered {
                 init: match accum.init_accum[0] {
                     Value::Int(x) => Scalar::I32(x),
                     Value::Float(x) => Scalar::FP32(x),
-                    Value::UInt(x) => panic!("We don't support unsigned integers yet"),
+                    Value::UInt(_) => panic!("We don't support unsigned integers yet"),
                     
                 },
                 rank: accum.rank,
@@ -68,7 +72,25 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_bufferize(&mut self, node: &Bufferize) {
-        todo!("We need to implement this. This is a very important node.")
+        let primitive_pmu_hw = PrimitivePMUHwConfig {
+            storage_num_values: 0,
+            input_simd: 1,
+            output_simd: 1,
+            num_outputs: node.data_outputs.len(),
+        };
+
+        let primitive_pmu_rt = primitive_pmu::PrimitivePMURtConfig {
+            stop_token: node.rank,
+        };
+
+        let data_input = self.receivers.remove(&node.data_input).unwrap();
+        let token_output = self.senders.remove(&node.token_output).unwrap();
+
+        let token_requests = node.token_requests.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
+        let data_outputs = node.data_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
+
+        let pmu = PrimitivePMU::new(primitive_pmu_hw, primitive_pmu_rt, data_input, token_output, token_requests, data_outputs);
+        self.pmus.push(pmu);
     }
     
     fn visit_enumerate(&mut self, node: &Enumerate) {
@@ -175,7 +197,6 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_repeat(&mut self, node: &Repeat) {
-        
         todo!("")
         // Implement this in a switch node, I think
     }
@@ -188,16 +209,13 @@ impl NodeVisitor for Lowered {
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
     
-    fn visit_unzip(&mut self, node: &Unzip) { panic!("Unzip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
-    fn visit_zip(&mut self, node: &Zip) { panic!("Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
-    
-    fn visit_streamify(&mut self, node: &Streamify) {
-        todo!()
-    }
+    fn visit_streamify(&mut self, _: &Streamify) { panic!("Streamify nodes should not be present in the graph. The pass eliminate_streamify should have removed them.");}
+    fn visit_unzip(&mut self, _: &Unzip)         { panic!(    "Unzip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
+    fn visit_zip(&mut self, _: &Zip)             { panic!(      "Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
 }
 
 impl Lowered {
-    pub fn new(nodes: Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (Self, HashMap<ChannelID, Sender<PCUData>>, HashMap<ChannelID, Receiver<PCUData>>) {
+    pub fn new(nodes: Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (Self, HashMap<ChannelID, Sender<ScalarVec>>, HashMap<ChannelID, Receiver<ScalarVec>>) {
         
         // Construct all channels.
         let (mut senders, mut receivers) = Lowered::init_channels(&nodes, pgm);
@@ -225,7 +243,7 @@ impl Lowered {
     }
 
     // Returns input channels and output channels.
-    fn init_channels(nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (HashMap<ChannelID, Sender<PCUData>>, HashMap<ChannelID, Receiver<PCUData>>) {
+    fn init_channels(nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (HashMap<ChannelID, Sender<ScalarVec>>, HashMap<ChannelID, Receiver<ScalarVec>>) {
         let mut channels = HashSet::new();
         nodes.iter().for_each(|n| {
             let inputs = n.get_inputs();
