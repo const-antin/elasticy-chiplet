@@ -39,7 +39,7 @@ pub struct RtConfig {
     pub hold_until_stop: Vec<Option<PCUAccumConfig>>
 }
 
-type PCUData = ScalarVec;
+pub(crate) type PCUData = ScalarVec;
 
 pub struct PCURuntimeData {
     pipeline_stages: Vec<PipelineStage>,

@@ -123,10 +123,11 @@ mod tests {
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
             // hold_until_stop: None,
-            hold_until_stop: Some(PCUAccumConfig {
+            hold_until_stop: vec![None, Some(PCUAccumConfig {
                 init: Scalar::FP32(0.0),
                 rank: 1,
-            }),
+            })],
+            repeat_configs: vec![None, None],
         };
 
         let (o0, rcv) = parent.bounded(CHAN_SIZE);
