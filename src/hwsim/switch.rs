@@ -286,7 +286,7 @@ mod tests {
 
         fn delay_fn(_: usize, _: usize) -> usize { SWITCH_DELAY }
 
-        let hwConfig = HwConfig {
+        let hw_config = HwConfig {
             simd: 1,
             datatype_width: Scalar::I32(0).width(),
             num_inputs: 1,
@@ -295,12 +295,12 @@ mod tests {
             delay: delay_fn,
         };
 
-        let rtConfig = RtConfig {
+        let rt_config = RtConfig {
             routing_table: [(0,vec![0,1])].into_iter().collect(),
         };
 
         let switch = Switch::new(
-            hwConfig, rtConfig, 
+            hw_config, rt_config, 
             vec![input],
             vec![output0, output1]
         );

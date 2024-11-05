@@ -45,7 +45,7 @@ mod tests {
             buffer_behavior,
             init_buffer_paths,
         };
-        let mut PMU = PMU::new(config.clone());
+        let mut pmu = PMU::new(config.clone());
 
         let read_bundle = ReadCntBundle {
             replay_req: rd_addr_recv,
@@ -53,9 +53,9 @@ mod tests {
             bandwidth: 1,
         };
 
-        PMU.add_read_cnt(read_bundle);
+        pmu.add_read_cnt(read_bundle);
 
-        PMU.add_repeat(vec![
+        pmu.add_repeat(vec![
             RepeatConfig {
                 rank: 0,
                 repetitions: 1,
@@ -69,7 +69,7 @@ mod tests {
                 repetitions: 4,
             },
         ]);
-        parent.add_child(PMU);
+        parent.add_child(pmu);
         parent.add_child(request_gen);
 
         parent.add_child(PrinterContext::new(rd_data_recv));
@@ -115,7 +115,7 @@ mod tests {
             buffer_behavior,
             init_buffer_paths,
         };
-        let mut PMU = PMU::new(config.clone());
+        let mut pmu = PMU::new(config.clone());
 
         let read_bundle = ReadCntBundle {
             replay_req: rd_addr_recv,
@@ -123,12 +123,12 @@ mod tests {
             bandwidth: 1,
         };
 
-        PMU.add_read_cnt(read_bundle);
-        PMU.add_split(vec![SplitConfig {
+        pmu.add_read_cnt(read_bundle);
+        pmu.add_split(vec![SplitConfig {
             rank: 0,
             chunk_size: 2,
         }]);
-        parent.add_child(PMU);
+        parent.add_child(pmu);
         parent.add_child(request_gen);
 
         parent.add_child(PrinterContext::new(rd_data_recv));
@@ -179,7 +179,7 @@ mod tests {
             buffer_behavior,
             init_buffer_paths,
         };
-        let mut PMU = PMU::new(config);
+        let mut pmu = PMU::new(config);
         let (rd_addr_send, rd_addr_recv) = parent.bounded(CHAN_SIZE);
         let (rd_data_send, rd_data_recv) = parent.bounded(CHAN_SIZE);
         let read_bundle = ReadCntBundle {
@@ -204,9 +204,9 @@ mod tests {
         );
         let print_data = PrinterContext::new(rd_data_recv);
         let print_data_1 = PrinterContext::new(rd_data_recv_1);
-        PMU.add_read_cnt(read_bundle);
-        PMU.add_read_cnt(read_bundle_1);
-        parent.add_child(PMU);
+        pmu.add_read_cnt(read_bundle);
+        pmu.add_read_cnt(read_bundle_1);
+        parent.add_child(pmu);
         parent.add_child(request_gen);
         parent.add_child(request_gen_1);
         parent.add_child(print_data);
@@ -239,7 +239,7 @@ mod tests {
             buffer_behavior,
             init_buffer_paths: HashMap::<BuffId, String>::new(),
         };
-        let mut PMU = PMU::new(config);
+        let mut pmu = PMU::new(config);
         let (fill_data_send, fill_data_recv) = parent.bounded(CHAN_SIZE);
         let (gen_buff_id_send, gen_buff_id_recv) = parent.bounded(CHAN_SIZE);
         let (read_data_send, read_data_recv) = parent.bounded(CHAN_SIZE);
@@ -250,7 +250,7 @@ mod tests {
             bandwidth: 1,
             preserve: false,
         };
-        PMU.add_fill_cnt(fill_bundle);
+        pmu.add_fill_cnt(fill_bundle);
         let data_gen = GeneratorContext::new(
             move || {
                 [
@@ -280,9 +280,9 @@ mod tests {
             gen_data: vec![read_data_send],
             bandwidth: 1,
         };
-        PMU.add_read_cnt(read_bundle);
+        pmu.add_read_cnt(read_bundle);
         let print_data = PrinterContext::new(read_data_recv);
-        parent.add_child(PMU);
+        parent.add_child(pmu);
         parent.add_child(data_gen);
         parent.add_child(print_data);
 

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dam::{channel::utils::{EventTime, Peekable}, context::{self, Context}, dam_macros::context_macro, structures::{ContextView, Time, TimeView}};
+use dam::{channel::utils::{EventTime, Peekable}, context::Context, dam_macros::context_macro, structures::{ContextView, Time, TimeView}};
 
 use super::{buffstore::{BufferInfoElement, BufferStoreElement, Buffstore}, read_cnt_bundle::ReadCntBundle, repeat_config::RepeatConfig, split_config::SplitConfig};
 
@@ -16,12 +16,12 @@ pub(crate) struct ReadCntPipeline {
 }
 
 impl ReadCntPipeline {
-    pub fn new(counters: Vec<ReadCntBundle>, 
+    pub fn new(_counters: Vec<ReadCntBundle>, 
         buffer_info: Arc<Buffstore<BufferInfoElement>>,
         bufferstore: Arc<Buffstore<BufferStoreElement>>,
-        fill_cnt_view: Option<TimeView>,
-        repeats: Vec<RepeatConfig>,
-        splits: Vec<SplitConfig>) -> Self {
+        _fill_cnt_view: Option<TimeView>,
+        _repeats: Vec<RepeatConfig>,
+        _splits: Vec<SplitConfig>) -> Self {
         Self {
             counters: Vec::new(),
             buffer_info,

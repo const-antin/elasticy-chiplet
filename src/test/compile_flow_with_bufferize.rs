@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod tests {
-    use dam::{channel::ChannelID, simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
+    use dam::{channel::ChannelID, simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
     use crate::hwsim::{passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
-    use hop::{hop::{bufferize, function::{Function, Operation, Value}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
+    use hop::{hop::{function::{Function, Operation, Value}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
 
     struct BufferizeProgramIO {
         pub repeat_input: ChannelID,

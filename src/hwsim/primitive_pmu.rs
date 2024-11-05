@@ -45,7 +45,7 @@ impl PrimitivePMU {
         data_request: Vec<Receiver<ScalarVec>>,
         data_send: Vec<Sender<ScalarVec>>) -> PrimitivePMU {
 
-        let mut pmu = PrimitivePMU {
+        let pmu = PrimitivePMU {
             rt_data: PrimitivePMURtData {
                 storage: vec![Scalar::I32(0); hw_config.storage_num_values],
                 current_storage_idx: 0,
@@ -90,7 +90,7 @@ impl PrimitivePMU {
     fn data_available<T: DAMType>(&self, r: &Receiver<T>) -> Result<bool, ()> {
         match r.peek() {
             dam::channel::PeekResult::Something(channel_element) => return Ok(channel_element.time <= self.time.tick()),
-            dam::channel::PeekResult::Nothing(time) => return Ok(false),
+            dam::channel::PeekResult::Nothing(_) => return Ok(false),
             dam::channel::PeekResult::Closed => Err(()),
         } 
     }

@@ -1,10 +1,3 @@
-use super::fill_cnt_pipeline::BuffId;
-
-#[derive(Debug, Clone, Copy)]
-pub enum ScalarRef {
-    Buffer(BuffId),
-}
-
 #[macro_export]
 macro_rules! scalar_ref {
     (Buffer;$id:expr) => {

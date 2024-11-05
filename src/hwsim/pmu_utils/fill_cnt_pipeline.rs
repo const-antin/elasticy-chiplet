@@ -33,7 +33,7 @@ pub(crate) struct FillCntPipeline {
 }
 
 impl FillCntPipeline {
-    pub fn new(counters: Vec<FillCntBundle>, buffer_info: Arc<Buffstore<BufferInfoElement>>, bufferstore: Arc<Buffstore<BufferStoreElement>>) -> Self {
+    pub fn new(_counters: Vec<FillCntBundle>, buffer_info: Arc<Buffstore<BufferInfoElement>>, bufferstore: Arc<Buffstore<BufferStoreElement>>) -> Self {
         Self {
             counters: Vec::new(),
             buffer_info,

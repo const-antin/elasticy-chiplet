@@ -2,7 +2,7 @@
 mod tests {
     use crate::hwsim::{
         alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig},
-        pcu::{HwConfig, PCUAccumConfig, PCUData, RtConfig, PCU},
+        pcu::{HwConfig, PCUAccumConfig, RtConfig, PCU},
         pmu::{PMU, PMUConfig},
         pmu_utils::{
         read_cnt_bundle::ReadCntBundle,
@@ -12,7 +12,7 @@ mod tests {
         },
         scalar::Scalar,
     };
-    use crate::{scalar_ref, scalar_val};
+    use crate::scalar_ref;
     use dam::{
         simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions},
         utility_contexts::{GeneratorContext, PrinterContext},
@@ -59,7 +59,7 @@ mod tests {
             buffer_behavior,
             init_buffer_paths,
         };
-        let mut PMU = PMU::new(config);
+        let mut pmu = PMU::new(config);
         let (rd_addr_send, rd_addr_recv) = parent.bounded(CHAN_SIZE);
         let (rd_data_send, rd_data_recv) = parent.bounded(CHAN_SIZE);
         let read_bundle = ReadCntBundle {
@@ -84,9 +84,9 @@ mod tests {
             move || [scalar_ref!(Buffer;0)].into_iter(),
             rd_addr_send_1,
         );
-        PMU.add_read_cnt(read_bundle);
-        PMU.add_read_cnt(read_bundle_1);
-        parent.add_child(PMU);
+        pmu.add_read_cnt(read_bundle);
+        pmu.add_read_cnt(read_bundle_1);
+        parent.add_child(pmu);
         parent.add_child(request_gen);
         parent.add_child(request_gen_1);
 

@@ -147,8 +147,6 @@ impl PCU {
             return 1;
         }
 
-        let mut cycles = 1;
-
         let st = PCU::get_stop_token(&stage_input);
 
         if let Some(st_config) = self.rt_config.hold_until_stop[stage].clone() {
@@ -441,7 +439,7 @@ mod tests {
         })).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }));
 
 
-        let rcv_gen = (32..33).into_iter().map(|x| {
+        let _rcv_gen = (32..33).into_iter().map(|x| {
             PCUData { data: vec![Scalar::I32(x)] }
         })
         .chain((32..33).into_iter().map(|x| {
@@ -472,7 +470,7 @@ mod tests {
         println!("{:?}", executed.dump_failures());
         assert!(executed.passed());
         let NUM_ELEMENTS = 6;
-        // assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 2 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64 + ALUOp::MUL_I32.delay() as u64);
+        assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 3 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64 + ALUOp::MUL_I32.delay() as u64);
     }
     
 

@@ -2,9 +2,7 @@
 use std::{collections::{HashMap, HashSet}, fs::File, io::{BufRead, BufReader}, sync::Arc};
 
 use dam::{
-    channel::{
-        ChannelID,
-    },
+    channel::ChannelID,
     dam_macros::context_macro,
     context::{self, Context, ContextSummary, ProxyContext},
     logging::{copy_log, initialize_log},
@@ -153,7 +151,7 @@ impl PMU {
             configuration.buffer_capacity,
             configuration.buffer_behavior,
         ));
-        let mut PMU = PMU {
+        let mut pmu = PMU {
             configuration,
             read_cnt_chain: ReadCntPipeline::new(
                 Vec::new(),
@@ -175,8 +173,8 @@ impl PMU {
             context_info: Default::default(),
         };
 
-        PMU.read_cnt_chain.fill_cnt_view = Some(PMU.fill_cnt_chain.view());
-        PMU
+        pmu.read_cnt_chain.fill_cnt_view = Some(pmu.fill_cnt_chain.view());
+        pmu
     }
 
     pub fn add_fill_cnt(&mut self, counter: FillCntBundle) {

@@ -1,4 +1,4 @@
-use dam::types::{DAMType, StaticallySized};
+use dam::types::DAMType;
 
 #[derive(PartialEq, Debug, Clone, Copy)]
 pub enum Scalar {
