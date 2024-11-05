@@ -99,10 +99,10 @@ impl PCU {
 
     // Returns the elapsed cycles for the given input
     fn iterate(&mut self, input: &Vec<Vec<Scalar>>, time: Time) -> usize {
-        self.iterate_stage(input.clone(), time, 0)
+        self.iterate_stage(input, time, 0)
     }
 
-    fn iterate_stage(&mut self, input: Vec<Vec<Scalar>>, time: Time, stage: usize) -> usize {
+    fn iterate_stage(&mut self, input: &Vec<Vec<Scalar>>, time: Time, stage: usize) -> usize {
         if stage >= self.rt_data.pipeline_stages.len() {
             let data_out = input;
             dbg!(&data_out);
@@ -131,7 +131,7 @@ impl PCU {
             if st_config.rank == st.unwrap() { // Output the result of the accumulator, re-init the data in this stage.
                 let input = self.rt_data.pipeline_stages[stage].data.clone();
                 for i in 0..self.rt_config.repeat_configs[stage] {
-                    cycles = self.iterate_stage(input.clone(),  time + i as u64 + self.rt_data.pipeline_stages[stage].get_delay() as u64, stage+1);
+                    cycles = self.iterate_stage(&input,  time + i as u64 + self.rt_data.pipeline_stages[stage].get_delay() as u64, stage+1);
                 }
                 self.rt_data.pipeline_stages[stage].data.iter_mut().for_each(|data| {
                     data.fill(st_config.init.clone());
@@ -142,7 +142,7 @@ impl PCU {
             if st.unwrap() > st_config.rank { // Pass the reduced version of this stop token.
                 let input = vec![vec![Scalar::StopToken(st.unwrap() - st_config.rank)]; self.hw_config.num_simd_lanes];
                 for i in 0..self.rt_config.repeat_configs[stage] {
-                    cycles = self.iterate_stage(input.clone(), time + self.rt_data.pipeline_stages[stage].get_delay() as u64 + i as u64, stage+1);
+                    cycles = self.iterate_stage(&input, time + self.rt_data.pipeline_stages[stage].get_delay() as u64 + i as u64, stage+1);
                 }
                 return cycles * self.rt_config.repeat_configs[stage];
             }
@@ -155,7 +155,7 @@ impl PCU {
         if st.is_some() {
             // We're not in accumulation mode, so just pass the stop token through 
             for i in 0..self.rt_config.repeat_configs[stage] {
-                cycles = self.iterate_stage(input.clone(), time + i as u64 + self.rt_data.pipeline_stages[stage].get_delay(), stage+1);
+                cycles = self.iterate_stage(input, time + i as u64 + self.rt_data.pipeline_stages[stage].get_delay(), stage+1);
             }
             return self.rt_config.repeat_configs[stage] * cycles;
         }
@@ -164,7 +164,7 @@ impl PCU {
         let data = data.clone();
         for i in 0..self.rt_config.repeat_configs[stage] {
             // I need to handle the stop token stuff here, now
-            cycles = self.iterate_stage(data.clone(), t_fin + i as u64, stage+1);
+            cycles = self.iterate_stage(&data, t_fin + i as u64, stage+1);
         }
 
         return cycles * self.rt_config.repeat_configs[stage];
