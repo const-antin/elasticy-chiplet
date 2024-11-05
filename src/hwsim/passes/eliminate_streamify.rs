@@ -15,7 +15,7 @@ pub struct EliminateStreamify {
 }
 
 impl EliminateStreamify {
-    pub fn annotate_bufferize(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
+    pub fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
         let mut annotate_bufferize = EliminateStreamify {
             input_channel_to_output_channel: HashMap::new(),
             bufferize_token_output_to_streamify_input: HashMap::new(),
@@ -175,7 +175,7 @@ mod tests {
             Box::new(Streamify::new(cids[1].clone(), cids[2].clone())),
         ];
 
-        let annotated_nodes = EliminateStreamify::annotate_bufferize(nodes);
+        let annotated_nodes = EliminateStreamify::run(nodes);
         assert!(annotated_nodes.len() == 1);
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[0] == cids[2]);
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[0] == cids[1]);
@@ -190,7 +190,7 @@ mod tests {
             Box::new(Streamify::new(cids[2].clone(), cids[3].clone())),
         ];
 
-        let annotated_nodes = EliminateStreamify::annotate_bufferize(nodes);
+        let annotated_nodes = EliminateStreamify::run(nodes);
         assert!(annotated_nodes.len() == 2);
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[0] == cids[3]);
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[0] == cids[2]);
@@ -206,7 +206,7 @@ mod tests {
             Box::new(Streamify::new(cids[3].clone(), cids[5].clone())),
         ];
 
-        let annotated_nodes = EliminateStreamify::annotate_bufferize(nodes);
+        let annotated_nodes = EliminateStreamify::run(nodes);
         assert!(annotated_nodes.len() == 2);
         
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[0] == cids[5]);
