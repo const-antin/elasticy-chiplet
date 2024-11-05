@@ -28,6 +28,7 @@ impl PipelineStage {
 
     // TODO: All values move in lockstep. Values that are not computed on are simply forwarded.
     pub fn iterate(&mut self, prev_stage: &Vec<Vec<Scalar>>, time: Time) -> (&Vec<Vec<Scalar>>, Time) {
+
         let mut next_data = vec![vec![Scalar::I32(0); self.simd]; self.num_register_sets];
 
         for i in 0..prev_stage.len() {

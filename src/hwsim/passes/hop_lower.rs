@@ -57,7 +57,7 @@ impl NodeVisitor for Lowered {
                 }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
-            hold_until_stop: Some(PCUAccumConfig {
+            hold_until_stop: vec![Some(PCUAccumConfig {
                 init: match accum.init_accum[0] {
                     Value::Int(x) => Scalar::I32(x),
                     Value::Float(x) => Scalar::FP32(x),
@@ -65,7 +65,8 @@ impl NodeVisitor for Lowered {
                     
                 },
                 rank: accum.rank,
-            }),
+            })],
+            repeat_configs: todo!(),
         };
     
         todo!("We need to implement this. This is a very important node.")
@@ -113,7 +114,8 @@ impl NodeVisitor for Lowered {
                 target: 1}],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0, 1]),
-            hold_until_stop: None,
+            hold_until_stop: vec![None],
+            repeat_configs: vec![1],
         };
 
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
@@ -173,7 +175,8 @@ impl NodeVisitor for Lowered {
             }],
             dequeue_from_inputs: (0..function.n_inputs).collect::<HashSet<_>>(),
             enqueue_to_outputs: (0..function.n_outputs).collect::<HashSet<_>>(),
-            hold_until_stop: None,
+            hold_until_stop: vec![None],
+            repeat_configs: vec![1],
         };
 
         dbg!(&self.receivers.iter().map(|(k, v)| k).collect::<Vec<_>>());
