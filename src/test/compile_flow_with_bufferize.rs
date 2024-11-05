@@ -1,11 +1,16 @@
 #[cfg(test)]
 mod tests {
-    use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
-    use crate::hwsim::{passes::{eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
-    use hop::{hop::{function::{Function, Operation, Value}, graph::program_graph::ProgramGraph}, primitives::elem::Elem};
+    use dam::{channel::ChannelID, simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
+    use crate::hwsim::{passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
+    use hop::{hop::{bufferize, function::{Function, Operation, Value}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
 
-    #[test]
-    fn hop_lower_test() {
+    struct BufferizeProgramIO {
+        pub repeat_input: ChannelID,
+        pub data_input: ChannelID,
+        pub data_output: ChannelID,
+    }
+
+    fn build_bufferize_program() -> (Vec<Box<dyn Node>>, BufferizeProgramIO) {
         /* Build hop Program */
         let mut ctx = ProgramBuilder::default();
         let mut pgm = ProgramGraph::new();
@@ -22,6 +27,12 @@ mod tests {
         let (out_c, in_d) = ctx.unbounded();
         let (out_d, in_e) = ctx.unbounded();
         let (out_e, _) = ctx.unbounded();
+
+        let io = BufferizeProgramIO {
+            repeat_input: gen_rpt.id().clone(),
+            data_input: gen_a.id().clone(),
+            data_output: out_e.id().clone(),
+        };
 
         ctx.add_child(GeneratorContext::new( || {
                 (0..10)
@@ -51,40 +62,72 @@ mod tests {
             ]
         };
 
-        let _buffer_node = pgm.add_bufferize_node(in_b, out_b, 0usize);
+        let _buffer_node = pgm.add_bufferize_node(in_b, out_b, 1usize);
         let _repeat_node = pgm.add_repeat_node(in_c, in_rpt, out_c);
         let _streamify_node = pgm.add_streamify_node(in_d, out_d);
-        let _accumulate_node = pgm.add_accum_node::<usize>(in_e, out_e, add, init, 0usize);
+        let _accumulate_node = pgm.add_accum_node::<usize>(in_e, out_e, add, init, 1usize);
 
         /* Start compilation process */
-        let nodes = pgm.nodes;
+        (pgm.nodes, io)
+    }
+
+    #[test]
+    fn lower_with_bufferize_test() {
+        let (nodes, io) = build_bufferize_program();
+
         let nodes = EliminateZips::run(nodes);
+        let nodes = EliminateStreamify::run(nodes);
 
         /* Simulate lowered program */
+        let mut ctx = ProgramBuilder::default();
 
-        let (lowered, senders, receivers) = Lowered::new(nodes, &mut ctx);
+        let (lowered, mut senders, mut receivers) = Lowered::new(nodes, &mut ctx);
 
-        assert!(senders.len() == 1);
-        assert!(receivers.len() == 1);
+        assert_eq!(senders.len(), 2);
+        assert_eq!(receivers.len(), 1);
 
-        let sender = senders.into_iter().next().unwrap().1;
-        let receiver = receivers.into_iter().next().unwrap().1;
+        let sender_num = senders.remove(&io.data_input).unwrap();
+        let sender_rpt = senders.remove(&io.repeat_input).unwrap();
+        let receiver = receivers.remove(&io.data_output).unwrap();
 
         let gen = GeneratorContext::new(
             || {
                 (0..10).map(|x| ScalarVec {
                     data: vec![Scalar::I32(x)],
-                })
+                }).chain(std::iter::once(ScalarVec {
+                    data: vec![Scalar::StopToken(1)],
+                }).chain(std::iter::once(ScalarVec {
+                    data: vec![Scalar::StopToken(2)],
+                })))
             },
-            sender,
+            sender_num,
         );
         ctx.add_child(gen);
 
+        let gen_rpt = GeneratorContext::new(
+            || {
+                (3..4).map(|x| ScalarVec {
+                    data: vec![Scalar::I32(x)],
+                }).chain(std::iter::once(ScalarVec {
+                    data: vec![Scalar::StopToken(1)],
+                }).chain(std::iter::once(ScalarVec {
+                    data: vec![Scalar::StopToken(2)],
+                }))
+            )
+            },
+            sender_rpt,
+        );
+        ctx.add_child(gen_rpt);
+
+        
         let checker = CheckerContext::new(||{
-            [45, 45].iter().map(|x| ScalarVec {
+            [45, 45, 45].iter().map(|x| ScalarVec {
                 data: vec![Scalar::I32(*x)],
-            })
+            }).chain(std::iter::once(ScalarVec {
+                data: vec![Scalar::StopToken(1)],
+            }))
         }, receiver);
+        // let checker = PrinterContext::new(receiver);
         ctx.add_child(checker);
 
         for pcu in lowered.pcus {
@@ -96,9 +139,9 @@ mod tests {
         }
 
         let executed = ctx
-        .initialize(InitializationOptionsBuilder::default().build().unwrap())
-        .unwrap()
-        .run(RunOptions::default());
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
         executed.dump_failures();
         assert!(executed.passed());
 

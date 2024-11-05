@@ -26,7 +26,7 @@ pub struct PCUAccumConfig {
 #[derive(Clone, Debug)]
 pub struct RtConfig {
     pub alu_configs: Vec<ALURtConfig>, // alu_configs[row][column]
-    pub repeat_configs: Vec<usize>,
+    pub repeat_configs: Vec<Option<usize>>, // Selects ports from which the PCU will dequeue the repeat values.
     pub dequeue_from_inputs: HashSet<usize>, // The PCU only dequeues from input [register] when dequeue_from_inputs[register] == 1
     pub enqueue_to_outputs: HashSet<usize>, // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
     
@@ -95,17 +95,47 @@ impl PCU {
         // Verify hold and repeat configs
         assert_eq!(hw_alus.len(), rt_cfg.repeat_configs.len());
         assert_eq!(hw_alus.len(), rt_cfg.hold_until_stop.len());
+
+        if rt_cfg.repeat_configs.iter().any(|x| x.is_some()) {
+            assert_eq!(hw_cfg.num_simd_lanes, 1, "Repeat configs are only supported for SIMD lanes == 1");
+        }
     }
 
     // Returns the elapsed cycles for the given input
     fn iterate(&mut self, input: &Vec<Vec<Scalar>>, time: Time) -> usize {
-        self.iterate_stage(input, time, 0)
+        self.iterate_stage(input, input, time, 0)
     }
 
-    fn iterate_stage(&mut self, input: &Vec<Vec<Scalar>>, time: Time, stage: usize) -> usize {
+    fn get_repeat_count(&self, stage: usize, pcu_input: &Vec<Vec<Scalar>>) -> usize {
+        if self.rt_config.repeat_configs[stage].is_none() {
+            return 1;
+        }
+        match pcu_input[self.rt_config.repeat_configs[stage].unwrap()][0] {
+            Scalar::I32(x) => x as usize,
+            Scalar::StopToken(_) => 1,
+            _ => panic!("Unexpected value.")
+        }
+    }
+
+    fn call_next_stage_with_repeat(&mut self, stage_input: &Vec<Vec<Scalar>>, pcu_input: &Vec<Vec<Scalar>>, time: Time, stage: usize) -> usize {
+        let repeat_count = self.get_repeat_count(stage, pcu_input);
+        let mut cycles = 1;
+        for i in 0..repeat_count {
+            cycles = self.iterate_stage(stage_input, pcu_input, time + i as u64, stage+1);
+        }
+        cycles *= repeat_count;
+
+        if self.rt_config.repeat_configs[stage].is_some() && !stage_input[0][0].is_stop() {
+            let data = vec![vec![Scalar::StopToken(1)]; self.hw_config.num_simd_lanes];
+            self.iterate_stage(&data, pcu_input, time + repeat_count as u64, stage+1);
+            cycles += 1;
+        }
+        cycles
+    }
+    
+    fn iterate_stage(&mut self, stage_input: &Vec<Vec<Scalar>>, pcu_input: &Vec<Vec<Scalar>>, time: Time, stage: usize) -> usize {
         if stage >= self.rt_data.pipeline_stages.len() {
-            let data_out = input;
-            dbg!(&data_out);
+            let data_out = stage_input;
             self.rt_data.output
                 .iter()
                 .zip(data_out.iter())
@@ -113,38 +143,34 @@ impl PCU {
                 .filter(|(i, _)| {self.rt_config.enqueue_to_outputs.contains(i)})
                 .for_each(|(_, (output, data))| {
                     output.enqueue(&self.time, ChannelElement::new(time, PCUData { data: data.clone() })).unwrap()});
+
             return 1;
         }
 
         let mut cycles = 1;
 
-        let st = PCU::get_stop_token(&input);
+        let st = PCU::get_stop_token(&stage_input);
 
         if let Some(st_config) = self.rt_config.hold_until_stop[stage].clone() {
             // If this stage is used for accumulation, special handling for the stop tokens is required.
             
             if st.is_none() { // Pipeline swallows this token here
-                self.rt_data.pipeline_stages[stage].iterate(&input, time);
+                self.rt_data.pipeline_stages[stage].iterate(&stage_input, time);
                 return 1;
             }
 
             if st_config.rank == st.unwrap() { // Output the result of the accumulator, re-init the data in this stage.
                 let input = self.rt_data.pipeline_stages[stage].data.clone();
-                for i in 0..self.rt_config.repeat_configs[stage] {
-                    cycles = self.iterate_stage(&input,  time + i as u64 + self.rt_data.pipeline_stages[stage].get_delay() as u64, stage+1);
-                }
+                let rc = self.call_next_stage_with_repeat(&input, pcu_input, time + self.rt_data.pipeline_stages[stage].get_delay(), stage);
                 self.rt_data.pipeline_stages[stage].data.iter_mut().for_each(|data| {
                     data.fill(st_config.init.clone());
                 });
-                return cycles * self.rt_config.repeat_configs[stage];
+                return rc;
             }
 
             if st.unwrap() > st_config.rank { // Pass the reduced version of this stop token.
                 let input = vec![vec![Scalar::StopToken(st.unwrap() - st_config.rank)]; self.hw_config.num_simd_lanes];
-                for i in 0..self.rt_config.repeat_configs[stage] {
-                    cycles = self.iterate_stage(&input, time + self.rt_data.pipeline_stages[stage].get_delay() as u64 + i as u64, stage+1);
-                }
-                return cycles * self.rt_config.repeat_configs[stage];
+                return self.call_next_stage_with_repeat(&input, pcu_input, time + self.rt_data.pipeline_stages[stage].get_delay(), stage);
             }
 
             if st.unwrap() < st_config.rank { // Do nothing.
@@ -154,20 +180,16 @@ impl PCU {
 
         if st.is_some() {
             // We're not in accumulation mode, so just pass the stop token through 
-            for i in 0..self.rt_config.repeat_configs[stage] {
-                cycles = self.iterate_stage(input, time + i as u64 + self.rt_data.pipeline_stages[stage].get_delay(), stage+1);
-            }
-            return self.rt_config.repeat_configs[stage] * cycles;
+            // Increase stop token by one if we're using repeat. 
+            let repeat_incr = if self.rt_config.repeat_configs[stage].is_some() {1} else {0};
+            let stage_input = &vec![vec![Scalar::StopToken(st.unwrap() + repeat_incr)]; self.hw_config.num_simd_lanes];
+
+            return self.call_next_stage_with_repeat(stage_input, pcu_input, time + self.rt_data.pipeline_stages[stage].get_delay(), stage);
         }
 
-        let (data, t_fin) = self.rt_data.pipeline_stages[stage].iterate(&input, time);
+        let (data, t_fin) = self.rt_data.pipeline_stages[stage].iterate(&stage_input, time);
         let data = data.clone();
-        for i in 0..self.rt_config.repeat_configs[stage] {
-            // I need to handle the stop token stuff here, now
-            cycles = self.iterate_stage(&data, t_fin + i as u64, stage+1);
-        }
-
-        return cycles * self.rt_config.repeat_configs[stage];
+        return self.call_next_stage_with_repeat(&data, pcu_input, t_fin, stage);
     }
 
     fn get_stop_token(data: &Vec<Vec<Scalar>>) -> Option<usize> {
@@ -201,9 +223,10 @@ impl Context for PCU {
                 vec![
                     vec![Scalar::I32(0); self.hw_config.num_simd_lanes]; 
                 self.hw_config.num_vector_input_ports];
-
+            
             for input_sel in self.rt_config.dequeue_from_inputs.iter() {
                 let next = self.rt_data.input[*input_sel].dequeue(&self.time);
+                
                 match next {
                     Ok(data) => {
                         for simd_idx in 0..data.data.data.len() {
@@ -257,7 +280,7 @@ mod tests {
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
             hold_until_stop: vec![None],
-            repeat_configs: vec![1],
+            repeat_configs: vec![None],
         };
 
         let (snd0, i0) = parent.bounded(CHAN_SIZE);
@@ -324,7 +347,7 @@ mod tests {
             dequeue_from_inputs: vec![0].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
             hold_until_stop: vec![Some(super::PCUAccumConfig{init: Scalar::I32(0), rank: 1})],
-            repeat_configs: vec![1],
+            repeat_configs: vec![None],
         };
 
         let (snd0, i0) = parent.bounded(CHAN_SIZE);
@@ -394,7 +417,7 @@ mod tests {
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
             hold_until_stop: vec![None, Some(PCUAccumConfig { init: Scalar::I32(0), rank: 1 })],
-            repeat_configs: vec![1, 1],
+            repeat_configs: vec![None, None],
         };
 
         let (snd0, i0) = parent.bounded(CHAN_SIZE);

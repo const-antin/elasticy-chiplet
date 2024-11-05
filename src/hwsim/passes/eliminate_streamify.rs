@@ -67,8 +67,6 @@ impl EliminateStreamify {
             return true;
         }).collect();
 
-        dbg!(&annotate_bufferize.bufferize_token_output_to_streamify_input);
-
         // Rewrite bufferize nodes to include ChannelIDs from streamify nodes.
         let nodes = nodes.into_iter().map(|node| {
             match node.as_any().downcast_ref::<hop::hop::graph::nodes::Bufferize>() {
@@ -214,7 +212,5 @@ mod tests {
         
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[0] == cids[3]);
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[1] == cids[2]);
-
-        dbg!(annotated_nodes);
     }
 }

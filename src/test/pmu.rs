@@ -214,7 +214,7 @@ mod tests {
 
         let initialized = parent.initialize(Default::default()).unwrap();
         let summary = initialized.run(Default::default());
-        dbg!(summary.elapsed_cycles());
+        println!("{:?}", summary.elapsed_cycles());
     }
 
     #[test]
@@ -288,6 +288,6 @@ mod tests {
 
         let initialized = parent.initialize(Default::default()).unwrap();
         let summary = initialized.run(Default::default());
-        dbg!(summary.elapsed_cycles());
+        println!("{:?}", summary.elapsed_cycles());
     }
 }

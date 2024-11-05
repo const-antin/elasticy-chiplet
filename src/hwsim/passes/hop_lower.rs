@@ -1,5 +1,6 @@
 use core::panic;
 use std::collections::{HashMap, HashSet};
+use std::process::Output;
 
 use dam::channel::{ChannelID, Receiver, Sender};
 use dam::simulation::ProgramBuilder;
@@ -7,7 +8,7 @@ use hop::hop::function::{Operation, Value};
 use hop::hop::graph::node_visitor::NodeVisitor;
 use hop::hop::graph::nodes::*;
 
-use crate::hwsim::alu::{ALUHwConfig, ALUOp, ALURtConfig, ALUInput};
+use crate::hwsim::alu::{self, ALUHwConfig, ALUInput, ALUOp, ALURtConfig};
 use crate::hwsim::pcu::PCUAccumConfig;
 use crate::hwsim::pcu;
 use crate::hwsim::scalar::Scalar;
@@ -37,22 +38,28 @@ impl NodeVisitor for Lowered {
         assert!(function.operations.len() == 1);
         assert!(function.operations[0].0 == Operation::Add(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))));
 
+        let fold_op = match function.operations[0].0 {
+            Operation::Add(_, _) => ALUOp::ADD_I32,
+            Operation::Mul(_, _) => ALUOp::MUL_I32,
+            _ => panic!("We don't support this operation yet")
+        };
+
         let hw_pcu = pcu::HwConfig {
             alu_configs: vec![
                 ALUHwConfig {
-                    supported_ops: HashSet::from([ALUOp::ADD_I32])
+                    supported_ops: HashSet::from([fold_op])
                 }],
-            num_simd_lanes: 2,
-            num_register_sets: 2,
-            num_vector_input_ports: 2,
-            num_vector_outputs: 2,
+            num_simd_lanes: 1,
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: 1,
         };
 
         let rt_pcu = pcu::RtConfig {
             alu_configs: vec![ALURtConfig {
-                    op: ALUOp::ADD_I32,
+                    op: fold_op,
                     in_a: ALUInput::PREV(0),
-                    in_b: ALUInput::NEXT(1),
+                    in_b: ALUInput::NEXT(0),
                     target: 0
                 }],
             dequeue_from_inputs: HashSet::from([0]),
@@ -66,10 +73,13 @@ impl NodeVisitor for Lowered {
                 },
                 rank: accum.rank,
             })],
-            repeat_configs: todo!(),
+            repeat_configs: vec![None],
         };
     
-        todo!("We need to implement this. This is a very important node.")
+        let inputs = accum.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
+        let outputs = accum.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
+        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
+        self.pcus.push(pcu);
     }
     
     fn visit_bufferize(&mut self, node: &Bufferize) {
@@ -115,7 +125,7 @@ impl NodeVisitor for Lowered {
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0, 1]),
             hold_until_stop: vec![None],
-            repeat_configs: vec![1],
+            repeat_configs: vec![None],
         };
 
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
@@ -176,10 +186,9 @@ impl NodeVisitor for Lowered {
             dequeue_from_inputs: (0..function.n_inputs).collect::<HashSet<_>>(),
             enqueue_to_outputs: (0..function.n_outputs).collect::<HashSet<_>>(),
             hold_until_stop: vec![None],
-            repeat_configs: vec![1],
+            repeat_configs: vec![None],
         };
 
-        dbg!(&self.receivers.iter().map(|(k, v)| k).collect::<Vec<_>>());
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
@@ -200,8 +209,36 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_repeat(&mut self, node: &Repeat) {
-        todo!("")
-        // Implement this in a switch node, I think
+        let hw_cfg = pcu::HwConfig {
+            alu_configs: vec![ALUHwConfig {
+                supported_ops: HashSet::from([ALUOp::ID_A])
+            }],
+            num_simd_lanes: 1,
+            num_register_sets: 2,
+            num_vector_input_ports: 2,
+            num_vector_outputs: 1,
+        };
+
+        let rt_cfg = pcu::RtConfig {
+            alu_configs: vec![ALURtConfig {
+                op: ALUOp::ID_A,
+                in_a: ALUInput::PREV(0),
+                in_b: ALUInput::PREV(0),
+                target: 0
+            }],
+            dequeue_from_inputs: HashSet::from([0, 1]),
+            enqueue_to_outputs: HashSet::from([0]),
+            hold_until_stop: vec![None],
+            repeat_configs: vec![Some(1)],
+        };
+
+        let input_data = self.receivers.remove(&node.input).unwrap();
+        let input_count = self.receivers.remove(&node.count).unwrap();
+        let output_data = self.senders.remove(&node.output).unwrap();
+        
+
+        let pcu = pcu::PCU::new(hw_cfg, rt_cfg, vec![input_data, input_count], vec![output_data]);
+        self.pcus.push(pcu);
     }
     
     fn visit_reshape(&mut self, node: &Reshape) {

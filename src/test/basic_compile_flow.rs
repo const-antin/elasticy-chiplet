@@ -13,11 +13,6 @@ mod tests {
         let sender_ids = senders.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
         let receiver_ids = receivers.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
 
-        dbg!(&sender_ids);
-        dbg!(&receiver_ids);
-        dbg!(&lowered.pcus.iter().map(|p| (p.hw_config.clone(), p.rt_config.clone())).collect::<Vec<_>>());
-
-
         for i in 0..2 {
             let gen = GeneratorContext::new(
                 || {
@@ -104,7 +99,6 @@ mod tests {
         assert!(map1.get_outputs() == enumerate.get_inputs());
         assert!(enumerate.get_outputs() == map2.get_inputs());
 
-        dbg!(&nodes);
         nodes
     }
 

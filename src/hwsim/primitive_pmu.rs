@@ -69,7 +69,15 @@ impl PrimitivePMU {
         pmu
     }
 
-    fn stop_encountered(&mut self) {
+    fn stop_encountered(&mut self, rank: usize) {
+        if rank < self.rt_config.stop_token {return}
+        if rank > self.rt_config.stop_token {
+            self.rt_data.token_output.as_ref().unwrap().enqueue(&self.time, 
+                ChannelElement { 
+                    time: self.time.tick() + 1,
+                    data: (ScalarVec { data: vec![Scalar::StopToken(rank - self.rt_config.stop_token)]})
+                }).unwrap();
+        }
         self.rt_data.token_output.as_ref().unwrap().enqueue(&self.time, 
             ChannelElement { 
                 time: self.time.tick() + 1,
@@ -99,24 +107,28 @@ impl Context for PrimitivePMU {
         loop {
             if self.data_available(&self.rt_data.input_data).is_ok_and(|x| x) {
                 let d_in = self.rt_data.input_data.dequeue(&self.time);
-                if d_in.is_err() {return;}
-                let d_in = d_in.unwrap().data;
-                d_in.data.iter().for_each(|x| {
-                    match x {
-                        Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
-                            if self.rt_data.storage.len() <= self.rt_data.current_storage_idx {
-                                println!("Storage overflowed. Continuing with simulation, but hardware is sized incorrectly.");
-                                self.rt_data.storage.push(x.clone());
-                            }
-                            self.rt_data.storage[self.rt_data.current_storage_idx] = x.clone();
-                            self.rt_data.current_storage_idx += 1;
-                        },
-                        Scalar::StopToken(_) => self.stop_encountered(),
-                        _ => todo!(),
-                    }
-                });
+                if !d_in.is_err() {
+                    let d_in = d_in.unwrap().data;
+                    d_in.data.iter().for_each(|x| {
+                        match x {
+                            Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
+                                if self.rt_data.storage.len() <= self.rt_data.current_storage_idx {
+                                    println!("Storage overflowed. Continuing with simulation, but hardware is sized incorrectly.");
+                                    self.rt_data.storage.push(x.clone());
+                                }
+                                self.rt_data.storage[self.rt_data.current_storage_idx] = x.clone();
+                                self.rt_data.current_storage_idx += 1;
+                            },
+                            Scalar::StopToken(rank) => self.stop_encountered(*rank),
+                            _ => todo!(),
+                        }
+                    });
+                }
+                self.time.incr_cycles(1);
+                continue;
             }
 
+            let mut request_received = false;
             self.rt_data.data_request.iter().enumerate().for_each(|(i, r)| {
                 if self.data_available(r).is_ok_and(|x| x) {
                     let request = r.dequeue(&self.time).unwrap().data.data[0];
@@ -135,19 +147,32 @@ impl Context for PrimitivePMU {
                                     time: self.time.tick() + data.len() as u64 + 1,
                                     data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token)] }
                                 }).unwrap();
+                            self.time.incr_cycles(data.len() as u64 + 1);
                         }
-                        _ => panic!("Invalid request type"),
+                        Scalar::StopToken(usize) => {
+                            self.rt_data.data_send[i].enqueue(&self.time, 
+                                ChannelElement {
+                                    time: self.time.tick() + 1,
+                                    data: ScalarVec { data: vec![Scalar::StopToken(usize + self.rt_config.stop_token)] }
+                                }).unwrap();
+                            self.time.incr_cycles(1);
+                        },
+                        _ => panic!("Invalid request type {:?}", request),
                     };
+                    request_received = true;
                 }
             });
+            if request_received {continue;}
 
             // Close Token Sender if Input is closed
+            let mut input_closed = false;
             if let dam::channel::PeekResult::Closed = self.rt_data.input_data.peek() {
                 self.rt_data.token_output = None;
+                input_closed = true;
             }
 
             // Return if everything is closed 
-            let all_closed = self.rt_data.data_request
+            let all_closed = input_closed & self.rt_data.data_request
                 .iter()
                 .chain(std::iter::once(&self.rt_data.input_data))
                 .all(
@@ -159,7 +184,6 @@ impl Context for PrimitivePMU {
             if all_closed {
                 return;
             }
-
             self.time.incr_cycles(1);
         }
     }
