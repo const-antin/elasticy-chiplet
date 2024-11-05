@@ -134,8 +134,10 @@ impl ReadCntBundle {
                 }
 
                 // if cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {}
-                self.send_data(Scalar::StopToken(cur_rank), timemanager);
-                batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+                for ss in 1..(cur_rank+1) {
+                    self.send_data(Scalar::StopToken(ss), timemanager);
+                    batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+                }
             }
 
             if let Some(repeat) = pipeline.repeats.iter().find(|r| r.rank == 2) {
