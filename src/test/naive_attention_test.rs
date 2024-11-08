@@ -3,12 +3,11 @@ mod tests {
     use crate::hwsim::{
         alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig},
         pcu::{HwConfig, PCUAccumConfig, PCUData, RtConfig, PCU},
-        pmu::{PMU, PMUConfig},
+        pmu::{PMUConfig, PMU},
         pmu_utils::{
-        read_cnt_bundle::ReadCntBundle,
-        access_range::AccessRange,
-        behavior::Behavior,
-        fill_cnt_pipeline::BuffId,
+            access_range::AccessRange, behavior::Behavior, fill_cnt_pipeline::BuffId,
+            fill_cnt_pipeline::FillCntBundle, read_cnt_bundle::ReadCntBundle,
+            repeat_config::RepeatConfig, split_config::SplitConfig,
         },
         scalar::Scalar,
     };
@@ -17,14 +16,15 @@ mod tests {
         simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions},
         utility_contexts::{GeneratorContext, PrinterContext},
     };
-    use std::collections::{HashSet, HashMap};
+    use serial_test::serial;
+    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn naive_attention_test() {
+        let embedding_size = 4;
         const BUFFER_INFO_CAP: usize = 2;
-        const BUFFER_CAP: usize = 2;
+        const BUFFER_CAP: usize = 1024;
         let mut parent = ProgramBuilder::default();
-        const CHAN_SIZE: usize = 8;
         let buffer_info_behavior = Behavior {
             mod_address: false,
             use_default_value: false,
@@ -36,21 +36,13 @@ mod tests {
         let mut init_buffer_info = HashMap::<BuffId, Vec<AccessRange>>::new();
         init_buffer_info.insert(
             BuffId { id: 0 },
-            vec![AccessRange::new(0, 3, 1, 0), AccessRange::new(0, 2, 1, 0)],
+            vec![
+                AccessRange::new(0, embedding_size, 1, 0),
+                AccessRange::new(0, embedding_size, 1, 0),
+            ],
         ); // The AccessRange is the inverse order of the pytorch shape
-        init_buffer_info.insert(
-            BuffId { id: 1 },
-            vec![AccessRange::new(0, 3, 1, 0), AccessRange::new(0, 2, 1, 0)],
-        );
         let mut init_buffer_paths = HashMap::<BuffId, String>::new();
-        init_buffer_paths.insert(
-            BuffId { id: 0 },
-            "data/tensor.txt".to_string(),
-        );
-        init_buffer_paths.insert(
-            BuffId { id: 1 },
-            "data/tensor.txt".to_string(),
-        );
+        init_buffer_paths.insert(BuffId { id: 0 }, "data/tensor.txt".to_string());
         let config = PMUConfig {
             buffer_info_capacity: BUFFER_INFO_CAP,
             buffer_info_behavior,
@@ -59,36 +51,132 @@ mod tests {
             buffer_behavior,
             init_buffer_paths,
         };
+        let mut init_buffer_info2 = HashMap::<BuffId, Vec<AccessRange>>::new();
+        init_buffer_info2.insert(
+            BuffId { id: 1 },
+            vec![
+                AccessRange::new(0, embedding_size, 1, 0),
+                AccessRange::new(0, embedding_size, 1, 0),
+            ],
+        ); // The AccessRange is the inverse order of the pytorch shape
+        let mut init_buffer_paths2 = HashMap::<BuffId, String>::new();
+        init_buffer_paths2.insert(BuffId { id: 1 }, "data/tensor.txt".to_string());
         let mut PMU = PMU::new(config);
-        let (rd_addr_send, rd_addr_recv) = parent.bounded(CHAN_SIZE);
-        let (rd_data_send, rd_data_recv) = parent.bounded(CHAN_SIZE);
+        let mut PMU2 = PMU::new(PMUConfig {
+            buffer_info_capacity: BUFFER_INFO_CAP,
+            buffer_info_behavior,
+            init_buffer_info: init_buffer_info2,
+            buffer_capacity: BUFFER_CAP,
+            buffer_behavior,
+            init_buffer_paths: init_buffer_paths2,
+        });
+        let (rd_addr_initial_q_send, rd_addr_initial_q_recv) = parent.unbounded();
+        let (rd_data_initial_q_send, rd_data_initial_q_recv) = parent.unbounded();
         let read_bundle = ReadCntBundle {
-            replay_req: rd_addr_recv,
-            gen_data: vec![rd_data_send],
+            replay_req: rd_addr_initial_q_recv,
+            gen_data: vec![rd_data_initial_q_send],
             bandwidth: 1,
         };
         let request_gen = GeneratorContext::new(
             // move || [scalar_ref!(Buffer;0), PCUData{ data: vec![Scalar::StopToken(3)]}].into_iter(),
-            move || [scalar_ref!(Buffer;0)].into_iter(),
-            rd_addr_send,
+            move || {
+                [
+                    scalar_ref!(Buffer;0),
+                    // PCUData {
+                    //     data: vec![Scalar::StopToken(1)],
+                    // },
+                ]
+                .into_iter()
+            },
+            rd_addr_initial_q_send,
         );
-        let (rd_addr_send_1, rd_addr_recv_1) = parent.bounded(CHAN_SIZE);
-        let (rd_data_send_1, rd_data_recv_1) = parent.bounded(CHAN_SIZE);
+        let (rd_addr_initial_k_send, rd_addr_initial_k_recv) = parent.unbounded();
+        let (rd_data_initial_k_send, rd_data_initial_k_recv) = parent.unbounded();
         let read_bundle_1 = ReadCntBundle {
-            replay_req: rd_addr_recv_1,
-            gen_data: vec![rd_data_send_1],
+            replay_req: rd_addr_initial_k_recv,
+            gen_data: vec![rd_data_initial_k_send],
             bandwidth: 1,
         };
         let request_gen_1 = GeneratorContext::new(
             // move || [scalar_ref!(Buffer;0), PCUData{ data: vec![Scalar::StopToken(3)]}].into_iter(),
-            move || [scalar_ref!(Buffer;0)].into_iter(),
-            rd_addr_send_1,
+            move || {
+                [
+                    scalar_ref!(Buffer;1),
+                    // PCUData {
+                    //     data: vec![Scalar::StopToken(1)],
+                    // },
+                ]
+                .into_iter()
+            },
+            rd_addr_initial_k_send,
         );
         PMU.add_read_cnt(read_bundle);
-        PMU.add_read_cnt(read_bundle_1);
+        PMU2.add_read_cnt(read_bundle_1);
+        PMU.add_repeat(vec![
+            RepeatConfig {
+                rank: 0,
+                repetitions: 1,
+            },
+            RepeatConfig {
+                rank: 1,
+                repetitions: embedding_size,
+            },
+        ]);
+        PMU2.add_repeat(vec![
+            RepeatConfig {
+                rank: 0,
+                repetitions: 1,
+            },
+            RepeatConfig {
+                rank: 1,
+                repetitions: 1,
+            },
+            RepeatConfig {
+                rank: 2,
+                repetitions: embedding_size,
+            },
+        ]);
+
+        const EMPTY_BUFFER_INFO_CAP: usize = 1;
+        let EMPTY_BUFFER_CAP: usize = 1024;
+        let mut empty_init_buffer_info = HashMap::<BuffId, Vec<AccessRange>>::new();
+        let mut empty_init_buffer_paths = HashMap::<BuffId, String>::new();
+
+        let empty_config = PMUConfig {
+            buffer_info_capacity: EMPTY_BUFFER_INFO_CAP,
+            buffer_info_behavior,
+            init_buffer_info: empty_init_buffer_info,
+            buffer_capacity: EMPTY_BUFFER_CAP,
+            buffer_behavior,
+            init_buffer_paths: empty_init_buffer_paths,
+        };
+        let mut repeated_q = PMU::new(empty_config.clone());
+        let (rd_addr_send_repeated_q, rd_addr_recv_repeated_q) = parent.unbounded();
+        let (rd_data_send_repeated_q, rd_data_recv_repeated_q) = parent.unbounded();
+        let fill_bundle_repeated_q = FillCntBundle {
+            data: rd_data_initial_q_recv,
+            gen_buff_id: rd_addr_send_repeated_q,
+            rank: 2,
+            bandwidth: 1,
+            preserve: true,
+        };
+        let read_bundle_repeated_q = ReadCntBundle {
+            replay_req: rd_addr_recv_repeated_q,
+            gen_data: vec![rd_data_send_repeated_q],
+            bandwidth: 1,
+        };
+        repeated_q.add_read_cnt(read_bundle_repeated_q);
+        repeated_q.add_fill_cnt(fill_bundle_repeated_q);
+        repeated_q.add_split(vec![SplitConfig {
+            rank: 0,
+            chunk_size: embedding_size,
+        }]);
+
         parent.add_child(PMU);
+        parent.add_child(PMU2);
         parent.add_child(request_gen);
         parent.add_child(request_gen_1);
+        parent.add_child(repeated_q);
 
         let hw_config = HwConfig {
             alu_configs: vec![
@@ -129,41 +217,170 @@ mod tests {
             }),
         };
 
-        let (o0, rcv) = parent.bounded(CHAN_SIZE);
+        let (o0, rcv) = parent.unbounded();
         let pcu = PCU::new(
             hw_config,
             rt_config,
-            vec![rd_data_recv, rd_data_recv_1],
+            vec![rd_data_recv_repeated_q, rd_data_initial_k_recv],
             vec![o0],
         );
         parent.add_child(pcu);
 
-        // let rcv_gen = (32..33)
-        //     .into_iter()
-        //     .map(|x| PCUData {
-        //         data: vec![Scalar::FP32(x)],
-        //     })
-        //     .chain(std::iter::once(PCUData {
-        //         data: vec![Scalar::StopToken(1)],
-        //     }))
-        //     .chain((32..33).into_iter().map(|x| PCUData {
-        //         data: vec![Scalar::FP32(x)],
-        //     }))
-        //     .chain(std::iter::once(PCUData {
-        //         data: vec![Scalar::StopToken(1)],
-        //     }));
-        // let rcv = CheckerContext::new(|| {rcv_gen}, rcv);
-        // parent.add_child(rcv);
+        let print_data2 = PrinterContext::new(rcv);
+        parent.add_child(print_data2);
 
-        let print_data = PrinterContext::new(rcv);
-        parent.add_child(print_data);
+        // let mut qk_broadcast = PMU::new(empty_config.clone());
+        // let (qk_broadcast_addr_send, qk_broadcast_addr_recv) = parent.unbounded();
+        // let (qk_broadcast1_data_send, qk_broadcast1_data_recv) = parent.unbounded();
+        // let (redundant1_send, redundant1_recv) = parent.unbounded();
+        // let qk_broadcast_fill_bundle = FillCntBundle {
+        //     data: rcv,
+        //     gen_buff_id: qk_broadcast_addr_send,
+        //     rank: 2,
+        //     bandwidth: 1,
+        //     preserve: false,
+        // };
+        // let qk_broadcast_read_bundle = ReadCntBundle {
+        //     replay_req: qk_broadcast_addr_recv,
+        //     gen_data: vec![qk_broadcast1_data_send,
+        //     redundant1_send
+        //     ],
+        //     bandwidth: 1,
+        // };
+        // qk_broadcast.add_read_cnt(qk_broadcast_read_bundle);
+        // qk_broadcast.add_fill_cnt(qk_broadcast_fill_bundle);
+        // parent.add_child(qk_broadcast);
+        // // let print_data2 = PrinterContext::new(qk_broadcast1_data_recv);
+        // // parent.add_child(print_data2);
+
+        // // let (pcu_exp_send, pcu_exp_recv) = parent.unbounded();
+        // let (pcu_exp_send, pcu_exp_recv) = parent.unbounded_with_latency(6, 6); // Suppose the latency for exponential operation is 6+6.
+        // let nop_pcu = PCU::new(
+        //     HwConfig {
+        //         alu_configs: vec![ALUHwConfig {
+        //             supported_ops: HashSet::from([ALUOp::ID_A]),
+        //         }],
+        //         num_simd_lanes: 1,
+        //         num_vector_input_ports: 2,
+        //         num_register_sets: 2,
+        //         num_vector_outputs: 1,
+        //     },
+        //     RtConfig {
+        //         alu_configs: vec![ALURtConfig {
+        //             op: ALUOp::ID_A,
+        //             in_a: ALUInput::PREV(0),
+        //             in_b: ALUInput::PREV(1),
+        //             target: 0,
+        //         }],
+        //         dequeue_from_inputs: vec![0, 1].into_iter().collect(),
+        //         enqueue_to_outputs: vec![0].into_iter().collect(),
+        //         hold_until_stop: None,
+        //     },
+        //     vec![qk_broadcast1_data_recv, redundant1_recv],
+        //     vec![pcu_exp_send],
+        // );
+        // parent.add_child(nop_pcu);
+
+        // let mut qkexp_broadcast = PMU::new(empty_config.clone());
+        // let (qkexp_broadcast_addr_send, qkexp_broadcast_addr_recv) = parent.unbounded();
+        // let (qkexp_broadcast1_data_send, qkexp_broadcast1_data_recv) = parent.unbounded();
+        // // let (redundant1_send, redundant1_recv) = parent.unbounded();
+        // let qkexp_broadcast_fill_bundle = FillCntBundle {
+        //     data: pcu_exp_recv,
+        //     gen_buff_id: qkexp_broadcast_addr_send,
+        //     rank: 2,
+        //     bandwidth: 1,
+        //     preserve: false,
+        // };
+        // let qkexp_broadcast_read_bundle = ReadCntBundle {
+        //     replay_req: qkexp_broadcast_addr_recv,
+        //     gen_data: vec![
+        //         qkexp_broadcast1_data_send,
+        //         // redundant1_send
+        //     ],
+        //     bandwidth: 1,
+        // };
+        // qkexp_broadcast.add_read_cnt(qkexp_broadcast_read_bundle);
+        // qkexp_broadcast.add_fill_cnt(qkexp_broadcast_fill_bundle);
+        // parent.add_child(qkexp_broadcast);
+
+        // let sum_softmax_hw_config = HwConfig {
+        //     alu_configs: vec![
+        //         ALUHwConfig {
+        //             supported_ops: HashSet::from([ALUOp::ADD_FP32])
+        //         };
+        //         1
+        //     ],
+        //     num_simd_lanes: 1,
+        //     num_vector_input_ports: 1,
+        //     num_register_sets: 1,
+        //     num_vector_outputs: 1,
+        // };
+
+        // let sum_softmax_rt_config = RtConfig {
+        //     alu_configs: vec![
+        //         ALURtConfig {
+        //             op: ALUOp::ADD_FP32,
+        //             in_a: ALUInput::PREV(0),
+        //             in_b: ALUInput::NEXT(0),
+        //             target: 0
+        //         };
+        //         1
+        //     ],
+        //     dequeue_from_inputs: vec![0].into_iter().collect(),
+        //     enqueue_to_outputs: vec![0].into_iter().collect(),
+        //     hold_until_stop: Some(PCUAccumConfig {
+        //         init: Scalar::FP32(0.0),
+        //         rank: 1,
+        //     }),
+        // };
+
+        // let (o0_sum_softmax, rcv_sum_softmax) = parent.unbounded();
+        // let pcu_sum_softmax = PCU::new(
+        //     sum_softmax_hw_config,
+        //     sum_softmax_rt_config,
+        //     vec![qkexp_broadcast1_data_recv],
+        //     vec![o0_sum_softmax],
+        // );
+        // parent.add_child(pcu_sum_softmax);
+        // // let print_data = PrinterContext::new(rcv_sum_softmax);
+        // // parent.add_child(print_data);
+
+        // let mut repeated_sum_for_softmax = PMU::new(empty_config.clone());
+        // let (repeated_sum_for_softmax_addr_send, repeated_sum_for_softmax_addr_recv) =
+        //     parent.unbounded();
+        // let (repeated_sum_for_softmax_data_send, repeated_sum_for_softmax_data_recv) =
+        //     parent.unbounded();
+        // let repeated_sum_for_softmax_fill_bundle = FillCntBundle {
+        //     data: rcv_sum_softmax,
+        //     gen_buff_id: repeated_sum_for_softmax_addr_send,
+        //     rank: 1,
+        //     bandwidth: 1,
+        //     preserve: true,
+        // };
+        // let repeated_sum_for_softmax_read_bundle = ReadCntBundle {
+        //     replay_req: repeated_sum_for_softmax_addr_recv,
+        //     gen_data: vec![repeated_sum_for_softmax_data_send],
+        //     bandwidth: 1,
+        // };
+        // repeated_sum_for_softmax.add_read_cnt(repeated_sum_for_softmax_read_bundle);
+        // repeated_sum_for_softmax.add_fill_cnt(repeated_sum_for_softmax_fill_bundle);
+        // repeated_sum_for_softmax.add_repeat(vec![
+        //     RepeatConfig {
+        //         rank: 0,
+        //         repetitions: embedding_size,
+        //     }]);
+        // parent.add_child(repeated_sum_for_softmax);
+
+        // let print_data = PrinterContext::new(repeated_sum_for_softmax_data_recv);
+        // parent.add_child(print_data);
 
         let executed = parent
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
             .unwrap()
             .run(RunOptions::default());
 
-        println!("{:?}", executed.dump_failures());
+        // println!("{:?}", executed.dump_failures());
         // assert!(executed.passed());
         // let NUM_ELEMENTS = 6;
         // assert_eq!(

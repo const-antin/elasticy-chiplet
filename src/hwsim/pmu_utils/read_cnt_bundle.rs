@@ -1,14 +1,16 @@
-use dam::{channel::{ChannelElement, Receiver, Sender}, structures::{Time, TimeManager}};
+use dam::{
+    channel::{ChannelElement, Receiver, Sender},
+    structures::{Time, TimeManager},
+};
 
-use crate::hwsim::{scalar::Scalar, pcu::PCUData};
 use super::read_cnt_pipeline::ReadCntPipeline;
+use crate::hwsim::{pcu::PCUData, scalar::Scalar};
 
 pub struct ReadCntBundle {
     pub replay_req: Receiver<PCUData>,
     pub gen_data: Vec<Sender<PCUData>>,
     pub bandwidth: usize,
 }
-
 
 impl ReadCntBundle {
     fn handle_batchtransfer(&self, timemanger: &TimeManager, batched_transfer: usize) -> usize {
@@ -21,13 +23,19 @@ impl ReadCntBundle {
 
     fn send_data(&self, scalar: Scalar, timemanager: &TimeManager) {
         for sender in &self.gen_data {
-            let _ = sender.enqueue(timemanager, ChannelElement::new(timemanager.tick(), PCUData{ data: vec![scalar]}));
+            let _ = sender.enqueue(
+                timemanager,
+                ChannelElement::new(timemanager.tick(), PCUData { data: vec![scalar] }),
+            );
         }
     }
 
     fn send_data_at(&self, scalar: Scalar, timemanager: &TimeManager, tick: Time) {
         for sender in &self.gen_data {
-            let _ = sender.enqueue(timemanager, ChannelElement::new(tick, PCUData{ data: vec![scalar]}));
+            let _ = sender.enqueue(
+                timemanager,
+                ChannelElement::new(tick, PCUData { data: vec![scalar] }),
+            );
         }
     }
 
@@ -38,7 +46,15 @@ impl ReadCntBundle {
         // Handle split_dims is empty
         let replay_req = self.replay_req.dequeue(timemanager).unwrap().data;
         if replay_req.data[0].is_stop() {
-            self.send_data(Scalar::StopToken(replay_req.data[0].get_rank()), timemanager);
+            println!(
+                "Naive repeat!! {} at {}",
+                replay_req.data[0].get_rank(),
+                timemanager.tick()
+            );
+            self.send_data(
+                Scalar::StopToken(replay_req.data[0].get_rank()),
+                timemanager,
+            );
 
             timemanager.incr_cycles(1);
             return true;
@@ -54,6 +70,8 @@ impl ReadCntBundle {
         let mut rank1_iterated: usize = 0;
         let mut rank2_initial_addr: usize = 0;
         let mut rank2_iterated: usize = 0;
+
+        let mut last_stop_token: i32 = -32;
 
         while cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {
             if cnt_chain[0].current == (0usize) && rank1_iterated == 0 {
@@ -71,6 +89,12 @@ impl ReadCntBundle {
             let rv = buff_ptr[addr];
 
             if let Some(repeat) = pipeline.repeats.iter().find(|r| r.rank == 0) {
+                // match rv.clone().into() {
+                //     Scalar::FP32(i) => {
+                //         println!("Send FP32: {} | {} times at {}", i, repeat.repetitions,cur_time);
+                //     },
+                //     _ => {}
+                // };
                 for _ in 0..repeat.repetitions {
                     self.send_data_at(rv.into(), timemanager, cur_time);
                     batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
@@ -79,6 +103,7 @@ impl ReadCntBundle {
                 self.send_data_at(rv.into(), timemanager, cur_time);
                 batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
             }
+            last_stop_token = -32;
 
             // if pipeline.repeats.len() > 0 && pipeline.repeats[0].0 == 0 {
             //     for _ in 0..pipeline.repeats[0].1 {
@@ -134,8 +159,13 @@ impl ReadCntBundle {
                 }
 
                 // if cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {}
-                for ss in 1..(cur_rank+1) {
+                for ss in 1..(cur_rank + 1) {
+                    // if last_stop_token >= ss as i32 {
+                    //     continue;
+                    // }
                     self.send_data(Scalar::StopToken(ss), timemanager);
+                    // println!("Send StopToken: {} at {}", ss, timemanager.tick());
+                    last_stop_token = ss as i32;
                     batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
                 }
             }
@@ -163,6 +193,7 @@ impl ReadCntBundle {
     }
 
     pub fn naive_reshape(&self, pipeline: &ReadCntPipeline) -> bool {
+        // println!("Naive reshape");
         let timemanager = &pipeline.time;
         let bufferstore = &pipeline.bufferstore;
         let buffer_info = &pipeline.buffer_info;
@@ -175,14 +206,20 @@ impl ReadCntBundle {
                 Ok(x) => x,
                 Err(x) => x,
             };
-            self.send_data(Scalar::StopToken(s + add_rank), timemanager);
 
-            timemanager.incr_cycles(1);
+            // println!("Naive reshape {} + {}",s,add_rank);
+            if false {
+                self.send_data(Scalar::StopToken(s + add_rank), timemanager);
+
+                timemanager.incr_cycles(1);
+            }
+
             return true;
         }
         let buff_id = replay_req.data[0].get_buffer_id();
         let buff_ptr = bufferstore.read(buff_id, timemanager.tick());
         let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
+        println!("cnt_chain: {:?}", cnt_chain);
         let rank = cnt_chain.len();
         let mut cur_rank: usize;
         let mut cur_1d_addr: usize = 0;
@@ -192,6 +229,10 @@ impl ReadCntBundle {
         while cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {
             let addr = cur_1d_addr;
             let cur_time = timemanager.tick();
+            // if rank == 2 {
+            //     println!("addr: {} | {} {} @@ {} {} @@ {} {} | {} {}", addr,rank,cur_time, cnt_chain[0].current,cnt_chain[0].end,cnt_chain[1].current,cnt_chain[1].end,counters[0],pipeline.splits[0].chunk_size);
+            // }
+
             let rv = buff_ptr[addr];
             self.send_data_at(rv.into(), timemanager, cur_time);
             batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
@@ -226,7 +267,10 @@ impl ReadCntBundle {
                     Ok(x) => x,
                     Err(x) => x,
                 };
-                self.send_data(Scalar::StopToken(s + add_rank), timemanager);
+                // println!("Naive reshape## {} | {} + {}",cur_rank,s,add_rank);
+                for ssss in 1..(s + add_rank + 1) {
+                    self.send_data(Scalar::StopToken(ssss), timemanager);
+                }
 
                 batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
             }

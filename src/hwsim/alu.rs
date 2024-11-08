@@ -7,15 +7,25 @@ use crate::hwsim::scalar::Scalar;
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug)]
 pub enum ALUInput {
-    PREV(usize), PREV_BELOW(usize), NEXT(usize), CONSTANT(Scalar) // The usize is the index of the vector input to use. 
+    PREV(usize),
+    PREV_BELOW(usize),
+    NEXT(usize),
+    CONSTANT(Scalar), // The usize is the index of the vector input to use.
 }
 
 #[derive(PartialEq, Eq, Hash, Copy, Clone, Debug)]
 #[allow(non_camel_case_types)]
 pub enum ALUOp {
-    ADD_I32, SUB_I32, MUL_I32, DIV_I32,
-    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, 
-    ID_A, ID_B
+    ADD_I32,
+    SUB_I32,
+    MUL_I32,
+    DIV_I32,
+    ADD_FP32,
+    SUB_FP32,
+    MUL_FP32,
+    DIV_FP32,
+    ID_A,
+    ID_B,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -23,18 +33,18 @@ pub struct ALURtConfig {
     pub op: ALUOp,
     pub in_a: ALUInput,
     pub in_b: ALUInput,
-    pub target: usize // Index of the next pipeline register to use.
+    pub target: usize, // Index of the next pipeline register to use.
 }
 
 impl ALURtConfig {
     pub fn get_input_regs(&self) -> HashSet<usize> {
         let mut input_regs = Vec::new();
-        for input in [self.in_a, self.in_b].iter() {   
+        for input in [self.in_a, self.in_b].iter() {
             match input {
                 ALUInput::PREV(i) => input_regs.push(*i),
                 ALUInput::PREV_BELOW(i) => input_regs.push(*i),
                 ALUInput::NEXT(i) => input_regs.push(*i),
-                ALUInput::CONSTANT(_) => ()
+                ALUInput::CONSTANT(_) => (),
             }
         }
         input_regs.into_iter().collect()
@@ -43,12 +53,13 @@ impl ALURtConfig {
 
 #[derive(Clone, Debug)]
 pub struct ALUHwConfig {
-    pub supported_ops: HashSet<ALUOp>
+    pub supported_ops: HashSet<ALUOp>,
 }
 
-impl ALUOp { 
-    pub fn delay(&self) -> usize { 
-        match self { // TODO: These values are guessed.
+impl ALUOp {
+    pub fn delay(&self) -> usize {
+        match self {
+            // TODO: These values are guessed.
             Self::ADD_I32 => 1,
             Self::SUB_I32 => 1,
             Self::MUL_I32 => 2,
@@ -58,33 +69,43 @@ impl ALUOp {
             Self::MUL_FP32 => 3,
             Self::DIV_FP32 => 5,
             Self::ID_A => 1,
-            Self::ID_B => 1
+            Self::ID_B => 1,
         }
     }
 
     pub fn apply(&self, lhs: &Scalar, rhs: &Scalar) -> Scalar {
         match (self, lhs, rhs) {
-            (Self::ADD_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x+y),
-            (Self::SUB_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x-y),
-            (Self::MUL_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x*y),
-            (Self::DIV_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x/y),
-            (Self::ADD_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x+y),
-            (Self::SUB_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x-y),
-            (Self::MUL_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x*y),
-            (Self::DIV_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x/y),
+            (Self::ADD_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x + y),
+            (Self::SUB_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x - y),
+            (Self::MUL_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x * y),
+            (Self::DIV_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x / y),
+            (Self::ADD_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x + y),
+            (Self::SUB_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x - y),
+            (Self::MUL_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x * y),
+            (Self::DIV_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x / y),
             (Self::ID_A, x, _) => x.clone(),
             (Self::ID_B, _, x) => x.clone(),
-            (Self::ADD_I32 | Self::SUB_I32 | Self::MUL_I32 | Self::DIV_I32 | 
-                Self::ADD_FP32 | Self::SUB_FP32 | Self::MUL_FP32 | Self::DIV_FP32, 
-                Scalar::StopToken(x), Scalar::StopToken(y)) => {
-                   if x == y { 
-                       Scalar::StopToken(*x) 
-                   } else { 
-                       panic!("Stop tokens do not match.") 
-                   }
-               },
+            (
+                Self::ADD_I32
+                | Self::SUB_I32
+                | Self::MUL_I32
+                | Self::DIV_I32
+                | Self::ADD_FP32
+                | Self::SUB_FP32
+                | Self::MUL_FP32
+                | Self::DIV_FP32,
+                Scalar::StopToken(x),
+                Scalar::StopToken(y),
+            ) => {
+                if x == y {
+                    // println!("ops Stop token: {:?}", x);
+                    Scalar::StopToken(*x)
+                } else {
+                    panic!("Stop tokens do not match.")
+                }
+            }
             _ => {
-                println!("Operation: {:?} {:?} {:?}", self, lhs ,rhs);
+                println!("Operation: {:?} {:?} {:?}", self, lhs, rhs);
                 panic!("Unsupported arithmetic operation!")
             }
         }
@@ -93,8 +114,8 @@ impl ALUOp {
 
 #[cfg(test)]
 mod tests {
-    use crate::hwsim::scalar::Scalar;
     use super::ALUOp;
+    use crate::hwsim::scalar::Scalar;
 
     #[test]
     fn test_alu_op_int_add() {
