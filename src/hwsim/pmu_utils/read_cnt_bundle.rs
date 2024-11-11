@@ -38,6 +38,68 @@ impl ReadCntBundle {
             );
         }
     }
+    pub fn naive_transpose(&self, pipeline: &ReadCntPipeline) -> bool {
+        let timemanager = &pipeline.time;
+        let bufferstore = &pipeline.bufferstore;
+        let buffer_info = &pipeline.buffer_info;
+        // Handle split_dims is empty
+        let replay_req = self.replay_req.dequeue(timemanager).unwrap().data;
+        if replay_req.data[0].is_stop() {
+            self.send_data(
+                Scalar::StopToken(replay_req.data[0].get_rank()),
+                timemanager,
+            );
+
+            timemanager.incr_cycles(1);
+            return true;
+        }
+        let buff_id = replay_req.data[0].get_buffer_id();
+        let buff_ptr = bufferstore.read(buff_id, timemanager.tick());
+        let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
+        let rank = cnt_chain.len();
+        let mut cur_rank: usize = 0;
+        let mut cur_1d_addr: usize = 0;
+        let mut batched_transfer: usize = 0;
+
+        while cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {
+            let addr = cur_1d_addr;
+            let cur_time = timemanager.tick();
+            let rv = buff_ptr[addr];
+
+            self.send_data_at(rv.into(), timemanager, cur_time);
+            batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+
+            cnt_chain[0].current += cnt_chain[0].step;
+            cur_1d_addr += 1;
+            cur_rank = 0;
+
+            for j in 1..rank {
+                if cnt_chain[j - 1].current == cnt_chain[j - 1].end {
+                    cnt_chain[j - 1].current = cnt_chain[j - 1].start;
+                    cnt_chain[j].current += cnt_chain[j].step;
+                    cur_rank = j;
+                }
+            }
+
+            if cur_rank > 0 {
+                // The shape of each dimension is in cnt_chain.end
+                // When the last dimension is exhausted, the rank will be promoted
+                if cnt_chain[rank - 1].current == cnt_chain[rank - 1].end {
+                    cur_rank += 1;
+                }
+
+                for ss in 1..(cur_rank + 1) {
+                    self.send_data(Scalar::StopToken(ss), timemanager);
+                    batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+                }
+            }
+        }
+        if batched_transfer > 0 {
+            timemanager.incr_cycles(1);
+        }
+
+        return false;
+    }
 
     pub fn naive_repeat(&self, pipeline: &ReadCntPipeline) -> bool {
         let timemanager = &pipeline.time;
