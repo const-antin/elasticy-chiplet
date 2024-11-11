@@ -159,6 +159,7 @@ mod tests {
             rank: 2,
             bandwidth: 1,
             preserve: true,
+            max_rank: 2,
         };
         let read_bundle_repeated_q = ReadCntBundle {
             replay_req: rd_addr_recv_repeated_q,
@@ -226,154 +227,157 @@ mod tests {
         );
         parent.add_child(pcu);
 
-        let print_data2 = PrinterContext::new(rcv);
-        parent.add_child(print_data2);
+        // let print_data2 = PrinterContext::new(rcv);
+        // parent.add_child(print_data2);
 
-        // let mut qk_broadcast = PMU::new(empty_config.clone());
-        // let (qk_broadcast_addr_send, qk_broadcast_addr_recv) = parent.unbounded();
-        // let (qk_broadcast1_data_send, qk_broadcast1_data_recv) = parent.unbounded();
+        let mut qk_broadcast = PMU::new(empty_config.clone());
+        let (qk_broadcast_addr_send, qk_broadcast_addr_recv) = parent.unbounded();
+        let (qk_broadcast1_data_send, qk_broadcast1_data_recv) = parent.unbounded();
+        let (redundant1_send, redundant1_recv) = parent.unbounded();
+        let qk_broadcast_fill_bundle = FillCntBundle {
+            data: rcv,
+            gen_buff_id: qk_broadcast_addr_send,
+            rank: 2,
+            bandwidth: 1,
+            preserve: false,
+            max_rank: 2,
+        };
+        let qk_broadcast_read_bundle = ReadCntBundle {
+            replay_req: qk_broadcast_addr_recv,
+            gen_data: vec![qk_broadcast1_data_send, redundant1_send],
+            bandwidth: 1,
+        };
+        qk_broadcast.add_read_cnt(qk_broadcast_read_bundle);
+        qk_broadcast.add_fill_cnt(qk_broadcast_fill_bundle);
+        parent.add_child(qk_broadcast);
+        // let print_data2 = PrinterContext::new(qk_broadcast1_data_recv);
+        // parent.add_child(print_data2);
+
+        // let (pcu_exp_send, pcu_exp_recv) = parent.unbounded();
+        let (pcu_exp_send, pcu_exp_recv) = parent.unbounded_with_latency(6, 6); // Suppose the latency for exponential operation is 6+6.
+        let nop_pcu = PCU::new(
+            HwConfig {
+                alu_configs: vec![ALUHwConfig {
+                    supported_ops: HashSet::from([ALUOp::ID_A]),
+                }],
+                num_simd_lanes: 1,
+                num_vector_input_ports: 2,
+                num_register_sets: 2,
+                num_vector_outputs: 1,
+            },
+            RtConfig {
+                alu_configs: vec![ALURtConfig {
+                    op: ALUOp::ID_A,
+                    in_a: ALUInput::PREV(0),
+                    in_b: ALUInput::PREV(1),
+                    target: 0,
+                }],
+                dequeue_from_inputs: vec![0, 1].into_iter().collect(),
+                enqueue_to_outputs: vec![0].into_iter().collect(),
+                hold_until_stop: None,
+            },
+            vec![qk_broadcast1_data_recv, redundant1_recv],
+            vec![pcu_exp_send],
+        );
+        parent.add_child(nop_pcu);
+
+        // let print_data2 = PrinterContext::new(pcu_exp_recv);
+        // parent.add_child(print_data2);
+
+        let mut qkexp_broadcast = PMU::new(empty_config.clone());
+        let (qkexp_broadcast_addr_send, qkexp_broadcast_addr_recv) = parent.unbounded();
+        let (qkexp_broadcast1_data_send, qkexp_broadcast1_data_recv) = parent.unbounded();
         // let (redundant1_send, redundant1_recv) = parent.unbounded();
-        // let qk_broadcast_fill_bundle = FillCntBundle {
-        //     data: rcv,
-        //     gen_buff_id: qk_broadcast_addr_send,
-        //     rank: 2,
-        //     bandwidth: 1,
-        //     preserve: false,
-        // };
-        // let qk_broadcast_read_bundle = ReadCntBundle {
-        //     replay_req: qk_broadcast_addr_recv,
-        //     gen_data: vec![qk_broadcast1_data_send,
-        //     redundant1_send
-        //     ],
-        //     bandwidth: 1,
-        // };
-        // qk_broadcast.add_read_cnt(qk_broadcast_read_bundle);
-        // qk_broadcast.add_fill_cnt(qk_broadcast_fill_bundle);
-        // parent.add_child(qk_broadcast);
-        // // let print_data2 = PrinterContext::new(qk_broadcast1_data_recv);
-        // // parent.add_child(print_data2);
+        let qkexp_broadcast_fill_bundle = FillCntBundle {
+            data: pcu_exp_recv,
+            gen_buff_id: qkexp_broadcast_addr_send,
+            rank: 2,
+            bandwidth: 1,
+            preserve: false,
+            max_rank: 2,
+        };
+        let qkexp_broadcast_read_bundle = ReadCntBundle {
+            replay_req: qkexp_broadcast_addr_recv,
+            gen_data: vec![
+                qkexp_broadcast1_data_send,
+                // redundant1_send
+            ],
+            bandwidth: 1,
+        };
+        qkexp_broadcast.add_read_cnt(qkexp_broadcast_read_bundle);
+        qkexp_broadcast.add_fill_cnt(qkexp_broadcast_fill_bundle);
+        parent.add_child(qkexp_broadcast);
 
-        // // let (pcu_exp_send, pcu_exp_recv) = parent.unbounded();
-        // let (pcu_exp_send, pcu_exp_recv) = parent.unbounded_with_latency(6, 6); // Suppose the latency for exponential operation is 6+6.
-        // let nop_pcu = PCU::new(
-        //     HwConfig {
-        //         alu_configs: vec![ALUHwConfig {
-        //             supported_ops: HashSet::from([ALUOp::ID_A]),
-        //         }],
-        //         num_simd_lanes: 1,
-        //         num_vector_input_ports: 2,
-        //         num_register_sets: 2,
-        //         num_vector_outputs: 1,
-        //     },
-        //     RtConfig {
-        //         alu_configs: vec![ALURtConfig {
-        //             op: ALUOp::ID_A,
-        //             in_a: ALUInput::PREV(0),
-        //             in_b: ALUInput::PREV(1),
-        //             target: 0,
-        //         }],
-        //         dequeue_from_inputs: vec![0, 1].into_iter().collect(),
-        //         enqueue_to_outputs: vec![0].into_iter().collect(),
-        //         hold_until_stop: None,
-        //     },
-        //     vec![qk_broadcast1_data_recv, redundant1_recv],
-        //     vec![pcu_exp_send],
-        // );
-        // parent.add_child(nop_pcu);
+        let sum_softmax_hw_config = HwConfig {
+            alu_configs: vec![
+                ALUHwConfig {
+                    supported_ops: HashSet::from([ALUOp::ADD_FP32])
+                };
+                1
+            ],
+            num_simd_lanes: 1,
+            num_vector_input_ports: 1,
+            num_register_sets: 1,
+            num_vector_outputs: 1,
+        };
 
-        // let mut qkexp_broadcast = PMU::new(empty_config.clone());
-        // let (qkexp_broadcast_addr_send, qkexp_broadcast_addr_recv) = parent.unbounded();
-        // let (qkexp_broadcast1_data_send, qkexp_broadcast1_data_recv) = parent.unbounded();
-        // // let (redundant1_send, redundant1_recv) = parent.unbounded();
-        // let qkexp_broadcast_fill_bundle = FillCntBundle {
-        //     data: pcu_exp_recv,
-        //     gen_buff_id: qkexp_broadcast_addr_send,
-        //     rank: 2,
-        //     bandwidth: 1,
-        //     preserve: false,
-        // };
-        // let qkexp_broadcast_read_bundle = ReadCntBundle {
-        //     replay_req: qkexp_broadcast_addr_recv,
-        //     gen_data: vec![
-        //         qkexp_broadcast1_data_send,
-        //         // redundant1_send
-        //     ],
-        //     bandwidth: 1,
-        // };
-        // qkexp_broadcast.add_read_cnt(qkexp_broadcast_read_bundle);
-        // qkexp_broadcast.add_fill_cnt(qkexp_broadcast_fill_bundle);
-        // parent.add_child(qkexp_broadcast);
+        let sum_softmax_rt_config = RtConfig {
+            alu_configs: vec![
+                ALURtConfig {
+                    op: ALUOp::ADD_FP32,
+                    in_a: ALUInput::PREV(0),
+                    in_b: ALUInput::NEXT(0),
+                    target: 0
+                };
+                1
+            ],
+            dequeue_from_inputs: vec![0].into_iter().collect(),
+            enqueue_to_outputs: vec![0].into_iter().collect(),
+            hold_until_stop: Some(PCUAccumConfig {
+                init: Scalar::FP32(0.0),
+                rank: 1,
+            }),
+        };
 
-        // let sum_softmax_hw_config = HwConfig {
-        //     alu_configs: vec![
-        //         ALUHwConfig {
-        //             supported_ops: HashSet::from([ALUOp::ADD_FP32])
-        //         };
-        //         1
-        //     ],
-        //     num_simd_lanes: 1,
-        //     num_vector_input_ports: 1,
-        //     num_register_sets: 1,
-        //     num_vector_outputs: 1,
-        // };
-
-        // let sum_softmax_rt_config = RtConfig {
-        //     alu_configs: vec![
-        //         ALURtConfig {
-        //             op: ALUOp::ADD_FP32,
-        //             in_a: ALUInput::PREV(0),
-        //             in_b: ALUInput::NEXT(0),
-        //             target: 0
-        //         };
-        //         1
-        //     ],
-        //     dequeue_from_inputs: vec![0].into_iter().collect(),
-        //     enqueue_to_outputs: vec![0].into_iter().collect(),
-        //     hold_until_stop: Some(PCUAccumConfig {
-        //         init: Scalar::FP32(0.0),
-        //         rank: 1,
-        //     }),
-        // };
-
-        // let (o0_sum_softmax, rcv_sum_softmax) = parent.unbounded();
-        // let pcu_sum_softmax = PCU::new(
-        //     sum_softmax_hw_config,
-        //     sum_softmax_rt_config,
-        //     vec![qkexp_broadcast1_data_recv],
-        //     vec![o0_sum_softmax],
-        // );
-        // parent.add_child(pcu_sum_softmax);
-        // // let print_data = PrinterContext::new(rcv_sum_softmax);
-        // // parent.add_child(print_data);
-
-        // let mut repeated_sum_for_softmax = PMU::new(empty_config.clone());
-        // let (repeated_sum_for_softmax_addr_send, repeated_sum_for_softmax_addr_recv) =
-        //     parent.unbounded();
-        // let (repeated_sum_for_softmax_data_send, repeated_sum_for_softmax_data_recv) =
-        //     parent.unbounded();
-        // let repeated_sum_for_softmax_fill_bundle = FillCntBundle {
-        //     data: rcv_sum_softmax,
-        //     gen_buff_id: repeated_sum_for_softmax_addr_send,
-        //     rank: 1,
-        //     bandwidth: 1,
-        //     preserve: true,
-        // };
-        // let repeated_sum_for_softmax_read_bundle = ReadCntBundle {
-        //     replay_req: repeated_sum_for_softmax_addr_recv,
-        //     gen_data: vec![repeated_sum_for_softmax_data_send],
-        //     bandwidth: 1,
-        // };
-        // repeated_sum_for_softmax.add_read_cnt(repeated_sum_for_softmax_read_bundle);
-        // repeated_sum_for_softmax.add_fill_cnt(repeated_sum_for_softmax_fill_bundle);
-        // repeated_sum_for_softmax.add_repeat(vec![
-        //     RepeatConfig {
-        //         rank: 0,
-        //         repetitions: embedding_size,
-        //     }]);
-        // parent.add_child(repeated_sum_for_softmax);
-
-        // let print_data = PrinterContext::new(repeated_sum_for_softmax_data_recv);
+        let (o0_sum_softmax, rcv_sum_softmax) = parent.unbounded();
+        let pcu_sum_softmax = PCU::new(
+            sum_softmax_hw_config,
+            sum_softmax_rt_config,
+            vec![qkexp_broadcast1_data_recv],
+            vec![o0_sum_softmax],
+        );
+        parent.add_child(pcu_sum_softmax);
+        // let print_data = PrinterContext::new(rcv_sum_softmax);
         // parent.add_child(print_data);
+
+        let mut repeated_sum_for_softmax = PMU::new(empty_config.clone());
+        let (repeated_sum_for_softmax_addr_send, repeated_sum_for_softmax_addr_recv) =
+            parent.unbounded();
+        let (repeated_sum_for_softmax_data_send, repeated_sum_for_softmax_data_recv) =
+            parent.unbounded();
+        let repeated_sum_for_softmax_fill_bundle = FillCntBundle {
+            data: rcv_sum_softmax,
+            gen_buff_id: repeated_sum_for_softmax_addr_send,
+            rank: 1,
+            bandwidth: 1,
+            preserve: true,
+            max_rank: 1,
+        };
+        let repeated_sum_for_softmax_read_bundle = ReadCntBundle {
+            replay_req: repeated_sum_for_softmax_addr_recv,
+            gen_data: vec![repeated_sum_for_softmax_data_send],
+            bandwidth: 1,
+        };
+        repeated_sum_for_softmax.add_read_cnt(repeated_sum_for_softmax_read_bundle);
+        repeated_sum_for_softmax.add_fill_cnt(repeated_sum_for_softmax_fill_bundle);
+        repeated_sum_for_softmax.add_repeat(vec![RepeatConfig {
+            rank: 0,
+            repetitions: embedding_size,
+        }]);
+        parent.add_child(repeated_sum_for_softmax);
+
+        let print_data = PrinterContext::new(repeated_sum_for_softmax_data_recv);
+        parent.add_child(print_data);
 
         let executed = parent
             .initialize(InitializationOptionsBuilder::default().build().unwrap())

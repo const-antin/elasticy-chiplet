@@ -46,11 +46,11 @@ impl ReadCntBundle {
         // Handle split_dims is empty
         let replay_req = self.replay_req.dequeue(timemanager).unwrap().data;
         if replay_req.data[0].is_stop() {
-            println!(
-                "Naive repeat!! {} at {}",
-                replay_req.data[0].get_rank(),
-                timemanager.tick()
-            );
+            // println!(
+            //     "Naive repeat!! {} at {}",
+            //     replay_req.data[0].get_rank(),
+            //     timemanager.tick()
+            // );
             self.send_data(
                 Scalar::StopToken(replay_req.data[0].get_rank()),
                 timemanager,

@@ -38,6 +38,8 @@ pub struct FillCntBundle {
     pub bandwidth: usize,
     /// Preserve the stop token
     pub preserve: bool,
+    /// The maximum rank of input stream
+    pub max_rank: usize,
 }
 
 #[context_macro]
@@ -183,7 +185,7 @@ impl Context for FillCntPipeline {
                                         );
                                     }
                                 }
-                                if deq_counter.preserve {
+                                if deq_counter.preserve && false {
                                     // println!("$$$$ stop {}",token.data[0].get_rank()+1);
                                     let _ = deq_counter.gen_buff_id.enqueue(
                                         &self.time,
@@ -222,6 +224,20 @@ impl Context for FillCntPipeline {
                     }
                     Err(_) => {
                         if err_batched_transfer > 0 {
+                            // What if we want to bufferize whole stream?
+                            if deq_counter.rank == deq_counter.max_rank {
+                                let _ = deq_counter.gen_buff_id.enqueue(
+                                    &self.time,
+                                    ChannelElement::new(
+                                        self.time.tick(),
+                                        PCUData {
+                                            data: vec![Scalar::StopToken(1)],
+                                        },
+                                    ),
+                                );
+                                println!("Put stop(1) {}", self.time.tick());
+                                self.time.incr_cycles(1);
+                            }
                             return;
                         }
                         err_batched_transfer += 1;

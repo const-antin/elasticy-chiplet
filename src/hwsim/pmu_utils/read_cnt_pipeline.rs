@@ -1,9 +1,18 @@
 use std::sync::Arc;
 
-use dam::{channel::utils::{EventTime, Peekable}, context::{self, Context}, dam_macros::context_macro, structures::{ContextView, Time, TimeView}};
+use dam::{
+    channel::utils::{EventTime, Peekable},
+    context::{self, Context},
+    dam_macros::context_macro,
+    structures::{ContextView, Time, TimeView},
+};
 
-use super::{buffstore::{BufferInfoElement, BufferStoreElement, Buffstore}, read_cnt_bundle::ReadCntBundle, repeat_config::RepeatConfig, split_config::SplitConfig};
-
+use super::{
+    buffstore::{BufferInfoElement, BufferStoreElement, Buffstore},
+    read_cnt_bundle::ReadCntBundle,
+    repeat_config::RepeatConfig,
+    split_config::SplitConfig,
+};
 
 #[context_macro]
 pub(crate) struct ReadCntPipeline {
@@ -16,12 +25,14 @@ pub(crate) struct ReadCntPipeline {
 }
 
 impl ReadCntPipeline {
-    pub fn new(counters: Vec<ReadCntBundle>, 
+    pub fn new(
+        counters: Vec<ReadCntBundle>,
         buffer_info: Arc<Buffstore<BufferInfoElement>>,
         bufferstore: Arc<Buffstore<BufferStoreElement>>,
         fill_cnt_view: Option<TimeView>,
         repeats: Vec<RepeatConfig>,
-        splits: Vec<SplitConfig>) -> Self {
+        splits: Vec<SplitConfig>,
+    ) -> Self {
         Self {
             counters: Vec::new(),
             buffer_info,
@@ -33,7 +44,6 @@ impl ReadCntPipeline {
         }
     }
 }
-
 
 impl ReadCntPipeline
 where
@@ -55,7 +65,6 @@ where
             .wait_until(self.time.tick())
     }
 }
-
 
 impl Context for ReadCntPipeline {
     fn init(&mut self) {}
@@ -93,4 +102,3 @@ impl Context for ReadCntPipeline {
         }
     }
 }
-
