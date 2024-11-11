@@ -39,6 +39,7 @@ impl ReadCntBundle {
         }
     }
     pub fn naive_transpose(&self, pipeline: &ReadCntPipeline) -> bool {
+        // TODO: transpose stop tokens too.
         let timemanager = &pipeline.time;
         let bufferstore = &pipeline.bufferstore;
         let buffer_info = &pipeline.buffer_info;
@@ -57,11 +58,18 @@ impl ReadCntBundle {
         let buff_ptr = bufferstore.read(buff_id, timemanager.tick());
         let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
         let rank = cnt_chain.len();
-        let mut cur_rank: usize = 0;
-        let mut cur_1d_addr: usize = 0;
         let mut batched_transfer: usize = 0;
+        let mut cur_rank: i32 = (rank as i32) - 1;
 
-        while cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {
+        // Reverse order: iterate from cnt_chain[rank-1] to cnt_chain[0]
+        while cnt_chain[0].current < cnt_chain[0].end {
+            let mut cur_1d_addr: usize = 0;
+            let mut dim: usize = 1;
+            for j in 0..rank {
+                cur_1d_addr += cnt_chain[j].current * dim;
+                dim *= cnt_chain[j].end;
+            }
+
             let addr = cur_1d_addr;
             let cur_time = timemanager.tick();
             let rv = buff_ptr[addr];
@@ -69,31 +77,31 @@ impl ReadCntBundle {
             self.send_data_at(rv.into(), timemanager, cur_time);
             batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
 
-            cnt_chain[0].current += cnt_chain[0].step;
-            cur_1d_addr += 1;
-            cur_rank = 0;
+            cnt_chain[rank - 1].current += cnt_chain[rank - 1].step;
+            cur_rank = (rank as i32) - 1;
 
-            for j in 1..rank {
-                if cnt_chain[j - 1].current == cnt_chain[j - 1].end {
-                    cnt_chain[j - 1].current = cnt_chain[j - 1].start;
+            for j in (0..rank - 1).rev() {
+                if cnt_chain[j + 1].current == cnt_chain[j + 1].end {
+                    cnt_chain[j + 1].current = cnt_chain[j + 1].start;
                     cnt_chain[j].current += cnt_chain[j].step;
-                    cur_rank = j;
+                    cur_rank = j as i32;
                 }
             }
 
-            if cur_rank > 0 {
+            if cur_rank < (rank - 1) as i32 {
                 // The shape of each dimension is in cnt_chain.end
                 // When the last dimension is exhausted, the rank will be promoted
-                if cnt_chain[rank - 1].current == cnt_chain[rank - 1].end {
-                    cur_rank += 1;
+                if cnt_chain[0].current == cnt_chain[rank - 1].end {
+                    cur_rank -= 1;
                 }
 
-                for ss in 1..(cur_rank + 1) {
-                    self.send_data(Scalar::StopToken(ss), timemanager);
+                for ss in 1..(rank as i32 - cur_rank) {
+                    self.send_data(Scalar::StopToken(ss as usize), timemanager);
                     batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
                 }
             }
         }
+
         if batched_transfer > 0 {
             timemanager.incr_cycles(1);
         }

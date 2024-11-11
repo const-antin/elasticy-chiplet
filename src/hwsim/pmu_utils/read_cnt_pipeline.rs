@@ -22,6 +22,7 @@ pub(crate) struct ReadCntPipeline {
     pub(crate) fill_cnt_view: Option<TimeView>,
     pub(crate) repeats: Vec<RepeatConfig>,
     pub(crate) splits: Vec<SplitConfig>,
+    pub(crate) transpose: bool,
 }
 
 impl ReadCntPipeline {
@@ -41,6 +42,7 @@ impl ReadCntPipeline {
             repeats: Vec::new(),
             splits: Vec::new(),
             context_info: Default::default(),
+            transpose: false,
         }
     }
 }
@@ -94,7 +96,9 @@ impl Context for ReadCntPipeline {
             let _ = self.await_filler();
 
             let deq_counter = self.counters.get(event_ind).unwrap();
-            if self.splits.is_empty() {
+            if self.transpose {
+                let _ = deq_counter.naive_transpose(&self);
+            } else if self.splits.is_empty() {
                 let _ = deq_counter.naive_repeat(&self);
             } else {
                 let _ = deq_counter.naive_reshape(&self);

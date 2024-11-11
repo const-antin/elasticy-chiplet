@@ -118,6 +118,10 @@ impl Context for PMU {
 }
 
 impl PMU {
+    pub fn add_transpose(&mut self) {
+        self.read_cnt_chain.transpose = true;
+    }
+    
     pub fn add_repeat(&mut self, repeats: Vec<RepeatConfig>) {
         for repeat in repeats {
             self.read_cnt_chain.repeats.push(repeat);
