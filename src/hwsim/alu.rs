@@ -26,6 +26,7 @@ pub enum ALUOp {
     DIV_FP32,
     ID_A,
     ID_B,
+    EXP_FP32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +71,7 @@ impl ALUOp {
             Self::DIV_FP32 => 5,
             Self::ID_A => 1,
             Self::ID_B => 1,
+            Self::EXP_FP32 => 5,
         }
     }
 
@@ -85,6 +87,7 @@ impl ALUOp {
             (Self::DIV_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x / y),
             (Self::ID_A, x, _) => x.clone(),
             (Self::ID_B, _, x) => x.clone(),
+            (Self::EXP_FP32, Scalar::FP32(x), _) => Scalar::FP32(x.exp()),
             (
                 Self::ADD_I32
                 | Self::SUB_I32

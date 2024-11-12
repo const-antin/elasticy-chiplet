@@ -2,7 +2,7 @@
 mod tests {
     use crate::hwsim::{
         alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig},
-        pcu::{HwConfig, PCUAccumConfig, PCUData, RtConfig, PCU},
+        pcu::{HwConfig, PCUAccumConfig, RtConfig, PCU},
         pmu::{PMUConfig, PMU},
         pmu_utils::{
             access_range::AccessRange, behavior::Behavior, fill_cnt_pipeline::BuffId,
@@ -11,17 +11,16 @@ mod tests {
         },
         scalar::Scalar,
     };
-    use crate::{scalar_ref, scalar_val};
+    use crate::scalar_ref;
     use dam::{
         simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions},
         utility_contexts::{GeneratorContext, PrinterContext},
     };
-    use serial_test::serial;
     use std::collections::{HashMap, HashSet};
 
     #[test]
     fn naive_attention_test() {
-        let embedding_size = 4;
+        let embedding_size = 128;
         const BUFFER_INFO_CAP: usize = 4;
         const BUFFER_CAP: usize = 1024;
         let mut parent = ProgramBuilder::default();
@@ -42,7 +41,7 @@ mod tests {
             ],
         ); // The AccessRange is the inverse order of the pytorch shape
         let mut init_buffer_paths = HashMap::<BuffId, String>::new();
-        init_buffer_paths.insert(BuffId { id: 0 }, "data/tensor_q.txt".to_string());
+        init_buffer_paths.insert(BuffId { id: 0 }, "data/tensor_q_1024.txt".to_string());
         let config = PMUConfig {
             buffer_info_capacity: BUFFER_INFO_CAP,
             buffer_info_behavior,
@@ -60,9 +59,9 @@ mod tests {
             ],
         ); // The AccessRange is the inverse order of the pytorch shape
         let mut init_buffer_paths2 = HashMap::<BuffId, String>::new();
-        init_buffer_paths2.insert(BuffId { id: 1 }, "data/tensor_k.txt".to_string());
-        let mut PMU = PMU::new(config);
-        let mut PMU2 = PMU::new(PMUConfig {
+        init_buffer_paths2.insert(BuffId { id: 1 }, "data/tensor_k_1024.txt".to_string());
+        let mut initial_q = PMU::new(config);
+        let mut repeated_k = PMU::new(PMUConfig {
             buffer_info_capacity: BUFFER_INFO_CAP,
             buffer_info_behavior,
             init_buffer_info: init_buffer_info2,
@@ -92,9 +91,9 @@ mod tests {
             move || [scalar_ref!(Buffer;1)].into_iter(),
             rd_addr_initial_k_send,
         );
-        PMU.add_read_cnt(read_bundle);
-        PMU2.add_read_cnt(read_bundle_1);
-        PMU.add_repeat(vec![
+        initial_q.add_read_cnt(read_bundle);
+        repeated_k.add_read_cnt(read_bundle_1);
+        initial_q.add_repeat(vec![
             RepeatConfig {
                 rank: 0,
                 repetitions: 1,
@@ -104,7 +103,7 @@ mod tests {
                 repetitions: embedding_size,
             },
         ]);
-        PMU2.add_repeat(vec![
+        repeated_k.add_repeat(vec![
             RepeatConfig {
                 rank: 0,
                 repetitions: 1,
@@ -120,9 +119,9 @@ mod tests {
         ]);
 
         const EMPTY_BUFFER_INFO_CAP: usize = 1;
-        let EMPTY_BUFFER_CAP: usize = 1024;
-        let mut empty_init_buffer_info = HashMap::<BuffId, Vec<AccessRange>>::new();
-        let mut empty_init_buffer_paths = HashMap::<BuffId, String>::new();
+        const EMPTY_BUFFER_CAP: usize = 1024;
+        let empty_init_buffer_info = HashMap::<BuffId, Vec<AccessRange>>::new();
+        let empty_init_buffer_paths = HashMap::<BuffId, String>::new();
 
         let empty_config = PMUConfig {
             buffer_info_capacity: EMPTY_BUFFER_INFO_CAP,
@@ -155,8 +154,8 @@ mod tests {
             chunk_size: embedding_size,
         }]);
 
-        parent.add_child(PMU);
-        parent.add_child(PMU2);
+        parent.add_child(initial_q);
+        parent.add_child(repeated_k);
         parent.add_child(request_gen);
         parent.add_child(request_gen_1);
         parent.add_child(repeated_q);
@@ -240,7 +239,7 @@ mod tests {
         let nop_pcu = PCU::new(
             HwConfig {
                 alu_configs: vec![ALUHwConfig {
-                    supported_ops: HashSet::from([ALUOp::ID_A]),
+                    supported_ops: HashSet::from([ALUOp::EXP_FP32]),
                 }],
                 num_simd_lanes: 1,
                 num_vector_input_ports: 2,
@@ -249,7 +248,7 @@ mod tests {
             },
             RtConfig {
                 alu_configs: vec![ALURtConfig {
-                    op: ALUOp::ID_A,
+                    op: ALUOp::EXP_FP32,
                     in_a: ALUInput::PREV(0),
                     in_b: ALUInput::PREV(1),
                     target: 0,
@@ -497,7 +496,7 @@ mod tests {
         let mut init_buffer_paths_v = HashMap::<BuffId, String>::new();
         init_buffer_paths_v.insert(
             BuffId { id: 2 },
-            "/Users/jungwkim/gits/HAL/data/tensor_v.txt".to_string(),
+            "/Users/jungwkim/gits/HAL/data/tensor_v_1024.txt".to_string(),
         );
 
         let config_v = PMUConfig {

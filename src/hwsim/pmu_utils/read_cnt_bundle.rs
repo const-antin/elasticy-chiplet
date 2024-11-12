@@ -59,7 +59,7 @@ impl ReadCntBundle {
         let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
         let rank = cnt_chain.len();
         let mut batched_transfer: usize = 0;
-        let mut cur_rank: i32 = (rank as i32) - 1;
+        let mut cur_rank: isize = (rank as isize) - 1;
 
         // Reverse order: iterate from cnt_chain[rank-1] to cnt_chain[0]
         while cnt_chain[0].current < cnt_chain[0].end {
@@ -78,24 +78,24 @@ impl ReadCntBundle {
             batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
 
             cnt_chain[rank - 1].current += cnt_chain[rank - 1].step;
-            cur_rank = (rank as i32) - 1;
+            cur_rank = (rank as isize) - 1;
 
             for j in (0..rank - 1).rev() {
                 if cnt_chain[j + 1].current == cnt_chain[j + 1].end {
                     cnt_chain[j + 1].current = cnt_chain[j + 1].start;
                     cnt_chain[j].current += cnt_chain[j].step;
-                    cur_rank = j as i32;
+                    cur_rank = j as isize;
                 }
             }
 
-            if cur_rank < (rank - 1) as i32 {
+            if cur_rank < (rank - 1) as isize {
                 // The shape of each dimension is in cnt_chain.end
                 // When the last dimension is exhausted, the rank will be promoted
                 if cnt_chain[0].current == cnt_chain[rank - 1].end {
                     cur_rank -= 1;
                 }
 
-                for ss in 1..(rank as i32 - cur_rank) {
+                for ss in 1..(rank as isize - cur_rank) {
                     self.send_data(Scalar::StopToken(ss as usize), timemanager);
                     batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
                 }
@@ -106,7 +106,7 @@ impl ReadCntBundle {
             timemanager.incr_cycles(1);
         }
 
-        return false;
+        false
     }
 
     pub fn naive_repeat(&self, pipeline: &ReadCntPipeline) -> bool {
@@ -350,5 +350,10 @@ impl ReadCntBundle {
         }
 
         return false;
+    }
+
+    pub fn naive_reshape_after_repeat(&self, pipeline: &ReadCntPipeline) -> bool {
+        // This is a hack to handle the case where the repeat_rank is 1, and the split dimension and repeat dimension are the same.
+        false
     }
 }
