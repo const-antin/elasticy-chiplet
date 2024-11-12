@@ -263,7 +263,6 @@ impl ReadCntBundle {
     }
 
     pub fn naive_reshape(&self, pipeline: &ReadCntPipeline) -> bool {
-        // println!("Naive reshape");
         let timemanager = &pipeline.time;
         let bufferstore = &pipeline.bufferstore;
         let buffer_info = &pipeline.buffer_info;
@@ -277,7 +276,6 @@ impl ReadCntBundle {
                 Err(x) => x,
             };
 
-            // println!("Naive reshape {} + {}",s,add_rank);
             if false {
                 self.send_data(Scalar::StopToken(s + add_rank), timemanager);
 
@@ -289,7 +287,6 @@ impl ReadCntBundle {
         let buff_id = replay_req.data[0].get_buffer_id();
         let buff_ptr = bufferstore.read(buff_id, timemanager.tick());
         let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
-        println!("cnt_chain: {:?}", cnt_chain);
         let rank = cnt_chain.len();
         let mut cur_rank: usize;
         let mut cur_1d_addr: usize = 0;
@@ -299,9 +296,6 @@ impl ReadCntBundle {
         while cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {
             let addr = cur_1d_addr;
             let cur_time = timemanager.tick();
-            // if rank == 2 {
-            //     println!("addr: {} | {} {} @@ {} {} @@ {} {} | {} {}", addr,rank,cur_time, cnt_chain[0].current,cnt_chain[0].end,cnt_chain[1].current,cnt_chain[1].end,counters[0],pipeline.splits[0].chunk_size);
-            // }
 
             let rv = buff_ptr[addr];
             self.send_data_at(rv.into(), timemanager, cur_time);
@@ -312,6 +306,13 @@ impl ReadCntBundle {
                 counters[0] = 0;
                 if cnt_chain[0].current + cnt_chain[0].step < cnt_chain[0].end {
                     self.send_data_at(Scalar::StopToken(1), timemanager, cur_time);
+                    batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+                } else if (cnt_chain[0].current + cnt_chain[0].step >= cnt_chain[0].end)
+                    && (rank == 1)
+                {
+                    // TODO: This is a hack to handle the case where the rank is 1
+                    self.send_data_at(Scalar::StopToken(1), timemanager, cur_time);
+                    self.send_data_at(Scalar::StopToken(2), timemanager, cur_time);
                     batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
                 }
             }
@@ -337,7 +338,6 @@ impl ReadCntBundle {
                     Ok(x) => x,
                     Err(x) => x,
                 };
-                // println!("Naive reshape## {} | {} + {}",cur_rank,s,add_rank);
                 for ssss in 1..(s + add_rank + 1) {
                     self.send_data(Scalar::StopToken(ssss), timemanager);
                 }

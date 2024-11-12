@@ -235,7 +235,7 @@ impl Context for FillCntPipeline {
                                         },
                                     ),
                                 );
-                                println!("Put stop(1) {}", self.time.tick());
+                                // println!("Put stop(1) {}", self.time.tick());
                                 self.time.incr_cycles(1);
                             }
                             return;

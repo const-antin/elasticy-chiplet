@@ -22,7 +22,7 @@ mod tests {
     #[test]
     fn naive_attention_test() {
         let embedding_size = 4;
-        const BUFFER_INFO_CAP: usize = 2;
+        const BUFFER_INFO_CAP: usize = 4;
         const BUFFER_CAP: usize = 1024;
         let mut parent = ProgramBuilder::default();
         let buffer_info_behavior = Behavior {
@@ -42,7 +42,7 @@ mod tests {
             ],
         ); // The AccessRange is the inverse order of the pytorch shape
         let mut init_buffer_paths = HashMap::<BuffId, String>::new();
-        init_buffer_paths.insert(BuffId { id: 0 }, "data/tensor.txt".to_string());
+        init_buffer_paths.insert(BuffId { id: 0 }, "data/tensor_q.txt".to_string());
         let config = PMUConfig {
             buffer_info_capacity: BUFFER_INFO_CAP,
             buffer_info_behavior,
@@ -60,7 +60,7 @@ mod tests {
             ],
         ); // The AccessRange is the inverse order of the pytorch shape
         let mut init_buffer_paths2 = HashMap::<BuffId, String>::new();
-        init_buffer_paths2.insert(BuffId { id: 1 }, "data/tensor.txt".to_string());
+        init_buffer_paths2.insert(BuffId { id: 1 }, "data/tensor_k.txt".to_string());
         let mut PMU = PMU::new(config);
         let mut PMU2 = PMU::new(PMUConfig {
             buffer_info_capacity: BUFFER_INFO_CAP,
@@ -78,16 +78,7 @@ mod tests {
             bandwidth: 1,
         };
         let request_gen = GeneratorContext::new(
-            // move || [scalar_ref!(Buffer;0), PCUData{ data: vec![Scalar::StopToken(3)]}].into_iter(),
-            move || {
-                [
-                    scalar_ref!(Buffer;0),
-                    // PCUData {
-                    //     data: vec![Scalar::StopToken(1)],
-                    // },
-                ]
-                .into_iter()
-            },
+            move || [scalar_ref!(Buffer;0)].into_iter(),
             rd_addr_initial_q_send,
         );
         let (rd_addr_initial_k_send, rd_addr_initial_k_recv) = parent.unbounded();
@@ -98,16 +89,7 @@ mod tests {
             bandwidth: 1,
         };
         let request_gen_1 = GeneratorContext::new(
-            // move || [scalar_ref!(Buffer;0), PCUData{ data: vec![Scalar::StopToken(3)]}].into_iter(),
-            move || {
-                [
-                    scalar_ref!(Buffer;1),
-                    // PCUData {
-                    //     data: vec![Scalar::StopToken(1)],
-                    // },
-                ]
-                .into_iter()
-            },
+            move || [scalar_ref!(Buffer;1)].into_iter(),
             rd_addr_initial_k_send,
         );
         PMU.add_read_cnt(read_bundle);
@@ -220,8 +202,8 @@ mod tests {
 
         let (o0, rcv) = parent.unbounded();
         let pcu = PCU::new(
-            hw_config,
-            rt_config,
+            hw_config.clone(),
+            rt_config.clone(),
             vec![rd_data_recv_repeated_q, rd_data_initial_k_recv],
             vec![o0],
         );
@@ -287,7 +269,7 @@ mod tests {
         let mut qkexp_broadcast = PMU::new(empty_config.clone());
         let (qkexp_broadcast_addr_send, qkexp_broadcast_addr_recv) = parent.unbounded();
         let (qkexp_broadcast1_data_send, qkexp_broadcast1_data_recv) = parent.unbounded();
-        // let (redundant1_send, redundant1_recv) = parent.unbounded();
+        let (qkexp_broadcast2_data_send, qkexp_broadcast2_data_recv) = parent.unbounded();
         let qkexp_broadcast_fill_bundle = FillCntBundle {
             data: pcu_exp_recv,
             gen_buff_id: qkexp_broadcast_addr_send,
@@ -298,10 +280,7 @@ mod tests {
         };
         let qkexp_broadcast_read_bundle = ReadCntBundle {
             replay_req: qkexp_broadcast_addr_recv,
-            gen_data: vec![
-                qkexp_broadcast1_data_send,
-                // redundant1_send
-            ],
+            gen_data: vec![qkexp_broadcast1_data_send, qkexp_broadcast2_data_send],
             bandwidth: 1,
         };
         qkexp_broadcast.add_read_cnt(qkexp_broadcast_read_bundle);
@@ -376,8 +355,203 @@ mod tests {
         }]);
         parent.add_child(repeated_sum_for_softmax);
 
-        let print_data = PrinterContext::new(repeated_sum_for_softmax_data_recv);
-        parent.add_child(print_data);
+        // let print_data = PrinterContext::new(repeated_sum_for_softmax_data_recv);
+        // parent.add_child(print_data);
+
+        let mut reshape_for_repeated_sum = PMU::new(empty_config.clone());
+        let (reshape_for_repeated_sum_addr_send, reshape_for_repeated_sum_addr_recv) =
+            parent.unbounded();
+        let (reshape_for_repeated_sum_data_send, reshape_for_repeated_sum_data_recv) =
+            parent.unbounded();
+        let reshape_for_repeated_sum_fill_bundle = FillCntBundle {
+            data: repeated_sum_for_softmax_data_recv,
+            gen_buff_id: reshape_for_repeated_sum_addr_send,
+            rank: 1,
+            bandwidth: 1,
+            preserve: true,
+            max_rank: 1,
+        };
+        let reshape_for_repeated_sum_read_bundle = ReadCntBundle {
+            replay_req: reshape_for_repeated_sum_addr_recv,
+            gen_data: vec![reshape_for_repeated_sum_data_send],
+            bandwidth: 1,
+        };
+        reshape_for_repeated_sum.add_read_cnt(reshape_for_repeated_sum_read_bundle);
+        reshape_for_repeated_sum.add_fill_cnt(reshape_for_repeated_sum_fill_bundle);
+        reshape_for_repeated_sum.add_split(vec![SplitConfig {
+            rank: 0,
+            chunk_size: embedding_size,
+        }]);
+        parent.add_child(reshape_for_repeated_sum);
+
+        // let print_data = PrinterContext::new(reshape_for_repeated_sum_data_recv);
+        // parent.add_child(print_data);
+
+        let pcu_divide_hw_config = HwConfig {
+            alu_configs: vec![ALUHwConfig {
+                supported_ops: HashSet::from([ALUOp::DIV_FP32]),
+            }],
+            num_simd_lanes: 1,
+            num_vector_input_ports: 2,
+            num_register_sets: 4,
+            num_vector_outputs: 1,
+        };
+
+        let pcu_divide_rt_config = RtConfig {
+            alu_configs: vec![ALURtConfig {
+                op: ALUOp::DIV_FP32,
+                in_a: ALUInput::PREV(0),
+                in_b: ALUInput::PREV(1),
+                target: 0,
+            }],
+            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
+            enqueue_to_outputs: vec![0].into_iter().collect(),
+            hold_until_stop: None,
+        };
+
+        let (pcu_divide_softmax_send, pcu_divide_softmax_recv) = parent.unbounded();
+        let mut pcu_divide_softmax = PCU::new(
+            pcu_divide_hw_config,
+            pcu_divide_rt_config,
+            vec![
+                qkexp_broadcast2_data_recv,
+                reshape_for_repeated_sum_data_recv,
+            ],
+            vec![pcu_divide_softmax_send],
+        );
+
+        parent.add_child(pcu_divide_softmax);
+
+        // let print_data = PrinterContext::new(pcu_divide_softmax_recv);
+        // parent.add_child(print_data);
+
+        let mut repeated_softmax = PMU::new(empty_config.clone());
+        let (rd_addr_send_repeated_softmax, rd_addr_recv_repeated_softmax) = parent.unbounded();
+        let (rd_data_send_repeated_softmax, rd_data_recv_repeated_softmax) = parent.unbounded();
+        let fill_bundle_repeated_softmax = FillCntBundle {
+            data: pcu_divide_softmax_recv,
+            gen_buff_id: rd_addr_send_repeated_softmax,
+            rank: 2,
+            bandwidth: 1,
+            preserve: false,
+            max_rank: 3,
+        };
+        let read_bundle_repeated_softmax = ReadCntBundle {
+            replay_req: rd_addr_recv_repeated_softmax,
+            gen_data: vec![rd_data_send_repeated_softmax],
+            bandwidth: 1,
+        };
+        repeated_softmax.add_fill_cnt(fill_bundle_repeated_softmax);
+        repeated_softmax.add_read_cnt(read_bundle_repeated_softmax);
+        repeated_softmax.add_repeat(vec![
+            RepeatConfig {
+                rank: 0,
+                repetitions: 1,
+            },
+            RepeatConfig {
+                rank: 1,
+                repetitions: embedding_size,
+            },
+        ]);
+        parent.add_child(repeated_softmax);
+
+        // let print_data = PrinterContext::new(rd_data_recv_repeated_softmax);
+        // parent.add_child(print_data);
+
+        let mut reshaped_softmax = PMU::new(empty_config.clone());
+        let (rd_addr_send_reshaped_softmax, rd_addr_recv_reshaped_softmax) = parent.unbounded();
+        let (rd_data_send_reshaped_softmax, rd_data_recv_reshaped_softmax) = parent.unbounded();
+        let fill_bundle_reshaped_softmax = FillCntBundle {
+            data: rd_data_recv_repeated_softmax,
+            gen_buff_id: rd_addr_send_reshaped_softmax,
+            rank: 2,
+            bandwidth: 1,
+            preserve: false,
+            max_rank: 3,
+        };
+        let read_bundle_reshaped_softmax = ReadCntBundle {
+            replay_req: rd_addr_recv_reshaped_softmax,
+            gen_data: vec![rd_data_send_reshaped_softmax],
+            bandwidth: 1,
+        };
+        reshaped_softmax.add_read_cnt(read_bundle_reshaped_softmax);
+        reshaped_softmax.add_fill_cnt(fill_bundle_reshaped_softmax);
+        reshaped_softmax.add_split(vec![SplitConfig {
+            rank: 0,
+            chunk_size: embedding_size,
+        }]);
+        parent.add_child(reshaped_softmax);
+
+        // let print_data = PrinterContext::new(rd_data_recv_reshaped_softmax);
+        // parent.add_child(print_data);
+
+        let mut init_buffer_info_v = HashMap::<BuffId, Vec<AccessRange>>::new();
+        init_buffer_info_v.insert(
+            BuffId { id: 2 },
+            vec![
+                AccessRange::new(0, embedding_size, 1, 0),
+                AccessRange::new(0, embedding_size, 1, 0),
+            ],
+        ); // The AccessRange is the inverse order of the pytorch shape
+
+        let mut init_buffer_paths_v = HashMap::<BuffId, String>::new();
+        init_buffer_paths_v.insert(
+            BuffId { id: 2 },
+            "/Users/jungwkim/gits/HAL/data/tensor_v.txt".to_string(),
+        );
+
+        let config_v = PMUConfig {
+            buffer_info_capacity: BUFFER_INFO_CAP,
+            buffer_info_behavior,
+            init_buffer_info: init_buffer_info_v,
+            buffer_capacity: BUFFER_CAP,
+            buffer_behavior,
+            init_buffer_paths: init_buffer_paths_v,
+        };
+
+        // We assume V is already transpose, like Hop.
+        let mut initial_v = PMU::new(config_v.clone());
+        let (rd_addr_send_initial_v, rd_addr_recv_initial_v) = parent.unbounded();
+        let (rd_data_send_initial_v, rd_data_recv_initial_v) = parent.unbounded();
+        let read_bundle_v = ReadCntBundle {
+            replay_req: rd_addr_recv_initial_v,
+            gen_data: vec![rd_data_send_initial_v],
+            bandwidth: 1,
+        };
+        let request_gen_initial_v = GeneratorContext::new(
+            move || [scalar_ref!(Buffer;2)].into_iter(),
+            rd_addr_send_initial_v,
+        );
+        initial_v.add_read_cnt(read_bundle_v); // V
+        initial_v.add_repeat(vec![
+            RepeatConfig {
+                rank: 0,
+                repetitions: 1,
+            },
+            RepeatConfig {
+                rank: 1,
+                repetitions: 1,
+            },
+            RepeatConfig {
+                rank: 2,
+                repetitions: embedding_size,
+            },
+        ]);
+
+        parent.add_child(initial_v);
+        parent.add_child(request_gen_initial_v);
+
+        let (pck_qkv_out_send, pck_qkv_out_recv) = parent.unbounded();
+        let pcu_qkv = PCU::new(
+            hw_config.clone(),
+            rt_config.clone(),
+            vec![rd_data_recv_reshaped_softmax, rd_data_recv_initial_v],
+            vec![pck_qkv_out_send],
+        );
+        parent.add_child(pcu_qkv);
+
+        let print_data2 = PrinterContext::new(pck_qkv_out_recv);
+        parent.add_child(print_data2);
 
         let executed = parent
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
