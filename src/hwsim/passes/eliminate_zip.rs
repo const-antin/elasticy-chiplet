@@ -37,20 +37,21 @@ impl EliminateZips {
         // Rewrite targets and sources to account for removed zip, unzip nodes.
         nodes.iter_mut().for_each(|node| {
             // Rewrite targets
-            let old_output = node.get_outputs()[0];
-            if visitor.id_map.contains_key(&old_output) {
-                let new_outputs = visitor.id_map.get(&old_output).unwrap();
-                node.rewrite_target(old_output, new_outputs.clone());
+            for old_output in node.get_outputs() {
+                if visitor.id_map.contains_key(&old_output) {
+                    let new_outputs = visitor.id_map.get(&old_output).unwrap();
+                    node.rewrite_target(old_output, new_outputs.clone());
+                }
             }
             
             // Rewrite sources
-            let old_inputs = node.get_inputs()[0];
-            if visitor.id_map.contains_key(&old_inputs) {
-                let new_inputs = visitor.id_map.get(&old_inputs).unwrap();
-                node.rewrite_source(old_inputs, new_inputs.clone());
+            for old_input in node.get_inputs() {
+                if visitor.id_map.contains_key(&old_input) {
+                    let new_inputs = visitor.id_map.get(&old_input).unwrap();
+                    node.rewrite_source(old_input, new_inputs.clone());
+                }
             }
         });
-
         nodes
     }
 }
@@ -121,7 +122,7 @@ impl NodeVisitor for EliminateZips {
         // We currently only support zipping two channels.
         // No hierarchical zipping.
         let old_output = node.output[0];
-        let new_ids = vec![ChannelID::new(), ChannelID::new()];
+        let new_ids = vec![node.input1, node.input2];
         self.id_map.insert(old_output, new_ids);
     }
     
