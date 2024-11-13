@@ -128,4 +128,12 @@ impl NodeVisitor for EliminateZips {
     fn visit_streamify(&mut self, node: &hop::hop::graph::nodes::Streamify) {
         return;
     }
+    
+    fn visit_broadcast(&mut self, node: &hop::hop::graph::nodes::Broadcast) {
+        return;
+    }
+    
+    fn visit_repeat_ref(&mut self, node: &hop::hop::graph::nodes::RepeatRef) {
+        return;
+    }
 }

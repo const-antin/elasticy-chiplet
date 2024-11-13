@@ -57,7 +57,7 @@ mod tests {
             enqueue_to_outputs: HashSet::from([0]),
             dequeue_from_inputs: HashSet::from([0, 1]),
 
-            hold_until_stop: vec![None],
+            accumulate_config: vec![None],
             repeat_configs: vec![None],
         };
 
@@ -69,7 +69,7 @@ mod tests {
                 ],
             enqueue_to_outputs: HashSet::from([0]),
             dequeue_from_inputs: HashSet::from([0, 1]),
-            hold_until_stop: vec![None],
+            accumulate_config: vec![None],
             repeat_configs: vec![None],
         };
 

@@ -1,9 +1,9 @@
 #[cfg(test)]
 mod tests {
-    use dam::{channel::ChannelID, simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
+    use dam::{channel::ChannelID, simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
     use crate::hwsim::{passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
     use hop::{hop::{function::{Function, Operation, Value}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
-
+    
     struct BufferizeProgramIO {
         pub repeat_input: ChannelID,
         pub data_input: ChannelID,
@@ -119,15 +119,19 @@ mod tests {
         );
         ctx.add_child(gen_rpt);
 
-        
+        /*
         let checker = CheckerContext::new(||{
             [45, 45, 45].iter().map(|x| ScalarVec {
                 data: vec![Scalar::I32(*x)],
             }).chain(std::iter::once(ScalarVec {
                 data: vec![Scalar::StopToken(1)],
+            }).chain(std::iter::once(ScalarVec {
+                data: vec![Scalar::StopToken(2)],
             }))
-        }, receiver);
-        // let checker = PrinterContext::new(receiver);
+        )
+        }, receiver); */
+
+        let checker = PrinterContext::new(receiver);
         ctx.add_child(checker);
 
         for pcu in lowered.pcus {

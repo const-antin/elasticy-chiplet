@@ -13,8 +13,8 @@ pub enum ALUInput {
 #[derive(PartialEq, Eq, Hash, Copy, Clone, Debug)]
 #[allow(non_camel_case_types)]
 pub enum ALUOp {
-    ADD_I32, SUB_I32, MUL_I32, DIV_I32,
-    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, 
+    ADD_I32, SUB_I32, MUL_I32, DIV_I32, EXP_I32,
+    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, EXP_FP32,
     ID_A, ID_B
 }
 
@@ -53,12 +53,14 @@ impl ALUOp {
             Self::SUB_I32 => 1,
             Self::MUL_I32 => 2,
             Self::DIV_I32 => 4,
+            Self::EXP_I32 => 8,
             Self::ADD_FP32 => 2,
             Self::SUB_FP32 => 2,
             Self::MUL_FP32 => 3,
             Self::DIV_FP32 => 5,
+            Self::EXP_FP32 => 8,
             Self::ID_A => 1,
-            Self::ID_B => 1
+            Self::ID_B => 1,
         }
     }
 
@@ -68,10 +70,12 @@ impl ALUOp {
             (Self::SUB_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x-y),
             (Self::MUL_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x*y),
             (Self::DIV_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x/y),
+            (Self::EXP_I32, Scalar::I32(x), Scalar::I32(y)) => Scalar::I32(x.pow(*y as u32)),
             (Self::ADD_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x+y),
             (Self::SUB_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x-y),
             (Self::MUL_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x*y),
             (Self::DIV_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x/y),
+            (Self::EXP_FP32, Scalar::FP32(x), Scalar::FP32(y)) => Scalar::FP32(x.powf(*y)),
             (Self::ID_A, x, _) => x.clone(),
             (Self::ID_B, _, x) => x.clone(),
             (Self::ADD_I32 | Self::SUB_I32 | Self::MUL_I32 | Self::DIV_I32 | 

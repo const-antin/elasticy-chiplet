@@ -123,10 +123,7 @@ mod tests {
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
             // hold_until_stop: None,
-            hold_until_stop: vec![None, Some(PCUAccumConfig {
-                init: Scalar::FP32(0.0),
-                rank: 1,
-            })],
+            accumulate_config: vec![None, Some(PCUAccumConfig { init: Scalar::FP32(0.0),rank: 1, output_intermediate_results: false })],
             repeat_configs: vec![None, None],
         };
 

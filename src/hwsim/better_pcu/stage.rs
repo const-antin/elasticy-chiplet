@@ -1,0 +1,129 @@
+use std::{collections::HashSet, hash::Hash};
+
+use crate::hwsim::scalar::Scalar;
+
+use super::better_pcu::PCUData;
+
+// This should maybe be moved to pcu.rs or to pipeline_stage.rs.
+// TODO: Change the names instead of supressing the warnings.
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug)]
+pub enum ALUInput {
+    PREV(usize), PREV_BELOW(usize), NEXT(usize), CONSTANT(Scalar) // The usize is the index of the vector input to use. 
+}
+
+#[derive(PartialEq, Eq, Hash, Copy, Clone, Debug)]
+#[allow(non_camel_case_types)]
+pub enum ALUOp {
+    ADD_I32, SUB_I32, MUL_I32, DIV_I32, EXP_I32,
+    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, EXP_FP32,
+    ID
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StageHwOp {
+    MAP(ALUOp),
+    Accumulate(ALUOp), 
+    REPEAT_N, 
+    REPEAT_REF,
+    RESHAPE, 
+    REASSEMBLE,
+    PARTITION,
+    PROMOTE,
+    FLATTEN,
+}
+
+#[derive(Clone, Debug)]
+#[allow(non_camel_case_types)]
+pub enum StageRtOp {
+    MAP(ALUOp, Vec<ALUInput>, usize),
+    Accumulate(ALUOp, Vec<ALUInput>, usize, usize),
+    REPEAT_N(usize, usize, usize),
+    REPEAT_REF(usize, usize, usize),
+    RESHAPE(usize, usize, Vec<usize>, Vec<usize>, Option<PCUData>), 
+    REASSEMBLE(Vec<usize>, usize, usize),
+    PARTITION(usize, usize, Vec<usize>),
+    PROMOTE(usize, usize, usize),
+    FLATTEN(usize, usize, Vec<usize>),
+}
+
+#[derive(Clone, Debug)]
+pub struct StageRtConfig {
+    pub op: StageRtOp
+}
+
+#[derive(Clone, Debug)]
+pub struct StageHwConfig {
+    pub supported_ops: HashSet<StageHwOp>
+}
+
+impl ALUOp { 
+    pub fn delay(&self) -> usize { 
+        match self { // TODO: These values are guessed.
+            Self::ADD_I32 => 1,
+            Self::SUB_I32 => 1,
+            Self::MUL_I32 => 2,
+            Self::DIV_I32 => 4,
+            Self::EXP_I32 => 8,
+            Self::ADD_FP32 => 2,
+            Self::SUB_FP32 => 2,
+            Self::MUL_FP32 => 3,
+            Self::DIV_FP32 => 5,
+            Self::EXP_FP32 => 8,
+            Self::ID => 1,
+        }
+    }
+
+    pub fn apply_simd(&self, values: Vec<Vec<Scalar>>) -> Vec<Scalar> {
+        // Assert that all inner dimensions are equal: s
+        let inner_dim = values[0].len();
+        assert!(values.iter().all(|v| v.len() == inner_dim), "Inner dimensions of SIMD values are not equal.");
+
+        // Run apply for each element in the inner dimension:
+        let mut result = Vec::with_capacity(inner_dim);
+        for i in 0..inner_dim {
+            let element = values.iter().map(|v| &v[i]).collect();
+            result.push(self.apply(element));
+        }
+        result
+    }
+
+    pub fn apply(&self, values: Vec<&Scalar>) -> Scalar {
+        match (self, &values[..]) {
+            (Self::ADD_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x + y),
+            (Self::SUB_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x - y),
+            (Self::MUL_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x * y),
+            (Self::DIV_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x / y),
+            (Self::EXP_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x.pow(*y as u32)),
+            (Self::ADD_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x + y),
+            (Self::SUB_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x - y),
+            (Self::MUL_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x * y),
+            (Self::DIV_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x / y),
+            (Self::EXP_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x.powf(*y)),
+            (Self::ID, &[x, _]) => x.clone(),
+            _ => {
+                println!("Operation: {:?} {:?}", self, values);
+                panic!("Unsupported arithmetic operation!")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::hwsim::scalar::Scalar;
+    use super::ALUOp;
+
+    #[test]
+    fn test_alu_op_int_add() {
+        let op = ALUOp::ADD_I32;
+        let v1 = Scalar::I32(5);
+        let v2 = Scalar::I32(10);
+        let r = op.apply(vec![&v1, &v2]);
+        if let Scalar::I32(x) = r {
+            assert_eq!(x, 15, "Failed addition.")
+        } else {
+            assert!(false, "Wrong resulting type.")
+        }
+    }
+}

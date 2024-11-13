@@ -1,3 +1,4 @@
+
 use std::{collections::HashSet, vec};
 
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::Time, types::DAMType};
@@ -20,7 +21,8 @@ pub struct HwConfig {
 #[derive(Clone, Debug)]
 pub struct PCUAccumConfig {
     pub init: Scalar,
-    pub rank: usize
+    pub rank: usize,
+    pub output_intermediate_results: bool
 }
 
 #[derive(Clone, Debug)]
@@ -29,14 +31,7 @@ pub struct RtConfig {
     pub repeat_configs: Vec<Option<usize>>, // Selects ports from which the PCU will dequeue the repeat values.
     pub dequeue_from_inputs: HashSet<usize>, // The PCU only dequeues from input [register] when dequeue_from_inputs[register] == 1
     pub enqueue_to_outputs: HashSet<usize>, // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
-    
-    
-    // hold_until_stop is used for accumulation behavior. 
-    // If hold_until_stop is None, the PCU will pass the output immediately.
-    // If hold_until_stop is Some(i), the PCU will not pass the output until a stop token of rank i is received. 
-    // If a stop token of rank(y) with y > i is received, the PCU will output stop token of rank(y-i).
-    // If a stop token of rank(y) with y < i is received, the PCU will just swallow it and not output anything. 
-    pub hold_until_stop: Vec<Option<PCUAccumConfig>>
+    pub accumulate_config: Vec<Option<PCUAccumConfig>>
 }
 
 pub(crate) type PCUData = ScalarVec;
@@ -94,7 +89,7 @@ impl PCU {
 
         // Verify hold and repeat configs
         assert_eq!(hw_alus.len(), rt_cfg.repeat_configs.len());
-        assert_eq!(hw_alus.len(), rt_cfg.hold_until_stop.len());
+        assert_eq!(hw_alus.len(), rt_cfg.accumulate_config.len());
 
         if rt_cfg.repeat_configs.iter().any(|x| x.is_some()) {
             assert_eq!(hw_cfg.num_simd_lanes, 1, "Repeat configs are only supported for SIMD lanes == 1");
@@ -149,12 +144,14 @@ impl PCU {
 
         let st = PCU::get_stop_token(&stage_input);
 
-        if let Some(st_config) = self.rt_config.hold_until_stop[stage].clone() {
+        if let Some(st_config) = self.rt_config.accumulate_config[stage].clone() {
             // If this stage is used for accumulation, special handling for the stop tokens is required.
             
             if st.is_none() { // Pipeline swallows this token here
-                self.rt_data.pipeline_stages[stage].iterate(&stage_input, time);
-                return 1;
+                let (next_input, time) = self.rt_data.pipeline_stages[stage].iterate(&stage_input, time);
+                let next_input = next_input.clone();
+                if !self.rt_config.accumulate_config[stage].as_ref().unwrap().output_intermediate_results {return 1;}
+                return self.iterate_stage(&next_input, pcu_input, time, stage+1);
             }
 
             if st_config.rank == st.unwrap() { // Output the result of the accumulator, re-init the data in this stage.
@@ -207,8 +204,8 @@ impl Context for PCU {
     fn init(&mut self) {
         for i in 0..self.rt_data.pipeline_stages.len() {
             self.rt_data.pipeline_stages[i].data.iter_mut().for_each(|data| {
-                if self.rt_config.hold_until_stop[i].is_some() {
-                    data.fill(self.rt_config.hold_until_stop[i].as_ref().unwrap().init.clone());
+                if self.rt_config.accumulate_config[i].is_some() {
+                    data.fill(self.rt_config.accumulate_config[i].as_ref().unwrap().init.clone());
                 }
             });
         }
@@ -277,7 +274,7 @@ mod tests {
                 ;1],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
-            hold_until_stop: vec![None],
+            accumulate_config: vec![None],
             repeat_configs: vec![None],
         };
 
@@ -344,7 +341,7 @@ mod tests {
                 ;1],
             dequeue_from_inputs: vec![0].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
-            hold_until_stop: vec![Some(super::PCUAccumConfig{init: Scalar::I32(0), rank: 1})],
+            accumulate_config: vec![Some(super::PCUAccumConfig{init: Scalar::I32(0), rank: 1, output_intermediate_results: false})],
             repeat_configs: vec![None],
         };
 
@@ -414,7 +411,7 @@ mod tests {
             ],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(),
-            hold_until_stop: vec![None, Some(PCUAccumConfig { init: Scalar::I32(0), rank: 1 })],
+            accumulate_config: vec![None, Some(PCUAccumConfig { init: Scalar::I32(0), rank: 1 , output_intermediate_results: false})],
             repeat_configs: vec![None, None],
         };
 

@@ -1,4 +1,5 @@
 // PipelineStage consisting out of ALU's and Registers
+
 use dam::structures::Time;
 
 use crate::hwsim::{alu::{ALUInput, ALURtConfig}, scalar::Scalar};
@@ -73,8 +74,7 @@ impl PipelineStage {
 mod tests {
     use dam::structures::Time;
 
-    use crate::hwsim::scalar::Scalar;
-    use crate::hwsim::alu::{ALUInput, ALUOp, ALURtConfig};
+    use crate::hwsim::{alu::{ALUInput, ALUOp, ALURtConfig}, scalar::Scalar};
     use super::PipelineStage;
 
     fn prepare(simd: usize, depth: usize) -> PipelineStage {

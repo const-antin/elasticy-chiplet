@@ -41,6 +41,10 @@ impl NodeVisitor for Lowered {
         let fold_op = match function.operations[0].0 {
             Operation::Add(_, _) => ALUOp::ADD_I32,
             Operation::Mul(_, _) => ALUOp::MUL_I32,
+            Operation::Sub(_, _) => ALUOp::SUB_I32,
+            Operation::Div(_, _) => ALUOp::DIV_I32,
+            Operation::Exp(_) => ALUOp::EXP_I32,
+            Operation::Identity(_) => ALUOp::ID_A,
             _ => panic!("We don't support this operation yet")
         };
 
@@ -64,7 +68,7 @@ impl NodeVisitor for Lowered {
                 }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
-            hold_until_stop: vec![Some(PCUAccumConfig {
+            accumulate_config: vec![Some(PCUAccumConfig {
                 init: match accum.init_accum[0] {
                     Value::Int(x) => Scalar::I32(x),
                     Value::Float(x) => Scalar::FP32(x),
@@ -72,6 +76,7 @@ impl NodeVisitor for Lowered {
                     
                 },
                 rank: accum.rank,
+                output_intermediate_results: false,
             })],
             repeat_configs: vec![None],
         };
@@ -124,7 +129,7 @@ impl NodeVisitor for Lowered {
                 target: 1}],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0, 1]),
-            hold_until_stop: vec![None],
+            accumulate_config: vec![None],
             repeat_configs: vec![None],
         };
 
@@ -160,6 +165,9 @@ impl NodeVisitor for Lowered {
         let aluop = match op {
                     Operation::Add(_, _) => ALUOp::ADD_I32,
                     Operation::Mul(_, _) => ALUOp::MUL_I32,
+                    Operation::Sub(_, _) => ALUOp::SUB_I32,
+                    Operation::Div(_, _) => ALUOp::DIV_I32,
+                    Operation::Exp(_) => ALUOp::EXP_I32,
                     Operation::Identity(_) => todo!(),
                     Operation::Constant(_) => todo!(),
                     Operation::Variable(_) => todo!(),
@@ -185,7 +193,7 @@ impl NodeVisitor for Lowered {
             }],
             dequeue_from_inputs: (0..function.n_inputs).collect::<HashSet<_>>(),
             enqueue_to_outputs: (0..function.n_outputs).collect::<HashSet<_>>(),
-            hold_until_stop: vec![None],
+            accumulate_config: vec![None],
             repeat_configs: vec![None],
         };
 
@@ -201,10 +209,11 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_promote(&mut self, node: &Promote) {
-        todo!("")
+        todo!("Not yet")
     }
     
     fn visit_reassemble(&mut self, node: &Reassemble) {
+        
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
     
@@ -228,8 +237,8 @@ impl NodeVisitor for Lowered {
             }],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]),
-            hold_until_stop: vec![None],
             repeat_configs: vec![Some(1)],
+            accumulate_config: todo!(),
         };
 
         let input_data = self.receivers.remove(&node.input).unwrap();
@@ -252,6 +261,62 @@ impl NodeVisitor for Lowered {
     fn visit_streamify(&mut self, _: &Streamify) { panic!("Streamify nodes should not be present in the graph. The pass eliminate_streamify should have removed them.");}
     fn visit_unzip(&mut self, _: &Unzip)         { panic!(    "Unzip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
     fn visit_zip(&mut self, _: &Zip)             { panic!(      "Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
+    
+    fn visit_broadcast(&mut self, node: &Broadcast) {
+        let hw_config = pcu::HwConfig {
+            alu_configs: vec![],
+            num_simd_lanes: 1,
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: node.outputs.len(),
+        };
+
+        let rt_config = pcu::RtConfig {
+            alu_configs: vec![],
+            repeat_configs: vec![],
+            dequeue_from_inputs: vec![0].into_iter().collect(),
+            enqueue_to_outputs: (0..node.outputs.len()).collect(),
+            accumulate_config: vec![],
+        };
+
+        let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
+        let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
+
+        let pcu = pcu::PCU::new(hw_config, rt_config, inputs, outputs);
+        self.pcus.push(pcu);
+    }
+    
+    fn visit_repeat_ref(&mut self, node: &RepeatRef) {
+        let hw_config = pcu::HwConfig {
+            alu_configs: vec![ALUHwConfig {
+                supported_ops: HashSet::from([ALUOp::ADD_I32])
+            }],
+            num_simd_lanes: 1,
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: 1,
+        };
+
+        let rt_config = pcu::RtConfig {
+            alu_configs: vec![ALURtConfig {
+                op: ALUOp::ADD_I32,
+                in_a: ALUInput::PREV(0),
+                in_b: ALUInput::NEXT(0),
+                target: 0
+            }],
+            repeat_configs: vec![None],
+            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
+            enqueue_to_outputs: vec![0].into_iter().collect(),
+            accumulate_config: vec![],
+        };
+
+        let input = self.receivers.remove(&node.input).unwrap();
+        let ref_input = self.receivers.remove(&node.count).unwrap();
+        let output = self.senders.remove(&node.output).unwrap();
+
+        let pcu = pcu::PCU::new(hw_config, rt_config, vec![input, ref_input], vec![output]);
+        self.pcus.push(pcu);
+    }
 }
 
 impl Lowered {

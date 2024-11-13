@@ -59,7 +59,7 @@ impl EliminateStreamify {
         let mut token_input_to_streamify_output = HashMap::<ChannelID, ChannelID>::new();
 
         // Now we can remove all streamify nodes. Edit bufferize nodes to include channel ids from streamify nodes. 
-        let mut nodes: Vec<_> = nodes.into_iter().filter(|node| {
+        let nodes: Vec<_> = nodes.into_iter().filter(|node| {
             if let Some(s) = node.as_any().downcast_ref::<hop::hop::graph::nodes::Streamify>() {
                 token_input_to_streamify_output.insert(s.input.clone(), s.output.clone());
                 return false;
@@ -78,7 +78,9 @@ impl EliminateStreamify {
                             .bufferize_token_output_to_streamify_input
                             .get(&bufferize.token_output)
                             .unwrap().iter()
-                            .map(|c| token_input_to_streamify_output.get(c).unwrap())
+                            .flat_map(|c| token_input_to_streamify_output.get(c)) 
+                            // The token output might go into a RepeatRef, which is not a streamify node. If this is 
+                            // the case, we do not need to add another data output.
                             .cloned().collect(),
                         token_requests: annotate_bufferize.bufferize_token_output_to_streamify_input.get(&bufferize.token_output).unwrap().clone(),
                         rank: bufferize.rank,
@@ -157,6 +159,14 @@ impl NodeVisitor for EliminateStreamify{
 
     fn visit_zip(&mut self, node: &hop::hop::graph::nodes::Zip) {
         panic!("Pass should run after Eliminate pass. No Zip nodes should be present.")
+    }
+    
+    fn visit_broadcast(&mut self, node: &hop::hop::graph::nodes::Broadcast) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+    }
+    
+    fn visit_repeat_ref(&mut self, node: &hop::hop::graph::nodes::RepeatRef) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]); 
     }
 }
 
