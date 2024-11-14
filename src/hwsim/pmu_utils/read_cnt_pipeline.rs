@@ -100,8 +100,10 @@ impl Context for ReadCntPipeline {
                 let _ = deq_counter.naive_transpose(&self);
             } else if self.splits.is_empty() {
                 let _ = deq_counter.naive_repeat(&self);
-            } else {
+            } else if self.repeats.is_empty() {
                 let _ = deq_counter.naive_reshape(&self);
+            } else {
+                let _ = deq_counter.naive_reshape_after_repeat(&self);
             }
         }
     }

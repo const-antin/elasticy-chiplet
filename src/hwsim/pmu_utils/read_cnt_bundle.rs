@@ -354,6 +354,70 @@ impl ReadCntBundle {
 
     pub fn naive_reshape_after_repeat(&self, pipeline: &ReadCntPipeline) -> bool {
         // This is a hack to handle the case where the repeat_rank is 1, and the split dimension and repeat dimension are the same.
+        let timemanager = &pipeline.time;
+        let bufferstore = &pipeline.bufferstore;
+        let buffer_info = &pipeline.buffer_info;
+        // Handle split_dims is empty
+        let replay_req = self.replay_req.dequeue(timemanager).unwrap().data;
+        if replay_req.data[0].is_stop() {
+            // Do nothing
+            return true;
+        }
+        let buff_id = replay_req.data[0].get_buffer_id();
+        let buff_ptr = bufferstore.read(buff_id, timemanager.tick());
+        let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
+        let rank = cnt_chain.len();
+        let mut cur_rank: usize;
+        let mut cur_1d_addr: usize = 0;
+        let mut batched_transfer: usize = 0;
+        // Counter to track the current chunk size
+        let mut counters: Vec<usize> = vec![0; pipeline.splits.len()];
+        let mut cnt_repeats: Vec<usize> = vec![0; pipeline.repeats.len()];
+
+        while cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {
+            let addr = cur_1d_addr;
+            let cur_time = timemanager.tick();
+
+            let rv = buff_ptr[addr];
+            self.send_data_at(rv.into(), timemanager, cur_time);
+            batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+            counters[0] += 1;
+
+            cnt_chain[0].current += cnt_chain[0].step;
+            cur_1d_addr += 1;
+            cur_rank = 0;
+            let mut stop_token_rank = 0;
+            // TODO: only consider counters with chunk_size > 1
+            for j in 1..(rank + counters.len()) {
+                if cnt_chain[j - 1].current == cnt_chain[j - 1].end {
+                    stop_token_rank = j;
+                    cnt_repeats[j - 1] += 1;
+                    if cnt_repeats[j - 1] == pipeline.repeats[j - 1].repetitions {
+                        if j == rank {
+                            stop_token_rank = j + 1;
+                            break;
+                        }
+                        stop_token_rank = j + 1;
+                        cnt_chain[j - 1].current = cnt_chain[j - 1].start;
+                        if j < rank {
+                            cnt_chain[j].current += cnt_chain[j].step;
+                        }
+                        cur_rank = j;
+                        cnt_repeats[j - 1] = 0;
+                    } else {
+                        cnt_chain[j - 1].current = 0;
+                        cur_1d_addr -= cnt_chain[j - 1].end / cnt_chain[j - 1].step;
+                    }
+                }
+            }
+
+            if stop_token_rank > 0 {
+                for ssss in 1..(stop_token_rank + 1) {
+                    self.send_data(Scalar::StopToken(ssss), timemanager);
+                }
+                batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+            }
+        }
         false
     }
 }
