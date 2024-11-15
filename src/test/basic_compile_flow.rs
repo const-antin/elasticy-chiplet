@@ -2,7 +2,7 @@
 mod tests {
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{GeneratorContext, PrinterContext}};
     use crate::hwsim::{passes::{eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
-    use hop::{hop::{function::{Function, Operation, Value}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
+    use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
 
     #[test]
     fn hop_lower_test() {
@@ -78,7 +78,7 @@ mod tests {
 
         let add = Function::<2, 1> {
             operations: vec![
-                (Operation::Add(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))), 0),
+                (Operation::Add(Box::new(Operation::Variable(0, ValueType::Int)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
         };
 

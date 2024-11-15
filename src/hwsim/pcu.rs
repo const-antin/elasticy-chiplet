@@ -1,7 +1,7 @@
 
 use std::{collections::HashSet, vec};
 
-use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::Time, types::DAMType};
+use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::Time};
 
 use crate::hwsim::{alu::{ALUHwConfig, ALURtConfig}, pipeline_stage::PipelineStage, scalar::Scalar};
 
@@ -38,15 +38,15 @@ pub(crate) type PCUData = ScalarVec;
 
 pub struct PCURuntimeData {
     pipeline_stages: Vec<PipelineStage>,
-    input: Vec<Receiver<PCUData>>,
-    output: Vec<Sender<PCUData>>
+    pub input: Vec<Receiver<PCUData>>,
+    pub output: Vec<Sender<PCUData>>
 }
 
 #[context_macro]
 pub struct PCU {
     pub hw_config: HwConfig,
     pub rt_config: RtConfig,
-    rt_data: PCURuntimeData
+    pub rt_data: PCURuntimeData
 }
 
 impl PCU {
@@ -466,7 +466,7 @@ mod tests {
 
         println!("{:?}", executed.dump_failures());
         assert!(executed.passed());
-        let NUM_ELEMENTS = 6;
+        const NUM_ELEMENTS: u64 = 6;
         assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 3 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64 + ALUOp::MUL_I32.delay() as u64);
     }
     

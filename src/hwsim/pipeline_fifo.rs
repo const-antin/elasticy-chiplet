@@ -1,5 +1,5 @@
 use dam::structures::{Time, TimeManager};
-use futures::{channel::mpsc::{self, SendError}, FutureExt, SinkExt, StreamExt};
+use futures::{channel::mpsc::{self, SendError}, SinkExt, StreamExt};
 // Implementation of a Channel that blocks send() until the receiver has dequeued the sent item.
 // This is needed since mpsc::channel(i) for futures actually has capacity #N_SENDERS + i, so its 
 // capacity is not actually 0.
@@ -59,19 +59,17 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
 
 #[cfg(test)] 
 mod tests {
-    use futures::executor::block_on;
     use tokio::runtime::Builder;
-    use std::time::Duration;
     use super::*;
 
     async fn send(mut snd: Sender<i32>) {
         let mngr = TimeManager::default();
 
-        snd.send(0, &mngr, 0).await;
+        snd.send(0, &mngr, 0).await.unwrap();
         println!("Sent 0");
-        snd.send(1, &mngr, 0).await;
+        snd.send(1, &mngr, 0).await.unwrap();
         println!("Sent 1");
-        snd.send(2, &mngr, 0).await;
+        snd.send(2, &mngr, 0).await.unwrap();
         println!("Sent 2");
     }
 
@@ -88,7 +86,7 @@ mod tests {
     }
 
     async fn run_channels() {
-        let (mut snd, mut rcv) = channel::<i32>();
+        let (snd, rcv) = channel::<i32>();
         let snd_task = send(snd);
         let rcv_task = recv(rcv);
         futures::join!(snd_task, rcv_task);

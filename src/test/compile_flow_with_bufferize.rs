@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod tests {
-    use dam::{channel::ChannelID, simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
+    use dam::{channel::ChannelID, simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{GeneratorContext, PrinterContext}};
     use crate::hwsim::{passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
-    use hop::{hop::{function::{Function, Operation, Value}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
+    use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
     
     struct BufferizeProgramIO {
         pub repeat_input: ChannelID,
@@ -52,7 +52,7 @@ mod tests {
 
         let add = Function::<2, 1> {
             operations: vec![
-                (Operation::Add(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))), 0),
+                (Operation::Add(Box::new(Operation::Variable(0, ValueType::Int)), Box::new(Operation::Variable(1, ValueType::Int))), 0),
             ]
         };
 

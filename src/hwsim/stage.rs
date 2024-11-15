@@ -20,10 +20,12 @@ pub enum ALUOp {
     ID
 }
 
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StageHwOp {
     MAP(ALUOp),
     Accumulate(ALUOp), 
+    BROADCAST,
     REPEAT_N, 
     REPEAT_REF,
     RESHAPE, 
@@ -31,6 +33,7 @@ pub enum StageHwOp {
     PARTITION,
     PROMOTE,
     FLATTEN,
+    FLATMAP
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +41,7 @@ pub enum StageHwOp {
 pub enum StageRtOp {
     MAP(ALUOp, Vec<ALUInput>, usize),
     Accumulate(ALUOp, Vec<ALUInput>, usize, usize),
+    BROADCAST(usize, usize, usize),
     REPEAT_N(usize, usize, usize),
     REPEAT_REF(usize, usize, usize),
     RESHAPE(usize, usize, Vec<usize>, Vec<usize>, Option<PCUData>), 
@@ -45,6 +49,7 @@ pub enum StageRtOp {
     PARTITION(usize, usize, Vec<usize>),
     PROMOTE(usize, usize, usize),
     FLATTEN(usize, usize, Vec<usize>),
+    FLATMAP(usize, usize, usize)
 }
 
 #[derive(Clone, Debug)]

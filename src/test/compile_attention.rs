@@ -1,10 +1,13 @@
 #[cfg(test)]
 mod tests {
-    use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::BroadcastContext};
-    use hop::{hop::{function::{Function, Operation, Value}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
+    use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
+    use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
 
-    use crate::hwsim::passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower};
+    use crate::hwsim::{graph_dot::DotGenerator, hw_dot, passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
+use std::{fs::File, process::exit};
+use std::io::Write;
 
+    #[derive(Debug)]
     struct AttentionProgramIO {
         in_rcv_1: ChannelID,
         in_rcv_2: ChannelID,
@@ -26,11 +29,11 @@ mod tests {
         let (bufferize_1_snd, bufferize_1_rcv) = ctx.unbounded();
 
         let (in2_snd, in2_rcv) = ctx.unbounded();
-        let buf_node = graph.add_bufferize_node(in2_rcv, bufferize_1_snd, 1usize);
+        graph.add_bufferize_node(in2_rcv, bufferize_1_snd, 1usize);
 
         let (repeat1_snd, repeat1_rcv) = ctx.unbounded();
 
-        graph.add_repeat_node(bufferize_1_rcv, broadcast1_rcv, repeat1_snd);
+        graph.add_repeat_ref_node(bufferize_1_rcv, broadcast1_rcv, repeat1_snd);
 
         let (flatmap1_read_snd, flatmap1_read_rcv) = ctx.unbounded();
         let (streamify1_snd, streamify1_rcv) = ctx.unbounded();
@@ -54,7 +57,7 @@ mod tests {
         let (map1_snd, map1_rcv) = ctx.unbounded();
         graph.add_map_node(zip1_rcv, map1_snd, Function::<2, 1> {
             operations: vec![
-                (Operation::Mul(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))), 0),
+                (Operation::Mul(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
         });
 
@@ -65,7 +68,7 @@ mod tests {
         let (accum1_snd, accum1_rcv) = ctx.unbounded();
         graph.add_accum_node(broadcast5_rcv, accum1_snd, Function::<2, 1> {
             operations: vec![
-                (Operation::Add(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))), 0),
+                (Operation::Add(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
         }, Function::<0, 1> {
             operations: vec![
@@ -85,7 +88,7 @@ mod tests {
         let (map2_snd, map2_rcv) = ctx.unbounded();
         graph.add_map_node(zip2_rcv, map2_snd, Function::<2, 1> {
             operations: vec![
-                (Operation::Exp(Box::new(Operation::Sub(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))))), 0),
+                (Operation::Exp(Box::new(Operation::Sub(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))))), 0),
             ]
         });
 
@@ -96,7 +99,7 @@ mod tests {
         let (accum2_snd, accum2_rcv) = ctx.unbounded();
         graph.add_accum_node(broadcast9_rcv, accum2_snd, Function::<2, 1> {
             operations: vec![
-                (Operation::Add(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))), 0),
+                (Operation::Add(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
         }, Function::<0, 1> {
             operations: vec![
@@ -116,7 +119,7 @@ mod tests {
         let (map3_snd, map3_rcv) = ctx.unbounded();
         graph.add_map_node(zip3_rcv, map3_snd, Function::<2, 1> {
             operations: vec![
-                (Operation::Div(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))), 0),
+                (Operation::Div(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
         });
 
@@ -165,7 +168,7 @@ mod tests {
         let (map4_snd, map4_rcv) = ctx.unbounded();
         graph.add_map_node(zip4_rcv, map4_snd, Function::<2, 1> {
             operations: vec![
-                (Operation::Mul(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))), 0),
+                (Operation::Mul(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
         });
 
@@ -173,7 +176,7 @@ mod tests {
 
         graph.add_accum_node(map4_rcv, out_snd, Function::<2, 1> {
             operations: vec![
-                (Operation::Add(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))), 0),
+                (Operation::Add(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
         }, Function::<0, 1> {
             operations: vec![
@@ -194,9 +197,95 @@ mod tests {
     #[test]
     fn lower_attention() {
         let mut pgm = ProgramBuilder::default();
-        let (nodes, io) = build_attention_program();
-        let nodes = EliminateZips::run(nodes);
-        let nodes = EliminateStreamify::run(nodes);
-        let (nodes, senders, receivers) = hop_lower::Lowered::new(nodes, &mut pgm);
+        let (mut nodes, io) = build_attention_program();
+
+        DotGenerator::write_dot_graph(&nodes, "attention_pass_0.dot", false);
+
+        let passes = [EliminateZips::run, EliminateStreamify::run, RewriteFlatmap::run];
+        for (i, pass) in passes.into_iter().enumerate() {
+            nodes = pass(nodes);
+            DotGenerator::write_dot_graph(&nodes, &format!("attention_pass_{}.dot", i+1), false);
+        }
+
+        let (nodes, mut senders, mut receivers) = hop_lower::Lowered::new(nodes, &mut pgm);
+
+        hw_dot::DotGenerator::write_dot_graph(&nodes.pcus, &nodes.pmus, "attention_hardware.dot", false);
+
+        nodes.pcus.into_iter().for_each(|n| pgm.add_child(n));
+        nodes.pmus.into_iter().for_each(|n| pgm.add_child(n));
+
+        let (q, k, v, gold) = hop::test::naive_attention::naive_attention_testbench();
+
+        let tb_gen1 = || {
+                Buffer::new(q.into_dyn())
+                    .to_elem_iter::<usize>()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+        };
+
+        println!("{:?}", tb_gen1().collect::<Vec<_>>());
+        todo!();
+
+        let tb_gen2 = || {
+            Buffer::new(k.into_dyn())
+                .to_elem_iter::<usize>()
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+
+        let tb_gen3 = || {
+            Buffer::new(v.into_dyn())
+                .to_elem_iter::<usize>()
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+
+        let tb_check = || {
+            Buffer::new(gold.into_dyn())
+                .to_elem_iter::<usize>()
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+
+        let tb_gen1 = tb_gen1().map(|x| 
+            match x {
+                Elem::Val(x) => ScalarVec { data: vec![Scalar::FP32(x as f32)]},
+                Elem::Stop(x) => ScalarVec { data: vec![Scalar::StopToken(x as usize)]},
+            });
+
+        let tb_gen2 = tb_gen2().map(|x| 
+            match x {
+                Elem::Val(x) => ScalarVec {data: vec![Scalar::FP32(x as f32)] },
+                Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
+            });
+
+        let tb_gen3 = tb_gen3().map(|x| 
+            match x {
+                Elem::Val(x) => ScalarVec {data: vec![Scalar::FP32(x as f32)] },
+                Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
+            });
+
+        let tb_check = tb_check().map(|x| 
+            match x {
+                Elem::Val(x) => ScalarVec {data: vec![Scalar::FP32(x as f32)] },
+                Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
+            });
+
+        let generator_1 = GeneratorContext::new(|| tb_gen1.into_iter(), senders.remove(&io.in_rcv_1).unwrap());
+        let generator_2 = GeneratorContext::new(|| tb_gen2.into_iter(), senders.remove(&io.in_rcv_2).unwrap());
+        let generator_3 = GeneratorContext::new(|| tb_gen3.into_iter(), senders.remove(&io.in_rcv_3).unwrap());
+        let checker = PrinterContext::new(receivers.remove(&io.out_snd).unwrap());
+        // let checker = CheckerContext::new(|| tb_check.into_iter(), receivers.remove(&io.out_snd).unwrap());
+
+        pgm.add_child(generator_1);
+        pgm.add_child(generator_2);
+        pgm.add_child(generator_3);
+        pgm.add_child(checker);
+
+        let initialized = pgm.initialize(Default::default()).unwrap();
+
+        let summary = initialized.run(Default::default());
+        dbg!(summary.elapsed_cycles());
+        summary.dump_failures();
     }
 }

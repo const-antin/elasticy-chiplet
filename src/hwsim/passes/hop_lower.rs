@@ -1,16 +1,15 @@
 use core::panic;
 use std::collections::{HashMap, HashSet};
-use std::process::Output;
+use std::hash::Hash;
 
 use dam::channel::{ChannelID, Receiver, Sender};
 use dam::simulation::ProgramBuilder;
-use hop::hop::function::{Operation, Value};
+use hop::hop::function::{Operation, Value, ValueType};
 use hop::hop::graph::node_visitor::NodeVisitor;
 use hop::hop::graph::nodes::*;
 
-use crate::hwsim::alu::{self, ALUHwConfig, ALUInput, ALUOp, ALURtConfig};
-use crate::hwsim::pcu::PCUAccumConfig;
-use crate::hwsim::pcu;
+use crate::hwsim::{better_pcu, stage};
+use crate::hwsim::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
 
 use super::super::primitive_pmu::{self, PrimitivePMU, PrimitivePMUHwConfig};
@@ -21,7 +20,7 @@ pub struct Lowered {
     senders: HashMap<ChannelID, Sender<ScalarVec>>, // Note: The ChannelID is not Sender.ChannelID, but the ChannelID of the channel in the IR
     receivers: HashMap<ChannelID, Receiver<ScalarVec>>,  // Note: The ChannelID is not Receiver.ChannelID, but the ChannelID of the channel in the IR
     
-    pub pcus: Vec<pcu::PCU>,
+    pub pcus: Vec<better_pcu::PCU>,
     pub pmus: Vec<primitive_pmu::PrimitivePMU>
 }
 
@@ -36,22 +35,53 @@ impl NodeVisitor for Lowered {
         let function = &accum.fold;
         
         assert!(function.operations.len() == 1);
-        assert!(function.operations[0].0 == Operation::Add(Box::new(Operation::Variable(0)), Box::new(Operation::Variable(1))));
 
-        let fold_op = match function.operations[0].0 {
-            Operation::Add(_, _) => ALUOp::ADD_I32,
-            Operation::Mul(_, _) => ALUOp::MUL_I32,
-            Operation::Sub(_, _) => ALUOp::SUB_I32,
-            Operation::Div(_, _) => ALUOp::DIV_I32,
-            Operation::Exp(_) => ALUOp::EXP_I32,
-            Operation::Identity(_) => ALUOp::ID_A,
+        let fold_op = match function.operations[0].0.clone() {
+            Operation::Add(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::ADD_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::ADD_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+            Operation::Mul(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::MUL_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::MUL_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+            Operation::Sub(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::SUB_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::SUB_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+            Operation::Div(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::DIV_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::DIV_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+            Operation::Exp(input) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::EXP_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::EXP_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+            Operation::Identity(_) => {
+                ALUOp::ID
+            },
             _ => panic!("We don't support this operation yet")
         };
 
-        let hw_pcu = pcu::HwConfig {
-            alu_configs: vec![
-                ALUHwConfig {
-                    supported_ops: HashSet::from([fold_op])
+        let hw_pcu = better_pcu::HwConfig {
+            stage_configs: vec![
+                stage::StageHwConfig {
+                    supported_ops: HashSet::from([StageHwOp::Accumulate(fold_op)])
                 }],
             num_simd_lanes: 1,
             num_register_sets: 1,
@@ -59,31 +89,19 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_pcu = pcu::RtConfig {
-            alu_configs: vec![ALURtConfig {
-                    op: fold_op,
-                    in_a: ALUInput::PREV(0),
-                    in_b: ALUInput::NEXT(0),
-                    target: 0
+        let rt_pcu = better_pcu::RtConfig {
+            stage_configs: vec![StageRtConfig {
+                    
+                    op: StageRtOp::Accumulate(fold_op, vec![stage::ALUInput::PREV(0)], 0, 0),
+                    
                 }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
-            accumulate_config: vec![Some(PCUAccumConfig {
-                init: match accum.init_accum[0] {
-                    Value::Int(x) => Scalar::I32(x),
-                    Value::Float(x) => Scalar::FP32(x),
-                    Value::UInt(_) => panic!("We don't support unsigned integers yet"),
-                    
-                },
-                rank: accum.rank,
-                output_intermediate_results: false,
-            })],
-            repeat_configs: vec![None],
         };
     
         let inputs = accum.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = accum.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
+        let pcu = better_pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
         self.pcus.push(pcu);
     }
     
@@ -110,10 +128,10 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_enumerate(&mut self, node: &Enumerate) {
-        let hw_pcu = pcu::HwConfig {
-            alu_configs: vec![
-                ALUHwConfig {
-                    supported_ops: HashSet::from([ALUOp::ADD_I32, ALUOp::MUL_I32])
+        let hw_pcu = better_pcu::HwConfig {
+            stage_configs: vec![
+                StageHwConfig {
+                    supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::ADD_I32), StageHwOp::MAP(ALUOp::MUL_I32)])
                 }],
             num_simd_lanes: 1,
             num_register_sets: 2,
@@ -121,34 +139,57 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 2,
         };
 
-        let rt_pcu = pcu::RtConfig {
-            alu_configs: vec![ALURtConfig { 
-                op: crate::hwsim::alu::ALUOp::ADD_I32, 
-                in_a: ALUInput::CONSTANT(Scalar::I32(1)),
-                in_b: ALUInput::PREV(1),
-                target: 1}],
+        let rt_pcu = better_pcu::RtConfig {
+            stage_configs: vec![
+                StageRtConfig { 
+                    op: StageRtOp::MAP(ALUOp::ADD_I32, 
+                    vec![ALUInput::CONSTANT(Scalar::I32(1)),
+                    ALUInput::PREV(1)],
+                    1
+                )}],
             dequeue_from_inputs: HashSet::from([0]),
-            enqueue_to_outputs: HashSet::from([0, 1]),
-            accumulate_config: vec![None],
-            repeat_configs: vec![None],
+            enqueue_to_outputs: HashSet::from([0, 1])
         };
 
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
+        let pcu = better_pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
         self.pcus.push(pcu);
     }
     
     fn visit_flatmap(&mut self, node: &FlatMap) {
-        todo!("We need to implement this. This is a very important node.")
+        // Just connect the flatmap input to the function output. 
+        let hw_pcu = better_pcu::HwConfig {
+            stage_configs: vec![StageHwConfig {
+                supported_ops: HashSet::from([StageHwOp::FLATMAP])
+            }],
+            num_simd_lanes: 1,
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: 1,
+        };
+
+        let rt_pcu = better_pcu::RtConfig {
+            stage_configs: vec![StageRtConfig {
+                op: StageRtOp::FLATMAP(0, 0, node.rank)
+            }],
+            dequeue_from_inputs: HashSet::from([0]),
+            enqueue_to_outputs: HashSet::from([0])
+        };
+
+        let input = self.receivers.remove(&node.fn_rcv).unwrap();
+        let output = self.senders.remove(&node.out_stream).unwrap();
+
+        let pcu = better_pcu::PCU::new(hw_pcu, rt_pcu, vec![input], vec![output]);
+        self.pcus.push(pcu);
     }
     
-    fn visit_flatten(&mut self, node: &Flatten) {
+    fn visit_flatten(&mut self, _node: &Flatten) {
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
     
-    fn visit_fnblock(&mut self, node: &FnBlock) {
+    fn visit_fnblock(&mut self, _node: &FnBlock) {
         todo!("We need to implement this. This is a very important node.")
     }
     
@@ -159,68 +200,207 @@ impl NodeVisitor for Lowered {
         let function = node.func.clone();
 
         assert_eq!(function.operations.len(), 1);
+        assert_eq!(function.n_outputs, 1);
+
         let (op, output_idx) = function.operations.get(0).unwrap();
         assert_eq!(*output_idx, 0);
+        
+        struct RegisterAllocator {
+            allocated_registers: usize
+        }
 
-        let aluop = match op {
-                    Operation::Add(_, _) => ALUOp::ADD_I32,
-                    Operation::Mul(_, _) => ALUOp::MUL_I32,
-                    Operation::Sub(_, _) => ALUOp::SUB_I32,
-                    Operation::Div(_, _) => ALUOp::DIV_I32,
-                    Operation::Exp(_) => ALUOp::EXP_I32,
-                    Operation::Identity(_) => todo!(),
-                    Operation::Constant(_) => todo!(),
-                    Operation::Variable(_) => todo!(),
-                };
+        impl RegisterAllocator {
+            fn aquire_register(&mut self) -> usize {
+                let new_id = self.allocated_registers;
+                self.allocated_registers += 1;
+                new_id
+            }
+        }
 
-        let hw_pcu = pcu::HwConfig {
-            alu_configs: vec![
-                ALUHwConfig {
-                    supported_ops: HashSet::from([aluop])
+        fn build_aluops(op: Operation, aluops: &mut Vec<(ALUOp, Vec<usize>, usize)>, allocator: &mut RegisterAllocator) -> (ValueType, usize) {
+            match op {
+                Operation::Add(i1, i2) => {
+                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+
+                    let out = allocator.aquire_register();
+
+                    match (t1, t2) {
+                        (ValueType::Int, ValueType::Int) => {
+                            aluops.push((ALUOp::ADD_I32, vec![r1, r2], out));
+                            (ValueType::Int, out)
+                        },
+                        (ValueType::Float, ValueType::Float) => {
+                            aluops.push((ALUOp::ADD_FP32, vec![r1, r2], out));
+                            (ValueType::Float, out)
+                        },
+                        _ => panic!("We don't support this operation yet")
+                    }
+                    
+                }
+                Operation::Sub(i1, i2) => {
+                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+
+                    let out = allocator.aquire_register();
+                    
+                    match (t1, t2) {
+                        (ValueType::Int, ValueType::Int) => {
+                            aluops.push((ALUOp::SUB_I32, vec![r1, r2], out));
+                            (ValueType::Int, out)
+                        },
+                        (ValueType::Float, ValueType::Float) => {
+                            aluops.push((ALUOp::SUB_FP32, vec![r1, r2], out));
+                            (ValueType::Float, out)
+                        },
+                        _ => panic!("We don't support this operation yet")
+                    }
+                },
+                Operation::Mul(i1, i2) => {
+                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+
+                    let out = allocator.aquire_register();
+
+                    match (t1, t2) {
+                        (ValueType::Int, ValueType::Int) => {
+                            aluops.push((ALUOp::MUL_I32, vec![r1, r2], out));
+                            (ValueType::Int, out)
+                        },
+                        (ValueType::Float, ValueType::Float) => {
+                            aluops.push((ALUOp::MUL_FP32, vec![r1, r2], out));
+                            (ValueType::Float, out)
+                        },
+                        _ => panic!("We don't support this operation yet")
+                    }
+                },
+                Operation::Div(i1, i2) => {
+                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+
+                    let out = allocator.aquire_register();
+
+                    match (t1, t2) {
+                        (ValueType::Int, ValueType::Int) => {
+                            aluops.push((ALUOp::DIV_I32, vec![r1, r2], out));
+                            (ValueType::Int, out)
+                        },
+                        (ValueType::Float, ValueType::Float) => {
+                            aluops.push((ALUOp::DIV_FP32, vec![r1, r2], out));
+                            (ValueType::Float, out)
+                        },
+                        _ => panic!("We don't support this operation yet")
+                    }
+                },
+                Operation::Exp(i1) => {
+                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
+
+                    let out = allocator.aquire_register();
+
+                    match t1 {
+                        ValueType::Int => {
+                            aluops.push((ALUOp::EXP_I32, vec![r1], out));
+                            (ValueType::Int, out)
+                        },
+                        ValueType::Float => {
+                            aluops.push((ALUOp::EXP_FP32, vec![r1], out));
+                            (ValueType::Float, out)
+                        },
+                        _ => panic!("We don't support this operation yet")
+                    }
+                },
+                Operation::Identity(i1) => {
+                    let t = build_aluops(*i1, aluops, allocator);
+                    t
+                },
+                Operation::Constant(value) => {
+                    match value {
+                        Value::Int(_) => (ValueType::Int, allocator.aquire_register()),
+                        Value::Float(_) => (ValueType::Float, allocator.aquire_register()),
+                        _ => panic!("We don't support this operation yet")
+                    }
+                },
+                Operation::Variable(v, value_type) => {
+                    (value_type, v)
+                },
+            }
+        }
+
+        let mut aluops = Vec::new();
+        let mut allocator = RegisterAllocator { allocated_registers: function.n_inputs };
+
+        let (_, output_idx) = build_aluops(node.func.operations[0].0.clone(), &mut aluops, &mut allocator);
+
+        if let Some(last) = aluops.last_mut() {
+            last.2 = 0;
+        }
+
+        let hw_ops = aluops.iter().map(|(op, input, out)| StageHwOp::MAP(*op)).collect::<HashSet<_>>();
+        let hw_pcu = better_pcu::HwConfig {
+            stage_configs: vec![
+                StageHwConfig {
+                    supported_ops: hw_ops
                 }],
             num_simd_lanes: SIMD,
-            num_register_sets: function.n_inputs,
+            num_register_sets: allocator.allocated_registers,
             num_vector_input_ports: function.n_inputs,
             num_vector_outputs: function.n_outputs
         };
 
-        let rt_pcu = pcu::RtConfig {
-            alu_configs: vec![ALURtConfig {
-                op: aluop,
-                in_a: ALUInput::PREV(0),
-                in_b: ALUInput::PREV(1),
-                target: 0
-            }],
+        let ops = aluops.iter().map(|(op, input, out)| StageRtConfig{ op: StageRtOp::MAP(*op, input.iter().map(|i| ALUInput::PREV(*i)).collect(), *out) }).collect();
+        let rt_pcu = better_pcu::RtConfig {
+            stage_configs: ops,
             dequeue_from_inputs: (0..function.n_inputs).collect::<HashSet<_>>(),
-            enqueue_to_outputs: (0..function.n_outputs).collect::<HashSet<_>>(),
-            accumulate_config: vec![None],
-            repeat_configs: vec![None],
+            enqueue_to_outputs: HashSet::from([0])
         };
 
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
+        dbg!("pcu: {:?}", &rt_pcu);
+        let pcu = better_pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
         self.pcus.push(pcu);
     }
     
-    fn visit_partition(&mut self, node: &Partition) {
+    fn visit_partition(&mut self, _node: &Partition) {
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
     
     fn visit_promote(&mut self, node: &Promote) {
-        todo!("Not yet")
+        let hw_pcu = better_pcu::HwConfig {
+            stage_configs: vec![StageHwConfig {
+                supported_ops: HashSet::from([StageHwOp::PROMOTE])
+            }],
+            num_simd_lanes: 1,
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: 1,
+        };
+
+        let rt_pcu = better_pcu::RtConfig {
+            stage_configs: vec![StageRtConfig {
+                op: StageRtOp::PROMOTE(0, 0, node.st)
+            }],
+            dequeue_from_inputs: HashSet::from([0]),
+            enqueue_to_outputs: HashSet::from([0])
+        };
+
+        let input = self.receivers.remove(&node.input).unwrap();
+        let output = self.senders.remove(&node.output).unwrap();
+
+        let pcu = better_pcu::PCU::new(hw_pcu, rt_pcu, vec![input], vec![output]);
+        self.pcus.push(pcu);
     }
     
-    fn visit_reassemble(&mut self, node: &Reassemble) {
+    fn visit_reassemble(&mut self, _node: &Reassemble) {
         
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
     
     fn visit_repeat(&mut self, node: &Repeat) {
-        let hw_cfg = pcu::HwConfig {
-            alu_configs: vec![ALUHwConfig {
-                supported_ops: HashSet::from([ALUOp::ID_A])
+        let hw_cfg = better_pcu::HwConfig {
+            stage_configs: vec![StageHwConfig {
+                supported_ops: HashSet::from([StageHwOp::REPEAT_N])
             }],
             num_simd_lanes: 1,
             num_register_sets: 2,
@@ -228,17 +408,12 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_cfg = pcu::RtConfig {
-            alu_configs: vec![ALURtConfig {
-                op: ALUOp::ID_A,
-                in_a: ALUInput::PREV(0),
-                in_b: ALUInput::PREV(0),
-                target: 0
+        let rt_cfg = better_pcu::RtConfig {
+            stage_configs: vec![StageRtConfig {
+                op: StageRtOp::REPEAT_N(0, 1, 0)
             }],
             dequeue_from_inputs: HashSet::from([0, 1]),
-            enqueue_to_outputs: HashSet::from([0]),
-            repeat_configs: vec![Some(1)],
-            accumulate_config: todo!(),
+            enqueue_to_outputs: HashSet::from([0])
         };
 
         let input_data = self.receivers.remove(&node.input).unwrap();
@@ -246,15 +421,38 @@ impl NodeVisitor for Lowered {
         let output_data = self.senders.remove(&node.output).unwrap();
         
 
-        let pcu = pcu::PCU::new(hw_cfg, rt_cfg, vec![input_data, input_count], vec![output_data]);
+        let pcu = better_pcu::PCU::new(hw_cfg, rt_cfg, vec![input_data, input_count], vec![output_data]);
         self.pcus.push(pcu);
     }
-    
-    fn visit_reshape(&mut self, node: &Reshape) {
+
+    fn visit_repeat_ref(&mut self, node: &RepeatRef) {
+        let hw_config = better_pcu::HwConfig {
+            stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_N]) }],
+            num_simd_lanes: 1,
+            num_register_sets: 1,
+            num_vector_input_ports: 2,
+            num_vector_outputs: 1,
+        };
+
+        let rt_config = better_pcu::RtConfig {
+            stage_configs: vec![StageRtConfig { op: StageRtOp::REPEAT_REF(0, 1, 0) }],
+            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
+            enqueue_to_outputs: vec![0].into_iter().collect()
+        };
+
+        let input = self.receivers.remove(&node.input).unwrap();
+        let ref_input = self.receivers.remove(&node.count).unwrap();
+        let output = self.senders.remove(&node.output).unwrap();
+
+        let pcu = better_pcu::PCU::new(hw_config, rt_config, vec![input, ref_input], vec![output]);
+        self.pcus.push(pcu);
+    }
+
+    fn visit_reshape(&mut self, _node: &Reshape) {
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
     
-    fn visit_scan(&mut self, node: &Scan) {
+    fn visit_scan(&mut self, _node: &Scan) {
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
     
@@ -263,58 +461,24 @@ impl NodeVisitor for Lowered {
     fn visit_zip(&mut self, _: &Zip)             { panic!(      "Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
     
     fn visit_broadcast(&mut self, node: &Broadcast) {
-        let hw_config = pcu::HwConfig {
-            alu_configs: vec![],
+        let hw_config = better_pcu::HwConfig {
+            stage_configs: vec![StageHwConfig{ supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::ID)]) }],
             num_simd_lanes: 1,
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: node.outputs.len(),
         };
 
-        let rt_config = pcu::RtConfig {
-            alu_configs: vec![],
-            repeat_configs: vec![],
+        let rt_config = better_pcu::RtConfig {
+            stage_configs: vec![StageRtConfig{ op: StageRtOp::BROADCAST(0, 0, 1) }],
             dequeue_from_inputs: vec![0].into_iter().collect(),
             enqueue_to_outputs: (0..node.outputs.len()).collect(),
-            accumulate_config: vec![],
         };
 
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        let pcu = pcu::PCU::new(hw_config, rt_config, inputs, outputs);
-        self.pcus.push(pcu);
-    }
-    
-    fn visit_repeat_ref(&mut self, node: &RepeatRef) {
-        let hw_config = pcu::HwConfig {
-            alu_configs: vec![ALUHwConfig {
-                supported_ops: HashSet::from([ALUOp::ADD_I32])
-            }],
-            num_simd_lanes: 1,
-            num_register_sets: 1,
-            num_vector_input_ports: 1,
-            num_vector_outputs: 1,
-        };
-
-        let rt_config = pcu::RtConfig {
-            alu_configs: vec![ALURtConfig {
-                op: ALUOp::ADD_I32,
-                in_a: ALUInput::PREV(0),
-                in_b: ALUInput::NEXT(0),
-                target: 0
-            }],
-            repeat_configs: vec![None],
-            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
-            enqueue_to_outputs: vec![0].into_iter().collect(),
-            accumulate_config: vec![],
-        };
-
-        let input = self.receivers.remove(&node.input).unwrap();
-        let ref_input = self.receivers.remove(&node.count).unwrap();
-        let output = self.senders.remove(&node.output).unwrap();
-
-        let pcu = pcu::PCU::new(hw_config, rt_config, vec![input, ref_input], vec![output]);
+        let pcu = better_pcu::PCU::new(hw_config, rt_config, inputs, outputs);
         self.pcus.push(pcu);
     }
 }
@@ -341,7 +505,9 @@ impl Lowered {
         let mut lowered = Lowered {
             pcus: Vec::new(), pmus: Vec::new(), senders: internal_outputs, receivers: internal_inputs };
 
-        nodes.iter().for_each(|n| lowered.lower_hop_node(n));
+        nodes.iter().for_each(|n| {
+            lowered.lower_hop_node(n)
+        });
 
         // Pass external channels to the caller
         (lowered, external_inputs, external_outputs)
@@ -367,7 +533,7 @@ impl Lowered {
             senders.insert(*c, sender);
             receivers.insert(*c, receiver);
         });
-
+        
         (senders, receivers)
         
     }

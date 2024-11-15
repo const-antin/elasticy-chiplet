@@ -95,7 +95,7 @@ impl EliminateStreamify {
 }
 
 impl NodeVisitor for EliminateStreamify{
-    fn visit_accum(&mut self, node: &hop::hop::graph::nodes::Accum) {
+    fn visit_accum(&mut self, _node: &hop::hop::graph::nodes::Accum) {
         return; // Accum should not handle reference streams.
     }
 
@@ -108,18 +108,19 @@ impl NodeVisitor for EliminateStreamify{
     }
 
     fn visit_flatmap(&mut self, node: &hop::hop::graph::nodes::FlatMap) {
-        return; // FlatMap should not handle reference streams.
+        self.input_channel_to_output_channel.insert(node.in_stream.unwrap().clone(), vec![node.fn_send.unwrap().clone()]);
+        self.input_channel_to_output_channel.insert(node.fn_rcv.clone(), vec![node.out_stream.clone()]);
     }
 
     fn visit_flatten(&mut self, node: &hop::hop::graph::nodes::Flatten) {
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
     }
 
-    fn visit_fnblock(&mut self, node: &hop::hop::graph::nodes::FnBlock) {
+    fn visit_fnblock(&mut self, _node: &hop::hop::graph::nodes::FnBlock) {
         panic!("Not implemented yet.")
     }
 
-    fn visit_map(&mut self, node: &hop::hop::graph::nodes::Map) {
+    fn visit_map(&mut self, _node: &hop::hop::graph::nodes::Map) {
         return; // Map should not handle reference streams.
     }
 
@@ -145,19 +146,19 @@ impl NodeVisitor for EliminateStreamify{
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
     }
 
-    fn visit_scan(&mut self, node: &hop::hop::graph::nodes::Scan) {
+    fn visit_scan(&mut self, _node: &hop::hop::graph::nodes::Scan) {
         panic!("Not implemented yet. Should scan be able to handle reference streams?")
     }
 
-    fn visit_streamify(&mut self, node: &hop::hop::graph::nodes::Streamify) {
+    fn visit_streamify(&mut self, _node: &hop::hop::graph::nodes::Streamify) {
         return; // Don't map anything here, since output is not a reference stream.
     }
 
-    fn visit_unzip(&mut self, node: &hop::hop::graph::nodes::Unzip) {
+    fn visit_unzip(&mut self, _node: &hop::hop::graph::nodes::Unzip) {
         panic!("Pass should run after Eliminate pass. No Unzip nodes should be present.")
     }
 
-    fn visit_zip(&mut self, node: &hop::hop::graph::nodes::Zip) {
+    fn visit_zip(&mut self, _node: &hop::hop::graph::nodes::Zip) {
         panic!("Pass should run after Eliminate pass. No Zip nodes should be present.")
     }
     
@@ -167,6 +168,7 @@ impl NodeVisitor for EliminateStreamify{
     
     fn visit_repeat_ref(&mut self, node: &hop::hop::graph::nodes::RepeatRef) {
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]); 
+        self.input_channel_to_output_channel.insert(node.count.clone(), vec![]); // There is no streamify here, kill.
     }
 }
 

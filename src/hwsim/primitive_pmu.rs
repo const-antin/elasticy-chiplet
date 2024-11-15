@@ -1,7 +1,7 @@
 // A _very_ primitive version of a PCU.
 // It has unlimited storage. 
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::atomic::AtomicUsize};
 
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 
@@ -18,22 +18,25 @@ pub struct PrimitivePMURtConfig {
     pub stop_token: usize
 }
 
-struct PrimitivePMURtData {
+pub struct PrimitivePMURtData {
     storage: Vec<Scalar>,
     current_storage_idx: usize,
     end_of_segment: HashMap<usize, usize>,
     last_segment_start: usize,
-    input_data: Receiver<ScalarVec>,
-    token_output: Option<Sender<ScalarVec>>,
-    data_request: Vec<Receiver<ScalarVec>>,
-    data_send: Vec<Sender<ScalarVec>>,
+    pub input_data: Receiver<ScalarVec>,
+    pub token_output: Option<Sender<ScalarVec>>,
+    pub data_request: Vec<Receiver<ScalarVec>>,
+    pub data_send: Vec<Sender<ScalarVec>>,
 }
+
+static PMU_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 #[context_macro]
 pub struct PrimitivePMU {
     pub hw_config: PrimitivePMUHwConfig,
     pub rt_config: PrimitivePMURtConfig,
-    rt_data: PrimitivePMURtData,
+    pub rt_data: PrimitivePMURtData,
+    pub pmu_id: usize,
 }
 
 impl PrimitivePMU {
@@ -58,7 +61,8 @@ impl PrimitivePMU {
             },
             hw_config,
             rt_config,
-            context_info: Default::default()
+            context_info: Default::default(),
+            pmu_id: PMU_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         };
 
         pmu.rt_data.input_data.attach_receiver(&pmu);
@@ -104,16 +108,24 @@ impl Context for PrimitivePMU {
     }
 
     fn run(&mut self) {
+        let mut warned = false;
+
         loop {
             if self.data_available(&self.rt_data.input_data).is_ok_and(|x| x) {
                 let d_in = self.rt_data.input_data.dequeue(&self.time);
+                
+                if self.pmu_id == 0 {
+                    println!("PMU: {} Data received: {:?}", self.pmu_id, d_in);
+                }
+
                 if !d_in.is_err() {
                     let d_in = d_in.unwrap().data;
                     d_in.data.iter().for_each(|x| {
                         match x {
                             Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
                                 if self.rt_data.storage.len() <= self.rt_data.current_storage_idx {
-                                    println!("Storage overflowed. Continuing with simulation, but hardware is sized incorrectly.");
+                                    if !warned {println!("Storage overflowed. Continuing with simulation, but hardware is sized incorrectly.");}
+                                    warned = true;
                                     self.rt_data.storage.push(x.clone());
                                 }
                                 self.rt_data.storage[self.rt_data.current_storage_idx] = x.clone();
@@ -182,6 +194,7 @@ impl Context for PrimitivePMU {
                     });
 
             if all_closed {
+                println!("PMU {}  : All channels closed. Exiting.", self.pmu_id);
                 return;
             }
             self.time.incr_cycles(1);

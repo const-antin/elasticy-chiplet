@@ -25,7 +25,7 @@ impl EliminateZips {
         // Filter out nodes that are zip, unzip.
         let mut nodes: Vec<_> = nodes.into_iter().filter(|node| {
             // Element instanceof Zip
-            if let Some(zip) = node.as_any().downcast_ref::<hop::hop::graph::nodes::Zip>() {
+            if let Some(_zip) = node.as_any().downcast_ref::<hop::hop::graph::nodes::Zip>() {
                 return false;
             } 
             if let Some(_) = node.as_any().downcast_ref::<hop::hop::graph::nodes::Unzip>() {
@@ -57,11 +57,11 @@ impl EliminateZips {
 }
 
 impl NodeVisitor for EliminateZips {
-    fn visit_accum(&mut self, node: &hop::hop::graph::nodes::Accum) {
+    fn visit_accum(&mut self, _node: &hop::hop::graph::nodes::Accum) {
         return;
     }
 
-    fn visit_bufferize(&mut self, node: &hop::hop::graph::nodes::Bufferize) {
+    fn visit_bufferize(&mut self, _node: &hop::hop::graph::nodes::Bufferize) {
         return;
     }
 
@@ -74,47 +74,47 @@ impl NodeVisitor for EliminateZips {
         self.id_map.insert(old_output, new_ids);
     }
 
-    fn visit_flatmap(&mut self, node: &hop::hop::graph::nodes::FlatMap) {
+    fn visit_flatmap(&mut self, _node: &hop::hop::graph::nodes::FlatMap) {
         return;
     }
 
-    fn visit_flatten(&mut self, node: &hop::hop::graph::nodes::Flatten) {
+    fn visit_flatten(&mut self, _node: &hop::hop::graph::nodes::Flatten) {
         return;
     }
 
-    fn visit_fnblock(&mut self, node: &hop::hop::graph::nodes::FnBlock) {
+    fn visit_fnblock(&mut self, _node: &hop::hop::graph::nodes::FnBlock) {
         return;
     }
 
-    fn visit_map(&mut self, node: &hop::hop::graph::nodes::Map) {
+    fn visit_map(&mut self, _node: &hop::hop::graph::nodes::Map) {
         return;
     }
 
-    fn visit_partition(&mut self, node: &hop::hop::graph::nodes::Partition) {
+    fn visit_partition(&mut self, _node: &hop::hop::graph::nodes::Partition) {
         return;
     }
 
-    fn visit_promote(&mut self, node: &hop::hop::graph::nodes::Promote) {
+    fn visit_promote(&mut self, _node: &hop::hop::graph::nodes::Promote) {
         return;
     }
 
-    fn visit_reassemble(&mut self, node: &hop::hop::graph::nodes::Reassemble) {
+    fn visit_reassemble(&mut self, _node: &hop::hop::graph::nodes::Reassemble) {
         return;
     }
 
-    fn visit_repeat(&mut self, node: &hop::hop::graph::nodes::Repeat) {
+    fn visit_repeat(&mut self, _node: &hop::hop::graph::nodes::Repeat) {
         return;
     }
 
-    fn visit_reshape(&mut self, node: &hop::hop::graph::nodes::Reshape) {
+    fn visit_reshape(&mut self, _node: &hop::hop::graph::nodes::Reshape) {
         return;
     }
 
-    fn visit_scan(&mut self, node: &hop::hop::graph::nodes::Scan) {
+    fn visit_scan(&mut self, _node: &hop::hop::graph::nodes::Scan) {
         return;
     }
 
-    fn visit_unzip(&mut self, node: &hop::hop::graph::nodes::Unzip) {
+    fn visit_unzip(&mut self, _node: &hop::hop::graph::nodes::Unzip) {
         todo!("No eliminate for unzip implemented yet.");
     }
 
@@ -126,15 +126,15 @@ impl NodeVisitor for EliminateZips {
         self.id_map.insert(old_output, new_ids);
     }
     
-    fn visit_streamify(&mut self, node: &hop::hop::graph::nodes::Streamify) {
+    fn visit_streamify(&mut self, _node: &hop::hop::graph::nodes::Streamify) {
         return;
     }
     
-    fn visit_broadcast(&mut self, node: &hop::hop::graph::nodes::Broadcast) {
+    fn visit_broadcast(&mut self, _node: &hop::hop::graph::nodes::Broadcast) {
         return;
     }
     
-    fn visit_repeat_ref(&mut self, node: &hop::hop::graph::nodes::RepeatRef) {
+    fn visit_repeat_ref(&mut self, _node: &hop::hop::graph::nodes::RepeatRef) {
         return;
     }
 }

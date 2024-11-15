@@ -1,8 +1,7 @@
-use std::{collections::{HashMap, HashSet}, vec};
+use std::{any::Any, collections::{HashMap, HashSet}, sync::atomic::{AtomicUsize, Ordering}, vec};
 
-use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::{Time, TimeManager}, types::DAMType};
+use dam::{channel::{ChannelElement, ChannelID, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::TimeManager};
 use futures::future::join_all;
-use hop::hop::flatten;
 use tokio::{runtime::Builder, task::JoinHandle};
 
 use crate::hwsim::{scalar::Scalar, types};
@@ -29,18 +28,21 @@ pub struct RtConfig {
     pub enqueue_to_outputs: HashSet<usize>, // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
 }
 
+static PCU_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
 pub(crate) type PCUData = ScalarVec;
 
 pub struct PCURuntimeData {
-    input: Vec<Receiver<PCUData>>,
-    output: Vec<Sender<PCUData>>
+    pub input: Vec<Receiver<PCUData>>,
+    pub output: Vec<Sender<PCUData>>
 }
 
 #[context_macro]
 pub struct PCU {
     pub hw_config: HwConfig,
     pub rt_config: RtConfig,
-    rt_data: PCURuntimeData
+    pub rt_data: PCURuntimeData,
+    pub pcu_id: usize,
 }
 
 impl PCU {
@@ -56,7 +58,8 @@ impl PCU {
             hw_config: hw_cfg,
             rt_config: rt_cfg,
             rt_data: rt_data,
-            context_info: Default::default()
+            context_info: Default::default(),
+            pcu_id: PCU_ID_COUNTER.fetch_add(1, Ordering::SeqCst)
         };
         pcu.rt_data.input .iter().for_each(|i| i.attach_receiver(&pcu));
         pcu.rt_data.output.iter().for_each(|i| i.attach_sender(&pcu));
@@ -89,10 +92,10 @@ impl PCU {
     }
 
     async fn accumulate(mut input: Vec<pipeline_fifo::Receiver<PCUData>>, mut output: pipeline_fifo::Sender<PCUData>, op: ALUOp, rank: usize) {
-        println!("Accumulate of rank:   {:?}", rank);
+
+        let id = ChannelID::new();
 
         let mngr = TimeManager::default();
-
         assert_eq!(input.len(), 1, "Accumulate currently only supports one input.");
         let mut input = input.remove(0);
         
@@ -115,6 +118,7 @@ impl PCU {
         loop {
             let cur_in = input.peek(&mngr).await;
             if cur_in.is_none() {
+                println!("Accumulate: No input.");
                 return;
             }
             let cur_in = cur_in.unwrap().data.clone();
@@ -142,7 +146,7 @@ impl PCU {
                         input.next(&mngr).await;
                     }
                 },
-                _ => panic!("Unexpected value")
+                _ => panic!("Unexpected value in accumulate.")
             }
         }
     }
@@ -155,6 +159,7 @@ impl PCU {
             for i in input.iter_mut() {
                 let el_in = i.peek(&mngr).await;
                 if el_in.is_none() {
+                    println!("Map: No input.");
                     return;
                 }
                 cur_in.push(el_in.unwrap().data.clone());
@@ -175,7 +180,7 @@ impl PCU {
                     r
                 } else { panic!(); };
                 
-                if cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::StopToken(rank)))) {
+                if cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::StopToken(_rank)))) {
                     output.send(PCUData { data: vec![Scalar::StopToken(rank)] }, &mngr, 1).await.unwrap();
                     for i in input.iter_mut() {
                         i.next(&mngr).await;
@@ -188,6 +193,46 @@ impl PCU {
         }
     }
 
+    // As the header of flatmap in hop does absolutely nothing, 
+    // We only need to map the tail to the PCU.
+    async fn flatmap_tail(
+        mut fn_rcv: pipeline_fifo::Receiver<PCUData>,
+        mut out_stream: pipeline_fifo::Sender<PCUData>,
+        rank: usize
+    ) {
+        let mngr = TimeManager::default();
+
+        loop {
+            let cur_fn = fn_rcv.peek(&mngr).await;
+            if cur_fn.is_none() {
+                println!("Flatmap: No input.");
+                return;
+            }
+
+            let cur_fn = cur_fn.unwrap().data.clone();
+            assert!(cur_fn.len() == 1);
+
+            match cur_fn[0] {
+                Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_) => {
+                    out_stream.send(PCUData{data: cur_fn}, &mngr, 1).await.unwrap();
+                    fn_rcv.next(&mngr).await;
+                },
+                Scalar::StopToken(r) => {
+                    if r > rank {
+                        out_stream.send(PCUData{data: vec![Scalar::StopToken(r - 1)]}, &mngr, 1).await.unwrap();
+                        fn_rcv.next(&mngr).await;
+                    } else if r == rank {
+                        fn_rcv.next(&mngr).await;
+                    } else {
+                        out_stream.send(PCUData{data: cur_fn}, &mngr, 1).await.unwrap();
+                        fn_rcv.next(&mngr).await;
+                    }
+                },
+                _ => panic!("Unexpected value in Flatmap.")
+            }
+        }
+    }
+
     async fn repeat(mut input: pipeline_fifo::Receiver<PCUData>, mut count: pipeline_fifo::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>) {
         let mngr = TimeManager::default();
 
@@ -196,6 +241,7 @@ impl PCU {
             let cur_count = count.peek(&mngr).await;
 
             if cur_in.is_none() || cur_count.is_none() {
+                println!("Repeat: No input.");
                 return;
             }
             
@@ -218,26 +264,27 @@ impl PCU {
                 },
                 (Scalar::StopToken(r1), Scalar::StopToken(r2)) => {
                     if r1 == r2 {
-                        output.send(PCUData{data: vec![Scalar::StopToken(r1 + 1)]}, &mngr, 1).await;
+                        output.send(PCUData{data: vec![Scalar::StopToken(r1 + 1)]}, &mngr, 1).await.unwrap();
                         input.next(&mngr).await;
                         count.next(&mngr).await;
                     } else {
                         panic!("Stop tokens do not match.")
                     }
                 },
-                _ => panic!("Unexpected value")
+                (a, b) => panic!("Unexpected value in repeat {:?}, {:?}", a, b)
             }
         }
     }
 
-    async fn repeat_ref(mut input: pipeline_fifo::Receiver<PCUData>, mut refcount: pipeline_fifo::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>) {
+    async fn repeat_ref(id: usize, mut input: pipeline_fifo::Receiver<PCUData>, mut ref_input: pipeline_fifo::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>) {
         let mngr = TimeManager::default();
 
         loop {
             let cur_in = input.peek(&mngr).await;
-            let cur_ref = refcount.peek(&mngr).await;
+            let cur_ref = ref_input.peek(&mngr).await;
 
             if cur_in.is_none() || cur_ref.is_none() {
+                println!("Repeat_ref {id}: No input.");
                 return;
             }
 
@@ -251,21 +298,21 @@ impl PCU {
             let ref_data = ref_data[0];
 
             match (in_data, ref_data) {
-                (Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_), Scalar::Ref(_)) => {
-                    output.send(PCUData{data: vec![in_data.clone()]}, &mngr, 1);
+                (Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_), Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_)) => {
+                    output.send(PCUData{data: vec![in_data.clone()]}, &mngr, 1).await.unwrap();
                     input.next(&mngr).await;
-                    refcount.next(&mngr).await;
+                    ref_input.next(&mngr).await;
                 }
                 (Scalar::StopToken(r1), Scalar::StopToken(r2)) => {
                     if r1 + 1 == r2 {
-                        output.send(PCUData{data: vec![Scalar::StopToken(r2)]}, &mngr, 1);
+                        output.send(PCUData{data: vec![Scalar::StopToken(r2)]}, &mngr, 1).await.unwrap();
                         input.next(&mngr).await;
-                        refcount.next(&mngr).await;
+                        ref_input.next(&mngr).await;
                     } else {
-                        panic!("Stop tokens do not match.")
+                        panic!("Stop tokens do not match: {:?}, {:?}", r1, r2);
                     }
                 },
-                _ => panic!("Unexpected value")
+                _ => panic!("Unexpected value in repeat_ref: {:?}, {:?}", in_data, ref_data)
             }
         }
     }
@@ -282,6 +329,7 @@ impl PCU {
             let cur_select = select.peek(&mngr).await;
 
             if cur_input.is_none() || cur_select.is_none() {
+                println!("Partition: No input.");
                 return;
             }
 
@@ -299,7 +347,7 @@ impl PCU {
                     loop {
                         match cur_input {
                             Scalar::I32(_) | Scalar::FP32(_) | Scalar::Ref(_) | Scalar::Bit(_) => {
-                                output[o_idx as usize].send(ScalarVec { data: vec![cur_input] }, &mngr, 1);
+                                output[o_idx as usize].send(ScalarVec { data: vec![cur_input] }, &mngr, 1).await.unwrap();
                                 input.next(&mngr).await;
                                 if rank == 0 {
                                     break;
@@ -311,12 +359,12 @@ impl PCU {
                                     input.next(&mngr).await;
                                     break;
                                 } else {
-                                    output[o_idx as usize].send(ScalarVec { data: vec![cur_input] }, &mngr, 1);
+                                    output[o_idx as usize].send(ScalarVec { data: vec![cur_input] }, &mngr, 1).await.unwrap();
                                     input.next(&mngr).await;
                                     cur_input = input.peek(&mngr).await.unwrap().data[0].clone();
                                 }
                             },
-                            _ => panic!("Unexpected value")
+                            _ => panic!("Unexpected value partition.")
                         }
                     }
                 },
@@ -327,7 +375,7 @@ impl PCU {
                     }
                     panic!("Stop tokens do not match.")
                 },
-                _ => panic!("Unexpected value")
+                _ => panic!("Unexpected value in partition.")
             }
             
         }
@@ -335,19 +383,39 @@ impl PCU {
     }
 
     async fn reassemble(
-        mut input: Vec<pipeline_fifo::Receiver<PCUData>>,
-        mut select: pipeline_fifo::Receiver<PCUData>,
-        mut output: pipeline_fifo::Sender<PCUData>) {
+        _input: Vec<pipeline_fifo::Receiver<PCUData>>,
+        _select: pipeline_fifo::Receiver<PCUData>,
+        _output: pipeline_fifo::Sender<PCUData>) {
 
         todo! ("How would be properly reassemble a vector?")
     }
 
-    async fn reshape(
+    async fn broadcast(
         mut input: pipeline_fifo::Receiver<PCUData>,
-        mut output: pipeline_fifo::Sender<PCUData>, 
-        split_dims: Vec<usize>,
-        chunk_sizes: Vec<usize>,
-        pad_val: Option<PCUData> // If the splitted dimension is not a multiple of the chunk size,
+        mut output_0: pipeline_fifo::Sender<PCUData>,
+        mut output_1: pipeline_fifo::Sender<PCUData>,
+    ) {
+        let mngr = TimeManager::default();
+
+        loop {
+            let cur_in = input.peek(&mngr).await;
+            if cur_in.is_none() {
+                println!("Broadcast: No input.");
+                return;
+            }
+            
+            output_0.send(cur_in.unwrap().clone(), &mngr, 1).await.unwrap();
+            output_1.send(cur_in.unwrap().clone(), &mngr, 1).await.unwrap();
+            input.next(&mngr).await;
+        }
+    }
+
+    async fn reshape(
+        mut _input: pipeline_fifo::Receiver<PCUData>,
+        mut _output: pipeline_fifo::Sender<PCUData>, 
+        _split_dims: Vec<usize>,
+        _chunk_sizes: Vec<usize>,
+        _pad_val: Option<PCUData> // If the splitted dimension is not a multiple of the chunk size,
     )   {
         todo!("Implement reshape.")
     }
@@ -363,6 +431,7 @@ impl PCU {
             let cur_in = input.peek(&mngr).await;
             
             if cur_in.is_none() {
+                println!("Promote: No input.");
                 return;
             }
 
@@ -372,32 +441,32 @@ impl PCU {
             match cur_in[0] {
                 Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit (_) | Scalar::Ref(_) => {
                     if rank == 0 {
-                        output.send(PCUData{data: cur_in}, &mngr, 1);
-                        output.send(PCUData{data: vec![Scalar::StopToken(1)]}, &mngr, 1);
+                        output.send(PCUData{data: cur_in}, &mngr, 1).await.unwrap();
+                        output.send(PCUData{data: vec![Scalar::StopToken(1)]}, &mngr, 1).await.unwrap();
                     } else {
-                        output.send(PCUData{data: cur_in}, &mngr, 1);
+                        output.send(PCUData{data: cur_in}, &mngr, 1).await.unwrap();
                     }
                     input.next(&mngr).await;
                 },
                 Scalar::StopToken(s) => {
                     if s == rank {
-                        output.send(PCUData{data: vec![Scalar::StopToken(s)]}, &mngr, 1);
-                        output.send(PCUData{data: vec![Scalar::StopToken(s + 1)]}, &mngr, 1);
+                        output.send(PCUData{data: vec![Scalar::StopToken(s)]}, &mngr, 1).await.unwrap();
+                        output.send(PCUData{data: vec![Scalar::StopToken(s + 1)]}, &mngr, 1).await.unwrap();
                         input.next(&mngr).await;
                     } else {
-                        output.send(PCUData{data: vec![Scalar::StopToken(s)]}, &mngr, 1);
+                        output.send(PCUData{data: vec![Scalar::StopToken(s)]}, &mngr, 1).await.unwrap();
                         input.next(&mngr).await;
                     }
                 },
-                _ => panic!("Unexpected value")
+                _ => panic!("Unexpected value in promote.")
             }
         }
     }
     
     async fn flatten(
-        mut input: pipeline_fifo::Receiver<PCUData>,
-        mut output: pipeline_fifo::Sender<PCUData>, 
-        dims: Vec<usize>) {
+        mut _input: pipeline_fifo::Receiver<PCUData>,
+        mut _output: pipeline_fifo::Sender<PCUData>, 
+        _dims: Vec<usize>) {
             todo!("Implement flatten.")
     }
 
@@ -410,11 +479,12 @@ impl PCU {
         loop {
             let cur_in = input.peek(&mngr).await;
             if cur_in.is_none() {
+                println!("Passthrough: No input.");
                 return;
             }
 
             let cur_in = cur_in.unwrap().data.clone();
-            output.send(PCUData{data: cur_in}, &mngr, 1).await;
+            output.send(PCUData{data: cur_in}, &mngr, 1).await.unwrap();
             input.next(&mngr).await;
         }
     }
@@ -423,7 +493,7 @@ impl PCU {
         // 1. Convert all channels to Tokio channels 
         let mut dam_to_tokio_threads = Vec::new();
         let mut dam_to_tokio_channels = Vec::new();
-        (0..self.hw_config.num_vector_input_ports).for_each(|i| {
+        (0..self.hw_config.num_vector_input_ports).for_each(|_| {
             let (snd, rcv) = pipeline_fifo::channel();
             dam_to_tokio_channels.push(rcv);
             dam_to_tokio_threads.push(tokio::spawn(PCU::input_to_tokio(self.time.clone(), self.rt_data.input.remove(0), snd)));
@@ -446,7 +516,7 @@ impl PCU {
 
         let insert_passthrough =  |channel: usize, stage_signals: &mut Vec<HashMap<usize, pipeline_fifo::Receiver<ScalarVec>>>| {
             let mut first_passthrough_stage = stage_signals.len();
-            while !stage_signals[first_passthrough_stage-1].contains_key(&channel) {
+            while first_passthrough_stage > 1 && !stage_signals[first_passthrough_stage-1].contains_key(&channel) {
                 first_passthrough_stage -= 1;
             }
 
@@ -457,11 +527,17 @@ impl PCU {
                 stage_signals[i].insert(channel, rcv);
             });
             let idx = stage_signals.len()-1;
-            let rv = stage_signals[idx].remove(&channel).unwrap();
+            let rv = stage_signals[idx].remove(&channel);
+            if rv.is_none() {
+                panic!("Channel {} not found in stage_signals[{}]. We were trying to build from rtConfig {:?}", channel, idx, self.rt_config);
+            }
+
+            let rv = rv.unwrap();
+                
             return rv;
         };
 
-        let mut get_input = |channel: usize, stage_signals: &mut Vec<HashMap<usize, pipeline_fifo::Receiver<ScalarVec>>>| {
+        let get_input = |channel: usize, stage_signals: &mut Vec<HashMap<usize, pipeline_fifo::Receiver<ScalarVec>>>| {
             if stage_signals.last().unwrap().contains_key(&channel) {
                 let last_idx = stage_signals.len()-1;
                 return stage_signals[last_idx].remove(&channel).unwrap();
@@ -507,6 +583,20 @@ impl PCU {
                         rank
                     ))
                 },
+
+                super::stage::StageRtOp::BROADCAST(input, output_0, output_1) => {
+                    let (snd_0, rcv_0) = pipeline_fifo::channel();
+                    let (snd_1, rcv_1) = pipeline_fifo::channel();
+
+                    new_signals.insert(output_0, rcv_0);
+                    new_signals.insert(output_1, rcv_1);
+
+                    tokio::spawn(PCU::broadcast(
+                        get_input(input, &mut stage_signals),
+                        snd_0,
+                        snd_1
+                    ))
+                }
                 
                 super::stage::StageRtOp::REPEAT_N(in_a_idx, in_b_idx, out_idx) => {
                     let (snd, rcv) = pipeline_fifo::channel();
@@ -522,6 +612,7 @@ impl PCU {
                     let (snd, rcv) = pipeline_fifo::channel();
                     new_signals.insert(out_idx, rcv);
                     tokio::spawn(PCU::repeat_ref(
+                        self.pcu_id,
                         get_input(in_a_idx, &mut stage_signals),
                         get_input(in_b_idx, &mut stage_signals),
                         snd
@@ -584,13 +675,26 @@ impl PCU {
                         rank
                     ))
                 }
+
+                super::stage::StageRtOp::FLATMAP(fn_out, flatmap_out, rank) => {
+                    let (snd, rcv) = pipeline_fifo::channel();
+                    new_signals.insert(flatmap_out, rcv);
+                    tokio::spawn(PCU::flatmap_tail(
+                        get_input(fn_out, &mut stage_signals),
+                        snd,
+                        rank
+                    ))
+                }
             };
             stages.push(stage);
             stage_signals.push(new_signals);
         }
 
         for i in self.rt_config.enqueue_to_outputs.iter() {
-            stages.push(tokio::spawn(PCU::output_to_dam(self.time.clone(), stage_signals.last_mut().unwrap().remove(i).unwrap(), self.rt_data.output.remove(*i))));
+            stages.push(tokio::spawn(PCU::output_to_dam(self.time.clone(), stage_signals.last_mut().unwrap().remove(i).unwrap_or_else(|| 
+                panic!("Couldnt attach output {:?} for PCU with config {:?} because stage_signals is {:?}", i, self.rt_config, stage_signals.last().unwrap().keys())
+            ), self.rt_data.output.remove(0)
+        )));
         }
         let _ = join_all(stages).await;
     }
@@ -614,7 +718,7 @@ mod tests {
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
 
-    use crate::hwsim::{better_pcu::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, pcu::{PCUAccumConfig, PCUData}, scalar::Scalar};
+    use crate::hwsim::{stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, pcu::PCUData, scalar::Scalar};
 
     use super::{HwConfig, RtConfig, PCU};
 
@@ -817,7 +921,7 @@ mod tests {
 
         println!("{:?}", executed.dump_failures());
         assert!(executed.passed());
-        let NUM_ELEMENTS = 6;
+        const NUM_ELEMENTS: u64 = 6;
         assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 2 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64 + ALUOp::MUL_I32.delay() as u64);
     }
     

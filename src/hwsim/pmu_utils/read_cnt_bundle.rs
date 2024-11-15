@@ -31,7 +31,7 @@ impl ReadCntBundle {
         }
     }
 
-    pub fn naive_repeat(&self, pipeline: &ReadCntPipeline) -> bool {
+    pub(crate) fn naive_repeat(&self, pipeline: &ReadCntPipeline) -> bool {
         let timemanager = &pipeline.time;
         let bufferstore = &pipeline.bufferstore;
         let buffer_info = &pipeline.buffer_info;
@@ -47,7 +47,7 @@ impl ReadCntBundle {
         let buff_ptr = bufferstore.read(buff_id, timemanager.tick());
         let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
         let rank = cnt_chain.len();
-        let mut cur_rank: usize = 0;
+        let mut cur_rank;
         let mut cur_1d_addr: usize = 0;
         let mut batched_transfer: usize = 0;
         let mut rank1_initial_addr: usize = 0;
@@ -162,7 +162,7 @@ impl ReadCntBundle {
         return false;
     }
 
-    pub fn naive_reshape(&self, pipeline: &ReadCntPipeline) -> bool {
+    pub(crate) fn naive_reshape(&self, pipeline: &ReadCntPipeline) -> bool {
         let timemanager = &pipeline.time;
         let bufferstore = &pipeline.bufferstore;
         let buffer_info = &pipeline.buffer_info;
