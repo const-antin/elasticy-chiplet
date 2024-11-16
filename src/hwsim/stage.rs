@@ -15,8 +15,8 @@ pub enum ALUInput {
 #[derive(PartialEq, Eq, Hash, Copy, Clone, Debug)]
 #[allow(non_camel_case_types)]
 pub enum ALUOp {
-    ADD_I32, SUB_I32, MUL_I32, DIV_I32, EXP_I32,
-    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, EXP_FP32,
+    ADD_I32, SUB_I32, MUL_I32, DIV_I32, EXP_I32, MAX_I32, MIN_I32,
+    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, EXP_FP32, MAX_FP32, MIN_FP32,
     ID
 }
 
@@ -69,11 +69,15 @@ impl ALUOp {
             Self::SUB_I32 => 1,
             Self::MUL_I32 => 2,
             Self::DIV_I32 => 4,
+            Self::MAX_I32 => 1,
+            Self::MIN_I32 => 1,
             Self::EXP_I32 => 8,
             Self::ADD_FP32 => 2,
             Self::SUB_FP32 => 2,
             Self::MUL_FP32 => 3,
             Self::DIV_FP32 => 5,
+            Self::MAX_FP32 => 2,
+            Self::MIN_FP32 => 2,
             Self::EXP_FP32 => 8,
             Self::ID => 1,
         }
@@ -87,28 +91,31 @@ impl ALUOp {
         // Run apply for each element in the inner dimension:
         let mut result = Vec::with_capacity(inner_dim);
         for i in 0..inner_dim {
-            let element = values.iter().map(|v| &v[i]).collect();
-            result.push(self.apply(element));
+            let element: Vec<_> = values.iter().map(|v| &v[i]).collect();
+            result.push(self.apply(&element));
         }
         result
     }
 
-    pub fn apply(&self, values: Vec<&Scalar>) -> Scalar {
+    pub fn apply(&self, values: &[&Scalar]) -> Scalar {
         match (self, &values[..]) {
             (Self::ADD_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x + y),
             (Self::SUB_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x - y),
             (Self::MUL_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x * y),
             (Self::DIV_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x / y),
             (Self::EXP_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x.pow(*y as u32)),
+            (Self::MAX_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(*x.max(y)),
+            (Self::MIN_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(*x.min(y)),
             (Self::ADD_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x + y),
             (Self::SUB_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x - y),
             (Self::MUL_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x * y),
             (Self::DIV_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x / y),
-            (Self::EXP_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x.powf(*y)),
+            (Self::MAX_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x.max(*y)),
+            (Self::MIN_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x.min(*y)),
+            (Self::EXP_FP32, &[Scalar::FP32(x)]) => Scalar::FP32(x.exp()),
             (Self::ID, &[x, _]) => x.clone(),
             _ => {
-                println!("Operation: {:?} {:?}", self, values);
-                panic!("Unsupported arithmetic operation!")
+                panic!("Unsupported arithmetic operation! Operation: {:?} {:?}", self, values)
             }
         }
     }
@@ -124,7 +131,7 @@ mod tests {
         let op = ALUOp::ADD_I32;
         let v1 = Scalar::I32(5);
         let v2 = Scalar::I32(10);
-        let r = op.apply(vec![&v1, &v2]);
+        let r = op.apply(&vec![&v1, &v2]);
         if let Scalar::I32(x) = r {
             assert_eq!(x, 15, "Failed addition.")
         } else {

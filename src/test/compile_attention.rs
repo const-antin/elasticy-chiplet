@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
+    use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{ApproxCheckerContext, CheckerContext, GeneratorContext, PrinterContext}};
     use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
 
     use crate::hwsim::{graph_dot::DotGenerator, hw_dot, passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
@@ -68,7 +68,7 @@ use std::io::Write;
         let (accum1_snd, accum1_rcv) = ctx.unbounded();
         graph.add_accum_node(broadcast5_rcv, accum1_snd, Function::<2, 1> {
             operations: vec![
-                (Operation::Add(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
+                (Operation::Max(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
         }, Function::<0, 1> {
             operations: vec![
@@ -223,9 +223,6 @@ use std::io::Write;
                     .into_iter()
         };
 
-        println!("{:?}", tb_gen1().collect::<Vec<_>>());
-        todo!();
-
         let tb_gen2 = || {
             Buffer::new(k.into_dyn())
                 .to_elem_iter::<usize>()
@@ -271,11 +268,22 @@ use std::io::Write;
                 Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
             });
 
+        println!("Expected: {:?}", tb_check.clone().collect::<Vec<_>>());
+
         let generator_1 = GeneratorContext::new(|| tb_gen1.into_iter(), senders.remove(&io.in_rcv_1).unwrap());
         let generator_2 = GeneratorContext::new(|| tb_gen2.into_iter(), senders.remove(&io.in_rcv_2).unwrap());
         let generator_3 = GeneratorContext::new(|| tb_gen3.into_iter(), senders.remove(&io.in_rcv_3).unwrap());
-        let checker = PrinterContext::new(receivers.remove(&io.out_snd).unwrap());
-        // let checker = CheckerContext::new(|| tb_check.into_iter(), receivers.remove(&io.out_snd).unwrap());
+        
+        let checker = ApproxCheckerContext::new(|| tb_check.into_iter(), receivers.remove(&io.out_snd).unwrap(), |x, y| {
+            let x = x.data[0];
+            let y = y.data[0];
+            
+            match (x, y) {
+                (Scalar::FP32(x), Scalar::FP32(y)) => (x-y).abs() < 0.0001,
+                (Scalar::StopToken(x), Scalar::StopToken(y)) => x == y,
+                _ => panic!("Unexpected: {:?} {:?}", x, y)
+            }
+        });
 
         pgm.add_child(generator_1);
         pgm.add_child(generator_2);

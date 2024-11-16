@@ -78,7 +78,7 @@ impl DotGenerator {
         }
 
         for node in pmus {
-            let cur_node_id = self.add_node(&format!("PMU {}", {node.id}));
+            let cur_node_id = self.add_node(&format!("PMU {}", {node.pmu_id}));
 
             node.rt_data.data_request.iter().map(|i| i.id()).for_each(|input|{
                 self.channel_id_to_input.insert(input, cur_node_id);

@@ -114,10 +114,6 @@ impl Context for PrimitivePMU {
             if self.data_available(&self.rt_data.input_data).is_ok_and(|x| x) {
                 let d_in = self.rt_data.input_data.dequeue(&self.time);
                 
-                if self.pmu_id == 0 {
-                    println!("PMU: {} Data received: {:?}", self.pmu_id, d_in);
-                }
-
                 if !d_in.is_err() {
                     let d_in = d_in.unwrap().data;
                     d_in.data.iter().for_each(|x| {
@@ -194,7 +190,6 @@ impl Context for PrimitivePMU {
                     });
 
             if all_closed {
-                println!("PMU {}  : All channels closed. Exiting.", self.pmu_id);
                 return;
             }
             self.time.incr_cycles(1);

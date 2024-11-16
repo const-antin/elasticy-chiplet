@@ -65,6 +65,20 @@ impl NodeVisitor for Lowered {
                     _ => panic!("We don't support this operation yet")
                 }
             },
+            Operation::Max(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::MAX_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::MAX_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+            Operation::Min(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::MIN_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::MIN_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
             Operation::Exp(input) => {
                 match input.as_ref() {
                     Operation::Variable(_, ValueType::Int) => ALUOp::EXP_I32,
@@ -92,7 +106,7 @@ impl NodeVisitor for Lowered {
         let rt_pcu = better_pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                     
-                    op: StageRtOp::Accumulate(fold_op, vec![stage::ALUInput::PREV(0)], 0, 0),
+                    op: StageRtOp::Accumulate(fold_op, vec![stage::ALUInput::PREV(0)], 0, accum.rank),
                     
                 }],
             dequeue_from_inputs: HashSet::from([0]),
@@ -287,6 +301,42 @@ impl NodeVisitor for Lowered {
                         },
                         (ValueType::Float, ValueType::Float) => {
                             aluops.push((ALUOp::DIV_FP32, vec![r1, r2], out));
+                            (ValueType::Float, out)
+                        },
+                        _ => panic!("We don't support this operation yet")
+                    }
+                },
+                Operation::Max(i1, i2) => {
+                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+
+                    let out = allocator.aquire_register();
+
+                    match (t1, t2) {
+                        (ValueType::Int, ValueType::Int) => {
+                            aluops.push((ALUOp::MAX_I32, vec![r1, r2], out));
+                            (ValueType::Int, out)
+                        },
+                        (ValueType::Float, ValueType::Float) => {
+                            aluops.push((ALUOp::MAX_FP32, vec![r1, r2], out));
+                            (ValueType::Float, out)
+                        },
+                        _ => panic!("We don't support this operation yet")
+                    }
+                },
+                Operation::Min(i1, i2) => {
+                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+
+                    let out = allocator.aquire_register();
+
+                    match (t1, t2) {
+                        (ValueType::Int, ValueType::Int) => {
+                            aluops.push((ALUOp::MIN_I32, vec![r1, r2], out));
+                            (ValueType::Int, out)
+                        },
+                        (ValueType::Float, ValueType::Float) => {
+                            aluops.push((ALUOp::MIN_FP32, vec![r1, r2], out));
                             (ValueType::Float, out)
                         },
                         _ => panic!("We don't support this operation yet")
