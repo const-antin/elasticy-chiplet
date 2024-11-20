@@ -78,7 +78,7 @@ mod tests {
 
         let add = Function::<2, 1> {
             operations: vec![
-                (Operation::Add(Box::new(Operation::Variable(0, ValueType::Int)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
+                (Operation::Add(Box::new(Operation::Variable(0, ValueType::Int)), Box::new(Operation::Variable(1, ValueType::Int))), 0),
             ]
         };
 

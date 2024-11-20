@@ -4,6 +4,7 @@ mod tests {
     use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
 
     use crate::hwsim::{dot::{graph_dot, hw_dot}, passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
+use std::time::Instant;
 
     #[derive(Debug)]
     struct AttentionProgramIO {
@@ -266,8 +267,6 @@ mod tests {
                 Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
             });
 
-        println!("Expected: {:?}", tb_check.clone().collect::<Vec<_>>());
-
         let generator_1 = GeneratorContext::new(|| tb_gen1.into_iter(), senders.remove(&io.in_rcv_1).unwrap());
         let generator_2 = GeneratorContext::new(|| tb_gen2.into_iter(), senders.remove(&io.in_rcv_2).unwrap());
         let generator_3 = GeneratorContext::new(|| tb_gen3.into_iter(), senders.remove(&io.in_rcv_3).unwrap());
@@ -290,8 +289,12 @@ mod tests {
 
         let initialized = pgm.initialize(Default::default()).unwrap();
 
+        let start = Instant::now();
         let summary = initialized.run(Default::default());
-        dbg!(summary.elapsed_cycles());
+        let duration = start.elapsed();
+
+        println!("Cycles per second: {:.2}", summary.elapsed_cycles().unwrap() as f64 / duration.as_secs_f64());
+
         summary.dump_failures();
     }
 }

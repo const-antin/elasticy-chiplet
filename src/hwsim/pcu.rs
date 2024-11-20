@@ -80,11 +80,11 @@ impl PCU {
         let tokio_mngr = TimeManager::default();
 
         loop {
-            let pk_input = input.peek(&tokio_mngr).await;
+            let pk_input = input.peek_once(&tokio_mngr).await;
             match pk_input {
                 Some(v) => {
-                    output.enqueue(&tm, ChannelElement::new(tokio_mngr.tick(), v.clone())).unwrap();
-                    input.next(&tokio_mngr).await;
+                    output.enqueue(&tm, ChannelElement::new(tokio_mngr.tick(), v)).unwrap();
+                    input.advance(&tokio_mngr).await;
                 },
                 None => return,
             }
@@ -117,30 +117,30 @@ impl PCU {
         let mut acc = init;
 
         loop {
-            let cur_in = input.peek(&mngr).await;
+            let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
                 println!("Accumulate {}: No input.", id);
                 return;
             }
-            let cur_in = cur_in.unwrap().data.clone();
+            let cur_in = cur_in.unwrap().data;
             assert_eq!(cur_in.len(), 1, "Accumulate currently only supports one input.");
             let cur_in = cur_in[0];
 
             match (acc, cur_in) {
                 (Scalar::I32(_) | Scalar::FP32(_), Scalar::I32(_) | Scalar::FP32(_)) => {
                     acc = op.apply(&[&acc, &cur_in]);
-                    input.next(&mngr).await;
+                    input.advance(&mngr).await;
                 }
                 (_, Scalar::StopToken(st_rank)) => {
                     if st_rank == rank {
                         output.send(ScalarVec { data: vec![acc] }, &mngr, 1).await.unwrap();
                         acc = init;
-                        input.next(&mngr).await;
+                        input.advance(&mngr).await;
                     } else if st_rank > rank {
                         output.send( ScalarVec { data: vec![Scalar::StopToken(st_rank - rank)]}, &mngr, 1).await.unwrap();
-                        input.next(&mngr).await;
+                        input.advance(&mngr).await;
                     } else {
-                        input.next(&mngr).await;
+                        input.advance(&mngr).await;
                     }
                 },
                 _ => panic!("Unexpected value in accumulate.")
@@ -154,38 +154,37 @@ impl PCU {
         loop {
             let mut cur_in = Vec::new();
             for i in input.iter_mut() {
-                let el_in = i.peek(&mngr).await;
+                let el_in = i.peek_once(&mngr).await;
                 if el_in.is_none() {
                     println!("Map: No input.");
                     return;
                 }
-                cur_in.push(el_in.unwrap().data.clone());
+                cur_in.push(el_in.unwrap().data);
             }
 
             // If all elements in cur_in are Scalars, run the computation 
             let all_scalars = cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_))));
+            let all_stop_tokens = cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::StopToken(_))));
             
             if all_scalars {
                 let return_val = op.apply_simd(cur_in);
                 output.send(ScalarVec { data: return_val }, &mngr, op.delay()).await.unwrap();
-                for i in input.iter_mut() {
-                    i.next(&mngr).await;
-                }
-            } else 
-            if cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::StopToken(_)))) {
+            
+            } else if all_stop_tokens {
                 let rank = if let Scalar::StopToken(r) = cur_in[0][0] {
                     r
                 } else { panic!(); };
-                
-                if cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::StopToken(_rank)))) {
-                    output.send(PCUData { data: vec![Scalar::StopToken(rank)] }, &mngr, op.delay()).await.unwrap();
-                    for i in input.iter_mut() {
-                        i.next(&mngr).await;
-                    }
-                    continue;
+
+                let same_rank = cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::StopToken(_rank))));
+
+                if same_rank {
+                    output.send(PCUData { data: vec![Scalar::StopToken(rank)] }, &mngr, op.delay()).await.unwrap();                    
                 }
             } else {
                 panic!("Invalid input!");
+            }
+            for i in input.iter_mut() {
+                i.advance(&mngr).await;
             }
         }
     }
@@ -200,33 +199,30 @@ impl PCU {
         let mngr = TimeManager::default();
 
         loop {
-            let cur_fn = fn_rcv.peek(&mngr).await;
+            let cur_fn = fn_rcv.peek_once(&mngr).await;
             if cur_fn.is_none() {
                 println!("Flatmap: No input.");
                 return;
             }
 
-            let cur_fn = cur_fn.unwrap().data.clone();
+            let cur_fn = cur_fn.unwrap().data;
             assert!(cur_fn.len() == 1);
 
             match cur_fn[0] {
                 Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_) => {
                     out_stream.send(PCUData{data: cur_fn}, &mngr, 1).await.unwrap();
-                    fn_rcv.next(&mngr).await;
                 },
                 Scalar::StopToken(r) => {
                     if r > rank {
                         out_stream.send(PCUData{data: vec![Scalar::StopToken(r - 1)]}, &mngr, 1).await.unwrap();
-                        fn_rcv.next(&mngr).await;
                     } else if r == rank {
-                        fn_rcv.next(&mngr).await;
                     } else {
                         out_stream.send(PCUData{data: cur_fn}, &mngr, 1).await.unwrap();
-                        fn_rcv.next(&mngr).await;
                     }
                 },
                 _ => panic!("Unexpected value in Flatmap.")
             }
+            fn_rcv.advance(&mngr).await;
         }
     }
 
@@ -256,14 +252,14 @@ impl PCU {
                     for _ in 0..cnt {
                         output.send(PCUData{data: vec![in_data.clone()]}, &mngr, 1).await.unwrap();
                     }
-                    input.next(&mngr).await;
-                    count.next(&mngr).await;                    
+                    input.advance(&mngr).await;
+                    count.advance(&mngr).await;                    
                 },
                 (Scalar::StopToken(r1), Scalar::StopToken(r2)) => {
                     if r1 == r2 {
                         output.send(PCUData{data: vec![Scalar::StopToken(r1 + 1)]}, &mngr, 1).await.unwrap();
-                        input.next(&mngr).await;
-                        count.next(&mngr).await;
+                        input.advance(&mngr).await;
+                        count.advance(&mngr).await;
                     } else {
                         panic!("Stop tokens do not match.")
                     }
@@ -310,12 +306,12 @@ impl PCU {
                         match ref_data {
                             Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_) => {
                                 output.send(PCUData{data: vec![in_data.clone()]}, &mngr, 1).await.unwrap();
-                                ref_input.next(&mngr).await;
+                                ref_input.advance(&mngr).await;
                             },
                             Scalar::StopToken(st_ref) => {
                                 output.send(PCUData{data: vec![Scalar::StopToken(st_ref)]}, &mngr, 1).await.unwrap();
-                                input.next(&mngr).await;
-                                ref_input.next(&mngr).await;
+                                input.advance(&mngr).await;
+                                ref_input.advance(&mngr).await;
                                 break;
                             },
                             _ => panic!("Unexpected value in repeat_ref.")
@@ -327,8 +323,8 @@ impl PCU {
                         Scalar::StopToken(st_ref) => {
                             if st_in + 1 == st_ref {
                                 output.send(PCUData{data: vec![Scalar::StopToken(st_ref)]}, &mngr, 1).await.unwrap();
-                                input.next(&mngr).await;
-                                ref_input.next(&mngr).await;
+                                input.advance(&mngr).await;
+                                ref_input.advance(&mngr).await;
                             } else {
                                 panic!("Incorrect combination of StopTokens in RepeatRef.")
                             }
@@ -372,7 +368,7 @@ impl PCU {
                         match cur_input {
                             Scalar::I32(_) | Scalar::FP32(_) | Scalar::Ref(_) | Scalar::Bit(_) => {
                                 output[o_idx as usize].send(ScalarVec { data: vec![cur_input] }, &mngr, 1).await.unwrap();
-                                input.next(&mngr).await;
+                                input.advance(&mngr).await;
                                 if rank == 0 {
                                     break;
                                 }
@@ -380,11 +376,11 @@ impl PCU {
                             },
                             Scalar::StopToken(r) => {
                                 if r == rank {
-                                    input.next(&mngr).await;
+                                    input.advance(&mngr).await;
                                     break;
                                 } else {
                                     output[o_idx as usize].send(ScalarVec { data: vec![cur_input] }, &mngr, 1).await.unwrap();
-                                    input.next(&mngr).await;
+                                    input.advance(&mngr).await;
                                     cur_input = input.peek(&mngr).await.unwrap().data[0].clone();
                                 }
                             },
@@ -394,8 +390,8 @@ impl PCU {
                 },
                 Scalar::StopToken(_) => {
                     if let Scalar::StopToken(_) = cur_input {
-                        input.next(&mngr).await;
-                        select.next(&mngr).await;
+                        input.advance(&mngr).await;
+                        select.advance(&mngr).await;
                     }
                     panic!("Stop tokens do not match.")
                 },
@@ -423,14 +419,14 @@ impl PCU {
         let mngr = TimeManager::default();
 
         loop {
-            let cur_in = input.peek(&mngr).await;
+            let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
                 return;
             }
             
-            output_0.send(cur_in.unwrap().clone(), &mngr, 1).await.unwrap();
-            output_1.send(cur_in.unwrap().clone(), &mngr, 1).await.unwrap();
-            input.next(&mngr).await;
+            output_0.send(cur_in.as_ref().unwrap().clone(), &mngr, 1).await.unwrap();
+            output_1.send(cur_in.unwrap(), &mngr, 1).await.unwrap();
+            input.advance(&mngr).await;
         }
     }
 
@@ -453,7 +449,7 @@ impl PCU {
         let mngr = TimeManager::default();
 
         loop {
-            let cur_in = input.peek(&mngr).await;
+            let cur_in = input.peek_once(&mngr).await;
             
             if cur_in.is_none() {
                 println!("Promote {id}: No input.");
@@ -462,7 +458,7 @@ impl PCU {
                 // println!("Promote {id}: Got input {:?}", cur_in.as_ref().unwrap().data[0]);
             }
 
-            let cur_in = cur_in.unwrap().data.clone();
+            let cur_in = cur_in.unwrap().data;
             assert!(cur_in.len() == 1);
 
             match cur_in[0] {
@@ -473,20 +469,18 @@ impl PCU {
                     } else {
                         output.send(PCUData{data: cur_in}, &mngr, 1).await.unwrap();
                     }
-                    input.next(&mngr).await;
                 },
                 Scalar::StopToken(s) => {
                     if s == rank {
                         output.send(PCUData{data: vec![Scalar::StopToken(s)]}, &mngr, 1).await.unwrap();
                         output.send(PCUData{data: vec![Scalar::StopToken(s + 1)]}, &mngr, 1).await.unwrap();
-                        input.next(&mngr).await;
                     } else {
                         output.send(PCUData{data: vec![Scalar::StopToken(s + 1)]}, &mngr, 1).await.unwrap();
-                        input.next(&mngr).await;
                     }
                 },
                 _ => panic!("Unexpected value in promote.")
             }
+            input.advance(&mngr).await;
         }
     }
     
@@ -504,15 +498,15 @@ impl PCU {
         let mngr = TimeManager::default();
 
         loop {
-            let cur_in = input.peek(&mngr).await;
+            let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
                 println!("Passthrough: No input.");
                 return;
             }
 
-            let cur_in = cur_in.unwrap().data.clone();
+            let cur_in = cur_in.unwrap().data;
             output.send(PCUData{data: cur_in}, &mngr, 1).await.unwrap();
-            input.next(&mngr).await;
+            input.advance(&mngr).await;
         }
     }
 
