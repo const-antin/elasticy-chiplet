@@ -95,44 +95,45 @@ impl EliminateStreamify {
 }
 
 impl NodeVisitor for EliminateStreamify{
-    fn visit_accum(&mut self, _node: &hop::hop::graph::nodes::Accum) {
-        return; // Accum should not handle reference streams.
+    // Default behavior: If input stream is a reference, output stream is a reference.
+    fn default(&mut self, node: &dyn Node) {
+        let inputs = node.get_inputs();
+        assert!(inputs.len() == 1, "default() only implements single input nodes.");
+        node.get_inputs().iter().for_each(|input| {
+            self.input_channel_to_output_channel.insert(input.clone(), node.get_outputs());
+        });
     }
 
+    fn visit_accum(&mut self, _node: &hop::hop::graph::nodes::Accum) {
+        panic!("Reference streams should not be inputs to Accum nodes.")
+    }
+    
     fn visit_bufferize(&mut self, node: &hop::hop::graph::nodes::Bufferize) {
         self.bufferize_token_outputs.insert(node.token_output.clone());
     }
 
     fn visit_enumerate(&mut self, node: &hop::hop::graph::nodes::Enumerate) {
+        // Reference stream only propagates to first output.
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output[0].clone()]);
     }
 
     fn visit_flatmap(&mut self, node: &hop::hop::graph::nodes::FlatMap) {
+        // Special case: Two reference streams can propagate differently.
         self.input_channel_to_output_channel.insert(node.in_stream.unwrap().clone(), vec![node.fn_send.unwrap().clone()]);
         self.input_channel_to_output_channel.insert(node.fn_rcv.clone(), vec![node.out_stream.clone()]);
     }
 
-    fn visit_flatten(&mut self, node: &hop::hop::graph::nodes::Flatten) {
-        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
-    }
-
-    fn visit_fnblock(&mut self, _node: &hop::hop::graph::nodes::FnBlock) {
-        panic!("Not implemented yet.")
-    }
-
     fn visit_map(&mut self, _node: &hop::hop::graph::nodes::Map) {
-        return; // Map should not handle reference streams.
+        panic!("Reference streams should not be inputs to Map nodes.")
     }
 
     fn visit_partition(&mut self, node: &hop::hop::graph::nodes::Partition) {
+        // Reference streams are only allowed in Data input.
         self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
     }
 
-    fn visit_promote(&mut self, node: &hop::hop::graph::nodes::Promote) {
-        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
-    }
-
     fn visit_reassemble(&mut self, node: &hop::hop::graph::nodes::Reassemble) {
+        // Reference streams are only allowed in Data input.
         for input in node.inputs.iter() {
             self.input_channel_to_output_channel.insert(input.clone(), vec![node.output.clone()]);
         }
@@ -142,8 +143,9 @@ impl NodeVisitor for EliminateStreamify{
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
     }
 
-    fn visit_reshape(&mut self, node: &hop::hop::graph::nodes::Reshape) {
-        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    fn visit_repeat_ref(&mut self, node: &hop::hop::graph::nodes::RepeatRef) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]); 
+        self.input_channel_to_output_channel.insert(node.count.clone(), vec![]); // There is no streamify here, kill.
     }
 
     fn visit_scan(&mut self, _node: &hop::hop::graph::nodes::Scan) {
@@ -160,15 +162,6 @@ impl NodeVisitor for EliminateStreamify{
 
     fn visit_zip(&mut self, _node: &hop::hop::graph::nodes::Zip) {
         panic!("Pass should run after Eliminate pass. No Zip nodes should be present.")
-    }
-    
-    fn visit_broadcast(&mut self, node: &hop::hop::graph::nodes::Broadcast) {
-        self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
-    }
-    
-    fn visit_repeat_ref(&mut self, node: &hop::hop::graph::nodes::RepeatRef) {
-        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]); 
-        self.input_channel_to_output_channel.insert(node.count.clone(), vec![]); // There is no streamify here, kill.
     }
 }
 
