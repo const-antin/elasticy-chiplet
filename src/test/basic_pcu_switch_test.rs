@@ -4,7 +4,7 @@ mod tests {
     use std::collections::HashSet;
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
-    use crate::hwsim::{alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig}, pcu, scalar::Scalar, switch, types::ScalarVec};
+    use crate::hwsim::{pcu::{self, HwConfig, RtConfig}, scalar::Scalar, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, switch, types::ScalarVec};
 
     #[test]
     fn switch_and_pcu_test() {
@@ -40,37 +40,36 @@ mod tests {
         parent.add_child(gen0); parent.add_child(gen1); parent.add_child(gen2); parent.add_child(gen3);
         parent.add_child(checker);
 
-        let pcu_hw_config = pcu::HwConfig {
-            alu_configs: vec![ALUHwConfig {
-                supported_ops: HashSet::from([ALUOp::ADD_I32, ALUOp::MUL_I32])
-            };1],
-            num_vector_input_ports: 2,
+        let pcu_hw_config = HwConfig {
+            stage_configs: vec![
+                StageHwConfig {supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::MUL_I32)])}, 
+                StageHwConfig {supported_ops: HashSet::from([StageHwOp::Accumulate(ALUOp::ADD_I32)])}],
             num_simd_lanes: 1,
+            num_vector_input_ports: 2,
             num_register_sets: 2,
             num_vector_outputs: 1,
         };
 
-        let pcu_rt_config_1 = pcu::RtConfig {
-            alu_configs: vec![
-                ALURtConfig {op:ALUOp::MUL_I32, in_a:ALUInput::PREV(0), in_b:ALUInput::PREV(1), target: 0 }
-                ],
-            enqueue_to_outputs: HashSet::from([0]),
-            dequeue_from_inputs: HashSet::from([0, 1]),
-
-            accumulate_config: vec![None],
-            repeat_configs: vec![None],
+        let pcu_rt_config_1 = RtConfig {
+            stage_configs: vec![
+                StageRtConfig {
+                    op: StageRtOp::MAP(ALUOp::MUL_I32, vec![ALUInput::PREV(0), ALUInput::PREV(1)], 0)
+                }
+            ],
+            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
+            enqueue_to_outputs: vec![0].into_iter().collect()
         };
 
         let pcu_rt_config_2 = pcu_rt_config_1.clone();
 
-        let pcu_rt_config_3 = pcu::RtConfig {
-            alu_configs: vec![
-                ALURtConfig {op:ALUOp::ADD_I32, in_a:ALUInput::PREV(0), in_b:ALUInput::PREV(1), target: 0 }
-                ],
-            enqueue_to_outputs: HashSet::from([0]),
-            dequeue_from_inputs: HashSet::from([0, 1]),
-            accumulate_config: vec![None],
-            repeat_configs: vec![None],
+        let pcu_rt_config_3 = RtConfig {
+            stage_configs: vec![
+                StageRtConfig {
+                    op: StageRtOp::MAP(ALUOp::ADD_I32, vec![ALUInput::PREV(0), ALUInput::PREV(1)], 0)
+                }
+            ],
+            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
+            enqueue_to_outputs: vec![0].into_iter().collect()
         };
 
 

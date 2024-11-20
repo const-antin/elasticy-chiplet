@@ -2,7 +2,7 @@ use std::{collections::HashSet, hash::Hash};
 
 use crate::hwsim::scalar::Scalar;
 
-use super::better_pcu::PCUData;
+use super::pcu::PCUData;
 
 // This should maybe be moved to pcu.rs or to pipeline_stage.rs.
 // TODO: Change the names instead of supressing the warnings.
@@ -63,7 +63,7 @@ pub struct StageHwConfig {
 }
 
 impl ALUOp { 
-    pub fn delay(&self) -> usize { 
+    pub fn delay(&self) -> u64 { 
         match self { // TODO: These values are guessed.
             Self::ADD_I32 => 1,
             Self::SUB_I32 => 1,

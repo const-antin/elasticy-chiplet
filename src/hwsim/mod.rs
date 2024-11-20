@@ -1,15 +1,12 @@
-pub mod alu;
-pub mod pcu; 
 pub mod types;
 pub mod pmu; 
 pub mod interconnect;
 pub mod scalar;
-pub mod pipeline_stage;
 pub mod switch;
 pub mod passes;
 pub mod pmu_utils;
 pub mod primitive_pmu;
-pub mod better_pcu;
+pub mod pcu;
 pub mod stage;
 pub mod pipeline_fifo;
 pub mod graph_dot;

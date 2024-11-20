@@ -1,6 +1,5 @@
 use core::panic;
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
 
 use dam::channel::{ChannelID, Receiver, Sender};
 use dam::simulation::ProgramBuilder;
@@ -8,7 +7,7 @@ use hop::hop::function::{Operation, Value, ValueType};
 use hop::hop::graph::node_visitor::NodeVisitor;
 use hop::hop::graph::nodes::*;
 
-use crate::hwsim::{better_pcu, stage};
+use crate::hwsim::{pcu, stage};
 use crate::hwsim::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
 
@@ -20,7 +19,7 @@ pub struct Lowered {
     senders: HashMap<ChannelID, Sender<ScalarVec>>, // Note: The ChannelID is not Sender.ChannelID, but the ChannelID of the channel in the IR
     receivers: HashMap<ChannelID, Receiver<ScalarVec>>,  // Note: The ChannelID is not Receiver.ChannelID, but the ChannelID of the channel in the IR
     
-    pub pcus: Vec<better_pcu::PCU>,
+    pub pcus: Vec<pcu::PCU>,
     pub pmus: Vec<primitive_pmu::PrimitivePMU>
 }
 
@@ -92,7 +91,7 @@ impl NodeVisitor for Lowered {
             _ => panic!("We don't support this operation yet")
         };
 
-        let hw_pcu = better_pcu::HwConfig {
+        let hw_pcu = pcu::HwConfig {
             stage_configs: vec![
                 stage::StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::Accumulate(fold_op)])
@@ -103,7 +102,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_pcu = better_pcu::RtConfig {
+        let rt_pcu = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                     
                     op: StageRtOp::Accumulate(fold_op, vec![stage::ALUInput::PREV(0)], 0, accum.rank),
@@ -115,7 +114,7 @@ impl NodeVisitor for Lowered {
     
         let inputs = accum.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = accum.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-        let pcu = better_pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
+        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
         self.pcus.push(pcu);
     }
     
@@ -142,7 +141,7 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_enumerate(&mut self, node: &Enumerate) {
-        let hw_pcu = better_pcu::HwConfig {
+        let hw_pcu = pcu::HwConfig {
             stage_configs: vec![
                 StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::ADD_I32), StageHwOp::MAP(ALUOp::MUL_I32)])
@@ -153,7 +152,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 2,
         };
 
-        let rt_pcu = better_pcu::RtConfig {
+        let rt_pcu = pcu::RtConfig {
             stage_configs: vec![
                 StageRtConfig { 
                     op: StageRtOp::MAP(ALUOp::ADD_I32, 
@@ -168,13 +167,13 @@ impl NodeVisitor for Lowered {
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        let pcu = better_pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
+        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
         self.pcus.push(pcu);
     }
     
     fn visit_flatmap(&mut self, node: &FlatMap) {
         // Just connect the flatmap input to the function output. 
-        let hw_pcu = better_pcu::HwConfig {
+        let hw_pcu = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::FLATMAP])
             }],
@@ -184,7 +183,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_pcu = better_pcu::RtConfig {
+        let rt_pcu = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                 op: StageRtOp::FLATMAP(0, 0, node.rank)
             }],
@@ -195,7 +194,7 @@ impl NodeVisitor for Lowered {
         let input = self.receivers.remove(&node.fn_rcv).unwrap();
         let output = self.senders.remove(&node.out_stream).unwrap();
 
-        let pcu = better_pcu::PCU::new(hw_pcu, rt_pcu, vec![input], vec![output]);
+        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, vec![input], vec![output]);
         self.pcus.push(pcu);
     }
     
@@ -386,7 +385,7 @@ impl NodeVisitor for Lowered {
         }
 
         let hw_ops = aluops.iter().map(|(op, input, out)| StageHwOp::MAP(*op)).collect::<HashSet<_>>();
-        let hw_pcu = better_pcu::HwConfig {
+        let hw_pcu = pcu::HwConfig {
             stage_configs: vec![
                 StageHwConfig {
                     supported_ops: hw_ops
@@ -398,7 +397,7 @@ impl NodeVisitor for Lowered {
         };
 
         let ops = aluops.iter().map(|(op, input, out)| StageRtConfig{ op: StageRtOp::MAP(*op, input.iter().map(|i| ALUInput::PREV(*i)).collect(), *out) }).collect();
-        let rt_pcu = better_pcu::RtConfig {
+        let rt_pcu = pcu::RtConfig {
             stage_configs: ops,
             dequeue_from_inputs: (0..function.n_inputs).collect::<HashSet<_>>(),
             enqueue_to_outputs: HashSet::from([0])
@@ -408,7 +407,7 @@ impl NodeVisitor for Lowered {
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
         dbg!("pcu: {:?}", &rt_pcu);
-        let pcu = better_pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
+        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
         self.pcus.push(pcu);
     }
     
@@ -417,7 +416,7 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_promote(&mut self, node: &Promote) {
-        let hw_pcu = better_pcu::HwConfig {
+        let hw_pcu = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::PROMOTE])
             }],
@@ -427,7 +426,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_pcu = better_pcu::RtConfig {
+        let rt_pcu = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                 op: StageRtOp::PROMOTE(0, 0, node.st)
             }],
@@ -438,7 +437,7 @@ impl NodeVisitor for Lowered {
         let input = self.receivers.remove(&node.input).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        let pcu = better_pcu::PCU::new(hw_pcu, rt_pcu, vec![input], vec![output]);
+        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, vec![input], vec![output]);
         self.pcus.push(pcu);
     }
     
@@ -448,7 +447,7 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_repeat(&mut self, node: &Repeat) {
-        let hw_cfg = better_pcu::HwConfig {
+        let hw_cfg = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::REPEAT_N])
             }],
@@ -458,7 +457,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_cfg = better_pcu::RtConfig {
+        let rt_cfg = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                 op: StageRtOp::REPEAT_N(0, 1, 0)
             }],
@@ -471,12 +470,12 @@ impl NodeVisitor for Lowered {
         let output_data = self.senders.remove(&node.output).unwrap();
         
 
-        let pcu = better_pcu::PCU::new(hw_cfg, rt_cfg, vec![input_data, input_count], vec![output_data]);
+        let pcu = pcu::PCU::new(hw_cfg, rt_cfg, vec![input_data, input_count], vec![output_data]);
         self.pcus.push(pcu);
     }
 
     fn visit_repeat_ref(&mut self, node: &RepeatRef) {
-        let hw_config = better_pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_N]) }],
             num_simd_lanes: 1,
             num_register_sets: 1,
@@ -484,7 +483,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_config = better_pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig { op: StageRtOp::REPEAT_REF(0, 1, 0) }],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect()
@@ -494,7 +493,7 @@ impl NodeVisitor for Lowered {
         let ref_input = self.receivers.remove(&node.count).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        let pcu = better_pcu::PCU::new(hw_config, rt_config, vec![input, ref_input], vec![output]);
+        let pcu = pcu::PCU::new(hw_config, rt_config, vec![input, ref_input], vec![output]);
         self.pcus.push(pcu);
     }
 
@@ -511,7 +510,7 @@ impl NodeVisitor for Lowered {
     fn visit_zip(&mut self, _: &Zip)             { panic!(      "Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
     
     fn visit_broadcast(&mut self, node: &Broadcast) {
-        let hw_config = better_pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig{ supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::ID)]) }],
             num_simd_lanes: 1,
             num_register_sets: 1,
@@ -519,7 +518,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: node.outputs.len(),
         };
 
-        let rt_config = better_pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig{ op: StageRtOp::BROADCAST(0, 0, 1) }],
             dequeue_from_inputs: vec![0].into_iter().collect(),
             enqueue_to_outputs: (0..node.outputs.len()).collect(),
@@ -528,7 +527,7 @@ impl NodeVisitor for Lowered {
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        let pcu = better_pcu::PCU::new(hw_config, rt_config, inputs, outputs);
+        let pcu = pcu::PCU::new(hw_config, rt_config, inputs, outputs);
         self.pcus.push(pcu);
     }
 }

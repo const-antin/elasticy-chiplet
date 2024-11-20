@@ -1,16 +1,12 @@
 #[cfg(test)]
 mod tests {
     use crate::hwsim::{
-        alu::{ALUHwConfig, ALUInput, ALUOp, ALURtConfig},
-        pcu::{HwConfig, PCUAccumConfig, RtConfig, PCU},
-        pmu::{PMU, PMUConfig},
+        pcu::{HwConfig, RtConfig, PCU},
+        pmu::{PMUConfig, PMU},
         pmu_utils::{
-        read_cnt_bundle::ReadCntBundle,
-        access_range::AccessRange,
-        behavior::Behavior,
-        fill_cnt_pipeline::BuffId,
+        access_range::AccessRange, behavior::Behavior, fill_cnt_pipeline::BuffId, read_cnt_bundle::ReadCntBundle
         },
-        scalar::Scalar,
+        scalar::Scalar, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp},
     };
     use crate::scalar_ref;
     use dam::{
@@ -91,14 +87,9 @@ mod tests {
         parent.add_child(request_gen_1);
 
         let hw_config = HwConfig {
-            alu_configs: vec![
-                ALUHwConfig {
-                    supported_ops: HashSet::from([ALUOp::MUL_FP32]),
-                },
-                ALUHwConfig {
-                    supported_ops: HashSet::from([ALUOp::ADD_FP32]),
-                },
-            ],
+            stage_configs: vec![
+                StageHwConfig {supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::MUL_FP32)])}, 
+                StageHwConfig {supported_ops: HashSet::from([StageHwOp::Accumulate(ALUOp::ADD_FP32)])}],
             num_simd_lanes: 1,
             num_vector_input_ports: 2,
             num_register_sets: 4,
@@ -106,25 +97,16 @@ mod tests {
         };
 
         let rt_config = RtConfig {
-            alu_configs: vec![
-                ALURtConfig {
-                    op: ALUOp::MUL_FP32,
-                    in_a: ALUInput::PREV(0),
-                    in_b: ALUInput::PREV(1),
-                    target: 0,
+            stage_configs: vec![
+                StageRtConfig {
+                    op: StageRtOp::MAP(ALUOp::MUL_FP32, vec![ALUInput::PREV(0), ALUInput::PREV(1)], 0)
                 },
-                ALURtConfig {
-                    op: ALUOp::ADD_FP32,
-                    in_a: ALUInput::PREV(0),
-                    in_b: ALUInput::NEXT(0),
-                    target: 0,
-                },
+                StageRtConfig {
+                    op: StageRtOp::Accumulate(ALUOp::ADD_FP32, vec![ALUInput::PREV(0)], 0, 1)
+                }
             ],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
-            enqueue_to_outputs: vec![0].into_iter().collect(),
-            // hold_until_stop: None,
-            accumulate_config: vec![None, Some(PCUAccumConfig { init: Scalar::FP32(0.0),rank: 1, output_intermediate_results: false })],
-            repeat_configs: vec![None, None],
+            enqueue_to_outputs: vec![0].into_iter().collect()
         };
 
         let (o0, rcv) = parent.bounded(CHAN_SIZE);

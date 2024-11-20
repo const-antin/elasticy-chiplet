@@ -4,7 +4,7 @@ use std::fmt::Write;
 use dam::channel::ChannelID;
 use hop::hop::graph::nodes::Node;
 
-use super::{better_pcu, primitive_pmu};
+use super::pcu;
 use super::primitive_pmu::PrimitivePMU;
 
 pub struct DotGenerator {
@@ -63,7 +63,7 @@ impl DotGenerator {
         writeln!(self.graph, "  {} -> {} [label=\"{}\";]", from_id, to_id, label).unwrap();
     }
 
-    pub fn generate_dot_graph(&mut self, pcus: &[better_pcu::PCU], pmus: &[PrimitivePMU]) {
+    pub fn generate_dot_graph(&mut self, pcus: &[pcu::PCU], pmus: &[PrimitivePMU]) {
         // Visit each node to add it and its connections to the DOT graph
         for node in pcus {
             let cur_node_id = self.add_node(&format!("PCU {}", {node.pcu_id}));
@@ -129,7 +129,7 @@ impl DotGenerator {
         self.graph.clone()
     }
 
-    pub fn write_dot_graph(pcus: &[better_pcu::PCU], pmus: &[primitive_pmu::PrimitivePMU], filename: &str, only_struct_names: bool) {
+    pub fn write_dot_graph(pcus: &[pcu::PCU], pmus: &[PrimitivePMU], filename: &str, only_struct_names: bool) {
         let mut dot_gen = DotGenerator::new(only_struct_names);
         dot_gen.generate_dot_graph(pcus, pmus);
         std::fs::write(filename, dot_gen.to_string()).unwrap();
