@@ -57,65 +57,17 @@ impl EliminateZips {
 }
 
 impl NodeVisitor for EliminateZips {
-    fn visit_accum(&mut self, _node: &hop::hop::graph::nodes::Accum) {
-        return;
-    }
-
-    fn visit_bufferize(&mut self, _node: &hop::hop::graph::nodes::Bufferize) {
-        return;
-    }
-
     fn visit_enumerate(&mut self, node: &hop::hop::graph::nodes::Enumerate) {
         // We currently only support enumerating a singular Value.
-        // No hierarchical constructs like Zip(Enumerate(xy)) are supported.
+        // No hierarchical constructs like Zip(Enumerate(xy)) are supported yet.
 
         let old_output = node.output[0];
         let new_ids = vec![ChannelID::new(), ChannelID::new()];
         self.id_map.insert(old_output, new_ids);
     }
 
-    fn visit_flatmap(&mut self, _node: &hop::hop::graph::nodes::FlatMap) {
-        return;
-    }
-
-    fn visit_flatten(&mut self, _node: &hop::hop::graph::nodes::Flatten) {
-        return;
-    }
-
-    fn visit_fnblock(&mut self, _node: &hop::hop::graph::nodes::FnBlock) {
-        return;
-    }
-
-    fn visit_map(&mut self, _node: &hop::hop::graph::nodes::Map) {
-        return;
-    }
-
-    fn visit_partition(&mut self, _node: &hop::hop::graph::nodes::Partition) {
-        return;
-    }
-
-    fn visit_promote(&mut self, _node: &hop::hop::graph::nodes::Promote) {
-        return;
-    }
-
-    fn visit_reassemble(&mut self, _node: &hop::hop::graph::nodes::Reassemble) {
-        return;
-    }
-
-    fn visit_repeat(&mut self, _node: &hop::hop::graph::nodes::Repeat) {
-        return;
-    }
-
-    fn visit_reshape(&mut self, _node: &hop::hop::graph::nodes::Reshape) {
-        return;
-    }
-
-    fn visit_scan(&mut self, _node: &hop::hop::graph::nodes::Scan) {
-        return;
-    }
-
     fn visit_unzip(&mut self, _node: &hop::hop::graph::nodes::Unzip) {
-        todo!("No eliminate for unzip implemented yet.");
+        todo!("I never saw an unzip appear in a graph. Thus I postponed the implementation.");
     }
 
     fn visit_zip(&mut self, node: &hop::hop::graph::nodes::Zip) {
@@ -124,17 +76,5 @@ impl NodeVisitor for EliminateZips {
         let old_output = node.output[0];
         let new_ids = vec![node.input1, node.input2];
         self.id_map.insert(old_output, new_ids);
-    }
-    
-    fn visit_streamify(&mut self, _node: &hop::hop::graph::nodes::Streamify) {
-        return;
-    }
-    
-    fn visit_broadcast(&mut self, _node: &hop::hop::graph::nodes::Broadcast) {
-        return;
-    }
-    
-    fn visit_repeat_ref(&mut self, _node: &hop::hop::graph::nodes::RepeatRef) {
-        return;
     }
 }

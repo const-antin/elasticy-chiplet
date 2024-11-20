@@ -62,18 +62,6 @@ impl RewriteFlatmap {
 }
 
 impl NodeVisitor for RewriteFlatmap {
-    fn visit_accum(&mut self, _node: &hop::hop::graph::nodes::Accum) {
-        return;
-    }
-
-    fn visit_bufferize(&mut self, _node: &hop::hop::graph::nodes::Bufferize) {
-        return;
-    }
-
-    fn visit_enumerate(&mut self, _node: &hop::hop::graph::nodes::Enumerate) {
-        return;
-    }
-
     fn visit_flatmap(&mut self, node: &hop::hop::graph::nodes::FlatMap) {
         // We remove the header portion of flatmap and connect its input directly to the body part.
         let in_stream = node.in_stream.unwrap();
@@ -81,61 +69,5 @@ impl NodeVisitor for RewriteFlatmap {
 
         // Connect the input stream to the body of the flatmap.
         self.id_map.insert(in_stream, vec![fn_send]);
-    }
-
-    fn visit_flatten(&mut self, _node: &hop::hop::graph::nodes::Flatten) {
-        return;
-    }
-
-    fn visit_fnblock(&mut self, _node: &hop::hop::graph::nodes::FnBlock) {
-        return;
-    }
-
-    fn visit_map(&mut self, _node: &hop::hop::graph::nodes::Map) {
-        return;
-    }
-
-    fn visit_partition(&mut self, _node: &hop::hop::graph::nodes::Partition) {
-        return;
-    }
-
-    fn visit_promote(&mut self, _node: &hop::hop::graph::nodes::Promote) {
-        return;
-    }
-
-    fn visit_reassemble(&mut self, _node: &hop::hop::graph::nodes::Reassemble) {
-        return;
-    }
-
-    fn visit_repeat(&mut self, _node: &hop::hop::graph::nodes::Repeat) {
-        return;
-    }
-
-    fn visit_reshape(&mut self, _node: &hop::hop::graph::nodes::Reshape) {
-        return;
-    }
-
-    fn visit_scan(&mut self, _node: &hop::hop::graph::nodes::Scan) {
-        return;
-    }
-
-    fn visit_unzip(&mut self, _node: &hop::hop::graph::nodes::Unzip) {
-        return;
-    }
-
-    fn visit_zip(&mut self, _node: &hop::hop::graph::nodes::Zip) {
-        return;
-    }
-    
-    fn visit_streamify(&mut self, _node: &hop::hop::graph::nodes::Streamify) {
-        return;
-    }
-    
-    fn visit_broadcast(&mut self, _node: &hop::hop::graph::nodes::Broadcast) {
-        return;
-    }
-    
-    fn visit_repeat_ref(&mut self, _node: &hop::hop::graph::nodes::RepeatRef) {
-        return;
     }
 }
