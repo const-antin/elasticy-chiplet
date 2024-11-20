@@ -1,11 +1,9 @@
-use std::any::type_name_of_val;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use dam::channel::ChannelID;
-use hop::hop::graph::nodes::Node;
 
-use super::pcu;
-use super::primitive_pmu::PrimitivePMU;
+use crate::hwsim::pcu;
+use crate::hwsim::primitive_pmu::PrimitivePMU;
 
 pub struct DotGenerator {
     channel_id_to_output: HashMap<ChannelID, usize>,

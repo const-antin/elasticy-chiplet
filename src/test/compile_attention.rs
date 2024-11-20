@@ -1,11 +1,9 @@
 #[cfg(test)]
 mod tests {
-    use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{ApproxCheckerContext, CheckerContext, GeneratorContext, PrinterContext}};
+    use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{ApproxCheckerContext, GeneratorContext}};
     use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
 
-    use crate::hwsim::{graph_dot::DotGenerator, hw_dot, passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
-use std::{fs::File, process::exit};
-use std::io::Write;
+    use crate::hwsim::{dot::{graph_dot, hw_dot}, passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
 
     #[derive(Debug)]
     struct AttentionProgramIO {
@@ -199,12 +197,12 @@ use std::io::Write;
         let mut pgm = ProgramBuilder::default();
         let (mut nodes, io) = build_attention_program();
 
-        DotGenerator::write_dot_graph(&nodes, "attention_pass_0.dot", false);
+        graph_dot::DotGenerator::write_dot_graph(&nodes, "attention_pass_0.dot", false);
 
         let passes = [EliminateZips::run, EliminateStreamify::run, RewriteFlatmap::run];
         for (i, pass) in passes.into_iter().enumerate() {
             nodes = pass(nodes);
-            DotGenerator::write_dot_graph(&nodes, &format!("attention_pass_{}.dot", i+1), false);
+            graph_dot::DotGenerator::write_dot_graph(&nodes, &format!("attention_pass_{}.dot", i+1), false);
         }
 
         let (nodes, mut senders, mut receivers) = hop_lower::Lowered::new(nodes, &mut pgm);

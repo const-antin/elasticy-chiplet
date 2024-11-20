@@ -105,7 +105,7 @@ impl NodeVisitor for EliminateStreamify{
     }
 
     fn visit_accum(&mut self, _node: &hop::hop::graph::nodes::Accum) {
-        panic!("Reference streams should not be inputs to Accum nodes.")
+        return;
     }
     
     fn visit_bufferize(&mut self, node: &hop::hop::graph::nodes::Bufferize) {
@@ -124,7 +124,7 @@ impl NodeVisitor for EliminateStreamify{
     }
 
     fn visit_map(&mut self, _node: &hop::hop::graph::nodes::Map) {
-        panic!("Reference streams should not be inputs to Map nodes.")
+        return;
     }
 
     fn visit_partition(&mut self, node: &hop::hop::graph::nodes::Partition) {

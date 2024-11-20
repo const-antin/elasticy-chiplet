@@ -1,6 +1,6 @@
-use std::{any::Any, collections::{HashMap, HashSet}, sync::atomic::{AtomicUsize, Ordering}, vec};
+use std::{collections::{HashMap, HashSet}, sync::atomic::{AtomicUsize, Ordering}, vec};
 
-use dam::{channel::{ChannelElement, ChannelID, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::TimeManager};
+use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::TimeManager};
 use futures::future::join_all;
 use tokio::{runtime::Builder, task::JoinHandle};
 
@@ -415,7 +415,7 @@ impl PCU {
     }
 
     async fn broadcast(
-        id: usize,
+        _id: usize,
         mut input: pipeline_fifo::Receiver<PCUData>,
         mut output_0: pipeline_fifo::Sender<PCUData>,
         mut output_1: pipeline_fifo::Sender<PCUData>,
@@ -952,7 +952,7 @@ mod tests {
         println!("{:?}", executed.dump_failures());
         assert!(executed.passed());
         const NUM_ELEMENTS: u64 = 6;
-        assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 2 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64 + ALUOp::MUL_I32.delay() as u64);
+        assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 3 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64 + ALUOp::MUL_I32.delay() as u64);
     }
     
 

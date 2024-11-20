@@ -9,5 +9,4 @@ pub mod primitive_pmu;
 pub mod pcu;
 pub mod stage;
 pub mod pipeline_fifo;
-pub mod graph_dot;
-pub mod hw_dot;
+pub mod dot;

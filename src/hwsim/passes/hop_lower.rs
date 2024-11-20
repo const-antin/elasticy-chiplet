@@ -215,7 +215,7 @@ impl NodeVisitor for Lowered {
         assert_eq!(function.operations.len(), 1);
         assert_eq!(function.n_outputs, 1);
 
-        let (op, output_idx) = function.operations.get(0).unwrap();
+        let (_op, output_idx) = function.operations.get(0).unwrap();
         assert_eq!(*output_idx, 0);
         
         struct RegisterAllocator {
@@ -378,13 +378,13 @@ impl NodeVisitor for Lowered {
         let mut aluops = Vec::new();
         let mut allocator = RegisterAllocator { allocated_registers: function.n_inputs };
 
-        let (_, output_idx) = build_aluops(node.func.operations[0].0.clone(), &mut aluops, &mut allocator);
+        let _ = build_aluops(node.func.operations[0].0.clone(), &mut aluops, &mut allocator);
 
         if let Some(last) = aluops.last_mut() {
             last.2 = 0;
         }
 
-        let hw_ops = aluops.iter().map(|(op, input, out)| StageHwOp::MAP(*op)).collect::<HashSet<_>>();
+        let hw_ops = aluops.iter().map(|(op, _input, _out)| StageHwOp::MAP(*op)).collect::<HashSet<_>>();
         let hw_pcu = pcu::HwConfig {
             stage_configs: vec![
                 StageHwConfig {

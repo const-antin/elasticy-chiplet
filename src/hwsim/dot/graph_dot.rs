@@ -1,4 +1,3 @@
-use std::any::type_name_of_val;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use dam::channel::ChannelID;
