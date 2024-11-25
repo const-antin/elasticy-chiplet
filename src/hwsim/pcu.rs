@@ -1,6 +1,6 @@
-use std::{collections::{HashMap, HashSet}, sync::atomic::{AtomicUsize, Ordering}, vec};
+use std::{collections::{HashMap, HashSet}, sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex}, vec};
 
-use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::TimeManager};
+use dam::{channel::{ChannelElement, ChannelID, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::TimeManager};
 use futures::future::join_all;
 use tokio::{runtime::Builder, task::JoinHandle};
 
@@ -45,6 +45,10 @@ pub struct PCU {
     pub pcu_id: usize,
 }
 
+use std::sync::LazyLock;
+
+pub(crate) static CHANNEL_MAP: LazyLock<Arc<Mutex<HashMap<ChannelID, usize>>>> = LazyLock::new(|| Arc::new(Mutex::new(HashMap::new())));
+
 impl PCU {
     pub fn new(hw_cfg: HwConfig, rt_cfg: RtConfig, input: Vec<Receiver<PCUData>>, output: Vec<Sender<PCUData>>) -> PCU {
         // PCU::verify_config(&hw_cfg, &rt_cfg); // TODO!
@@ -67,13 +71,18 @@ impl PCU {
         pcu
     }
 
-    async fn input_to_tokio(tm: TimeManager, input: dam::channel::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>) {        
+    async fn input_to_tokio(tm: TimeManager, input: dam::channel::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>) {
         let tokio_mngr = TimeManager::default();
 
+        let mut inputs_processed = 0;
+
         while let Ok(ChannelElement { time: t, data }) = input.dequeue(&tm) {
+            inputs_processed += 1;
             tokio_mngr.advance(t);
             output.send(data, &tokio_mngr, 0).await.unwrap();
         }
+
+        CHANNEL_MAP.lock().unwrap().insert(input.id(), inputs_processed);
     }
 
     async fn output_to_dam(tm: TimeManager, mut input: pipeline_fifo::Receiver<PCUData>, output: dam::channel::Sender<PCUData>) {

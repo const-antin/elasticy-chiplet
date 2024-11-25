@@ -8,7 +8,8 @@ use crate::hwsim::primitive_pmu::PrimitivePMU;
 pub struct DotGenerator {
     channel_id_to_output: HashMap<ChannelID, usize>,
     channel_id_to_input: HashMap<ChannelID, usize>,
-    graph: String,
+    channel_utilization: HashMap<ChannelID, f64>,
+    edges: Vec<(usize, usize, ChannelID)>,
     node_counter: usize,
     node_ids: HashMap<String, usize>,
     only_struct_names: bool
@@ -17,11 +18,12 @@ pub struct DotGenerator {
 impl DotGenerator {
     pub fn new(only_struct_names: bool) -> Self {
         Self {
-            graph: String::from("digraph G {\n"),
             node_counter: 0,
             node_ids: HashMap::new(),
             channel_id_to_input: HashMap::new(),
             channel_id_to_output: HashMap::new(),
+            channel_utilization: HashMap::new(),
+            edges: Vec::new(),
             only_struct_names
         }
     }
@@ -39,32 +41,48 @@ impl DotGenerator {
     }
 
     fn add_node(&mut self, label: &str) -> usize {
-        let id = self.get_node_id(label);
+        self.get_node_id(label)
+    }
 
-        // Add line breaks every 30 characters
-        let mut label = label.to_string();
-        if self.only_struct_names {
-            label = label.split(" ").next().unwrap().to_string();
+    fn emit_nodes(&self, graph: &mut String) -> () {
+        for (label, id) in self.node_ids.iter() {
+            // Add line breaks every 30 characters
+            let mut label = label.to_string();
+            if self.only_struct_names {
+                label = label.split(" ").next().unwrap().to_string();
+            }
+            let label = label.chars()
+            .collect::<Vec<_>>() 
+            .chunks(30) 
+            .map(|chunk| chunk.iter().collect::<String>()) 
+            .collect::<Vec<_>>() 
+            .join("\n");
+
+            writeln!(graph, "  {} [label=\"{}\"];", id, label).unwrap();
         }
-        let label = label.chars()
-        .collect::<Vec<_>>() 
-        .chunks(30) 
-        .map(|chunk| chunk.iter().collect::<String>()) 
-        .collect::<Vec<_>>() 
-        .join("\n");
-
-        writeln!(self.graph, "  {} [label=\"{}\"];", id, label).unwrap();
-        id
     }
 
-    fn add_edge(&mut self, from_id: usize, to_id: usize, label: &str) {
-        writeln!(self.graph, "  {} -> {} [label=\"{}\";]", from_id, to_id, label).unwrap();
+    fn add_edge(&mut self, from_id: usize, to_id: usize, label: &ChannelID) {
+        self.edges.push((from_id, to_id, *label));
     }
 
-    pub fn generate_dot_graph(&mut self, pcus: &[pcu::PCU], pmus: &[PrimitivePMU]) {
+    fn emit_edges(&self, graph: &mut String) {
+        for (from, to, label) in self.edges.iter() {
+            if self.channel_utilization.contains_key(label) {
+                let util = self.channel_utilization.get(label).unwrap();
+                let red_intensity = (util * 255.0) as u8;
+                let color = format!("#{:02x}0000", red_intensity);
+                writeln!(graph, "  {} -> {} [label=\"{}\"; fontsize=10; color=\"{}\";]", from, to, format!("{} ({:.2}%)", label, util * 100.0), color).unwrap();
+            } else {
+                writeln!(graph, "  {} -> {} [label=\"{}\";]", from, to, label).unwrap();
+            }
+        }
+    }
+
+    pub fn add_hardware(&mut self, pcus: &[pcu::PCU], pmus: &[PrimitivePMU]) {
         // Visit each node to add it and its connections to the DOT graph
         for node in pcus {
-            let cur_node_id = self.add_node(&format!("PCU {}", {node.pcu_id}));
+            let cur_node_id = self.add_node(&format!("PCU {} {:?}", node.pcu_id, node.rt_config.stage_configs[0].op));
 
             node.rt_data.input.iter().map(|i| i.id()).for_each(|input|{
                 self.channel_id_to_input.insert(input, cur_node_id);
@@ -101,7 +119,7 @@ impl DotGenerator {
         }
 
         for (source, sink, id) in connections.iter() {
-            self.add_edge(*source, *sink, id.to_string().as_str());
+            self.add_edge(*source, *sink, id);
         }
 
         let used_channels = connections.iter().map(|x| x.2).collect::<HashSet<_>>();
@@ -112,24 +130,28 @@ impl DotGenerator {
         
         for input in remaining_inputs.into_iter() {
             let input_id = self.add_node(&format!("{:?}", input));
-            self.add_edge(input_id, *self.channel_id_to_input.get(input).unwrap(), input.to_string().as_str());
+            self.add_edge(input_id, *self.channel_id_to_input.get(input).unwrap(), input);
         }
 
         for output in remaining_outputs.into_iter() {
             let output_id = self.add_node(&format!("{:?}", output));
-            self.add_edge(*self.channel_id_to_output.get(output).unwrap(), output_id, output.to_string().as_str());
+            self.add_edge(*self.channel_id_to_output.get(output).unwrap(), output_id, output);
         }
-        
-        self.graph.push_str("}\n");
+    }
+
+    pub fn add_link_utilization(&mut self, util: HashMap<ChannelID, f64>) {
+        self.channel_utilization.extend(util.iter());
     }
 
     pub fn to_string(&self) -> String {
-        self.graph.clone()
+        let mut graph = String::from("digraph G {\n");
+        self.emit_nodes(&mut graph);
+        self.emit_edges(&mut graph);
+        graph.push_str("}\n");
+        graph.clone()
     }
 
-    pub fn write_dot_graph(pcus: &[pcu::PCU], pmus: &[PrimitivePMU], filename: &str, only_struct_names: bool) {
-        let mut dot_gen = DotGenerator::new(only_struct_names);
-        dot_gen.generate_dot_graph(pcus, pmus);
-        std::fs::write(filename, dot_gen.to_string()).unwrap();
+    pub fn write_dot_graph(&self, filename: &str) {
+        std::fs::write(filename, self.to_string()).unwrap();
     }
 }

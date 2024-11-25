@@ -3,8 +3,8 @@ mod tests {
     use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{ApproxCheckerContext, GeneratorContext}};
     use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
 
-    use crate::hwsim::{dot::{graph_dot, hw_dot}, passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
-use std::time::Instant;
+    use crate::hwsim::{dot::{graph_dot, hw_dot}, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
+use std::{collections::HashMap, fs, time::Instant};
 
     #[derive(Debug)]
     struct AttentionProgramIO {
@@ -200,7 +200,7 @@ use std::time::Instant;
 
         graph_dot::DotGenerator::write_dot_graph(&nodes, "attention_pass_0.dot", false);
 
-        let passes = [EliminateZips::run, EliminateStreamify::run, RewriteFlatmap::run];
+        let passes = [EliminateZips::run, EliminateStreamify::run, RewriteFlatmap::run, EliminatePromoteFlatMap::run];
         for (i, pass) in passes.into_iter().enumerate() {
             nodes = pass(nodes);
             graph_dot::DotGenerator::write_dot_graph(&nodes, &format!("attention_pass_{}.dot", i+1), false);
@@ -208,7 +208,8 @@ use std::time::Instant;
 
         let (nodes, mut senders, mut receivers) = hop_lower::Lowered::new(nodes, &mut pgm);
 
-        hw_dot::DotGenerator::write_dot_graph(&nodes.pcus, &nodes.pmus, "attention_hardware.dot", false);
+        let mut dot_gen = hw_dot::DotGenerator::new(false);
+        dot_gen.add_hardware(&nodes.pcus, &nodes.pmus);
 
         nodes.pcus.into_iter().for_each(|n| pgm.add_child(n));
         nodes.pmus.into_iter().for_each(|n| pgm.add_child(n));
@@ -294,6 +295,17 @@ use std::time::Instant;
         let duration = start.elapsed();
 
         println!("Cycles per second: {:.2}", summary.elapsed_cycles().unwrap() as f64 / duration.as_secs_f64());
+
+        let active_cycles = crate::hwsim::pcu::CHANNEL_MAP.lock().unwrap().clone();
+        let rel_activity: HashMap<ChannelID, f64> = active_cycles.into_iter().map(|(k, v)| (k, v as f64 / summary.elapsed_cycles().unwrap() as f64)).collect();
+
+        println!("Relative activity: {:?}", rel_activity);
+
+        // Print a graph with relative activities
+
+        // Write the annotated DOT file
+        dot_gen.add_link_utilization(rel_activity);
+        dot_gen.write_dot_graph("attention_hardware_annotated.dot");
 
         summary.dump_failures();
     }

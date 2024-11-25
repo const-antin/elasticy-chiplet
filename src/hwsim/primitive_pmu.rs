@@ -1,7 +1,7 @@
 // A _very_ primitive version of a PCU.
 // It has unlimited storage. 
 
-use std::{collections::HashMap, sync::atomic::AtomicUsize};
+use std::{collections::HashMap, hash::Hash, sync::atomic::AtomicUsize};
 
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 
@@ -109,10 +109,16 @@ impl Context for PrimitivePMU {
 
     fn run(&mut self) {
         let mut warned = false;
+        let mut d_in_reads = 0;
+        let mut request_reads = HashMap::new();
+        for r in self.rt_data.data_request.iter() {
+            request_reads.insert(r.id(), 0);
+        }
 
         loop {
             if self.data_available(&self.rt_data.input_data).is_ok_and(|x| x) {
                 let d_in = self.rt_data.input_data.dequeue(&self.time);
+                d_in_reads += 1;
                 
                 if !d_in.is_err() {
                     let d_in = d_in.unwrap().data;
@@ -140,6 +146,7 @@ impl Context for PrimitivePMU {
             self.rt_data.data_request.iter().enumerate().for_each(|(i, r)| {
                 if self.data_available(r).is_ok_and(|x| x) {
                     let request = r.dequeue(&self.time).unwrap().data.data[0];
+                    *request_reads.get_mut(&r.id()).unwrap() += 1;
                     match request {
                         Scalar::Ref(idx) => {
                             let data: Vec<_> = self.rt_data.storage[idx..*self.rt_data.end_of_segment.get(&idx).unwrap()].iter().map(|x| x.clone()).collect();
@@ -155,7 +162,7 @@ impl Context for PrimitivePMU {
                                     time: self.time.tick() + data.len() as u64 + 1,
                                     data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token)] }
                                 }).unwrap();
-                            self.time.incr_cycles(data.len() as u64 + 1);
+                            self.time.incr_cycles(1);
                         }
                         Scalar::StopToken(usize) => {
                             self.rt_data.data_send[i].enqueue(&self.time, 
@@ -190,6 +197,10 @@ impl Context for PrimitivePMU {
                     });
 
             if all_closed {
+                crate::hwsim::pcu::CHANNEL_MAP.lock().unwrap().insert(self.rt_data.input_data.id(), d_in_reads);
+                for (id, reads) in request_reads.iter() {
+                    crate::hwsim::pcu::CHANNEL_MAP.lock().unwrap().insert(*id, *reads);
+                }
                 return;
             }
             self.time.incr_cycles(1);
