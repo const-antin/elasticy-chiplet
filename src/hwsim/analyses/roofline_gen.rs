@@ -113,7 +113,7 @@ fn gen_roofline(
 "#).to_string()
 }
 
-fn write_roofline(
+pub fn write_roofline(
     max_flops_per_cycle: f64,
     throughput_per_cycle: f64,
     accelerator_flops_per_cycle: f64,

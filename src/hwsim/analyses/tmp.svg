@@ -1,0 +1,29 @@
+<svg width="400" height="400" xmlns="http://www.w3.org/2000/svg">
+  <!-- X-Achse -->
+  <line x1="20" y1="350" x2="380" y2="350" stroke="black" stroke-width="2" />
+  
+  <!-- Y-Achse -->
+  <line x1="50" y1="20" x2="50" y2="380" stroke="black" stroke-width="2" />
+
+  <!-- X-Achsen-Beschriftung -->
+  <text x="330" y="340" font-family="Arial" font-size="14">Flops/Bit</text>
+
+  <!-- Y-Achsen-Beschriftung -->
+  <text x="60" y="30" font-family="Arial" font-size="14">Flops/Cycle</text>
+  
+  <!-- Graph der Funktion -->
+  <!-- Linearer Anstieg bis zum Punkt (x1, y1) -->
+  <line x1="50" y1="350" x2="150" y2="150" stroke="blue" stroke-width="2" />
+
+  <!-- Konstante Linie nach rechts ab (x1, y1) -->
+  <line x1="150" y1="150" x2="350" y2="150" stroke="blue" stroke-width="2" />
+
+  <!-- Markierungen für Punkte -->
+  <!-- Ursprung -->
+  <!-- circle cx="50" cy="350" r="3" fill="red" />
+  <!-- text x="30" y="360" font-family="Arial" font-size="12">(0, 0)</text>
+  
+  <!-- Maximalwert -->
+  <circle cx="150" cy="200" r="3" fill="red" />
+  <text x="160" y="204" font-family="Arial" font-size="12">Accelerator</text>
+</svg>
