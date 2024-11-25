@@ -10,3 +10,4 @@ pub mod pcu;
 pub mod stage;
 pub mod pipeline_fifo;
 pub mod dot;
+pub mod analyses;
