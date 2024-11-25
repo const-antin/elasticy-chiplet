@@ -1,15 +1,15 @@
 use std::collections::HashSet;
 
-use crate::hwsim::{pcu, pmu, primitive_pmu};
+use crate::hwsim::{primitive_pmu, pcu};
 
 // Returns max flops per cycle an architecture 
-fn get_max_flops_per_cycle (pcus: &[pcu::PCU]) -> usize {
+pub fn get_max_flops_per_cycle (pcus: &[pcu::PCU]) -> usize {
     pcus.iter().map(|pcu| 
         pcu.hw_config.stage_configs.iter().flat_map(|stage_config| 
             stage_config.supported_ops.iter().map(|op| 
                 match op {
-                    crate::hwsim::stage::StageHwOp::MAP(aluop) =>  pcu.hw_config.num_simd_lanes,
-                    crate::hwsim::stage::StageHwOp::Accumulate(aluop) => pcu.hw_config.num_simd_lanes,
+                    crate::hwsim::stage::StageHwOp::MAP(_aluop) =>  pcu.hw_config.num_simd_lanes,
+                    crate::hwsim::stage::StageHwOp::Accumulate(_aluop) => pcu.hw_config.num_simd_lanes,
                     _ => 0
                 }
             ).max() // We assume that ops share the ALU
@@ -18,7 +18,7 @@ fn get_max_flops_per_cycle (pcus: &[pcu::PCU]) -> usize {
 }
 
 // Returns max bandwidth an architecture
-fn get_max_bandwidth (pcus: &[pcu::PCU], pmus: &[primitive_pmu::PrimitivePMU]) -> usize {
+pub fn get_max_bandwidth (pcus: &[pcu::PCU], pmus: &[primitive_pmu::PrimitivePMU]) -> usize {
     // Function looks for the inputs and outputs in the graph and calculates the bandwidth
     
     // Find every input in the graph thats not the output of another node 

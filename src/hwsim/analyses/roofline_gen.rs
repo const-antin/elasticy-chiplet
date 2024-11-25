@@ -134,7 +134,7 @@ pub fn write_roofline(
 
 #[test]
 fn roofline_test() {
-    let roofline = write_roofline(
+    write_roofline(
         120.0,
         1.2,
         10.0,
