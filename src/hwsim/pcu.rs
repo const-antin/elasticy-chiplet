@@ -832,7 +832,7 @@ mod tests {
         
         let hw_config = HwConfig {
             stage_configs: vec![StageHwConfig {
-                supported_ops: HashSet::from([StageHwOp::Accumulate(ALUOp::ADD_I32)])
+                supported_ops: HashSet::from([StageHwOp::ACCUMULATE(ALUOp::ADD_I32)])
             };1],
             num_simd_lanes: 1,
             num_vector_input_ports: 1,
@@ -890,7 +890,7 @@ mod tests {
         let hw_config = HwConfig {
             stage_configs: vec![
                 StageHwConfig {supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::MUL_I32)])}, 
-                StageHwConfig {supported_ops: HashSet::from([StageHwOp::Accumulate(ALUOp::ADD_I32)])}],
+                StageHwConfig {supported_ops: HashSet::from([StageHwOp::ACCUMULATE(ALUOp::ADD_I32)])}],
             num_simd_lanes: 1,
             num_vector_input_ports: 2,
             num_register_sets: 4,

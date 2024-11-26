@@ -94,7 +94,7 @@ impl NodeVisitor for Lowered {
         let hw_pcu = pcu::HwConfig {
             stage_configs: vec![
                 stage::StageHwConfig {
-                    supported_ops: HashSet::from([StageHwOp::Accumulate(fold_op)])
+                    supported_ops: HashSet::from([StageHwOp::ACCUMULATE(fold_op)])
                 }],
             num_simd_lanes: 1,
             num_register_sets: 1,

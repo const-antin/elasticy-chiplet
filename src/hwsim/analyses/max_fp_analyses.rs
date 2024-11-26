@@ -9,7 +9,7 @@ pub fn get_max_flops_per_cycle (pcus: &[pcu::PCU]) -> usize {
             stage_config.supported_ops.iter().map(|op| 
                 match op {
                     crate::hwsim::stage::StageHwOp::MAP(_aluop) =>  pcu.hw_config.num_simd_lanes,
-                    crate::hwsim::stage::StageHwOp::Accumulate(_aluop) => pcu.hw_config.num_simd_lanes,
+                    crate::hwsim::stage::StageHwOp::ACCUMULATE(_aluop) => pcu.hw_config.num_simd_lanes,
                     _ => 0
                 }
             ).max() // We assume that ops share the ALU

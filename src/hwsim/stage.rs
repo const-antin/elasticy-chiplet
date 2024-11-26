@@ -24,7 +24,7 @@ pub enum ALUOp {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StageHwOp {
     MAP(ALUOp),
-    Accumulate(ALUOp), 
+    ACCUMULATE(ALUOp), 
     BROADCAST,
     REPEAT_N, 
     REPEAT_REF,
