@@ -81,7 +81,7 @@ impl PCU {
             inputs_processed += 1;
             tokio_mngr.advance(t);
             output.send(data, &tokio_mngr, 0).await.unwrap_or_else(
-                |f| {
+                |_| {
                     println!("Failed to send data to PCU {}.", id);
                     CHANNEL_MAP.lock().unwrap().insert(input.id(), inputs_processed);
                     return;
