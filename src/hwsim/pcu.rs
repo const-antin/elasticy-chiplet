@@ -72,7 +72,7 @@ impl PCU {
         pcu
     }
 
-    async fn input_to_tokio(tm: TimeManager, input: dam::channel::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>) {
+    async fn input_to_tokio(id: usize, tm: TimeManager, input: dam::channel::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>) {
         let tokio_mngr = TimeManager::default();
 
         let mut inputs_processed = 0;
@@ -80,7 +80,13 @@ impl PCU {
         while let Ok(ChannelElement { time: t, data }) = input.dequeue(&tm) {
             inputs_processed += 1;
             tokio_mngr.advance(t);
-            output.send(data, &tokio_mngr, 0).await.unwrap();
+            output.send(data, &tokio_mngr, 0).await.unwrap_or_else(
+                |f| {
+                    println!("Failed to send data to PCU {}.", id);
+                    CHANNEL_MAP.lock().unwrap().insert(input.id(), inputs_processed);
+                    return;
+                }
+            );
         }
 
         CHANNEL_MAP.lock().unwrap().insert(input.id(), inputs_processed);
@@ -133,30 +139,35 @@ impl PCU {
                 return;
             }
             let cur_in = cur_in.unwrap().data;
-            assert_eq!(cur_in.len(), 1, "Accumulate currently only supports one input.");
-            let cur_in = cur_in[0];
 
-            match (acc, cur_in) {
-                (Scalar::I32(_) | Scalar::FP32(_), Scalar::I32(_) | Scalar::FP32(_)) => {
-                    acc = op.apply(&[&acc, &cur_in]);
+            let input_is_number = cur_in.iter().map(|x| matches!(x, Scalar::I32(_) | Scalar::FP32(_))).all(|x| x);
+            let input_is_st = cur_in.iter().map(|x| matches!(x, Scalar::StopToken(_))).all(|x| x);
+
+            if input_is_number {
+                cur_in.iter().for_each(|x| {
+                    acc = op.apply(&[&acc, x]);
                     if op.is_floating_point_op() {
-                        PCU_FP_OP_COUNTER.fetch_add(1 /* todo: adjust when integrating SIMD */, Ordering::SeqCst);
+                        PCU_FP_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
                     }
+                });
+                input.advance(&mngr).await;
+            } else if input_is_st {
+                let st_rank = if let Scalar::StopToken(r) = cur_in[0] {
+                    r
+                } else { panic!(); };
+                
+                if st_rank == rank {
+                    output.send(ScalarVec { data: vec![acc] }, &mngr, 1).await.unwrap();
+                    acc = init;
+                    input.advance(&mngr).await;
+                } else if st_rank > rank {
+                    output.send( ScalarVec { data: vec![Scalar::StopToken(st_rank - rank)]}, &mngr, 1).await.unwrap();
+                    input.advance(&mngr).await;
+                } else {
                     input.advance(&mngr).await;
                 }
-                (_, Scalar::StopToken(st_rank)) => {
-                    if st_rank == rank {
-                        output.send(ScalarVec { data: vec![acc] }, &mngr, 1).await.unwrap();
-                        acc = init;
-                        input.advance(&mngr).await;
-                    } else if st_rank > rank {
-                        output.send( ScalarVec { data: vec![Scalar::StopToken(st_rank - rank)]}, &mngr, 1).await.unwrap();
-                        input.advance(&mngr).await;
-                    } else {
-                        input.advance(&mngr).await;
-                    }
-                },
-                _ => panic!("Unexpected value in accumulate.")
+            } else {
+                panic!("Invalid input!");
             }
         }
     }
@@ -286,6 +297,7 @@ impl PCU {
     }
 
     async fn repeat_ref(id: usize, mut input: pipeline_fifo::Receiver<PCUData>, mut ref_input: pipeline_fifo::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>) {
+        // Current assumption: Input is SIMD1, ref_input and output have same SIMD width
         let mngr = TimeManager::default();
 
         loop {
@@ -301,10 +313,8 @@ impl PCU {
             let ref_data = cur_ref.unwrap().data.clone();
 
             assert!( in_data.len() == 1);
-            assert!( ref_data.len() == 1);
 
             let in_data = in_data[0];
-            let ref_data = ref_data[0];
 
             match in_data {
                 Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_) => {
@@ -316,16 +326,16 @@ impl PCU {
                         }
                         let ref_data = &ref_data.unwrap().data;
 
-                        assert!( ref_data.len() == 1 );
-                        let ref_data = ref_data[0];
-
-                        match ref_data {
-                            Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_) => {
-                                output.send(PCUData{data: vec![in_data.clone()]}, &mngr, 1).await.unwrap();
+                        match ref_data.as_slice() {
+                            [Scalar::I32(_), ..] |
+                            [Scalar::FP32(_), ..] |
+                            [Scalar::Bit(_), ..] |
+                            [Scalar::Ref(_), ..] => {
+                                output.send(PCUData{data: vec![in_data.clone(); ref_data.len()]}, &mngr, 1).await.unwrap();
                                 ref_input.advance(&mngr).await;
                             },
-                            Scalar::StopToken(st_ref) => {
-                                output.send(PCUData{data: vec![Scalar::StopToken(st_ref)]}, &mngr, 1).await.unwrap();
+                            [Scalar::StopToken(st_ref), ..] => {
+                                output.send(PCUData{data: vec![Scalar::StopToken(*st_ref)]}, &mngr, 1).await.unwrap();
                                 input.advance(&mngr).await;
                                 ref_input.advance(&mngr).await;
                                 break;
@@ -335,8 +345,10 @@ impl PCU {
                     }
                 },
                 Scalar::StopToken(st_in) => {
-                    match ref_data {
-                        Scalar::StopToken(st_ref) => {
+                    let all_stop_tokens = ref_data.iter().map(|x| matches!(x, Scalar::StopToken(_))).all(|x| x);
+
+                    match (all_stop_tokens, ref_data[0]) {
+                        (true, Scalar::StopToken(st_ref)) => {
                             if st_in + 1 == st_ref {
                                 output.send(PCUData{data: vec![Scalar::StopToken(st_ref)]}, &mngr, 1).await.unwrap();
                                 input.advance(&mngr).await;
@@ -352,7 +364,7 @@ impl PCU {
             }
         }
     }
-
+    
     async fn partition(mut input: pipeline_fifo::Receiver<PCUData>, 
         mut select: pipeline_fifo::Receiver<PCUData>, 
         mut output: Vec<pipeline_fifo::Sender<PCUData>>,
@@ -533,7 +545,7 @@ impl PCU {
         (0..self.hw_config.num_vector_input_ports).for_each(|_| {
             let (snd, rcv) = pipeline_fifo::channel();
             dam_to_tokio_channels.push(rcv);
-            dam_to_tokio_threads.push(tokio::spawn(PCU::input_to_tokio(self.time.clone(), self.rt_data.input.remove(0), snd)));
+            dam_to_tokio_threads.push(tokio::spawn(PCU::input_to_tokio(self.pcu_id, self.time.clone(), self.rt_data.input.remove(0), snd)));
         });
 
         // Determine the required passthrough channels
@@ -964,6 +976,4 @@ mod tests {
         const NUM_ELEMENTS: u64 = 6;
         assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 3 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64 + ALUOp::MUL_I32.delay() as u64);
     }
-    
-
 }

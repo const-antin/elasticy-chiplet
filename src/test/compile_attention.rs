@@ -3,8 +3,8 @@ mod tests {
     use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{ApproxCheckerContext, GeneratorContext}};
     use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
 
-    use crate::hwsim::{analyses::{max_fp_analyses::{get_max_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline}, dot::{graph_dot, hw_dot}, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
-use std::{collections::HashMap, fs, sync::atomic::Ordering, time::Instant};
+    use crate::hwsim::{analyses::{max_fp_analyses::{get_max_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline}, dot::{graph_dot, hw_dot}, optimizers::k_means::get_values_in_larger_cluster, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
+use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
 
     #[derive(Debug)]
     struct AttentionProgramIO {
@@ -312,16 +312,20 @@ use std::{collections::HashMap, fs, sync::atomic::Ordering, time::Instant};
         println!("Relative activity: {:?}", rel_activity);
 
         // Print a graph with relative activities
-        dot_gen.add_link_utilization(rel_activity);
+        dot_gen.add_link_utilization(&rel_activity);
         dot_gen.write_dot_graph("attention_hardware_annotated.dot");
 
         // Get FLOP intensity 
         let flops = crate::hwsim::pcu::PCU_FP_OP_COUNTER.load(Ordering::SeqCst);
         let flops_per_cycle = flops as f64 / summary.elapsed_cycles().unwrap() as f64;
-        let flops_per_byte = flops_per_cycle / max_bandwidth as f64 * 4.0;
+        let flops_per_byte = flops as f64 / total_size_io as f64 * 4.0;
         
-
         write_roofline(max_flops_per_cycle as f64, max_bandwidth as f64, flops_per_cycle, flops_per_byte, "naive_attention", "naive_attention_roofline.svg");
+
+        // Find the connections that currently bottleneck the system
+        let rel_activity_reformatted = rel_activity.iter().map(|(k, v)| (*v, k.clone())).collect::<Vec<_>>();
+        let bottleneck_channels = get_values_in_larger_cluster(&rel_activity_reformatted);
+        println!("Bottleneck channels: {:?}", bottleneck_channels.iter().map(|x| rel_activity.get(x).unwrap()).collect::<Vec<_>>());
 
         summary.dump_failures();
     }

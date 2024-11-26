@@ -139,7 +139,7 @@ impl DotGenerator {
         }
     }
 
-    pub fn add_link_utilization(&mut self, util: HashMap<ChannelID, f64>) {
+    pub fn add_link_utilization(&mut self, util: &HashMap<ChannelID, f64>) {
         self.channel_utilization.extend(util.iter());
     }
 

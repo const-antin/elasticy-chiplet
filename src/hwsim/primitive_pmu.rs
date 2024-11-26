@@ -4,6 +4,7 @@
 use std::{collections::HashMap, hash::Hash, sync::atomic::AtomicUsize};
 
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
+use itertools::Itertools;
 
 use super::{scalar::Scalar, types::ScalarVec};
 
@@ -145,22 +146,25 @@ impl Context for PrimitivePMU {
             let mut request_received = false;
             self.rt_data.data_request.iter().enumerate().for_each(|(i, r)| {
                 if self.data_available(r).is_ok_and(|x| x) {
-                    let request = r.dequeue(&self.time).unwrap().data.data[0];
+                    let request = r.dequeue(&self.time).unwrap().data;
+                    assert!(request.data.len() == 1);
+                    let request = request.data[0];
+
                     *request_reads.get_mut(&r.id()).unwrap() += 1;
                     match request {
                         Scalar::Ref(idx) => {
                             let data: Vec<_> = self.rt_data.storage[idx..*self.rt_data.end_of_segment.get(&idx).unwrap()].iter().map(|x| x.clone()).collect();
-                            data.iter().enumerate().for_each(|(j, d)| {
+                            data.iter().chunks(self.hw_config.output_simd).into_iter().enumerate().for_each(|(j, d)| {
                                 self.rt_data.data_send[i].enqueue(&self.time, 
                                     ChannelElement {
                                         time: self.time.tick() + j as u64 + 1,
-                                        data: ScalarVec { data: vec![*d] }
+                                        data: ScalarVec { data: d.cloned().collect() }
                                     }).unwrap();
                             });
                             self.rt_data.data_send[i].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + data.len() as u64 + 1,
-                                    data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token)] }
+                                    data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token); self.hw_config.output_simd] }
                                 }).unwrap();
                             self.time.incr_cycles(1);
                         }
@@ -168,7 +172,7 @@ impl Context for PrimitivePMU {
                             self.rt_data.data_send[i].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + 1,
-                                    data: ScalarVec { data: vec![Scalar::StopToken(usize + self.rt_config.stop_token)] }
+                                    data: ScalarVec { data: vec![Scalar::StopToken(usize + self.rt_config.stop_token); self.hw_config.output_simd] }
                                 }).unwrap();
                             self.time.incr_cycles(1);
                         },
