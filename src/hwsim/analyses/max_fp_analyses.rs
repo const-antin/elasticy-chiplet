@@ -27,8 +27,8 @@ pub fn get_max_bandwidth (pcus: &[pcu::PCU], pmus: &[primitive_pmu::PrimitivePMU
     // Find every output in the graph thats not the input of another node
     // This is our output bandwidth
 
-    // Return the max of the two. 
-    // TODO: This might not be the desired behavior, maybe the sum is more appropriate
+    // Return the sum of the two. 
+    // TODO: This might not be the desired behavior, maybe the max is more appropriate
 
     let pcu_inputs = pcus.into_iter().flat_map(|pcu| pcu.rt_data.input.iter().map(|i| i.id()));
     let pmu_inputs = pmus.into_iter().flat_map(|pmu| {
@@ -50,5 +50,5 @@ pub fn get_max_bandwidth (pcus: &[pcu::PCU], pmus: &[primitive_pmu::PrimitivePMU
     let input_bandwidth: HashSet<_> = inputs.difference(&outputs).cloned().collect();
     let output_bandwidth: HashSet<_> = outputs.difference(&inputs).cloned().collect();
 
-    input_bandwidth.len().max(output_bandwidth.len())
+    input_bandwidth.len() + output_bandwidth.len()
 }

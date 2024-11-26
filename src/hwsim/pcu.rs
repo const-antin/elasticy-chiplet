@@ -29,6 +29,7 @@ pub struct RtConfig {
 }
 
 static PCU_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static PCU_FP_OP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) type PCUData = ScalarVec;
 
@@ -138,6 +139,9 @@ impl PCU {
             match (acc, cur_in) {
                 (Scalar::I32(_) | Scalar::FP32(_), Scalar::I32(_) | Scalar::FP32(_)) => {
                     acc = op.apply(&[&acc, &cur_in]);
+                    if op.is_floating_point_op() {
+                        PCU_FP_OP_COUNTER.fetch_add(1 /* todo: adjust when integrating SIMD */, Ordering::SeqCst);
+                    }
                     input.advance(&mngr).await;
                 }
                 (_, Scalar::StopToken(st_rank)) => {
@@ -177,6 +181,9 @@ impl PCU {
             
             if all_scalars {
                 let return_val = op.apply_simd(cur_in);
+                if op.is_floating_point_op() {
+                    PCU_FP_OP_COUNTER.fetch_add(input.len(), Ordering::SeqCst);
+                }
                 output.send(ScalarVec { data: return_val }, &mngr, op.delay()).await.unwrap();
             
             } else if all_stop_tokens {

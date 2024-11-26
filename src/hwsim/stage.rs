@@ -119,6 +119,13 @@ impl ALUOp {
             }
         }
     }
+
+    pub fn is_floating_point_op(&self) -> bool {
+        match self {
+            Self::ADD_FP32 | Self::SUB_FP32 | Self::MUL_FP32 | Self::DIV_FP32 | Self::EXP_FP32 | Self::MAX_FP32 | Self::MIN_FP32 => true,
+            _ => false
+        }
+    }
 }
 
 #[cfg(test)]

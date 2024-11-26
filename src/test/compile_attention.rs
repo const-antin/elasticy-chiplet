@@ -3,8 +3,8 @@ mod tests {
     use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{ApproxCheckerContext, GeneratorContext}};
     use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
 
-    use crate::hwsim::{dot::{graph_dot, hw_dot}, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
-use std::{collections::HashMap, fs, time::Instant};
+    use crate::hwsim::{analyses::{max_fp_analyses::{get_max_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline}, dot::{graph_dot, hw_dot}, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
+use std::{collections::HashMap, fs, sync::atomic::Ordering, time::Instant};
 
     #[derive(Debug)]
     struct AttentionProgramIO {
@@ -196,6 +196,8 @@ use std::{collections::HashMap, fs, time::Instant};
     #[test]
     fn lower_attention() {
         let mut pgm = ProgramBuilder::default();
+
+        // Load attention program, do compiler passes
         let (mut nodes, io) = build_attention_program();
 
         graph_dot::DotGenerator::write_dot_graph(&nodes, "attention_pass_0.dot", false);
@@ -208,13 +210,20 @@ use std::{collections::HashMap, fs, time::Instant};
 
         let (nodes, mut senders, mut receivers) = hop_lower::Lowered::new(nodes, &mut pgm);
 
+        // Save lowered graph in dot generator for printing later
         let mut dot_gen = hw_dot::DotGenerator::new(false);
         dot_gen.add_hardware(&nodes.pcus, &nodes.pmus);
 
+        let max_flops_per_cycle = get_max_flops_per_cycle(&nodes.pcus);
+        let max_bandwidth = get_max_bandwidth(&nodes.pcus, &nodes.pmus);
+
+        // Simulation setup
         nodes.pcus.into_iter().for_each(|n| pgm.add_child(n));
         nodes.pmus.into_iter().for_each(|n| pgm.add_child(n));
 
         let (q, k, v, gold) = hop::test::naive_attention::naive_attention_testbench();
+
+        let total_size_io = q.len() + k.len() + v.len() + gold.len();
 
         let tb_gen1 = || {
                 Buffer::new(q.into_dyn())
@@ -294,6 +303,7 @@ use std::{collections::HashMap, fs, time::Instant};
         let summary = initialized.run(Default::default());
         let duration = start.elapsed();
 
+        // Output analyses
         println!("Cycles per second: {:.2}", summary.elapsed_cycles().unwrap() as f64 / duration.as_secs_f64());
 
         let active_cycles = crate::hwsim::pcu::CHANNEL_MAP.lock().unwrap().clone();
@@ -302,10 +312,16 @@ use std::{collections::HashMap, fs, time::Instant};
         println!("Relative activity: {:?}", rel_activity);
 
         // Print a graph with relative activities
-
-        // Write the annotated DOT file
         dot_gen.add_link_utilization(rel_activity);
         dot_gen.write_dot_graph("attention_hardware_annotated.dot");
+
+        // Get FLOP intensity 
+        let flops = crate::hwsim::pcu::PCU_FP_OP_COUNTER.load(Ordering::SeqCst);
+        let flops_per_cycle = flops as f64 / summary.elapsed_cycles().unwrap() as f64;
+        let flops_per_byte = flops_per_cycle / max_bandwidth as f64 * 4.0;
+        
+
+        write_roofline(max_flops_per_cycle as f64, max_bandwidth as f64, flops_per_cycle, flops_per_byte, "naive_attention", "naive_attention_roofline.svg");
 
         summary.dump_failures();
     }

@@ -2,7 +2,7 @@ fn gen_roofline(
     max_flops_per_cycle: f64,
     throughput_per_cycle: f64,
     accelerator_flops_per_cycle: f64,
-    accelerator_flops_per_bit: f64,
+    accelerator_flops_per_byte: f64,
     accelerator_name: &str,
 ) -> String {
     // Dimensions of the graph
@@ -19,7 +19,7 @@ fn gen_roofline(
     let intersect_y = max_flops_per_cycle;
 
     let initial_max_x = intersect_x * 1.2;
-    let max_x = if initial_max_x > accelerator_flops_per_bit * 1.2 { initial_max_x } else { accelerator_flops_per_bit * 1.2 };
+    let max_x = if initial_max_x > accelerator_flops_per_byte * 1.2 { initial_max_x } else { accelerator_flops_per_byte * 1.2 };
 
     let to_coordinate_space= |x: f64, y: f64|  {
         let x = (x / max_x) * x_len + x_min;
@@ -44,7 +44,7 @@ fn gen_roofline(
     let (intersect_x, intersect_y) = to_coordinate_space(intersect_x, intersect_y);
 
     // Accelerator point
-    let (acc_x, acc_y) = to_coordinate_space(accelerator_flops_per_bit, accelerator_flops_per_cycle);
+    let (acc_x, acc_y) = to_coordinate_space(accelerator_flops_per_byte, accelerator_flops_per_cycle);
 
     let label_x = acc_x + 6.0;
     let label_y = acc_y + 4.0;
@@ -65,7 +65,7 @@ fn gen_roofline(
             <line x1="50" y1="20" x2="50" y2="380" stroke="black" stroke-width="2" />
 
             <!-- X-Axis Label -->
-            <text x="330" y="340" font-family="Arial" font-size="14">Flops/Bit</text>
+            <text x="330" y="340" font-family="Arial" font-size="14">Flops/Byte</text>
 
             <!-- Y-Axis Label -->
             <text x="60" y="30" font-family="Arial" font-size="14">Flops/Cycle</text>
@@ -117,7 +117,7 @@ pub fn write_roofline(
     max_flops_per_cycle: f64,
     throughput_per_cycle: f64,
     accelerator_flops_per_cycle: f64,
-    accelerator_flops_per_bit: f64,
+    accelerator_flops_per_byte: f64,
     accelerator_name: &str,
     file_name: &str,
 ) {
@@ -125,7 +125,7 @@ pub fn write_roofline(
         max_flops_per_cycle,
         throughput_per_cycle,
         accelerator_flops_per_cycle,
-        accelerator_flops_per_bit,
+        accelerator_flops_per_byte,
         accelerator_name,
     );
     // write roofline to file
