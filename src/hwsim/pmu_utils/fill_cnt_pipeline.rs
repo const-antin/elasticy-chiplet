@@ -1,17 +1,32 @@
 use std::{cmp::min, sync::Arc};
 
-use dam::{channel::{utils::{EventTime, Peekable}, ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::Time};
+use dam::{
+    channel::{
+        utils::{EventTime, Peekable},
+        ChannelElement, Receiver, Sender,
+    },
+    context::Context,
+    dam_macros::context_macro,
+    structures::Time,
+};
 
-use crate::{hwsim::{scalar::Scalar, pcu::PCUData}, scalar_ref};
+use crate::{
+    hwsim::{pcu::PCUData, scalar::Scalar},
+    scalar_ref,
+};
 
-use super::{access_range::AccessRange, buffstore::{BufferInfoElement, BufferStoreElement, Buffstore}, storage_scalar::StorageScalar};
+use super::{
+    access_range::AccessRange,
+    buffstore::{BufferInfoElement, BufferStoreElement, Buffstore},
+    storage_scalar::StorageScalar,
+};
 
 #[derive(Debug, Clone, Eq, Hash, PartialEq, Copy)]
 pub struct BuffId {
     pub id: usize,
 }
 
-// TODO: PCUData in PMU is currently assumed to be a vector of size one. This should be generalized. 
+// TODO: PCUData in PMU is currently assumed to be a vector of size one. This should be generalized.
 pub struct FillCntBundle {
     /// The receiver for the data to be filled
     pub data: Receiver<PCUData>,
@@ -23,6 +38,8 @@ pub struct FillCntBundle {
     pub bandwidth: usize,
     /// Preserve the stop token
     pub preserve: bool,
+    /// The maximum rank of input stream
+    pub max_rank: usize,
 }
 
 #[context_macro]
@@ -102,6 +119,8 @@ impl Context for FillCntPipeline {
                 range_vec.push(AccessRange::default());
             }
 
+            let mut stop_token_handled = 0;
+
             loop {
                 match deq_counter.data.dequeue(&self.time) {
                     Ok(ChannelElement {
@@ -111,14 +130,27 @@ impl Context for FillCntPipeline {
                         let cur_time: Time = self.time.tick();
                         if token.data[0].is_stop() {
                             let i = token.data[0].get_rank();
+                            // println!("--> @@ {} {} {:?}", i, cur_time, range_vec);
+                            // println!("--> @@ {} {}", i, cur_time);
+
                             for j in 1..min(i + 1, bufferize_rank) {
+                                if j != i {
+                                    continue;
+                                }
+
                                 range_vec[j].current += 1;
                             }
                             for j in 0..min(i, bufferize_rank) {
+                                if j + 1 != i {
+                                    continue;
+                                }
                                 range_vec[j].end = range_vec[j].current;
                                 range_vec[j].current = 0;
                             }
+                            stop_token_handled = i;
+
                             if i >= bufferize_rank {
+                                // println!("--> {:?} {:?}", range_vec.clone(),cur_datastore.clone());
                                 self.buffer_info
                                     .write(cur_buff_id.id, range_vec.clone(), cur_time);
                                 self.bufferstore.write(
@@ -137,20 +169,30 @@ impl Context for FillCntPipeline {
                                     || (deq_counter.preserve && i >= bufferize_rank)
                                 {
                                     for j in 1..(i - bufferize_rank) {
+                                        println!("$$ stop {}", j);
                                         let _ = deq_counter.gen_buff_id.enqueue(
                                             &self.time,
-                                            ChannelElement::new(cur_time, 
-                                                
-                                                PCUData{data: vec![Scalar::StopToken(j)]}),
+                                            ChannelElement::new(
+                                                cur_time,
+                                                PCUData {
+                                                    data: vec![Scalar::StopToken(j)],
+                                                },
+                                            ),
                                         );
                                     }
                                 }
-                                if deq_counter.preserve {
+                                if deq_counter.preserve && false {
+                                    // println!("$$$$ stop {}",token.data[0].get_rank()+1);
                                     let _ = deq_counter.gen_buff_id.enqueue(
                                         &self.time,
                                         ChannelElement::new(
                                             cur_time,
-                                            PCUData{data: vec![Scalar::StopToken(token.data[0].get_rank())]},
+                                            PCUData {
+                                                data: vec![Scalar::StopToken(
+                                                    token.data[0].get_rank() + 1,
+                                                    // iii,
+                                                )],
+                                            },
                                         ),
                                     );
                                 }
@@ -166,6 +208,7 @@ impl Context for FillCntPipeline {
                         } else {
                             cur_datastore.push(token.data[0].into());
                             range_vec[0].current += 1;
+                            stop_token_handled = 0;
                         }
                         // self.time.incr_cycles(1);
                         err_batched_transfer = 0;
@@ -177,6 +220,20 @@ impl Context for FillCntPipeline {
                     }
                     Err(_) => {
                         if err_batched_transfer > 0 {
+                            // What if we want to bufferize whole stream?
+                            if deq_counter.rank == deq_counter.max_rank {
+                                let _ = deq_counter.gen_buff_id.enqueue(
+                                    &self.time,
+                                    ChannelElement::new(
+                                        self.time.tick(),
+                                        PCUData {
+                                            data: vec![Scalar::StopToken(1)],
+                                        },
+                                    ),
+                                );
+                                // println!("Put stop(1) {}", self.time.tick());
+                                self.time.incr_cycles(1);
+                            }
                             return;
                         }
                         err_batched_transfer += 1;

@@ -4,7 +4,6 @@ use dam::{channel::utils::{EventTime, Peekable}, context::Context, dam_macros::c
 
 use super::{buffstore::{BufferInfoElement, BufferStoreElement, Buffstore}, read_cnt_bundle::ReadCntBundle, repeat_config::RepeatConfig, split_config::SplitConfig};
 
-
 #[context_macro]
 pub(crate) struct ReadCntPipeline {
     pub(crate) counters: Vec<ReadCntBundle>,
@@ -13,6 +12,7 @@ pub(crate) struct ReadCntPipeline {
     pub(crate) fill_cnt_view: Option<TimeView>,
     pub(crate) repeats: Vec<RepeatConfig>,
     pub(crate) splits: Vec<SplitConfig>,
+    pub(crate) transpose: bool,
 }
 
 impl ReadCntPipeline {
@@ -30,10 +30,10 @@ impl ReadCntPipeline {
             repeats: Vec::new(),
             splits: Vec::new(),
             context_info: Default::default(),
+            transpose: false,
         }
     }
 }
-
 
 impl ReadCntPipeline
 where
@@ -55,7 +55,6 @@ where
             .wait_until(self.time.tick())
     }
 }
-
 
 impl Context for ReadCntPipeline {
     fn init(&mut self) {}
@@ -85,10 +84,14 @@ impl Context for ReadCntPipeline {
             let _ = self.await_filler();
 
             let deq_counter = self.counters.get(event_ind).unwrap();
-            if self.splits.is_empty() {
+            if self.transpose {
+                let _ = deq_counter.naive_transpose(&self);
+            } else if self.splits.is_empty() {
                 let _ = deq_counter.naive_repeat(&self);
-            } else {
+            } else if self.repeats.is_empty() {
                 let _ = deq_counter.naive_reshape(&self);
+            } else {
+                let _ = deq_counter.naive_reshape_after_repeat(&self);
             }
         }
     }
