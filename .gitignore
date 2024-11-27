@@ -1,2 +1,6 @@
 /target
 **/*.rs.bk
+*.dot
+*.svg
+Cargo.lock
+.DS_Store
