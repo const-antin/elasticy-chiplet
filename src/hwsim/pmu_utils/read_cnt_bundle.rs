@@ -116,11 +116,6 @@ impl ReadCntBundle {
         // Handle split_dims is empty
         let replay_req = self.replay_req.dequeue(timemanager).unwrap().data;
         if replay_req.data[0].is_stop() {
-            // println!(
-            //     "Naive repeat!! {} at {}",
-            //     replay_req.data[0].get_rank(),
-            //     timemanager.tick()
-            // );
             self.send_data(
                 Scalar::StopToken(replay_req.data[0].get_rank()),
                 timemanager,
@@ -159,12 +154,6 @@ impl ReadCntBundle {
             let rv = buff_ptr[addr];
 
             if let Some(repeat) = pipeline.repeats.iter().find(|r| r.rank == 0) {
-                // match rv.clone().into() {
-                //     Scalar::FP32(i) => {
-                //         println!("Send FP32: {} | {} times at {}", i, repeat.repetitions,cur_time);
-                //     },
-                //     _ => {}
-                // };
                 for _ in 0..repeat.repetitions {
                     self.send_data_at(rv.into(), timemanager, cur_time);
                     batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
@@ -174,16 +163,6 @@ impl ReadCntBundle {
                 batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
             }
             last_stop_token = -32;
-
-            // if pipeline.repeats.len() > 0 && pipeline.repeats[0].0 == 0 {
-            //     for _ in 0..pipeline.repeats[0].1 {
-            //         self.send_data_at(rv.into(), timemanager, cur_time);
-            //         batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
-            //     }
-            // } else {
-            //     self.send_data_at(rv.into(), timemanager, cur_time);
-            //     batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
-            // }
 
             cnt_chain[0].current += cnt_chain[0].step;
             cur_1d_addr += 1;
@@ -262,6 +241,148 @@ impl ReadCntBundle {
         return false;
     }
 
+
+    pub(crate) fn naive_partition(&self, pipeline: &ReadCntPipeline) -> bool {
+        let timemanager = &pipeline.time;
+        let bufferstore = &pipeline.bufferstore;
+        let buffer_info = &pipeline.buffer_info;
+        // Handle split_dims is empty
+        let replay_req = self.replay_req.dequeue(timemanager).unwrap().data;
+        if replay_req.data[0].is_stop() {
+            self.send_data(
+                Scalar::StopToken(replay_req.data[0].get_rank()),
+                timemanager,
+            );
+
+            timemanager.incr_cycles(1);
+            return true;
+        }
+        let buff_id = replay_req.data[0].get_buffer_id();
+        let buff_ptr = bufferstore.read(buff_id, timemanager.tick());
+        let mut cnt_chain = buffer_info.read(buff_id, timemanager.tick());
+        let rank = cnt_chain.len();
+        let mut cur_rank;
+        let mut cur_1d_addr: usize = 0;
+        let mut batched_transfer: usize = 0;
+        let mut rank1_initial_addr: usize = 0;
+        let mut rank1_iterated: usize = 0;
+        let mut rank2_initial_addr: usize = 0;
+        let mut rank2_iterated: usize = 0;
+
+        let mut last_stop_token: i32 = -32;
+
+        while cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {
+            if cnt_chain[0].current == (0usize) && rank1_iterated == 0 {
+                rank1_initial_addr = cur_1d_addr;
+            }
+            if cnt_chain[0].current == (0usize)
+                && cnt_chain.len() > 1
+                && cnt_chain[1].current == (0usize)
+                && rank2_iterated == 0
+            {
+                rank2_initial_addr = cur_1d_addr;
+            }
+            let addr = cur_1d_addr;
+            let cur_time = timemanager.tick();
+            let rv = buff_ptr[addr];
+
+            println!("Send data: {:?} to {} at {}", rv,pipeline.partitions[cnt_chain[1].current], cur_time);
+            
+            let _ = self.gen_data[pipeline.partitions[cnt_chain[1].current]].enqueue(
+                timemanager,
+                ChannelElement::new(cur_time, PCUData { data: vec![rv.into()] }),
+            );
+            batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+
+            last_stop_token = -32;
+
+
+            cnt_chain[0].current += cnt_chain[0].step;
+            cur_1d_addr += 1;
+            cur_rank = 0;
+
+            if let Some(repeat) = pipeline.repeats.iter().find(|r| r.rank == 1) {
+                if repeat.repetitions > 1 {
+                    if cnt_chain[0].current == cnt_chain[0].end {
+                        if rank1_iterated + 1 >= repeat.repetitions {
+                            rank1_iterated = 0;
+                        } else {
+                            cnt_chain[0].current = 0;
+                            cur_1d_addr = rank1_initial_addr;
+                            rank1_iterated += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            let target_one_rank = pipeline.partitions[cnt_chain[1].current];
+
+            for j in 1..rank {
+                if cnt_chain[j - 1].current == cnt_chain[j - 1].end {
+                    cnt_chain[j - 1].current = cnt_chain[j - 1].start;
+                    cnt_chain[j].current += cnt_chain[j].step;
+                    cur_rank = j;
+                }
+            }
+
+            if cur_rank > 0 {
+                // The shape of each dimension is in cnt_chain.end
+                // When the last dimension is exhausted, the rank will be promoted
+                if cnt_chain[rank - 1].current == cnt_chain[rank - 1].end {
+                    cur_rank += 1;
+                }
+
+                if let Some(repeat) = pipeline.repeats.iter().find(|r| r.rank == 2) {
+                    if repeat.repetitions > 1
+                        && cnt_chain[1].current == cnt_chain[1].end
+                        && rank2_iterated + 1 >= repeat.repetitions
+                    {
+                        cur_rank += 1;
+                    }
+                }
+
+                // if cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {}
+                for ss in 1..(cur_rank + 1) {
+                    if ss < 2 {
+                        println!("Send data: {:?} to {} at {}", Scalar::StopToken(ss),target_one_rank, cur_time);
+                        let _ = self.gen_data[target_one_rank].enqueue(
+                            timemanager,
+                            ChannelElement::new(cur_time, PCUData { data: vec![Scalar::StopToken(ss)] }),
+                        );
+                    } else {
+                        println!("Send data: {:?} to all at {}", Scalar::StopToken(ss), cur_time);
+                        self.send_data(Scalar::StopToken(ss), timemanager);
+                    }
+                    
+                    batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+                    // println!("Send StopToken: {} at {}", ss, timemanager.tick());
+                    last_stop_token = ss as i32;
+                }
+            }
+
+            if let Some(repeat) = pipeline.repeats.iter().find(|r| r.rank == 2) {
+                if repeat.repetitions > 1 && cnt_chain[1].current == cnt_chain[1].end {
+                    if rank2_iterated + 1 >= repeat.repetitions {
+                        rank2_iterated = 0;
+                        rank1_iterated = 0;
+                    } else {
+                        cnt_chain[0].current = 0;
+                        cnt_chain[1].current = 0;
+                        cur_1d_addr = rank2_initial_addr;
+                        rank2_iterated += 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if batched_transfer > 0 {
+            timemanager.incr_cycles(1);
+        }
+
+        return false;
+    }
+
+
     pub(crate) fn naive_reshape(&self, pipeline: &ReadCntPipeline) -> bool {
         let timemanager = &pipeline.time;
         let bufferstore = &pipeline.bufferstore;
@@ -271,17 +392,10 @@ impl ReadCntBundle {
         if replay_req.data[0].is_stop() {
             // This does not implement the stop token manipulation (e.g. flatmap)
             let s = replay_req.data[0].get_rank();
-            let add_rank = match pipeline.splits.binary_search_by_key(&s, |split| split.rank) {
+            let _ = match pipeline.splits.binary_search_by_key(&s, |split| split.rank) {
                 Ok(x) => x,
                 Err(x) => x,
             };
-
-            if false {
-                self.send_data(Scalar::StopToken(s + add_rank), timemanager);
-
-                timemanager.incr_cycles(1);
-            }
-
             return true;
         }
         let buff_id = replay_req.data[0].get_buffer_id();

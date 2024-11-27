@@ -130,6 +130,10 @@ impl PMU {
     pub fn add_split(&mut self, splits: Vec<SplitConfig>) {
         self.read_cnt_chain.splits.extend(splits);
     }
+
+    pub fn add_partition(&mut self, partitions: Vec<usize>) {
+        self.read_cnt_chain.partitions.extend(partitions);
+    }
 }
 
 #[derive(Clone)]
