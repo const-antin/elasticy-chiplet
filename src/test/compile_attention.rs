@@ -217,7 +217,9 @@ mod tests {
         let max_flops_per_cycle = get_max_flops_per_cycle(&nodes.pcus);
         let max_bandwidth = get_max_bandwidth(&nodes.pcus, &nodes.pmus);
 
-        pcu::PCU_FP_OP_COUNTER.store(0, Ordering::SeqCst);        
+        pcu::PCU_FP_OP_COUNTER.store(0, Ordering::SeqCst);
+        crate::hwsim::pcu::CHANNEL_MAP.lock().unwrap().clear();
+
 
         // Simulation setup
         nodes.pcus.into_iter().for_each(|n| pgm.add_child(n));
@@ -319,6 +321,10 @@ mod tests {
         let flops_per_cycle = flops as f64 / summary.elapsed_cycles().unwrap() as f64;
         let flops_per_byte: f64 = flops as f64 / total_size_io as f64 * 4.0;
         
+        dbg!(summary.elapsed_cycles().unwrap());
+        dbg!(max_flops_per_cycle, max_bandwidth);
+        dbg!(flops_per_cycle, flops_per_byte);
+
         write_roofline(max_flops_per_cycle as f64, max_bandwidth as f64, flops_per_cycle, flops_per_byte, "naive_attention", format!("naive_attention_roofline_{}.svg", iteration_index).as_str());
         println!("Relative activity: {:?}", rel_activity);
 
@@ -348,8 +354,8 @@ mod tests {
         let (nodes, io) = run_compiler_passes();
         let mut simd_map = HashMap::new();
 
-        loop {
-            let bottlenecks = simulation_iteration(&nodes, &io, &mut simd_map, 0).unwrap();
+        for i in 0..10 {
+            let bottlenecks = simulation_iteration(&nodes, &io, &mut simd_map, i).unwrap();
             if bottlenecks.len() == 0 {
                 break;
             }
