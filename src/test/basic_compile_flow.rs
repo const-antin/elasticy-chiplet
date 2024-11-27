@@ -1,5 +1,7 @@
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{GeneratorContext, PrinterContext}};
     use crate::hwsim::{passes::{eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
     use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
@@ -8,7 +10,8 @@ mod tests {
     fn hop_lower_test() {
         let mut pgm = ProgramBuilder::default();
         let nodes = gen_basic_step_program();
-        let (lowered, mut senders, mut receivers) = Lowered::new(nodes, &mut pgm);
+
+        let (lowered, mut senders, mut receivers, _) = Lowered::new(&nodes, &mut pgm, &HashMap::new());
 
         let sender_ids = senders.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
         let receiver_ids = receivers.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();

@@ -1,5 +1,7 @@
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use dam::{channel::ChannelID, simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{GeneratorContext, PrinterContext}};
     use crate::hwsim::{passes::{eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
     use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
@@ -81,7 +83,7 @@ mod tests {
         /* Simulate lowered program */
         let mut ctx = ProgramBuilder::default();
 
-        let (lowered, mut senders, mut receivers) = Lowered::new(nodes, &mut ctx);
+        let (lowered, mut senders, mut receivers, _) = Lowered::new(&nodes, &mut ctx, &HashMap::new());
 
         assert_eq!(senders.len(), 2);
         assert_eq!(receivers.len(), 1);

@@ -16,8 +16,9 @@ use super::super::types::ScalarVec;
 
 // 1. Idea: Build all Channels <of type Value> and then instantiate the nodes later. 
 pub struct Lowered {
-    senders: HashMap<ChannelID, Sender<ScalarVec>>, // Note: The ChannelID is not Sender.ChannelID, but the ChannelID of the channel in the IR
-    receivers: HashMap<ChannelID, Receiver<ScalarVec>>,  // Note: The ChannelID is not Receiver.ChannelID, but the ChannelID of the channel in the IR
+    senders: HashMap<EdgeID, Sender<ScalarVec>>, // Maps from Graph EdgeID to Sender
+    receivers: HashMap<EdgeID, Receiver<ScalarVec>>,  // Maps from Graph EdgeID to Receiver
+    simd_map: HashMap<EdgeID, usize>, // Desired SIMD width for each channel
     
     pub pcus: Vec<pcu::PCU>,
     pub pmus: Vec<primitive_pmu::PrimitivePMU>
@@ -33,7 +34,10 @@ impl NodeVisitor for Lowered {
         // Idea: passing stop tokens of right type always reset all accumulators? 
         let function = &accum.fold;
         
-        assert!(function.operations.len() == 1);
+        assert!(function.operations.len() == 1, "We only support single operation accumulators for now.");
+        assert!(function.n_outputs == 1, "We only support single output accumulator functions for now.");
+        assert!(function.n_inputs == 2, "We only support single input accumulator functions (input + acc feedback) for now.");
+        assert_eq!(*self.simd_map.get(&accum.output).unwrap_or(&1usize), 1, "Accumulator output only supports SIMD 1");
 
         let fold_op = match function.operations[0].0.clone() {
             Operation::Add(input, _) => {
@@ -96,7 +100,7 @@ impl NodeVisitor for Lowered {
                 stage::StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::ACCUMULATE(fold_op)])
                 }],
-            num_simd_lanes: 1,
+            num_simd_lanes: self.simd_map.get(&accum.output).unwrap_or(&1).clone(),
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
@@ -119,10 +123,13 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_bufferize(&mut self, node: &Bufferize) {
+        let simd_values: Vec<_> = node.data_outputs.iter().map(|o| *self.simd_map.get(&o).unwrap_or(&1)).collect();
+        assert!(simd_values.windows(2).all(|w| w[0] == w[1]), "All SIMD values must be equal");
+
         let primitive_pmu_hw = PrimitivePMUHwConfig {
             storage_num_values: 0,
-            input_simd: 1,
-            output_simd: 1,
+            input_simd: self.simd_map.get(&node.data_input).unwrap_or(&1).clone(),
+            output_simd: self.simd_map.get(&node.data_outputs[0]).unwrap_or(&1).clone(),
             num_outputs: node.data_outputs.len(),
         };
 
@@ -141,6 +148,8 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_enumerate(&mut self, node: &Enumerate) {
+        assert!(self.simd_map.get(&node.input).unwrap_or(&1) == &1, "Enumerate input must have SIMD 1 for now");
+
         let hw_pcu = pcu::HwConfig {
             stage_configs: vec![
                 StageHwConfig {
@@ -207,6 +216,10 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_map(&mut self, node: &Map) {
+        node.inputs.iter().for_each(|i| {
+            assert!(self.simd_map.get(i).unwrap_or(&1) == self.simd_map.get(&node.output).unwrap_or(&1), "Map step input and output must have same SIMD");
+        });
+
         // Destination of the Map node
         const SIMD: usize = 1;
 
@@ -380,6 +393,7 @@ impl NodeVisitor for Lowered {
 
         let _ = build_aluops(node.func.operations[0].0.clone(), &mut aluops, &mut allocator);
 
+        // Set output register of last map operation to 0
         if let Some(last) = aluops.last_mut() {
             last.2 = 0;
         }
@@ -390,7 +404,7 @@ impl NodeVisitor for Lowered {
                 StageHwConfig {
                     supported_ops: hw_ops
                 }],
-            num_simd_lanes: SIMD,
+            num_simd_lanes: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
             num_register_sets: allocator.allocated_registers,
             num_vector_input_ports: function.n_inputs,
             num_vector_outputs: function.n_outputs
@@ -475,9 +489,12 @@ impl NodeVisitor for Lowered {
     }
 
     fn visit_repeat_ref(&mut self, node: &RepeatRef) {
+        assert!(self.simd_map.get(&node.count).unwrap_or(&1) == self.simd_map.get(&node.output).unwrap_or(&1), "RepeatRef count and output must have same SIMD");
+        assert_eq!(*self.simd_map.get(&node.input).unwrap_or(&1), 1, "RepeatRef input must have SIMD 1");
+
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_N]) }],
-            num_simd_lanes: 1,
+            num_simd_lanes: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
             num_register_sets: 1,
             num_vector_input_ports: 2,
             num_vector_outputs: 1,
@@ -510,9 +527,13 @@ impl NodeVisitor for Lowered {
     fn visit_zip(&mut self, _: &Zip)             { panic!(      "Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
     
     fn visit_broadcast(&mut self, node: &Broadcast) {
+        node.outputs.iter().for_each(|o| {
+            assert!(self.simd_map.get(&node.input).unwrap_or(&1) == self.simd_map.get(&o).unwrap_or(&1), "Broadcast input and output must have same SIMD");
+        });
+        
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig{ supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::ID)]) }],
-            num_simd_lanes: 1,
+            num_simd_lanes: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: node.outputs.len(),
@@ -533,11 +554,20 @@ impl NodeVisitor for Lowered {
 }
 
 impl Lowered {
-    pub fn new(nodes: Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (Self, HashMap<ChannelID, Sender<ScalarVec>>, HashMap<ChannelID, Receiver<ScalarVec>>) {
+    pub fn new(nodes: &Vec<Box<dyn Node>>, 
+        pgm: &mut ProgramBuilder, 
+        simd_map: &HashMap<EdgeID, usize>) -> 
+        (Self, 
+            HashMap<EdgeID, Sender<ScalarVec>>, 
+            HashMap<EdgeID, Receiver<ScalarVec>>,
+            HashMap<EdgeID, ChannelID>
+        ) {
         
         // Construct all channels.
         let (mut senders, mut receivers) = Lowered::init_channels(&nodes, pgm);
         
+        let edge_ids_to_channel_ids: HashMap<EdgeID, ChannelID> = senders.iter().map(|(k, v)| (*k, v.id())).collect();
+
         let all_input_ids: HashSet<_> = nodes.iter().flat_map(|n| n.get_inputs()).collect(); // All channels that are not in the output of any node
         let all_output_ids: HashSet<_> = nodes.iter().flat_map(|n| n.get_outputs()).collect(); // All channels that are not in the input of any node
         
@@ -552,18 +582,19 @@ impl Lowered {
 
         // Use internal channels to instantiate the nodes
         let mut lowered = Lowered {
-            pcus: Vec::new(), pmus: Vec::new(), senders: internal_outputs, receivers: internal_inputs };
+            pcus: Vec::new(), pmus: Vec::new(), senders: internal_outputs, receivers: internal_inputs, simd_map: simd_map.clone()
+        };
 
         nodes.iter().for_each(|n| {
-            lowered.lower_hop_node(n)
+            n.accept(&mut lowered);
         });
 
         // Pass external channels to the caller
-        (lowered, external_inputs, external_outputs)
+        (lowered, external_inputs, external_outputs, edge_ids_to_channel_ids)
     }
 
     // Returns input channels and output channels.
-    fn init_channels(nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (HashMap<ChannelID, Sender<ScalarVec>>, HashMap<ChannelID, Receiver<ScalarVec>>) {
+    fn init_channels(nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>) {
         let mut channels = HashSet::new();
         nodes.iter().for_each(|n| {
             let inputs = n.get_inputs();
@@ -584,11 +615,5 @@ impl Lowered {
         });
         
         (senders, receivers)
-        
-    }
-    
-    fn lower_hop_node(&mut self, node: &Box<dyn Node>) {
-        // Check which node is passed as an argument and call the corresponding function
-        node.accept(self);
     }
 }

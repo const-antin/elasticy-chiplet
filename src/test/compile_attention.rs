@@ -1,10 +1,10 @@
 #[cfg(test)]
 mod tests {
     use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{ApproxCheckerContext, GeneratorContext}};
-    use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
+    use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::{EdgeID, Node}, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
 
-    use crate::hwsim::{analyses::{max_fp_analyses::{get_max_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline}, dot::{graph_dot, hw_dot}, optimizers::k_means::get_values_in_larger_cluster, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, scalar::Scalar, types::ScalarVec};
-use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
+    use crate::hwsim::{analyses::{max_fp_analyses::{get_max_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline}, dot::{graph_dot, hw_dot}, optimizers::k_means::get_values_in_larger_cluster, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, pcu, scalar::Scalar, types::ScalarVec};
+    use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
 
     #[derive(Debug)]
     struct AttentionProgramIO {
@@ -193,11 +193,7 @@ use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
         (graph.nodes, io)
     }
 
-    #[test]
-    fn lower_attention() {
-        let mut pgm = ProgramBuilder::default();
-
-        // Load attention program, do compiler passes
+    fn run_compiler_passes() -> (Vec<Box<dyn Node>>, AttentionProgramIO) {
         let (mut nodes, io) = build_attention_program();
 
         graph_dot::DotGenerator::write_dot_graph(&nodes, "attention_pass_0.dot", false);
@@ -207,8 +203,12 @@ use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
             nodes = pass(nodes);
             graph_dot::DotGenerator::write_dot_graph(&nodes, &format!("attention_pass_{}.dot", i+1), false);
         }
+        (nodes, io)
+    }
 
-        let (nodes, mut senders, mut receivers) = hop_lower::Lowered::new(nodes, &mut pgm);
+    fn simulation_iteration(nodes: &Vec<Box<dyn Node>>, io: &AttentionProgramIO, simd_map: &mut HashMap<EdgeID, usize>, iteration_index: usize) -> Result<Vec<ChannelID>, ()> {
+        let mut pgm: ProgramBuilder<'_> = ProgramBuilder::default();
+        let (nodes, mut senders, mut receivers, edge_to_channel_map): (_, HashMap<EdgeID, _>, HashMap<EdgeID, _>, _) = hop_lower::Lowered::new(&nodes, &mut pgm, &simd_map);
 
         // Save lowered graph in dot generator for printing later
         let mut dot_gen = hw_dot::DotGenerator::new(false);
@@ -216,6 +216,8 @@ use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
 
         let max_flops_per_cycle = get_max_flops_per_cycle(&nodes.pcus);
         let max_bandwidth = get_max_bandwidth(&nodes.pcus, &nodes.pmus);
+
+        pcu::PCU_FP_OP_COUNTER.store(0, Ordering::SeqCst);        
 
         // Simulation setup
         nodes.pcus.into_iter().for_each(|n| pgm.add_child(n));
@@ -303,30 +305,57 @@ use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
         let summary = initialized.run(Default::default());
         let duration = start.elapsed();
 
-        // Output analyses
         println!("Cycles per second: {:.2}", summary.elapsed_cycles().unwrap() as f64 / duration.as_secs_f64());
 
         let active_cycles = crate::hwsim::pcu::CHANNEL_MAP.lock().unwrap().clone();
         let rel_activity: HashMap<ChannelID, f64> = active_cycles.into_iter().map(|(k, v)| (k, v as f64 / summary.elapsed_cycles().unwrap() as f64)).collect();
 
-        println!("Relative activity: {:?}", rel_activity);
-
         // Print a graph with relative activities
         dot_gen.add_link_utilization(&rel_activity);
-        dot_gen.write_dot_graph("attention_hardware_annotated.dot");
+        dot_gen.write_dot_graph(format!("attention_hardware_annotated_{}.dot", iteration_index).as_str());
 
         // Get FLOP intensity 
         let flops = crate::hwsim::pcu::PCU_FP_OP_COUNTER.load(Ordering::SeqCst);
         let flops_per_cycle = flops as f64 / summary.elapsed_cycles().unwrap() as f64;
-        let flops_per_byte = flops as f64 / total_size_io as f64 * 4.0;
+        let flops_per_byte: f64 = flops as f64 / total_size_io as f64 * 4.0;
         
-        write_roofline(max_flops_per_cycle as f64, max_bandwidth as f64, flops_per_cycle, flops_per_byte, "naive_attention", "naive_attention_roofline.svg");
+        write_roofline(max_flops_per_cycle as f64, max_bandwidth as f64, flops_per_cycle, flops_per_byte, "naive_attention", format!("naive_attention_roofline_{}.svg", iteration_index).as_str());
+        println!("Relative activity: {:?}", rel_activity);
+
 
         // Find the connections that currently bottleneck the system
         let rel_activity_reformatted = rel_activity.iter().map(|(k, v)| (*v, k.clone())).collect::<Vec<_>>();
         let bottleneck_channels = get_values_in_larger_cluster(&rel_activity_reformatted);
+
+        // Map back from ChannelID to EdgeID
+        let channel_to_edge_map = edge_to_channel_map.iter().map(|(k, v)| (v.clone(), k.clone())).collect::<HashMap<_, _>>();
         println!("Bottleneck channels: {:?}", bottleneck_channels.iter().map(|x| rel_activity.get(x).unwrap()).collect::<Vec<_>>());
 
+        let bottleneck_channels = bottleneck_channels.iter().map(|x| {
+            channel_to_edge_map.get(x).unwrap().clone()
+        }).collect::<Vec<_>>();
+
         summary.dump_failures();
+        if summary.passed() {
+            Ok(bottleneck_channels)
+        } else {
+            Err(())
+        }
+    }
+
+    #[test]
+    fn lower_and_optimize_attention() {
+        let (nodes, io) = run_compiler_passes();
+        let mut simd_map = HashMap::new();
+
+        loop {
+            let bottlenecks = simulation_iteration(&nodes, &io, &mut simd_map, 0).unwrap();
+            if bottlenecks.len() == 0 {
+                break;
+            }
+            bottlenecks.iter().for_each(|b| {
+                simd_map.insert(b.clone(), simd_map.get(b).unwrap_or(&1) + 1);
+            });
+        }
     }
 }
