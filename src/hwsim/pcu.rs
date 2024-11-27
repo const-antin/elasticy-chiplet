@@ -193,7 +193,7 @@ impl PCU {
             if all_scalars {
                 let return_val = op.apply_simd(cur_in);
                 if op.is_floating_point_op() {
-                    PCU_FP_OP_COUNTER.fetch_add(input.len(), Ordering::SeqCst);
+                    PCU_FP_OP_COUNTER.fetch_add(return_val.len(), Ordering::SeqCst);
                 }
                 output.send(ScalarVec { data: return_val }, &mngr, op.delay()).await.unwrap();
             
