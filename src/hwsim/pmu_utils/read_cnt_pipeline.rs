@@ -13,6 +13,7 @@ pub(crate) struct ReadCntPipeline {
     pub(crate) repeats: Vec<RepeatConfig>,
     pub(crate) splits: Vec<SplitConfig>,
     pub(crate) partitions: Vec<usize>,
+    pub(crate) padding: Vec<usize>,
     pub(crate) transpose: bool,
 }
 
@@ -31,6 +32,7 @@ impl ReadCntPipeline {
             repeats: Vec::new(),
             splits: Vec::new(),
             partitions: Vec::new(),
+            padding: Vec::new(),
             context_info: Default::default(),
             transpose: false,
         }
@@ -88,8 +90,6 @@ impl Context for ReadCntPipeline {
             let deq_counter = self.counters.get(event_ind).unwrap();
             if self.transpose {
                 let _ = deq_counter.naive_transpose(&self);
-            } else if !self.partitions.is_empty() {
-                let _ = deq_counter.naive_partition(&self);
             } else if self.splits.is_empty() {
                 let _ = deq_counter.naive_repeat(&self);
             } else if self.repeats.is_empty() {

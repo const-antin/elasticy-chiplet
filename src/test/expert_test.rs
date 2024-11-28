@@ -16,11 +16,14 @@ mod tests {
         simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions},
         utility_contexts::{GeneratorContext, PrinterContext},
     };
+    use rand::seq;
     use std::collections::{HashMap, HashSet};
 
     #[test]
     fn balanced_expert_test() {
         // This test only supports balanced expert distribution.
+        const seq_len: usize = 6;
+        const embeddings: usize = 4;
         const BUFFER_INFO_CAP: usize = 8;
         const BUFFER_CAP: usize = 128;
         let mut parent = ProgramBuilder::default();
@@ -36,15 +39,24 @@ mod tests {
         let mut init_buffer_info = HashMap::<BuffId, Vec<AccessRange>>::new();
         init_buffer_info.insert(
             BuffId { id: 0 },
-            vec![AccessRange::new(0, 4, 1, 0), AccessRange::new(0, 4, 1, 0)],
+            vec![
+                AccessRange::new(0, embeddings, 1, 0),
+                AccessRange::new(0, seq_len, 1, 0),
+            ],
         ); // The AccessRange is the inverse order of the pytorch shape
         init_buffer_info.insert(
             BuffId { id: 1 },
-            vec![AccessRange::new(0, 4, 1, 0), AccessRange::new(0, 1, 1, 0)],
+            vec![
+                AccessRange::new(0, embeddings, 1, 0),
+                AccessRange::new(0, embeddings, 1, 0),
+            ],
         ); // The AccessRange is the inverse order of the pytorch shape
         init_buffer_info.insert(
             BuffId { id: 2 },
-            vec![AccessRange::new(0, 4, 1, 0), AccessRange::new(0, 1, 1, 0)],
+            vec![
+                AccessRange::new(0, embeddings, 1, 0),
+                AccessRange::new(0, embeddings, 1, 0),
+            ],
         ); // The AccessRange is the inverse order of the pytorch shape
            // init_buffer_info.insert(
            //     BuffId { id: 3 },
@@ -85,9 +97,63 @@ mod tests {
             GeneratorContext::new(move || [scalar_ref!(Buffer;0)].into_iter(), rd_addr_send);
 
         pmu.add_read_cnt(read_bundle);
-        pmu.add_partition(vec![0, 1, 2, 3]);
+        let expert_partitions = vec![0, 1, 2, 3, 0, 1];
+        // let expert_partitions = vec![0,1];
+        pmu.add_partition(&expert_partitions);
+        pmu.add_repeat(vec![
+            RepeatConfig {
+                rank: 0,
+                repetitions: 4,
+            },
+            RepeatConfig {
+                rank: 1,
+                repetitions: 1,
+                // repetitions: expert_partitions.iter().filter(|&&x| x == i).count(),
+            },
+            RepeatConfig {
+                rank: 2,
+                repetitions: 1,
+                // repetitions: expert_partitions.iter().filter(|&&x| x == i).count(),
+            },
+        ]);
+        pmu.add_split(vec![SplitConfig {
+            rank: 0,
+            chunk_size: 4,
+        }]);
         parent.add_child(pmu);
         parent.add_child(request_gen);
+
+        let expert_sum_hwconfig = HwConfig {
+            stage_configs: vec![
+                StageHwConfig {
+                    supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::MUL_FP32)]),
+                },
+                StageHwConfig {
+                    supported_ops: HashSet::from([StageHwOp::ACCUMULATE(ALUOp::ADD_FP32)]),
+                },
+            ],
+            num_simd_lanes: 1,
+            num_vector_input_ports: 2,
+            num_register_sets: 4,
+            num_vector_outputs: 1,
+        };
+
+        let expert_sum_rtconfig = RtConfig {
+            stage_configs: vec![
+                StageRtConfig {
+                    op: StageRtOp::MAP(
+                        ALUOp::MUL_FP32,
+                        vec![ALUInput::PREV(0), ALUInput::PREV(1)],
+                        0,
+                    ),
+                },
+                StageRtConfig {
+                    op: StageRtOp::Accumulate(ALUOp::ADD_FP32, vec![ALUInput::PREV(0)], 0, 1),
+                },
+            ],
+            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
+            enqueue_to_outputs: vec![0].into_iter().collect(),
+        };
 
         let (rd_addr_send1, rd_addr_recv1) = parent.bounded(CHAN_SIZE);
         let request_gen1 =
@@ -137,44 +203,47 @@ mod tests {
             bandwidth: 1,
         };
 
-        let mut expert_pmu = PMU::new(config.clone());
-        expert_pmu.add_read_cnt(exp_read_bundle_1);
-        expert_pmu.add_read_cnt(exp_read_bundle_2);
-        expert_pmu.add_read_cnt(exp_read_bundle_3);
-        expert_pmu.add_read_cnt(exp_read_bundle_4);
-        parent.add_child(expert_pmu);
+        let expert_read_bundles = vec![
+            exp_read_bundle_1,
+            exp_read_bundle_2,
+            exp_read_bundle_3,
+            exp_read_bundle_4,
+        ];
 
-        let expert_sum_hwconfig = HwConfig {
-            stage_configs: vec![
-                StageHwConfig {
-                    supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::MUL_FP32)]),
+        for (i, read_bundle) in expert_read_bundles.into_iter().enumerate() {
+            let mut expert_pmu = PMU::new(config.clone());
+            expert_pmu.add_read_cnt(read_bundle);
+            expert_pmu.add_repeat(vec![
+                RepeatConfig {
+                    rank: 0,
+                    repetitions: 1,
                 },
-                StageHwConfig {
-                    supported_ops: HashSet::from([StageHwOp::ACCUMULATE(ALUOp::ADD_FP32)]),
+                RepeatConfig {
+                    rank: 1,
+                    repetitions: 1,
+                    // repetitions: expert_partitions.iter().filter(|&&x| x == i).count(),
                 },
-            ],
-            num_simd_lanes: 1,
-            num_vector_input_ports: 2,
-            num_register_sets: 4,
-            num_vector_outputs: 1,
-        };
+                RepeatConfig {
+                    rank: 2,
+                    repetitions: seq_len,
+                    // repetitions: expert_partitions.iter().filter(|&&x| x == i).count(),
+                },
+            ]);
+            // let expert_padding: Vec<usize> = expert_partitions
+            //     .iter()
+            //     .flat_map(|&value| {
+            //         if i != value {
+            //             vec![0, 0, 0, 0]
+            //         } else {
+            //             vec![1, 1, 1, 1]
+            //         }
+            //     })
+            //     .collect();
+            // println!("{} | {:?}", i,expert_padding);
+            // expert_pmu.add_padding(&expert_padding);
 
-        let expert_sum_rtconfig = RtConfig {
-            stage_configs: vec![
-                StageRtConfig {
-                    op: StageRtOp::MAP(
-                        ALUOp::MUL_FP32,
-                        vec![ALUInput::PREV(0), ALUInput::PREV(1)],
-                        0,
-                    ),
-                },
-                StageRtConfig {
-                    op: StageRtOp::Accumulate(ALUOp::ADD_FP32, vec![ALUInput::PREV(0)], 0, 1),
-                },
-            ],
-            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
-            enqueue_to_outputs: vec![0].into_iter().collect(),
-        };
+            parent.add_child(expert_pmu);
+        }
 
         let (exp_rd_data_send1, exp_rd_data_recv1) = parent.bounded(CHAN_SIZE);
         let (exp_rd_data_send2, exp_rd_data_recv2) = parent.bounded(CHAN_SIZE);
@@ -208,6 +277,8 @@ mod tests {
         parent.add_child(expert2_pcu);
         parent.add_child(expert3_pcu);
         parent.add_child(expert4_pcu);
+        // let print_data = PrinterContext::new(exp_rd_data_recv1);
+        // parent.add_child(print_data);
 
         let (exp_accum_data_send1, exp_accum_data_recv1) = parent.bounded(CHAN_SIZE);
         let (exp_accum_data_send2, exp_accum_data_recv2) = parent.bounded(CHAN_SIZE);
@@ -257,6 +328,7 @@ mod tests {
         parent.add_child(experts_accum2);
         parent.add_child(experts_accum3);
 
+        // let print_data = PrinterContext::new(exp_accum_data_recv1);
         let print_data = PrinterContext::new(exp_accum_data_recv3);
         parent.add_child(print_data);
 

@@ -157,7 +157,7 @@ mod tests {
             },
             RepeatConfig {
                 rank: 2,
-                repetitions: 4,
+                repetitions: 6,
             },
         ]);
         parent.add_child(pmu);
@@ -189,9 +189,9 @@ mod tests {
         let (rd_data_send, rd_data_recv) = parent.bounded(CHAN_SIZE);
 
         let mut init_buffer_info = HashMap::<BuffId, Vec<AccessRange>>::new();
-        init_buffer_info.insert(BuffId { id: 0 }, vec![AccessRange::new(0, 4, 1, 0)]); // The AccessRange is the inverse order of the pytorch shape
+        init_buffer_info.insert(BuffId { id: 0 }, vec![AccessRange::new(0, 4, 1, 0),AccessRange::new(0, 6, 1, 0)]); // The AccessRange is the inverse order of the pytorch shape
         let mut init_buffer_paths = HashMap::<BuffId, String>::new();
-        init_buffer_paths.insert(BuffId { id: 0 }, "data/tensor_v.txt".to_string());
+        init_buffer_paths.insert(BuffId { id: 0 }, "data/tensor_24.txt".to_string());
         let request_gen = GeneratorContext::new(
             move || {
                 [
@@ -228,15 +228,19 @@ mod tests {
                 rank: 0,
                 repetitions: 4,
             },
-            // RepeatConfig {
-            //     rank: 1,
-            //     repetitions: 1,
-            // },
-            // RepeatConfig {
-            //     rank: 2,
-            //     repetitions: 4,
-            // },
+            RepeatConfig {
+                rank: 1,
+                repetitions: 1,
+            },
+            RepeatConfig {
+                rank: 2,
+                repetitions: 1,
+            },
         ]);
+        PMU.add_split(vec![SplitConfig {
+            rank: 0,
+            chunk_size: 4,
+        }]);
         parent.add_child(PMU);
         parent.add_child(request_gen);
 

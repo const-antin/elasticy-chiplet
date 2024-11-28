@@ -38,6 +38,7 @@ impl ReadCntBundle {
             );
         }
     }
+
     pub fn naive_transpose(&self, pipeline: &ReadCntPipeline) -> bool {
         // TODO: transpose stop tokens too.
         let timemanager = &pipeline.time;
@@ -120,6 +121,11 @@ impl ReadCntBundle {
                 Scalar::StopToken(replay_req.data[0].get_rank()),
                 timemanager,
             );
+            println!(
+                "Send data: {:?} at {}",
+                Scalar::StopToken(replay_req.data[0].get_rank()),
+                timemanager.tick()
+            );
 
             timemanager.incr_cycles(1);
             return true;
@@ -153,12 +159,38 @@ impl ReadCntBundle {
             let cur_time = timemanager.tick();
             let rv = buff_ptr[addr];
 
-            if let Some(repeat) = pipeline.repeats.iter().find(|r| r.rank == 0) {
+            if pipeline.padding.len() > 0 {
+                for (idx, sender) in self.gen_data.iter().enumerate() {
+                    if idx == pipeline.padding[cnt_chain[2].current] {
+                        let _ = sender.enqueue(
+                            timemanager,
+                            ChannelElement::new(
+                                cur_time,
+                                PCUData {
+                                    data: vec![rv.into()],
+                                },
+                            ),
+                        );
+                    } else {
+                        let _ = sender.enqueue(
+                            timemanager,
+                            ChannelElement::new(
+                                cur_time,
+                                PCUData {
+                                    data: vec![Scalar::FP32(0.0)],
+                                },
+                            ),
+                        );
+                    }
+                }
+                batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+            } else if let Some(repeat) = pipeline.repeats.iter().find(|r| r.rank == 0) {
                 for _ in 0..repeat.repetitions {
                     self.send_data_at(rv.into(), timemanager, cur_time);
                     batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
                 }
             } else {
+                // println!("Send data: {:?} at {}", rv, cur_time);
                 self.send_data_at(rv.into(), timemanager, cur_time);
                 batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
             }
@@ -212,6 +244,7 @@ impl ReadCntBundle {
                     // if last_stop_token >= ss as i32 {
                     //     continue;
                     // }
+                    // println!("Send data: {:?} at {}", Scalar::StopToken(ss), cur_time);
                     self.send_data(Scalar::StopToken(ss), timemanager);
                     // println!("Send StopToken: {} at {}", ss, timemanager.tick());
                     last_stop_token = ss as i32;
@@ -240,7 +273,6 @@ impl ReadCntBundle {
 
         return false;
     }
-
 
     pub(crate) fn naive_partition(&self, pipeline: &ReadCntPipeline) -> bool {
         let timemanager = &pipeline.time;
@@ -286,16 +318,20 @@ impl ReadCntBundle {
             let cur_time = timemanager.tick();
             let rv = buff_ptr[addr];
 
-            println!("Send data: {:?} to {} at {}", rv,pipeline.partitions[cnt_chain[1].current], cur_time);
-            
+            // println!("Send data: {:?} to {} at {}", rv,pipeline.partitions[cnt_chain[1].current], cur_time);
+
             let _ = self.gen_data[pipeline.partitions[cnt_chain[1].current]].enqueue(
                 timemanager,
-                ChannelElement::new(cur_time, PCUData { data: vec![rv.into()] }),
+                ChannelElement::new(
+                    cur_time,
+                    PCUData {
+                        data: vec![rv.into()],
+                    },
+                ),
             );
             batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
 
             last_stop_token = -32;
-
 
             cnt_chain[0].current += cnt_chain[0].step;
             cur_1d_addr += 1;
@@ -344,16 +380,21 @@ impl ReadCntBundle {
                 // if cnt_chain[rank - 1].current < cnt_chain[rank - 1].end {}
                 for ss in 1..(cur_rank + 1) {
                     if ss < 2 {
-                        println!("Send data: {:?} to {} at {}", Scalar::StopToken(ss),target_one_rank, cur_time);
+                        // println!("Send data: {:?} to {} at {}", Scalar::StopToken(ss),target_one_rank, cur_time);
                         let _ = self.gen_data[target_one_rank].enqueue(
                             timemanager,
-                            ChannelElement::new(cur_time, PCUData { data: vec![Scalar::StopToken(ss)] }),
+                            ChannelElement::new(
+                                cur_time,
+                                PCUData {
+                                    data: vec![Scalar::StopToken(ss)],
+                                },
+                            ),
                         );
                     } else {
-                        println!("Send data: {:?} to all at {}", Scalar::StopToken(ss), cur_time);
+                        // println!("Send data: {:?} to all at {}", Scalar::StopToken(ss), cur_time);
                         self.send_data(Scalar::StopToken(ss), timemanager);
                     }
-                    
+
                     batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
                     // println!("Send StopToken: {} at {}", ss, timemanager.tick());
                     last_stop_token = ss as i32;
@@ -381,7 +422,6 @@ impl ReadCntBundle {
 
         return false;
     }
-
 
     pub(crate) fn naive_reshape(&self, pipeline: &ReadCntPipeline) -> bool {
         let timemanager = &pipeline.time;
@@ -493,7 +533,36 @@ impl ReadCntBundle {
             let cur_time = timemanager.tick();
 
             let rv = buff_ptr[addr];
-            self.send_data_at(rv.into(), timemanager, cur_time);
+            if pipeline.partitions.len() > 0 {
+                for (idx, sender) in self.gen_data.iter().enumerate() {
+                    // println!("~~~ {:?}",cnt_chain);
+                    if idx == pipeline.partitions[cnt_chain[1].current] {
+                        let _ = sender.enqueue(
+                            timemanager,
+                            ChannelElement::new(
+                                cur_time,
+                                PCUData {
+                                    data: vec![rv.into()],
+                                },
+                            ),
+                        );
+                    } else {
+                        let _ = sender.enqueue(
+                            timemanager,
+                            ChannelElement::new(
+                                cur_time,
+                                PCUData {
+                                    data: vec![Scalar::FP32(0.0)],
+                                },
+                            ),
+                        );
+                    }
+                }
+                batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
+            } else {
+                self.send_data_at(rv.into(), timemanager, cur_time);
+            }
+
             batched_transfer = self.handle_batchtransfer(timemanager, batched_transfer);
             counters[0] += 1;
 

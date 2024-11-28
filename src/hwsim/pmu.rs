@@ -131,8 +131,12 @@ impl PMU {
         self.read_cnt_chain.splits.extend(splits);
     }
 
-    pub fn add_partition(&mut self, partitions: Vec<usize>) {
+    pub fn add_partition(&mut self, partitions: &Vec<usize>) {
         self.read_cnt_chain.partitions.extend(partitions);
+    }
+
+    pub fn add_padding(&mut self, padding: &Vec<usize>) {
+        self.read_cnt_chain.padding.extend(padding);
     }
 }
 

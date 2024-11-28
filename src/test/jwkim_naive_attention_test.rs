@@ -437,7 +437,7 @@ mod tests {
         let (rd_addr_send_reshaped_softmax, rd_addr_recv_reshaped_softmax) = parent.unbounded();
         let (rd_data_send_reshaped_softmax, rd_data_recv_reshaped_softmax) = parent.unbounded();
         let fill_bundle_reshaped_softmax = FillCntBundle {
-            data: rd_data_recv_repeated_softmax,
+        data: rd_data_recv_repeated_softmax,
             gen_buff_id: rd_addr_send_reshaped_softmax,
             rank: 2,
             bandwidth: 1,
