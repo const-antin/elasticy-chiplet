@@ -1,9 +1,31 @@
+/* * This class helps simulate closely coupled hardware pipelines, like the 
+ *   inner workings of a PCU. Pipeline_FIFO models a FIFO of Channel Size 1.
+ * * This FIFO is similar to the DAM Channel, but has some key differences 
+ *   in terms of timing behavior:
+ *
+ * * Just like a DAM Channel, the FIFO implicitly advances the time when 
+ *   an element is enqueued or dequeued to the current time.
+ * * However, this FIFO implementation allows for both an enqueue and a
+ *   dequeue at the same clock cycle. This is not possible in a DAM Channel.
+ * * This models the behavior of an actual hardware pipeline closely, since
+ *   a FlipFlop can be read and written to in the same clock cycle.
+ * 
+ * * To enable backpressure, the FIFO has a peek() function that allows the
+ *   receiver to look at the next element without dequeuing it.
+ * * This way, the reader can access and hold data in the pipeline for
+ *   several cycles. 
+ * 
+ * * This is required for true backpressure: For a pipeline stage [i], if the
+ *   next stage [i+1] is not ready to accept data, the pipeline stage [i] 
+ *   should not dequeue the data. Therefore, the dequeue() in stage [i] 
+ *   should only happen after the enqueue(). However, the data thats enqueued
+ *   from stage [i] to [i+1] is dependent on the data in the register between
+ *   [i-1] and [i]. Therefore, in a tightly coupled pipeline, the data should
+ *   first be peek'ed and only dequeued after the enqueue has happened.
+ */
+
 use dam::structures::{Time, TimeManager};
 use tokio::sync::mpsc::{self, error::SendError};
-// Implementation of a Channel that blocks send() until the receiver has dequeued the sent item.
-// This is needed since mpsc::channel(i) for futures actually has capacity #N_SENDERS + i, so its 
-// capacity is not actually 0.
-// This implementation emulates a channel of zero capacity.
 
 #[derive(Debug)]
 pub struct Timestamped<T> {
@@ -18,7 +40,8 @@ pub struct Sender<T> {
 
 impl <T> Sender<T> {
     pub async fn send(&mut self, data: T, mngr: &TimeManager, delay: u64) -> Result<(), SendError<Timestamped<T>>> {
-        let t = self.sender.send(Timestamped { data: data, time: mngr.tick() + delay }).await; // After sending something, wait until it is dequeued. 
+        let t = self.sender.send(
+            Timestamped { data: data, time: mngr.tick() + delay }).await; // After sending something, wait until it is dequeued. 
         self.receiver.recv().await;
         t
     }
@@ -37,7 +60,10 @@ impl <T> Receiver<T> {
             self.sender.send(()).await.unwrap();
             return Some(());
         }
-        let next = self.receiver.recv().await; // After dequeuing something, send a signal to the sender so it can send the next thing.
+        
+        // After dequeuing something, send a signal to the sender 
+        // to signal that the next enqueue() can return.
+        let next = self.receiver.recv().await; 
         self.sender.send(()).await.unwrap();
         next.as_ref().map(|t| mngr.advance(t.time));
         if next.is_some() {
@@ -75,12 +101,9 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
 
 #[cfg(test)] 
 mod tests {
-    use ndarray::Order;
     use tokio::runtime::Builder;
-    use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use super::*;
-
-    static mut COUNTER: AtomicUsize = AtomicUsize::new(0);
 
     async fn send(mut snd: Sender<i32>, counter: &AtomicIsize) {
         let mngr = TimeManager::default();
@@ -136,8 +159,8 @@ mod tests {
     #[test]
     fn test_channel() {
         let rt = Builder::new_multi_thread()
-        .worker_threads(1) // Specify the number of threads
-        .thread_stack_size(3 * 1024 * 1024) // Increase the stack size to 3 MB or more
+        .worker_threads(1)
+        .thread_stack_size(3 * 1024 * 1024) 
         .build()
         .expect("Failed to create Tokio runtime");
 
