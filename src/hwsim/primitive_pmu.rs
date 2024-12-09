@@ -1,7 +1,27 @@
-// A _very_ primitive version of a PCU.
-// It has unlimited storage. 
+/** A _very_ primitive version of a PCU. It has unlimited storage, and few capabilities
+ * The compiler flow currently uses this version. 
 
-use std::{collections::HashMap, hash::Hash, sync::atomic::AtomicUsize};
+
+ * The block schematic of a PMU looks like this:
+ *                                                  ┌─────┐ 
+ *   (SIMD configurable, 1 input)   DATA INPUT    --│     │-- TOKEN OUTPUT (SIMD = 1, 1 Output)            
+ *                                                  │ PMU │                                           
+ *   (SIMD configurable, N outputs) TOKEN REQUEST --│     │-- DATA  OUTPUT (SIMD configurable, N Outputs)
+ *                                                  └─────┘
+ * 
+ * Data is streamed in using the data input. Once a stop token of parameterized rank N is encountered,
+ * the PMU will output a token on the token output channel. This serves as a reference to the start of the segment.
+ * This token can be sent into the PMU using the token request input, which makes the PMU output the segment of data
+ * through the data output channel. The PMU will output a stop token of rank N + 1 after the segment is sent.
+ * 
+ * The PMU supports multiple token input and data output channels. When a segment is requested at token[i], the
+ * corresponding data is output at data[i].
+ * 
+ * Limitation: Currently, the PMU does not support SIMD for the token output or token request.
+*/
+
+
+use std::{collections::HashMap, sync::atomic::AtomicUsize};
 
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
