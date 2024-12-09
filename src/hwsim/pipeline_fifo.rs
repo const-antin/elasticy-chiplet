@@ -75,51 +75,61 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
 
 #[cfg(test)] 
 mod tests {
+    use ndarray::Order;
     use tokio::runtime::Builder;
+    use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
     use super::*;
 
-    async fn send(mut snd: Sender<i32>) {
+    static mut COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    async fn send(mut snd: Sender<i32>, counter: &AtomicIsize) {
         let mngr = TimeManager::default();
 
-        snd.send(0, &mngr, 0).await.unwrap();
-        println!("Sent 0");
+        counter.fetch_add(1, Ordering::SeqCst);
         snd.send(1, &mngr, 0).await.unwrap();
-        println!("Sent 1");
+
+        counter.fetch_add(1, Ordering::SeqCst);
         snd.send(2, &mngr, 0).await.unwrap();
-        println!("Sent 2");
+        
+        counter.fetch_add(1, Ordering::SeqCst);
         snd.send(3, &mngr, 0).await.unwrap();
-        println!("Sent 3");
+        
+        counter.fetch_add(1, Ordering::SeqCst);
+        snd.send(4, &mngr, 0).await.unwrap();
     }
 
-    async fn recv(mut rcv: Receiver<i32>) {
+    async fn recv(mut rcv: Receiver<i32>, counter: &AtomicIsize) {
         let mngr = TimeManager::default();
 
         println!("Start receiving");
 
         rcv.peek(&mngr).await;
-        println!("Peeked 0");
+        assert!(counter.load(Ordering::SeqCst) == 1);
         rcv.advance(&mngr).await;
-        println!("Acknowledged 0");
+        println!("Acknowledged 1");
 
         
-        assert_eq!(rcv.peek_once(&mngr).await.unwrap(), 1);
-        println!("Peeked 1");
-        rcv.advance(&mngr).await;
-        println!("Ack 1");
-
         assert_eq!(rcv.peek_once(&mngr).await.unwrap(), 2);
+        assert!(counter.load(Ordering::SeqCst) == 2);
         rcv.advance(&mngr).await;
-        println!("Received 2");
+        println!("Ack 2");
 
         assert_eq!(rcv.peek_once(&mngr).await.unwrap(), 3);
+        assert!(counter.load(Ordering::SeqCst) == 3);
         rcv.advance(&mngr).await;
-        println!("Received 3");
+        
+
+        assert_eq!(rcv.peek_once(&mngr).await.unwrap(), 4);
+        assert!(counter.load(Ordering::SeqCst) == 4);
+        rcv.advance(&mngr).await;
     }
 
     async fn run_channels() {
         let (snd, rcv) = channel::<i32>();
-        let snd_task = send(snd);
-        let rcv_task = recv(rcv);
+        let counter = AtomicIsize::new(0);
+
+        let snd_task = send(snd, &counter);
+        let rcv_task = recv(rcv, &counter);
         futures::join!(snd_task, rcv_task);
     }
 
