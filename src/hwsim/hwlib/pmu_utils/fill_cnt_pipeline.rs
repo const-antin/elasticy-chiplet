@@ -2,7 +2,7 @@ use std::{cmp::min, sync::Arc};
 
 use dam::{channel::{utils::{EventTime, Peekable}, ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::Time};
 
-use crate::{hwsim::{scalar::Scalar, pcu::PCUData}, scalar_ref};
+use crate::{hwsim::{scalar::Scalar, hwlib::pcu::PCUData}, scalar_ref};
 
 use super::{access_range::AccessRange, buffstore::{BufferInfoElement, BufferStoreElement, Buffstore}, storage_scalar::StorageScalar};
 

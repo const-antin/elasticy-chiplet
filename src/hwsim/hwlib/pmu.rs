@@ -10,8 +10,8 @@ use dam::{
     structures::{Identifiable, TimeManager, TimeViewable, VerboseIdentifier},
     types::Cleanable,
 };
-use super::pmu_utils::{access_range::AccessRange, behavior::Behavior, buffstore::Buffstore, fill_cnt_pipeline::{BuffId, FillCntBundle}, read_cnt_bundle::ReadCntBundle, read_cnt_pipeline::ReadCntPipeline, repeat_config::RepeatConfig, split_config::SplitConfig, storage_scalar::StorageScalar};
-use super::pmu_utils::fill_cnt_pipeline::FillCntPipeline;
+use crate::hwsim::hwlib::pmu_utils::{access_range::AccessRange, behavior::Behavior, buffstore::Buffstore, fill_cnt_pipeline::{BuffId, FillCntBundle}, read_cnt_bundle::ReadCntBundle, read_cnt_pipeline::ReadCntPipeline, repeat_config::RepeatConfig, split_config::SplitConfig, storage_scalar::StorageScalar};
+use crate::hwsim::hwlib::pmu_utils::fill_cnt_pipeline::FillCntPipeline;
 
 #[context_macro]
 pub struct PMU {

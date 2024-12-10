@@ -4,7 +4,7 @@ mod tests {
     use std::collections::HashSet;
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
-    use crate::hwsim::{pcu::{self, HwConfig, RtConfig}, scalar::Scalar, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, switch, types::ScalarVec};
+    use crate::hwsim::{hwlib::pcu::{self, HwConfig, RtConfig}, scalar::Scalar, hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, hwlib::switch, types::ScalarVec};
 
     #[test]
     fn switch_and_pcu_test() {

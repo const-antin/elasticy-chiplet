@@ -3,7 +3,9 @@ mod tests {
     use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{ApproxCheckerContext, GeneratorContext}};
     use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::{EdgeID, Node}, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
 
-    use crate::hwsim::{analyses::{max_fp_analyses::{get_max_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline}, dot::{graph_dot, hw_dot}, optimizers::k_means::get_values_in_larger_cluster, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap}, pcu, scalar::Scalar, types::ScalarVec};
+    use crate::hwsim::{analyses::{self, hardware_metrics::{get_max_io_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline}, dot::{graph_dot, hw_dot}, optimizers::k_means::get_values_in_larger_cluster, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap, throughput_ilses::ThroughputIsles}, scalar::Scalar, types::ScalarVec};
+    use core::f64;
+    use ndarray::{ArrayBase, Dim, OwnedArcRepr};
     use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
 
     #[derive(Debug)]
@@ -196,171 +198,222 @@ mod tests {
     fn run_compiler_passes() -> (Vec<Box<dyn Node>>, AttentionProgramIO) {
         let (mut nodes, io) = build_attention_program();
 
-        graph_dot::DotGenerator::write_dot_graph(&nodes, "attention_pass_0.dot", false);
+        graph_dot::DotGenerator::write_dot_graph(&nodes, None, "evaluation_results/attention_pass_0.dot", false);
 
         let passes = [EliminateZips::run, EliminateStreamify::run, RewriteFlatmap::run, EliminatePromoteFlatMap::run];
         for (i, pass) in passes.into_iter().enumerate() {
             nodes = pass(nodes);
-            graph_dot::DotGenerator::write_dot_graph(&nodes, &format!("attention_pass_{}.dot", i+1), false);
+            graph_dot::DotGenerator::write_dot_graph(&nodes, None, &format!("evaluation_results/attention_pass_{}.dot", i+1), false);
         }
+        let isles = ThroughputIsles::run(&nodes);
+        let edge_annotations = isles.iter().map(|(k, v)| (*k, format!("Group {}", *v))).collect::<HashMap<_, _>>();
+        graph_dot::DotGenerator::write_dot_graph(&nodes, Some(&edge_annotations), "evaluation_results/attention_pass_groups.dot", false);
+        dbg!(&isles);
         (nodes, io)
     }
 
-    fn simulation_iteration(nodes: &Vec<Box<dyn Node>>, io: &AttentionProgramIO, simd_map: &mut HashMap<EdgeID, usize>, iteration_index: usize) -> Result<Vec<ChannelID>, ()> {
+    fn evaluation_iteration(
+        nodes: &Vec<Box<dyn Node>>, 
+        io: &AttentionProgramIO, 
+        simd_map: &mut HashMap<EdgeID, usize>, 
+        max_area: f64,
+        iteration_index: usize
+    ) -> Result<Vec<ChannelID>, ()> {
         let mut pgm: ProgramBuilder<'_> = ProgramBuilder::default();
-        let (nodes, mut senders, mut receivers, edge_to_channel_map): (_, HashMap<EdgeID, _>, HashMap<EdgeID, _>, _) = hop_lower::Lowered::new(&nodes, &mut pgm, &simd_map);
 
-        // Save lowered graph in dot generator for printing later
+        // Build hardware 
+        let (nodes, senders, receivers, edge_to_channel_map): (_, HashMap<EdgeID, _>, HashMap<EdgeID, _>, _) = hop_lower::Lowered::new(&nodes, &mut pgm, &simd_map);
+
+        // Analyse Area
+        let area = nodes.pcus.iter().map(|pcu| analyses::area_estimator::estimate_pcu_area(&pcu)).sum::<f64>() + 
+                   nodes.pmus.iter().map(|pmu| analyses::area_estimator::estimate_pmu_area(&pmu)).sum::<f64>();
+        if area > max_area {
+            return Err(());
+        }
+
+        // Generate dot graph
         let mut dot_gen = hw_dot::DotGenerator::new(false);
         dot_gen.add_hardware(&nodes.pcus, &nodes.pmus);
+        dot_gen.add_channel_widths(&simd_map.iter().map(|(k, v)| (edge_to_channel_map.get(k).unwrap().clone(), *v)).collect());
 
+        // Static performance analysis
         let max_flops_per_cycle = get_max_flops_per_cycle(&nodes.pcus);
-        let max_bandwidth = get_max_bandwidth(&nodes.pcus, &nodes.pmus);
-
-        pcu::PCU_FP_OP_COUNTER.store(0, Ordering::SeqCst);
-        crate::hwsim::pcu::CHANNEL_MAP.lock().unwrap().clear();
-
+        let max_bandwidth = get_max_io_bandwidth(&nodes.pcus, &nodes.pmus);
 
         // Simulation setup
         nodes.pcus.into_iter().for_each(|n| pgm.add_child(n));
         nodes.pmus.into_iter().for_each(|n| pgm.add_child(n));
 
         let (q, k, v, gold) = hop::test::naive_attention::naive_attention_testbench();
-
         let total_size_io = q.len() + k.len() + v.len() + gold.len();
 
+        build_tb(q, k, v, gold, senders, io, receivers, &mut pgm);
+
+        let initialized = pgm.initialize(Default::default()).unwrap();
+
+        // Run simulation
+        let start = Instant::now();
+        let summary = initialized.run(Default::default());
+        let duration = start.elapsed();
+
+        // Analysis of simulation result
+        let active_cycles = crate::hwsim::hwlib::pcu::CHANNEL_MAP.lock().unwrap().clone();
+        let rel_activity: HashMap<ChannelID, f64> = active_cycles.into_iter().map(|(k, v)| (k, v as f64 / summary.elapsed_cycles().unwrap() as f64)).collect();
+        dot_gen.add_link_utilization(&rel_activity);
+
+        // Get FLOP intensity 
+        let flops = crate::hwsim::hwlib::pcu::PCU_FP_OP_COUNTER.load(Ordering::SeqCst);
+        let flops_per_cycle = flops as f64 / summary.elapsed_cycles().unwrap() as f64;
+        let flops_per_byte: f64 = flops as f64 / total_size_io as f64 * 4.0;
+
+        // Get META-Ops: 
+        let meta_ops = crate::hwsim::hwlib::pcu::PCU_META_OP_COUNTER.load(Ordering::SeqCst);
+
+        write_roofline(max_flops_per_cycle as f64, max_bandwidth as f64, flops_per_cycle, flops_per_byte, "naive_attention", format!("evaluation_results/naive_attention_roofline_{}.svg", iteration_index).as_str());
+
+        // Find the cheapest ways to improve the performance
+        let rel_activity_per_channel = rel_activity.iter().map(|(k, v)| (*v, k.clone())).collect::<Vec<_>>();
+        let channel_to_edge_map = edge_to_channel_map.iter().map(|(k, v)| (v.clone(), k.clone())).collect::<HashMap<_, _>>();
+        let rel_activity_per_edge: Vec<(f64, ChannelID)> = rel_activity_per_channel.iter().map(|(k, v)| (*k, channel_to_edge_map.get(v).unwrap().clone())).collect();
+        
+        let rel_activity_per_width: Vec<(f64, ChannelID)> = rel_activity_per_edge.iter().map(|(k, v)| {
+            let width = simd_map.get(v).unwrap_or(&1);
+            (*k / *width as f64, v.clone())
+        }).collect();
+
+        let mut bottleneck_edges: Vec<ChannelID> = get_values_in_larger_cluster(&rel_activity_per_width).iter().map(|v| (**v).clone()).collect();
+        
+        bottleneck_edges.sort();
+        println!("Bottleneck edges: {:?}", bottleneck_edges);
+
+        dot_gen.add_table("Evaluation".to_string(), 
+            vec![
+                ("Max. FLOPS per cycle".to_string(), format!("{:.2}", max_flops_per_cycle)),
+                ("Act. FLOPS per cycle".to_string(), format!("{:.2}", flops_per_cycle)),
+                ("Tot. FLOP".to_string(), format!("{:.2}", flops)),
+                ("Tot. IO FLOP".to_string(), format!("{:.2}", total_size_io)),
+                ("FLOPS per IO byte".to_string(), format!("{:.2}", flops_per_byte)),
+                ("Max. IO per cycle".to_string(), format!("{}", max_bandwidth)),
+                ("Tot. MOPS".to_string(), format!("{}", meta_ops)),
+                ("MOPS per FLOP".to_string(), format!("{:.2}", meta_ops as f64 / flops as f64)),
+                ("Max. channel utilization".to_string(), format!("{:.2}", rel_activity.values().cloned().fold(f64::MIN, f64::max))),
+                ("Min. channel utilization".to_string(), format!("{:.2}", rel_activity.values().cloned().fold(f64::MAX, f64::min))),
+                ("Resources".to_string(), format!("{:.2}", area)),
+                ("Tot. cycles".to_string(), format!("{:.2}", summary.elapsed_cycles().unwrap())),
+                ("Cycles per second".to_string(), format!("{:.2}", summary.elapsed_cycles().unwrap() as f64 / duration.as_secs_f64())),
+            ]);
+        dot_gen.write_dot_graph(format!("evaluation_results/attention_hardware_annotated_{}.dot", iteration_index).as_str());
+
+        // Error out if the simulation failed
+        summary.dump_failures();
+        if summary.passed() {
+            Ok(bottleneck_edges)
+        } else {
+            Err(())
+        }
+    }
+
+    fn build_tb(
+        q: ArrayBase<OwnedArcRepr<f64>, Dim<[usize; 1]>>,
+        k: ArrayBase<OwnedArcRepr<f64>, Dim<[usize; 1]>>,
+        v: ArrayBase<OwnedArcRepr<f64>, Dim<[usize; 1]>>,
+        gold: ArrayBase<OwnedArcRepr<f64>, Dim<[usize; 1]>>,
+        mut senders: HashMap<ChannelID, Sender<ScalarVec>>, 
+        io: &AttentionProgramIO, 
+        mut receivers: HashMap<ChannelID, Receiver<ScalarVec>>, 
+        pgm: &mut ProgramBuilder<'_>) {
         let tb_gen1 = || {
                 Buffer::new(q.into_dyn())
                     .to_elem_iter::<usize>()
                     .collect::<Vec<_>>()
                     .into_iter()
         };
-
+    
         let tb_gen2 = || {
             Buffer::new(k.into_dyn())
                 .to_elem_iter::<usize>()
                 .collect::<Vec<_>>()
                 .into_iter()
         };
-
+    
         let tb_gen3 = || {
             Buffer::new(v.into_dyn())
                 .to_elem_iter::<usize>()
                 .collect::<Vec<_>>()
                 .into_iter()
         };
-
+    
         let tb_check = || {
             Buffer::new(gold.into_dyn())
                 .to_elem_iter::<usize>()
                 .collect::<Vec<_>>()
                 .into_iter()
         };
-
+    
         let tb_gen1 = tb_gen1().map(|x| 
             match x {
                 Elem::Val(x) => ScalarVec { data: vec![Scalar::FP32(x as f32)]},
                 Elem::Stop(x) => ScalarVec { data: vec![Scalar::StopToken(x as usize)]},
             });
-
+    
         let tb_gen2 = tb_gen2().map(|x| 
             match x {
                 Elem::Val(x) => ScalarVec {data: vec![Scalar::FP32(x as f32)] },
                 Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
             });
-
+    
         let tb_gen3 = tb_gen3().map(|x| 
             match x {
                 Elem::Val(x) => ScalarVec {data: vec![Scalar::FP32(x as f32)] },
                 Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
             });
-
+    
         let tb_check = tb_check().map(|x| 
             match x {
                 Elem::Val(x) => ScalarVec {data: vec![Scalar::FP32(x as f32)] },
                 Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
             });
-
+    
         let generator_1 = GeneratorContext::new(|| tb_gen1.into_iter(), senders.remove(&io.in_rcv_1).unwrap());
         let generator_2 = GeneratorContext::new(|| tb_gen2.into_iter(), senders.remove(&io.in_rcv_2).unwrap());
         let generator_3 = GeneratorContext::new(|| tb_gen3.into_iter(), senders.remove(&io.in_rcv_3).unwrap());
-        
+            
         let checker = ApproxCheckerContext::new(|| tb_check.into_iter(), receivers.remove(&io.out_snd).unwrap(), |x, y| {
             let x = x.data[0];
             let y = y.data[0];
-            
+    
             match (x, y) {
                 (Scalar::FP32(x), Scalar::FP32(y)) => (x-y).abs() < 0.0001,
                 (Scalar::StopToken(x), Scalar::StopToken(y)) => x == y,
                 _ => panic!("Unexpected: {:?} {:?}", x, y)
             }
         });
-
+            
+    
         pgm.add_child(generator_1);
         pgm.add_child(generator_2);
         pgm.add_child(generator_3);
         pgm.add_child(checker);
-
-        let initialized = pgm.initialize(Default::default()).unwrap();
-
-        let start = Instant::now();
-        let summary = initialized.run(Default::default());
-        let duration = start.elapsed();
-
-        println!("Cycles per second: {:.2}", summary.elapsed_cycles().unwrap() as f64 / duration.as_secs_f64());
-
-        let active_cycles = crate::hwsim::pcu::CHANNEL_MAP.lock().unwrap().clone();
-        let rel_activity: HashMap<ChannelID, f64> = active_cycles.into_iter().map(|(k, v)| (k, v as f64 / summary.elapsed_cycles().unwrap() as f64)).collect();
-
-        // Print a graph with relative activities
-        dot_gen.add_link_utilization(&rel_activity);
-        dot_gen.write_dot_graph(format!("attention_hardware_annotated_{}.dot", iteration_index).as_str());
-
-        // Get FLOP intensity 
-        let flops = crate::hwsim::pcu::PCU_FP_OP_COUNTER.load(Ordering::SeqCst);
-        let flops_per_cycle = flops as f64 / summary.elapsed_cycles().unwrap() as f64;
-        let flops_per_byte: f64 = flops as f64 / total_size_io as f64 * 4.0;
-        
-        dbg!(summary.elapsed_cycles().unwrap());
-        dbg!(max_flops_per_cycle, max_bandwidth);
-        dbg!(flops_per_cycle, flops_per_byte);
-
-        write_roofline(max_flops_per_cycle as f64, max_bandwidth as f64, flops_per_cycle, flops_per_byte, "naive_attention", format!("naive_attention_roofline_{}.svg", iteration_index).as_str());
-        println!("Relative activity: {:?}", rel_activity);
-
-
-        // Find the connections that currently bottleneck the system
-        let rel_activity_reformatted = rel_activity.iter().map(|(k, v)| (*v, k.clone())).collect::<Vec<_>>();
-        let bottleneck_channels = get_values_in_larger_cluster(&rel_activity_reformatted);
-
-        // Map back from ChannelID to EdgeID
-        let channel_to_edge_map = edge_to_channel_map.iter().map(|(k, v)| (v.clone(), k.clone())).collect::<HashMap<_, _>>();
-        println!("Bottleneck channels: {:?}", bottleneck_channels.iter().map(|x| rel_activity.get(x).unwrap()).collect::<Vec<_>>());
-
-        let bottleneck_channels = bottleneck_channels.iter().map(|x| {
-            channel_to_edge_map.get(x).unwrap().clone()
-        }).collect::<Vec<_>>();
-
-        summary.dump_failures();
-        if summary.passed() {
-            Ok(bottleneck_channels)
-        } else {
-            Err(())
-        }
     }
-
+    
     #[test]
     fn lower_and_optimize_attention() {
         let (nodes, io) = run_compiler_passes();
         let mut simd_map = HashMap::new();
+        let max_area = 50000.0;
 
-        for i in 0..10 {
-            let bottlenecks = simulation_iteration(&nodes, &io, &mut simd_map, i).unwrap();
-            if bottlenecks.len() == 0 {
-                break;
-            }
+        const MAX_ITERATIONS: usize = 20;
+
+        for i in 0..MAX_ITERATIONS {
+            let result = evaluation_iteration(&nodes, &io, &mut simd_map, max_area, i);
+           
+            let bottlenecks = match result {
+                Ok(b) => b,
+                Err(_) => break,
+            };
+            
             bottlenecks.iter().for_each(|b| {
-                simd_map.insert(b.clone(), simd_map.get(b).unwrap_or(&1) + 1);
+                simd_map.insert(b.clone(), simd_map.get(b).unwrap_or(&1) * 2);
             });
         }
     }

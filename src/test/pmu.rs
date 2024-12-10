@@ -4,7 +4,7 @@ mod tests {
 
     use dam::{simulation::ProgramBuilder, utility_contexts::*};
 
-    use crate::{hwsim::{pmu::{PMUConfig, PMU}, pmu_utils::{access_range::AccessRange, behavior::Behavior, fill_cnt_pipeline::{BuffId, FillCntBundle}, read_cnt_bundle::ReadCntBundle, repeat_config::RepeatConfig, split_config::SplitConfig}, scalar::Scalar, pcu::PCUData}, scalar_ref, scalar_val};
+    use crate::{hwsim::{hwlib::pmu::{PMUConfig, PMU}, hwlib::pmu_utils::{access_range::AccessRange, behavior::Behavior, fill_cnt_pipeline::{BuffId, FillCntBundle}, read_cnt_bundle::ReadCntBundle, repeat_config::RepeatConfig, split_config::SplitConfig}, scalar::Scalar, hwlib::pcu::PCUData}, scalar_ref, scalar_val};
     
 
     #[test]

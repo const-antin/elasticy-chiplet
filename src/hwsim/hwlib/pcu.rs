@@ -15,8 +15,6 @@ pub struct HwConfig {
     pub stage_configs: Vec<StageHwConfig>, // alu_configs[row]
     pub num_simd_lanes: usize,
     pub num_register_sets: usize,
-    // pub num_scalar_inputs: usize,
-    // pub num_scalar_outputs: usize,
     pub num_vector_input_ports: usize,
     pub num_vector_outputs: usize,
 }
@@ -29,7 +27,9 @@ pub struct RtConfig {
 }
 
 static PCU_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
 pub(crate) static PCU_FP_OP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static PCU_META_OP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) type PCUData = ScalarVec;
 
@@ -112,6 +112,9 @@ impl PCU {
         assert_eq!(input.len(), 1, "Accumulate currently only supports one input.");
         let mut input = input.remove(0);
         
+        let mut acc_fp_op_counter = 0;
+        let mut acc_total_cycles = 0;
+
         let init = match op {
             ALUOp::ADD_I32 => Scalar::I32(0),
             ALUOp::SUB_I32 => Scalar::I32(0),
@@ -136,8 +139,11 @@ impl PCU {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
                 println!("Accumulate {}: No input.", id);
+                println!("Accumulate {}: FP OPs: {}. Total Cycles: {}", id, acc_fp_op_counter, acc_total_cycles);
                 return;
             }
+            acc_total_cycles += 1;
+
             let cur_in = cur_in.unwrap().data;
 
             let input_is_number = cur_in.iter().map(|x| matches!(x, Scalar::I32(_) | Scalar::FP32(_))).all(|x| x);
@@ -147,6 +153,7 @@ impl PCU {
                 cur_in.iter().for_each(|x| {
                     acc = op.apply(&[&acc, x]);
                     if op.is_floating_point_op() {
+                        acc_fp_op_counter += 1;
                         PCU_FP_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
                     }
                 });
@@ -232,6 +239,8 @@ impl PCU {
                 return;
             }
 
+            PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
+
             let cur_fn = cur_fn.unwrap().data;
             assert!(cur_fn.len() == 1);
 
@@ -279,11 +288,13 @@ impl PCU {
                     for _ in 0..cnt {
                         output.send(PCUData{data: vec![in_data.clone()]}, &mngr, 1).await.unwrap();
                     }
+                    PCU_META_OP_COUNTER.fetch_add(cnt as usize, Ordering::SeqCst);
                     input.advance(&mngr).await;
                     count.advance(&mngr).await;                    
                 },
                 (Scalar::StopToken(r1), Scalar::StopToken(r2)) => {
                     if r1 == r2 {
+                        PCU_META_OP_COUNTER.fetch_add(1 as usize, Ordering::SeqCst);
                         output.send(PCUData{data: vec![Scalar::StopToken(r1 + 1)]}, &mngr, 1).await.unwrap();
                         input.advance(&mngr).await;
                         count.advance(&mngr).await;
@@ -332,12 +343,14 @@ impl PCU {
                             [Scalar::Bit(_), ..] |
                             [Scalar::Ref(_), ..] => {
                                 output.send(PCUData{data: vec![in_data.clone(); ref_data.len()]}, &mngr, 1).await.unwrap();
+                                PCU_META_OP_COUNTER.fetch_add(ref_data.len(), Ordering::SeqCst);
                                 ref_input.advance(&mngr).await;
                             },
                             [Scalar::StopToken(st_ref), ..] => {
                                 output.send(PCUData{data: vec![Scalar::StopToken(*st_ref)]}, &mngr, 1).await.unwrap();
                                 input.advance(&mngr).await;
                                 ref_input.advance(&mngr).await;
+                                PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
                                 break;
                             },
                             _ => panic!("Unexpected value in repeat_ref.")
@@ -350,6 +363,7 @@ impl PCU {
                     match (all_stop_tokens, ref_data[0]) {
                         (true, Scalar::StopToken(st_ref)) => {
                             if st_in + 1 == st_ref {
+                                PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
                                 output.send(PCUData{data: vec![Scalar::StopToken(st_ref)]}, &mngr, 1).await.unwrap();
                                 input.advance(&mngr).await;
                                 ref_input.advance(&mngr).await;
@@ -400,13 +414,16 @@ impl PCU {
                                 if rank == 0 {
                                     break;
                                 }
+                                PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
                                 cur_input = input.peek(&mngr).await.unwrap().data[0].clone();
                             },
                             Scalar::StopToken(r) => {
                                 if r == rank {
                                     input.advance(&mngr).await;
+                                    PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
                                     break;
                                 } else {
+                                    PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
                                     output[o_idx as usize].send(ScalarVec { data: vec![cur_input] }, &mngr, 1).await.unwrap();
                                     input.advance(&mngr).await;
                                     cur_input = input.peek(&mngr).await.unwrap().data[0].clone();
@@ -418,6 +435,7 @@ impl PCU {
                 },
                 Scalar::StopToken(_) => {
                     if let Scalar::StopToken(_) = cur_input {
+                        PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
                         input.advance(&mngr).await;
                         select.advance(&mngr).await;
                     }
@@ -486,6 +504,7 @@ impl PCU {
                 // println!("Promote {id}: Got input {:?}", cur_in.as_ref().unwrap().data[0]);
             }
 
+            PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
             let cur_in = cur_in.unwrap().data;
             assert!(cur_in.len() == 1);
 
@@ -770,7 +789,7 @@ mod tests {
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
 
-    use crate::hwsim::{stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, pcu::PCUData, scalar::Scalar};
+    use crate::hwsim::{hwlib::{stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, pcu::PCUData}, scalar::Scalar};
 
     use super::{HwConfig, RtConfig, PCU};
 

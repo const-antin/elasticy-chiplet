@@ -1,12 +1,13 @@
 #[cfg(test)]
 mod tests {
     use crate::hwsim::{
-        pcu::{HwConfig, RtConfig, PCU},
-        pmu::{PMUConfig, PMU},
-        pmu_utils::{
+        hwlib::pcu::{HwConfig, RtConfig, PCU},
+        hwlib::pmu::{PMUConfig, PMU},
+        hwlib::pmu_utils::{
         access_range::AccessRange, behavior::Behavior, fill_cnt_pipeline::BuffId, read_cnt_bundle::ReadCntBundle
         },
-        scalar::Scalar, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp},
+        scalar::Scalar, 
+        hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp},
     };
     use crate::scalar_ref;
     use dam::{

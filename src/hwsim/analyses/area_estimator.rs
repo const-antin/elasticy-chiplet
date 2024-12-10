@@ -1,4 +1,4 @@
-use crate::hwsim::{pcu::PCU, primitive_pmu::PrimitivePMU, stage::{ALUOp, StageHwConfig, StageHwOp}};
+use crate::hwsim::hwlib::{pcu::PCU, primitive_pmu::PrimitivePMU, stage::{ALUOp, StageHwConfig, StageHwOp}};
 
 /// Estimates the total area of a design. 
 /// Example Usage: Hints to an optimizer that tries to increase design performance while

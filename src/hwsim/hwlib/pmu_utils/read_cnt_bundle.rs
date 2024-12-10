@@ -1,6 +1,6 @@
 use dam::{channel::{ChannelElement, Receiver, Sender}, structures::{Time, TimeManager}};
 
-use crate::hwsim::{scalar::Scalar, pcu::PCUData};
+use crate::hwsim::{scalar::Scalar, hwlib::pcu::PCUData};
 use super::read_cnt_pipeline::ReadCntPipeline;
 
 pub struct ReadCntBundle {

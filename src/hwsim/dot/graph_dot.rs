@@ -57,7 +57,15 @@ impl DotGenerator {
         writeln!(self.graph, "  {} -> {} [label=\"{}\";]", from_id, to_id, label).unwrap();
     }
 
-    pub fn generate_dot_graph(&mut self, nodes: &[Box<dyn Node>]) {
+    fn get_edge_label(&mut self, edge_annotations: Option<&HashMap<ChannelID, String>>, id: ChannelID) -> String {
+        if let Some(edge_annotations) = edge_annotations {
+            id.to_string() + " \n" + edge_annotations.get(&id).unwrap().as_str()
+        } else {
+            id.to_string()
+        }
+    }
+
+    pub fn generate_dot_graph(&mut self, nodes: &[Box<dyn Node>], edge_annotations: Option<&HashMap<ChannelID, String>>) {
         // Visit each node to add it and its connections to the DOT graph
         for node in nodes {
             let cur_node_id = self.add_node(&format!("{:?}", node));
@@ -79,7 +87,8 @@ impl DotGenerator {
         }
 
         for (source, sink, id) in connections.iter() {
-            self.add_edge(*source, *sink, id.to_string().as_str());
+            let label = self.get_edge_label(edge_annotations, *id);
+            self.add_edge(*source, *sink, label.as_str());
         }
 
         let used_channels = connections.iter().map(|x| x.2).collect::<HashSet<_>>();
@@ -89,13 +98,15 @@ impl DotGenerator {
         let remaining_outputs = all_outputs.difference(&used_channels);
         
         for input in remaining_inputs.into_iter() {
-            let input_id = self.add_node(&format!("{:?}", input));
-            self.add_edge(input_id, *self.channel_id_to_input.get(input).unwrap(), input.to_string().as_str());
+            let input_id = self.add_node(&format!("Input {:?}", input));
+            let label = self.get_edge_label(edge_annotations, *input);
+            self.add_edge(input_id, *self.channel_id_to_input.get(input).unwrap(), label.as_str());
         }
 
         for output in remaining_outputs.into_iter() {
-            let output_id = self.add_node(&format!("{:?}", output));
-            self.add_edge(*self.channel_id_to_output.get(output).unwrap(), output_id, output.to_string().as_str());
+            let output_id = self.add_node(&format!("Output {:?}", output));
+            let label = self.get_edge_label(edge_annotations, *output);
+            self.add_edge(*self.channel_id_to_output.get(output).unwrap(), output_id, label.as_str());
         }
         
         self.graph.push_str("}\n");
@@ -105,9 +116,9 @@ impl DotGenerator {
         self.graph.clone()
     }
 
-    pub fn write_dot_graph(nodes: &[Box<dyn Node>], filename: &str, only_struct_names: bool) {
+    pub fn write_dot_graph(nodes: &[Box<dyn Node>], edge_annotations: Option<&HashMap<ChannelID, String>>, filename: &str, only_struct_names: bool) {
         let mut dot_gen = DotGenerator::new(only_struct_names);
-        dot_gen.generate_dot_graph(&nodes);
+        dot_gen.generate_dot_graph(&nodes, edge_annotations);
         std::fs::write(filename, dot_gen.to_string()).unwrap();
     }
 }
@@ -136,7 +147,7 @@ mod tests {
             // ... other nodes
         ];
     
-        dot_gen.generate_dot_graph(&nodes);
+        dot_gen.generate_dot_graph(&nodes, None);
     
         // Print or save the DOT representation
         // Save the file to test.dot

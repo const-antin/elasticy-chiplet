@@ -1,14 +1,7 @@
 pub mod types;
-pub mod pmu; 
-pub mod interconnect;
 pub mod scalar;
-pub mod switch;
 pub mod passes;
-pub mod pmu_utils;
-pub mod primitive_pmu;
-pub mod pcu;
-pub mod stage;
-pub mod pipeline_fifo;
 pub mod dot;
 pub mod analyses;
 pub mod optimizers;
+pub mod hwlib;

@@ -2,13 +2,16 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use dam::channel::ChannelID;
 
-use crate::hwsim::pcu;
-use crate::hwsim::primitive_pmu::PrimitivePMU;
+use crate::hwsim::hwlib::pcu;
+use crate::hwsim::hwlib::primitive_pmu::PrimitivePMU;
 
 pub struct DotGenerator {
     channel_id_to_output: HashMap<ChannelID, usize>,
     channel_id_to_input: HashMap<ChannelID, usize>,
     channel_utilization: HashMap<ChannelID, f64>,
+    channel_widths: Option<HashMap<ChannelID, usize>>,
+    table: Option<(String, Vec<(String, String)>)>,
+
     edges: Vec<(usize, usize, ChannelID)>,
     node_counter: usize,
     node_ids: HashMap<String, usize>,
@@ -23,6 +26,8 @@ impl DotGenerator {
             channel_id_to_input: HashMap::new(),
             channel_id_to_output: HashMap::new(),
             channel_utilization: HashMap::new(),
+            table: None,
+            channel_widths: None,
             edges: Vec::new(),
             only_struct_names
         }
@@ -68,13 +73,22 @@ impl DotGenerator {
 
     fn emit_edges(&self, graph: &mut String) {
         for (from, to, label) in self.edges.iter() {
+            let postfix = if let Some(map) = &self.channel_widths {
+                let width = map.get(label).unwrap_or(&1);
+                format!("\n Width: {}", width)
+            } else {
+                String::new()
+            };
+            
+            let edge_text = format!("{} {}", label, postfix);
+
             if self.channel_utilization.contains_key(label) {
                 let util = self.channel_utilization.get(label).unwrap();
                 let red_intensity = (util * 255.0) as u8;
-                let color = format!("#{:02x}0000", red_intensity);
-                writeln!(graph, "  {} -> {} [label=\"{}\"; fontsize=10; color=\"{}\";]", from, to, format!("{} ({:.2}%)", label, util * 100.0), color).unwrap();
+                let color = format!("#{:02x}0000", red_intensity);    
+                writeln!(graph, "  {} -> {} [label=\" {}\"; fontsize=10; color=\"{}\";]", from, to, format!("{} ({:.2}%)", edge_text, util * 100.0), color).unwrap();
             } else {
-                writeln!(graph, "  {} -> {} [label=\"{}\";]", from, to, label).unwrap();
+                writeln!(graph, "  {} -> {} [label=\" {}\";]", from, to, edge_text).unwrap();
             }
         }
     }
@@ -82,7 +96,7 @@ impl DotGenerator {
     pub fn add_hardware(&mut self, pcus: &[pcu::PCU], pmus: &[PrimitivePMU]) {
         // Visit each node to add it and its connections to the DOT graph
         for node in pcus {
-            let cur_node_id = self.add_node(&format!("PCU {} {:?}", node.pcu_id, node.rt_config.stage_configs[0].op));
+            let cur_node_id = self.add_node(&format!("PCU {} {:?}", node.pcu_id, node.rt_config.stage_configs.iter().map(|x| x.op.clone()).collect::<Vec<_>>()));
 
             node.rt_data.input.iter().map(|i| i.id()).for_each(|input|{
                 self.channel_id_to_input.insert(input, cur_node_id);
@@ -129,12 +143,12 @@ impl DotGenerator {
         let remaining_outputs = all_outputs.difference(&used_channels);
         
         for input in remaining_inputs.into_iter() {
-            let input_id = self.add_node(&format!("{:?}", input));
+            let input_id = self.add_node(&format!("Input {:?}", input));
             self.add_edge(input_id, *self.channel_id_to_input.get(input).unwrap(), input);
         }
 
         for output in remaining_outputs.into_iter() {
-            let output_id = self.add_node(&format!("{:?}", output));
+            let output_id = self.add_node(&format!("Output {:?}", output));
             self.add_edge(*self.channel_id_to_output.get(output).unwrap(), output_id, output);
         }
     }
@@ -143,10 +157,59 @@ impl DotGenerator {
         self.channel_utilization.extend(util.iter());
     }
 
+    pub fn add_channel_widths(&mut self, widths: &HashMap<ChannelID, usize>) {
+        self.channel_widths = Some(widths.clone());
+    }
+
+    // Adds a box including a table to the graph
+    // The table is a list of (string, string) columns
+    pub fn add_table(&mut self, title: String, label_and_result: Vec<(String, String)>) {
+        self.table = Some((title, label_and_result));
+    }
+
+    pub fn emit_table(&self, graph: &mut String) {
+        if self.table.is_none() {
+            return;
+        }
+
+        graph.push_str(
+            &format!(
+                r#"
+                subgraph cluster {{
+                    label = "{}";
+                    
+                    info [shape=plaintext, label=< 
+                        <table border="0" cellspacing="0" cellpadding="4">
+                    "#,
+                self.table.as_ref().unwrap().0
+        ));
+
+        for (label, result) in self.table.as_ref().unwrap().1.iter() {
+            graph.push_str(&format!(
+                r#"
+                <tr>
+                    <td align="left">{}</td>
+                    <td align="right">{}</td>
+                </tr>
+                "#,
+                label, result
+            ));
+        }
+
+        graph.push_str(
+            r#"
+                    </table>
+                >];
+                }
+            "#
+        );
+    }
+
     pub fn to_string(&self) -> String {
         let mut graph = String::from("digraph G {\n");
         self.emit_nodes(&mut graph);
         self.emit_edges(&mut graph);
+        self.emit_table(&mut graph);
         graph.push_str("}\n");
         graph.clone()
     }

@@ -2,12 +2,12 @@
 mod tests {
     use std::collections::HashMap;
 
-    use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{GeneratorContext, PrinterContext}};
-    use crate::hwsim::{passes::{eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
+    use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
+    use crate::hwsim::{dot::graph_dot, passes::{eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
     use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
 
     #[test]
-    fn hop_lower_test() {
+    fn simple_compiler_flow_test() {
         let mut pgm = ProgramBuilder::default();
         let nodes = gen_basic_step_program();
 
@@ -27,9 +27,17 @@ mod tests {
             );
             pgm.add_child(gen);
         }
+
+        let cc = CheckerContext::new(
+            || {
+                (0..10).map(|x| ScalarVec {
+                    data: vec![Scalar::I32(3*x)],
+                })
+            },
+            receivers.remove(&receiver_ids[0]).unwrap(),
+        );
         
-        let pc = PrinterContext::new(receivers.remove(&receiver_ids[0]).unwrap());
-        pgm.add_child(pc);
+        pgm.add_child(cc);
 
         for pcu in lowered.pcus {
             pgm.add_child(pcu);
@@ -91,6 +99,10 @@ mod tests {
         let _map_node_2 = pgm.add_map_node(in_e, out_e, add);
 
         let nodes = pgm.nodes;
+
+        // Plot the graph.
+        graph_dot::DotGenerator::write_dot_graph(&nodes, None, "evaluation_results/basic_flow.dot", false);
+
         let nodes = EliminateZips::run(nodes);
 
         // Only these nodes should be left.

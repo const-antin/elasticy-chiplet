@@ -26,7 +26,9 @@ use std::{collections::HashMap, sync::atomic::AtomicUsize};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
 
-use super::{scalar::Scalar, types::ScalarVec};
+use crate::hwsim::{scalar::Scalar, types::ScalarVec};
+
+use super::pcu;
 
 pub struct PrimitivePMUHwConfig {
     pub storage_num_values: usize,
@@ -221,9 +223,9 @@ impl Context for PrimitivePMU {
                     });
 
             if all_closed {
-                crate::hwsim::pcu::CHANNEL_MAP.lock().unwrap().insert(self.rt_data.input_data.id(), d_in_reads);
+                pcu::CHANNEL_MAP.lock().unwrap().insert(self.rt_data.input_data.id(), d_in_reads);
                 for (id, reads) in request_reads.iter() {
-                    crate::hwsim::pcu::CHANNEL_MAP.lock().unwrap().insert(*id, *reads);
+                    pcu::CHANNEL_MAP.lock().unwrap().insert(*id, *reads);
                 }
                 return;
             }

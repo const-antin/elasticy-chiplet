@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use dam::{channel::{ChannelElement, PeekResult, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::{ContextInfo, Time}};
 
-use super::types::ScalarVec;
+use crate::hwsim::types::ScalarVec;
 
 pub enum SwitchMode {
     SingleEnqueueSingleDequeue, // 1. Dequeue and enqueue exactly one element per clock cycle.
@@ -175,7 +175,7 @@ mod tests {
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
 
-    use crate::hwsim::{scalar::Scalar, switch::{Switch, SwitchMode}, types::ScalarVec};
+    use crate::hwsim::{scalar::Scalar, hwlib::switch::{Switch, SwitchMode}, types::ScalarVec};
 
     use super::{HwConfig, RtConfig};
 

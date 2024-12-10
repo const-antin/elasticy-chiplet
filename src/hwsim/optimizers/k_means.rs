@@ -1,3 +1,7 @@
+/// Implementation of the K-Means clustering algorithm.
+/// Example Usage: Can be used to determine for which channels SIMD width should be increased
+///                in a hardware design by clustering the channels based on their utilization.
+
 use rand::seq::SliceRandom;
 use rand::thread_rng;
 

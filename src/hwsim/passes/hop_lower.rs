@@ -10,11 +10,11 @@ use hop::hop::function::{Operation, Value, ValueType};
 use hop::hop::graph::node_visitor::NodeVisitor;
 use hop::hop::graph::nodes::*;
 
-use crate::hwsim::{pcu, stage};
-use crate::hwsim::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
+use crate::hwsim::hwlib::{pcu, stage};
+use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
 
-use super::super::primitive_pmu::{self, PrimitivePMU, PrimitivePMUHwConfig};
+use super::super::hwlib::primitive_pmu::{self, PrimitivePMU, PrimitivePMUHwConfig};
 use super::super::types::ScalarVec;
 
 pub struct Lowered {
