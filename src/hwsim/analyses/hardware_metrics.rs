@@ -1,35 +1,26 @@
+/// Contains passes over PCUs and PMUs to calculate hardware metrics like Peak Flop Rate and Peak Bandwidth
+
 use std::collections::HashSet;
 
-use crate::hwsim::{primitive_pmu, pcu};
+use crate::hwsim::{primitive_pmu, pcu, stage::StageHwOp};
 
-// Returns max flops per cycle an architecture 
 pub fn get_max_flops_per_cycle (pcus: &[pcu::PCU]) -> usize {
-    pcus.iter().map(|pcu| 
-        pcu.hw_config.stage_configs.iter().flat_map(|stage_config| 
+    pcus.iter().map(|pcu| {
+        pcu.hw_config.stage_configs.iter().map(|stage_config| 
             stage_config.supported_ops.iter().map(|op| 
                 match op {
-                    crate::hwsim::stage::StageHwOp::MAP(_aluop) =>  pcu.hw_config.num_simd_lanes,
-                    crate::hwsim::stage::StageHwOp::ACCUMULATE(_aluop) => pcu.hw_config.num_simd_lanes,
+                    StageHwOp::MAP(_aluop) =>  
+                        pcu.hw_config.num_simd_lanes,
+                    StageHwOp::ACCUMULATE(_aluop) => 
+                        pcu.hw_config.num_simd_lanes,
                     _ => 0
                 }
-            ).max() // We assume that ops share the ALU
+            ).sum::<usize>() // We assume that ops share the ALU
         ).sum::<usize>()
-    ).sum()
+    }).sum()
 }
 
-// Returns max bandwidth an architecture
-pub fn get_max_bandwidth (pcus: &[pcu::PCU], pmus: &[primitive_pmu::PrimitivePMU]) -> usize {
-    // Function looks for the inputs and outputs in the graph and calculates the bandwidth
-    
-    // Find every input in the graph thats not the output of another node 
-    // This is our input bandwidth
-    
-    // Find every output in the graph thats not the input of another node
-    // This is our output bandwidth
-
-    // Return the sum of the two. 
-    // TODO: This might not be the desired behavior, maybe the max is more appropriate
-
+pub fn get_max_io_bandwidth (pcus: &[pcu::PCU], pmus: &[primitive_pmu::PrimitivePMU]) -> usize {
     let pcu_inputs = pcus.into_iter().flat_map(|pcu| pcu.rt_data.input.iter().map(|i| i.id()));
     let pmu_inputs = pmus.into_iter().flat_map(|pmu| {
         let data_requests = pmu.rt_data.data_request.iter().map(|i| i.id());
@@ -47,8 +38,10 @@ pub fn get_max_bandwidth (pcus: &[pcu::PCU], pmus: &[primitive_pmu::PrimitivePMU
     let inputs: HashSet<_> = pcu_inputs.chain(pmu_inputs).collect();
     let outputs: HashSet<_> = pcu_outputs.chain(pmu_outputs).collect();
 
+    // Find all external inputs and outputs by removing the internal channels
     let input_bandwidth: HashSet<_> = inputs.difference(&outputs).cloned().collect();
     let output_bandwidth: HashSet<_> = outputs.difference(&inputs).cloned().collect();
 
+    // Bandwidth is the sum of the number of input and output channels
     input_bandwidth.len() + output_bandwidth.len()
 }

@@ -1,13 +1,25 @@
 use crate::hwsim::{pcu::PCU, primitive_pmu::PrimitivePMU, stage::{ALUOp, StageHwConfig, StageHwOp}};
 
-// TODO: These area estimates are completely made up and very lousy! Replace them with actual area estimates.
+/// Estimates the total area of a design. 
+/// Example Usage: Hints to an optimizer that tries to increase design performance while
+///                keeping the area as low as possible.
 
-fn estimate_pcu_area(pcu: &PCU) -> f64 {
-    pcu.hw_config.num_simd_lanes as f64 * pcu.hw_config.stage_configs.iter().map(|stage| estimate_stage_area(stage)).sum::<f64>()
+// TODO: These area estimates are completely made up and very lousy! 
+//       Do some actual hardware measurements to get better estimates.
+
+pub(crate) fn estimate_pcu_area(pcu: &PCU) -> f64 {
+    pcu.hw_config.num_simd_lanes as f64 * 
+        pcu.hw_config.stage_configs.iter()
+        .map(|stage| 
+            estimate_stage_area(stage)
+        ).sum::<f64>()
 }
 
 fn estimate_stage_area(stage: &StageHwConfig) -> f64 {
-    stage.supported_ops.iter().map(|op| estimate_op_area(op)).sum::<f64>()
+    stage.supported_ops.iter()
+    .map(|op| 
+        estimate_op_area(op)
+    ).sum::<f64>()
 }
 
 fn estimate_op_area(op: &StageHwOp) -> f64 {
@@ -47,6 +59,9 @@ fn estimate_alu_op_area(op: &ALUOp) -> f64 {
     area as f64
 }
 
-fn estimate_pmu_area(pmu: &PrimitivePMU) -> f64 {
-    pmu.hw_config.input_simd as f64 + pmu.hw_config.output_simd as f64 + pmu.hw_config.num_outputs as f64 + pmu.hw_config.storage_num_values as f64
+pub(crate) fn estimate_pmu_area(pmu: &PrimitivePMU) -> f64 {
+    pmu.hw_config.input_simd as f64 +
+    pmu.hw_config.output_simd as f64 +
+    pmu.hw_config.num_outputs as f64 +
+    pmu.hw_config.storage_num_values as f64
 }
