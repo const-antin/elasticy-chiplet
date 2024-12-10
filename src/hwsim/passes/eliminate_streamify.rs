@@ -1,17 +1,39 @@
+/*
+ * This pass inlines the streamify function into its original bufferize
+ * node, which contains the data that is supposed to be streamified.
+ *
+ * Example: Something like this in the graph:
+ *
+ *     Data In  ┌─────────┐Token     ┌─────────┐ Data Out
+ *            ──┼Bufferize┼─── .... ─┼Streamify┼──
+ *              └─────────┘          └─────────┘
+ *
+ * Becomes
+ *                      ┌─────────┐
+ *     Data In   ───────┼         ┼───────  Token Out   
+ *                      │         │
+ *                      │Bufferize│
+ *                      │         │
+ *     Token In  ───────┼         ┼───────  Data Out    
+ *                      └─────────┘
+ *                                 
+ * Limitations: It currently does not support streamify nodes with
+ * multiple bufferize sources.                  
+ */
+
 use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
 use hop::hop::graph::{node_visitor::NodeVisitor, nodes::{Bufferize, Node}};
 
-/***
- * This pass annotates Bufferize nodes with the streamify nodes the reference stream is connected to.
- * We currently do not support nested bufferize nodes.
- */
-
 pub struct EliminateStreamify {
     input_channel_to_output_channel: HashMap<ChannelID, Vec<ChannelID>>,
-    bufferize_token_output_to_streamify_input: HashMap<ChannelID, Vec<ChannelID>>, // Contains all channels that can contain tokens produced by a bufferize node
-    bufferize_token_outputs: HashSet<ChannelID>, // Contains all bufferize node token channels. 
+
+    // Contains all channels that can contain tokens produced by a bufferize node
+    bufferize_token_output_to_streamify_input: HashMap<ChannelID, Vec<ChannelID>>, 
+
+    // Contains all bufferize node token channels. 
+    bufferize_token_outputs: HashSet<ChannelID>, 
 }
 
 impl EliminateStreamify {
@@ -39,14 +61,19 @@ impl EliminateStreamify {
                 visited.insert(current.clone());
                 
 
-                if let Some(outputs) = annotate_bufferize.input_channel_to_output_channel.get(&current) {
-                    // annotate_bufferize.channels_containing_bufferize_output_tokens.entry(token_output.clone()).and_modify(|v| v.append(&mut outputs.clone()));
-                    for output in outputs.iter() {
-                        queue.push(output.clone());
-                    }
+                if let Some(outputs) = annotate_bufferize
+                    .input_channel_to_output_channel.get(&current) {
+                        for output in outputs.iter() {
+                            queue.push(output.clone());
+                        }
                 } else {
-                    annotate_bufferize.bufferize_token_output_to_streamify_input.entry(token_output.clone()).or_insert(vec![]).append(&mut vec![current.clone()]);
                     // This node does not forward the reference stream. It must be a streamify node.
+                    annotate_bufferize
+                        .bufferize_token_output_to_streamify_input
+                        .entry(token_output.clone())
+                        .or_insert(vec![])
+                        .append(&mut vec![current.clone()]);
+
                 }
             }
         }
@@ -54,7 +81,7 @@ impl EliminateStreamify {
         // Now we know all the streamify outputs associated with a bufferize token output.
         // This information can be used to rewrite the bufferize nodes to include the streamify nodes.
         // We assume that each streamify node is fed by exactly one bufferize node.
-        // One bufferize node can feed multiple streamify nodes though. Thats okay.
+        // One bufferize node can feed multiple streamify nodes though.
         
         let mut token_input_to_streamify_output = HashMap::<ChannelID, ChannelID>::new();
 
@@ -82,7 +109,9 @@ impl EliminateStreamify {
                             // The token output might go into a RepeatRef, which is not a streamify node. If this is 
                             // the case, we do not need to add another data output.
                             .cloned().collect(),
-                        token_requests: annotate_bufferize.bufferize_token_output_to_streamify_input.get(&bufferize.token_output).unwrap().clone(),
+                        token_requests: annotate_bufferize
+                            .bufferize_token_output_to_streamify_input
+                            .get(&bufferize.token_output).unwrap().clone(),
                         rank: bufferize.rank,
                         size: bufferize.size,
                     })

@@ -1,9 +1,13 @@
-// The graph often has combinations of nodes Promote -> FlatMap in the graph.
-// The two nodes can form an identity op and can be eliminated.
-
-// This pass eliminates Zipped Channels from IR. 
-// Zipped channels can result from Zip and Enumerate operations.
-// Unzip is a todo.
+/**
+ * This compiler pass eliminates this identity operation                      
+ *                                                                            
+ *              ┌────────┐               ┌────────┐                           
+ *              │Promote │output  fn_rcv │FlatMap │                           
+ * input  ──────┤(rank=1)┼───────────────┼(rank=2)┼────── out_stream          
+ *              └────────┘               └────────┘                           
+ *                                                                            
+ * TODO: This can prob. be generalized to rank i promotes and rank i+1 flatmaps
+ */
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,8 +26,8 @@ impl EliminatePromoteFlatMap {
             marked_flatmaps: HashMap::new()
         };
 
-        // Collect output->input mapping of promote nodes 
-        // And input->output mapping of flatmap nodes
+        // Collect hashmap with map[output] = input for promote nodes
+        // Collect hashmap with map[input] = output for flatmap nodes
         nodes.iter().for_each(|node| {
             node.accept(&mut visitor)
         });
@@ -33,9 +37,7 @@ impl EliminatePromoteFlatMap {
         let k2: HashSet<_> = visitor.marked_flatmaps.keys().collect();
         let connections: HashSet<_> = k1.intersection(&k2).map(|x| **x).collect();
         
-        dbg!(&connections);
-
-        // Eliminate promote->flatmap identities
+        // Eliminate promote->flatmap identity ops
         let mut nodes: Vec<Box<dyn Node>> = nodes.into_iter().flat_map(|node| {
             if let Some(prom) = node.as_any().downcast_ref::<Promote>() {
                 if connections.contains(&prom.output) {
@@ -50,14 +52,10 @@ impl EliminatePromoteFlatMap {
             Some(node)
         }).collect();
 
-        dbg!(&nodes);
-
-        // Rewrite connections to promote to output of FlatMap 
+        // Rewire the input connection to each promote to output of the associated FlatMap 
         let rewrites: HashMap<_, _> = connections.iter().map(|x| {
             (visitor.marked_flatmaps.get(x).unwrap().clone(), visitor.marked_promotes.get(x).unwrap().clone())
         }).collect();
-
-        dbg!(&rewrites);
 
         nodes.iter_mut().for_each(|n| {
             let inputs = n.get_inputs();

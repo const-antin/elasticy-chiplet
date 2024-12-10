@@ -1,5 +1,8 @@
+/// This pass goes through the graph and lowers the nodes to PCU and PMU nodes.
+
 use core::panic;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 
 use dam::channel::{ChannelID, Receiver, Sender};
 use dam::simulation::ProgramBuilder;
@@ -14,7 +17,6 @@ use crate::hwsim::scalar::Scalar;
 use super::super::primitive_pmu::{self, PrimitivePMU, PrimitivePMUHwConfig};
 use super::super::types::ScalarVec;
 
-// 1. Idea: Build all Channels <of type Value> and then instantiate the nodes later. 
 pub struct Lowered {
     senders: HashMap<EdgeID, Sender<ScalarVec>>, // Maps from Graph EdgeID to Sender
     receivers: HashMap<EdgeID, Receiver<ScalarVec>>,  // Maps from Graph EdgeID to Receiver
@@ -100,7 +102,7 @@ impl NodeVisitor for Lowered {
                 stage::StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::ACCUMULATE(fold_op)])
                 }],
-            num_simd_lanes: self.simd_map.get(&accum.output).unwrap_or(&1).clone(),
+            num_simd_lanes: self.simd_map.get(&accum.input[0]).unwrap_or(&1).clone(),
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
@@ -221,8 +223,6 @@ impl NodeVisitor for Lowered {
         });
 
         // Destination of the Map node
-        const SIMD: usize = 1;
-
         let function = node.func.clone();
 
         assert_eq!(function.operations.len(), 1);
@@ -420,7 +420,6 @@ impl NodeVisitor for Lowered {
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        dbg!("pcu: {:?}", &rt_pcu);
         let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
         self.pcus.push(pcu);
     }
@@ -532,7 +531,7 @@ impl NodeVisitor for Lowered {
         });
         
         let hw_config = pcu::HwConfig {
-            stage_configs: vec![StageHwConfig{ supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::ID)]) }],
+            stage_configs: vec![StageHwConfig{ supported_ops: HashSet::from([StageHwOp::BROADCAST])}],
             num_simd_lanes: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
             num_register_sets: 1,
             num_vector_input_ports: 1,
@@ -579,6 +578,11 @@ impl Lowered {
 
         let internal_inputs = receivers;
         let internal_outputs = senders;
+
+        // Reset internal state of PCU.rs
+        pcu::CHANNEL_MAP.lock().unwrap().clear();
+        pcu::PCU_FP_OP_COUNTER.store(0, Ordering::SeqCst);
+        pcu::PCU_META_OP_COUNTER.store(0, Ordering::SeqCst);
 
         // Use internal channels to instantiate the nodes
         let mut lowered = Lowered {

@@ -1,6 +1,22 @@
-// This pass eliminates Zipped Channels from IR. 
-// Zipped channels can result from Zip and Enumerate operations.
-// Unzip is a todo.
+/* This compiler pass eliminates channels that contain zipped data 
+ * -----------------------------------------------------------------
+ * Example:          this           becomes          this
+ *          ┌────────┐     ┌───────┐                      ┌───────┐
+ * a  ──────┼        │(a,b)│       │              a  ─────┼       │
+ *          │  Zip   ┼─────┼  Map  │                      │  Map  │
+ * b  ──────┼        │     │       │              b  ─────┼       │
+ *          └────────┘     └───────┘                      └───────┘
+ * -----------------------------------------------------------------
+ * and                this           becomes          this                                                                
+ *          ┌────────┐     ┌───────┐       ┌────────┐  a  ┌───────┐
+ *          │        │(a,b)│       │       │        ┼─────┼       │
+ * a  ──────┼  Enum  ┼─────┼  Acc  │       │  Enum  │     │  Acc  │
+ *          │        │     │       │       │        ┼─────┼       │
+ *          └────────┘     └───────┘       └────────┘  b  └───────┘
+ *
+ * Limitations: I did not encounter an unzip note in an actual STeP
+ *              program yet, so it does not support those.         
+ */
 
 use std::collections::HashMap;
 
