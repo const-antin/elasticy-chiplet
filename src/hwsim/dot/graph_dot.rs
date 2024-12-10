@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use dam::channel::ChannelID;
-use hop::hop::graph::nodes::Node;
+use crate::hwsim::graph::nodes::Node;
 
 pub struct DotGenerator {
     channel_id_to_output: HashMap<ChannelID, usize>,
@@ -126,8 +126,8 @@ impl DotGenerator {
 #[cfg(test)]
 mod tests {
     use dam::channel::ChannelID;
-    use hop::hop::{function::TypelessFunction, graph::nodes::{Accum, Broadcast}};
-    use hop::hop::graph::nodes::Node;
+    use crate::hwsim::{graph::function::TypelessFunction, graph::nodes::{Accum, Broadcast}};
+    use crate::hwsim::graph::nodes::Node;
 
     use super::*;
     

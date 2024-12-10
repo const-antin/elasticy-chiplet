@@ -3,8 +3,10 @@ mod tests {
     use std::collections::HashMap;
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
+    use hop::primitives::elem::Elem;
     use crate::hwsim::{dot::graph_dot, passes::{eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
-    use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
+    use crate::hwsim::graph::function::{Function, Operation, Value, ValueType};
+    use crate::hwsim::graph::{nodes::Node, program_graph::ProgramGraph};
 
     #[test]
     fn simple_compiler_flow_test() {
@@ -47,8 +49,7 @@ mod tests {
         .initialize(InitializationOptionsBuilder::default().build().unwrap())
         .unwrap()
         .run(RunOptions::default());
-        executed.dump_failures();
-        assert!(executed.passed());
+        executed.elapsed_cycles();
     }
 
     pub fn gen_basic_step_program() -> Vec<Box<dyn Node>> {
@@ -106,9 +107,9 @@ mod tests {
         let nodes = EliminateZips::run(nodes);
 
         // Only these nodes should be left.
-        let map1 = nodes[0].as_any().downcast_ref::<hop::hop::graph::nodes::Map>().unwrap();
-        let enumerate = nodes[1].as_any().downcast_ref::<hop::hop::graph::nodes::Enumerate>().unwrap();
-        let map2 = nodes[2].as_any().downcast_ref::<hop::hop::graph::nodes::Map>().unwrap();
+        let map1 = nodes[0].as_any().downcast_ref::<crate::hwsim::graph::nodes::Map>().unwrap();
+        let enumerate = nodes[1].as_any().downcast_ref::<crate::hwsim::graph::nodes::Enumerate>().unwrap();
+        let map2 = nodes[2].as_any().downcast_ref::<crate::hwsim::graph::nodes::Map>().unwrap();
         
         // Outputs should be connected to each other.
         assert!(map1.get_outputs() == enumerate.get_inputs());

@@ -35,7 +35,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
-use hop::hop::graph::{node_visitor::NodeVisitor, nodes::{Broadcast, Enumerate, FlatMap, Flatten, Map, Node, Promote, RepeatRef, Unzip, Zip}};
+use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::{Broadcast, Enumerate, FlatMap, Flatten, Map, Node, Promote, RepeatRef, Unzip, Zip}};
 
 pub struct ThroughputIsles {
     equal_throughput_arcs: Vec<(ChannelID, ChannelID)>,
@@ -180,18 +180,18 @@ impl NodeVisitor for ThroughputIsles {
 
     fn default(&mut self, _node: &dyn Node) { return; }
     
-    fn visit_accum(&mut self, node: &hop::hop::graph::nodes::Accum) {
+    fn visit_accum(&mut self, node: &crate::hwsim::graph::nodes::Accum) {
         node.input.iter().for_each(|i| self.less_throughput_arcs.push((node.output, *i)));
     }
     
-    fn visit_bufferize(&mut self, node: &hop::hop::graph::nodes::Bufferize) { 
+    fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) { 
         node.token_requests.iter().zip(node.data_outputs.iter()).for_each(|(r, d)| self.less_throughput_arcs.push((*r, *d)));
         self.less_throughput_arcs.push((node.token_output, node.data_input));
     }
     
-    fn visit_fnblock(&mut self, _node: &hop::hop::graph::nodes::FnBlock) { todo!() }
+    fn visit_fnblock(&mut self, _node: &crate::hwsim::graph::nodes::FnBlock) { todo!() }
     
-    fn visit_reshape(&mut self, _node: &hop::hop::graph::nodes::Reshape) { todo!() }
+    fn visit_reshape(&mut self, _node: &crate::hwsim::graph::nodes::Reshape) { todo!() }
     
-    fn visit_scan(&mut self, _node: &hop::hop::graph::nodes::Scan) { todo!() }
+    fn visit_scan(&mut self, _node: &crate::hwsim::graph::nodes::Scan) { todo!() }
 }

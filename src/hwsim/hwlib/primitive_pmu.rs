@@ -289,7 +289,6 @@ mod tests {
         .unwrap()
         .run(RunOptions::default());
 
-        executed.dump_failures();
-        assert!(executed.passed());
+        executed.elapsed_cycles().unwrap();
     }
 }

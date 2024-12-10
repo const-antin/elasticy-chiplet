@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
-use hop::hop::graph::{node_visitor::NodeVisitor, nodes::{Bufferize, Node}};
+use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::{Bufferize, Node}};
 
 pub struct EliminateStreamify {
     input_channel_to_output_channel: HashMap<ChannelID, Vec<ChannelID>>,
@@ -87,7 +87,7 @@ impl EliminateStreamify {
 
         // Now we can remove all streamify nodes. Edit bufferize nodes to include channel ids from streamify nodes. 
         let nodes: Vec<_> = nodes.into_iter().filter(|node| {
-            if let Some(s) = node.as_any().downcast_ref::<hop::hop::graph::nodes::Streamify>() {
+            if let Some(s) = node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Streamify>() {
                 token_input_to_streamify_output.insert(s.input.clone(), s.output.clone());
                 return false;
             }
@@ -96,7 +96,7 @@ impl EliminateStreamify {
 
         // Rewrite bufferize nodes to include ChannelIDs from streamify nodes.
         let nodes = nodes.into_iter().map(|node| {
-            match node.as_any().downcast_ref::<hop::hop::graph::nodes::Bufferize>() {
+            match node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Bufferize>() {
                 Some(bufferize) => {
                     Box::new(Bufferize {
                         data_input: bufferize.data_input.clone(),
@@ -133,63 +133,63 @@ impl NodeVisitor for EliminateStreamify{
         });
     }
 
-    fn visit_accum(&mut self, _node: &hop::hop::graph::nodes::Accum) {
+    fn visit_accum(&mut self, _node: &crate::hwsim::graph::nodes::Accum) {
         return;
     }
     
-    fn visit_bufferize(&mut self, node: &hop::hop::graph::nodes::Bufferize) {
+    fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) {
         self.bufferize_token_outputs.insert(node.token_output.clone());
     }
 
-    fn visit_enumerate(&mut self, node: &hop::hop::graph::nodes::Enumerate) {
+    fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
         // Reference stream only propagates to first output.
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output[0].clone()]);
     }
 
-    fn visit_flatmap(&mut self, node: &hop::hop::graph::nodes::FlatMap) {
+    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) {
         // Special case: Two reference streams can propagate differently.
         self.input_channel_to_output_channel.insert(node.in_stream.unwrap().clone(), vec![node.fn_send.unwrap().clone()]);
         self.input_channel_to_output_channel.insert(node.fn_rcv.clone(), vec![node.out_stream.clone()]);
     }
 
-    fn visit_map(&mut self, _node: &hop::hop::graph::nodes::Map) {
+    fn visit_map(&mut self, _node: &crate::hwsim::graph::nodes::Map) {
         return;
     }
 
-    fn visit_partition(&mut self, node: &hop::hop::graph::nodes::Partition) {
+    fn visit_partition(&mut self, node: &crate::hwsim::graph::nodes::Partition) {
         // Reference streams are only allowed in Data input.
         self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
     }
 
-    fn visit_reassemble(&mut self, node: &hop::hop::graph::nodes::Reassemble) {
+    fn visit_reassemble(&mut self, node: &crate::hwsim::graph::nodes::Reassemble) {
         // Reference streams are only allowed in Data input.
         for input in node.inputs.iter() {
             self.input_channel_to_output_channel.insert(input.clone(), vec![node.output.clone()]);
         }
     }
 
-    fn visit_repeat(&mut self, node: &hop::hop::graph::nodes::Repeat) {
+    fn visit_repeat(&mut self, node: &crate::hwsim::graph::nodes::Repeat) {
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
     }
 
-    fn visit_repeat_ref(&mut self, node: &hop::hop::graph::nodes::RepeatRef) {
+    fn visit_repeat_ref(&mut self, node: &crate::hwsim::graph::nodes::RepeatRef) {
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]); 
         self.input_channel_to_output_channel.insert(node.count.clone(), vec![]); // There is no streamify here, kill.
     }
 
-    fn visit_scan(&mut self, _node: &hop::hop::graph::nodes::Scan) {
+    fn visit_scan(&mut self, _node: &crate::hwsim::graph::nodes::Scan) {
         panic!("Not implemented yet. Should scan be able to handle reference streams?")
     }
 
-    fn visit_streamify(&mut self, _node: &hop::hop::graph::nodes::Streamify) {
+    fn visit_streamify(&mut self, _node: &crate::hwsim::graph::nodes::Streamify) {
         return; // Don't map anything here, since output is not a reference stream.
     }
 
-    fn visit_unzip(&mut self, _node: &hop::hop::graph::nodes::Unzip) {
+    fn visit_unzip(&mut self, _node: &crate::hwsim::graph::nodes::Unzip) {
         panic!("Pass should run after Eliminate pass. No Unzip nodes should be present.")
     }
 
-    fn visit_zip(&mut self, _node: &hop::hop::graph::nodes::Zip) {
+    fn visit_zip(&mut self, _node: &crate::hwsim::graph::nodes::Zip) {
         panic!("Pass should run after Eliminate pass. No Zip nodes should be present.")
     }
 }
@@ -197,7 +197,7 @@ impl NodeVisitor for EliminateStreamify{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hop::hop::graph::nodes::{Bufferize, Partition, Repeat, Streamify};
+    use crate::hwsim::graph::nodes::{Bufferize, Partition, Repeat, Streamify};
 
     #[test]
     fn test_simple_annotation() {

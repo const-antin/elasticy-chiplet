@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 
 use dam::channel::ChannelID;
-use hop::hop::graph::{node_visitor::NodeVisitor, nodes::Node};
+use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::Node};
 
 pub struct EliminateZips {
     id_map: HashMap<ChannelID, Vec<ChannelID>>
@@ -41,10 +41,10 @@ impl EliminateZips {
         // Filter out nodes that are zip, unzip.
         let mut nodes: Vec<_> = nodes.into_iter().filter(|node| {
             // Element instanceof Zip
-            if let Some(_zip) = node.as_any().downcast_ref::<hop::hop::graph::nodes::Zip>() {
+            if let Some(_zip) = node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Zip>() {
                 return false;
             } 
-            if let Some(_) = node.as_any().downcast_ref::<hop::hop::graph::nodes::Unzip>() {
+            if let Some(_) = node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Unzip>() {
                 return false;
             }
             return true;
@@ -73,7 +73,7 @@ impl EliminateZips {
 }
 
 impl NodeVisitor for EliminateZips {
-    fn visit_enumerate(&mut self, node: &hop::hop::graph::nodes::Enumerate) {
+    fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
         // We currently only support enumerating a singular Value.
         // No hierarchical constructs like Zip(Enumerate(xy)) are supported yet.
 
@@ -82,11 +82,11 @@ impl NodeVisitor for EliminateZips {
         self.id_map.insert(old_output, new_ids);
     }
 
-    fn visit_unzip(&mut self, _node: &hop::hop::graph::nodes::Unzip) {
+    fn visit_unzip(&mut self, _node: &crate::hwsim::graph::nodes::Unzip) {
         todo!("I never saw an unzip appear in a graph. Thus I postponed the implementation.");
     }
 
-    fn visit_zip(&mut self, node: &hop::hop::graph::nodes::Zip) {
+    fn visit_zip(&mut self, node: &crate::hwsim::graph::nodes::Zip) {
         // We currently only support zipping two channels.
         // No hierarchical zipping.
         let old_output = node.output[0];

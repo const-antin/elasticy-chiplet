@@ -144,7 +144,7 @@ mod tests {
             .unwrap()
             .run(RunOptions::default());
 
-        println!("{:?}", executed.dump_failures());
+        executed.elapsed_cycles();
         // assert!(executed.passed());
         // let NUM_ELEMENTS = 6;
         // assert_eq!(

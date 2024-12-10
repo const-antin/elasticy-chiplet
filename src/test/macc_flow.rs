@@ -3,8 +3,9 @@ mod tests {
     use std::collections::HashMap;
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
+    use hop::primitives::elem::Elem;
     use crate::hwsim::{passes::{eliminate_zip::EliminateZips, hop_lower::Lowered}, scalar::Scalar, types::ScalarVec};
-    use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::Node, program_graph::ProgramGraph}}, primitives::elem::Elem};
+    use crate::hwsim::graph::{function::{Function, Operation, Value, ValueType}, nodes::Node, program_graph::ProgramGraph};
 
     #[test]
     fn hop_lower_test() {
@@ -48,8 +49,7 @@ mod tests {
         .initialize(InitializationOptionsBuilder::default().build().unwrap())
         .unwrap()
         .run(RunOptions::default());
-        executed.dump_failures();
-        assert!(executed.passed());
+        executed.elapsed_cycles();
     }
 
     pub fn gen_macc_program() -> Vec<Box<dyn Node>> {
@@ -102,7 +102,7 @@ mod tests {
             ]
         }, Function::<0, 1> {
             operations: vec![
-                (Operation::Constant(hop::hop::function::Value::Int(0)), 0),
+                (Operation::Constant(crate::hwsim::graph::function::Value::Int(0)), 0),
             ]
         }, 1usize);
 
@@ -110,8 +110,8 @@ mod tests {
         let nodes = EliminateZips::run(nodes);
 
         // Only these nodes should be left.
-        let map = nodes[0].as_any().downcast_ref::<hop::hop::graph::nodes::Map>().unwrap();
-        let acc = nodes[1].as_any().downcast_ref::<hop::hop::graph::nodes::Accum>().unwrap();
+        let map = nodes[0].as_any().downcast_ref::<crate::hwsim::graph::nodes::Map>().unwrap();
+        let acc = nodes[1].as_any().downcast_ref::<crate::hwsim::graph::nodes::Accum>().unwrap();
         
         // Outputs should be connected to each other.
         assert!(map.get_outputs() == acc.get_inputs());

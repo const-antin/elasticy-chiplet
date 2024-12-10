@@ -6,9 +6,9 @@ use std::sync::atomic::Ordering;
 
 use dam::channel::{ChannelID, Receiver, Sender};
 use dam::simulation::ProgramBuilder;
-use hop::hop::function::{Operation, Value, ValueType};
-use hop::hop::graph::node_visitor::NodeVisitor;
-use hop::hop::graph::nodes::*;
+use crate::hwsim::graph::function::{Operation, Value, ValueType};
+use crate::hwsim::graph::node_visitor::NodeVisitor;
+use crate::hwsim::graph::nodes::*;
 
 use crate::hwsim::hwlib::{pcu, stage};
 use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};

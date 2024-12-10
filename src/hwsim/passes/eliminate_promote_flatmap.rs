@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
-use hop::hop::graph::{node_visitor::NodeVisitor, nodes::{FlatMap, Node, Promote}};
+use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::{FlatMap, Node, Promote}};
 
 pub struct EliminatePromoteFlatMap {
     marked_promotes: HashMap<ChannelID, ChannelID>,
@@ -71,13 +71,13 @@ impl EliminatePromoteFlatMap {
 }
 
 impl NodeVisitor for EliminatePromoteFlatMap {
-    fn visit_promote(&mut self, node: &hop::hop::graph::nodes::Promote) {
+    fn visit_promote(&mut self, node: &crate::hwsim::graph::nodes::Promote) {
         if node.st == 1 {
             self.marked_promotes.insert(node.output, node.input);
         }
     }
 
-    fn visit_flatmap(&mut self, node: &hop::hop::graph::nodes::FlatMap) {
+    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) {
         if node.rank == 2 {
             self.marked_flatmaps.insert(node.fn_rcv, node.out_stream);
         }

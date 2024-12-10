@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 use dam::channel::ChannelID;
-use hop::hop::graph::{node_visitor::NodeVisitor, nodes::Node};
+use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::Node};
 
 pub struct RewriteFlatmap {
     id_map: HashMap<ChannelID, Vec<ChannelID>>
@@ -41,9 +41,9 @@ impl RewriteFlatmap {
         let mut nodes: Vec<_> = nodes.into_iter().map(move |node| {
             // If node is flatmap
             if let Some(flatmap) = node.as_any()
-                .downcast_ref::<hop::hop::graph::nodes::FlatMap>() {
+                .downcast_ref::<crate::hwsim::graph::nodes::FlatMap>() {
                     // Remove header input/output
-                    let new_flatmap = hop::hop::graph::nodes::FlatMap {
+                    let new_flatmap = crate::hwsim::graph::nodes::FlatMap {
                         in_stream: None,
                         fn_send: None,
                         fn_rcv: flatmap.fn_rcv,
@@ -84,7 +84,7 @@ impl RewriteFlatmap {
 }
 
 impl NodeVisitor for RewriteFlatmap {
-    fn visit_flatmap(&mut self, node: &hop::hop::graph::nodes::FlatMap) {
+    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) {
         // We remove the header portion of flatmap and connect its input
         // directly to the body part.
         let in_stream = node.in_stream.unwrap();

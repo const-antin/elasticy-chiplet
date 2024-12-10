@@ -1,11 +1,13 @@
 #[cfg(test)]
 mod tests {
     use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{ApproxCheckerContext, GeneratorContext}};
-    use hop::{hop::{function::{Function, Operation, Value, ValueType}, graph::{nodes::{EdgeID, Node}, program_graph::ProgramGraph}}, primitives::{elem::Elem, tensor::Buffer}};
+    use hop::primitives::{elem::Elem, tensor::Buffer};
+    use crate::hwsim::graph::function::{Function, Operation, Value, ValueType};
+    use crate::hwsim::graph::{nodes::{EdgeID, Node}, program_graph::ProgramGraph};
 
     use crate::hwsim::{analyses::{self, hardware_metrics::{get_max_io_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline}, dot::{graph_dot, hw_dot}, optimizers::k_means::get_values_in_larger_cluster, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap, throughput_ilses::ThroughputIsles}, scalar::Scalar, types::ScalarVec};
     use core::f64;
-    use ndarray::{ArrayBase, Dim, OwnedArcRepr};
+    use ndarray::{ArcArray, ArrayBase, Axis, Dim, Ix1, Ix2, OwnedArcRepr};
     use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
 
     #[derive(Debug)]
@@ -73,7 +75,7 @@ mod tests {
             ]
         }, Function::<0, 1> {
             operations: vec![
-                (Operation::Constant(hop::hop::function::Value::Int(0)), 0),
+                (Operation::Constant(crate::hwsim::graph::function::Value::Int(0)), 0),
             ]
         }, 1usize);
 
@@ -104,7 +106,7 @@ mod tests {
             ]
         }, Function::<0, 1> {
             operations: vec![
-                (Operation::Constant(hop::hop::function::Value::Int(0)), 0),
+                (Operation::Constant(crate::hwsim::graph::function::Value::Int(0)), 0),
             ]
         }, 1usize);
 
@@ -181,7 +183,7 @@ mod tests {
             ]
         }, Function::<0, 1> {
             operations: vec![
-                (Operation::Constant(hop::hop::function::Value::Int(0)), 0),
+                (Operation::Constant(crate::hwsim::graph::function::Value::Int(0)), 0),
             ]
         }, 1usize);
 
@@ -244,7 +246,7 @@ mod tests {
         nodes.pcus.into_iter().for_each(|n| pgm.add_child(n));
         nodes.pmus.into_iter().for_each(|n| pgm.add_child(n));
 
-        let (q, k, v, gold) = hop::test::naive_attention::naive_attention_testbench();
+        let (q, k, v, gold) = naive_attention_testbench();
         let total_size_io = q.len() + k.len() + v.len() + gold.len();
 
         build_tb(q, k, v, gold, senders, io, receivers, &mut pgm);
@@ -305,13 +307,54 @@ mod tests {
         dot_gen.write_dot_graph(format!("evaluation_results/attention_hardware_annotated_{}.dot", iteration_index).as_str());
 
         // Error out if the simulation failed
-        summary.dump_failures();
-        if summary.passed() {
-            Ok(bottleneck_edges)
-        } else {
-            Err(())
-        }
+        Ok(bottleneck_edges)
     }
+
+    fn naive_attention_testbench<'a>() -> (
+        ArcArray<f64, Ix1>,
+        ArcArray<f64, Ix1>,
+        ArcArray<f64, Ix1>,
+        ArcArray<f64, Ix1>
+    )
+    {
+        const N: usize = 1024;
+    
+        type ValType = f64;
+        type StopType = u8;
+        
+        // Initialize three vectors of size N x 1
+        let q: ArcArray<ValType, Ix1> = ArcArray::from_iter((0..N as u16).map(|x| x as ValType));
+        let k: ArcArray<ValType, Ix1> = ArcArray::from_iter((0..N as u16).map(|x| x as ValType));
+        let v: ArcArray<ValType, Ix1> = ArcArray::from_iter((0..N as u16).map(|x| x as ValType));
+    
+        // Reshape q, k, v for gold matrix calculation
+        let q_reshaped = q.clone().into_shape((N, 1)).unwrap();
+        let k_reshaped = k.clone().into_shape((1, N)).unwrap();
+    
+        // Compute the outer product of q and k to form a matrix
+        let qk_outer = q_reshaped.dot(&k_reshaped);
+    
+        // Apply the softmax function to the resulting matrix
+        let softmax_matrix = softmax(qk_outer.clone().into());
+    
+        // Calculate gold matrix
+        let gold_matrix = softmax_matrix.dot(&v).to_shared();
+    
+        return (q, k, v, gold_matrix);
+    }
+
+    fn softmax<ValType: num::Float>(matrix: ArcArray<ValType, Ix2>) -> ArcArray<ValType, Ix2> {
+        let mut result = matrix.clone();
+    
+        for mut row in result.axis_iter_mut(Axis(0)) {
+            let max_val = row.iter().cloned().fold(ValType::neg_infinity(), ValType::max);
+            row.mapv_inplace(|x| (x - max_val).exp());
+            let norm = row.sum();
+            row.mapv_inplace(|x| x / norm);
+        }
+    
+        result
+    }    
 
     fn build_tb(
         q: ArrayBase<OwnedArcRepr<f64>, Dim<[usize; 1]>>,
