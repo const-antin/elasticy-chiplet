@@ -13,4 +13,6 @@ itertools = "0.13.0"
 rand = "0.8.5"
 ndarray = "0.15.6"
 num = "0.4.0"
+dashmap = "5.3"
+plotters = "0.3"
 

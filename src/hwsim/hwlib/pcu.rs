@@ -1,4 +1,5 @@
 use std::{collections::{HashMap, HashSet}, sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex}, vec};
+use dashmap::DashMap;
 
 use dam::{channel::{ChannelElement, ChannelID, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::TimeManager};
 use futures::future::join_all;
@@ -50,6 +51,11 @@ use std::sync::LazyLock;
 
 pub(crate) static CHANNEL_MAP: LazyLock<Arc<Mutex<HashMap<ChannelID, usize>>>> = LazyLock::new(|| Arc::new(Mutex::new(HashMap::new())));
 
+// Start and end times for each PCU
+// <pcu_id, (start, end)>
+// pub(crate) static PCU_START_END_MAP: LazyLock<Arc<Mutex<HashMap<usize, (u64, u64)>>>> = LazyLock::new(|| Arc::new(Mutex::new(HashMap::new())));
+pub(crate) static PCU_START_END_MAP: LazyLock<DashMap<usize, (u64, u64)>> = LazyLock::new(|| DashMap::new());
+
 impl PCU {
     pub fn new(hw_cfg: HwConfig, rt_cfg: RtConfig, input: Vec<Receiver<PCUData>>, output: Vec<Sender<PCUData>>) -> PCU {
         // PCU::verify_config(&hw_cfg, &rt_cfg); // TODO!
@@ -64,7 +70,7 @@ impl PCU {
             rt_config: rt_cfg,
             rt_data: rt_data,
             context_info: Default::default(),
-            pcu_id: PCU_ID_COUNTER.fetch_add(1, Ordering::SeqCst)
+            pcu_id: PCU_ID_COUNTER.fetch_add(1, Ordering::SeqCst),
         };
         pcu.rt_data.input .iter().for_each(|i| i.attach_receiver(&pcu));
         pcu.rt_data.output.iter().for_each(|i| i.attach_sender(&pcu));
@@ -72,12 +78,18 @@ impl PCU {
         pcu
     }
 
+    // double check that this is right
     async fn input_to_tokio(id: usize, tm: TimeManager, input: dam::channel::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>) {
         let tokio_mngr = TimeManager::default();
 
         let mut inputs_processed = 0;
 
         while let Ok(ChannelElement { time: t, data }) = input.dequeue(&tm) {
+            if inputs_processed == 0 {
+                println!("PCU {} started at time {}.", id, t.time());
+                PCU_START_END_MAP.insert(id, (t.time(), 0));
+                // PCU_START_END_MAP.lock().unwrap().insert(id, (t.time(), 0));
+            }
             inputs_processed += 1;
             tokio_mngr.advance(t);
             output.send(data, &tokio_mngr, 0).await.unwrap_or_else(
@@ -92,7 +104,13 @@ impl PCU {
         CHANNEL_MAP.lock().unwrap().insert(input.id(), inputs_processed);
     }
 
-    async fn output_to_dam(tm: TimeManager, mut input: pipeline_fifo::Receiver<PCUData>, output: dam::channel::Sender<PCUData>) {
+    // start here, collect output time per pcu
+    // If you don't output anything to dam, does that mean that the pcu wasn't used? Or is that a sign that its finished because it no longer has
+    // anything to do?
+    // Just checking that the location of my end time is correct - I think it is but it might also execute too many times
+    
+    // other issue - this isn't specific to a pcu instance and thus im not sure how to update a specific PCU's self
+    async fn output_to_dam(id: usize, tm: TimeManager, mut input: pipeline_fifo::Receiver<PCUData>, output: dam::channel::Sender<PCUData>) {
         let tokio_mngr = TimeManager::default();
 
         loop {
@@ -102,7 +120,16 @@ impl PCU {
                     output.enqueue(&tm, ChannelElement::new(tokio_mngr.tick(), v)).unwrap();
                     input.advance(&tokio_mngr).await;
                 },
-                None => return,
+                None => {
+                    println!("PCU {} ended at time {}.", id, tokio_mngr.tick().time());
+                    PCU_START_END_MAP.entry(id)
+                                     .and_modify(|entry| entry.1 = tokio_mngr.tick().time())
+                                     .or_insert((0, tokio_mngr.tick().time()));    
+                    // let mut map = PCU_START_END_MAP.lock().unwrap();
+                    // let old_value = map.entry(id).or_insert((0, 0));
+                    // PCU_START_END_MAP.lock().unwrap().insert(id, (old_value.0, tokio_mngr.tick().time()));
+                    return
+                },
             }
         }
     }
@@ -115,6 +142,7 @@ impl PCU {
         let mut acc_fp_op_counter = 0;
         let mut acc_total_cycles = 0;
 
+        // neutral element for exponentiation is just 1 right?
         let init = match op {
             ALUOp::ADD_I32 => Scalar::I32(0),
             ALUOp::SUB_I32 => Scalar::I32(0),
@@ -762,7 +790,7 @@ impl PCU {
         }
 
         for i in self.rt_config.enqueue_to_outputs.iter() {
-            stages.push(tokio::spawn(PCU::output_to_dam(self.time.clone(), stage_signals.last_mut().unwrap().remove(i).unwrap_or_else(|| 
+            stages.push(tokio::spawn(PCU::output_to_dam(self.pcu_id, self.time.clone(), stage_signals.last_mut().unwrap().remove(i).unwrap_or_else(|| 
                 panic!("Couldnt attach output {:?} for PCU with config {:?} because stage_signals is {:?}", i, self.rt_config, stage_signals.last().unwrap().keys())
             ), self.rt_data.output.remove(0)
         )));
