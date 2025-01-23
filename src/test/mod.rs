@@ -5,3 +5,4 @@ mod compile_flow_with_bufferize;
 mod pmu;
 mod compile_attention;
 mod macc_flow;
+mod mixtral;

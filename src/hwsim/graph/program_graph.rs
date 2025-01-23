@@ -1,7 +1,7 @@
 use std::panic;
 
 use dam::{channel::{Receiver, Sender}, context::Context, types::{DAMType, StaticallySized}, utility_contexts::BroadcastContext};
-use hop::hop::{fnblock, functions::streamify::streamify, promote, reassemble, reshape};
+use hop::hop::{fnblock, functions::streamify::streamify, promote, reassemble::{self, FlatReassemble}, reshape};
 use hop::primitives::{elem::Elem, select::SelectAdapter, tensor::Buffer};
 
 use hop::hop::{accum, bufferize, enumerate, flatmap, flatten, map, partition, repeat, scan, unzip, zip};
@@ -199,6 +199,20 @@ impl ProgramGraph {
     {
         self.nodes.push(Box::new(Repeat::new(in_stream.id(), count_stream.id(), out_stream.id())));
         repeat::RepeatN::new(in_stream, count_stream, out_stream)
+    }
+
+    pub fn add_repeat_static_node<InputType: DAMType, StopType: DAMType, IndexType: DAMType>(
+        &mut self,
+        in_stream: Receiver<Elem<InputType, StopType>>,
+        count_stream: usize,
+        out_stream: Sender<Elem<InputType, StopType>>,
+    ) -> repeat::RepeatStatic<InputType, StopType>
+    where 
+        StopType: TryFrom<usize> + TryInto<usize>,
+        IndexType: TryFrom<usize> + TryInto<usize>,
+    {
+        self.nodes.push(Box::new(RepeatStatic::new(in_stream.id(), count_stream, out_stream.id())));
+        repeat::RepeatStatic::new(in_stream, count_stream, out_stream)
     }
 
     pub fn add_repeat_ref_node<InputType: DAMType, IndexType: DAMType + Clone, StopType: DAMType>(

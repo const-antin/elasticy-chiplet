@@ -30,6 +30,9 @@ use crate::hwsim::{scalar::Scalar, types::ScalarVec};
 
 use super::pcu;
 
+use std::sync::LazyLock;
+use dashmap::DashMap;
+
 pub struct PrimitivePMUHwConfig {
     pub storage_num_values: usize,
     pub input_simd: usize,
@@ -53,6 +56,7 @@ pub struct PrimitivePMURtData {
 }
 
 static PMU_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static PMU_START_END_MAP: LazyLock<DashMap<usize, (u64, u64)>> = LazyLock::new(|| DashMap::new());
 
 #[context_macro]
 pub struct PrimitivePMU {
@@ -124,10 +128,14 @@ impl PrimitivePMU {
 }
 
 impl Context for PrimitivePMU {
+
+    // Really not sure init is the right place to consider the "start" of a pmu
+    // But it's the only place I can think of right now
     fn init(&mut self) {
         self.rt_data.storage = vec![Scalar::I32(0); self.hw_config.storage_num_values];
         self.rt_data.current_storage_idx = 0;
         self.rt_data.end_of_segment = HashMap::new();
+        // print!("PMU Init Executed");
     }
 
     fn run(&mut self) {
@@ -140,6 +148,9 @@ impl Context for PrimitivePMU {
 
         loop {
             if self.data_available(&self.rt_data.input_data).is_ok_and(|x| x) {
+                if d_in_reads == 0 {
+                     PMU_START_END_MAP.insert(self.pmu_id, (self.time.tick().time(), 0));
+                }
                 let d_in = self.rt_data.input_data.dequeue(&self.time);
                 d_in_reads += 1;
                 
@@ -223,6 +234,9 @@ impl Context for PrimitivePMU {
                     });
 
             if all_closed {
+                PMU_START_END_MAP.entry(self.pmu_id)
+                                     .and_modify(|entry| entry.1 = self.time.tick().time())
+                                     .or_insert((0, self.time.tick().time())); 
                 pcu::CHANNEL_MAP.lock().unwrap().insert(self.rt_data.input_data.id(), d_in_reads);
                 for (id, reads) in request_reads.iter() {
                     pcu::CHANNEL_MAP.lock().unwrap().insert(*id, *reads);

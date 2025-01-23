@@ -1,5 +1,7 @@
 //! Buffstores are not real contexts, but can be used to compose more advanced constructs.
 use std::{collections::{HashMap, HashSet}, fs::File, io::{BufRead, BufReader}, sync::Arc};
+use dashmap::DashMap;
+use std::sync::LazyLock;
 
 use dam::{
     channel::ChannelID,
@@ -12,6 +14,8 @@ use dam::{
 };
 use crate::hwsim::hwlib::pmu_utils::{access_range::AccessRange, behavior::Behavior, buffstore::Buffstore, fill_cnt_pipeline::{BuffId, FillCntBundle}, read_cnt_bundle::ReadCntBundle, read_cnt_pipeline::ReadCntPipeline, repeat_config::RepeatConfig, split_config::SplitConfig, storage_scalar::StorageScalar};
 use crate::hwsim::hwlib::pmu_utils::fill_cnt_pipeline::FillCntPipeline;
+
+// pub(crate) static PMU_START_END_MAP: LazyLock<DashMap<usize, (u64, u64)>> = LazyLock::new(|| DashMap::new());
 
 #[context_macro]
 pub struct PMU {

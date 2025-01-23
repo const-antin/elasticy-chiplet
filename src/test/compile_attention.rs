@@ -307,8 +307,12 @@ mod tests {
         dot_gen.write_dot_graph(format!("evaluation_results/attention_hardware_annotated_{}.dot", iteration_index).as_str());
 
         // have to map over all instances of the pcu's start and end times, then graph them
-        let start_end = crate::hwsim::hwlib::pcu::PCU_START_END_MAP.iter().map(|entry| (*entry.key(), *entry.value())).collect();
-        node_usage_graph(start_end, "evaluation_results/node_start_and_end_times.png");
+        // let start_end_pcu = crate::hwsim::hwlib::pcu::PCU_START_END_MAP.iter().map(|entry| (*entry.key(), *entry.value())).collect();
+        // node_usage_graph(start_end_pcu, "evaluation_results/node_start_and_end_times.png");
+        
+        let start_end_pmu : HashMap<usize, (u64, u64)>= crate::hwsim::hwlib::primitive_pmu::PMU_START_END_MAP.iter().map(|entry| (*entry.key(), *entry.value())).collect();
+        println!("Number of elements in start_end_pmu: {}", start_end_pmu.len());
+        node_usage_graph(start_end_pmu, "evaluation_results/pmu_node_start_and_end_times.txt");
 
         // Error out if the simulation failed
         Ok(bottleneck_edges)

@@ -11,6 +11,8 @@ use types::ScalarVec;
 
 use super::{pipeline_fifo, stage::{ALUOp, StageHwConfig, StageRtConfig}};
 
+use std::sync::LazyLock;
+
 #[derive(Clone, Debug)]
 pub struct HwConfig {
     pub stage_configs: Vec<StageHwConfig>, // alu_configs[row]
@@ -46,8 +48,6 @@ pub struct PCU {
     pub rt_data: PCURuntimeData,
     pub pcu_id: usize,
 }
-
-use std::sync::LazyLock;
 
 pub(crate) static CHANNEL_MAP: LazyLock<Arc<Mutex<HashMap<ChannelID, usize>>>> = LazyLock::new(|| Arc::new(Mutex::new(HashMap::new())));
 
@@ -86,7 +86,7 @@ impl PCU {
 
         while let Ok(ChannelElement { time: t, data }) = input.dequeue(&tm) {
             if inputs_processed == 0 {
-                println!("PCU {} started at time {}.", id, t.time());
+                // println!("PCU {} started at time {}.", id, t.time());
                 PCU_START_END_MAP.insert(id, (t.time(), 0));
                 // PCU_START_END_MAP.lock().unwrap().insert(id, (t.time(), 0));
             }
@@ -121,7 +121,7 @@ impl PCU {
                     input.advance(&tokio_mngr).await;
                 },
                 None => {
-                    println!("PCU {} ended at time {}.", id, tokio_mngr.tick().time());
+                    // println!("PCU {} ended at time {}.", id, tokio_mngr.tick().time());
                     PCU_START_END_MAP.entry(id)
                                      .and_modify(|entry| entry.1 = tokio_mngr.tick().time())
                                      .or_insert((0, tokio_mngr.tick().time()));    

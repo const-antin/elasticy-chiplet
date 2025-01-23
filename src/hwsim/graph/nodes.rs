@@ -478,6 +478,52 @@ impl Node for Repeat {
 }
 
 #[derive(Debug, Clone)]
+pub struct RepeatStatic {
+    pub input: EdgeID,
+    pub count: usize,
+    pub output: EdgeID,
+}
+
+impl RepeatStatic {
+    pub fn new(input: EdgeID, count: usize, output: EdgeID) -> Self {
+        Self { input, count, output }
+    }
+}
+
+impl Node for RepeatStatic {
+    fn accept(&self, visitor: &mut dyn NodeVisitor) {
+        visitor.visit_repeat_static(self);
+    }
+    
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+    
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) {
+        if self.input == old_source {
+            assert!(new_sources.len() == 1);
+            self.input = new_sources[0];
+        } else {
+            panic!("Invalid source rewrite");
+        }
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) {
+        assert!(self.output == old_target);
+        assert!(new_targets.len() == 1);
+        self.output = new_targets[0];
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct RepeatRef {
     pub input: EdgeID,
     pub count: EdgeID,

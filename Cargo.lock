@@ -565,6 +565,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22ec99545bb0ed0ea7bb9b8e1e9122ea386ff8a48c0922e43f36d45ab09e0e80"
 
 [[package]]
+name = "crunchy"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43da5946c66ffcc7745f48db692ffbb10a83bfe0afd96235c5c2a4fb23994929"
+
+[[package]]
 name = "crypto-common"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1264,6 +1270,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "half"
+version = "2.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dd08c532ae367adf81c312a4580bc67f1d0fe8bc9c460520283f4c0ff277888"
+dependencies = [
+ "cfg-if",
+ "crunchy",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1296,15 +1312,19 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 [[package]]
 name = "hop"
 version = "0.1.0"
-source = "git+ssh://git@github.com/stanford-ppl/Hop.git?branch=new-stream-def#1f1c108cc6e65e82904ccd16870fe481c86b5bf1"
+source = "git+ssh://git@github.com/stanford-ppl/Hop.git?branch=tile-support#4e8103aa912e6401fce464af288aaa9c35ce0d0e"
 dependencies = [
  "crossbeam",
  "dam",
  "derive_more",
  "frunk",
  "graphviz-rust",
+ "half",
+ "memmap2 0.9.5",
  "ndarray",
  "num",
+ "num-traits",
+ "safetensors",
  "thiserror 1.0.69",
 ]
 
@@ -1350,6 +1370,7 @@ dependencies = [
  "dashmap 5.5.3",
  "flamegraph",
  "futures",
+ "graphviz-rust",
  "hop",
  "itertools",
  "ndarray",
@@ -1808,6 +1829,15 @@ name = "memmap2"
 version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "83faa42c0a078c393f6b29d5db232d8be22776a891f8f56e5284faee4a20b327"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "memmap2"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3f7eed9d3848f8b98834af67102b720745c4ec028fcd0aa0239277e7de374f"
 dependencies = [
  "libc",
 ]
@@ -2463,6 +2493,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f3cb5ba0dc43242ce17de99c180e96db90b235b8a9fdc9543c96d2209116bd9f"
 
 [[package]]
+name = "safetensors"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44560c11236a6130a46ce36c836a62936dc81ebf8c36a37947423571be0e55b6"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2662,7 +2702,7 @@ dependencies = [
  "bytes",
  "cab",
  "dirs 4.0.0",
- "memmap2",
+ "memmap2 0.5.10",
  "reqwest",
  "thiserror 1.0.69",
  "tokio",
