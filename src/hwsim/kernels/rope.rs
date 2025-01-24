@@ -6,7 +6,7 @@ mod tests {
     use crate::hwsim::graph::{nodes::{EdgeID, Node}, program_graph::ProgramGraph};
 
     use crate::hwsim::{analyses::{self, hardware_metrics::{get_max_io_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline, fold_nodes::node_usage_graph}, dot::{graph_dot, hw_dot}, optimizers::k_means::get_values_in_larger_cluster, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap, throughput_ilses::ThroughputIsles}, scalar::Scalar, types::ScalarVec};
-    use core::f64;
+    use core::{f32, f64};
     use ndarray::{ArcArray, ArrayBase, Axis, Dim, Ix1, Ix2, Ix3, OwnedArcRepr};
     use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
 
@@ -139,8 +139,19 @@ macro_rules! range_macro {
         let (freqs_snd, freqs_rcv) = ctx.unbounded();
         graph.add_map_node(range_rcv, 
             freqs_snd, 
-            move |x| {
-                (1.0 / (theta.powf((x / (head_dim as f64).into()).into()))).into()
+            Function::<2, 1> {
+                operations: vec![
+                    (Operation::Div(
+                        Box::new(Operation::Variable(0, ValueType::Float)),
+                        Box::new(Operation::Pow(
+                            Box::new(Operation::Constant(Value::Float(theta as f32))),
+                            Box::new(Operation::Div(
+                                Box::new(Operation::Variable(0, ValueType::Float)),
+                                Box::new(Operation::Constant(Value::Float(head_dim as f32))),
+                            )),
+                        )),
+                    ), 0),
+                ],
             }
         );
 

@@ -131,7 +131,7 @@ impl ProgramGraph {
     }
      */
 
-    pub fn add_map_node<ST: DAMType + StaticallySized>(
+    pub fn add_map_node<AT: DAMType + StaticallySized, BT: DAMType + StaticallySized, ST: DAMType + StaticallySized>(
             &mut self, 
             in_stream: Receiver<Elem<(Value, Value), ST>>,
             out_stream: Sender<Elem<Value, ST>>,
@@ -300,14 +300,14 @@ impl ProgramGraph {
         unzip::UnZip::new(in_stream, out_stream1, out_stream2)
     }
 
-    pub fn add_zip_node<ST: DAMType + StaticallySized>(
+    pub fn add_zip_node<AT: DAMType + StaticallySized, BT: DAMType + StaticallySized, ST: DAMType + StaticallySized>(
         &mut self,
-        in_stream1: Receiver<Elem<Value, ST>>,
-        in_stream2: Receiver<Elem<Value, ST>>,
-        out_stream: Sender<Elem<(Value, Value), ST>>,
-    ) -> zip::Zip<Value, Value, ST>
+        in_stream1: Receiver<Elem<AT, ST>>,
+        in_stream2: Receiver<Elem<BT, ST>>,
+        out_stream: Sender<Elem<(AT, BT), ST>>,
+    ) -> zip::Zip<AT, BT, ST>
     where
-        zip::Zip<Value, Value, ST>: Context,
+        zip::Zip<AT, BT, ST>: Context,
     {   
         self.nodes.push(Box::new(Zip::new(in_stream1.id(), in_stream2.id(), vec![out_stream.id()])));
         zip::Zip::new(in_stream1, in_stream2, out_stream)

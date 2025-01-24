@@ -89,6 +89,7 @@ pub enum Operation {
     Div(Box<Operation>, Box<Operation>),
     Max(Box<Operation>, Box<Operation>),
     Min(Box<Operation>, Box<Operation>),
+    Pow(Box<Operation>, Box<Operation>),
     Exp(Box<Operation>),
     Identity(Box<Operation>),
     Constant(Value),
@@ -121,6 +122,17 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
             Value::UInt(l) => Value::UInt((l as f64).exp() as u32),
             Value::Int(l) => Value::Int((l as f64).exp() as i32),
             Value::Float(l) => Value::Float(l.exp()),
+        }
+    }
+
+    pub fn pow(&self, x: &[Value; N_INPUTS], l: &Operation, r: &Operation) -> Value {
+        let l = self.get_value(x, l);
+        let r = self.get_value(x, r);
+        match (l, r) {
+            (Value::UInt(l), Value::UInt(r)) => Value::UInt(l.pow(r as u32)),
+            (Value::Int(l), Value::Int(r)) => Value::Int(l.pow(r as u32)),
+            (Value::Float(l), Value::Float(r)) => Value::Float(l.powf(r)),
+            _ => panic!("Unsupported value types for power"),
         }
     }
 
@@ -191,6 +203,7 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
             Operation::Div(l, r) => self.div(&x, &l, &r),
             Operation::Max(l, r) => self.max(&x, &l, &r),
             Operation::Min(l, r) => self.min(&x, &l, &r),
+            Operation::Pow(l, r) => self.pow(&x, &l, &r),
             Operation::Exp(l) => self.exp(&x, &l),
             Operation::Identity(l) => self.identity(&x, &l),
             &Operation::Constant(v) => v.clone(),
