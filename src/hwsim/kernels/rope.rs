@@ -73,11 +73,33 @@ macro_rules! range_macro {
         graph.add_broadcast_node(q_rcv_in_stream, vec![shape_ref1_q_snd, shape_ref2_q_snd, copy_q_snd]);
 
         let (scan_q_snd, scan_q_rcv) = ctx.unbounded();
+        // let fold = Function::new(|_, y: IndexN<1>| IndexN::new([Some((y[0].unwrap() + 1) % 2)]));
+        // let init_accum = Function::new(|| IndexN::new([Some(1)]));
         graph.add_scan_node(
             shape_ref1_q_rcv, 
             scan_q_snd, 
-            |_, y: IndexN<1>| IndexN::new([Some((y[0].unwrap() + 1) % 2)]), 
-            || IndexN::new([Some(1)]), 
+            Function::<1, 1> {
+                operations: vec![
+                    (
+                        Operation::Modulo(
+                            Box::new(Operation::Add(
+                                Box::new(Operation::Variable(0, ValueType::Int)),
+                                Box::new(Operation::Constant(Value::Int(1))),
+                            )),
+                            Box::new(Operation::Constant(Value::Int(2))),
+                        ),
+                        0,
+                    ),
+                ],
+            },
+            Function::<0, 1> {
+                operations: vec![
+                    (
+                        Operation::Constant(Value::Int(1)),
+                        0,
+                    ),
+                ],
+            },
             1);
 
         let (scan1_q_snd, scan1_q_rcv) = ctx.unbounded();
@@ -106,8 +128,28 @@ macro_rules! range_macro {
         graph.add_scan_node(
             shape_ref_k1_rcv, 
             scan_k_snd, 
-            |_, y: IndexN<1>| IndexN::new([Some((y[0].unwrap() + 1) % 2)]), 
-            || IndexN::new([Some(1)]), 
+            Function::<1, 1> {
+                operations: vec![
+                    (
+                        Operation::Modulo(
+                            Box::new(Operation::Add(
+                                Box::new(Operation::Variable(0, ValueType::Int)),
+                                Box::new(Operation::Constant(Value::Int(1))),
+                            )),
+                            Box::new(Operation::Constant(Value::Int(2))),
+                        ),
+                        0,
+                    ),
+                ],
+            },
+            Function::<0, 1> {
+                operations: vec![
+                    (
+                        Operation::Constant(Value::Int(1)),
+                        0,
+                    ),
+                ],
+            }, 
             1);  // 0 1 0 1 0 1 ...
 
         let (scan1_k_snd, scan1_k_rcv) = ctx.unbounded();
@@ -134,7 +176,7 @@ macro_rules! range_macro {
         // operations on theta and angles
         let (range_snd, range_rcv) = ctx.unbounded(); // range from 0 to dim step by 2
         // TODO: how do i add range macro to graph?
-        graph.add_range_macro(range_macro!(head_dim, range_snd, ValType, StopType, 2));
+        graph.add_range_macro(range_macro!(head_dim, range_snd, Value, usize, 2));
 
         let (freqs_snd, freqs_rcv) = ctx.unbounded();
         graph.add_map_node(range_rcv, 
@@ -156,12 +198,13 @@ macro_rules! range_macro {
         );
 
         let (time_snd, time_rcv) = ctx.unbounded(); // range from 0 to seq_len
-        graph.add_range_macro(range_macro!(seq_len, time_snd, ValType, StopType));
+        graph.add_range_macro(range_macro!(seq_len, time_snd, Value, usize));
 
         // Outer Product (output = seq_len x head_dim / 2)
         let (angle_snd, angle_rcv) = ctx.unbounded();
         // TODO: What the heck do i do here
-        ctx = vector_outer_product::<ValType, StopType, IndexType>(ctx, time_rcv, freqs_rcv, angle_snd);
+        // This will require implementing a whole different part into the simulator
+        ctx = vector_outer_product::<Value, usize, i32>(ctx, time_rcv, freqs_rcv, angle_snd);
 
         let (angle1_snd, angle1_rcv) = ctx.unbounded();
         let (angle2_snd, angle2_rcv) = ctx.unbounded();
