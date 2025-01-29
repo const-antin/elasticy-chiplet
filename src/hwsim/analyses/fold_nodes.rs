@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use plotters::prelude::*;
 
 pub fn node_usage_graph(node_timing : HashMap<usize, (u64, u64)>, filename : &str) {
     let mut output = String::new();

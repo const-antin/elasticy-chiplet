@@ -47,6 +47,12 @@ fn estimate_alu_op_area(op: &ALUOp) -> f64 {
         ALUOp::EXP_I32 => 6,
         ALUOp::MAX_I32 => 2,
         ALUOp::MIN_I32 => 2,
+        ALUOp::POW_I32 => 2,
+        ALUOp::COS_I32 => 2,
+        ALUOp::SIN_I32 => 2,
+        ALUOp::LEQ_I32 => 2,
+        ALUOp::MODULO_I32 => 2,
+        ALUOp::POW_FP32 => 2,
         ALUOp::ADD_FP32 => 4,
         ALUOp::SUB_FP32 => 4,
         ALUOp::MUL_FP32 => 5,
@@ -54,6 +60,10 @@ fn estimate_alu_op_area(op: &ALUOp) -> f64 {
         ALUOp::EXP_FP32 => 8,
         ALUOp::MAX_FP32 => 4,
         ALUOp::MIN_FP32 => 4,
+        ALUOp::COS_FP32 => 4,
+        ALUOp::SIN_FP32 => 4,
+        ALUOp::LEQ_FP32 => 4,
+        ALUOp::MODULO_FP32 => 4,
         ALUOp::ID => 0,
     };
     area as f64

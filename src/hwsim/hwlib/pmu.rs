@@ -1,7 +1,5 @@
 //! Buffstores are not real contexts, but can be used to compose more advanced constructs.
 use std::{collections::{HashMap, HashSet}, fs::File, io::{BufRead, BufReader}, sync::Arc};
-use dashmap::DashMap;
-use std::sync::LazyLock;
 
 use dam::{
     channel::ChannelID,

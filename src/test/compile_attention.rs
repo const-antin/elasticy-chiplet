@@ -58,7 +58,8 @@ mod tests {
         let (zip1_snd, zip1_rcv) = ctx.unbounded();
         graph.add_zip_node(repeat2_rcv, broadcast4_rcv, zip1_snd);
         let (map1_snd, map1_rcv) = ctx.unbounded();
-        graph.add_map_node(zip1_rcv, map1_snd, Function::<2, 1> {
+        //::<Receiver<Elem<(Value, Value), usize>>, Sender<Elem<Value, usize>>, usize>
+        graph.add_map_node::<Receiver<Elem<(Value, Value), usize>>, Sender<Elem<Value, usize>>, usize>(zip1_rcv, map1_snd, Function::<2, 1> {
             operations: vec![
                 (Operation::Mul(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
@@ -89,7 +90,7 @@ mod tests {
         let (zip2_snd, zip2_rcv) = ctx.unbounded();
         graph.add_zip_node(broadcast8_rcv, repeat3_rcv, zip2_snd);
         let (map2_snd, map2_rcv) = ctx.unbounded();
-        graph.add_map_node(zip2_rcv, map2_snd, Function::<2, 1> {
+        graph.add_map_node::<Receiver<Elem<(Value, Value), usize>>, Sender<Elem<Value, usize>>, usize>(zip2_rcv, map2_snd, Function::<2, 1> {
             operations: vec![
                 (Operation::Exp(Box::new(Operation::Sub(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))))), 0),
             ]
@@ -120,7 +121,7 @@ mod tests {
         let (zip3_snd, zip3_rcv) = ctx.unbounded();
         graph.add_zip_node(broadcast12_rcv, repeat4_rcv, zip3_snd);
         let (map3_snd, map3_rcv) = ctx.unbounded();
-        graph.add_map_node(zip3_rcv, map3_snd, Function::<2, 1> {
+        graph.add_map_node::<Receiver<Elem<(Value, Value), usize>>, Sender<Elem<Value, usize>>, usize>(zip3_rcv, map3_snd, Function::<2, 1> {
             operations: vec![
                 (Operation::Div(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
@@ -169,7 +170,7 @@ mod tests {
         let (zip4_snd, zip4_rcv) = ctx.unbounded();
         graph.add_zip_node(flatmap2_write_rcv, flatmap3_write_rcv, zip4_snd);
         let (map4_snd, map4_rcv) = ctx.unbounded();
-        graph.add_map_node(zip4_rcv, map4_snd, Function::<2, 1> {
+        graph.add_map_node::<Receiver<Elem<(Value, Value), usize>>, Sender<Elem<Value, usize>>, usize>(zip4_rcv, map4_snd, Function::<2, 1> {
             operations: vec![
                 (Operation::Mul(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
             ]
@@ -328,7 +329,7 @@ mod tests {
         const N: usize = 1024;
     
         type ValType = f64;
-        type StopType = u8;
+        // type StopType = u8;
         
         // Initialize three vectors of size N x 1
         let q: ArcArray<ValType, Ix1> = ArcArray::from_iter((0..N as u16).map(|x| x as ValType));

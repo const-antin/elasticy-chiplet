@@ -1,5 +1,7 @@
 use std::{collections::HashSet, hash::Hash};
 
+use num::pow::Pow;
+
 use crate::hwsim::scalar::Scalar;
 
 use super::pcu::PCUData;
@@ -15,8 +17,8 @@ pub enum ALUInput {
 #[derive(PartialEq, Eq, Hash, Copy, Clone, Debug)]
 #[allow(non_camel_case_types)]
 pub enum ALUOp {
-    ADD_I32, SUB_I32, MUL_I32, DIV_I32, EXP_I32, MAX_I32, MIN_I32,
-    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, EXP_FP32, MAX_FP32, MIN_FP32,
+    ADD_I32, SUB_I32, MUL_I32, DIV_I32, EXP_I32, MAX_I32, MIN_I32, POW_I32, COS_I32, SIN_I32, LEQ_I32, MODULO_I32,
+    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, EXP_FP32, MAX_FP32, MIN_FP32, POW_FP32, COS_FP32, SIN_FP32, LEQ_FP32, MODULO_FP32,
     ID
 }
 
@@ -72,6 +74,11 @@ impl ALUOp {
             Self::MAX_I32 => 1,
             Self::MIN_I32 => 1,
             Self::EXP_I32 => 8,
+            Self::POW_I32 => 8,
+            Self::COS_I32 => 8,
+            Self::SIN_I32 => 8,
+            Self::LEQ_I32 => 8,
+            Self::MODULO_I32 => 8,
             Self::ADD_FP32 => 2,
             Self::SUB_FP32 => 2,
             Self::MUL_FP32 => 3,
@@ -79,6 +86,11 @@ impl ALUOp {
             Self::MAX_FP32 => 2,
             Self::MIN_FP32 => 2,
             Self::EXP_FP32 => 8,
+            Self::POW_FP32 => 8,
+            Self::COS_FP32 => 8,
+            Self::SIN_FP32 => 8,
+            Self::LEQ_FP32 => 8,
+            Self::MODULO_FP32 => 8,
             Self::ID => 1,
         }
     }
@@ -106,6 +118,11 @@ impl ALUOp {
             (Self::EXP_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x.pow(*y as u32)),
             (Self::MAX_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(*x.max(y)),
             (Self::MIN_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(*x.min(y)),
+            (Self::POW_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x.pow(*y as u32)),
+            (Self::COS_I32, &[Scalar::I32(x), _]) => Scalar::FP32((*x as f32).cos()),
+            (Self::SIN_I32, &[Scalar::I32(x), _]) => Scalar::FP32((*x as f32).sin()),
+            (Self::LEQ_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32((x <= y) as i32),
+            (Self::MODULO_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x % y),
             (Self::ADD_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x + y),
             (Self::SUB_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x - y),
             (Self::MUL_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x * y),
@@ -113,6 +130,11 @@ impl ALUOp {
             (Self::MAX_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x.max(*y)),
             (Self::MIN_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x.min(*y)),
             (Self::EXP_FP32, &[Scalar::FP32(x)]) => Scalar::FP32(x.exp()),
+            (Self::POW_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x.pow(*y)),
+            (Self::COS_FP32, &[Scalar::FP32(x), _]) => Scalar::FP32((*x as f32).cos()),
+            (Self::SIN_FP32, &[Scalar::FP32(x), _]) => Scalar::FP32((*x as f32).sin()),
+            (Self::LEQ_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32((x <= y) as u32 as f32),
+            (Self::MODULO_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x % y),
             (Self::ID, &[x, _]) => x.clone(),
             _ => {
                 panic!("Unsupported arithmetic operation! Operation: {:?} {:?}", self, values)

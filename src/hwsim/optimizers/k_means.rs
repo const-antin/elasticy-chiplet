@@ -92,7 +92,7 @@ pub(crate) fn get_values_in_larger_cluster<T>(data: &[(f64, T)]) -> Vec<&T> {
     // Collect all usize values belonging to the larger cluster
     data.into_iter()
         .zip(clusters.iter())
-        .filter_map(|((value, label), &cluster)| {
+        .filter_map(|((_value, label), &cluster)| {
             if cluster == larger_cluster_index {
                 Some(label)
             } else {

@@ -1,7 +1,7 @@
 use std::panic;
 
 use dam::{channel::{Receiver, Sender}, context::Context, types::{DAMType, StaticallySized}, utility_contexts::BroadcastContext};
-use hop::hop::{fnblock, functions::streamify::streamify, promote, reassemble::{self, FlatReassemble}, reshape};
+use hop::hop::{fnblock, functions::streamify::streamify, promote, reassemble::{self}, reshape};
 use hop::primitives::{elem::Elem, select::SelectAdapter, tensor::Buffer};
 
 use hop::hop::{accum, bufferize, enumerate, flatmap, flatten, map, partition, repeat, scan, unzip, zip};
@@ -131,7 +131,7 @@ impl ProgramGraph {
     }
      */
 
-    pub fn add_map_node<AT: DAMType + StaticallySized, BT: DAMType + StaticallySized, ST: DAMType + StaticallySized>(
+    pub fn add_map_node<AT, BT, ST: DAMType + StaticallySized>(
             &mut self, 
             in_stream: Receiver<Elem<(Value, Value), ST>>,
             out_stream: Sender<Elem<Value, ST>>,
@@ -367,7 +367,7 @@ mod tests {
         };
     
         let _zip_node = pgm.add_zip_node(in0_rcv, in1_rcv, mid_snd);
-        let map_node = pgm.add_map_node(mid_rcv, out_snd, add);
+        let map_node = pgm.add_map_node::<(Value, Value), Value, i32>(mid_rcv, out_snd, add);
         ctx.add_child(map_node); 
     
         /*

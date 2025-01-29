@@ -137,7 +137,7 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
             Value::UInt(l) => Value::UInt((l as f64).exp() as u32),
             Value::Int(l) => Value::Int((l as f64).exp() as i32),
             Value::Float(l) => Value::Float(l.exp()),
-            _ => panic!("Unsupported value types for exp"),
+            // _ => panic!("Unsupported value types for exp"),
         }
     }
 
@@ -180,7 +180,7 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
             Value::UInt(l) => Value::UInt((l as f64).cos() as u32),
             Value::Int(l) => Value::Int((l as f64).cos() as i32),
             Value::Float(l) => Value::Float(l.cos()),
-            _ => panic!("Unsupported value types for cos"),
+            // _ => panic!("Unsupported value types for cos"),
         }
     }
 
@@ -190,7 +190,7 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
             Value::UInt(l) => Value::UInt((l as f64).sin() as u32),
             Value::Int(l) => Value::Int((l as f64).sin() as i32),
             Value::Float(l) => Value::Float(l.sin()),
-            _ => panic!("Unsupported value types for sin"),
+            // _ => panic!("Unsupported value types for sin"),
         }
     }
 
