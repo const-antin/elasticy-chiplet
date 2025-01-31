@@ -4,7 +4,7 @@ use dam::{channel::{Receiver, Sender}, context::Context, types::{DAMType, Static
 use hop::hop::{fnblock, functions::streamify::streamify, promote, reassemble::{self}, reshape};
 use hop::primitives::{elem::Elem, select::SelectAdapter, tensor::Buffer};
 
-use hop::hop::{accum, bufferize, enumerate, flatmap, flatten, map, partition, repeat, scan, unzip, zip};
+use hop::hop::{filter, accum, bufferize, enumerate, flatmap, flatten, map, partition, repeat, scan, unzip, zip};
 
 use super::{function::{Function, StaticArray, Value}, nodes::*};
 
@@ -68,6 +68,29 @@ impl ProgramGraph {
         let buf = Box::new(Bufferize::new(input.id(), output.id(), rank));
         self.nodes.push(buf);
         bufferize::Bufferize::new(input, output, rank)
+    }
+
+    pub fn add_filter_node<ST: DAMType + StaticallySized>(
+            &mut self, 
+            in_stream: Receiver<Elem<Value, ST>>,
+            out_stream: Sender<Elem<Value, ST>>,
+            filter_fn: Function<1, 1>)
+            -> filter::Filter<Value, ST, impl Fn(Value) -> i32>
+                 {
+                    self.nodes.push(Box::new(Filter::new(vec![in_stream.id()], out_stream.id(), filter_fn.get_typeless_function())));
+                    let filter_fn = move |v1: Value| {
+                        let result = filter_fn.eval(&StaticArray { data: [v1] }).data[0].clone();
+                        
+                        // Extract i32 from Value safely
+                        match result {
+                            Value::Int(i) => i,      // Use the i32 directly
+                            Value::UInt(u) => u as i32, // Convert u32 to i32
+                            Value::Float(f) => f as i32, // Convert f32 to i32
+                        }
+                    };
+
+                    let node = filter::Filter::new(in_stream, out_stream, filter_fn);
+                    node
     }
 
     pub fn add_enumerate_node(

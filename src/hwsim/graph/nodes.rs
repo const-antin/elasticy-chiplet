@@ -290,6 +290,49 @@ impl Node for FnBlock {
 }
 
 #[derive(Debug, Clone)]
+pub struct Filter {
+    pub inputs: Vec<EdgeID>,
+    pub output: EdgeID,
+    pub func: TypelessFunction,
+}
+
+impl Filter {
+    pub fn new(input: Vec<EdgeID>, output: EdgeID, func: TypelessFunction) -> Self {
+        Self { inputs: input, output, func }
+    }
+}
+
+impl Node for Filter {
+    fn accept(&self, visitor: &mut dyn NodeVisitor) {
+        visitor.visit_filter(self);
+    }
+    
+    fn as_any(&self) -> &dyn Any { 
+        self
+    }
+        
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.inputs.clone()
+    }
+    
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) {
+        let mut found = false;
+
+        self.inputs = self.inputs.iter().flat_map(|&input| {
+            if input == old_source {
+                found = true;
+                new_sources.clone()
+            } else { vec![input] }
+        }).collect();
+        assert!(found);
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Map {
     pub inputs: Vec<EdgeID>,
     pub output: EdgeID,
