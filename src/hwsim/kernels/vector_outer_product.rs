@@ -1,5 +1,5 @@
 mod tests {
-    use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{CheckerContext, GeneratorContext}};
+    use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{BroadcastContext, CheckerContext, GeneratorContext, PrinterContext}};
     use hop::primitives::{elem::Elem, tensor::Buffer};
     use crate::hwsim::{graph::{function::{Function, Operation, Value, ValueType}, nodes::{EdgeID, Node}, program_graph::ProgramGraph}, scalar::Scalar, types::ScalarVec};
 
@@ -10,7 +10,7 @@ mod tests {
 
 
     #[derive(Debug)]
-    struct VectorProductProgramIO {
+    pub struct VectorProductProgramIO {
         in_lhs_rcv: ChannelID,
         in_rhs_rcv: ChannelID,
         out_snd: ChannelID,
@@ -19,7 +19,7 @@ mod tests {
     // As specified in PyTorch documentation, outer product can be computed between two 1-D vectors
 
     // TODO types and inputs
-    fn build_vector_outer_product() -> (Vec<Box<dyn Node>>, VectorProductProgramIO) 
+    pub fn build_vector_outer_product() -> (Vec<Box<dyn Node>>, VectorProductProgramIO) 
     {
         // ====================== Shape Operation for rhs ======================
         let rhs_broadcast_dim = 1;
@@ -164,8 +164,8 @@ mod tests {
         nodes.pcus.into_iter().for_each(|n| pgm.add_child(n));
         nodes.pmus.into_iter().for_each(|n| pgm.add_child(n));
 
-        let q = ArcArray::from_iter(([1, 2, 3, 4, 5, 1 as u8]).map(|x| x as f64));
-        let k = ArcArray::from_iter(([1, 2, 3, 1 as u8]).map(|x| x as f64));
+        let q = ArcArray::from_iter(([1, 2, 3, 4, 5, 1 as usize]).map(|x| x as f64));
+        let k = ArcArray::from_iter(([1, 2, 3, 1 as usize]).map(|x| x as f64));
 
         let total_size_io = q.len() + k.len();
 
@@ -228,7 +228,7 @@ mod tests {
 
         // have to map over all instances of the pcu's start and end times, then graph them
         let start_end_pcu = crate::hwsim::hwlib::pcu::PCU_START_END_MAP.iter().map(|entry| (*entry.key(), *entry.value())).collect();
-        node_usage_graph(start_end_pcu, "evaluation_results/vector_outer_product/pcu_node_start_and_end_times.png");
+        node_usage_graph(start_end_pcu, "evaluation_results/vector_outer_product/pcu_node_start_and_end_times.txt");
         
         let start_end_pmu : HashMap<usize, (u64, u64)>= crate::hwsim::hwlib::primitive_pmu::PMU_START_END_MAP.iter().map(|entry| (*entry.key(), *entry.value())).collect();
         println!("Number of elements in start_end_pmu: {}", start_end_pmu.len());
@@ -243,15 +243,12 @@ mod tests {
         io: &VectorProductProgramIO, 
         mut receivers: HashMap<ChannelID, Receiver<ScalarVec>>, 
         pgm: &mut ProgramBuilder<'_>) {
-        type ST = u8;
-        type VT = u16;
-        type IT = u32;
 
         // let mut ctx: ProgramBuilder<'_> = ProgramBuilder::default();
 
         // ====== Generator Context ======
 
-        let q = ArcArray::from_iter(([1, 2, 3, 4, 5, 1 as u8]).map(|x| x as f64));
+        let q = ArcArray::from_iter(([1, 2, 3, 4, 5]).map(|x| x as f64));
         let tb_gen1 = || {
                 Buffer::new(q.into_dyn())
                     .to_elem_iter::<usize>()
@@ -263,9 +260,17 @@ mod tests {
                 Elem::Val(x) => ScalarVec { data: vec![Scalar::FP32(x as f32)]},
                 Elem::Stop(x) => ScalarVec { data: vec![Scalar::StopToken(x as usize)]},
             });
+
         let generator_1 = GeneratorContext::new(|| tb_gen1.into_iter(), senders.remove(&io.in_lhs_rcv).unwrap());
 
-        let k = ArcArray::from_iter(([1, 2, 3, 1 as u8]).map(|x| x as f64));
+        // let (broadcast_snd, broadcast_rcv) = pgm.unbounded();
+        // let mut brd =BroadcastContext::new(receivers.remove(&io.out_snd).unwrap());
+        // brd.add_target(broadcast_snd);
+        // // brd.add_target(snd2);
+        // pgm.add_child(brd);
+        // pgm.add_child(PrinterContext::new(broadcast_rcv));
+
+        let k = ArcArray::from_iter(([1, 2, 3]).map(|x| x as f64));
         let tb_gen2 = || {
                 Buffer::new(k.into_dyn())
                     .to_elem_iter::<usize>()
@@ -279,23 +284,13 @@ mod tests {
             });
         let generator_2 = GeneratorContext::new(|| tb_gen2.into_iter(), senders.remove(&io.in_rhs_rcv).unwrap());
         
-        // let generator_1 = GeneratorContext::new(
-        //     || elem_vec![VT; ST; 1, 2, 3, 4, 5, S(1)].into_iter(),
-        //     senders.remove(&io.in_rcv_1).unwrap(),
-        //     // in1_snd,
-        // );
-        // let generator_2 = GeneratorContext::new(
-        //     || elem_vec![VT; ST; 1, 2, 3, S(1)].into_iter(),
-        //     in2_snd,
-        // );
-
-        // let (linear_snd, linear_rcv) = ctx.unbounded();
+        // Not sure how to make this pass the test but it is working!
         let c = ArcArray::from_iter(([ 
-                    1, 2, 3, 1 as u8,
-                    2, 4, 6, 1 as u8,
-                    3, 6, 9, 1 as u8,
-                    4, 8, 12, 1 as u8,
-                    5, 10, 15, 1 as u8, 2 as u8]).map(|x| x as f64));
+                    1, 2, 3, 1 as usize,
+                    2, 4, 6, 1 as usize,
+                    3, 6, 9, 1 as usize, 
+                    4, 8, 12, 1 as usize, 
+                    5, 10, 15, 1 as usize, 2 as usize]).map(|x| x as f64));
         let tb_check = || {
             Buffer::new(c.into_dyn())
                 .to_elem_iter::<usize>()
@@ -308,18 +303,6 @@ mod tests {
                 Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
             });
         let checker = CheckerContext::new(|| tb_check.into_iter(), receivers.remove(&io.out_snd).unwrap());
-        // let checker = CheckerContext::new(
-        //     || {
-        //         elem_vec![VT; ST; 
-        //             1, 2, 3, S(1),
-        //             2, 4, 6, S(1),
-        //             3, 6, 9, S(1),
-        //             4, 8, 12, S(1),
-        //             5, 10, 15, S(1), S(2)]
-        //         .into_iter()
-        //     },
-        //     linear_rcv,
-        // );
     
         pgm.add_child(generator_1);
         pgm.add_child(generator_2);

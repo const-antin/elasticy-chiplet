@@ -413,6 +413,23 @@ impl NodeVisitor for Lowered {
                         _ => panic!("We don't support this operation yet")
                     }
                 },
+                Operation::Negate(i1) => {
+                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
+
+                    let out = allocator.aquire_register();
+
+                    match t1 {
+                        ValueType::Int => {
+                            aluops.push((ALUOp::NEGATE_I32, vec![r1], out));
+                            (ValueType::Int, out)
+                        },
+                        ValueType::Float => {
+                            aluops.push((ALUOp::NEGATE_FP32, vec![r1], out));
+                            (ValueType::Float, out)
+                        },
+                        _ => panic!("We don't support this operation yet")
+                    }
+                },
                 Operation::Sin(i1) => {
                     let (t1, r1) = build_aluops(*i1, aluops, allocator);
 

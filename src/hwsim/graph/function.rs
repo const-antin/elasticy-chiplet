@@ -92,6 +92,7 @@ pub enum Operation {
     Pow(Box<Operation>, Box<Operation>),
     Cos(Box<Operation>),
     Sin(Box<Operation>),
+    Negate(Box<Operation>),
     Leq(Box<Operation>, Box<Operation>),
     Modulo(Box<Operation>, Box<Operation>),
     Exp(Box<Operation>),
@@ -184,6 +185,16 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
         }
     }
 
+    pub fn negate(&self, x: &[Value; N_INPUTS], l: &Operation) -> Value {
+        let l = self.get_value(x, l);
+        match l {
+            Value::UInt(l) => Value::UInt(-(l as i32) as u32),
+            Value::Int(l) => Value::Int(-l as i32),
+            Value::Float(l) => Value::Float(-l),
+            // _ => panic!("Unsupported value types for negate"),
+        }
+    }
+
     pub fn sin(&self, x: &[Value; N_INPUTS], l: &Operation) -> Value {
         let l = self.get_value(x, l);
         match l {
@@ -253,6 +264,7 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
             Operation::Pow(l, r) => self.pow(&x, &l, &r),
             Operation::Leq(l, r) => self.leq(&x, &l, &r),
             Operation::Cos(l) => self.cos(&x, &l),
+            Operation::Negate(l) => self.negate(&x, &l),
             Operation::Sin(l) => self.sin(&x, &l),
             Operation::Modulo(l, r) => self.modulo(&x, &l, &r),
             Operation::Exp(l) => self.exp(&x, &l),

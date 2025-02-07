@@ -1,13 +1,13 @@
 // #[cfg(test)]
 // mod tests {
 //     use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{ApproxCheckerContext, GeneratorContext}};
-//     use hop::primitives::{elem::Elem, select::IndexN, tensor::Buffer};
-//     use crate::hwsim::{graph::function::{Function, Operation, Value, ValueType}, kernels::rope};
+//     use hop::primitives::{elem::Elem, tensor::Buffer};
+//     use crate::hwsim::graph::function::{self, Function, Operation, Value, ValueType};
 //     use crate::hwsim::graph::{nodes::{EdgeID, Node}, program_graph::ProgramGraph};
 
 //     use crate::hwsim::{analyses::{self, hardware_metrics::{get_max_io_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline, fold_nodes::node_usage_graph}, dot::{graph_dot, hw_dot}, optimizers::k_means::get_values_in_larger_cluster, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap, throughput_ilses::ThroughputIsles}, scalar::Scalar, types::ScalarVec};
 //     use core::{f32, f64};
-//     use ndarray::{ArcArray, ArrayBase, Axis, Dim, Ix1, Ix2, Ix3, OwnedArcRepr};
+//     use ndarray::{ArcArray, ArrayBase, Dim, Ix3, OwnedArcRepr};
 //     use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
 
 // // TODO: Is this correct??
@@ -75,15 +75,22 @@
 //         let (scan_q_snd, scan_q_rcv) = ctx.unbounded();
 //         // let fold = Function::new(|_, y: IndexN<1>| IndexN::new([Some((y[0].unwrap() + 1) % 2)]));
 //         // let init_accum = Function::new(|| IndexN::new([Some(1)]));
+//         // ctx.add_child(scan::Scan::new(
+//         //     shape_ref1_q_rcv,
+//         //     scan_q_snd,
+//         //     |_, y: IndexN<1>| IndexN::new([Some((y[0].unwrap() + 1) % 2)]),
+//         //     || IndexN::new([Some(1)]),
+//         //     1,
+//         // ));
 //         graph.add_scan_node(
 //             shape_ref1_q_rcv, 
 //             scan_q_snd, 
-//             Function::<1, 1> {
+//             Function::<2, 1> {
 //                 operations: vec![
 //                     (
 //                         Operation::Modulo(
 //                             Box::new(Operation::Add(
-//                                 Box::new(Operation::Variable(0, ValueType::Int)),
+//                                 Box::new(Operation::Variable(1, ValueType::Int)),
 //                                 Box::new(Operation::Constant(Value::Int(1))),
 //                             )),
 //                             Box::new(Operation::Constant(Value::Int(2))),
@@ -91,7 +98,7 @@
 //                         0,
 //                     ),
 //                 ],
-//             },
+//             }, 
 //             Function::<0, 1> {
 //                 operations: vec![
 //                     (
@@ -108,16 +115,25 @@
 
 //         let (one_q_snd, one_q_rcv) = ctx.unbounded();
 //         let (zero_q_snd, zero_q_rcv) = ctx.unbounded();
-//         graph.add_flat_partition_node(shape_ref2_q_rcv, scan1_q_rcv, vec![zero_q_snd, one_q_snd], 0.into());
+//         graph.add_flat_partition_node(shape_ref2_q_rcv, scan1_q_rcv, vec![zero_q_snd, one_q_snd], 0_usize);
 
 //         let (minus_q_snd, minus_q_rcv) = ctx.unbounded();
-//         graph.add_map_node(one_q_rcv, minus_q_snd, |x| -x);
+//         // |x| -x
+//         graph.add_map_node2(
+//             one_q_rcv, 
+//             minus_q_snd, 
+//             Function::<1, 1> {
+//                 operations: vec![
+//                     (Operation::Negate(Box::new(Operation::Variable(0, ValueType::Float))), 0),
+//                 ],
+//             });
+
 
 //         let (edited_q_snd, edited_q_rcv) = ctx.unbounded();
-//         graph.add_reassemble_node(vec![minus_q_rcv, zero_q_rcv], scan2_q_rcv, edited_q_snd, 0.into());
+//         graph.add_reassemble_node(vec![minus_q_rcv, zero_q_rcv], scan2_q_rcv, edited_q_snd, 0_usize);
 
 //         let (final_q_snd, final_q_rcv) = ctx.unbounded();
-//         graph.add_flatten_node(edited_q_rcv, final_q_snd, vec![1.into()]);
+//         graph.add_flatten_node(edited_q_rcv, final_q_snd, vec![1_usize]);
 
 //         let (copy_k_snd, copy_k_rcv) = ctx.unbounded();
 //         let (shape_ref_k1_snd, shape_ref_k1_rcv) = ctx.unbounded();
@@ -128,7 +144,7 @@
 //         graph.add_scan_node(
 //             shape_ref_k1_rcv, 
 //             scan_k_snd, 
-//             Function::<1, 1> {
+//             Function::<2, 1> {
 //                 operations: vec![
 //                     (
 //                         Operation::Modulo(
@@ -158,30 +174,39 @@
 
 //         let (one_k_snd, one_k_rcv) = ctx.unbounded();
 //         let (zero_k_snd, zero_k_rcv) = ctx.unbounded();
-//         graph.add_flat_partition_node(shape_ref_k2_rcv, scan1_k_rcv, vec![zero_k_snd, one_k_snd], 0.into());
+//         graph.add_flat_partition_node(shape_ref_k2_rcv, scan1_k_rcv, vec![zero_k_snd, one_k_snd], 0_usize);
 
 //         let (minus_k_snd, minus_k_rcv) = ctx.unbounded();
-//         graph.add_map_node(one_k_rcv, minus_k_snd, |x| -x);
+//         graph.add_map_node2(one_k_rcv, minus_k_snd, 
+//             Function::<1, 1> {
+//                 operations: vec![
+//                     (Operation::Negate(Box::new(Operation::Variable(0, ValueType::Float))), 0),
+//                 ],
+//             });
         
 //         let (edited_k_snd, edited_k_rcv) = ctx.unbounded();
 //         graph.add_reassemble_node(
 //             vec![minus_k_rcv, zero_k_rcv],
 //             scan2_k_rcv,
 //             edited_k_snd,
-//             0.into());
+//             0_usize);
 
 //         let (final_k_snd, final_k_rcv) = ctx.unbounded();
-//         graph.add_flatten_node(edited_k_rcv, final_k_snd, vec![1.into()]);
+//         graph.add_flatten_node(edited_k_rcv, final_k_snd, vec![1_usize]);
 
 //         // operations on theta and angles
 //         let (range_snd, range_rcv) = ctx.unbounded(); // range from 0 to dim step by 2
 //         // TODO: how do i add range macro to graph?
-//         graph.add_range_macro(range_macro!(head_dim, range_snd, Value, usize, 2));
+//         ctx.add_child(range_macro!(head_dim, range_snd, Value, usize, 2));
+//         // graph.add_range_macro(range_macro!(head_dim, range_snd, Value, usize, 2));
+
+//         let (range_snd_zip, range_rcv_zip) = ctx.unbounded(); // range from 0 to dim step by 2
+//         // graph.add_zip_node(in_stream1, in_stream2, out_stream);
 
 //         let (freqs_snd, freqs_rcv) = ctx.unbounded();
-//         graph.add_map_node(range_rcv, 
+//         graph.add_map_node2(range_rcv, 
 //             freqs_snd, 
-//             Function::<2, 1> {
+//             Function::<1, 1> {
 //                 operations: vec![
 //                     (Operation::Div(
 //                         Box::new(Operation::Variable(0, ValueType::Float)),
@@ -198,40 +223,86 @@
 //         );
 
 //         let (time_snd, time_rcv) = ctx.unbounded(); // range from 0 to seq_len
-//         graph.add_range_macro(range_macro!(seq_len, time_snd, Value, usize));
+//         ctx.add_child(range_macro!(seq_len, time_snd, Value, usize, 2));
+//         // graph.add_range_macro(range_macro!(seq_len, time_snd, Value, usize));
 
 //         // Outer Product (output = seq_len x head_dim / 2)
 //         let (angle_snd, angle_rcv) = ctx.unbounded();
-//         // TODO: What the heck do i do here
-//         // This will require implementing a whole different part into the simulator
-//         ctx = vector_outer_product::<Value, usize, i32>(ctx, time_rcv, freqs_rcv, angle_snd);
+
+//         // Horrible coding style but I think ill just copy paste in the code for vector_outer_product
+//         // ctx = vector_outer_product(ctx, time_rcv, freqs_rcv, angle_snd);
+
+//         let (bufferize_rhs_snd, bufferize_rhs_rcv) = ctx.unbounded();
+//         graph.add_bufferize_node(freqs_rcv, bufferize_rhs_snd, 1);
+
+//         let (lhs_as_ref_snd, lhs_as_ref_rcv) = ctx.unbounded();
+//         let (lhs_as_data_snd, lhs_as_data_rcv) = ctx.unbounded();
+//         graph.add_broadcast_node(time_rcv, vec![lhs_as_ref_snd, lhs_as_data_snd]);
+
+//         // Repeat & Streamify rhs
+//         let (repeated_rhs_snd, repeated_rhs_rcv) = ctx.unbounded();
+//         graph.add_repeat_ref_node(bufferize_rhs_rcv, lhs_as_ref_rcv, repeated_rhs_snd);
+
+//         let (rhs_to_broadcast_snd, rhs_to_broadcast_rcv) = ctx.unbounded();
+
+//         graph.add_streamify_node(repeated_rhs_rcv, rhs_to_broadcast_snd);
+
+//         let (rhs_as_ref_snd, rhs_as_ref_rcv) = ctx.unbounded();
+//         let (rhs_as_data_snd, rhs_as_data_rcv) = ctx.unbounded();
+
+//         graph.add_broadcast_node(rhs_to_broadcast_rcv, vec![rhs_as_ref_snd, rhs_as_data_snd]);
+
+//         let (lhs_compute_snd, lhs_compute_rcv) = ctx.unbounded();
+//         graph.add_repeat_ref_node(lhs_as_data_rcv, rhs_as_ref_rcv, lhs_compute_snd);
+
+//         // ====== Zip ======
+//         let (zip_snd, zip_rcv) = ctx.unbounded();
+//         graph.add_zip_node(lhs_compute_rcv, rhs_as_data_rcv, zip_snd);
+
+//         // ====== Map ======
+//         graph.add_map_node::<Receiver<Elem<(Value, Value), usize>>, Sender<Elem<Value, usize>>, usize>(zip_rcv, angle_snd, 
+//             Function::<2, 1> {
+//             operations: vec![
+//                 (Operation::Mul(Box::new(Operation::Variable(0, ValueType::Float)), Box::new(Operation::Variable(1, ValueType::Float))), 0),
+//             ]
+//         });
 
 //         let (angle1_snd, angle1_rcv) = ctx.unbounded();
 //         let (angle2_snd, angle2_rcv) = ctx.unbounded();
 //         graph.add_broadcast_node(angle_rcv, vec![angle1_snd, angle2_snd]);
 
 //         let (cos_snd, cos_rcv) = ctx.unbounded();
-//         graph.add_map_node(angle1_rcv, cos_snd, |x| x.cos());
+//         graph.add_map_node2(angle1_rcv, cos_snd, 
+//             Function::<1, 1> {
+//                 operations: vec![
+//                     (Operation::Cos(Box::new(Operation::Variable(0, ValueType::Float))), 0),
+//                 ],
+//             });
 
 //         let (sin_snd, sin_rcv) = ctx.unbounded();
-//         graph.add_map_node(angle2_rcv, sin_snd, |x| x.sin());
+//         graph.add_map_node2(angle2_rcv, sin_snd, 
+//             Function::<1, 1> {
+//                 operations: vec![
+//                     (Operation::Sin(Box::new(Operation::Variable(0, ValueType::Float))), 0),
+//                 ],
+//             });
 
 //         // repeat columns of cos and sin by 2
 
 //         let (rep_cos_snd, rep_cos_rcv) = ctx.unbounded();
 //         //TODO: add_repeat_static_node doesn't exist
-//         graph.add_repeat_static_node(cos_rcv, 2, rep_cos_snd);
+//         graph.add_repeat_static_node::<function::Value, usize, Value>(cos_rcv, 2, rep_cos_snd);
 
 //         let (rep_sin_snd, rep_sin_rcv) = ctx.unbounded();
-//         graph.add_repeat_static_node(sin_rcv, 2, rep_sin_snd);
+//         graph.add_repeat_static_node::<function::Value, usize, Value>(sin_rcv, 2, rep_sin_snd);
 
 //         // flatten repeat output to get original dims (seq_len x head_dim)
 
 //         let (flat_cos_snd, flat_cos_rcv) = ctx.unbounded();
-//         graph.add_flatten_node(rep_cos_rcv, flat_cos_snd, vec![1.into()]);
+//         graph.add_flatten_node(rep_cos_rcv, flat_cos_snd, vec![1_usize]);
 
 //         let (flat_sin_snd, flat_sin_rcv) = ctx.unbounded();
-//         graph.add_flatten_node(rep_sin_rcv, flat_sin_snd, vec![1.into()]);
+//         graph.add_flatten_node(rep_sin_rcv, flat_sin_snd, vec![1_usize]);
 
 //         // go from 1 2 S(1) 3 4 S(2) (T = 2, head_dim = 2, we want h = 2) to 1 2 S(1) 1 2 S(2) 3 4 S(1) 3 4 S(3)
 
@@ -244,10 +315,10 @@
 //         graph.add_broadcast_node(buff_cos_rcv, vec![buff_cos_q_snd, buff_cos_k_snd]);
 
 //         let (fixdim_cos_q_snd, fixdim_cos_q_rcv) = ctx.unbounded();
-//         graph.add_repeat_static_node(buff_cos_q_rcv, num_heads, fixdim_cos_q_snd);
+//         graph.add_repeat_static_node::<hop::primitives::tensor::Buffer<function::Value>, usize, Value>(buff_cos_q_rcv, num_heads, fixdim_cos_q_snd);
 
 //         let (fixdim_cos_k_snd, fixdim_cos_k_rcv) = ctx.unbounded();
-//         graph.add_repeat_static_node(buff_cos_k_rcv, num_heads_kv, fixdim_cos_k_snd);
+//         graph.add_repeat_static_node::<hop::primitives::tensor::Buffer<function::Value>, usize, Value>(buff_cos_k_rcv, num_heads_kv, fixdim_cos_k_snd);
 
 //         // SIN - bufferize, broadcast and repeat by number of heads for q and k respectively
 //         let (buff_sin_snd, buff_sin_rcv) = ctx.unbounded();
@@ -258,89 +329,100 @@
 //         graph.add_broadcast_node(buff_sin_rcv, vec![buff_sin_q_snd, buff_sin_k_snd]);
 
 //         let (fixdim_sin_q_snd, fixdim_sin_q_rcv) = ctx.unbounded();
-//         graph.add_repeat_static_node(buff_sin_q_rcv, num_heads, fixdim_sin_q_snd);
+//         graph.add_repeat_static_node::<hop::primitives::tensor::Buffer<function::Value>, usize, Value>(buff_sin_q_rcv, num_heads, fixdim_sin_q_snd);
 
 //         let (fixdim_sin_k_snd, fixdim_sin_k_rcv) = ctx.unbounded();
-//         graph.add_repeat_static_node(buff_sin_k_rcv, num_heads_kv, fixdim_sin_k_snd);
+//         graph.add_repeat_static_node::<hop::primitives::tensor::Buffer<function::Value>, usize, Value>(buff_sin_k_rcv, num_heads_kv, fixdim_sin_k_snd);
 
 //         // streamify all four cos and sin streams
 
 //         // ====== Flatmap Cos Q ======
 //         let (flatmap_cos_q_snd, flatmap_cos_q_rcv) = ctx.unbounded();
-//         let (to_fnblock1_snd, to_fnblock1_rcv) = ctx.unbounded();
-//         let (to_promote1_snd, to_promote1_rcv) = ctx.unbounded();
-//         let (to_footer1_snd, to_footer1_rcv) = ctx.unbounded();
-//         graph.add_flat_map_node(
-//             fixdim_cos_q_rcv, 
-//             to_fnblock1_snd, 
-//             to_footer1_rcv, 
-//             flatmap_cos_q_snd, 
-//             3.try_into()
-//                 .unwrap_or_else(|_| panic!("Error converting usize back into StopType!"))
-//         );
+//         // let (to_fnblock1_snd, to_fnblock1_rcv) = ctx.unbounded();
+//         // let (to_promote1_snd, to_promote1_rcv) = ctx.unbounded();
+//         // let (to_footer1_snd, to_footer1_rcv) = ctx.unbounded();
 
-//         //TODO: add_fn_block doesn't exist
-//         graph.add_fn_block(to_fnblock1_rcv, to_promote1_snd, |x| (functions::streamify::streamify(x)), 1.try_into().unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+//         graph.add_streamify_node(fixdim_cos_q_rcv, flatmap_cos_q_snd);
+//         // graph.add_flat_map_node(
+//         //     fixdim_cos_q_rcv, 
+//         //     to_fnblock1_snd, 
+//         //     to_footer1_rcv, 
+//         //     flatmap_cos_q_snd, 
+//         //     3.try_into()
+//         //         .unwrap_or_else(|_| panic!("Error converting usize back into StopType!"))
+//         // );
 
-//         graph.add_promote_node(to_promote1_rcv, to_footer1_snd, 2.try_into()
-//                 .unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+//         // //TODO: add_fn_block doesn't exist
+//         // //flatmap followed by fn_block with streamify followed by promote is all just streamify
+//         // graph.add_fn_block(to_fnblock1_rcv, to_promote1_snd, |x| (functions::streamify::streamify(x)), 1.try_into().unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+
+//         // graph.add_promote_node(to_promote1_rcv, to_footer1_snd, 2.try_into()
+//         //         .unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
 
 //         // ====== Flatmap Cos K ======
 //         let (flatmap_cos_k_snd, flatmap_cos_k_rcv) = ctx.unbounded();
-//         let (to_fnblock2_snd, to_fnblock2_rcv) = ctx.unbounded();
-//         let (to_promote2_snd, to_promote2_rcv) = ctx.unbounded();
-//         let (to_footer2_snd, to_footer2_rcv) = ctx.unbounded();
-//         graph.add_flat_map_node(
-//             fixdim_cos_k_rcv, 
-//             to_fnblock2_snd, 
-//             to_footer2_rcv, 
-//             flatmap_cos_k_snd, 
-//             3.try_into()
-//                 .unwrap_or_else(|_| panic!("Error converting usize back into StopType!"))
-//         );
+//         // let (to_fnblock2_snd, to_fnblock2_rcv) = ctx.unbounded();
+//         // let (to_promote2_snd, to_promote2_rcv) = ctx.unbounded();
+//         // let (to_footer2_snd, to_footer2_rcv) = ctx.unbounded();
 
-//         graph.add_fn_block(to_fnblock2_rcv, to_promote2_snd, |x| (functions::streamify::streamify(x)), 1.try_into().unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+//         graph.add_streamify_node(fixdim_cos_k_rcv, flatmap_cos_k_snd);
 
-//         graph.add_promote_node(to_promote2_rcv, to_footer2_snd, 2.try_into()
-//                 .unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+//         // graph.add_flat_map_node(
+//         //     fixdim_cos_k_rcv, 
+//         //     to_fnblock2_snd, 
+//         //     to_footer2_rcv, 
+//         //     flatmap_cos_k_snd, 
+//         //     3.try_into()
+//         //         .unwrap_or_else(|_| panic!("Error converting usize back into StopType!"))
+//         // );
+
+//         // graph.add_fn_block(to_fnblock2_rcv, to_promote2_snd, |x| (functions::streamify::streamify(x)), 1.try_into().unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+
+//         // graph.add_promote_node(to_promote2_rcv, to_footer2_snd, 2.try_into()
+//         //         .unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
 
 //         // ====== Flatmap Sin Q ======
 //         let (flatmap_sin_q_snd, flatmap_sin_q_rcv) = ctx.unbounded();
-//         let (to_fnblock3_snd, to_fnblock3_rcv) = ctx.unbounded();
-//         let (to_promote3_snd, to_promote3_rcv) = ctx.unbounded();
-//         let (to_footer3_snd, to_footer3_rcv) = ctx.unbounded();
-//         graph.add_flat_map_node(
-//             fixdim_sin_q_rcv, 
-//             to_fnblock3_snd, 
-//             to_footer3_rcv, 
-//             flatmap_sin_q_snd, 
-//             3.try_into()
-//                 .unwrap_or_else(|_| panic!("Error converting usize back into StopType!"))
-//         );
+//         // let (to_fnblock3_snd, to_fnblock3_rcv) = ctx.unbounded();
+//         // let (to_promote3_snd, to_promote3_rcv) = ctx.unbounded();
+//         // let (to_footer3_snd, to_footer3_rcv) = ctx.unbounded();
 
-//         graph.add_fn_block(to_fnblock3_rcv, to_promote3_snd, |x| (functions::streamify::streamify(x)), 1.try_into().unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+//         graph.add_streamify_node(fixdim_sin_q_rcv, flatmap_sin_q_snd);
+//         // graph.add_flat_map_node(
+//         //     fixdim_sin_q_rcv, 
+//         //     to_fnblock3_snd, 
+//         //     to_footer3_rcv, 
+//         //     flatmap_sin_q_snd, 
+//         //     3.try_into()
+//         //         .unwrap_or_else(|_| panic!("Error converting usize back into StopType!"))
+//         // );
 
-//         graph.add_promote_node(to_promote3_rcv, to_footer3_snd, 2.try_into()
-//                 .unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+//         // graph.add_fn_block(to_fnblock3_rcv, to_promote3_snd, |x| (functions::streamify::streamify(x)), 1.try_into().unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+
+//         // graph.add_promote_node(to_promote3_rcv, to_footer3_snd, 2.try_into()
+//         //         .unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
 
 //         // ====== Flatmap Sin K ======
 //         let (flatmap_sin_k_snd, flatmap_sin_k_rcv) = ctx.unbounded();
-//         let (to_fnblock4_snd, to_fnblock4_rcv) = ctx.unbounded();
-//         let (to_promote4_snd, to_promote4_rcv) = ctx.unbounded();
-//         let (to_footer4_snd, to_footer4_rcv) = ctx.unbounded();
-//         graph.add_flat_map_node(
-//             fixdim_sin_k_rcv, 
-//             to_fnblock4_snd, 
-//             to_footer4_rcv, 
-//             flatmap_sin_k_snd, 
-//             3.try_into()
-//                 .unwrap_or_else(|_| panic!("Error converting usize back into StopType!"))
-//         );
+//         // let (to_fnblock4_snd, to_fnblock4_rcv) = ctx.unbounded();
+//         // let (to_promote4_snd, to_promote4_rcv) = ctx.unbounded();
+//         // let (to_footer4_snd, to_footer4_rcv) = ctx.unbounded();
 
-//         graph.add_fn_block(to_fnblock4_rcv, to_promote4_snd, |x| (functions::streamify::streamify(x)), 1.try_into().unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+//         graph.add_streamify_node(fixdim_sin_k_rcv, flatmap_sin_k_snd);
 
-//         graph.add_promote_node(to_promote4_rcv, to_footer4_snd, 2.try_into()
-//                 .unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+//         // graph.add_flat_map_node(
+//         //     fixdim_sin_k_rcv, 
+//         //     to_fnblock4_snd, 
+//         //     to_footer4_rcv, 
+//         //     flatmap_sin_k_snd, 
+//         //     3.try_into()
+//         //         .unwrap_or_else(|_| panic!("Error converting usize back into StopType!"))
+//         // );
+
+//         // graph.add_fn_block(to_fnblock4_rcv, to_promote4_snd, |x| (functions::streamify::streamify(x)), 1.try_into().unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
+
+//         // graph.add_promote_node(to_promote4_rcv, to_footer4_snd, 2.try_into()
+//         //         .unwrap_or_else(|_| panic!("Error converting usize back into StopType!")));
 
 //         // zip, zip, zip, map or zip, map, zip, map, zip, map
 
@@ -350,30 +432,52 @@
 //         let (zip_q2_snd, zip_q2_rcv) = ctx.unbounded();
 //         graph.add_zip_node(flatmap_sin_q_rcv, final_q_rcv, zip_q2_snd);
 
+//         let (out_q1_snd, out_q1_rcv) = ctx.unbounded();
+//         graph.add_map_node(
+//             zip_q1_rcv,
+//             out_q1_snd,
+//             Function::<2, 1> {
+//                 operations: vec![
+//                     (Operation::Mul(
+//                             Box::new(Operation::Variable(0, ValueType::Float)),
+//                             Box::new(Operation::Variable(1, ValueType::Float)),
+//                         ), 0),
+//                 ],
+//             },
+//         );
+
+//         let (out_q2_snd, out_q2_rcv) = ctx.unbounded();
+//         graph.add_map_node(
+//             zip_q2_rcv,
+//             out_q2_snd,
+//             Function::<2, 1> {
+//                 operations: vec![
+//                     (Operation::Mul(
+//                             Box::new(Operation::Variable(0, ValueType::Float)),
+//                             Box::new(Operation::Variable(1, ValueType::Float)),
+//                         ), 0),
+//                 ],
+//             },
+//         );
+
 //         let (zip_q3_snd, zip_q3_rcv) = ctx.unbounded();
-//         graph.add_zip_node(zip_q1_rcv, zip_q2_rcv, zip_q3_snd);
+//         graph.add_zip_node(out_q1_rcv, out_q2_rcv, zip_q3_snd);
 
-//         let (out_q_snd, out_q) = ctx.unbounded();
-//         let (out_k_snd, out_k) = ctx.unbounded();
-
+//         let (out_q_snd, out_q) = ctx.unbounded();   
 //         graph.add_map_node(
 //             zip_q3_rcv,
 //             out_q_snd,
 //             Function::<2, 1> {
 //                 operations: vec![
 //                     (Operation::Add(
-//                         Box::new(Operation::Mul(
 //                             Box::new(Operation::Variable(0, ValueType::Float)),
 //                             Box::new(Operation::Variable(1, ValueType::Float)),
-//                         )),
-//                         Box::new(Operation::Mul(
-//                             Box::new(Operation::Variable(2, ValueType::Float)),
-//                             Box::new(Operation::Variable(3, ValueType::Float)),
-//                         )),
-//                     ), 0),
+//                         ), 0),
 //                 ],
 //             },
 //         );
+
+//         // second zip map zip map zip map pair
 
 //         let (zip_k1_snd, zip_k1_rcv) = ctx.unbounded();
 //         graph.add_zip_node(flatmap_cos_k_rcv, copy_k_rcv, zip_k1_snd);
@@ -381,24 +485,47 @@
 //         let (zip_k2_snd, zip_k2_rcv) = ctx.unbounded();
 //         graph.add_zip_node(flatmap_sin_k_rcv, final_k_rcv, zip_k2_snd);
 
-//         let (zip_k3_snd, zip_k3_rcv) = ctx.unbounded();
-//         graph.add_zip_node(zip_k1_rcv, zip_k2_rcv, zip_k3_snd);
+//         let (out_k1_snd, out_k1_rcv) = ctx.unbounded();
+//         graph.add_map_node(
+//             zip_k1_rcv,
+//             out_k1_snd,
+//             Function::<2, 1> {
+//                 operations: vec![
+//                     (Operation::Mul(
+//                             Box::new(Operation::Variable(0, ValueType::Float)),
+//                             Box::new(Operation::Variable(1, ValueType::Float)),
+//                         ), 0),
+//                 ],
+//             },
+//         );
 
+//         let (out_k2_snd, out_k2_rcv) = ctx.unbounded();
+//         graph.add_map_node(
+//             zip_k2_rcv,
+//             out_k2_snd,
+//             Function::<2, 1> {
+//                 operations: vec![
+//                     (Operation::Mul(
+//                             Box::new(Operation::Variable(0, ValueType::Float)),
+//                             Box::new(Operation::Variable(1, ValueType::Float)),
+//                         ), 0),
+//                 ],
+//             },
+//         );
+
+//         let (zip_k3_snd, zip_k3_rcv) = ctx.unbounded();
+//         graph.add_zip_node(out_k1_rcv, out_k2_rcv, zip_k3_snd);
+
+//         let (out_k_snd, out_k) = ctx.unbounded();
 //         graph.add_map_node(
 //             zip_k3_rcv,
 //             out_k_snd,
 //             Function::<2, 1> {
 //                 operations: vec![
 //                     (Operation::Add(
-//                         Box::new(Operation::Mul(
 //                             Box::new(Operation::Variable(0, ValueType::Float)),
 //                             Box::new(Operation::Variable(1, ValueType::Float)),
-//                         )),
-//                         Box::new(Operation::Mul(
-//                             Box::new(Operation::Variable(2, ValueType::Float)),
-//                             Box::new(Operation::Variable(3, ValueType::Float)),
-//                         )),
-//                     ), 0),
+//                         ), 0),
 //                 ],
 //             },
 //         );
@@ -599,8 +726,8 @@
 //         type StopType = u8;
 //         type IndexType = i32;
 
-//         let (in_q_snd, in_q_rcv) = pgm.unbounded();
-//         let (in_k_snd, in_k_rcv) = pgm.unbounded();
+//         // let (in_q_snd, in_q_rcv) = pgm.unbounded();
+//         // let (in_k_snd, in_k_rcv) = pgm.unbounded();
 
 //         let tb_gen1 = || {
 //             Buffer::new(q.into_dyn())
@@ -610,14 +737,21 @@
 //         };
 
 //         let tb_gen2 = || {
-//             Buffer::new(q.into_dyn())
+//             Buffer::new(k.into_dyn())
 //                     .to_elem_iter::<StopType>()
 //                     .collect::<Vec<_>>()
 //                     .into_iter()
 //         };
 
-//         let tb_check = || {
-//             Buffer::new(gold.into_dyn())
+//         let tb_check1 = || {
+//             Buffer::new(gold_q.into_dyn())
+//                 .to_elem_iter::<usize>()
+//                 .collect::<Vec<_>>()
+//                 .into_iter()
+//         };
+
+//         let tb_check2 = || {
+//             Buffer::new(gold_k.into_dyn())
 //                 .to_elem_iter::<usize>()
 //                 .collect::<Vec<_>>()
 //                 .into_iter()
@@ -635,16 +769,22 @@
 //                 Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
 //             });
 
-//         let tb_check = tb_check().map(|x| 
+//         let tb_check1 = tb_check1().map(|x| 
 //             match x {
 //                 Elem::Val(x) => ScalarVec {data: vec![Scalar::FP32(x as f32)] },
 //                 Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
 //             });
 
-//         let generator_1 = GeneratorContext::new(|| tb_gen1.into_iter(), senders.remove(&io.q_rcv).unwrap());
-//         let generator_2 = GeneratorContext::new(|| tb_gen2.into_iter(), senders.remove(&io.k_rcv).unwrap());
+//         let tb_check2 = tb_check2().map(|x| 
+//             match x {
+//                 Elem::Val(x) => ScalarVec {data: vec![Scalar::FP32(x as f32)] },
+//                 Elem::Stop(x) => ScalarVec {data: vec![Scalar::StopToken(x as usize)] },
+//             });
 
-//         let checker = ApproxCheckerContext::new(|| tb_check.into_iter(), receivers.remove(&io.out_snd).unwrap(), |x, y| {
+//         let generator_1 = GeneratorContext::new(|| tb_gen1.into_iter(), senders.remove(&io.q_rcv_id).unwrap());
+//         let generator_2 = GeneratorContext::new(|| tb_gen2.into_iter(), senders.remove(&io.k_rcv_id).unwrap());
+
+//         let checker1 = ApproxCheckerContext::new(|| tb_check1.into_iter(), receivers.remove(&io.out_q_snd_id).unwrap(), |x, y| {
 //             let x = x.data[0];
 //             let y = y.data[0];
     
@@ -655,46 +795,52 @@
 //             }
 //         });
 
-//         let (out_q_snd, out_q_rcv) = pgm.unbounded();
-//         let (out_k_snd, out_k_rcv) = pgm.unbounded();
-//         pgm = rope::rope::<ValType, StopType, IndexType>(
-//             ctx, in_q_rcv, in_k_rcv, out_q_snd, out_k_snd, 4, 2, 4, 2, 100000.0,
-//         );
+//         let checker2 = ApproxCheckerContext::new(|| tb_check2.into_iter(), receivers.remove(&io.out_k_snd_id).unwrap(), |x, y| {
+//             let x = x.data[0];
+//             let y = y.data[0];
+    
+//             match (x, y) {
+//                 (Scalar::FP32(x), Scalar::FP32(y)) => (x-y).abs() < 0.0001,
+//                 (Scalar::StopToken(x), Scalar::StopToken(y)) => x == y,
+//                 _ => panic!("Unexpected: {:?} {:?}", x, y)
+//             }
+//         });
 
-//         // Checker Func 1
-//         pgm.add_child(ApproxCheckerContext::new(
-//             || {
-//                 Buffer::new(gold_q.into_dyn())
-//                     .to_elem_iter::<StopType>()
-//                     .collect::<Vec<_>>()
-//                     .into_iter()
-//             },
-//             out_q_rcv,
-//             checker,
-//         ));
+//         pgm.add_child(generator_1);
+//         pgm.add_child(generator_2);
+//         pgm.add_child(checker1);
+//         pgm.add_child(checker2);
 
-//         // Checker Func 2
-//         ctx.add_child(ApproxCheckerContext::new(
-//             || {
-//                 Buffer::new(gold_k.into_dyn())
-//                     .to_elem_iter::<StopType>()
-//                     .collect::<Vec<_>>()
-//                     .into_iter()
-//             },
-//             out_k_rcv,
-//             checker,
-//         ));
+//         // let (out_q_snd, out_q_rcv) = pgm.unbounded();
+//         // let (out_k_snd, out_k_rcv) = pgm.unbounded();
+//         // pgm = rope::rope::<ValType, StopType, IndexType>(
+//         //     ctx, in_q_rcv, in_k_rcv, out_q_snd, out_k_snd, 4, 2, 4, 2, 100000.0,
+//         // );
 
-//         let initialized = ctx.initialize(Default::default()).unwrap();
-//         println!("{}", initialized.to_dot_string());
-//         // return;
+//         // // Checker Func 1
+//         // let checker1 = ApproxCheckerContext::new(
+//         //     || {
+//         //         Buffer::new(gold_q.into_dyn())
+//         //             .to_elem_iter::<StopType>()
+//         //             .collect::<Vec<_>>()
+//         //             .into_iter()
+//         //     },
+//         //     out_q_rcv,
+//         //     checker,
+//         // );
 
-//         let summary = initialized.run(Default::default());
-//         dbg!(summary.elapsed_cycles());
-//         #[cfg(feature = "dot")]
-//         {
-//             println!("{}", summary.to_dot_string());
-//         }
+//         // // Checker Func 2
+//         // let checker2 = ApproxCheckerContext::new(
+//         //     || {
+//         //         Buffer::new(gold_k.into_dyn())
+//         //             .to_elem_iter::<StopType>()
+//         //             .collect::<Vec<_>>()
+//         //             .into_iter()
+//         //     },
+//         //     out_k_rcv,
+//         //     checker,
+//         // );
+
 //     }
     
 //     #[test]

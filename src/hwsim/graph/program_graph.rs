@@ -169,6 +169,21 @@ impl ProgramGraph {
                     node
     }
 
+    pub fn add_map_node2<AT, BT, ST: DAMType + StaticallySized>(
+            &mut self, 
+            in_stream: Receiver<Elem<Value, ST>>,
+            out_stream: Sender<Elem<Value, ST>>,
+            map_fn: Function<1, 1>)
+            -> map::Map<Value, Value, ST, impl Fn(Value) -> Value>
+                 {
+                    self.nodes.push(Box::new(Map::new(vec![in_stream.id()], out_stream.id(), map_fn.get_typeless_function())));
+
+                    let map_fn = move |v1 | map_fn.eval(&StaticArray { data: [v1] }).data[0].clone();
+
+                    let node = map::Map::new(in_stream, out_stream, map_fn);
+                    node
+    }
+
     pub fn add_flat_partition_node<AT: DAMType, SELT: DAMType, ST: DAMType + Into<usize>>(
         &mut self,
         in_stream: Receiver<Elem<AT, ST>>,
@@ -282,19 +297,21 @@ impl ProgramGraph {
         reshape::Reshape::new(in_stream, out_stream, split_dims, chunk_sizes, pad_val);
     }
 
-    pub fn add_scan_node<InputType: DAMType, OutputType: DAMType, StopType: DAMType, const FOLD_IN: usize, const FOLD_OUT: usize, const INIT_IN: usize, const INIT_OUT: usize>(
+    pub fn add_scan_node<InputType: DAMType, OutputType: DAMType, StopType: DAMType + TryFrom<usize> + Into<usize>, const FOLD_IN: usize, const FOLD_OUT: usize, const INIT_IN: usize, const INIT_OUT: usize>(
         &mut self,
-        input: Receiver<Elem<InputType, StopType>>,
-        output: Sender<Elem<OutputType, StopType>>,
-        fold: Function<FOLD_IN, FOLD_OUT>,
-        init_accum: Function<INIT_IN, INIT_OUT>,
+        input: Receiver<Elem<Value, StopType>>,
+        output: Sender<Elem<Value, StopType>>,
+        fold: Function<2, FOLD_OUT>,
+        init_accum: Function<0, INIT_OUT>,
         rank: usize
-    ) -> scan::Scan<InputType, OutputType, StopType, Function<FOLD_IN, FOLD_OUT>, Function<INIT_IN, INIT_OUT>>
-    where
-        scan::Scan<InputType, OutputType, StopType, Function<FOLD_IN, FOLD_OUT>, Function<INIT_IN, INIT_OUT>>: Context,
+    ) -> scan::Scan<Value, Value, StopType, impl Fn(Value, Value) -> Value, impl Fn() -> Value>
     {
         self.nodes.push(Box::new(Scan::new(input.id(), output.id(), fold.get_typeless_function(), init_accum.get_typeless_function(), rank)));
-        scan::Scan::new(input, output, fold, init_accum, rank)
+
+        let fold_fn = move |v1, v2 | fold.eval(&StaticArray { data: [v1, v2] }).data[0].clone();
+        let init_fn = move | | init_accum.eval(&StaticArray { data: [] }).data[0].clone();
+
+        scan::Scan::new(input, output, fold_fn, init_fn, rank)
     }
 
     pub fn add_streamify_node<ST: DAMType + TryFrom<usize> + TryInto<usize> + StaticallySized>(
