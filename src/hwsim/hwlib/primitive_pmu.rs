@@ -114,8 +114,9 @@ impl PrimitivePMU {
                 time: self.time.tick() + 1,
                 data: (ScalarVec { data: vec![Scalar::Ref(self.rt_data.last_segment_start)]})
             }).unwrap();
+        // TODO something is wrong with indexing here - might be fixed now
         self.rt_data.end_of_segment.insert(self.rt_data.last_segment_start, self.rt_data.current_storage_idx);
-        self.rt_data.last_segment_start = self.rt_data.current_storage_idx;
+        self.rt_data.last_segment_start = self.rt_data.current_storage_idx + 1;
     }
 
     fn data_available<T: DAMType>(&self, r: &Receiver<T>) -> Result<bool, ()> {
@@ -177,7 +178,7 @@ impl Context for PrimitivePMU {
             }
 
             let mut request_received = false;
-            self.rt_data.data_request.iter().enumerate().for_each(|(i, r)| {
+            for (i, r) in self.rt_data.data_request.iter().enumerate() {
                 if self.data_available(r).is_ok_and(|x| x) {
                     let request = r.dequeue(&self.time).unwrap().data;
                     assert!(request.data.len() == 1);
@@ -200,6 +201,12 @@ impl Context for PrimitivePMU {
                                     data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token); self.hw_config.output_simd] }
                                 }).unwrap();
                             self.time.incr_cycles(1);
+
+                            // This makes it so that after data is read it's marked as deallocated
+                            // How could we have persistent storage? How do we know when data will be needed again?
+                            // for j in idx..*self.rt_data.end_of_segment.get(&idx).unwrap() {
+                            //     self.rt_data.storage[j] = Scalar::Empty;
+                            // }
                         }
                         Scalar::StopToken(usize) => {
                             self.rt_data.data_send[i].enqueue(&self.time, 
@@ -213,7 +220,7 @@ impl Context for PrimitivePMU {
                     };
                     request_received = true;
                 }
-            });
+            };
             if request_received {continue;}
 
             // Close Token Sender if Input is closed
@@ -221,6 +228,7 @@ impl Context for PrimitivePMU {
             if let dam::channel::PeekResult::Closed = self.rt_data.input_data.peek() {
                 self.rt_data.token_output = None;
                 input_closed = true;
+                
             }
 
             // Return if everything is closed 
@@ -240,6 +248,7 @@ impl Context for PrimitivePMU {
                 pcu::CHANNEL_MAP.lock().unwrap().insert(self.rt_data.input_data.id(), d_in_reads);
                 for (id, reads) in request_reads.iter() {
                     pcu::CHANNEL_MAP.lock().unwrap().insert(*id, *reads);
+                    // print!("At all_closed, {id}, {reads}\n");
                 }
                 return;
             }
