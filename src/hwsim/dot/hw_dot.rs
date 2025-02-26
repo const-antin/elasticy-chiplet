@@ -4,6 +4,8 @@ use dam::channel::ChannelID;
 
 use crate::hwsim::hwlib::pcu;
 use crate::hwsim::hwlib::primitive_pmu::PrimitivePMU;
+// use crate::hwsim::hwlib::primitive_pmu::PrimitivePMU;
+// use crate::hwsim::hwlib::vpmu::VPMU;
 
 pub struct DotGenerator {
     channel_id_to_output: HashMap<ChannelID, usize>,

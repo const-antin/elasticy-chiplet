@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::hwsim::hwlib::{primitive_pmu, pcu, stage::StageHwOp};
+use crate::hwsim::hwlib::{pcu, primitive_pmu, stage::StageHwOp};
 
 pub fn get_max_flops_per_cycle (pcus: &[pcu::PCU]) -> usize {
     pcus.iter().map(|pcu| {

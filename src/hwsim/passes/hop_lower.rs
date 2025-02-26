@@ -14,6 +14,7 @@ use crate::hwsim::hwlib::{pcu, stage};
 use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
 
+//use super::super::hwlib::vpmu::{self, VPMU, PrimitivePMUHwConfig};
 use super::super::hwlib::primitive_pmu::{self, PrimitivePMU, PrimitivePMUHwConfig};
 use super::super::types::ScalarVec;
 

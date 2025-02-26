@@ -116,7 +116,7 @@ impl PrimitivePMU {
             }).unwrap();
         // TODO something is wrong with indexing here - might be fixed now
         self.rt_data.end_of_segment.insert(self.rt_data.last_segment_start, self.rt_data.current_storage_idx);
-        self.rt_data.last_segment_start = self.rt_data.current_storage_idx + 1;
+        self.rt_data.last_segment_start = self.rt_data.current_storage_idx;
     }
 
     fn data_available<T: DAMType>(&self, r: &Receiver<T>) -> Result<bool, ()> {
@@ -178,7 +178,7 @@ impl Context for PrimitivePMU {
             }
 
             let mut request_received = false;
-            for (i, r) in self.rt_data.data_request.iter().enumerate() {
+            self.rt_data.data_request.iter().enumerate().for_each(|(i, r)| {
                 if self.data_available(r).is_ok_and(|x| x) {
                     let request = r.dequeue(&self.time).unwrap().data;
                     assert!(request.data.len() == 1);
@@ -220,7 +220,7 @@ impl Context for PrimitivePMU {
                     };
                     request_received = true;
                 }
-            };
+            });
             if request_received {continue;}
 
             // Close Token Sender if Input is closed

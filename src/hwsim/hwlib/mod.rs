@@ -6,3 +6,7 @@ pub mod pmu;
 pub mod primitive_pmu;
 pub mod stage;
 pub mod switch;
+pub mod vpmu;
+pub mod ppmu;
+pub mod ppmu_test;
+pub mod memory_sim;
