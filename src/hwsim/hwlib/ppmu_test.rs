@@ -358,5 +358,171 @@ mod tests {
         
     }
 
+    #[test]
+    fn test_deallocate_3x3() {
+        let mut memory_sim = MemorySimulator::new(3); // 3x3
+        let mut test_vec = Vec::new();
+        test_vec.push(Scalar::I32(17));
+        test_vec.push(Scalar::I32(23));
+        test_vec.push(Scalar::I32(1));
+        test_vec.push(Scalar::I32(9));
+        test_vec.push(Scalar::I32(8));
+        test_vec.push(Scalar::I32(2));
+        test_vec.push(Scalar::I32(17));
+        test_vec.push(Scalar::I32(23));
+        test_vec.push(Scalar::I32(1));
+        test_vec.push(Scalar::I32(9));
+        test_vec.push(Scalar::I32(8));
+        test_vec.push(Scalar::I32(2));
+        test_vec.push(Scalar::I32(17));
+        test_vec.push(Scalar::I32(23));
+        test_vec.push(Scalar::I32(1));
+        test_vec.push(Scalar::I32(9));
+        test_vec.push(Scalar::I32(8));
+        test_vec.push(Scalar::I32(2));
+        test_vec.push(Scalar::I32(17));
+        test_vec.push(Scalar::I32(23));
+        test_vec.push(Scalar::I32(1));
+        test_vec.push(Scalar::I32(9));
+        test_vec.push(Scalar::I32(8));
+        test_vec.push(Scalar::I32(2));
+        test_vec.push(Scalar::I32(17));
+        test_vec.push(Scalar::I32(23));
+        test_vec.push(Scalar::I32(1));
+        test_vec.push(Scalar::I32(9));
+        test_vec.push(Scalar::I32(8));
+        test_vec.push(Scalar::I32(2));
+        test_vec.push(Scalar::I32(17));
+        test_vec.push(Scalar::I32(23));
+
+        let scalarvec = ScalarVec {
+            data: test_vec,
+        };
+        let stored_location_0_1 = memory_sim.store((0, 1), scalarvec.clone());
+
+        // leaves 1 frame open in (1, 0), but doesn't finish filling up all frames
+        let mut test_vec_1_0 = Vec::new();
+        for _ in 0..(((FRAME_COUNT - 1) * FRAME_SIZE) - 1) {
+            test_vec_1_0.push(Scalar::I32(8));
+        }
+        let scalarvec_1_0 = ScalarVec {
+            data: test_vec_1_0,
+        };
+        let stored_location_1_0 = memory_sim.store((1, 0), scalarvec_1_0.clone());
+
+        // leaves 1 frame open in (1, 2), but doesn't finish filling up all frames
+        let mut test_vec_1_2 = Vec::new();
+        for _ in 0..(((FRAME_COUNT - 1) * FRAME_SIZE) - 1) {
+            test_vec_1_2.push(Scalar::I32(17));
+        }
+        let scalarvec_1_2 = ScalarVec {
+            data: test_vec_1_2,
+        };
+        let stored_location_1_2 = memory_sim.store((1, 2), scalarvec_1_2.clone());
+
+        // now fill in the middle (1, 1)
+        // (0, 1) is full
+        // (1, 0) has 1 frame
+        // (1, 2) has 1 frame
+        // (2, 1) has 8 frames
+        // next thing to be filled in is (0, 0)
+
+        let mut test_vec_1_1 = Vec::new();
+        // 32 fills in (1, 1), 32 to fill up (2, 1), 8 to fill in both (1, 0) and (1, 2), 13 to fill in 4 frames of (0, 0)
+        for _ in 0..(32 + 32 + 4 + 4 + 13) {
+            test_vec_1_1.push(Scalar::I32(13));
+        }
+        let scalarvec_1_1 = ScalarVec {
+            data: test_vec_1_1,
+        };
+        let stored_location_1_1 = memory_sim.store((1, 1), scalarvec_1_1.clone());
+
+        // now fill in the bottom right (2, 2)
+        // (0, 1) is full
+        // (1, 0) is full
+        // (1, 2) is full
+        // (2, 1) is full
+        // (1, 1) is full
+        // (0, 0) has 4 frames
+
+        let mut test_vec_2_2 = Vec::new();
+        // 32 fills in (2, 2), 4 to fill in 2 frames of (0, 2)
+        for _ in 0..(32 + 5) {
+            test_vec_2_2.push(Scalar::I32(13));
+        }
+        let scalarvec_2_2 = ScalarVec {
+            data: test_vec_2_2,
+        };
+        let stored_location_2_2 = memory_sim.store((2, 2), scalarvec_2_2.clone());
+
+
+        // at this point 
+        // (2, 2) is full
+        // (0, 1) is full
+        // (1, 0) is full
+        // (1, 2) is full
+        // (2, 1) is full
+        // (1, 1) is full
+        // (0, 0) has 4 free frames
+        // (2, 0) has 6 free frames
+
+        // Start to deallocate, check that things are filled as appropriate
+
+        // deallocate everything rooted at (1, 2)
+        memory_sim.deallocate(stored_location_1_2);
+        for i in 0..7 {
+            assert_eq!(memory_sim.ppmus.get(&(1, 2)).unwrap().frame_bitmap.get(i), false);
+        }
+        assert_eq!(memory_sim.ppmus.get(&(1, 2)).unwrap().frame_bitmap.get(7), true);
+
+        // deallocate everything rooted at (1, 1)
+        // 32 fills in (1, 1), 32 to fill up (2, 1), 8 to fill in both (1, 0) and (1, 2), 13 to fill in 4 frames of (0, 0)
+        memory_sim.deallocate(stored_location_1_1);
+        // check (1, 1)
+        for i in 0..8 {
+            assert_eq!(memory_sim.ppmus.get(&(1, 1)).unwrap().frame_bitmap.get(i), false);
+            assert_eq!(memory_sim.ppmus.get(&(2, 1)).unwrap().frame_bitmap.get(i), false);
+        }
+        // check (1, 0) and (1, 2)
+        for i in 0..7 {
+            assert_eq!(memory_sim.ppmus.get(&(1, 0)).unwrap().frame_bitmap.get(i), true);
+            assert_eq!(memory_sim.ppmus.get(&(1, 2)).unwrap().frame_bitmap.get(i), false);
+        }
+        assert_eq!(memory_sim.ppmus.get(&(1, 0)).unwrap().frame_bitmap.get(7), false);
+        assert_eq!(memory_sim.ppmus.get(&(1, 2)).unwrap().frame_bitmap.get(7), false);
+        // check (0, 0)
+        for i in 0..8 {
+            assert_eq!(memory_sim.ppmus.get(&(0, 0)).unwrap().frame_bitmap.get(i), false);
+        }
+
+        // deallocate (0, 1)
+        memory_sim.deallocate(stored_location_0_1);
+        for i in 0..8 {
+            assert_eq!(memory_sim.ppmus.get(&(0, 1)).unwrap().frame_bitmap.get(i), false);
+        }
+
+        // deallocate (2, 2)
+        memory_sim.deallocate(stored_location_2_2);
+        for i in 0..8 {
+            assert_eq!(memory_sim.ppmus.get(&(2, 2)).unwrap().frame_bitmap.get(i), false);
+            assert_eq!(memory_sim.ppmus.get(&(2, 0)).unwrap().frame_bitmap.get(i), false);
+        }
+
+        // deallocate (1, 0), everything should be deallocated
+        memory_sim.deallocate(stored_location_1_0);
+        for x in 0..3 {
+            for y in 0..3 {
+                for i in 0..8 {
+                    assert_eq!(memory_sim.ppmus.get(&(x, y)).unwrap().frame_bitmap.get(i), false);
+                }
+            }
+        }
+        
+
+
+    }
+
+
+
 
 }

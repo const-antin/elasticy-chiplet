@@ -19,10 +19,6 @@ pub const MEMORY_SIZE: usize = 32; // Smaller for testing
 pub const FRAME_SIZE: usize = 4; // Small for testing
 pub const FRAME_COUNT: usize = MEMORY_SIZE / FRAME_SIZE; // 32 / 4 = 8 frames
 
-// pub PPMUs: Vec<PPMU> = Vec::new();
-
-// static PPMU_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
 #[derive(Debug)]
 pub struct Frame {
     pub id: usize, // Unique ID for the frame
@@ -34,15 +30,9 @@ pub struct Frame {
 pub struct PPMU {
     pub frame_bitmap: Bitmap, // bitmap of frames used in this PPMU
     pub frames: [Frame; FRAME_COUNT], // frames contained in this PPMU
-
-    // in simulation, we will have a memory sim wrapper, just so we don't
-    // deal with rust's borrowing rules
-    pub neighbors: Vec<PPMU>, // neighbors of this PPMU - will need to change to channels
-        // neighbors won't matter, this will be done in memory_sim
     
     pub x_id: usize, // x and y coordinates of the PPMU
     pub y_id: usize,
-    // pub id: usize, // probably don't need this but it's a relic of old code
 }
 
 
@@ -56,9 +46,6 @@ impl PPMU {
         Self {
             frame_bitmap: Bitmap::new(FRAME_COUNT),
             frames,
-            neighbors: Vec::new(), // TODO: How does this get instantiated? Potentially pass it in
-            // context_info: Default::default(),
-            // id: PPMU_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             x_id, 
             y_id,
         }
@@ -74,6 +61,13 @@ impl PPMU {
         target_frame.data[target_frame.bits_in_frame] = data;
         target_frame.bits_in_frame += 1;
         self.frame_bitmap.set(frame_id);
+    }
+
+    pub fn deallocate(&mut self, frame_id: usize) {
+        let target_frame = &mut self.frames[frame_id];
+        target_frame.bits_in_frame = 0;
+        target_frame.data = [Scalar::I32(0); FRAME_SIZE]; // not strictly necessary but good for privacy
+        self.frame_bitmap.clear(frame_id);
     }
 
 }

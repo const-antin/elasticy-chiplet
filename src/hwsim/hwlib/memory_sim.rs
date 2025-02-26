@@ -1,3 +1,17 @@
+
+
+/// TO DO
+/// - deallocate data (pretend for now we know how many times it's read)
+/// - simulate timing
+/// - hook up with actual test cases and bufferize
+///     - will need to add grid layout to pcus
+///     - will need to write a more real vpmu
+///     - will need to check cfg for #times each bufferize is read
+///     - probably lots of other necessities
+
+
+
+
 // use core::time;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -129,5 +143,14 @@ impl MemorySimulator {
             data: output_vec,
         };
         return output;
+    }
+
+    // takes in a vector of ((ppmu_x, ppmu_y), frame_id) tuples to be deallocated
+    pub fn deallocate(&mut self, deallocate_indices: Vec<((usize, usize), usize)>) {
+        for (ppmu_id, frame_id) in deallocate_indices {
+            let ppmu = self.ppmus.get_mut(&ppmu_id).expect("PPMU ID should exist");
+            ppmu.deallocate(frame_id);
+        }
+        return;
     }
 }
