@@ -9,3 +9,4 @@ pub mod split_config;
 pub mod storage_scalar;
 pub mod utils;
 pub mod bitmap;
+pub mod CONFIG;

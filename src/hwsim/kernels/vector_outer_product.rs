@@ -1,5 +1,6 @@
 mod tests {
-    use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{BroadcastContext, CheckerContext, GeneratorContext, PrinterContext}};
+    // use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{BroadcastContext, CheckerContext, GeneratorContext, PrinterContext}};
+    use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{CheckerContext, GeneratorContext}};
     use hop::primitives::{elem::Elem, tensor::Buffer};
     use crate::hwsim::{graph::{function::{Function, Operation, Value, ValueType}, nodes::{EdgeID, Node}, program_graph::ProgramGraph}, scalar::Scalar, types::ScalarVec};
 

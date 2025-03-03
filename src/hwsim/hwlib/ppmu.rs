@@ -11,13 +11,9 @@ use super::pmu_utils::bitmap::Bitmap;
 //use std::{collections::HashMap, sync::atomic::AtomicUsize};
 
 // static PMU_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
+use super::pmu_utils::CONFIG::{FRAME_COUNT, FRAME_SIZE};
 
 
-// TODO: Frames sizes are arbitrary for testing for now
-// TODO: maybe update? default assume that we can only store 4 byte chunks of memory
-pub const MEMORY_SIZE: usize = 32; // Smaller for testing
-pub const FRAME_SIZE: usize = 4; // Small for testing
-pub const FRAME_COUNT: usize = MEMORY_SIZE / FRAME_SIZE; // 32 / 4 = 8 frames
 
 #[derive(Debug)]
 pub struct Frame {
