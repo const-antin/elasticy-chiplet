@@ -10,3 +10,4 @@ pub mod vpmu;
 pub mod ppmu;
 pub mod ppmu_test;
 pub mod memory_sim;
+pub mod ppmu2;

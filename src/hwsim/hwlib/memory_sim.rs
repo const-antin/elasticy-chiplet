@@ -3,6 +3,7 @@
 /// TO DO
 /// 
 /// - think about stop tokens
+/// - bandwidth simulation***
 /// 
 /// - Write vpmu wrapper - should be the only interface available to a user
 ///     - maybe each pcu has a vpmu? How do they access a mut memory sim?
@@ -26,9 +27,6 @@
 ///     - take the first one? Maybe not worth it
 ///     - wait for every response
 ///     - requester should send their (id, request_time), if a node receives a request multiple times from the same id it ignores them
-/// - additionally, how do nodes retrieve data from other nodes
-///     - how do they know where they are, how to request data from them?
-///     - presumably do something related to (x, y) indices
 
 
 
@@ -71,6 +69,7 @@ impl MemorySimulator {
      pub fn new(n: usize) -> Self {
         let mut ppmus = HashMap::new();
         let mut neighbors = HashMap::new();
+        // let mut channels: 
 
         // Create PPMUs with assigned grid-based IDs
         // ppmus at i * n + j will have (j, i) as their grid-based ID

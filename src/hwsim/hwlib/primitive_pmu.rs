@@ -74,6 +74,7 @@ impl PrimitivePMU {
         token_output: Sender<ScalarVec>,
         data_request: Vec<Receiver<ScalarVec>>,
         data_send: Vec<Sender<ScalarVec>>) -> PrimitivePMU {
+        assert!(data_send.len() <= hw_config.num_outputs);
 
         let pmu = PrimitivePMU {
             rt_data: PrimitivePMURtData {
@@ -114,7 +115,6 @@ impl PrimitivePMU {
                 time: self.time.tick() + 1,
                 data: (ScalarVec { data: vec![Scalar::Ref(self.rt_data.last_segment_start)]})
             }).unwrap();
-        // TODO something is wrong with indexing here - might be fixed now
         self.rt_data.end_of_segment.insert(self.rt_data.last_segment_start, self.rt_data.current_storage_idx);
         self.rt_data.last_segment_start = self.rt_data.current_storage_idx;
     }
@@ -202,11 +202,6 @@ impl Context for PrimitivePMU {
                                 }).unwrap();
                             self.time.incr_cycles(1);
 
-                            // This makes it so that after data is read it's marked as deallocated
-                            // How could we have persistent storage? How do we know when data will be needed again?
-                            // for j in idx..*self.rt_data.end_of_segment.get(&idx).unwrap() {
-                            //     self.rt_data.storage[j] = Scalar::Empty;
-                            // }
                         }
                         Scalar::StopToken(usize) => {
                             self.rt_data.data_send[i].enqueue(&self.time, 
@@ -228,7 +223,6 @@ impl Context for PrimitivePMU {
             if let dam::channel::PeekResult::Closed = self.rt_data.input_data.peek() {
                 self.rt_data.token_output = None;
                 input_closed = true;
-                
             }
 
             // Return if everything is closed 
@@ -312,6 +306,6 @@ mod tests {
         .unwrap()
         .run(RunOptions::default());
 
-        executed.elapsed_cycles().unwrap();
+        println!("{}", executed.elapsed_cycles().unwrap());
     }
 }
