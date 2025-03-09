@@ -45,7 +45,7 @@ use super::ppmu::PPMU;
 // use dam::structures::TimeManager;
 // use hop::primitives::elem; // ChannelID? 
 use super::super::types::ScalarVec;
-use super::pmu_utils::CONFIG::{NETWORK_LATENCY, FRAME_LOAD_LATENCY};
+use super::pmu_utils::config::{NETWORK_LATENCY, FRAME_LOAD_LATENCY};
 
 
 // Given an nxn grid of pcus / pmus

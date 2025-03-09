@@ -11,7 +11,7 @@ use super::pmu_utils::bitmap::Bitmap;
 //use std::{collections::HashMap, sync::atomic::AtomicUsize};
 
 // static PMU_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
-use super::pmu_utils::CONFIG::{FRAME_COUNT, FRAME_SIZE};
+use super::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE};
 
 
 

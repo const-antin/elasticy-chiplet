@@ -1,16 +1,8 @@
-use std::{collections::HashMap, sync::atomic::AtomicUsize};
-
-/// TODO:
-/// 1) Virtual PMU abstraction - not actually a separate class with channels but an owner of the ppmu?
-///    This can't be right, how do I then assign neighbors?
-///    I think this is still right to do
-
-
-
+use std::collections::HashMap;
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
 use super::pmu_utils::bitmap::Bitmap;
-use super::pmu_utils::CONFIG::{FRAME_COUNT, FRAME_SIZE};
+use super::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE};
 use crate::hwsim::{scalar::Scalar, types::ScalarVec};
 use rand::Rng;
 
@@ -26,12 +18,11 @@ pub struct PPMURtData {
     pub frame_bitmap: Bitmap, // bitmap of frames used in this PPMU
     pub frames: [Frame; FRAME_COUNT], // frames contained in this PPMU
 
-    // pub input_data_from_pcu: Receiver<ScalarVec>,
-    pub input_data_from_pmu: Vec<Receiver<ScalarVec>>,
-    // pub data_request_from_pcu: Vec<Receiver<ScalarVec>>,
-    pub data_request_from_pmu: Vec<Receiver<ScalarVec>>,
-    // pub data_send_to_pcu: Vec<Sender<ScalarVec>>,
-    pub data_send_to_pmu: Vec<Sender<ScalarVec>>,
+    pub send_data_to_pmu: Vec<Sender<ScalarVec>>,
+    pub receive_data_from_pmu: Vec<Receiver<ScalarVec>>,
+
+    pub send_data_request_to_pmu: Vec<Sender<ScalarVec>>,
+    pub receive_data_request_from_pmu: Vec<Receiver<ScalarVec>>,
 
     // requesting free space channels
     pub receive_free_space_request: Vec<Receiver<ScalarVec>>,  // receive request for free space
@@ -42,8 +33,6 @@ pub struct PPMURtData {
     // storing what requests have already been seen
     // (request x, request y, time stamp)
     pub already_seen: Vec<(usize, usize, usize)>, // TODO: cap size, throw error if it runs out
-
-    // pub storage_location_output: Option<Sender<ScalarVec>>,
 
     // channels for deallocation
     pub send_deallocation_request: Vec<Sender<ScalarVec>>,
@@ -94,9 +83,12 @@ impl VPMU {
     pub fn new(
         // ppmu initialization stuff
         hw_config: PPMUHwConfig, 
-        input_data_from_pmu: Vec<Receiver<ScalarVec>>, 
-        data_request_from_pmu: Vec<Receiver<ScalarVec>>,
-        data_send_to_pmu: Vec<Sender<ScalarVec>>, 
+
+        send_data_to_pmu: Vec<Sender<ScalarVec>>,
+        receive_data_from_pmu: Vec<Receiver<ScalarVec>>,
+
+        send_data_request_to_pmu: Vec<Sender<ScalarVec>>,
+        receive_data_request_from_pmu: Vec<Receiver<ScalarVec>>,
 
         receive_free_space_request: Vec<Receiver<ScalarVec>>,
         send_free_space_response: Vec<Sender<ScalarVec>>,
@@ -142,19 +134,21 @@ impl VPMU {
                 frame_bitmap: Bitmap::new(FRAME_COUNT),
                 frames,
 
-                // input_data_from_pcu,
-                input_data_from_pmu,
-                // storage_location_output: Some(storage_location_output),
-                // data_request_from_pcu,
-                data_request_from_pmu,
-                // data_send_to_pcu,
-                data_send_to_pmu,
+                send_data_to_pmu,
+                receive_data_from_pmu,
+
+                send_data_request_to_pmu,
+                receive_data_request_from_pmu,
+
+                send_free_space_request,
                 receive_free_space_request,
+
                 send_free_space_response,
+                receive_free_space_response,
+
                 receive_deallocation_request, 
                 send_deallocation_request,
-                send_free_space_request,
-                receive_free_space_response,
+
                 already_seen: Vec::new(),
             },
             x_id, 
@@ -173,11 +167,10 @@ impl VPMU {
 
         // attach senders and receivers of PPMU
 
-        vpmu.ppmu.rt_data.input_data_from_pmu.iter().for_each(|r| r.attach_receiver(&vpmu));
-
-        vpmu.ppmu.rt_data.data_request_from_pmu.iter().for_each(|r| r.attach_receiver(&vpmu));
-
-        vpmu.ppmu.rt_data.data_send_to_pmu.iter().for_each(|s| s.attach_sender(&vpmu));
+        vpmu.ppmu.rt_data.receive_data_from_pmu.iter().for_each(|r| r.attach_receiver(&vpmu));
+        vpmu.ppmu.rt_data.receive_data_request_from_pmu.iter().for_each(|r| r.attach_receiver(&vpmu));
+        vpmu.ppmu.rt_data.send_data_to_pmu.iter().for_each(|s| s.attach_sender(&vpmu));
+        vpmu.ppmu.rt_data.send_data_request_to_pmu.iter().for_each(|s| s.attach_sender(&vpmu));
         
         vpmu.ppmu.rt_data.receive_free_space_request.iter().for_each(|r| r.attach_receiver(&vpmu));
         vpmu.ppmu.rt_data.send_free_space_response.iter().for_each(|s| s.attach_sender(&vpmu));
@@ -279,6 +272,8 @@ impl Context for VPMU {
                                         self.ppmu.rt_data.frame_bitmap.set(f);
 
                                         self.rt_data.storage_locations.push((x, y, f));
+                                    } else {
+                                        panic!("Out of on-chip storage");
                                     }
                                 }
                             },
@@ -357,6 +352,8 @@ impl Context for VPMU {
                     });
 
             if all_closed {
+                // TODO: Deallocate all data from pmus
+                // no ppmu should actually close, but for now it's ok that they do
                 return;
             }
             
@@ -379,8 +376,154 @@ mod tests {
 
     use super::*;
 
+     #[test]
+    fn test_2_pmus() {
+
+        let mut pgb = ProgramBuilder::default();
+
+        let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+        let (token_output, token_input) = pgb.unbounded();
+        let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+        let (send_data_to_pmu0, receive_data_from_pmu1) = pgb.unbounded();
+        let (send_data_to_pmu1, receive_data_from_pmu0) = pgb.unbounded();
+
+        let (send_data_request_to_pmu1, receive_data_request_from_pmu0) = pgb.unbounded();
+        let (send_data_request_to_pmu0, receive_data_request_from_pmu1) = pgb.unbounded();
+
+        let (send_free_space_request_to_pmu1, receive_free_space_request_from_pmu0) = pgb.unbounded();
+        let (send_free_space_request_to_pmu0, receive_free_space_request_from_pmu1) = pgb.unbounded();
+
+        let (send_free_space_response_to_pmu1, receive_free_space_response_from_pmu0) = pgb.unbounded();
+        let (send_free_space_response_to_pmu0, receive_free_space_response_from_pmu1) = pgb.unbounded();
+
+        let (send_deallocation_request_to_pmu1, receive_deallocation_request_from_pmu0) = pgb.unbounded();
+        let (send_deallocation_request_to_pmu0, receive_deallocation_request_from_pmu1) = pgb.unbounded();
+
+        let (input_data_send1, input_data_from_pcu1) = pgb.unbounded();
+        let (token_output1, token_input1) = pgb.unbounded();
+        let (data_send_to_pcu1, checker_input1) = pgb.unbounded();
+
+        let gen = GeneratorContext::new(
+            || 
+            {0..10}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            .chain({0..10}.map(|x| ScalarVec{ data: vec![Scalar::I32(x)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
+            , input_data_send);
+
+        let check = CheckerContext::new(
+            || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            .chain((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , checker_input);
+        
+        let hw_config = PPMUHwConfig {
+            input_simd: 1,
+            output_simd: 1,
+            max_num_outputs: 1,
+        };
+
+        let rt_config = VPMURtConfig { stop_token: 1 };
+
+        let vmu00 = VPMU::new(
+            // PPMU stuff
+            hw_config,  
+            vec![send_data_to_pmu1],
+            vec![receive_data_from_pmu1],
+            vec![send_data_request_to_pmu1],
+            vec![receive_data_request_from_pmu1],
+            vec![receive_free_space_request_from_pmu1],
+            vec![send_free_space_response_to_pmu1],
+            vec![send_free_space_request_to_pmu1],
+            vec![receive_free_space_response_from_pmu1],
+            vec![receive_deallocation_request_from_pmu1],
+            vec![send_deallocation_request_to_pmu1],
+            0, 
+            0,
+
+            // VPMU stuff
+            1,  // Not sure if this is necessary, i can check when all the token input
+                                              // channels are closed that this should also be closed
+            input_data_from_pcu,
+            token_output, 
+            vec![token_input],
+            vec![data_send_to_pcu],
+            rt_config,
+
+        );
+
+        let gen1 = GeneratorContext::new(
+            || 
+            {0..10}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            .chain({0..10}.map(|x| ScalarVec{ data: vec![Scalar::I32(x)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
+            , input_data_send1);
+
+        let check1 = CheckerContext::new(
+            || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            .chain((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , checker_input1);
+
+        
+        let hw_config1 = PPMUHwConfig {
+            input_simd: 1,
+            output_simd: 1,
+            max_num_outputs: 1,
+        };
+
+        let rt_config1 = VPMURtConfig { stop_token: 1 };
+
+        let vmu01 = VPMU::new(
+            // PPMU stuff
+            hw_config1,  
+            vec![send_data_to_pmu0],
+            vec![receive_data_from_pmu0],
+            vec![send_data_request_to_pmu0],
+            vec![receive_data_request_from_pmu0],
+            vec![receive_free_space_request_from_pmu0],
+            vec![send_free_space_response_to_pmu0],
+            vec![send_free_space_request_to_pmu0],
+            vec![receive_free_space_response_from_pmu0],
+            vec![receive_deallocation_request_from_pmu0],
+            vec![send_deallocation_request_to_pmu0],
+            1, 
+            0,
+
+            // VPMU stuff
+            1,  // Not sure if this is necessary, i can check when all the token input
+                                              // channels are closed that this should also be closed
+            input_data_from_pcu1,
+            token_output1, 
+            vec![token_input1],
+            vec![data_send_to_pcu1],
+            rt_config1,
+
+        );
+        
+        pgb.add_child(gen);
+        pgb.add_child(check);
+        pgb.add_child(vmu00);
+        pgb.add_child(vmu01);
+        
+        pgb.add_child(gen1);
+        pgb.add_child(check1);
+
+        let executed = pgb
+        .initialize(InitializationOptionsBuilder::default().build().unwrap())
+        .unwrap()
+        .run(RunOptions::default());
+
+        println!("{}", executed.elapsed_cycles().unwrap());
+
+    }
+
     #[test]
-    fn test_primitive_pmu_no_neighbors_read_twice() {
+    fn test_pmu_no_neighbors_read_twice() {
 
         let mut pgb = ProgramBuilder::default();
 
@@ -398,9 +541,10 @@ mod tests {
         broadcast1.add_target(broadcast2_snd);
         pgb.add_child(broadcast1);
 
-        let input_data_from_pmu = Vec::new();
-        let data_request_from_pmu = Vec::new();
-        let data_send_to_pmu = Vec::new();
+        let send_data_to_pmu = Vec::new();
+        let receive_data_from_pmu = Vec::new();
+        let send_data_request_to_pmu = Vec::new();
+        let receive_data_request_from_pmu = Vec::new();
         let receive_free_space_request = Vec::new();
         let send_free_space_request = Vec::new();
         let receive_free_space_response = Vec::new();
@@ -442,9 +586,10 @@ mod tests {
         let vmu00 = VPMU::new(
             // PPMU stuff
             hw_config,  
-            input_data_from_pmu,
-            data_request_from_pmu,
-            data_send_to_pmu,
+            send_data_to_pmu,
+            receive_data_from_pmu,
+            send_data_request_to_pmu,
+            receive_data_request_from_pmu,
             receive_free_space_request,
             send_free_space_response,
             send_free_space_request,
@@ -455,7 +600,8 @@ mod tests {
             0,
 
             // VPMU stuff
-            1, 
+            2,  // Not sure if this is necessary, i can check when all the token input
+                                              // channels are closed that this should also be closed
             input_data_from_pcu,
             token_output, 
             vec![broadcast1_rcv, broadcast2_rcv],
