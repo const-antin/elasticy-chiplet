@@ -1,5 +1,5 @@
 pub struct Bitmap {
-    data: Vec<u8>,
+    pub data: Vec<u8>,
     size: usize, // Number of bits in the bitmap
 }
 

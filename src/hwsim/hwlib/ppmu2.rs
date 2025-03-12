@@ -526,10 +526,8 @@ impl Context for VPMU {
                             }
 
                             // Send out other free space requests
-                            // TODO: have to avoid sending back to the sender
                             for (i, r) in self.ppmu.rt_data.send_free_space_request.iter().enumerate() {
                                 // this is to make sure we don't send back to sender, which would definitely cause a deadlock
-                                // i still think i have a deadlock issue
                                 if i == incoming_index {
                                     continue;
                                 }
@@ -557,7 +555,7 @@ impl Context for VPMU {
                                                 time: self.time.tick() + 1, 
                                                 data: ScalarVec {data: vec![Scalar::Ref(dealloc_x), Scalar::Ref(dealloc_y), Scalar::Ref(dealloc_prev_frame)]}
                                             }).unwrap();
-                                        self.time.incr_cycles(1);
+                                        // self.time.incr_cycles(1);
 
                                         continue;
                                     }
@@ -571,6 +569,7 @@ impl Context for VPMU {
                                     time: self.time.tick() + 1, 
                                     data: ScalarVec { data: vec![Scalar::Ref(x_found), Scalar::Ref(y_found), Scalar::Ref(f_found)] }
                                 }).unwrap();
+                            // can send this found free space response and all the deallocates in one cycle
                             self.time.incr_cycles(1);
                             } else {
                                 self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
@@ -600,7 +599,6 @@ impl Context for VPMU {
                     for val in &d_in.data {
                         match val {
                             Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
-                                // TODO: THIS NEEDS TO STORE TO APPROPRIATE PPMU, NOT JUST SELF
                                 if prev_frame_valid && prev_frame_num_stores < FRAME_SIZE {
                                     prev_frame_num_stores += 1;
                                     // storing into self
@@ -631,7 +629,7 @@ impl Context for VPMU {
                                         self.rt_data.storage_locations.push((prev_x, prev_y, prev_frame));   
                                         prev_frame_num_stores = 1;         
                                     } else {
-                                        // send request for data to each neighbor
+                                        // send request for space to each neighbor
                                         self.ppmu.rt_data.already_seen.insert((self.x, self.y, self.time.tick().time() as usize));
                                         for r in self.ppmu.rt_data.send_free_space_request.iter() {
                                             let d = vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(self.time.tick().time() as usize), Scalar::StopToken(0)];
@@ -658,7 +656,7 @@ impl Context for VPMU {
                                                             time: self.time.tick() + 1, 
                                                             data: ScalarVec {data: vec![Scalar::Ref(dealloc_x), Scalar::Ref(dealloc_y), Scalar::Ref(dealloc_prev_frame)]}
                                                         }).unwrap();
-                                                    self.time.incr_cycles(1);
+                                                    // self.time.incr_cycles(1);
 
                                                     continue;
                                                 }
@@ -677,7 +675,7 @@ impl Context for VPMU {
                                                 time: self.time.tick() + 1, 
                                                 data: ScalarVec {data: vec![Scalar::Ref(prev_x), Scalar::Ref(prev_y), Scalar::Ref(prev_frame), val.clone()]}
                                             }).unwrap();
-                                        self.time.incr_cycles(1);
+                                        self.time.incr_cycles(1); // this accounts for finding space to store into and deallocated invalid space
                                         prev_frame_valid = true; 
                                         prev_frame_num_stores = 1;  
                                         self.rt_data.storage_locations.push((prev_x, prev_y, prev_frame)); 
@@ -739,14 +737,13 @@ impl Context for VPMU {
                                                 breaker = true;
                                                 break;   
                                             } 
-                                            self.time.incr_cycles(1);
                                         }
+                                        self.time.incr_cycles(1); // TODO: is this in the right spot
                                         if breaker {
                                             break;
                                         }
                                     }
                                 }
-                                
                             }
 
                             data_out.iter().chunks(self.ppmu.hw_config.output_simd).into_iter().enumerate().for_each(|(j, d)| {
@@ -821,6 +818,11 @@ impl Context for VPMU {
 
             num_loops += 1;
             if num_loops > 5000 {
+                println!("Frames in use in pmu x: {}, y: {} are {:?}", self.x, self.y,
+                    self.ppmu.rt_data.frame_bitmap.data.iter()
+                        .map(|byte| format!("{:08b}", byte)) // Format each u8 as 8-bit binary
+                        .collect::<Vec<String>>() // Collect into Vec<String>
+                        .join(""));
                 // println!("Manual stop just in case, if I hit this there's a problem");
                 return;
             }
@@ -1075,7 +1077,7 @@ mod tests {
         .unwrap()
         .run(RunOptions::default());
 
-        println!("{}", executed.elapsed_cycles().unwrap());
+        // println!("{}", executed.elapsed_cycles().unwrap());
 
     }
 
@@ -1183,7 +1185,7 @@ mod tests {
         .unwrap()
         .run(RunOptions::default());
 
-        println!("{}", executed.elapsed_cycles().unwrap());
+        // println!("{}", executed.elapsed_cycles().unwrap());
 
     }
 
@@ -1422,7 +1424,7 @@ mod tests {
         .unwrap()
         .run(RunOptions::default());
 
-        println!("{}", executed.elapsed_cycles().unwrap());
+        // println!("{}", executed.elapsed_cycles().unwrap());
 
     }
 
@@ -1661,7 +1663,7 @@ mod tests {
         .unwrap()
         .run(RunOptions::default());
 
-        println!("{}", executed.elapsed_cycles().unwrap());
+        // println!("{}", executed.elapsed_cycles().unwrap());
 
     }
 }
