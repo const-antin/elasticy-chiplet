@@ -178,8 +178,9 @@ impl Context for PrimitivePMU {
             }
 
             let mut request_received = false;
-            self.rt_data.data_request.iter().enumerate().for_each(|(i, r)| {
+            for (i, r) in self.rt_data.data_request.iter().enumerate() {
                 if self.data_available(r).is_ok_and(|x| x) {
+                    self.hw_config.num_outputs -= 1;
                     let request = r.dequeue(&self.time).unwrap().data;
                     assert!(request.data.len() == 1);
                     let request = request.data[0];
@@ -215,8 +216,13 @@ impl Context for PrimitivePMU {
                     };
                     request_received = true;
                 }
-            });
+            }
             if request_received {continue;}
+
+            if self.hw_config.num_outputs == 0 {
+                println!("Cycles: {}", self.time.tick().time());
+                self.hw_config.num_outputs += 100000;
+            }
 
             // Close Token Sender if Input is closed
             let mut input_closed = false;
@@ -307,5 +313,123 @@ mod tests {
         .run(RunOptions::default());
 
         println!("{}", executed.elapsed_cycles().unwrap());
+    }
+
+    #[test]
+    fn test_3_pmus_middle_stores_1_extra() {
+
+        let mut pgb = ProgramBuilder::default();
+
+        let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+        let (token_output, token_input) = pgb.unbounded();
+        let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+        let (input_data_send1, input_data_from_pcu1) = pgb.unbounded();
+        let (token_output1, token_input1) = pgb.unbounded();
+        let (data_send_to_pcu1, checker_input1) = pgb.unbounded();
+
+        let (input_data_send2, input_data_from_pcu2) = pgb.unbounded();
+        let (token_output2, token_input2) = pgb.unbounded();
+        let (data_send_to_pcu2, checker_input2) = pgb.unbounded();
+
+        let gen = GeneratorContext::new(
+            || 
+            {0..1}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , input_data_send);
+
+        let check = CheckerContext::new(
+            || (0..1).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , checker_input);
+        
+        let hw_config = PrimitivePMUHwConfig {
+            storage_num_values: 50,
+            input_simd: 1,
+            output_simd: 1,
+            num_outputs: 1,
+        };
+        let hw_config1 = PrimitivePMUHwConfig {
+            storage_num_values: 50,
+            input_simd: 1,
+            output_simd: 1,
+            num_outputs: 1,
+        };
+        let hw_config2 = PrimitivePMUHwConfig {
+            storage_num_values: 50,
+            input_simd: 1,
+            output_simd: 1,
+            num_outputs: 1,
+        };
+
+        let rt_config = PrimitivePMURtConfig { stop_token: 1 };
+        let rt_config1 = PrimitivePMURtConfig { stop_token: 1 };
+        let rt_config2 = PrimitivePMURtConfig { stop_token: 1 };
+
+        let pmu00 = PrimitivePMU::new(
+            hw_config, 
+            rt_config, 
+            input_data_from_pcu, 
+            token_output, 
+            vec![token_input], 
+            vec![data_send_to_pcu]);
+
+        let gen1 = GeneratorContext::new(
+            || 
+            {0..33}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , input_data_send1);
+
+        let check1 = CheckerContext::new(
+            || (0..33).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , checker_input1);
+
+        let pmu10 = PrimitivePMU::new(
+            hw_config1, 
+            rt_config1, 
+            input_data_from_pcu1, 
+            token_output1, 
+            vec![token_input1], 
+            vec![data_send_to_pcu1]);
+
+        let gen2 = GeneratorContext::new(
+            || 
+            {0..1}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , input_data_send2);
+
+        let check2 = CheckerContext::new(
+            || (0..1).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , checker_input2);
+
+        let pmu20 = PrimitivePMU::new(
+            hw_config2, 
+            rt_config2, 
+            input_data_from_pcu2, 
+            token_output2, 
+            vec![token_input2], 
+            vec![data_send_to_pcu2]);
+        
+        pgb.add_child(gen);
+        pgb.add_child(check);
+        pgb.add_child(pmu00);
+        pgb.add_child(pmu10);
+        pgb.add_child(pmu20);
+        
+        pgb.add_child(gen1);
+        pgb.add_child(check1);
+
+        pgb.add_child(gen2);
+        pgb.add_child(check2);
+
+        let executed = pgb
+        .initialize(InitializationOptionsBuilder::default().build().unwrap())
+        .unwrap()
+        .run(RunOptions::default());
+
+        println!("{}", executed.elapsed_cycles().unwrap());
+
     }
 }
