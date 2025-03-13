@@ -344,19 +344,19 @@ mod tests {
             , checker_input);
         
         let hw_config = PrimitivePMUHwConfig {
-            storage_num_values: 50,
+            storage_num_values: 100,
             input_simd: 1,
             output_simd: 1,
             num_outputs: 1,
         };
         let hw_config1 = PrimitivePMUHwConfig {
-            storage_num_values: 50,
+            storage_num_values: 100,
             input_simd: 1,
             output_simd: 1,
             num_outputs: 1,
         };
         let hw_config2 = PrimitivePMUHwConfig {
-            storage_num_values: 50,
+            storage_num_values: 100,
             input_simd: 1,
             output_simd: 1,
             num_outputs: 1,
@@ -376,12 +376,12 @@ mod tests {
 
         let gen1 = GeneratorContext::new(
             || 
-            {0..33}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            {0..88}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send1);
 
         let check1 = CheckerContext::new(
-            || (0..33).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            || (0..88).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input1);
 
