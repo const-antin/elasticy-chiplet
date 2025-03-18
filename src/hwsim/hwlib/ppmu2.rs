@@ -16,7 +16,7 @@
 // someday they shouldn't all close when the vpmu finishes
 
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
 use super::pmu_utils::bitmap::Bitmap;
@@ -67,6 +67,12 @@ pub struct PPMURtData {
     // channels for deallocation
     pub send_deallocation_request: Vec<Sender<ScalarVec>>,
     pub receive_deallocation_request: Vec<Receiver<ScalarVec>>,
+
+    // queue of data to be loaded for asynch handling
+    pub load_queue: VecDeque<(usize, usize, usize)>, // (x, y, frame)
+    pub data_out: Vec<Scalar>, // data to be sent out while loading
+    pub data_out_index: usize, // index of data_out to send out next
+    pub data_requested_in_flight: bool, // if data is currently requested
 
 }
 
@@ -188,6 +194,11 @@ impl VPMU {
                 send_deallocation_request,
 
                 already_seen: HashSet::new(),
+
+                load_queue: VecDeque::new(),
+                data_out: Vec::new(),
+                data_out_index: 0,
+                data_requested_in_flight: false,
             },
             x_id, 
             y_id,
@@ -343,11 +354,9 @@ impl Context for VPMU {
 
         let mut num_loops = 0;
 
-        let mut breaker = false;
-
         loop {
 
-            // INCOMING DATA BEING LOADED BUT IS NOT YET AT RIGHT DESTINATION
+            // INCOMING DATA BEING LOADED
             for r in self.ppmu.rt_data.receive_data_from_pmu_to_load.iter() {
                 if self.data_available(r).is_ok_and(|x| x) {
                     let d_in = r.dequeue(&self.time);
@@ -355,20 +364,59 @@ impl Context for VPMU {
                         let d_in_data = d_in.unwrap().data;
                         let (x_in, y_in) = self.get_x_y_from_request(d_in_data.clone()); // target
                         if x_in == self.x && y_in == self.y {
-                            panic!("Load should have been redirected to the blocking wait");
+                            self.ppmu.rt_data.data_requested_in_flight = false;
+                            self.ppmu.rt_data.data_out.extend(&d_in_data.data[2..]);
+                        } else {
+                            // this cannot be the appropriate ppmu
+                            // determine index of where to pass it to in neighbors list
+                            let index = self.find_next_index_when_targetting_x_y(x_in, y_in);
+                            // send the data load on back
+                            self.ppmu.rt_data.send_data_to_pmu_to_load[index].enqueue(&self.time, 
+                                ChannelElement {
+                                    time: self.time.tick() + 1, 
+                                    data: d_in_data
+                                }).unwrap();
+                            self.time.incr_cycles(1);
+                            continue;
                         }
-                        // this cannot be the appropriate ppmu
-                        // determine index of where to pass it to in neighbors list
-                        let index = self.find_next_index_when_targetting_x_y(x_in, y_in);
-                        // send the data load on back
-                        self.ppmu.rt_data.send_data_to_pmu_to_load[index].enqueue(&self.time, 
-                            ChannelElement {
-                                time: self.time.tick() + 1, 
-                                data: d_in_data
-                            }).unwrap();
-                        self.time.incr_cycles(1);
-                        continue;
                     }
+                }
+            }
+
+            if !self.ppmu.rt_data.data_requested_in_flight && self.ppmu.rt_data.load_queue.is_empty() && !self.ppmu.rt_data.data_out.is_empty() {
+                self.ppmu.rt_data.data_out.iter().chunks(self.ppmu.hw_config.output_simd).into_iter().enumerate().for_each(|(j, d)| {
+                    self.rt_data.data_output_to_pcu[self.ppmu.rt_data.data_out_index].enqueue(&self.time, 
+                        ChannelElement {
+                            time: self.time.tick() + j as u64 + 1,
+                            data: ScalarVec { data: d.cloned().collect() }
+                        }).unwrap();
+                });
+                self.rt_data.data_output_to_pcu[self.ppmu.rt_data.data_out_index].enqueue(&self.time, 
+                    ChannelElement {
+                        time: self.time.tick() + (self.ppmu.rt_data.data_out.len() / self.ppmu.hw_config.output_simd) as u64 + 1,
+                        data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token); self.ppmu.hw_config.output_simd] }
+                    }).unwrap();
+                self.time.incr_cycles(1);
+                self.rt_data.num_reads_before_deallocation -= 1;
+                self.ppmu.rt_data.data_out.clear();
+            }
+
+            while !self.ppmu.rt_data.data_requested_in_flight && !self.ppmu.rt_data.load_queue.is_empty() {
+                let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
+                // data is stored in this ppmu
+                if tar_x == self.x && tar_y == self.y {
+                    self.ppmu.rt_data.data_out.extend((0..self.ppmu.rt_data.frames[frame].bits_in_frame).map(|i| self.ppmu.rt_data.frames[frame].data[i]));
+                } else { // data needs to be retreived from elsewhere
+                    // send request to load the data
+                    self.ppmu.rt_data.data_requested_in_flight = true;
+
+                    let index = self.find_next_index_when_targetting_x_y(tar_x, tar_y);
+                    self.ppmu.rt_data.send_data_request_to_pmu[index].enqueue(&self.time, 
+                        ChannelElement {
+                            time: self.time.tick() + 1, 
+                            data: ScalarVec {data: vec![Scalar::Ref(tar_x), Scalar::Ref(tar_y), Scalar::Ref(frame), Scalar::Ref(self.x), Scalar::Ref(self.y)]}
+                        }).unwrap();
+                    self.time.incr_cycles(1);
                 }
             }
 
@@ -382,20 +430,22 @@ impl Context for VPMU {
                         // this is the appropriate ppmu
                         if x_in == self.x && y_in == self.y {
                             // load the data
-                            let mut data_out = Vec::new();
-                            data_out.extend((0..self.ppmu.rt_data.frames[f].bits_in_frame).map(|i| self.ppmu.rt_data.frames[f].data[i]));
-
                             // send data to pmu to load
                             let x_orig = d_in_data.data[3];
                             let y_orig = d_in_data.data[4];
-                            
+
+                            let mut data_send = Vec::new();
+                            data_send.push(x_orig);
+                            data_send.push(y_orig);
+                            data_send.extend((0..self.ppmu.rt_data.frames[f].bits_in_frame).map(|i| self.ppmu.rt_data.frames[f].data[i]));
+
                             if let (Scalar::Ref(x_orig), Scalar::Ref(y_orig)) = (x_orig, y_orig) {
                                 let index = self.find_next_index_when_targetting_x_y(x_orig, y_orig);
                                 // send the data load on back
                                 self.ppmu.rt_data.send_data_to_pmu_to_load[index].enqueue(&self.time, 
                                     ChannelElement {
                                         time: self.time.tick() + 1, 
-                                        data: ScalarVec { data: data_out}
+                                        data: ScalarVec { data: data_send}
                                     }).unwrap();
                                 self.time.incr_cycles(1);
                             }
@@ -705,66 +755,15 @@ impl Context for VPMU {
             // LOADS
             let mut request_received = false;
             for (i, r) in self.rt_data.token_input.iter().enumerate() {
-                if self.data_available(r).is_ok_and(|x| x) {
-                    self.rt_data.num_reads_before_deallocation -= 1;
+                if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out.is_empty() && self.data_available(r).is_ok_and(|x| x) {
                     let request = r.dequeue(&self.time).unwrap().data;
                     assert!(request.data.len() == 1); // one reference at a time
                     let request = request.data[0];
                     match request {
                         Scalar::Ref(idx) => {
-                            let data_stored_at = self.rt_data.data.get(&idx).unwrap().clone(); 
-                            let mut data_out = Vec::new();
-
-                            for (tar_x, tar_y, frame) in data_stored_at.iter() {
-                                // data is stored in this ppmu
-                                if *tar_x == self.x && *tar_y == self.y {
-                                    data_out.extend((0..self.ppmu.rt_data.frames[*frame].bits_in_frame).map(|i| self.ppmu.rt_data.frames[*frame].data[i]));
-                                } else { // data needs to be retreived from elsewhere
-                                    // send request to load the data
-                                    let index = self.find_next_index_when_targetting_x_y(*tar_x, *tar_y);
-                                    self.ppmu.rt_data.send_data_request_to_pmu[index].enqueue(&self.time, 
-                                        ChannelElement {
-                                            time: self.time.tick() + 1, 
-                                            data: ScalarVec {data: vec![Scalar::Ref(*tar_x), Scalar::Ref(*tar_y), Scalar::Ref(*frame), Scalar::Ref(self.x), Scalar::Ref(self.y)]}
-                                        }).unwrap();
-                                    self.time.incr_cycles(1);
-                                    
-                                    // TODO: receiving load of the data can probably happen asynch somehow?
-                                    // if I have deadlock problems early on this is worth implementing
-                                    // will somehow need to know what load it's for, currently because
-                                    // it's sequential that's never a problem
-                                    loop {
-                                        for r in self.ppmu.rt_data.receive_data_from_pmu_to_load.iter() {
-                                            if self.data_available(r).is_ok_and(|x| x) {
-                                                // assuming entire frame is sent at once
-                                                let r1 = r.dequeue(&self.time).unwrap().data;
-                                                data_out.extend(r1.data);
-                                                breaker = true;
-                                                break;   
-                                            } 
-                                        }
-                                        if breaker {
-                                            break;
-                                        }
-                                        self.time.incr_cycles(1);
-                                    }
-                                    breaker = false;
-                                }
-                            }
-
-                            data_out.iter().chunks(self.ppmu.hw_config.output_simd).into_iter().enumerate().for_each(|(j, d)| {
-                                self.rt_data.data_output_to_pcu[i].enqueue(&self.time, 
-                                    ChannelElement {
-                                        time: self.time.tick() + j as u64 + 1,
-                                        data: ScalarVec { data: d.cloned().collect() }
-                                    }).unwrap();
-                            });
-                            self.rt_data.data_output_to_pcu[i].enqueue(&self.time, 
-                                ChannelElement {
-                                    time: self.time.tick() + data_out.len() as u64 + 1,
-                                    data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token); self.ppmu.hw_config.output_simd] }
-                                }).unwrap();
-                            self.time.incr_cycles(1);
+                            self.ppmu.rt_data.load_queue = self.rt_data.data.get(&idx).unwrap().clone().into(); 
+                            self.ppmu.rt_data.data_out_index = i;
+                            self.ppmu.rt_data.data_requested_in_flight = false;
                         }
                         _ => panic!("Invalid request type {:?}", request),
                     }
@@ -965,12 +964,12 @@ mod tests {
 
         let gen1 = GeneratorContext::new(
             || 
-            {0..33}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            {0..32}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send1);
 
         let check1 = CheckerContext::new(
-            || (0..33).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            || (0..32).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input1);
 
