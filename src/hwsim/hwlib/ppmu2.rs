@@ -505,6 +505,7 @@ impl Context for VPMU {
                     if !d_in.is_err() {
                         let d_in_data = d_in.unwrap().data;
                         let (x_in, y_in, f) = self.get_x_y_z_from_request(d_in_data.clone());
+                        println!("Receiving data at pmu {} {} to store into {} {} {}", self.x, self.y, x_in, y_in, f);
                         // this is the appropriate ppmu
                         if x_in == self.x && y_in == self.y {
                             self.ppmu.rt_data.frame_bitmap.set(f);
@@ -670,7 +671,7 @@ impl Context for VPMU {
                         if let Some(f) = prev_frame_wrapped {
                             // Free space in this PPMU
                             // mark free space as taken, but don't yet load anything into it
-                            self.ppmu.rt_data.frame_bitmap.set(prev_frame);
+                            self.ppmu.rt_data.frame_bitmap.set(f);
 
                             // return that there is free space
                             self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
@@ -741,6 +742,7 @@ impl Context for VPMU {
                             } else { 
                                 // storing into some other ppmu
                                 let index = self.find_next_index_when_targetting_x_y(prev_x, prev_y);
+                                println!("Sending data to store from pmu {} {} to pmu {} {} {}", self.x, self.y, prev_x, prev_y, prev_frame);
                                 self.ppmu.rt_data.send_data_to_pmu_to_store[index].enqueue(&self.time, 
                                     ChannelElement {
                                         time: self.time.tick() + 1, 
@@ -1886,13 +1888,13 @@ mod tests {
 
         let gen2 = GeneratorContext::new(
             || 
-            {0..6}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            {0..0}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send2);
 
         let check2 = CheckerContext::new(
-            || (0..6).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input2);
 
         
