@@ -74,6 +74,12 @@ pub struct PPMURtData {
     pub data_out_index: usize, // index of data_out to send out next
     pub data_requested_in_flight: bool, // if data is currently requested
 
+    // This is to prevent stores from blocking
+    pub space_request_in_flight: bool, 
+    pub most_recent_time_seen: HashMap<(usize, usize), usize>, // <(x, y) -> time> // most recent time of space request seen (that was self sent), so deallocates still work
+    pub most_recent_count_seen: HashMap<(usize, usize), usize>, // <(x, y) -> count> to know if we've gotten enough responses
+    pub read_in_data: VecDeque<Scalar>, // data that was dequeued from a pcu
+
 }
 
 pub struct VPMURtConfig {
@@ -114,6 +120,8 @@ pub struct VPMU {
     pub ppmu: PPMU, 
     pub rt_data: VPMURtData,
     pub rt_config: VPMURtConfig, 
+
+    num_neighbors: usize,
     
 }
 
@@ -199,11 +207,30 @@ impl VPMU {
                 data_out: Vec::new(),
                 data_out_index: 0,
                 data_requested_in_flight: false,
+
+                space_request_in_flight: false,
+                most_recent_time_seen: HashMap::new(),
+                most_recent_count_seen: HashMap::new(),
+                read_in_data: VecDeque::new(),
+                
             },
             x_id, 
             y_id,
             hw_config,
         };
+        let mut num_neighbors = 4;
+        if x_id == 0 {
+            num_neighbors -= 1;
+        }
+        if y_id == 0 {
+            num_neighbors -= 1;
+        }
+        if x_id == n - 1 {
+            num_neighbors -= 1;
+        }
+        if y_id == m - 1 {
+            num_neighbors -= 1;
+        }
 
         let vpmu = VPMU {
             ppmu,
@@ -214,6 +241,7 @@ impl VPMU {
             m,
             rt_data: vpmu_rt_data,
             rt_config,
+            num_neighbors,
         };
 
         // attach senders and receivers of PPMU
@@ -383,6 +411,7 @@ impl Context for VPMU {
                 }
             }
 
+            // ACTUALLY SEND DATA TO PCU
             if !self.ppmu.rt_data.data_requested_in_flight && self.ppmu.rt_data.load_queue.is_empty() && !self.ppmu.rt_data.data_out.is_empty() {
                 self.ppmu.rt_data.data_out.iter().chunks(self.ppmu.hw_config.output_simd).into_iter().enumerate().for_each(|(j, d)| {
                     self.rt_data.data_output_to_pcu[self.ppmu.rt_data.data_out_index].enqueue(&self.time, 
@@ -399,8 +428,10 @@ impl Context for VPMU {
                 self.time.incr_cycles(1);
                 self.rt_data.num_reads_before_deallocation -= 1;
                 self.ppmu.rt_data.data_out.clear();
+                // panic!("Finished sending data out!");
             }
 
+            // ACCUMULATE DATA TO SEND TO PCU
             while !self.ppmu.rt_data.data_requested_in_flight && !self.ppmu.rt_data.load_queue.is_empty() {
                 let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
                 // data is stored in this ppmu
@@ -409,11 +440,11 @@ impl Context for VPMU {
                 } else { // data needs to be retreived from elsewhere
                     // send request to load the data
                     self.ppmu.rt_data.data_requested_in_flight = true;
-
                     let index = self.find_next_index_when_targetting_x_y(tar_x, tar_y);
                     self.ppmu.rt_data.send_data_request_to_pmu[index].enqueue(&self.time, 
                         ChannelElement {
                             time: self.time.tick() + 1, 
+                            // (target x, target y, frame, requester x, requester y)
                             data: ScalarVec {data: vec![Scalar::Ref(tar_x), Scalar::Ref(tar_y), Scalar::Ref(frame), Scalar::Ref(self.x), Scalar::Ref(self.y)]}
                         }).unwrap();
                     self.time.incr_cycles(1);
@@ -427,7 +458,7 @@ impl Context for VPMU {
                     if !d_in.is_err() {
                         let d_in_data = d_in.unwrap().data;
                         let (x_in, y_in, f) = self.get_x_y_z_from_request(d_in_data.clone()); // target
-                        // this is the appropriate ppmu
+                        // this is the appropriate ppmu where data is stored
                         if x_in == self.x && y_in == self.y {
                             // load the data
                             // send data to pmu to load
@@ -521,26 +552,113 @@ impl Context for VPMU {
                 }
             }
 
+            // FREE SPACE RESPONSE (FOUND OR EMPTY)
+            for (i, r) in self.ppmu.rt_data.receive_free_space_response.iter().enumerate() {
+                if self.data_available(r).is_ok_and(|x| x) {
+                    let r1 = r.dequeue(&self.time).unwrap().data;
+                    let (x_orig, y_orig, time_orig) = self.get_x_y_z_from_request(r1.clone());
+
+                    // update how many responses we've received
+                    *self.ppmu.rt_data.most_recent_count_seen.entry((x_orig, y_orig)).or_insert(0) += 1;
+                    let index = self.find_next_index_when_targetting_x_y(x_orig, y_orig);
+
+                    if let Scalar::Ref(_first_index) = r1.data[3] { // If this is a ref there is space, otherwise it would be an Empty
+                        let mut x_free: usize = 0;
+                        let mut y_free: usize = 0;
+                        let mut f_free: usize = 0;
+                        if let (Scalar::Ref(x_t), Scalar::Ref(y_t), Scalar::Ref(z_t)) = (r1.data[3], r1.data[4], r1.data[5]) {
+                            x_free = x_t;
+                            y_free = y_t;
+                            f_free = z_t;
+                        }
+                        
+
+                        // Have other responses arrived yet? 
+                        // No, this is the thing we're looking for
+                        if !self.ppmu.rt_data.most_recent_time_seen.contains_key(&(x_orig, y_orig)) {
+                            self.ppmu.rt_data.most_recent_time_seen.insert((x_orig, y_orig), time_orig);
+                            // At the origin of the request? Update prev x, y, frame
+
+                            if x_orig == self.x && y_orig == self.y {
+                                prev_x = x_free;
+                                prev_y = y_free;
+                                prev_frame_valid = true;
+                                prev_frame = f_free;
+                                prev_frame_num_stores = 0;
+                                self.rt_data.storage_locations.push((prev_x, prev_y, prev_frame));
+                            } else { // Otherwise pass on the free values in correct direction
+                                self.ppmu.rt_data.send_free_space_response[index].enqueue(&self.time, 
+                                    ChannelElement {
+                                        time: self.time.tick() + 1, 
+                                        data: r1
+                                    }).unwrap();
+                                self.time.incr_cycles(1);
+                            }
+                        } else { // no, we should send deallocate back
+                            self.ppmu.rt_data.send_deallocation_request[i].enqueue(&self.time, 
+                                ChannelElement {
+                                    time: self.time.tick() + 1, 
+                                    data: ScalarVec {data: vec![Scalar::Ref(x_free), Scalar::Ref(y_free), Scalar::Ref(f_free)]}
+                                }).unwrap();
+                            // self.time.incr_cycles(1); // TODO: don't know if we need to increment cycles for this one
+                        }
+
+                        // check if we've recevied all the responses we should receive
+                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig)).unwrap() == self.num_neighbors {
+                            self.ppmu.rt_data.most_recent_time_seen.remove(&(x_orig, y_orig));
+                            self.ppmu.rt_data.most_recent_count_seen.remove(&(x_orig, y_orig));
+                            self.ppmu.rt_data.space_request_in_flight = false;
+                        }
+
+                        
+                    } else {
+                        // If we've seen every request and haven't sent a response, then we are out of memory
+                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig)).unwrap() == self.num_neighbors &&
+                            !self.ppmu.rt_data.most_recent_time_seen.contains_key(&(x_orig, y_orig)) {
+                            
+                            // At origin of request?
+                            if x_orig == self.x && y_orig == self.y {
+                            panic!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH D **************");
+                            } else { // otherwise pass on the message
+                                self.ppmu.rt_data.send_free_space_response[index].enqueue(&self.time, 
+                                ChannelElement {
+                                    time: self.time.tick() + 1, 
+                                    data: ScalarVec {data: vec![Scalar::Ref(x_orig), Scalar::Ref(y_orig), Scalar::Ref(time_orig), Scalar::StopToken(0)]}
+                                }).unwrap();
+                                self.time.incr_cycles(1);
+                            }
+                        } 
+                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig)).unwrap() == self.num_neighbors {
+                            self.ppmu.rt_data.most_recent_time_seen.remove(&(x_orig, y_orig));
+                            self.ppmu.rt_data.most_recent_count_seen.remove(&(x_orig, y_orig));
+                            self.ppmu.rt_data.space_request_in_flight = false;
+                        }
+                        
+                    }
+                }
+            }
+
 
             // INCOMING REQUEST FOR SPACE
+            // TODO: can make simulation a little faster by checking space_request_in_flight first
             for (i, r) in self.ppmu.rt_data.receive_free_space_request.iter().enumerate() {
                 if self.data_available(r).is_ok_and(|x| x) {
                     let d_in = r.dequeue(&self.time);
                     if !d_in.is_err() {
                         let d_in = d_in.unwrap().data;
                         let (x_in, y_in, time) = self.get_x_y_z_from_request(d_in.clone());
-                        let incoming_index = self.find_next_index_when_targetting_x_y(x_in, y_in);
+                        // let incoming_index = self.find_next_index_when_targetting_x_y(x_in, y_in);
                         let mut bfs_depth = 0;
                         if let Scalar::StopToken(depth) = d_in.data[3] {
                             bfs_depth = depth;
                         }
 
                         // Check if the request returned to some place it that the request had already been
-                        if (x_in == self.x && y_in == self.y) || self.ppmu.rt_data.already_seen.contains(&(x_in, y_in, time)) {
+                        if (x_in == self.x && y_in == self.y) || self.ppmu.rt_data.already_seen.contains(&(x_in, y_in, time)){
                             self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + 1, 
-                                    data: ScalarVec { data: vec![Scalar::Empty] }
+                                    data: ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }
                                 }).unwrap();
                             self.time.incr_cycles(1);
                             continue;
@@ -551,14 +669,14 @@ impl Context for VPMU {
                         let prev_frame_wrapped = self.ppmu.rt_data.frame_bitmap.find_free();
                         if let Some(f) = prev_frame_wrapped {
                             // Free space in this PPMU
-                            // mark free space as taken, don't yet load anything into it
+                            // mark free space as taken, but don't yet load anything into it
                             self.ppmu.rt_data.frame_bitmap.set(prev_frame);
 
                             // return that there is free space
                             self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + 1, 
-                                    data: ScalarVec { data: vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(f)] }
+                                    data: ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(f)] }
                                 }).unwrap();
                             self.time.incr_cycles(1);
                             continue;
@@ -569,193 +687,119 @@ impl Context for VPMU {
                                 self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
                                     ChannelElement {
                                         time: self.time.tick() + 1, 
-                                        data: ScalarVec { data: vec![Scalar::Empty] }
+                                        data: ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }
                                     }).unwrap();
                                 self.time.incr_cycles(1);
                                 continue;
                             }
 
                             // Send out other free space requests
-                            for (i, r) in self.ppmu.rt_data.send_free_space_request.iter().enumerate() {
+                            for r2 in self.ppmu.rt_data.send_free_space_request.iter() {
                                 // this is to make sure we don't send back to sender, which would definitely cause a deadlock
-                                if i == incoming_index {
-                                    continue;
-                                }
+                                // if i == incoming_index {
+                                //     continue;
+                                // }
                                 let d = vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::StopToken(bfs_depth + 1)];
                                 
-                                r.enqueue(&self.time, 
+                                r2.enqueue(&self.time, 
                                     ChannelElement {
                                         time: self.time.tick() + 1,
                                         data: ScalarVec { data: d.clone() }
                                 }).unwrap();
                             }
                             self.time.incr_cycles(1);
-
-                            let mut found_free_space = false;
-                            let mut x_found = 0;
-                            let mut y_found = 0;
-                            let mut f_found = 0;
-                            for (i, r) in self.ppmu.rt_data.receive_free_space_response.iter().enumerate() {
-                                if i == incoming_index { // ensure we don't wait on the sender (who we didn't request space from)
-                                    continue;
-                                }
-                                // TODO: probably bad that we have to wait on this dequeue because we need to deallocate
-                                // Ideally we'd receive free space and return it immediately, the asynch handle the deallocates
-                                let r1 = r.dequeue(&self.time).unwrap().data;
-                                if let Scalar::Ref(_first_index) = r1.data[0] {
-                                    if found_free_space {
-                                        let (dealloc_x, dealloc_y, dealloc_prev_frame) = self.get_x_y_z_from_request(r1.clone());
-                                        self.ppmu.rt_data.send_deallocation_request[i].enqueue(&self.time, 
-                                            ChannelElement {
-                                                time: self.time.tick() + 1, 
-                                                data: ScalarVec {data: vec![Scalar::Ref(dealloc_x), Scalar::Ref(dealloc_y), Scalar::Ref(dealloc_prev_frame)]}
-                                            }).unwrap();
-                                        // self.time.incr_cycles(1);
-
-                                        continue;
-                                    }
-                                    found_free_space = true;
-                                    (x_found, y_found, f_found) = self.get_x_y_z_from_request(r1.clone());
-                                }                                            
-                            }
-                            if found_free_space {
-                                self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
-                                ChannelElement {
-                                    time: self.time.tick() + 1, 
-                                    data: ScalarVec { data: vec![Scalar::Ref(x_found), Scalar::Ref(y_found), Scalar::Ref(f_found)] }
-                                }).unwrap();
-                            // can send this found free space response and all the deallocates in one cycle
-                            self.time.incr_cycles(1);
-                            } else {
-                                self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
-                                    ChannelElement {
-                                        time: self.time.tick() + 1, 
-                                        data: ScalarVec { data: vec![Scalar::Empty] }
-                                    }).unwrap();
-                                self.time.incr_cycles(1);
-                                continue;
-                            }
-
                         }
                     }
                 }
             }
 
-
             // INCOMING DATA FROM PCU
-            if self.data_available(&self.rt_data.data_input_from_pcu).is_ok_and(|x| x) {
+            if !self.ppmu.rt_data.space_request_in_flight && self.ppmu.rt_data.read_in_data.is_empty() && self.data_available(&self.rt_data.data_input_from_pcu).is_ok_and(|x| x) {
                 let d_in = self.rt_data.data_input_from_pcu.dequeue(&self.time);
 
                 // do something with the data
                 if !d_in.is_err() {
                     let d_in = d_in.unwrap().data;
-                    
-                    // go through each chunk of the input, and for each scalar in the chunk
-                    for val in &d_in.data {
-                        match val {
-                            Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
-                                if prev_frame_valid && prev_frame_num_stores < FRAME_SIZE {
-                                    prev_frame_num_stores += 1;
-                                    // storing into self
-                                    if prev_x == self.x && prev_y == self.y {
-                                        self.ppmu.rt_data.frames[prev_frame].data[self.ppmu.rt_data.frames[prev_frame].bits_in_frame] = val.clone();
-                                        self.ppmu.rt_data.frames[prev_frame].bits_in_frame += 1;                                        
-                                    } else { 
-                                        // storing into some other ppmu
-                                        // TODO: this is really slow because it goes one value at a time
-                                        // this should be chunked
-                                        let index = self.find_next_index_when_targetting_x_y(prev_x, prev_y);
-                                        self.ppmu.rt_data.send_data_to_pmu_to_store[index].enqueue(&self.time, 
-                                            ChannelElement {
-                                                time: self.time.tick() + 1, 
-                                                data: ScalarVec {data: vec![Scalar::Ref(prev_x), Scalar::Ref(prev_y), Scalar::Ref(prev_frame), val.clone()]}
-                                            }).unwrap();
-                                        self.time.incr_cycles(1);
-                                    }
-                                    
-                                } else { // need to find a new frame to store into
-                                    let prev_frame_wrapped = self.ppmu.rt_data.frame_bitmap.find_free();
-                                    if let Some(f) = prev_frame_wrapped { // can store into self
-                                        prev_frame = f;   
-                                        prev_frame_valid = true;
-                                        self.ppmu.rt_data.frames[prev_frame].data[self.ppmu.rt_data.frames[prev_frame].bits_in_frame] = val.clone();
-                                        self.ppmu.rt_data.frames[prev_frame].bits_in_frame += 1;
-                                        self.ppmu.rt_data.frame_bitmap.set(prev_frame);
-                                        self.rt_data.storage_locations.push((prev_x, prev_y, prev_frame));   
-                                        prev_frame_num_stores = 1;         
-                                    } else {
-                                        // send request for space to each neighbor
-                                        self.ppmu.rt_data.already_seen.insert((self.x, self.y, self.time.tick().time() as usize));
-                                        for r in self.ppmu.rt_data.send_free_space_request.iter() {
-                                            let d = vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(self.time.tick().time() as usize), Scalar::StopToken(0)];
-                                            
-                                            r.enqueue(&self.time, 
-                                                ChannelElement {
-                                                    time: self.time.tick() + 1,
-                                                    data: ScalarVec { data: d.clone() }
-                                            }).unwrap();
-                                        }
-                                        self.time.incr_cycles(1);
-                                        
-                                        // check for neighbors to return location
-                                        // TODO: this is blocking, definitely a problem
-                                        let mut found_free_space = false;
-                                        for (i, r) in self.ppmu.rt_data.receive_free_space_response.iter().enumerate() {
-                                            let r1 = r.dequeue(&self.time).unwrap().data;
-                                            if let Scalar::Ref(_first_index) = r1.data[0] {
-                                                if found_free_space {
-                                                    // send dealloc request back
-                                                    let (dealloc_x, dealloc_y, dealloc_prev_frame) = self.get_x_y_z_from_request(r1.clone());
-                                                    self.ppmu.rt_data.send_deallocation_request[i].enqueue(&self.time, 
-                                                        ChannelElement {
-                                                            time: self.time.tick() + 1, 
-                                                            data: ScalarVec {data: vec![Scalar::Ref(dealloc_x), Scalar::Ref(dealloc_y), Scalar::Ref(dealloc_prev_frame)]}
-                                                        }).unwrap();
-                                                    // self.time.incr_cycles(1);
-
-                                                    continue;
-                                                }
-                                                found_free_space = true;
-                                                (prev_x, prev_y, prev_frame) = self.get_x_y_z_from_request(r1.clone());
-                                            }                                            
-                                        }
-                                        if !found_free_space {
-                                            panic!("Out of on-chip storage (within depth limit)");
-                                        }           
-
-                                        // send store request to new location
-                                        let index = self.find_next_index_when_targetting_x_y(prev_x, prev_y);
-                                        self.ppmu.rt_data.send_data_to_pmu_to_store[index].enqueue(&self.time, 
-                                            ChannelElement {
-                                                time: self.time.tick() + 1, 
-                                                data: ScalarVec {data: vec![Scalar::Ref(prev_x), Scalar::Ref(prev_y), Scalar::Ref(prev_frame), val.clone()]}
-                                            }).unwrap();
-                                        self.time.incr_cycles(1); // this accounts for finding space to store into and deallocated invalid space
-                                        prev_frame_valid = true; 
-                                        prev_frame_num_stores = 1;  
-                                        self.rt_data.storage_locations.push((prev_x, prev_y, prev_frame)); 
-                                    }
-                                    
-                                }
-                            },
-                            Scalar::StopToken(rank) => {
-                                if *rank >= self.rt_config.stop_token {
-                                    prev_frame_valid = false;
-                                }
-                                self.stop_encountered(*rank);
-                            }, 
-                            _ => todo!(), 
-                        }
-                    }
+                    self.ppmu.rt_data.read_in_data = d_in.data.into();
                 }
-                self.time.incr_cycles(1);
-                continue;
+            }
+
+
+            // HAVE DATA WAITING TO BE STORED
+            if !self.ppmu.rt_data.space_request_in_flight && !self.ppmu.rt_data.read_in_data.is_empty() {
+                // go through each chunk of the input, and for each scalar in the chunk
+                // TODO: storing can be chunked
+                let val = *self.ppmu.rt_data.read_in_data.front().unwrap();
+                match val {
+                    Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {   
+                        if prev_frame_valid && prev_frame_num_stores < FRAME_SIZE {
+                            prev_frame_num_stores += 1;
+                            // storing into self
+                            if prev_x == self.x && prev_y == self.y {
+                                self.ppmu.rt_data.frames[prev_frame].data[self.ppmu.rt_data.frames[prev_frame].bits_in_frame] = val.clone();
+                                self.ppmu.rt_data.frames[prev_frame].bits_in_frame += 1;
+                            } else { 
+                                // storing into some other ppmu
+                                let index = self.find_next_index_when_targetting_x_y(prev_x, prev_y);
+                                self.ppmu.rt_data.send_data_to_pmu_to_store[index].enqueue(&self.time, 
+                                    ChannelElement {
+                                        time: self.time.tick() + 1, 
+                                        data: ScalarVec {data: vec![Scalar::Ref(prev_x), Scalar::Ref(prev_y), Scalar::Ref(prev_frame), val.clone()]}
+                                    }).unwrap();
+                                self.time.incr_cycles(1);
+                            }
+                            self.ppmu.rt_data.read_in_data.pop_front();
+                            
+                        } else { // need to find a new frame to store into
+                            let prev_frame_wrapped = self.ppmu.rt_data.frame_bitmap.find_free();
+                            if let Some(f) = prev_frame_wrapped { // can store into self
+                                prev_frame = f;   
+                                prev_x = self.x;
+                                prev_y = self.y;
+                                prev_frame_valid = true;
+                                self.ppmu.rt_data.frames[prev_frame].data[self.ppmu.rt_data.frames[prev_frame].bits_in_frame] = val.clone();
+                                self.ppmu.rt_data.frames[prev_frame].bits_in_frame += 1;
+                                self.ppmu.rt_data.frame_bitmap.set(prev_frame);
+                                self.rt_data.storage_locations.push((prev_x, prev_y, prev_frame));   
+                                prev_frame_num_stores = 1;    
+                                self.ppmu.rt_data.read_in_data.pop_front();   
+                            } else {
+                                // send request for space to each neighbor
+                                prev_frame_valid = false;
+                                prev_frame_num_stores = 0;
+                                self.ppmu.rt_data.already_seen.insert((self.x, self.y, self.time.tick().time() as usize));
+                                for r in self.ppmu.rt_data.send_free_space_request.iter() {
+                                    // (x, y, time, depth)
+                                    let d = vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(self.time.tick().time() as usize), Scalar::StopToken(0)];
+                                    
+                                    r.enqueue(&self.time, 
+                                        ChannelElement {
+                                            time: self.time.tick() + 1,
+                                            data: ScalarVec { data: d.clone() }
+                                    }).unwrap();
+                                }
+                                self.ppmu.rt_data.space_request_in_flight = true;
+                                self.time.incr_cycles(1);
+                            }
+                            
+                        }
+                    },
+                    Scalar::StopToken(rank) => {
+                        self.ppmu.rt_data.read_in_data.pop_front();
+                        if rank >= self.rt_config.stop_token {
+                            prev_frame_valid = false;
+                        }
+                        self.stop_encountered(rank);
+                    }, 
+                    _ => todo!(), 
+                }
             }
 
             // LOADS
             let mut request_received = false;
             for (i, r) in self.rt_data.token_input.iter().enumerate() {
                 if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out.is_empty() && self.data_available(r).is_ok_and(|x| x) {
+                    // panic!("Stopping before loads");
                     let request = r.dequeue(&self.time).unwrap().data;
                     assert!(request.data.len() == 1); // one reference at a time
                     let request = request.data[0];
@@ -822,7 +866,7 @@ impl Context for VPMU {
             // }
 
             num_loops += 1;
-            if num_loops > 5000 {
+            if num_loops > 1000 {
                 println!("Frames in use in pmu x: {}, y: {} are {:?}", self.x, self.y,
                     self.ppmu.rt_data.frame_bitmap.data.iter()
                         .map(|byte| format!("{:08b}", byte)) // Format each u8 as 8-bit binary
