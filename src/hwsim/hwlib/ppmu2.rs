@@ -1,6 +1,3 @@
-// TODO: Definitely have potential deadlock risk with request_free_space and bfs
-// Also have deadlock risk from loading data from other ppmus
-
 // TODO: Once this is all working i should inspect the state in the middle of my test cases
 // Should be easy to tell if everything was stored, space properly deallocated, etc. 
 // Would this be best done in a debugger?
@@ -505,7 +502,6 @@ impl Context for VPMU {
                     if !d_in.is_err() {
                         let d_in_data = d_in.unwrap().data;
                         let (x_in, y_in, f) = self.get_x_y_z_from_request(d_in_data.clone());
-                        println!("Receiving data at pmu {} {} to store into {} {} {}", self.x, self.y, x_in, y_in, f);
                         // this is the appropriate ppmu
                         if x_in == self.x && y_in == self.y {
                             self.ppmu.rt_data.frame_bitmap.set(f);
@@ -742,7 +738,6 @@ impl Context for VPMU {
                             } else { 
                                 // storing into some other ppmu
                                 let index = self.find_next_index_when_targetting_x_y(prev_x, prev_y);
-                                println!("Sending data to store from pmu {} {} to pmu {} {} {}", self.x, self.y, prev_x, prev_y, prev_frame);
                                 self.ppmu.rt_data.send_data_to_pmu_to_store[index].enqueue(&self.time, 
                                     ChannelElement {
                                         time: self.time.tick() + 1, 
@@ -855,7 +850,6 @@ impl Context for VPMU {
             //         });
 
             // if all_closed {
-            //     // TODO: Deallocate all data from pmus
             //     // no ppmu should actually close, but for now it's ok that they do
             //     return;
             // }
