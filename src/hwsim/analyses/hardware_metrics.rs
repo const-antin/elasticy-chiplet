@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 
-use crate::hwsim::hwlib::{pcu, primitive_pmu, stage::StageHwOp};
+use crate::hwsim::hwlib::{pcu, ppmu, stage::StageHwOp};
+// use crate::hwsim::hwlib::primitive_pmu;
 
 pub fn get_max_flops_per_cycle (pcus: &[pcu::PCU]) -> usize {
     pcus.iter().map(|pcu| {
@@ -20,17 +21,17 @@ pub fn get_max_flops_per_cycle (pcus: &[pcu::PCU]) -> usize {
     }).sum()
 }
 
-pub fn get_max_io_bandwidth (pcus: &[pcu::PCU], pmus: &[primitive_pmu::PrimitivePMU]) -> usize {
+pub fn get_max_io_bandwidth (pcus: &[pcu::PCU], pmus: &[ppmu::VPMU]) -> usize {
     let pcu_inputs = pcus.into_iter().flat_map(|pcu| pcu.rt_data.input.iter().map(|i| i.id()));
     let pmu_inputs = pmus.into_iter().flat_map(|pmu| {
-        let data_requests = pmu.rt_data.data_request.iter().map(|i| i.id());
-        let data_inputs = pmu.rt_data.input_data.id();
+        let data_requests = pmu.rt_data.token_input.iter().map(|i| i.id());
+        let data_inputs = pmu.rt_data.data_input_from_pcu.id();
         data_requests.chain(std::iter::once(data_inputs))
     });
 
     let pcu_outputs = pcus.into_iter().flat_map(|pcu| pcu.rt_data.output.iter().map(|i| i.id()));
     let pmu_outputs = pmus.into_iter().flat_map(|pmu| {
-        let data_outputs = pmu.rt_data.data_send.iter().map(|i| i.id());
+        let data_outputs = pmu.rt_data.data_output_to_pcu.iter().map(|i| i.id());
         let token_output = pmu.rt_data.token_output.iter().map(|i| i.id());
         data_outputs.chain(token_output)
     });

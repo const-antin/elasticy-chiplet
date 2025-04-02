@@ -78,4 +78,4 @@ pub const FRAME_SIZE: usize = 4;
 // Number of frames in each PMU
 pub const FRAME_COUNT: usize = MEMORY_SIZE / FRAME_SIZE; // 32 / 4 = 8 frames
 
-pub const BFS_DEPTH: usize = 5;
+pub const BFS_DEPTH: usize = 6;

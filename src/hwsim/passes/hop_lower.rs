@@ -16,6 +16,7 @@ use crate::hwsim::scalar::Scalar;
 
 //use super::super::hwlib::vpmu::{self, VPMU, PrimitivePMUHwConfig};
 use super::super::hwlib::primitive_pmu::{self, PrimitivePMU, PrimitivePMUHwConfig};
+use super::super::hwlib::ppmu::{self, VPMU};
 use super::super::types::ScalarVec;
 
 pub struct Lowered {
@@ -24,7 +25,8 @@ pub struct Lowered {
     simd_map: HashMap<EdgeID, usize>, // Desired SIMD width for each channel
     
     pub pcus: Vec<pcu::PCU>,
-    pub pmus: Vec<primitive_pmu::PrimitivePMU>
+    // pub pmus: Vec<primitive_pmu::PrimitivePMU>,
+    pub pmus: Vec<ppmu::VPMU>
 }
 
 impl NodeVisitor for Lowered {
@@ -153,8 +155,9 @@ impl NodeVisitor for Lowered {
         let token_requests = node.token_requests.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let data_outputs = node.data_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        let pmu = PrimitivePMU::new(primitive_pmu_hw, primitive_pmu_rt, data_input, token_output, token_requests, data_outputs);
-        self.pmus.push(pmu);
+        // let pmu = PrimitivePMU::new(primitive_pmu_hw, primitive_pmu_rt, data_input, token_output, token_requests, data_outputs);
+        // let pmu = VPMU::new();
+        // self.pmus.push(pmu);
     }
     
     fn visit_enumerate(&mut self, node: &Enumerate) {

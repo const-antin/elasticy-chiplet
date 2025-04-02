@@ -1,4 +1,6 @@
-use crate::hwsim::hwlib::{pcu::PCU, primitive_pmu::PrimitivePMU, stage::{ALUOp, StageHwConfig, StageHwOp}};
+use crate::hwsim::hwlib::{pcu::PCU, ppmu::VPMU, stage::{ALUOp, StageHwConfig, StageHwOp}};
+// use crate::hwsim::hwlib::primitive_pmu::PrimitivePMU;
+use crate::hwsim::hwlib::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE};
 
 /// Estimates the total area of a design. 
 /// Example Usage: Hints to an optimizer that tries to increase design performance while
@@ -71,9 +73,16 @@ fn estimate_alu_op_area(op: &ALUOp) -> f64 {
     area as f64
 }
 
-pub(crate) fn estimate_pmu_area(pmu: &PrimitivePMU) -> f64 {
-    pmu.hw_config.input_simd as f64 +
-    pmu.hw_config.output_simd as f64 +
-    pmu.hw_config.num_outputs as f64 +
-    pmu.hw_config.storage_num_values as f64
+// pub(crate) fn estimate_pmu_area(pmu: &PrimitivePMU) -> f64 {
+//     pmu.hw_config.input_simd as f64 +
+//     pmu.hw_config.output_simd as f64 +
+//     pmu.hw_config.num_outputs as f64 +
+//     pmu.hw_config.storage_num_values as f64
+// }
+
+pub(crate) fn estimate_pmu_area(vpmu: &VPMU) -> f64 {
+    vpmu.ppmu.hw_config.input_simd as f64 + 
+    vpmu.ppmu.hw_config.output_simd as f64 + 
+    vpmu.ppmu.hw_config.max_num_outputs as f64 + 
+    FRAME_COUNT as f64 * FRAME_SIZE as f64
 }

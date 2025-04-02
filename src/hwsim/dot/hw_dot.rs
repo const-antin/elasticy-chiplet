@@ -3,9 +3,9 @@ use std::fmt::Write;
 use dam::channel::ChannelID;
 
 use crate::hwsim::hwlib::pcu;
-use crate::hwsim::hwlib::primitive_pmu::PrimitivePMU;
 // use crate::hwsim::hwlib::primitive_pmu::PrimitivePMU;
-// use crate::hwsim::hwlib::vpmu::VPMU;
+use crate::hwsim::hwlib::ppmu::VPMU;
+
 
 pub struct DotGenerator {
     channel_id_to_output: HashMap<ChannelID, usize>,
@@ -95,7 +95,7 @@ impl DotGenerator {
         }
     }
 
-    pub fn add_hardware(&mut self, pcus: &[pcu::PCU], pmus: &[PrimitivePMU]) {
+    pub fn add_hardware(&mut self, pcus: &[pcu::PCU], pmus: &[VPMU]) {
         // Visit each node to add it and its connections to the DOT graph
         for node in pcus {
             let cur_node_id = self.add_node(&format!("PCU {} {:?}", node.pcu_id, node.rt_config.stage_configs.iter().map(|x| x.op.clone()).collect::<Vec<_>>()));
@@ -110,19 +110,22 @@ impl DotGenerator {
         }
 
         for node in pmus {
-            let cur_node_id = self.add_node(&format!("PMU {}", {node.pmu_id}));
+            let cur_node_id = self.add_node(&format!("PMU {}", {node.y * node.m + node.y})); // TODO: verify this
 
-            node.rt_data.data_request.iter().map(|i| i.id()).for_each(|input|{
+            // node.rt_data.data_request.iter().map(|i| i.id()).for_each(|input|{
+            node.rt_data.token_input.iter().map(|i| i.id()).for_each(|input|{
                 self.channel_id_to_input.insert(input, cur_node_id);
             });
 
-            self.channel_id_to_input.insert(node.rt_data.input_data.id(), cur_node_id);
+            // self.channel_id_to_input.insert(node.rt_data.input_data.id(), cur_node_id);
+            self.channel_id_to_input.insert(node.rt_data.data_input_from_pcu.id(), cur_node_id);
 
             node.rt_data.token_output.iter().map(|o| o.id()).for_each(|output|{
                 self.channel_id_to_output.insert(output, cur_node_id);
             });
 
-            node.rt_data.data_send.iter().map(|o| o.id()).for_each(|output|{
+            // node.rt_data.data_send.iter().map(|o| o.id()).for_each(|output|{
+            node.rt_data.data_output_to_pcu.iter().map(|o| o.id()).for_each(|output|{
                 self.channel_id_to_output.insert(output, cur_node_id);
             });
         }
