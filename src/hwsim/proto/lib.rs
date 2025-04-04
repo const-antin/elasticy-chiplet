@@ -95,7 +95,6 @@ pub fn parse_proto<'a>(step_graph: StepGraph, config: SimConfig) -> Option<u64> 
     );
 
     let initialized = builder.initialize(Default::default()).unwrap();
-    println!("{}", initialized.to_dot_string());
     let executed = initialized.run(Default::default());
 
     executed.elapsed_cycles()
@@ -126,25 +125,31 @@ fn build_from_proto<'a>(
             channel_map.insert((operation.id, None), ChannelID::new());
         }
     }
-    println!("Channel Map: {:#?}", channel_map);
+    // println!("Channel Map: {:#?}", channel_map);
 
-    for operation in &prog_graph.operators {
-        println!("Parsing Operation: {:?}", operation);
-        let node = match operation.op_type.as_ref().unwrap() {
-            TypeA(type_a) => 
-                build_op_type_a(&type_a, &operation.a.as_ref().unwrap(), operation.id, channel_map),
-            TypeAB(type_ab) => 
-                Some(build_op_type_ab(
-                    &type_ab,
-                    &operation.a.as_ref().unwrap(),
-                    &operation.b.as_ref().unwrap(),
-                    operation.id,
-                    channel_map
-                )
-            )
-        };
-        node.into_iter().for_each(|x| nodes.push(x));
-    }
+    let nodes = prog_graph.operators.iter().filter_map(|operation| {
+        match operation.op_type.as_ref().unwrap() {
+            TypeA(type_a) => build_op_type_a(
+                &type_a,
+                &operation.a.as_ref().unwrap(),
+                operation.id,
+                channel_map
+            ),
+            TypeAB(type_ab) => Some(build_op_type_ab(
+                &type_ab,
+                &operation.a.as_ref().unwrap(),
+                &operation.b.as_ref().unwrap(),
+                operation.id,
+                channel_map
+            ))
+        }
+    }).collect::<Vec<_>>();
+    
+    nodes.iter().for_each(|n| {
+        println!("Node: {:#?}", n);
+    });
+
+
 }
 
 fn build_op_type_a(
@@ -797,7 +802,7 @@ fn test_parse_proto() {
         StepGraph::decode(file_contents.as_slice()).unwrap()
     };
 
-    print!("STeP Graph{:#?}", step_graph);
+    // print!("STeP Graph{:#?}", step_graph);
     
     let mut channel_map = ChannelMap::new();
     build_from_proto(
