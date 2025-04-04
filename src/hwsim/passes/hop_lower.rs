@@ -246,145 +246,153 @@ impl NodeVisitor for Lowered {
         fn build_aluops(op: Operation, aluops: &mut Vec<(ALUOp, Vec<usize>, usize)>, allocator: &mut RegisterAllocator) -> (ValueType, usize) {
             match op {
                 Operation::Add(i1, i2) => {
-                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
-                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+                                                                                let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                                                                                let (t2, r2) = build_aluops(*i2, aluops, allocator);
 
-                    let out = allocator.aquire_register();
+                                                                                let out = allocator.aquire_register();
 
-                    match (t1, t2) {
-                        (ValueType::Int, ValueType::Int) => {
-                            aluops.push((ALUOp::ADD_I32, vec![r1, r2], out));
-                            (ValueType::Int, out)
-                        },
-                        (ValueType::Float, ValueType::Float) => {
-                            aluops.push((ALUOp::ADD_FP32, vec![r1, r2], out));
-                            (ValueType::Float, out)
-                        },
-                        _ => panic!("We don't support this operation yet")
-                    }
+                                                                                match (t1, t2) {
+                                                                                    (ValueType::Int, ValueType::Int) => {
+                                                                                        aluops.push((ALUOp::ADD_I32, vec![r1, r2], out));
+                                                                                        (ValueType::Int, out)
+                                                                                    },
+                                                                                    (ValueType::Float, ValueType::Float) => {
+                                                                                        aluops.push((ALUOp::ADD_FP32, vec![r1, r2], out));
+                                                                                        (ValueType::Float, out)
+                                                                                    },
+                                                                                    _ => panic!("We don't support this operation yet")
+                                                                                }
                     
-                }
+                                                                            }
                 Operation::Sub(i1, i2) => {
-                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
-                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+                                                                                let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                                                                                let (t2, r2) = build_aluops(*i2, aluops, allocator);
 
-                    let out = allocator.aquire_register();
+                                                                                let out = allocator.aquire_register();
                     
-                    match (t1, t2) {
-                        (ValueType::Int, ValueType::Int) => {
-                            aluops.push((ALUOp::SUB_I32, vec![r1, r2], out));
-                            (ValueType::Int, out)
-                        },
-                        (ValueType::Float, ValueType::Float) => {
-                            aluops.push((ALUOp::SUB_FP32, vec![r1, r2], out));
-                            (ValueType::Float, out)
-                        },
-                        _ => panic!("We don't support this operation yet")
-                    }
-                },
+                                                                                match (t1, t2) {
+                                                                                    (ValueType::Int, ValueType::Int) => {
+                                                                                        aluops.push((ALUOp::SUB_I32, vec![r1, r2], out));
+                                                                                        (ValueType::Int, out)
+                                                                                    },
+                                                                                    (ValueType::Float, ValueType::Float) => {
+                                                                                        aluops.push((ALUOp::SUB_FP32, vec![r1, r2], out));
+                                                                                        (ValueType::Float, out)
+                                                                                    },
+                                                                                    _ => panic!("We don't support this operation yet")
+                                                                                }
+                                                                            },
                 Operation::Mul(i1, i2) => {
-                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
-                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+                                                                                let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                                                                                let (t2, r2) = build_aluops(*i2, aluops, allocator);
 
-                    let out = allocator.aquire_register();
+                                                                                let out = allocator.aquire_register();
 
-                    match (t1, t2) {
-                        (ValueType::Int, ValueType::Int) => {
-                            aluops.push((ALUOp::MUL_I32, vec![r1, r2], out));
-                            (ValueType::Int, out)
-                        },
-                        (ValueType::Float, ValueType::Float) => {
-                            aluops.push((ALUOp::MUL_FP32, vec![r1, r2], out));
-                            (ValueType::Float, out)
-                        },
-                        _ => panic!("We don't support this operation yet")
-                    }
-                },
+                                                                                match (t1, t2) {
+                                                                                    (ValueType::Int, ValueType::Int) => {
+                                                                                        aluops.push((ALUOp::MUL_I32, vec![r1, r2], out));
+                                                                                        (ValueType::Int, out)
+                                                                                    },
+                                                                                    (ValueType::Float, ValueType::Float) => {
+                                                                                        aluops.push((ALUOp::MUL_FP32, vec![r1, r2], out));
+                                                                                        (ValueType::Float, out)
+                                                                                    },
+                                                                                    _ => panic!("We don't support this operation yet")
+                                                                                }
+                                                                            },
                 Operation::Div(i1, i2) => {
-                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
-                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+                                                                                let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                                                                                let (t2, r2) = build_aluops(*i2, aluops, allocator);
 
-                    let out = allocator.aquire_register();
+                                                                                let out = allocator.aquire_register();
 
-                    match (t1, t2) {
-                        (ValueType::Int, ValueType::Int) => {
-                            aluops.push((ALUOp::DIV_I32, vec![r1, r2], out));
-                            (ValueType::Int, out)
-                        },
-                        (ValueType::Float, ValueType::Float) => {
-                            aluops.push((ALUOp::DIV_FP32, vec![r1, r2], out));
-                            (ValueType::Float, out)
-                        },
-                        _ => panic!("We don't support this operation yet")
-                    }
-                },
+                                                                                match (t1, t2) {
+                                                                                    (ValueType::Int, ValueType::Int) => {
+                                                                                        aluops.push((ALUOp::DIV_I32, vec![r1, r2], out));
+                                                                                        (ValueType::Int, out)
+                                                                                    },
+                                                                                    (ValueType::Float, ValueType::Float) => {
+                                                                                        aluops.push((ALUOp::DIV_FP32, vec![r1, r2], out));
+                                                                                        (ValueType::Float, out)
+                                                                                    },
+                                                                                    _ => panic!("We don't support this operation yet")
+                                                                                }
+                                                                            },
                 Operation::Max(i1, i2) => {
-                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
-                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+                                                                                let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                                                                                let (t2, r2) = build_aluops(*i2, aluops, allocator);
 
-                    let out = allocator.aquire_register();
+                                                                                let out = allocator.aquire_register();
 
-                    match (t1, t2) {
-                        (ValueType::Int, ValueType::Int) => {
-                            aluops.push((ALUOp::MAX_I32, vec![r1, r2], out));
-                            (ValueType::Int, out)
-                        },
-                        (ValueType::Float, ValueType::Float) => {
-                            aluops.push((ALUOp::MAX_FP32, vec![r1, r2], out));
-                            (ValueType::Float, out)
-                        },
-                        _ => panic!("We don't support this operation yet")
-                    }
-                },
+                                                                                match (t1, t2) {
+                                                                                    (ValueType::Int, ValueType::Int) => {
+                                                                                        aluops.push((ALUOp::MAX_I32, vec![r1, r2], out));
+                                                                                        (ValueType::Int, out)
+                                                                                    },
+                                                                                    (ValueType::Float, ValueType::Float) => {
+                                                                                        aluops.push((ALUOp::MAX_FP32, vec![r1, r2], out));
+                                                                                        (ValueType::Float, out)
+                                                                                    },
+                                                                                    _ => panic!("We don't support this operation yet")
+                                                                                }
+                                                                            },
                 Operation::Min(i1, i2) => {
-                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
-                    let (t2, r2) = build_aluops(*i2, aluops, allocator);
+                                                                                let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                                                                                let (t2, r2) = build_aluops(*i2, aluops, allocator);
 
-                    let out = allocator.aquire_register();
+                                                                                let out = allocator.aquire_register();
 
-                    match (t1, t2) {
-                        (ValueType::Int, ValueType::Int) => {
-                            aluops.push((ALUOp::MIN_I32, vec![r1, r2], out));
-                            (ValueType::Int, out)
-                        },
-                        (ValueType::Float, ValueType::Float) => {
-                            aluops.push((ALUOp::MIN_FP32, vec![r1, r2], out));
-                            (ValueType::Float, out)
-                        },
-                        _ => panic!("We don't support this operation yet")
-                    }
-                },
+                                                                                match (t1, t2) {
+                                                                                    (ValueType::Int, ValueType::Int) => {
+                                                                                        aluops.push((ALUOp::MIN_I32, vec![r1, r2], out));
+                                                                                        (ValueType::Int, out)
+                                                                                    },
+                                                                                    (ValueType::Float, ValueType::Float) => {
+                                                                                        aluops.push((ALUOp::MIN_FP32, vec![r1, r2], out));
+                                                                                        (ValueType::Float, out)
+                                                                                    },
+                                                                                    _ => panic!("We don't support this operation yet")
+                                                                                }
+                                                                            },
                 Operation::Exp(i1) => {
-                    let (t1, r1) = build_aluops(*i1, aluops, allocator);
+                                                                                let (t1, r1) = build_aluops(*i1, aluops, allocator);
 
-                    let out = allocator.aquire_register();
+                                                                                let out = allocator.aquire_register();
 
-                    match t1 {
-                        ValueType::Int => {
-                            aluops.push((ALUOp::EXP_I32, vec![r1], out));
-                            (ValueType::Int, out)
-                        },
-                        ValueType::Float => {
-                            aluops.push((ALUOp::EXP_FP32, vec![r1], out));
-                            (ValueType::Float, out)
-                        },
-                        _ => panic!("We don't support this operation yet")
-                    }
-                },
+                                                                                match t1 {
+                                                                                    ValueType::Int => {
+                                                                                        aluops.push((ALUOp::EXP_I32, vec![r1], out));
+                                                                                        (ValueType::Int, out)
+                                                                                    },
+                                                                                    ValueType::Float => {
+                                                                                        aluops.push((ALUOp::EXP_FP32, vec![r1], out));
+                                                                                        (ValueType::Float, out)
+                                                                                    },
+                                                                                    _ => panic!("We don't support this operation yet")
+                                                                                }
+                                                                            },
                 Operation::Identity(i1) => {
-                    let t = build_aluops(*i1, aluops, allocator);
-                    t
-                },
+                                                                                let t = build_aluops(*i1, aluops, allocator);
+                                                                                t
+                                                                            },
                 Operation::Constant(value) => {
-                    match value {
-                        Value::Int(_) => (ValueType::Int, allocator.aquire_register()),
-                        Value::Float(_) => (ValueType::Float, allocator.aquire_register()),
-                        _ => panic!("We don't support this operation yet")
-                    }
-                },
+                                                                                match value {
+                                                                                    Value::Int(_) => (ValueType::Int, allocator.aquire_register()),
+                                                                                    Value::Float(_) => (ValueType::Float, allocator.aquire_register()),
+                                                                                    _ => panic!("We don't support this operation yet")
+                                                                                }
+                                                                            },
                 Operation::Variable(v, value_type) => {
-                    (value_type, v)
-                },
+                                                                                (value_type, v)
+                                                                            },
+                Operation::Square(operation) => todo!(),
+                Operation::Pow(operation, operation1) => todo!(),
+                Operation::Tanh(operation) => todo!(),
+                Operation::Concatenate(operation) => todo!(),
+                Operation::RepeatStatic(repeat_static) => todo!(),
+                Operation::Permute(operation, items) => todo!(),
+                Operation::CausalMask(operation, operation1, operation2) => todo!(),
+                Operation::ScaleAdd(operation, operation1, operation2) => todo!(),
             }
         }
 

@@ -1,4 +1,5 @@
 use dam::types::StaticallySized;
+use futures::io::Repeat;
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 pub enum Value {
@@ -11,7 +12,9 @@ pub enum Value {
 pub enum ValueType {
     UInt,
     Int,
-    Float
+    Float,
+    View, 
+    ViewView
 }
 
 impl From<usize> for Value {
@@ -81,6 +84,13 @@ pub struct TypelessFunction {
     pub n_outputs: usize
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepeatStatic {
+    pub op: Box<Operation>,
+    pub expand_rank: usize, 
+    pub expand_size: usize
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operation {
     Add(Box<Operation>, Box<Operation>),
@@ -89,10 +99,18 @@ pub enum Operation {
     Div(Box<Operation>, Box<Operation>),
     Max(Box<Operation>, Box<Operation>),
     Min(Box<Operation>, Box<Operation>),
+    ScaleAdd(Box<Operation>, Box<Operation>, Box<Operation>), // a * x + b, a being the accumulator
     Exp(Box<Operation>),
+    Square(Box<Operation>),
+    Pow(Box<Operation>, Box<Operation>),
+    Tanh(Box<Operation>),
+    Concatenate(Box<Operation>),
     Identity(Box<Operation>),
     Constant(Value),
-    Variable(usize, ValueType)
+    Variable(usize, ValueType),
+    RepeatStatic(RepeatStatic),
+    Permute(Box<Operation>, Vec<usize>),
+    CausalMask(Box<Operation>, Box<Operation>, Box<Operation>),
 }
 
 impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS> {
@@ -194,7 +212,8 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
             Operation::Exp(l) => self.exp(&x, &l),
             Operation::Identity(l) => self.identity(&x, &l),
             &Operation::Constant(v) => v.clone(),
-            &Operation::Variable(i, _) => x[i].clone()
+            &Operation::Variable(i, _) => x[i].clone(),
+            _ => panic!("Unsupported operation"),
         }
     }
 }

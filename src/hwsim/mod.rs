@@ -6,3 +6,4 @@ pub mod analyses;
 pub mod optimizers;
 pub mod hwlib;
 pub mod graph;
+pub mod proto;

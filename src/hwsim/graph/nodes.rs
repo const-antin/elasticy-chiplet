@@ -482,11 +482,12 @@ pub struct RepeatRef {
     pub input: EdgeID,
     pub count: EdgeID,
     pub output: EdgeID,
+    pub rank: usize,
 }
 
 impl RepeatRef {
-    pub fn new(input: EdgeID, count: EdgeID, output: EdgeID) -> Self {
-        Self { input, count, output }
+    pub fn new(input: EdgeID, count: EdgeID, output: EdgeID, rank: usize) -> Self {
+        Self { input, count, output, rank }
     }
 }
 
@@ -514,6 +515,56 @@ impl Node for RepeatRef {
         } else if self.count == old_source {
             assert!(new_sources.len() == 1);
             self.count = new_sources[0];
+        } else {
+            panic!("Invalid source rewrite");
+        }
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) {
+        if self.output == old_target {
+            assert!(new_targets.len() == 1);
+            self.output = new_targets[0];
+        } else {
+            panic!("Invalid target rewrite");
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RepeatStatic {
+    pub input: EdgeID,
+    pub count: usize,
+    pub output: EdgeID,
+    pub rank: usize,
+}
+
+impl RepeatStatic {
+    pub fn new(input: EdgeID, count: usize, output: EdgeID, rank: usize) -> Self {
+        Self { input, count, output, rank }
+    }
+}
+
+impl Node for RepeatStatic {
+    fn accept(&self, visitor: &mut dyn NodeVisitor) {
+        visitor.visit_repeat_static(self);
+    }
+    
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+    
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) {
+        if self.input == old_source {
+            assert!(new_sources.len() == 1);
+            self.input = new_sources[0];
         } else {
             panic!("Invalid source rewrite");
         }
@@ -566,14 +617,14 @@ impl Node for Reshape {
 pub struct Scan {
     pub input: EdgeID,
     pub output: EdgeID,
-    pub func1: TypelessFunction,
-    pub func2: TypelessFunction,
-    pub size: usize,
+    pub scan_fn: TypelessFunction,
+    pub init_fn: Option<TypelessFunction>,
+    pub size: usize
 }
 
 impl Scan {
-    pub fn new(input: EdgeID, output: EdgeID, func1: TypelessFunction, func2: TypelessFunction, size: usize) -> Self {
-        Self { input, output, func1, func2, size }
+    pub fn new(input: EdgeID, output: EdgeID, scan_fn: TypelessFunction, init_fn: Option<TypelessFunction>, size: usize) -> Self {
+        Self { input, output, scan_fn, init_fn, size }
     }
 }
 
@@ -699,6 +750,38 @@ impl Node for Zip {
    
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input1, self.input2]
+    }
+    
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        self.output.clone()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Parallelize {
+    pub input: EdgeID,
+    pub output: Vec<EdgeID>,
+    pub par_factor: usize,
+    pub parallelized_dim: usize,
+}
+
+impl Parallelize {
+    pub fn new(input: EdgeID, output: Vec<EdgeID>, rank: usize, dim: usize) -> Self {
+        Self { input, output, par_factor: rank, parallelized_dim: dim }
+    }
+}
+
+impl Node for Parallelize {
+    fn accept(&self, visitor: &mut dyn NodeVisitor) {
+        visitor.visit_parallelize(self);
+    }
+    
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
     }
     
     fn get_outputs(&self) -> Vec<EdgeID> {

@@ -15,10 +15,14 @@ pub trait NodeVisitor {
     fn visit_reassemble(&mut self, node: &Reassemble) { self.default(node) }
     fn visit_repeat(&mut self, node: &Repeat) { self.default(node) }
     fn visit_repeat_ref(&mut self, node: &RepeatRef) { self.default(node) }
+    fn visit_repeat_static(&mut self, node: &RepeatStatic) { self.default(node) }
     fn visit_reshape(&mut self, node: &Reshape) { self.default(node) }
     fn visit_scan(&mut self, node: &Scan) { self.default(node) }
     fn visit_streamify(&mut self, node: &Streamify) { self.default(node) }
     fn visit_unzip(&mut self, node: &Unzip) { self.default(node) }
     fn visit_zip(&mut self, node: &Zip) { self.default(node) }
     fn default(&mut self, _node: &dyn Node) {}
+
+
+    fn visit_parallelize(&mut self, node: &Parallelize) { self.default(node) }
 }

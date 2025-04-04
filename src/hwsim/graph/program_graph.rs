@@ -212,7 +212,7 @@ impl ProgramGraph {
         StopType: StaticallySized + TryFrom<usize> + TryInto<usize>,
         IndexType: StaticallySized
     {
-        self.nodes.push(Box::new(RepeatRef::new(in_stream.id(), count_stream.id(), out_stream.id())));
+        self.nodes.push(Box::new(RepeatRef::new(in_stream.id(), count_stream.id(), out_stream.id(), 1usize)));
         repeat::RepeatRef::new(in_stream, count_stream, out_stream)
     }
 
@@ -256,7 +256,7 @@ impl ProgramGraph {
     where
         scan::Scan<InputType, OutputType, StopType, Function<FOLD_IN, FOLD_OUT>, Function<INIT_IN, INIT_OUT>>: Context,
     {
-        self.nodes.push(Box::new(Scan::new(input.id(), output.id(), fold.get_typeless_function(), init_accum.get_typeless_function(), rank)));
+        self.nodes.push(Box::new(Scan::new(input.id(), output.id(), fold.get_typeless_function(), Some(init_accum.get_typeless_function()), rank)));
         scan::Scan::new(input, output, fold, init_accum, rank)
     }
 
