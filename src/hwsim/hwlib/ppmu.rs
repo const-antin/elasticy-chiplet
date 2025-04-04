@@ -1960,6 +1960,75 @@ mod tests {
     // Using allocate_vpmus
 
     #[test]
+    fn test_4x4_unused_pmus() {
+        use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
+        let mut pgb = ProgramBuilder::default();
+        
+        // Create a 3x3 grid of VPMUs using your grid creation function
+        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
+        
+        // Create vectors to hold our generators and checkers so they live for the duration of the test
+        let mut idx = 0;
+        
+        // First collect all the components we need
+        for row in 0..4 {
+            let row_components = std::mem::take(&mut vpmu_grid[row]);
+            for (vpmu, input_send, token_recv, data_req_senders, data_recvs) in row_components {
+                // idx = vpmus.len(); // Use the current length as the index
+                
+                // Create generator that sends data to this VPMU
+                let gen = GeneratorContext::new(
+                    move || {
+                        (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                        // .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
+                    },
+                    input_send
+                );
+                
+                // Extract a data receiver - assuming we have at least one
+                let mut data_recv_vec = data_recvs;
+                
+                // Create checker that verifies output from this VPMU
+                let check = CheckerContext::new(
+                    move || {
+                        (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                        // .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
+                    },
+                    data_recv_vec.remove(0)
+                );
+
+                let check1 = CheckerContext::new(
+                    move || {
+                        (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                        // .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
+                    },
+                    data_recv_vec.remove(0)
+                );
+
+                let mut broadcast = BroadcastContext::new(token_recv);
+                for sender in data_req_senders {
+                    broadcast.add_target(sender);
+                }
+                pgb.add_child(broadcast);
+                
+                // Store components
+                pgb.add_child(gen);
+                pgb.add_child(check);
+                pgb.add_child(check1);
+                pgb.add_child(vpmu);
+
+                idx += 1;
+            }
+        }
+        
+        // Run the simulation
+        let _executed = pgb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+    }
+
+    #[test]
     fn test_4x4_no_spill_over() {
         use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
         let mut pgb = ProgramBuilder::default();
