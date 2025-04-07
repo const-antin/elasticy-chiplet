@@ -1,4 +1,4 @@
-use std::{any::Any, fmt::Debug};
+use std::{any::Any, f32::consts::E, fmt::Debug};
 
 use dam::channel::ChannelID;
 
@@ -14,6 +14,8 @@ pub trait Node: Any + Debug {
     fn as_any(&self) -> &dyn Any;
     fn get_inputs(&self) -> Vec<EdgeID>;
     fn get_outputs(&self) -> Vec<EdgeID>;
+    fn is_bufferize(&self) -> bool { false }
+    fn is_streamify(&self) -> bool { false }
     fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) {
         todo!("Node {:?} does not support source rewrite", self);
     }
@@ -137,6 +139,10 @@ impl Node for Bufferize {
     
     fn get_outputs(&self) -> Vec<EdgeID> {
         std::iter::once(self.token_output).chain(self.data_outputs.iter().cloned()).collect()
+    }
+
+    fn is_bufferize(&self) -> bool {
+        true
     }
 }
 
@@ -729,6 +735,11 @@ impl Node for Streamify {
         assert!(self.output == old_target);
         assert!(new_targets.len() == 1);
         self.output = new_targets[0];
+    }
+
+
+    fn is_streamify(&self) -> bool {
+        true   
     }
 }
 

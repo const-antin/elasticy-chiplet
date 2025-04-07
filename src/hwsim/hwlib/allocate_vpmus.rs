@@ -41,9 +41,9 @@ impl<T> ConnectionSet<T> {
 }
 
 // <<(VPMU, send_data, receive_token, <send_token>, <receive_data>)>>
-pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<(VPMU, Sender<ScalarVec>, Receiver<ScalarVec>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>> {
+pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(VPMU, Sender<ScalarVec>, Receiver<ScalarVec>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> {
     // Create a grid structure to hold all the VPMUs
-    let mut vpmu_grid: Vec<Vec<(VPMU, Sender<ScalarVec>, Receiver<ScalarVec>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>> = Vec::with_capacity(n);
+    let mut vpmu_grid: Vec<Vec<Option<(VPMU, Sender<ScalarVec>, Receiver<ScalarVec>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> = Vec::with_capacity(n);
     
     // Create channels for PCU interaction for each VPMU
     // TODO: make #outputs more configurable
@@ -51,36 +51,26 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<(VPMU, Se
     let mut input_receivers = Vec::with_capacity(n * n);
     let mut token_senders = Vec::with_capacity(n * n);
     let mut token_receivers = Vec::with_capacity(n * n);
-    let mut data_request_senders0 = Vec::with_capacity(n * n);
-    let mut data_request_receivers0 = Vec::with_capacity(n * n);
-    let mut data_request_senders1 = Vec::with_capacity(n * n);
-    let mut data_request_receivers1 = Vec::with_capacity(n * n);
-    let mut data_senders0 = Vec::with_capacity(n * n);
-    let mut data_receivers0 = Vec::with_capacity(n * n);
-    let mut data_senders1 = Vec::with_capacity(n * n);
-    let mut data_receivers1 = Vec::with_capacity(n * n);
+    let mut data_request_senders = Vec::with_capacity(n * n);
+    let mut data_request_receivers = Vec::with_capacity(n * n);
+    let mut data_senders = Vec::with_capacity(n * n);
+    let mut data_receivers = Vec::with_capacity(n * n);
     
     // Create PCU interaction channels
     for _ in 0..n*n {
         let (input_send, input_recv) = pgb.unbounded();
         let (output_token, receive_token) = pgb.unbounded();
-        let (request_data0, receive_data_request0) = pgb.unbounded();
-        let (request_data1, receive_data_request1) = pgb.unbounded();
-        let (data_send0, data_recv0) = pgb.unbounded();
-        let (data_send1, data_recv1) = pgb.unbounded();
+        let (request_data, receive_data_request) = pgb.unbounded();
+        let (data_send, data_recv) = pgb.unbounded();
         
         input_senders.push(input_send);
         input_receivers.push(input_recv);
         token_senders.push(output_token);
         token_receivers.push(receive_token);
-        data_request_senders0.push(request_data0);
-        data_request_receivers0.push(receive_data_request0);
-        data_request_senders1.push(request_data1);
-        data_request_receivers1.push(receive_data_request1);
-        data_senders0.push(data_send0);
-        data_receivers0.push(data_recv0);
-        data_senders1.push(data_send1);
-        data_receivers1.push(data_recv1);
+        data_request_senders.push(request_data);
+        data_request_receivers.push(receive_data_request);
+        data_senders.push(data_send);
+        data_receivers.push(data_recv);
     }
     
     // Create channel sets for horizontal connections
@@ -409,10 +399,8 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<(VPMU, Se
             // Take PCU channels from the vectors
             let input_recv = input_receivers.remove(0); 
             let token_out = token_senders.remove(0);
-            let token_in0 = data_request_receivers0.remove(0);
-            let token_in1 = data_request_receivers1.remove(0);
-            let data_send0 = data_senders0.remove(0); // First of the two data senders
-            let data_send1 = data_senders1.remove(0); // First of the two data senders
+            let token_in = data_request_receivers.remove(0);
+            let data_send = data_senders.remove(0); // First of the two data senders
             
             let vpmu = VPMU::new(
                 // PPMU stuff
@@ -438,12 +426,12 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<(VPMU, Se
                 2,  // Not sure if this is necessary
                 input_recv,
                 token_out,
-                vec![token_in0, token_in1],
-                vec![data_send0, data_send1],
+                vec![token_in],
+                vec![data_send],
                 rt_config,
             );
             
-            vpmu_row.push((vpmu, input_senders.remove(0), token_receivers.remove(0), vec![data_request_senders0.remove(0), data_request_senders1.remove(0)], vec![data_receivers0.remove(0), data_receivers1.remove(0)]));
+            vpmu_row.push(Some((vpmu, input_senders.remove(0), token_receivers.remove(0), vec![data_request_senders.remove(0)], vec![data_receivers.remove(0)])));
         }
         
         vpmu_grid.push(vpmu_row);

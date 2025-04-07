@@ -71,11 +71,23 @@ pub const PMU_WRITE_PORTS: usize = 1;
 // many of the test cases work only for specific values, 
 // and are set up to pass if memory_size != 32 and FRAME_SIZE != 4
 
-// Total # of chunks each pmu can store (each chunk is a 4 bytes)
-pub const MEMORY_SIZE: usize = 32; 
-// Number of chunk each frame (page) can store
-pub const FRAME_SIZE: usize = 4;
-// Number of frames in each PMU
-pub const FRAME_COUNT: usize = MEMORY_SIZE / FRAME_SIZE; // 32 / 4 = 8 frames
+// // Total # of chunks each pmu can store (each chunk is a 4 bytes)
+// pub const MEMORY_SIZE: usize = 32; 
+// // Number of chunk each frame (page) can store
+// pub const FRAME_SIZE: usize = 4;
+// // Number of frames in each PMU
+// pub const FRAME_COUNT: usize = MEMORY_SIZE / FRAME_SIZE; // 32 / 4 = 8 frames
 
-pub const BFS_DEPTH: usize = 6;
+// pub const BFS_DEPTH: usize = 6;
+
+// Total # of chunks each pmu can store
+
+// Number of chunk each frame (page) can store
+pub const FRAME_SIZE: usize = 16;
+// Number of frames in each PMU
+pub const FRAME_COUNT: usize = 16; 
+
+// Total size of memory
+pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT; 
+
+pub const BFS_DEPTH: usize = 4;
