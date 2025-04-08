@@ -19,13 +19,12 @@
 // TODO: When I'm storing a ton of values i hit an out of on chip memory error too early
 
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::AtomicUsize};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
 use super::pmu_utils::bitmap::Bitmap;
 use super::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE, BFS_DEPTH};
 use crate::hwsim::{scalar::Scalar, types::ScalarVec};
-use rand::Rng;
 
 #[derive(Debug)]
 pub struct Frame {
@@ -33,6 +32,8 @@ pub struct Frame {
     pub data: [Scalar; FRAME_SIZE], // Data stored in the frame
     pub bits_in_frame: usize, // if you're storing a stream one by one, how many of those bits in the frame are used - do we need to find another frame yet?
 }
+
+static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 // TODO: Convention on ordering of neighbors?
 // THIS IS HOW I WILL DO ORDERING OF NEIGHBORS:
@@ -288,14 +289,12 @@ impl VPMU {
                 }).unwrap();
         }
 
-        // TODO: Probably a better / smarter way to do this than random, in theory this could be wrong
-        let mut rng = rand::thread_rng(); 
-        let storage_id: usize = rng.gen();
+        let storage_id: usize = PMU_REFERENCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // otherwise send out all the x, y, frame data we've accumulated
         self.rt_data.token_output.as_ref().unwrap().enqueue(&self.time, 
             ChannelElement { 
                 time: self.time.tick() + 1,
-                data: (ScalarVec { data: vec![Scalar::Ref(storage_id)]}) // this
+                data: (ScalarVec { data: vec![Scalar::Ref(storage_id)]}) 
             }).unwrap();
         self.rt_data.data.insert(storage_id, self.rt_data.storage_locations.clone()); 
         self.rt_data.storage_locations = Vec::new();
@@ -423,11 +422,11 @@ impl Context for VPMU {
                             data: ScalarVec { data: d.cloned().collect() }
                         }).unwrap();
                 });
-                self.rt_data.data_output_to_pcu[self.ppmu.rt_data.data_out_index].enqueue(&self.time, 
-                    ChannelElement {
-                        time: self.time.tick() + (self.ppmu.rt_data.data_out.len() / self.ppmu.hw_config.output_simd) as u64 + 1,
-                        data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token); self.ppmu.hw_config.output_simd] }
-                    }).unwrap();
+                // self.rt_data.data_output_to_pcu[self.ppmu.rt_data.data_out_index].enqueue(&self.time, 
+                //     ChannelElement {
+                //         time: self.time.tick() + (self.ppmu.rt_data.data_out.len() / self.ppmu.hw_config.output_simd) as u64 + 1,
+                //         data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token); self.ppmu.hw_config.output_simd] }
+                //     }).unwrap();
                 self.time.incr_cycles(1);
                 self.rt_data.num_reads_before_deallocation -= 1;
                 self.ppmu.rt_data.data_out.clear();
@@ -436,8 +435,7 @@ impl Context for VPMU {
             // ACCUMULATE DATA TO SEND TO PCU
             while !self.ppmu.rt_data.data_requested_in_flight && !self.ppmu.rt_data.load_queue.is_empty() {
                 let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
-                // data is stored in this ppmu
-                if tar_x == self.x && tar_y == self.y {
+                if tar_x == self.x && tar_y == self.y { // data is stored in this ppmu
                     self.ppmu.rt_data.data_out.extend((0..self.ppmu.rt_data.frames[frame].bits_in_frame).map(|i| self.ppmu.rt_data.frames[frame].data[i]));
                 } else { // data needs to be retreived from elsewhere
                     // send request to load the data
@@ -732,68 +730,78 @@ impl Context for VPMU {
                 // go through each chunk of the input, and for each scalar in the chunk
                 // TODO: storing can be chunked
                 let val = *self.ppmu.rt_data.read_in_data.front().unwrap();
-                match val {
-                    Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {   
-                        if prev_frame_valid && prev_frame_num_stores < FRAME_SIZE {
-                            prev_frame_num_stores += 1;
-                            // storing into self
-                            if prev_x == self.x && prev_y == self.y {
-                                self.ppmu.rt_data.frames[prev_frame].data[self.ppmu.rt_data.frames[prev_frame].bits_in_frame] = val.clone();
-                                self.ppmu.rt_data.frames[prev_frame].bits_in_frame += 1;
-                            } else { 
-                                // storing into some other ppmu
-                                let index = self.find_next_index_when_targetting_x_y(prev_x, prev_y);
-                                self.ppmu.rt_data.send_data_to_pmu_to_store[index].enqueue(&self.time, 
-                                    ChannelElement {
-                                        time: self.time.tick() + 1, 
-                                        data: ScalarVec {data: vec![Scalar::Ref(prev_x), Scalar::Ref(prev_y), Scalar::Ref(prev_frame), val.clone()]}
-                                    }).unwrap();
-                                self.time.incr_cycles(1);
-                            }
-                            self.ppmu.rt_data.read_in_data.pop_front();
-                            
-                        } else { // need to find a new frame to store into
-                            let prev_frame_wrapped = self.ppmu.rt_data.frame_bitmap.find_free();
-                            if let Some(f) = prev_frame_wrapped { // can store into self
-                                prev_frame = f;   
-                                prev_x = self.x;
-                                prev_y = self.y;
-                                prev_frame_valid = true;
-                                self.ppmu.rt_data.frames[prev_frame].data[self.ppmu.rt_data.frames[prev_frame].bits_in_frame] = val.clone();
-                                self.ppmu.rt_data.frames[prev_frame].bits_in_frame += 1;
-                                self.ppmu.rt_data.frame_bitmap.set(prev_frame);
-                                self.rt_data.storage_locations.push((prev_x, prev_y, prev_frame));   
-                                prev_frame_num_stores = 1;    
-                                self.ppmu.rt_data.read_in_data.pop_front();   
-                            } else {
-                                // send request for space to each neighbor
-                                prev_frame_valid = false;
-                                prev_frame_num_stores = 0;
-                                self.ppmu.rt_data.already_seen.insert((self.x, self.y, self.time.tick().time() as usize));
-                                for r in self.ppmu.rt_data.send_free_space_request.iter() {
-                                    // (x, y, time, depth)
-                                    let d = vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(self.time.tick().time() as usize), Scalar::StopToken(0)];
-                                    
-                                    r.enqueue(&self.time, 
-                                        ChannelElement {
-                                            time: self.time.tick() + 1,
-                                            data: ScalarVec { data: d.clone() }
-                                    }).unwrap();
-                                }
-                                self.ppmu.rt_data.space_request_in_flight = true;
-                                self.time.incr_cycles(1);
-                            }
-                            
-                        }
+                let process_scalar = match val {
+                    Scalar::StopToken(_) => {
+                        true
                     },
-                    Scalar::StopToken(rank) => {
-                        self.ppmu.rt_data.read_in_data.pop_front();
-                        if rank >= self.rt_config.stop_token {
-                            prev_frame_valid = false;
+                    Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => true,
+                    _ => todo!()
+                };
+                let mut processed = false;
+                if process_scalar {
+                    if prev_frame_valid && prev_frame_num_stores < FRAME_SIZE {
+                        prev_frame_num_stores += 1;
+                        // storing into self
+                        if prev_x == self.x && prev_y == self.y {
+                            self.ppmu.rt_data.frames[prev_frame].data[self.ppmu.rt_data.frames[prev_frame].bits_in_frame] = val.clone();
+                            self.ppmu.rt_data.frames[prev_frame].bits_in_frame += 1;
+                        } else { 
+                            // storing into some other ppmu
+                            let index = self.find_next_index_when_targetting_x_y(prev_x, prev_y);
+                            self.ppmu.rt_data.send_data_to_pmu_to_store[index].enqueue(&self.time, 
+                                ChannelElement {
+                                    time: self.time.tick() + 1, 
+                                    data: ScalarVec {data: vec![Scalar::Ref(prev_x), Scalar::Ref(prev_y), Scalar::Ref(prev_frame), val.clone()]}
+                                }).unwrap();
+                            self.time.incr_cycles(1);
                         }
-                        self.stop_encountered(rank);
-                    }, 
-                    _ => todo!(), 
+                        processed = true;
+                        self.ppmu.rt_data.read_in_data.pop_front();
+                        
+                    } else { // need to find a new frame to store into
+                        let prev_frame_wrapped = self.ppmu.rt_data.frame_bitmap.find_free();
+                        if let Some(f) = prev_frame_wrapped { // can store into self
+                            prev_frame = f;   
+                            prev_x = self.x;
+                            prev_y = self.y;
+                            prev_frame_valid = true;
+                            self.ppmu.rt_data.frames[prev_frame].data[self.ppmu.rt_data.frames[prev_frame].bits_in_frame] = val.clone();
+                            self.ppmu.rt_data.frames[prev_frame].bits_in_frame += 1;
+                            self.ppmu.rt_data.frame_bitmap.set(prev_frame);
+                            self.rt_data.storage_locations.push((prev_x, prev_y, prev_frame));   
+                            prev_frame_num_stores = 1;    
+                            self.ppmu.rt_data.read_in_data.pop_front();   
+                            processed = true;
+                        } else {
+                            // send request for space to each neighbor
+                            prev_frame_valid = false;
+                            prev_frame_num_stores = 0;
+                            self.ppmu.rt_data.already_seen.insert((self.x, self.y, self.time.tick().time() as usize));
+                            for r in self.ppmu.rt_data.send_free_space_request.iter() {
+                                // (x, y, time, depth)
+                                let d = vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(self.time.tick().time() as usize), Scalar::StopToken(0)];
+                                
+                                r.enqueue(&self.time, 
+                                    ChannelElement {
+                                        time: self.time.tick() + 1,
+                                        data: ScalarVec { data: d.clone() }
+                                }).unwrap();
+                            }
+                            self.ppmu.rt_data.space_request_in_flight = true;
+                            self.time.incr_cycles(1);
+                        }
+                    }
+                }
+                if processed {
+                    match val {
+                        Scalar::StopToken(rank) => {
+                            if rank >= self.rt_config.stop_token {
+                                prev_frame_valid = false;
+                            } 
+                            self.stop_encountered(rank);
+                        },
+                        _ => {},
+                    }
                 }
             }
 
@@ -809,6 +817,9 @@ impl Context for VPMU {
                             self.ppmu.rt_data.load_queue = self.rt_data.data.get(&idx).unwrap().clone().into(); 
                             self.ppmu.rt_data.data_out_index = i;
                             self.ppmu.rt_data.data_requested_in_flight = false;
+                        }
+                        Scalar::StopToken(_) => {
+                           // no need to do anything
                         }
                         _ => panic!("Invalid request type {:?}", request),
                     }
@@ -879,6 +890,7 @@ impl Context for VPMU {
 
 
 // Testing
+// Note that running all tests at once doesn't pass because the atomic PMU_REFERENCE_COUNT doesn't reset between tests
 #[cfg(test)]
 mod tests {
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{BroadcastContext, CheckerContext, GeneratorContext}};
@@ -891,7 +903,10 @@ mod tests {
         let mut pgb = ProgramBuilder::default();
 
         let (input_data_send, input_data_from_pcu) = pgb.unbounded();
-        let (token_output, token_input) = pgb.unbounded();
+        let (token_output, broadcast_rcv) = pgb.unbounded();
+        let (broadcast_snd, token_input) = pgb.unbounded();
+        let (checker_token_snd, checker_token_rcv) = pgb.unbounded();
+        // let (token_output, token_input) = pgb.unbounded();
         let (data_send_to_pcu, checker_input) = pgb.unbounded();
 
         // pmu 0 to 1
@@ -954,24 +969,45 @@ mod tests {
             || 
             {0..10}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
             .chain({0..10}.map(|x| ScalarVec{ data: vec![Scalar::I32(x)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]})) 
             , input_data_send);
+
+        let mut broadcast = BroadcastContext::new(broadcast_rcv);
+        broadcast.add_target(broadcast_snd);
+        broadcast.add_target(checker_token_snd);
+
+        let check_token = CheckerContext::new(
+            || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(1)]})) 
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(2)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
+            , checker_token_rcv);
 
         let check = CheckerContext::new(
             || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
             .chain((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]}))
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]})) 
             , checker_input);
         
+        // if stoptoken < buff rank -> don't do anything, continue to bufferize
+        // if stoptoken = buff rank -> emit reference (can also store or not)
+        // if stoptoken > buff rank -> send stop token - buff rank as token
+
         let hw_config = PPMUHwConfig {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
         };
 
-        let rt_config = VPMURtConfig { stop_token: 1 };
+        let rt_config = VPMURtConfig { stop_token: 2 };
 
         let vmu00 = VPMU::new(
             // PPMU stuff
@@ -1108,6 +1144,8 @@ mod tests {
         );
         
         pgb.add_child(gen);
+        pgb.add_child(broadcast);
+        pgb.add_child(check_token);
         pgb.add_child(check);
         pgb.add_child(vmu00);
         pgb.add_child(vmu10);

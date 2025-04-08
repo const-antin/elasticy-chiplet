@@ -1,3 +1,5 @@
+// TODO: Variable number of data request and output send ports
+
 use dam::simulation::ProgramBuilder;
 use dam::channel::{Receiver, Sender};
 
@@ -24,20 +26,7 @@ impl<T> ConnectionSet<T> {
     fn push(&mut self, row: usize, value: T) {
         self.rows[row].push(value);
     }
-    
-    // // Pop a value from a specific row
-    // fn pop(&mut self, row: usize) -> Option<T> {
-    //     self.rows[row].pop()
-    // }
-    
-    // Take the first value from a specific row (useful for FIFO style)
-    // fn take_first(&mut self, row: usize) -> Option<T> {
-    //     if self.rows[row].is_empty() {
-    //         None
-    //     } else {
-    //         Some(self.rows[row].remove(0))
-    //     }
-    // }
+
 }
 
 // <<(VPMU, send_data, receive_token, <send_token>, <receive_data>)>>
