@@ -5,7 +5,7 @@ mod tests {
     use crate::hwsim::graph::function::{Function, Operation, Value, ValueType};
     use crate::hwsim::graph::{nodes::{EdgeID, Node}, program_graph::ProgramGraph};
 
-    use crate::hwsim::{analyses::{self, hardware_metrics::{get_max_io_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline, fold_nodes::node_usage_graph}, dot::{graph_dot, hw_dot}, optimizers::k_means::get_values_in_larger_cluster, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap, throughput_ilses::ThroughputIsles}, scalar::Scalar, types::ScalarVec};
+    use crate::hwsim::{analyses::{self, hardware_metrics::{get_max_io_bandwidth, get_max_flops_per_cycle}, roofline_gen::write_roofline}, dot::{graph_dot, hw_dot}, optimizers::k_means::get_values_in_larger_cluster, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_zip::EliminateZips, hop_lower, rewrite_flatmap::RewriteFlatmap, throughput_ilses::ThroughputIsles}, scalar::Scalar, types::ScalarVec};
     use core::f64;
     use ndarray::{ArcArray, ArrayBase, Axis, Dim, Ix1, Ix2, OwnedArcRepr};
     use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
