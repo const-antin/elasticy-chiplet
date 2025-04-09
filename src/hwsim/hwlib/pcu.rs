@@ -61,14 +61,14 @@ impl PCU {
         // PCU::verify_config(&hw_cfg, &rt_cfg); // TODO!
 
         let rt_data = PCURuntimeData {
-            input: input,
-            output: output
+            input,
+            output
         };
 
         let pcu = PCU {
             hw_config: hw_cfg,
             rt_config: rt_cfg,
-            rt_data: rt_data,
+            rt_data,
             context_info: Default::default(),
             pcu_id: PCU_ID_COUNTER.fetch_add(1, Ordering::SeqCst),
         };
@@ -207,7 +207,7 @@ impl PCU {
         }
     }
 
-    async fn map(mut input: Vec<pipeline_fifo::Receiver<PCUData>>, mut output: pipeline_fifo::Sender<PCUData>, op: ALUOp) {
+    async fn map(id: usize, mut input: Vec<pipeline_fifo::Receiver<PCUData>>, mut output: pipeline_fifo::Sender<PCUData>, op: ALUOp) {
         let mngr = TimeManager::default();
 
         loop {
@@ -215,7 +215,7 @@ impl PCU {
             for i in input.iter_mut() {
                 let el_in = i.peek_once(&mngr).await;
                 if el_in.is_none() {
-                    println!("Map: No input.");
+                    println!("Map: No input on PCU {}", id);
                     return;
                 }
                 cur_in.push(el_in.unwrap().data);
@@ -528,8 +528,6 @@ impl PCU {
             if cur_in.is_none() {
                 println!("Promote {id}: No input.");
                 return;
-            } else {
-                // println!("Promote {id}: Got input {:?}", cur_in.as_ref().unwrap().data[0]);
             }
 
             PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
@@ -658,7 +656,7 @@ impl PCU {
 
                     tokio::spawn(
                         PCU::map(
-                            required_inputs.map(|i| get_input(i, &mut stage_signals)).collect::<Vec<_>>(),
+                            self.pcu_id, required_inputs.map(|i| get_input(i, &mut stage_signals)).collect::<Vec<_>>(),
                             snd,
                             aluop
                     ))

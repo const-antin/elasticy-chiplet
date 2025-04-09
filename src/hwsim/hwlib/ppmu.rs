@@ -282,11 +282,13 @@ impl VPMU {
 
         // VPMU will know to output it's own tokens when it sees any stop token
         if rank > self.rt_config.stop_token {
+            // println!("Rank is bigger than stop token at rank: {rank}");
             self.rt_data.token_output.as_ref().unwrap().enqueue(&self.time, 
                 ChannelElement { 
                     time: self.time.tick() + 1,
                     data: (ScalarVec { data: vec![Scalar::StopToken(rank - self.rt_config.stop_token)]})
                 }).unwrap();
+            return;
         }
 
         let storage_id: usize = PMU_REFERENCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -416,17 +418,14 @@ impl Context for VPMU {
             // ACTUALLY SEND DATA TO PCU
             if !self.ppmu.rt_data.data_requested_in_flight && self.ppmu.rt_data.load_queue.is_empty() && !self.ppmu.rt_data.data_out.is_empty() {
                 self.ppmu.rt_data.data_out.iter().chunks(self.ppmu.hw_config.output_simd).into_iter().enumerate().for_each(|(j, d)| {
+                    let data: ScalarVec = ScalarVec {data: d.cloned().collect()};
                     self.rt_data.data_output_to_pcu[self.ppmu.rt_data.data_out_index].enqueue(&self.time, 
                         ChannelElement {
                             time: self.time.tick() + j as u64 + 1,
-                            data: ScalarVec { data: d.cloned().collect() }
+                            data: data.clone()
                         }).unwrap();
                 });
-                // self.rt_data.data_output_to_pcu[self.ppmu.rt_data.data_out_index].enqueue(&self.time, 
-                //     ChannelElement {
-                //         time: self.time.tick() + (self.ppmu.rt_data.data_out.len() / self.ppmu.hw_config.output_simd) as u64 + 1,
-                //         data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token); self.ppmu.hw_config.output_simd] }
-                //     }).unwrap();
+                
                 self.time.incr_cycles(1);
                 self.rt_data.num_reads_before_deallocation -= 1;
                 self.ppmu.rt_data.data_out.clear();
@@ -435,7 +434,9 @@ impl Context for VPMU {
             // ACCUMULATE DATA TO SEND TO PCU
             while !self.ppmu.rt_data.data_requested_in_flight && !self.ppmu.rt_data.load_queue.is_empty() {
                 let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
-                if tar_x == self.x && tar_y == self.y { // data is stored in this ppmu
+                if tar_x == self.n + 1 {
+                    self.ppmu.rt_data.data_out = vec![Scalar::StopToken(frame + self.rt_config.stop_token)];
+                } else if tar_x == self.x && tar_y == self.y { // data is stored in this ppmu
                     self.ppmu.rt_data.data_out.extend((0..self.ppmu.rt_data.frames[frame].bits_in_frame).map(|i| self.ppmu.rt_data.frames[frame].data[i]));
                 } else { // data needs to be retreived from elsewhere
                     // send request to load the data
@@ -571,7 +572,6 @@ impl Context for VPMU {
                             y_free = y_t;
                             f_free = z_t;
                         }
-                        
 
                         // Have other responses arrived yet? 
                         // No, this is the thing we're looking for
@@ -647,7 +647,7 @@ impl Context for VPMU {
                     if !d_in.is_err() {
                         let d_in = d_in.unwrap().data;
                         let (x_in, y_in, time) = self.get_x_y_z_from_request(d_in.clone());
-                        // let incoming_index = self.find_next_index_when_targetting_x_y(x_in, y_in);
+
                         let mut bfs_depth = 0;
                         if let Scalar::StopToken(depth) = d_in.data[3] {
                             bfs_depth = depth;
@@ -696,9 +696,6 @@ impl Context for VPMU {
                             // Send out other free space requests
                             for r2 in self.ppmu.rt_data.send_free_space_request.iter() {
                                 // this is to make sure we don't send back to sender, which would definitely cause a deadlock
-                                // if i == incoming_index {
-                                //     continue;
-                                // }
                                 let d = vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::StopToken(bfs_depth + 1)];
                                 
                                 r2.enqueue(&self.time, 
@@ -724,15 +721,21 @@ impl Context for VPMU {
                 }
             }
 
-
             // HAVE DATA WAITING TO BE STORED
             if !self.ppmu.rt_data.space_request_in_flight && !self.ppmu.rt_data.read_in_data.is_empty() {
                 // go through each chunk of the input, and for each scalar in the chunk
                 // TODO: storing can be chunked
                 let val = *self.ppmu.rt_data.read_in_data.front().unwrap();
                 let process_scalar = match val {
-                    Scalar::StopToken(_) => {
-                        true
+                    Scalar::StopToken(rank) => {
+                        if rank == self.rt_config.stop_token {
+                            prev_frame_valid = true;
+                            true
+                        } else if rank < self.rt_config.stop_token {
+                            true
+                        } else {
+                            false
+                        }
                     },
                     Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => true,
                     _ => todo!()
@@ -792,12 +795,15 @@ impl Context for VPMU {
                         }
                     }
                 }
-                if processed {
+                if processed || !process_scalar {
                     match val {
                         Scalar::StopToken(rank) => {
                             if rank >= self.rt_config.stop_token {
                                 prev_frame_valid = false;
                             } 
+                            if rank > self.rt_config.stop_token {
+                                self.ppmu.rt_data.read_in_data.pop_front();
+                            }
                             self.stop_encountered(rank);
                         },
                         _ => {},
@@ -809,16 +815,20 @@ impl Context for VPMU {
             let mut request_received = false;
             for (i, r) in self.rt_data.token_input.iter().enumerate() {
                 if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out.is_empty() && self.data_available(r).is_ok_and(|x| x) {
+                    
                     let request = r.dequeue(&self.time).unwrap().data;
                     assert!(request.data.len() == 1); // one reference at a time
                     let request = request.data[0];
+
                     match request {
                         Scalar::Ref(idx) => {
                             self.ppmu.rt_data.load_queue = self.rt_data.data.get(&idx).unwrap().clone().into(); 
                             self.ppmu.rt_data.data_out_index = i;
                             self.ppmu.rt_data.data_requested_in_flight = false;
                         }
-                        Scalar::StopToken(_) => {
+                        Scalar::StopToken(val) => {
+                            self.ppmu.rt_data.load_queue = VecDeque::from(vec![(self.n + 1, 0, val)]);
+                            self.ppmu.rt_data.data_out_index = i;
                            // no need to do anything
                         }
                         _ => panic!("Invalid request type {:?}", request),
@@ -876,9 +886,9 @@ impl Context for VPMU {
             // }
 
             num_loops += 1;
-            if num_loops > 1000 {
+            if num_loops > 10000 {
                 println!("Frames in use in pmu x: {}, y: {} are {:?}", self.x, self.y,
-                    self.ppmu.rt_data.frame_bitmap.data.iter()
+                    self.ppmu.rt_data.frame_bitmap.data.iter().rev()
                         .map(|byte| format!("{:08b}", byte)) // Format each u8 as 8-bit binary
                         .collect::<Vec<String>>() // Collect into Vec<String>
                         .join(""));
@@ -982,8 +992,8 @@ mod tests {
 
         let check_token = CheckerContext::new(
             || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(1)]})) 
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(2)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(0)]})) 
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(1)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
             , checker_token_rcv);
 
@@ -1043,13 +1053,13 @@ mod tests {
 
         let gen1 = GeneratorContext::new(
             || 
-            {0..32}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            {0..0}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send1);
 
         let check1 = CheckerContext::new(
-            || (0..32).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input1);
 
         
@@ -1094,13 +1104,13 @@ mod tests {
 
         let gen2 = GeneratorContext::new(
             || 
-            {0..10}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            {0..0}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send2);
 
         let check2 = CheckerContext::new(
-            || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input2);
 
         

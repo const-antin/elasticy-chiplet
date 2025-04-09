@@ -1,26 +1,4 @@
-
-
-
-// some math: 
-// size required for each pmu to store all of its data: 
-// assuming n x m grid (all other locations assume n x n)
-
-// First, how much storage required to index into 1 frame
-// log_2(n) + log_2(m) + log_2(#Frames per PMU) = log_2(n * m * #Frames per PMU)
-
-// How much space is possibly needed by one stream: absolute max on chip:
-// n * m * #Frames
-
-// If one PMU could access all of on chip memory it could store up to this much metadata:
-// n * m * #Frames * log_2(n * m * #Frames per PMU)
-
-// this gets pretty large pretty quickly - will need either a limit on storage before
-// spilling off chip, or size limits on the entire rda, etc. 
-
-
-
-
-
+pub const PMU_N: usize = 5;
 
 
 // Contains memory configuration values
@@ -85,7 +63,7 @@ pub const PMU_WRITE_PORTS: usize = 1;
 // Number of chunk each frame (page) can store
 pub const FRAME_SIZE: usize = 16;
 // Number of frames in each PMU
-pub const FRAME_COUNT: usize = 16; 
+pub const FRAME_COUNT: usize = 128; 
 
 // Total size of memory
 pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT; 

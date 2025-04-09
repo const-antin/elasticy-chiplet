@@ -1,4 +1,4 @@
-use std::{any::Any, f32::consts::E, fmt::Debug};
+use std::{any::Any, fmt::Debug};
 
 use dam::channel::ChannelID;
 

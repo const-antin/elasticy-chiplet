@@ -211,7 +211,7 @@ mod tests {
         let isles = ThroughputIsles::run(&nodes);
         let edge_annotations = isles.iter().map(|(k, v)| (*k, format!("Group {}", *v))).collect::<HashMap<_, _>>();
         graph_dot::DotGenerator::write_dot_graph(&nodes, Some(&edge_annotations), "evaluation_results/attention_pass_groups.dot", false);
-        dbg!(&isles);
+        // dbg!(&isles);
         (nodes, io)
     }
 
@@ -277,7 +277,15 @@ mod tests {
         // Find the cheapest ways to improve the performance
         let rel_activity_per_channel = rel_activity.iter().map(|(k, v)| (*v, k.clone())).collect::<Vec<_>>();
         let channel_to_edge_map = edge_to_channel_map.iter().map(|(k, v)| (v.clone(), k.clone())).collect::<HashMap<_, _>>();
-        let rel_activity_per_edge: Vec<(f64, ChannelID)> = rel_activity_per_channel.iter().map(|(k, v)| (*k, channel_to_edge_map.get(v).unwrap().clone())).collect();
+        let rel_activity_per_edge: Vec<(f64, ChannelID)> = rel_activity_per_channel
+            .iter()
+            .filter_map(|(k, v)| {
+                match channel_to_edge_map.get(v) {
+                    Some(edge) => Some((*k, edge.clone())),
+                    None => None
+                }
+            })
+            .collect();
         
         let rel_activity_per_width: Vec<(f64, ChannelID)> = rel_activity_per_edge.iter().map(|(k, v)| {
             let width = simd_map.get(v).unwrap_or(&1);
@@ -311,9 +319,9 @@ mod tests {
         // let start_end_pcu = crate::hwsim::hwlib::pcu::PCU_START_END_MAP.iter().map(|entry| (*entry.key(), *entry.value())).collect();
         // node_usage_graph(start_end_pcu, "evaluation_results/node_start_and_end_times.png");
         
-        let start_end_pmu : HashMap<usize, (u64, u64)>= crate::hwsim::hwlib::primitive_pmu::PMU_START_END_MAP.iter().map(|entry| (*entry.key(), *entry.value())).collect();
-        println!("Number of elements in start_end_pmu: {}", start_end_pmu.len());
-        node_usage_graph(start_end_pmu, "evaluation_results/pmu_node_start_and_end_times.txt");
+        // let start_end_pmu : HashMap<usize, (u64, u64)>= crate::hwsim::hwlib::primitive_pmu::PMU_START_END_MAP.iter().map(|entry| (*entry.key(), *entry.value())).collect();
+        // println!("Number of elements in start_end_pmu: {}", start_end_pmu.len());
+        // node_usage_graph(start_end_pmu, "evaluation_results/pmu_node_start_and_end_times.txt");
 
         // Error out if the simulation failed
         Ok(bottleneck_edges)
