@@ -61,7 +61,7 @@ impl EliminatePromoteFlatMap {
             let inputs = n.get_inputs();
             for input in inputs {
                 rewrites.get(&input).into_iter().for_each(|new_input| {
-                    n.rewrite_source(input, vec![*new_input])
+                    n.rewrite_source(input, vec![*new_input]);
                 });
             }
         });
