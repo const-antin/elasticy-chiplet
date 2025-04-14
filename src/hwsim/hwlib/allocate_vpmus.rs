@@ -413,8 +413,8 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
                 
                 // VPMU stuff
                 2,  // TODO: This isn't correct
-                input_recv,
-                token_out,
+                vec![input_recv],
+                vec![token_out],
                 vec![token_in],
                 vec![data_send],
                 rt_config,

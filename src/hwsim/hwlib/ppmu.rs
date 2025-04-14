@@ -83,6 +83,7 @@ pub struct PPMURtData {
     pub most_recent_time_seen: HashMap<(usize, usize), usize>, // <(x, y) -> time> // most recent time of space request seen (that was self sent), so deallocates still work
     pub most_recent_count_seen: HashMap<(usize, usize), usize>, // <(x, y) -> count> to know if we've gotten enough responses
     pub read_in_data: VecDeque<Scalar>, // data that was dequeued from a pcu
+    pub read_in_data_from_pcu_index: usize, // which input was the data read in from
 
 }
 
@@ -107,12 +108,12 @@ pub struct PPMU {
 
 pub struct VPMURtData {
     pub data: HashMap<usize, Vec<(usize, usize, usize)>>, // Ref(usize), Vec<(x, y, frame)>
-    pub data_input_from_pcu: Receiver<ScalarVec>,
-    pub token_output: Option<Sender<ScalarVec>>, 
+    pub data_input_from_pcu: Vec<Receiver<ScalarVec>>,
+    pub token_output: Vec<Option<Sender<ScalarVec>>>, 
     pub token_input: Vec<Receiver<ScalarVec>>, 
     pub data_output_to_pcu: Vec<Sender<ScalarVec>>,
     pub num_reads_before_deallocation: i32, // TODO: This is wrong, should work on a per-ref basis
-    pub storage_locations: Vec<(usize, usize, usize)>, // live as they are being loaded in, not necessary but convenient
+    pub storage_locations: Vec<Vec<(usize, usize, usize)>>, // live as they are being loaded in, not necessary but convenient
 }
 
 #[context_macro]
@@ -155,8 +156,8 @@ impl VPMU {
     
         // vpmu initialization stuff
         num_reads_before_deallocation: i32, 
-        data_input_from_pcu: Receiver<ScalarVec>, 
-        token_output: Sender<ScalarVec>, 
+        data_input_from_pcu: Vec<Receiver<ScalarVec>>, 
+        token_output: Vec<Sender<ScalarVec>>, 
         token_input: Vec<Receiver<ScalarVec>>, 
         data_output_to_pcu: Vec<Sender<ScalarVec>>,
         rt_config: VPMURtConfig,
@@ -173,12 +174,12 @@ impl VPMU {
 
         let vpmu_rt_data = VPMURtData {
             data: HashMap::new(),
+            storage_locations: vec![Vec::new(); data_input_from_pcu.len()],
             data_input_from_pcu,
-            token_output: Some(token_output),
+            token_output: token_output.into_iter().map(Some).collect(),
             token_input,
             data_output_to_pcu,
             num_reads_before_deallocation,
-            storage_locations: Vec::new(),
         };
 
         let ppmu = PPMU {
@@ -216,6 +217,7 @@ impl VPMU {
                 most_recent_time_seen: HashMap::new(),
                 most_recent_count_seen: HashMap::new(),
                 read_in_data: VecDeque::new(),
+                read_in_data_from_pcu_index: 0,
                 
             },
             x_id, 
@@ -267,8 +269,8 @@ impl VPMU {
         vpmu.ppmu.rt_data.send_deallocation_request.iter().for_each(|s| s.attach_sender(&vpmu));
 
         // attach senders and receivers of VPMU
-        vpmu.rt_data.data_input_from_pcu.attach_receiver(&vpmu);
-        vpmu.rt_data.token_output.as_ref().unwrap().attach_sender(&vpmu);
+        vpmu.rt_data.data_input_from_pcu.iter().for_each(|r| r.attach_receiver(&vpmu));
+        vpmu.rt_data.token_output.iter().for_each(|r| r.as_ref().unwrap().attach_sender(&vpmu));
         vpmu.rt_data.token_input.iter().for_each(|r| r.attach_receiver(&vpmu));
         vpmu.rt_data.data_output_to_pcu.iter().for_each(|s| s.attach_sender(&vpmu));
 
@@ -277,13 +279,13 @@ impl VPMU {
 
     // VPMU outputs appropriate tokens when stops of large enough rank are seen
     // it also stores the locations of data to it's own memory
-    fn stop_encountered(&mut self, rank: usize) {
+    fn stop_encountered(&mut self, rank: usize, index: usize) {
         if rank < self.rt_config.stop_token {return}
 
         // VPMU will know to output it's own tokens when it sees any stop token
         if rank > self.rt_config.stop_token {
             // println!("Rank is bigger than stop token at rank: {rank}");
-            self.rt_data.token_output.as_ref().unwrap().enqueue(&self.time, 
+            self.rt_data.token_output[index].as_ref().unwrap().enqueue(&self.time, 
                 ChannelElement { 
                     time: self.time.tick() + 1,
                     data: (ScalarVec { data: vec![Scalar::StopToken(rank - self.rt_config.stop_token)]})
@@ -293,13 +295,13 @@ impl VPMU {
 
         let storage_id: usize = PMU_REFERENCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // otherwise send out all the x, y, frame data we've accumulated
-        self.rt_data.token_output.as_ref().unwrap().enqueue(&self.time, 
+        self.rt_data.token_output[index].as_ref().unwrap().enqueue(&self.time, 
             ChannelElement { 
                 time: self.time.tick() + 1,
                 data: (ScalarVec { data: vec![Scalar::Ref(storage_id)]}) 
             }).unwrap();
-        self.rt_data.data.insert(storage_id, self.rt_data.storage_locations.clone()); 
-        self.rt_data.storage_locations = Vec::new();
+        self.rt_data.data.insert(storage_id, self.rt_data.storage_locations[index].clone()); 
+        self.rt_data.storage_locations[index] = Vec::new();
     }
 
     // non-blocking check of DAM channels for data
@@ -378,11 +380,11 @@ impl Context for VPMU {
 
     fn run(&mut self) {
         // setup variables
-        let mut prev_frame_valid = false;
-        let mut prev_frame = 0;
-        let mut prev_x = self.x;
-        let mut prev_y = self.y;
-        let mut prev_frame_num_stores = 0;
+        let mut prev_frame_valid = vec![false; self.rt_data.data_input_from_pcu.len()];
+        let mut prev_frame = vec![0; self.rt_data.data_input_from_pcu.len()];
+        let mut prev_x = vec![self.x; self.rt_data.data_input_from_pcu.len()];
+        let mut prev_y = vec![self.y; self.rt_data.data_input_from_pcu.len()];
+        let mut prev_frame_num_stores = vec![0; self.rt_data.data_input_from_pcu.len()];
 
         let mut num_loops = 0;
 
@@ -435,7 +437,7 @@ impl Context for VPMU {
             while !self.ppmu.rt_data.data_requested_in_flight && !self.ppmu.rt_data.load_queue.is_empty() {
                 let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
                 if tar_x == self.n + 1 {
-                    self.ppmu.rt_data.data_out = vec![Scalar::StopToken(frame + self.rt_config.stop_token)];
+                    self.ppmu.rt_data.data_out = vec![Scalar::StopToken(frame)]; // this is just outputting a stop token that wasn't being stored (> rank)
                 } else if tar_x == self.x && tar_y == self.y { // data is stored in this ppmu
                     self.ppmu.rt_data.data_out.extend((0..self.ppmu.rt_data.frames[frame].bits_in_frame).map(|i| self.ppmu.rt_data.frames[frame].data[i]));
                 } else { // data needs to be retreived from elsewhere
@@ -580,12 +582,12 @@ impl Context for VPMU {
                             // At the origin of the request? Update prev x, y, frame
 
                             if x_orig == self.x && y_orig == self.y {
-                                prev_x = x_free;
-                                prev_y = y_free;
-                                prev_frame_valid = true;
-                                prev_frame = f_free;
-                                prev_frame_num_stores = 0;
-                                self.rt_data.storage_locations.push((prev_x, prev_y, prev_frame));
+                                prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index] = x_free;
+                                prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index] = y_free;
+                                prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = true;
+                                prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index] = f_free;
+                                prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 0;
+                                self.rt_data.storage_locations[self.ppmu.rt_data.read_in_data_from_pcu_index].push((prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]));
                             } else { // Otherwise pass on the free values in correct direction
                                 self.ppmu.rt_data.send_free_space_response[index].enqueue(&self.time, 
                                     ChannelElement {
@@ -695,7 +697,6 @@ impl Context for VPMU {
 
                             // Send out other free space requests
                             for r2 in self.ppmu.rt_data.send_free_space_request.iter() {
-                                // this is to make sure we don't send back to sender, which would definitely cause a deadlock
                                 let d = vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::StopToken(bfs_depth + 1)];
                                 
                                 r2.enqueue(&self.time, 
@@ -711,13 +712,16 @@ impl Context for VPMU {
             }
 
             // INCOMING DATA FROM PCU
-            if !self.ppmu.rt_data.space_request_in_flight && self.ppmu.rt_data.read_in_data.is_empty() && self.data_available(&self.rt_data.data_input_from_pcu).is_ok_and(|x| x) {
-                let d_in = self.rt_data.data_input_from_pcu.dequeue(&self.time);
+            for (i, r) in self.rt_data.data_input_from_pcu.iter().enumerate() { 
+                if !self.ppmu.rt_data.space_request_in_flight && self.ppmu.rt_data.read_in_data.is_empty() && self.data_available(r).is_ok_and(|x| x) {
+                    let d_in = r.dequeue(&self.time);
 
-                // do something with the data
-                if !d_in.is_err() {
-                    let d_in = d_in.unwrap().data;
-                    self.ppmu.rt_data.read_in_data = d_in.data.into();
+                    // do something with the data
+                    if !d_in.is_err() {
+                        let d_in = d_in.unwrap().data;
+                        self.ppmu.rt_data.read_in_data = d_in.data.into();
+                        self.ppmu.rt_data.read_in_data_from_pcu_index = i;
+                    }
                 }
             }
 
@@ -729,7 +733,7 @@ impl Context for VPMU {
                 let process_scalar = match val {
                     Scalar::StopToken(rank) => {
                         if rank == self.rt_config.stop_token {
-                            prev_frame_valid = true;
+                            prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = true;
                             true
                         } else if rank < self.rt_config.stop_token {
                             true
@@ -742,19 +746,19 @@ impl Context for VPMU {
                 };
                 let mut processed = false;
                 if process_scalar {
-                    if prev_frame_valid && prev_frame_num_stores < FRAME_SIZE {
-                        prev_frame_num_stores += 1;
+                    if prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] && prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] < FRAME_SIZE {
+                        prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] += 1;
                         // storing into self
-                        if prev_x == self.x && prev_y == self.y {
-                            self.ppmu.rt_data.frames[prev_frame].data[self.ppmu.rt_data.frames[prev_frame].bits_in_frame] = val.clone();
-                            self.ppmu.rt_data.frames[prev_frame].bits_in_frame += 1;
+                        if prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index] == self.x && prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index] == self.y {
+                            self.ppmu.rt_data.frames[prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]].data[self.ppmu.rt_data.frames[prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]].bits_in_frame] = val.clone();
+                            self.ppmu.rt_data.frames[prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]].bits_in_frame += 1;
                         } else { 
                             // storing into some other ppmu
-                            let index = self.find_next_index_when_targetting_x_y(prev_x, prev_y);
+                            let index = self.find_next_index_when_targetting_x_y(prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index]);
                             self.ppmu.rt_data.send_data_to_pmu_to_store[index].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + 1, 
-                                    data: ScalarVec {data: vec![Scalar::Ref(prev_x), Scalar::Ref(prev_y), Scalar::Ref(prev_frame), val.clone()]}
+                                    data: ScalarVec {data: vec![Scalar::Ref(prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index]), Scalar::Ref(prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index]), Scalar::Ref(prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]), val.clone()]}
                                 }).unwrap();
                             self.time.incr_cycles(1);
                         }
@@ -764,21 +768,21 @@ impl Context for VPMU {
                     } else { // need to find a new frame to store into
                         let prev_frame_wrapped = self.ppmu.rt_data.frame_bitmap.find_free();
                         if let Some(f) = prev_frame_wrapped { // can store into self
-                            prev_frame = f;   
-                            prev_x = self.x;
-                            prev_y = self.y;
-                            prev_frame_valid = true;
-                            self.ppmu.rt_data.frames[prev_frame].data[self.ppmu.rt_data.frames[prev_frame].bits_in_frame] = val.clone();
-                            self.ppmu.rt_data.frames[prev_frame].bits_in_frame += 1;
-                            self.ppmu.rt_data.frame_bitmap.set(prev_frame);
-                            self.rt_data.storage_locations.push((prev_x, prev_y, prev_frame));   
-                            prev_frame_num_stores = 1;    
+                            prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index] = f;   
+                            prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index] = self.x;
+                            prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index] = self.y;
+                            prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = true;
+                            self.ppmu.rt_data.frames[prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]].data[self.ppmu.rt_data.frames[prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]].bits_in_frame] = val.clone();
+                            self.ppmu.rt_data.frames[prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]].bits_in_frame += 1;
+                            self.ppmu.rt_data.frame_bitmap.set(f);
+                            self.rt_data.storage_locations[self.ppmu.rt_data.read_in_data_from_pcu_index].push((prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]));   
+                            prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 1;    
                             self.ppmu.rt_data.read_in_data.pop_front();   
                             processed = true;
                         } else {
                             // send request for space to each neighbor
-                            prev_frame_valid = false;
-                            prev_frame_num_stores = 0;
+                            prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = false;
+                            prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 0;
                             self.ppmu.rt_data.already_seen.insert((self.x, self.y, self.time.tick().time() as usize));
                             for r in self.ppmu.rt_data.send_free_space_request.iter() {
                                 // (x, y, time, depth)
@@ -799,12 +803,12 @@ impl Context for VPMU {
                     match val {
                         Scalar::StopToken(rank) => {
                             if rank >= self.rt_config.stop_token {
-                                prev_frame_valid = false;
+                                prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = false;
                             } 
                             if rank > self.rt_config.stop_token {
                                 self.ppmu.rt_data.read_in_data.pop_front();
                             }
-                            self.stop_encountered(rank);
+                            self.stop_encountered(rank, self.ppmu.rt_data.read_in_data_from_pcu_index);
                         },
                         _ => {},
                     }
@@ -818,16 +822,16 @@ impl Context for VPMU {
                     
                     let request = r.dequeue(&self.time).unwrap().data;
                     assert!(request.data.len() == 1); // one reference at a time
-                    let request = request.data[0];
+                    let request0 = request.data[0];
 
-                    match request {
+                    match request0 {
                         Scalar::Ref(idx) => {
                             self.ppmu.rt_data.load_queue = self.rt_data.data.get(&idx).unwrap().clone().into(); 
                             self.ppmu.rt_data.data_out_index = i;
                             self.ppmu.rt_data.data_requested_in_flight = false;
                         }
                         Scalar::StopToken(val) => {
-                            self.ppmu.rt_data.load_queue = VecDeque::from(vec![(self.n + 1, 0, val)]);
+                            self.ppmu.rt_data.load_queue = VecDeque::from(vec![(self.n + 1, 0, val + self.rt_config.stop_token)]);
                             self.ppmu.rt_data.data_out_index = i;
                            // no need to do anything
                         }
@@ -914,10 +918,15 @@ mod tests {
 
         let (input_data_send, input_data_from_pcu) = pgb.unbounded();
         let (token_output, broadcast_rcv) = pgb.unbounded();
+
+        let (input_data_sendx, input_data_from_pcux) = pgb.unbounded();
+        let (token_outputx, token_inputx) = pgb.unbounded();
+
         let (broadcast_snd, token_input) = pgb.unbounded();
         let (checker_token_snd, checker_token_rcv) = pgb.unbounded();
-        // let (token_output, token_input) = pgb.unbounded();
+
         let (data_send_to_pcu, checker_input) = pgb.unbounded();
+        let (data_send_to_pcux, checker_inputx) = pgb.unbounded();
 
         // pmu 0 to 1
         let (send_data_to_load_to_pmu0, receive_data_to_load_from_pmu1) = pgb.unbounded();
@@ -977,14 +986,25 @@ mod tests {
 
         let gen = GeneratorContext::new(
             || 
-            {0..10}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            {0..10}.map(|x| ScalarVec { data: vec![Scalar::I32(x * 10)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
-            .chain({0..10}.map(|x| ScalarVec{ data: vec![Scalar::I32(x)]}))
+            .chain({0..10}.map(|x| ScalarVec{ data: vec![Scalar::I32(x * 10)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]})) 
             , input_data_send);
+
+        let genx = GeneratorContext::new(
+            || 
+            {0..17}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
+            .chain({0..17}.map(|x| ScalarVec{ data: vec![Scalar::I32(x)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]})) 
+            , input_data_sendx);
 
         let mut broadcast = BroadcastContext::new(broadcast_rcv);
         broadcast.add_target(broadcast_snd);
@@ -998,14 +1018,24 @@ mod tests {
             , checker_token_rcv);
 
         let check = CheckerContext::new(
-            || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x * 10)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
-            .chain((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]}))
+            .chain((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x * 10)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]})) 
             , checker_input);
+
+        let checkx = CheckerContext::new(
+            || (0..17).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
+            .chain((0..17).map(|x| ScalarVec { data: vec![Scalar::I32(x)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]})) 
+            , checker_inputx);
         
         // if stoptoken < buff rank -> don't do anything, continue to bufferize
         // if stoptoken = buff rank -> emit reference (can also store or not)
@@ -1014,7 +1044,7 @@ mod tests {
         let hw_config = PPMUHwConfig {
             input_simd: 1,
             output_simd: 1,
-            max_num_outputs: 1,
+            max_num_outputs: 2,
         };
 
         let rt_config = VPMURtConfig { stop_token: 2 };
@@ -1041,12 +1071,12 @@ mod tests {
             
 
             // VPMU stuff
-            2,  // Not sure if this is necessary, i can check when all the token input
+            6,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu,
-            token_output, 
-            vec![token_input],
-            vec![data_send_to_pcu],
+            vec![input_data_from_pcu, input_data_from_pcux],
+            vec![token_output, token_outputx], 
+            vec![token_input, token_inputx],
+            vec![data_send_to_pcu, data_send_to_pcux],
             rt_config,
 
         );
@@ -1094,8 +1124,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu1,
-            token_output1, 
+            vec![input_data_from_pcu1],
+            vec![token_output1],  
             vec![token_input1],
             vec![data_send_to_pcu1],
             rt_config1,
@@ -1145,8 +1175,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu2,
-            token_output2, 
+            vec![input_data_from_pcu2],
+            vec![token_output2], 
             vec![token_input2],
             vec![data_send_to_pcu2],
             rt_config2,
@@ -1154,9 +1184,11 @@ mod tests {
         );
         
         pgb.add_child(gen);
+        pgb.add_child(genx);
         pgb.add_child(broadcast);
         pgb.add_child(check_token);
         pgb.add_child(check);
+        pgb.add_child(checkx);
         pgb.add_child(vmu00);
         pgb.add_child(vmu10);
         pgb.add_child(vmu20);
@@ -1263,8 +1295,8 @@ mod tests {
             4,  // TODO: wont actually know number of stop tokens read, so this is technically wrong
                                               // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu,
-            token_output, 
+            vec![input_data_from_pcu],
+            vec![token_output], 
             vec![broadcast1_rcv, broadcast2_rcv],
             vec![data_send_to_pcu, data_send_to_pcu2],
             rt_config,
@@ -1393,8 +1425,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu,
-            token_output, 
+            vec![input_data_from_pcu],
+            vec![token_output], 
             vec![token_input],
             vec![data_send_to_pcu],
             rt_config,
@@ -1444,8 +1476,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu1,
-            token_output1, 
+            vec![input_data_from_pcu1],
+            vec![token_output1], 
             vec![token_input1],
             vec![data_send_to_pcu1],
             rt_config1,
@@ -1495,8 +1527,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu2,
-            token_output2, 
+            vec![input_data_from_pcu2],
+            vec![token_output2],  
             vec![token_input2],
             vec![data_send_to_pcu2],
             rt_config2,
@@ -1634,8 +1666,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu,
-            token_output, 
+            vec![input_data_from_pcu],
+            vec![token_output], 
             vec![token_input],
             vec![data_send_to_pcu],
             rt_config,
@@ -1685,8 +1717,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu1,
-            token_output1, 
+            vec![input_data_from_pcu1],
+            vec![token_output1], 
             vec![token_input1],
             vec![data_send_to_pcu1],
             rt_config1,
@@ -1736,8 +1768,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu2,
-            token_output2, 
+            vec![input_data_from_pcu2],
+            vec![token_output2], 
             vec![token_input2],
             vec![data_send_to_pcu2],
             rt_config2,
@@ -1873,8 +1905,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu,
-            token_output, 
+            vec![input_data_from_pcu],
+            vec![token_output], 
             vec![token_input],
             vec![data_send_to_pcu],
             rt_config,
@@ -1924,8 +1956,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu1,
-            token_output1, 
+            vec![input_data_from_pcu1],
+            vec![token_output1],  
             vec![token_input1],
             vec![data_send_to_pcu1],
             rt_config1,
@@ -1975,8 +2007,8 @@ mod tests {
             // VPMU stuff
             1,  // Not sure if this is necessary, i can check when all the token input
                                               // channels are closed that this should also be closed
-            input_data_from_pcu2,
-            token_output2, 
+            vec![input_data_from_pcu2],
+            vec![token_output2], 
             vec![token_input2],
             vec![data_send_to_pcu2],
             rt_config2,
@@ -2151,9 +2183,9 @@ mod tests {
                 if let Some((vpmu, input_send, token_recv, data_req_senders, data_recvs)) = elem {
                 
                     // Create generator that sends data to this VPMU
-                    let mut num_stores = 5;
-                    if idx == 6 || idx == 9 || idx == 10 || idx == 11 {
-                        num_stores = 40;
+                    let mut num_stores = 15;
+                    if idx == 6 || idx == 9 {
+                        num_stores = 4 * 16;
                     }
 
                     let gen = GeneratorContext::new(
