@@ -63,7 +63,7 @@ pub const PMU_WRITE_PORTS: usize = 1;
 // Number of chunk each frame (page) can store
 pub const FRAME_SIZE: usize = 16;
 // Number of frames in each PMU
-pub const FRAME_COUNT: usize = 128; 
+pub const FRAME_COUNT: usize = 4; 
 
 // Total size of memory
 pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT; 

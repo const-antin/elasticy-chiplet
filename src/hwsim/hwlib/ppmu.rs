@@ -618,7 +618,7 @@ impl Context for VPMU {
                             
                             // At origin of request?
                             if x_orig == self.x && y_orig == self.y {
-                            panic!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH D **************");
+                            panic!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH D AT PMU {}, {} **************", self.x, self.y);
                             } else { // otherwise pass on the message
                                 self.ppmu.rt_data.send_free_space_response[index].enqueue(&self.time, 
                                 ChannelElement {
