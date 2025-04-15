@@ -137,7 +137,7 @@ impl NodeVisitor for Lowered {
         };
 
         let primitive_pmu_rt = primitive_pmu::PrimitivePMURtConfig {
-            stop_tokens: node.ranks.clone(),
+            stop_tokens: vec![node.rank],
         };
 
         assert!(node.token_requests.len() == 1, "Bufferize node currently must have exactly one token request");

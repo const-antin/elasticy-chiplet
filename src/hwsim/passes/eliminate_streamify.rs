@@ -142,9 +142,14 @@ impl EliminateStreamify {
 
             // Get all ranks of the bufferize nodes
             let ranks = bufferizes.iter().map(|node: &Bufferize| {
-                assert!(node.ranks.len() == 1, "Bufferize node should only have one rank right now.");
-                node.ranks[0]
+                node.rank
             }).collect::<Vec<_>>();
+            
+            // Assert that all ranks are equal
+            let first_rank = ranks.first().expect("Ranks should not be empty");
+            if !ranks.iter().all(|&rank| rank == *first_rank) {
+                panic!("unsupported program");
+            }
 
             let token_requests = streamifies.keys().cloned().collect::<Vec<_>>();
             
@@ -159,7 +164,7 @@ impl EliminateStreamify {
                 token_outputs, 
                 token_requests,
                 data_outputs, 
-                ranks, 
+                ranks[0],
                 None
             );
 
