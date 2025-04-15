@@ -17,10 +17,6 @@ dashmap = "5.3"
 plotters = "0.3"
 graphviz-rust = {version = "0.6.6", optional = true}
 frunk = "0.3"
-
-[features]
-default = ["dot"]
-dot = ["dep:graphviz-rust"]
 numpy = "0.23.0"
 pyo3 = { version = "0.23.4", features = ["extension-module"] }
 prost = "0.11"
@@ -30,6 +26,10 @@ serde_json = "1.0.137"
 npyz = "0.8.3"
 derive_more = "0.99.17"
 petgraph = "0.6"
+
+[features]
+default = ["dot"]
+dot = ["dep:graphviz-rust"]
 
 [build-dependencies]
 prost-build = "0.11"
