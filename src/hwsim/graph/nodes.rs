@@ -48,7 +48,7 @@ macro_rules! rewrite_port {
         {
             let success = ($target == $old_source);
             if success {
-                assert!($new_sources.len() == 1);
+                assert!($new_sources.len() == 1, "Expected exactly one new source, found sources {:?} (len {})", $new_sources, $new_sources.len());
                 $target = $new_sources[0];
             }
             success
@@ -174,7 +174,7 @@ pub struct Bufferize {
     pub token_outputs: Vec<EdgeID>,
     pub token_requests: Vec<EdgeID>,
     pub data_outputs: Vec<EdgeID>,
-    pub ranks: Vec<usize>,
+    pub rank: usize,
     pub size: Option<usize>,
     pub id: usize,
 }
@@ -183,7 +183,7 @@ impl Bufferize {
     pub fn new(input: EdgeID, output: EdgeID, rank: usize) -> Self {
         Self { data_inputs: vec![input], token_outputs: vec![output], 
             token_requests: vec![], data_outputs: vec![], 
-            ranks: vec![rank], size: None, id: next_id() }
+            rank: rank, size: None, id: next_id() }
     }
 
     pub fn new_inlined_streamify(
@@ -191,11 +191,11 @@ impl Bufferize {
         token_outputs: Vec<EdgeID>, 
         token_requests: Vec<EdgeID>,
         data_outputs: Vec<EdgeID>,
-        ranks: Vec<usize>,
+        rank: usize,
         size: Option<usize>,
     ) -> Self {
         Self { data_inputs: inputs, token_outputs: token_outputs, 
-            token_requests, data_outputs, ranks, size, id: next_id() }
+            token_requests, data_outputs, rank, size, id: next_id() }
     }
 }
 
@@ -259,7 +259,12 @@ impl Node for Enumerate {
     }
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
+        // TODO: This one is special, as we only take in the first input for a rewrite. 
+        let success = (self.input == old_source);
+        if success {
+            self.input = new_sources[0];
+        }
+        success
     }
     
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {

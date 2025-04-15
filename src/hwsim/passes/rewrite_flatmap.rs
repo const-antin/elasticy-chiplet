@@ -43,13 +43,11 @@ impl RewriteFlatmap {
             if let Some(flatmap) = node.as_any()
                 .downcast_ref::<crate::hwsim::graph::nodes::FlatMap>() {
                     // Remove header input/output
-                    let new_flatmap = crate::hwsim::graph::nodes::FlatMap {
-                        in_stream: None,
-                        fn_send: None,
-                        fn_rcv: flatmap.fn_rcv,
-                        out_stream: flatmap.out_stream,
-                        rank: flatmap.rank,
-                    };
+                    let new_flatmap = crate::hwsim::graph::nodes::FlatMap::new_no_send(
+                        flatmap.fn_rcv,
+                        flatmap.out_stream,
+                        flatmap.rank
+                    );
                     Box::new(new_flatmap)
             } else {
                 node

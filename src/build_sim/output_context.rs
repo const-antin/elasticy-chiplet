@@ -1,6 +1,5 @@
-use std::fs::File;
 
-use dam::{context_tools::*, types::StaticallySized};
+use dam::context_tools::*;
 // use hop::primitives::tensor::{Buffer, BufferizeError};
 
 use crate::hwsim::scalar::Scalar;

@@ -1,9 +1,8 @@
 use hop::primitives::elem::Elem;
 use prost::Message;
-use protobuf::well_known_types::type_;
-use crate::{hwsim::{self, graph::{self, function::{Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, ElemtoElemFunc}};
+use crate::{hwsim::{self, graph::{self, function::{Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, passes::{hop_lower::Lowered, run_all_passes}}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, ElemtoElemFunc}};
 //use protobuf::Message;
-use std::{collections::HashMap, fs};
+use std::{collections::HashMap, fs, hash::Hash};
 
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -16,7 +15,7 @@ use crate::proto_driver::proto_headers::graph_proto::{
 
 
 use dam::{
-    channel::ChannelID, simulation::{DotConvertible, ProgramBuilder}
+    channel::ChannelID, simulation::ProgramBuilder
 };
 
 // Define a Rust struct matching the Python SimConfig
@@ -87,7 +86,7 @@ impl<'py> FromPyObject<'py> for SimConfig {
 type ChannelMap = HashMap<(u64, Option<u64>), ChannelID>;
 
 pub fn parse_proto<'a>(step_graph: StepGraph, config: SimConfig) -> Option<u64> {
-    let mut builder = ProgramBuilder::default();
+    let builder = ProgramBuilder::default();
     let mut channel_map = ChannelMap::new();
     build_from_proto(
         step_graph,
@@ -103,18 +102,16 @@ pub fn parse_proto<'a>(step_graph: StepGraph, config: SimConfig) -> Option<u64> 
 fn build_from_proto<'a>(
     step_graph: StepGraph,
     channel_map: &mut ChannelMap,
-) {
+) -> Vec<Box<dyn Node>>{
     let prog_graph = step_graph.graph.unwrap();
 
-    let mut nodes: Vec<Box<dyn Node>> = vec!{};
-
     for operation in &prog_graph.operators {
-        if let TypeA(tA) = operation.op_type.as_ref().unwrap() {
-            if let Broadcast(bc) = tA.op_a.as_ref().unwrap() {
+        if let TypeA(t_a) = operation.op_type.as_ref().unwrap() {
+            if let Broadcast(bc) = t_a.op_a.as_ref().unwrap() {
                 bc.out_stream_idxes.iter().for_each(|idx| {
                     channel_map.insert((operation.id, Some(*idx)), ChannelID::new());
                 });
-            } else if let Parallelize(p) = tA.op_a.as_ref().unwrap() {
+            } else if let Parallelize(p) = t_a.op_a.as_ref().unwrap() {
                 (0..p.par_factor).for_each(|idx| {
                     channel_map.insert((operation.id, Some(idx)), ChannelID::new());
                 });
@@ -149,7 +146,7 @@ fn build_from_proto<'a>(
         println!("Node: {:#?}", n);
     });
 
-
+    nodes
 }
 
 fn build_op_type_a(
@@ -410,22 +407,22 @@ fn proto_type_to_hwsim(
     t: &graph_proto::Sim,
 ) -> Vec<ValueType> {
     match t.sim_type.as_ref().unwrap() {
-        graph_proto::sim::SimType::I16(i16) => todo!(),
-        graph_proto::sim::SimType::I32(i32) => vec![ValueType::Int],
-        graph_proto::sim::SimType::U16(u16) => todo!(),
-        graph_proto::sim::SimType::U32(u32) => vec![ValueType::UInt],
-        graph_proto::sim::SimType::F16(f16) => todo!(),
-        graph_proto::sim::SimType::F32(f32) => vec![ValueType::Float],
-        graph_proto::sim::SimType::F64(f64) => todo!(),
-        graph_proto::sim::SimType::Dummy(dummy) => vec![ValueType::UInt],
-        graph_proto::sim::SimType::Multihot(multi_hot) => todo!(),
-        graph_proto::sim::SimType::Index(index) => todo!(),
-        graph_proto::sim::SimType::Tile(tile) => todo!(),
-        graph_proto::sim::SimType::View(view) => vec![ValueType::View],
-        graph_proto::sim::SimType::ViewView(view_view) => vec![ValueType::ViewView],
-        graph_proto::sim::SimType::F32F32(f32f32) => vec![ValueType::Float, ValueType::Float],
-        graph_proto::sim::SimType::F32U32(f32u32) => vec![ValueType::Float, ValueType::Int],
-        graph_proto::sim::SimType::F32U32U32(f32u32u32) => {
+        graph_proto::sim::SimType::I16(_) => todo!(),
+        graph_proto::sim::SimType::I32(_) => vec![ValueType::Int],
+        graph_proto::sim::SimType::U16(_) => todo!(),
+        graph_proto::sim::SimType::U32(_) => vec![ValueType::UInt],
+        graph_proto::sim::SimType::F16(_) => todo!(),
+        graph_proto::sim::SimType::F32(_) => vec![ValueType::Float],
+        graph_proto::sim::SimType::F64(_) => todo!(),
+        graph_proto::sim::SimType::Dummy(_) => vec![ValueType::UInt],
+        graph_proto::sim::SimType::Multihot(_) => todo!(),
+        graph_proto::sim::SimType::Index(_) => todo!(),
+        graph_proto::sim::SimType::Tile(_) => todo!(),
+        graph_proto::sim::SimType::View(_) => vec![ValueType::View],
+        graph_proto::sim::SimType::ViewView(_) => vec![ValueType::ViewView],
+        graph_proto::sim::SimType::F32F32(_) => vec![ValueType::Float, ValueType::Float],
+        graph_proto::sim::SimType::F32U32(_) => vec![ValueType::Float, ValueType::Int],
+        graph_proto::sim::SimType::F32U32U32(_) => {
             vec![ValueType::Float, ValueType::Int, ValueType::Int]
         },
     }
@@ -434,7 +431,7 @@ fn proto_type_to_hwsim(
 fn build_map(
     map: &graph_proto::Map,
     type_input_a: &graph_proto::Sim,
-    type_input_b: &graph_proto::Sim,
+    _type_input_b: &graph_proto::Sim,
     id: u64,
     channel_map: &mut ChannelMap
 ) -> Box<dyn Node> {
@@ -486,17 +483,17 @@ macro_rules! make_unary_op {
 
 fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFunction {
     match func.elem_elem_fn.as_ref().unwrap() {
-        ElemElemFn::TupleAdd(tuple_add) => make_binary_op!(Operation::Add, vt),
-        ElemElemFn::TupleSub(tuple_sub) => make_binary_op!(Operation::Sub, vt),
-        ElemElemFn::TupleMul(tuple_mul) => make_binary_op!(Operation::Mul, vt),
-        ElemElemFn::TupleDiv(tuple_div) => make_binary_op!(Operation::Div, vt),
-        ElemElemFn::Square(square) => make_unary_op!(Operation::Square, vt),
-        ElemElemFn::Exp(exp) => make_unary_op!(Operation::Exp, vt),
+        ElemElemFn::TupleAdd(_) => make_binary_op!(Operation::Add, vt),
+        ElemElemFn::TupleSub(_) => make_binary_op!(Operation::Sub, vt),
+        ElemElemFn::TupleMul(_) => make_binary_op!(Operation::Mul, vt),
+        ElemElemFn::TupleDiv(_) => make_binary_op!(Operation::Div, vt),
+        ElemElemFn::Square(_) => make_unary_op!(Operation::Square, vt),
+        ElemElemFn::Exp(_) => make_unary_op!(Operation::Exp, vt),
         ElemElemFn::Pow(pow) => {
             let constant = pow.operand.as_ref().unwrap();
             let constant = match constant {
                 graph_proto::pow::Operand::F32(c) => Operation::Constant(Value::Float(*c)),
-                graph_proto::pow::Operand::F64(c) => todo!(),
+                graph_proto::pow::Operand::F64(_) => todo!(),
                 graph_proto::pow::Operand::I32(c) => Operation::Constant(Value::Int(*c)),
                 graph_proto::pow::Operand::I64(c) => todo!(),
             };
@@ -509,15 +506,15 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 n_outputs: 1,
             }
         },
-        ElemElemFn::Tanh(tanh) => make_unary_op!(Operation::Tanh, vt),
-        ElemElemFn::Concat(concat) => make_unary_op!(Operation::Concatenate, vt),
+        ElemElemFn::Tanh(_) => make_unary_op!(Operation::Tanh, vt),
+        ElemElemFn::Concat(_) => make_unary_op!(Operation::Concatenate, vt),
         ElemElemFn::Add(add) => {
             let constant = add.operand.as_ref().unwrap();
             let constant = match constant {
                 graph_proto::add::Operand::F32(c) => Operation::Constant(Value::Float(*c)),
-                graph_proto::add::Operand::F64(c) => todo!(),
+                graph_proto::add::Operand::F64(_) => todo!(),
                 graph_proto::add::Operand::I32(c) => Operation::Constant(Value::Int(*c)),
-                graph_proto::add::Operand::I64(c) => todo!(),
+                graph_proto::add::Operand::I64(_) => todo!(),
             };
             TypelessFunction {
                 operations: vec![
@@ -532,9 +529,9 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
             let constant = sub.operand.as_ref().unwrap();
             let constant = match constant {
                 graph_proto::sub::Operand::F32(c) => Operation::Constant(Value::Float(*c)),
-                graph_proto::sub::Operand::F64(c) => todo!(),
+                graph_proto::sub::Operand::F64(_) => todo!(),
                 graph_proto::sub::Operand::I32(c) => Operation::Constant(Value::Int(*c)),
-                graph_proto::sub::Operand::I64(c) => todo!(),
+                graph_proto::sub::Operand::I64(_) => todo!(),
             };
             TypelessFunction {
                 operations: vec![
@@ -549,9 +546,9 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
             let constant = mul.operand.as_ref().unwrap();
             let constant = match constant {
                 graph_proto::mul::Operand::F32(c) => Operation::Constant(Value::Float(*c)),
-                graph_proto::mul::Operand::F64(c) => todo!(),
+                graph_proto::mul::Operand::F64(_) => todo!(),
                 graph_proto::mul::Operand::I32(c) => Operation::Constant(Value::Int(*c)),
-                graph_proto::mul::Operand::I64(c) => todo!(),
+                graph_proto::mul::Operand::I64(_) => todo!(),
             };
             TypelessFunction {
                 operations: vec![
@@ -566,9 +563,9 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
             let constant = div.operand.as_ref().unwrap();
             let constant = match constant {
                 graph_proto::div::Operand::F32(c) => Operation::Constant(Value::Float(*c)),
-                graph_proto::div::Operand::F64(c) => todo!(),
+                graph_proto::div::Operand::F64(_) => todo!(),
                 graph_proto::div::Operand::I32(c) => Operation::Constant(Value::Int(*c)),
-                graph_proto::div::Operand::I64(c) => todo!(),
+                graph_proto::div::Operand::I64(_) => todo!(),
             };
             TypelessFunction {
                 operations: vec![
@@ -602,7 +599,24 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 n_outputs: 1,
             }
         },
-        ElemElemFn::ExpandStatic(expand_static) => todo!(),
+        ElemElemFn::ExpandStatic(expand_static) => {
+            let ranks = expand_static
+                .expand_ranks
+                .iter()
+                .map(|(u, v)| (*u as usize, *v as usize))
+                .collect::<HashMap<usize, usize>>();
+
+            TypelessFunction {
+                operations: vec![
+                    ((Operation::ExpandStatic(
+                        Box::new(
+                            Operation::Variable(0,vt[0].clone())
+                        ), 
+                        ranks)), 0)],
+                n_inputs: 1,
+                n_outputs: 1,
+            }
+        },
         ElemElemFn::RepeatStatic(repeat_static_fn) => {
             TypelessFunction {
                 operations: vec![
@@ -805,11 +819,16 @@ fn test_parse_proto() {
     // print!("STeP Graph{:#?}", step_graph);
     
     let mut channel_map = ChannelMap::new();
-    build_from_proto(
+    let hwsim_graph = build_from_proto(
         step_graph,
         &mut channel_map
     );
 
+
+    let mut program_builder = ProgramBuilder::default();
+    
+    run_all_passes(hwsim_graph, &mut program_builder, &mut HashMap::new(), Some("."));
+    
     // let cycles = parse_proto(step_graph, config);
     // assert!(cycles.is_some());
     // println!("Cycles: {}", cycles.unwrap());

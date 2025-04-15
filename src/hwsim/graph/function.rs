@@ -1,5 +1,6 @@
+use std::collections::HashMap;
+
 use dam::types::StaticallySized;
-use futures::io::Repeat;
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 pub enum Value {
@@ -109,6 +110,7 @@ pub enum Operation {
     Constant(Value),
     Variable(usize, ValueType),
     RepeatStatic(RepeatStatic),
+    ExpandStatic(Box<Operation>, HashMap<usize, usize>),
     Permute(Box<Operation>, Vec<usize>),
     CausalMask(Box<Operation>, Box<Operation>, Box<Operation>),
 }

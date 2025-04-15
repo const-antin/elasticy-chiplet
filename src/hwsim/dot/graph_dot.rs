@@ -153,6 +153,6 @@ mod tests {
         // Save the file to test.dot
         std::fs::write("test.dot", dot_gen.to_string()).unwrap();
 
-        println!("Dot graph: {}", dot_gen.to_string());
+        // println!("Dot graph: {}", dot_gen.to_string());
     }
 }

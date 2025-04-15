@@ -22,104 +22,152 @@
  */
 
 use std::collections::{HashMap, HashSet};
-
 use dam::channel::ChannelID;
-use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::{Bufferize, Node}};
+use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::{Bufferize, EdgeID, Node, NodeID}};
 
 pub struct EliminateStreamify {
-    input_channel_to_output_channel: HashMap<ChannelID, Vec<ChannelID>>,
+    // This is used to find an implied graph that is cut at streamify and
+    //  bufferize nodes.
+    input_channel_to_output_channel: HashMap<EdgeID, Vec<EdgeID>>,
 
-    // Contains all channels that can contain tokens produced by a bufferize node
-    bufferize_token_output_to_streamify_input: HashMap<ChannelID, Vec<ChannelID>>, 
+    // This is used to identify which subgraphs contain bufferize nodes
+    bufferize_token_outputs: HashSet<EdgeID>, 
 
-    // Contains all bufferize node token channels. 
-    bufferize_token_outputs: HashSet<ChannelID>, 
+    // This is used to find the bufferize node of a token output
+    token_output_to_bufferize_id: HashMap<EdgeID, NodeID>,
+}
+
+use petgraph::graphmap::UnGraphMap;
+use petgraph::algo::connected_components;
+
+/// Finds weakly connected components in a graph represented by a HashMap.
+fn find_weakly_connected_components(
+    input: HashMap<ChannelID, Vec<ChannelID>>,
+) -> Vec<HashSet<ChannelID>> {
+    let mut graph = UnGraphMap::<ChannelID, ()>::new();
+    
+    // Add nodes and edges to the graph
+    for (&node, neighbors) in &input {
+        graph.add_node(node);
+        for &neighbor in neighbors {
+            graph.add_node(neighbor);
+            graph.add_edge(node, neighbor, ());
+        }
+    }
+
+    // Get connected components
+    let mut components = vec![HashSet::new(); connected_components(&graph)];
+
+    // Assign each node to its component
+    let mut node_to_component = HashMap::new();
+    let mut component_index = 0;
+
+    for component in petgraph::algo::kosaraju_scc(&graph) {
+        for &node in &component {
+            node_to_component.insert(node, component_index);
+        }
+        component_index += 1;
+    }
+
+    // Group nodes into sets by their component
+    for (node, idx) in node_to_component {
+        components[idx].insert(node);
+    }
+
+    // Remove empty sets (in case of gaps)
+    components.into_iter().filter(|c| !c.is_empty()).collect()
 }
 
 impl EliminateStreamify {
     pub fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
         let mut annotate_bufferize = EliminateStreamify {
             input_channel_to_output_channel: HashMap::new(),
-            bufferize_token_output_to_streamify_input: HashMap::new(),
             bufferize_token_outputs: HashSet::new(),
+            token_output_to_bufferize_id: HashMap::new(),
         };
-
-        // Build Input->Output map and Bufferize Token Output set
+        
+        // Get edges of implied program graph 
         nodes.iter().for_each(|node| {
             node.accept(&mut annotate_bufferize);
         });
- 
-        // Build Bufferize Output -> Streamify Output map
-        for token_output in annotate_bufferize.bufferize_token_outputs.iter() {
-            let mut queue = vec![token_output.clone()];
-            let mut visited = HashSet::new();
-            while !queue.is_empty() {
-                let current = queue.pop().unwrap();
-                if visited.contains(&current) {
-                    continue;
-                }
-                visited.insert(current.clone());
-                
 
-                if let Some(outputs) = annotate_bufferize
-                    .input_channel_to_output_channel.get(&current) {
-                        for output in outputs.iter() {
-                            queue.push(output.clone());
-                        }
-                } else {
-                    // This node does not forward the reference stream. It must be a streamify node.
-                    annotate_bufferize
-                        .bufferize_token_output_to_streamify_input
-                        .entry(token_output.clone())
-                        .or_insert(vec![])
-                        .append(&mut vec![current.clone()]);
+        // Find all weakly connected components in the graph, only keep those
+        // with bufferize nodes.
+        let wccs = find_weakly_connected_components(annotate_bufferize.input_channel_to_output_channel.clone());
+        let wccs_with_bufferize = wccs.into_iter().filter(|wcc| {
+            wcc.iter().any(|cid| {
+                annotate_bufferize.bufferize_token_outputs.contains(&cid.clone())
+            })
+        });
 
-                }
-            }
-        }
+        let (bufferizes, rest): (Vec<_>, Vec<_>) = nodes.into_iter().partition(|node| {
+            node.as_any().downcast_ref::<Bufferize>().is_some()
+        });
 
-        // Now we know all the streamify outputs associated with a bufferize token output.
-        // This information can be used to rewrite the bufferize nodes to include the streamify nodes.
-        // We assume that each streamify node is fed by exactly one bufferize node.
-        // One bufferize node can feed multiple streamify nodes though.
-        
-        let mut token_input_to_streamify_output = HashMap::<ChannelID, ChannelID>::new();
+        let (streamifies, mut rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|node| {
+            node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Streamify>().is_some()
+        });
 
-        // Now we can remove all streamify nodes. Edit bufferize nodes to include channel ids from streamify nodes. 
-        let nodes: Vec<_> = nodes.into_iter().filter(|node| {
-            if let Some(s) = node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Streamify>() {
-                token_input_to_streamify_output.insert(s.input.clone(), s.output.clone());
-                return false;
-            }
-            return true;
-        }).collect();
+        let mut bufferizes = bufferizes.into_iter().map(|node| {
+            let bufferize = node.as_any().downcast_ref::<Bufferize>().unwrap();
+            (bufferize.id.clone(), bufferize.clone())
+        }).collect::<HashMap<_, _>>();
 
-        // Rewrite bufferize nodes to include ChannelIDs from streamify nodes.
-        let nodes = nodes.into_iter().map(|node| {
-            match node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Bufferize>() {
-                Some(bufferize) => {
-                    Box::new(Bufferize {
-                        data_input: bufferize.data_input.clone(),
-                        token_output: bufferize.token_output.clone(),
-                        data_outputs: annotate_bufferize
-                            .bufferize_token_output_to_streamify_input
-                            .get(&bufferize.token_output)
-                            .unwrap().iter()
-                            .flat_map(|c| token_input_to_streamify_output.get(c)) 
-                            // The token output might go into a RepeatRef, which is not a streamify node. If this is 
-                            // the case, we do not need to add another data output.
-                            .cloned().collect(),
-                        token_requests: annotate_bufferize
-                            .bufferize_token_output_to_streamify_input
-                            .get(&bufferize.token_output).unwrap().clone(),
-                        rank: bufferize.rank,
-                        size: bufferize.size,
-                    })
-                }
-                None => node,
-            }
-        }).collect();
-        nodes
+        let streamify_input_to_data_output = streamifies.into_iter().map(|node| {
+            let streamify = node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Streamify>().unwrap();
+            (streamify.input.clone(), streamify.output.clone())
+        }).collect::<HashMap<_, _>>();
+
+        // Replace all bufferize/streamify nodes in this WCC with a new bufferize/streamify node.
+        wccs_with_bufferize.for_each(|wcc| {
+            // Get all bufferize nodes in the component
+            let bufferizes = wcc.iter().filter_map(|cid| {
+                annotate_bufferize.token_output_to_bufferize_id.get(cid).and_then(|buf_id| bufferizes.remove(buf_id))
+            }).collect::<Vec<_>>();
+
+            // Get all streamify data_in -> data_out connections
+            let streamifies = wcc.iter().filter_map(|cid| {
+                streamify_input_to_data_output.get(cid).map(|_| cid.clone()).and_then(|oid| Some((*cid, oid)))
+            }).collect::<HashMap<_, _>>();
+
+            // Get all data inputs of the bufferize nodes
+            let data_inputs = bufferizes.iter().flat_map(|node: &Bufferize| {
+                node.data_inputs.clone()
+            }).collect::<Vec<_>>();
+
+            // Get all token outputs of the bufferize nodes
+            let token_outputs = bufferizes.iter().flat_map(|node: &Bufferize| {
+                node.token_outputs.clone()
+            }).collect::<Vec<_>>();
+
+            // Get all ranks of the bufferize nodes
+            let ranks = bufferizes.iter().map(|node: &Bufferize| {
+                assert!(node.ranks.len() == 1, "Bufferize node should only have one rank right now.");
+                node.ranks[0]
+            }).collect::<Vec<_>>();
+
+            let token_requests = streamifies.keys().cloned().collect::<Vec<_>>();
+            
+            let data_outputs = token_requests
+                .iter().map(|x| 
+                    streamify_input_to_data_output.get(x).unwrap().clone()
+                ).collect::<Vec<_>>();
+
+            // Create a new bufferize node with the token outputs and data outputs
+            let new_bufferize = Bufferize::new_inlined_streamify(
+                data_inputs, 
+                token_outputs, 
+                token_requests,
+                data_outputs, 
+                ranks, 
+                None
+            );
+
+            // Replace the old bufferize node with the new one
+            rest.push(Box::new(new_bufferize));
+        });
+
+        rest
     }
 }
 
@@ -138,7 +186,9 @@ impl NodeVisitor for EliminateStreamify{
     }
     
     fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) {
-        self.bufferize_token_outputs.insert(node.token_output.clone());
+        assert!(node.token_outputs.len() == 1, "Bufferize node should only have one token output.");
+        self.bufferize_token_outputs.insert(node.token_outputs[0].clone());
+        self.token_output_to_bufferize_id.insert(node.token_outputs[0].clone(), node.id.clone());
     }
 
     fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
@@ -152,8 +202,12 @@ impl NodeVisitor for EliminateStreamify{
         self.input_channel_to_output_channel.insert(node.fn_rcv.clone(), vec![node.out_stream.clone()]);
     }
 
-    fn visit_map(&mut self, _node: &crate::hwsim::graph::nodes::Map) {
-        return;
+    fn visit_map(&mut self, node: &crate::hwsim::graph::nodes::Map) {
+        // TODO: We could make this here more precise. For instance, 
+        // the ID_A function only propagates the reference stream from the first input
+        for input in node.inputs.iter() {
+            self.input_channel_to_output_channel.insert(*input, vec![node.output.clone()]);
+        }
     }
 
     fn visit_partition(&mut self, node: &crate::hwsim::graph::nodes::Partition) {
@@ -178,7 +232,7 @@ impl NodeVisitor for EliminateStreamify{
     }
 
     fn visit_scan(&mut self, _node: &crate::hwsim::graph::nodes::Scan) {
-        panic!("Not implemented yet. Should scan be able to handle reference streams?")
+        return;
     }
 
     fn visit_streamify(&mut self, _node: &crate::hwsim::graph::nodes::Streamify) {
@@ -192,16 +246,40 @@ impl NodeVisitor for EliminateStreamify{
     fn visit_zip(&mut self, _node: &crate::hwsim::graph::nodes::Zip) {
         panic!("Pass should run after Eliminate pass. No Zip nodes should be present.")
     }
+
+    fn visit_broadcast(&mut self, node: &crate::hwsim::graph::nodes::Broadcast) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+    }
+
+    fn visit_flatten(&mut self, node: &crate::hwsim::graph::nodes::Flatten) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_parallelize(&mut self, node: &crate::hwsim::graph::nodes::Parallelize) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+    }
+
+    fn visit_promote(&mut self, node: &crate::hwsim::graph::nodes::Promote) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_reshape(&mut self, node: &crate::hwsim::graph::nodes::Reshape) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_repeat_static(&mut self, node: &crate::hwsim::graph::nodes::RepeatStatic) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hwsim::graph::nodes::{Bufferize, Partition, Repeat, Streamify};
+    use crate::hwsim::graph::nodes::{Bufferize, Partition, Reassemble, Repeat, Streamify};
 
     #[test]
     fn test_simple_annotation() {
-        let cids = (0..3).map(|_| ChannelID::new()).collect::<Vec<ChannelID>>();
+        let cids = (0..3).map(|_| EdgeID::new()).collect::<Vec<EdgeID>>();
         let nodes: Vec<Box<dyn Node>> = vec![
             Box::new(Bufferize::new(cids[0].clone(), cids[1].clone(), 0)),
             Box::new(Streamify::new(cids[1].clone(), cids[2].clone())),
@@ -215,7 +293,7 @@ mod tests {
 
     #[test]
     fn test_annotation_with_repeat() {
-        let cids = (0..5).map(|_| ChannelID::new()).collect::<Vec<ChannelID>>();
+        let cids = (0..5).map(|_| EdgeID::new()).collect::<Vec<EdgeID>>();
         let nodes: Vec<Box<dyn Node>> = vec![
             Box::new(Bufferize::new(cids[0].clone(), cids[1].clone(), 0)),
             Box::new(Repeat::new(cids[1].clone(), cids[4].clone(), cids[2].clone())),
@@ -230,7 +308,7 @@ mod tests {
 
     #[test]
     fn test_annotation_with_partition() {
-        let cids = (0..7).map(|_| ChannelID::new()).collect::<Vec<ChannelID>>();
+        let cids = (0..7).map(|_| EdgeID::new()).collect::<Vec<EdgeID>>();
         let nodes: Vec<Box<dyn Node>> = vec![
             Box::new(Bufferize::new(cids[0].clone(), cids[1].clone(), 0)),
             Box::new(Partition::new(cids[1].clone(), cids[6].clone(), vec![cids[2].clone(), cids[3].clone()], 1)),
@@ -246,5 +324,76 @@ mod tests {
         
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[0] == cids[3]);
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[1] == cids[2]);
+    }
+
+    #[test]
+    fn test_merge_annotation() {
+        let cids = (0..7).map(|_| EdgeID::new()).collect::<Vec<EdgeID>>();
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(Bufferize::new(cids[0].clone(), cids[2].clone(), 0)),
+            Box::new(Bufferize::new(cids[1].clone(), cids[3].clone(), 0)),
+            Box::new(Reassemble::new(vec![cids[2], cids[3]], cids[4], cids[5], 1)),
+            Box::new(Streamify::new(cids[5].clone(), cids[6].clone()))
+        ];
+
+        let annotated_nodes = EliminateStreamify::run(nodes);
+        println!("Annotated nodes: {:?}", annotated_nodes);
+
+        assert!(annotated_nodes.len() == 2, "Expected 2 nodes, got {} {:?}", annotated_nodes.len(), annotated_nodes);
+
+        let bufferize = annotated_nodes
+            .iter()
+            .find(|n| 
+                n.as_any().downcast_ref::<Bufferize>().is_some())
+            .and_then(|n| n.as_any().downcast_ref::<Bufferize>())
+            .unwrap();
+        let _reassemble = annotated_nodes
+            .iter()
+            .find(|n| 
+                n.as_any().downcast_ref::<Reassemble>().is_some())
+            .and_then(|n| n.as_any().downcast_ref::<Reassemble>())
+            .unwrap();
+
+        assert!(bufferize.data_outputs[0] == cids[6]);
+    }
+
+    #[test]
+    fn test_fork_merge_annotation () {
+        let cids = (0..11).map(|_| EdgeID::new()).collect::<Vec<EdgeID>>();
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(Bufferize::new(cids[0].clone(), cids[2].clone(), 0)),
+            Box::new(Bufferize::new(cids[1].clone(), cids[3].clone(), 0)),
+            Box::new(Reassemble::new(vec![cids[2], cids[3]], cids[4], cids[5], 1)),
+            Box::new(Partition::new(cids[5], cids[8].clone(), vec![cids[6].clone(), cids[7].clone()], 1)),
+            Box::new(Streamify::new(cids[6].clone(), cids[9].clone())),
+            Box::new(Streamify::new(cids[7].clone(), cids[10].clone()))
+        ];
+
+        let annotated_nodes = EliminateStreamify::run(nodes);
+        assert!(annotated_nodes.len() == 3, "Expected 3 nodes, got {} {:?}", annotated_nodes.len(), annotated_nodes);
+
+        let bufferize = annotated_nodes
+            .iter()
+            .find(|n| 
+                n.as_any().downcast_ref::<Bufferize>().is_some())
+            .and_then(|n| n.as_any().downcast_ref::<Bufferize>())
+            .unwrap();
+        let _reassemble = annotated_nodes
+            .iter()
+            .find(|n| 
+                n.as_any().downcast_ref::<Reassemble>().is_some())
+            .and_then(|n| n.as_any().downcast_ref::<Reassemble>())
+            .unwrap();
+
+        println!("Nodes: {:?}", annotated_nodes);
+
+        assert!(bufferize.data_outputs[0] != bufferize.data_outputs[1]);
+        assert!(bufferize.token_requests[0] != bufferize.token_requests[1]);
+
+        assert!(bufferize.data_inputs.len() == 2);
+        assert!(bufferize.data_outputs.len() == 2);
+        assert!(bufferize.token_requests.len() == 2);
+        assert!(bufferize.token_outputs.len() == 2);
+
     }
 }

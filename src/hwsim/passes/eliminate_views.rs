@@ -1,0 +1,215 @@
+/*
+ * This pass eliminates all "View" nodes in the graph.
+ * The view node content is propagated to the Bufferize's input and then inlined
+ * into the bufferize node. 
+ * Supposed to run after streamify elimination.
+ */
+
+use std::collections::{HashMap, HashSet};
+use petgraph::{graph::Edge, visit};
+
+use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::{EdgeID, Node, NodeID}};
+
+pub struct EliminateViews {
+// This is used to find an implied graph that is cut at streamify and
+//  bufferize nodes.
+    input_channel_to_output_channel: HashMap<EdgeID, Vec<EdgeID>>,
+    path_with_view: HashMap<(EdgeID, EdgeID), Operation>,
+    marked_for_deletion: HashSet<NodeID>,
+    rewrite_edges: HashMap<EdgeID, EdgeID>
+} 
+
+    impl EliminateViews {
+        pub fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
+        let mut visitor_data = EliminateViews {
+            input_channel_to_output_channel: HashMap::new(),
+            path_with_view: HashMap::new(),
+            marked_for_deletion: HashSet::new(),
+            rewrite_edges: HashMap::new(),
+        };
+        
+        // Get edges of implied program graph 
+        nodes.iter().for_each(|node| {
+            node.accept(&mut visitor_data);
+        });
+        
+        // For each path, find the associated view until we reach a
+        // bufferize input. 
+        // Process the nodes and remove the marked ones
+
+        let mut views_of_channel = HashMap::new();
+
+        let mut queue: Vec<_> = Vec::new();
+        visitor_data.path_with_view.iter().for_each(|p| {
+            // views_of_channel.insert(p.0.1, vec![p.1.clone()]);
+            queue.push(p.0.1);
+        });
+
+        let mut append_views_to_channel = 
+            |old_channel, new_channel: EdgeID| {
+                let this_channels_views = views_of_channel.get(&new_channel).cloned();
+                if let Some(x) = this_channels_views {
+                    panic!["Channel {} is already associated with another view {:?}. Each channel can only have one view. Did multiple views feed into a merging node?", 
+                        new_channel, x];
+                } else {
+                    let old_views: Vec<Operation> = views_of_channel.get(&old_channel).cloned().unwrap_or_default();
+                    let channels_view = visitor_data.path_with_view.get(&(old_channel, new_channel.clone())).cloned();
+                    
+                    let new_views = old_views.into_iter().chain(channels_view.into_iter()).collect::<Vec<_>>();
+                    views_of_channel.insert(new_channel.clone(), new_views);
+                }
+        };
+
+        while let Some(node) = queue.pop() {
+            visitor_data
+                .input_channel_to_output_channel
+                .get(&node)
+                .iter()
+                .for_each(|outputs| {
+                    outputs.iter().for_each(|o| {
+                        append_views_to_channel(node, *o);
+                        queue.push(o.clone());
+                    })
+                }
+            );
+        }
+
+        // At this point, views have propagated to their bufferize's inputs. 
+        let nodes = nodes.into_iter().filter(|node| {
+            if visitor_data.marked_for_deletion.get(&node.get_id()).is_some() {
+                println!("Deleting node: {:?}", node);
+                return false;
+            }
+            true
+        });
+
+        let nodes = nodes.map(|mut node| {
+            // Change input for nodes after the view node.
+            for old_input in node.get_inputs() {
+                if visitor_data.rewrite_edges.contains_key(&old_input) {
+                    let new_inputs = visitor_data.rewrite_edges.get(&old_input).unwrap();
+                    node.rewrite_source(old_input, vec![new_inputs.clone()]);
+                }
+            }
+            node
+        });
+
+        // Attach the views to the bufferize node.
+        // TODO.
+
+        nodes.collect::<Vec<_>>()
+    }
+}
+ 
+impl NodeVisitor for EliminateViews {
+    // Default behavior: If input stream is a reference, output stream is a reference.
+    fn default(&mut self, node: &dyn Node) {
+        let inputs = node.get_inputs();
+        assert!(inputs.len() == 1, "default() only implements single input nodes.");
+        node.get_inputs().iter().for_each(|input| {
+            self.input_channel_to_output_channel.insert(input.clone(), node.get_outputs());
+        });
+    }
+
+    fn visit_accum(&mut self, _node: &crate::hwsim::graph::nodes::Accum) {
+        return;
+    }
+    
+    fn visit_bufferize(&mut self, _node: &crate::hwsim::graph::nodes::Bufferize) {
+        return;
+    }
+
+    fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
+        // Reference stream only propagates to first output.
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output[0].clone()]);
+    }
+
+    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) {
+        // Special case: Two reference streams can propagate differently.
+        self.input_channel_to_output_channel.insert(node.in_stream.unwrap().clone(), vec![node.fn_send.unwrap().clone()]);
+        self.input_channel_to_output_channel.insert(node.fn_rcv.clone(), vec![node.out_stream.clone()]);
+    }
+
+    fn visit_map(&mut self, node: &crate::hwsim::graph::nodes::Map) {
+        // TODO: We could make this here more precise. For instance, 
+        // the ID_A function only propagates the reference stream from the first input
+        for input in node.inputs.iter() {
+            self.input_channel_to_output_channel.insert(*input, vec![node.output.clone()]);
+        }
+
+        assert!(node.func.operations.len() == 1);
+        match &node.func.operations[0].0 {
+            operation @ (crate::hwsim::graph::function::Operation::RepeatStatic(_) 
+            | crate::hwsim::graph::function::Operation::ExpandStatic(_, _) 
+            | crate::hwsim::graph::function::Operation::Permute(_, _)) => {
+                self.path_with_view.insert((*node.inputs.iter().next().unwrap(), node.output), operation.clone());
+                self.marked_for_deletion.insert(node.id);
+
+                assert!(node.inputs.len() == 1, "Map node should only have one input.");
+                self.rewrite_edges.insert(node.output, node.inputs[0]);
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_partition(&mut self, node: &crate::hwsim::graph::nodes::Partition) {
+        // Reference streams are only allowed in Data input.
+        self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+    }
+
+    fn visit_reassemble(&mut self, node: &crate::hwsim::graph::nodes::Reassemble) {
+        // Reference streams are only allowed in Data input.
+        for input in node.inputs.iter() {
+            self.input_channel_to_output_channel.insert(input.clone(), vec![node.output.clone()]);
+        }
+    }
+
+    fn visit_repeat(&mut self, node: &crate::hwsim::graph::nodes::Repeat) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_repeat_ref(&mut self, node: &crate::hwsim::graph::nodes::RepeatRef) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]); 
+        self.input_channel_to_output_channel.insert(node.count.clone(), vec![]); // There is no streamify here, kill.
+    }
+
+    fn visit_scan(&mut self, _node: &crate::hwsim::graph::nodes::Scan) {
+        return;
+    }
+
+    fn visit_streamify(&mut self, _node: &crate::hwsim::graph::nodes::Streamify) {
+        return; // Don't map anything here, since output is not a reference stream.
+    }
+
+    fn visit_unzip(&mut self, _node: &crate::hwsim::graph::nodes::Unzip) {
+        panic!("Pass should run after Eliminate pass. No Unzip nodes should be present.")
+    }
+
+    fn visit_zip(&mut self, _node: &crate::hwsim::graph::nodes::Zip) {
+        panic!("Pass should run after Eliminate pass. No Zip nodes should be present.")
+    }
+
+    fn visit_broadcast(&mut self, node: &crate::hwsim::graph::nodes::Broadcast) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+    }
+
+    fn visit_flatten(&mut self, node: &crate::hwsim::graph::nodes::Flatten) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_parallelize(&mut self, node: &crate::hwsim::graph::nodes::Parallelize) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+    }
+
+    fn visit_promote(&mut self, node: &crate::hwsim::graph::nodes::Promote) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_reshape(&mut self, node: &crate::hwsim::graph::nodes::Reshape) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+
+    fn visit_repeat_static(&mut self, node: &crate::hwsim::graph::nodes::RepeatStatic) {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+    }
+}

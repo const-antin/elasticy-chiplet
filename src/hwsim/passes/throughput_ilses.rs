@@ -125,10 +125,6 @@ impl ThroughputIsles {
         groups.iter().for_each(|g| {
             self.dfs_isles(**g, &arcs, &mut group_to_rank);
         });
-
-        group_to_rank.iter().for_each(|(g, r)| {
-            println!("Group: {} Rank: {}", g, r);
-        });
     }
 
     fn dfs_isles(&self, group: usize, arcs: &HashMap<usize, Vec<usize>>, group_to_rank: &mut HashMap<usize, usize>) -> usize {
@@ -186,12 +182,20 @@ impl NodeVisitor for ThroughputIsles {
     
     fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) { 
         node.token_requests.iter().zip(node.data_outputs.iter()).for_each(|(r, d)| self.less_throughput_arcs.push((*r, *d)));
-        self.less_throughput_arcs.push((node.token_output, node.data_input));
+        node.token_outputs.iter().zip(node.data_inputs.iter()).for_each(|(o, i)| self.less_throughput_arcs.push((*o, *i)));
     }
     
     fn visit_fnblock(&mut self, _node: &crate::hwsim::graph::nodes::FnBlock) { todo!() }
     
-    fn visit_reshape(&mut self, _node: &crate::hwsim::graph::nodes::Reshape) { todo!() }
+    fn visit_reshape(&mut self, node: &crate::hwsim::graph::nodes::Reshape) { 
+        self.equal_throughput_arcs.push((node.input, node.output));
+    }
     
-    fn visit_scan(&mut self, _node: &crate::hwsim::graph::nodes::Scan) { todo!() }
+    fn visit_scan(&mut self, node: &crate::hwsim::graph::nodes::Scan) { 
+        self.equal_throughput_arcs.push((node.input, node.output));
+    }
+
+    fn visit_parallelize(&mut self, node: &crate::hwsim::graph::nodes::Parallelize) {
+        node.outputs.iter().for_each(|o| self.equal_throughput_arcs.push((node.input, *o)));
+    }
 }

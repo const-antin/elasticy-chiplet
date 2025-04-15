@@ -17,7 +17,7 @@ pub enum ALUInput {
 pub enum ALUOp {
     ADD_I32, SUB_I32, MUL_I32, DIV_I32, EXP_I32, MAX_I32, MIN_I32,
     ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, EXP_FP32, MAX_FP32, MIN_FP32,
-    ID
+    ID, SQUARE_FP32, SQUARE_I32, POW_FP32, POW_I32, TANH_FP32, TANH_I32
 }
 
 #[allow(non_camel_case_types)]
@@ -64,7 +64,7 @@ pub struct StageHwConfig {
 
 impl ALUOp { 
     pub fn delay(&self) -> u64 { 
-        match self { // TODO: These values are guessed.
+        match self {
             Self::ADD_I32 => 1,
             Self::SUB_I32 => 1,
             Self::MUL_I32 => 2,
@@ -80,6 +80,12 @@ impl ALUOp {
             Self::MIN_FP32 => 2,
             Self::EXP_FP32 => 8,
             Self::ID => 1,
+            Self::SQUARE_FP32 => 3,
+            Self::SQUARE_I32 => 2,
+            Self::POW_FP32 => 5,
+            Self::POW_I32 => 4,
+            Self::TANH_FP32 => 6,
+            Self::TANH_I32 => 5
         }
     }
 
@@ -114,6 +120,12 @@ impl ALUOp {
             (Self::MIN_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x.min(*y)),
             (Self::EXP_FP32, &[Scalar::FP32(x)]) => Scalar::FP32(x.exp()),
             (Self::ID, &[x, _]) => x.clone(),
+            (Self::SQUARE_FP32, &[Scalar::FP32(x)]) => Scalar::FP32(x * x),
+            (Self::SQUARE_I32, &[Scalar::I32(x)]) => Scalar::I32(x * x),
+            (Self::POW_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x.powf(*y)),
+            (Self::POW_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x.pow(*y as u32)),
+            (Self::TANH_FP32, &[Scalar::FP32(x)]) => Scalar::FP32(x.tanh()),
+            (Self::TANH_I32, &[Scalar::I32(x)]) => Scalar::FP32((*x as f32).tanh()),
             _ => {
                 panic!("Unsupported arithmetic operation! Operation: {:?} {:?}", self, values)
             }

@@ -38,7 +38,7 @@ pub struct PrimitivePMUHwConfig {
 }
 
 pub struct PrimitivePMURtConfig {
-    pub stop_token: usize
+    pub stop_tokens: Vec<usize>
 }
 
 pub struct PrimitivePMURtData {
@@ -71,6 +71,10 @@ impl PrimitivePMU {
         data_request: Vec<Receiver<ScalarVec>>,
         data_send: Vec<Sender<ScalarVec>>) -> PrimitivePMU {
 
+        if rt_config.stop_tokens.len() != 1 {
+            panic!("Only one stop token is supported right now.");
+        }
+
         let pmu = PrimitivePMU {
             rt_data: PrimitivePMURtData {
                 storage: vec![Scalar::I32(0); hw_config.storage_num_values],
@@ -97,12 +101,12 @@ impl PrimitivePMU {
     }
 
     fn stop_encountered(&mut self, rank: usize) {
-        if rank < self.rt_config.stop_token {return}
-        if rank > self.rt_config.stop_token {
+        if rank < self.rt_config.stop_tokens[0] {return}
+        if rank > self.rt_config.stop_tokens[0] {
             self.rt_data.token_output.as_ref().unwrap().enqueue(&self.time, 
                 ChannelElement { 
                     time: self.time.tick() + 1,
-                    data: (ScalarVec { data: vec![Scalar::StopToken(rank - self.rt_config.stop_token)]})
+                    data: (ScalarVec { data: vec![Scalar::StopToken(rank - self.rt_config.stop_tokens[0])]})
                 }).unwrap();
         }
         self.rt_data.token_output.as_ref().unwrap().enqueue(&self.time, 
@@ -186,7 +190,7 @@ impl Context for PrimitivePMU {
                             self.rt_data.data_send[i].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + data.len() as u64 + 1,
-                                    data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_token); self.hw_config.output_simd] }
+                                    data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_tokens[0]); self.hw_config.output_simd] }
                                 }).unwrap();
                             self.time.incr_cycles(1);
                         }
@@ -194,7 +198,7 @@ impl Context for PrimitivePMU {
                             self.rt_data.data_send[i].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + 1,
-                                    data: ScalarVec { data: vec![Scalar::StopToken(usize + self.rt_config.stop_token); self.hw_config.output_simd] }
+                                    data: ScalarVec { data: vec![Scalar::StopToken(usize + self.rt_config.stop_tokens[0]); self.hw_config.output_simd] }
                                 }).unwrap();
                             self.time.incr_cycles(1);
                         },
@@ -270,7 +274,7 @@ mod tests {
             num_outputs: 1,
         };
 
-        let rt_config = PrimitivePMURtConfig { stop_token: 1 };
+        let rt_config = PrimitivePMURtConfig { stop_tokens: vec![1] };
 
         let pmu = PrimitivePMU::new(
             hw_config, 

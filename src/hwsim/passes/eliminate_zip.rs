@@ -52,7 +52,6 @@ impl EliminateZips {
         
         // Rewrite targets and sources to account for removed zip, unzip nodes.
         nodes.iter_mut().for_each(|node| {
-            // Rewrite targets
             for old_output in node.get_outputs() {
                 if visitor.id_map.contains_key(&old_output) {
                     let new_outputs = visitor.id_map.get(&old_output).unwrap();
@@ -76,7 +75,6 @@ impl NodeVisitor for EliminateZips {
     fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
         // We currently only support enumerating a singular Value.
         // No hierarchical constructs like Zip(Enumerate(xy)) are supported yet.
-
         let old_output = node.output[0];
         let new_ids = vec![ChannelID::new(), ChannelID::new()];
         self.id_map.insert(old_output, new_ids);
