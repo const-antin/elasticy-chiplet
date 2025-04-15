@@ -82,7 +82,9 @@ pub trait Node: Any + Debug {
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn get_inputs(&self) -> Vec<EdgeID>;
     fn get_outputs(&self) -> Vec<EdgeID>;
-    fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) -> bool {
+    fn is_bufferize(&self) -> bool { false }
+    fn is_streamify(&self) -> bool { false }
+    fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) {
         todo!("Node {:?} does not support source rewrite", self);
     }
     fn rewrite_target(&mut self, _old_target: EdgeID, _new_targets: Vec<EdgeID>) -> bool {
@@ -226,6 +228,10 @@ impl Node for Bufferize {
             rewrite_vec!(self.data_outputs, old_target, new_targets),
             rewrite_vec!(self.token_outputs, old_target, new_targets),
         ].iter().any(|f| *f)
+    }
+
+    fn is_bufferize(&self) -> bool {
+        true
     }
 }
 
@@ -406,6 +412,48 @@ impl Node for FnBlock {
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Filter {
+    pub inputs: Vec<EdgeID>,
+    pub output: EdgeID,
+    pub func: TypelessFunction,
+}
+
+impl Filter {
+    pub fn new(input: Vec<EdgeID>, output: EdgeID, func: TypelessFunction) -> Self {
+        Self { inputs: input, output, func }
+    }
+}
+
+impl Node for Filter {
+
+    impl_default_functions!();
+
+    fn accept(&self, visitor: &mut dyn NodeVisitor) {
+        visitor.visit_filter(self);
+    }
+        
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.inputs.clone()
+    }
+    
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) {
+        let mut found = false;
+
+        self.inputs = self.inputs.iter().flat_map(|&input| {
+            if input == old_source {
+                found = true;
+                new_sources.clone()
+            } else { vec![input] }
+        }).collect();
+        assert!(found);
     }
 }
 
@@ -802,6 +850,10 @@ impl Node for Streamify {
         rewrite_port!(self.output, old_target, new_targets)
     }
 
+
+    fn is_streamify(&self) -> bool {
+        true   
+    }
 }
 
 #[derive(Debug, Clone)]

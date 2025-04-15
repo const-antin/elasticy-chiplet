@@ -125,6 +125,10 @@ impl ThroughputIsles {
         groups.iter().for_each(|g| {
             self.dfs_isles(**g, &arcs, &mut group_to_rank);
         });
+
+        // group_to_rank.iter().for_each(|(g, r)| {
+        //     println!("Group: {} Rank: {}", g, r);
+        // });
     }
 
     fn dfs_isles(&self, group: usize, arcs: &HashMap<usize, Vec<usize>>, group_to_rank: &mut HashMap<usize, usize>) -> usize {

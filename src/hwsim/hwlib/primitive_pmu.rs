@@ -30,6 +30,9 @@ use crate::hwsim::{scalar::Scalar, types::ScalarVec};
 
 use super::pcu;
 
+use std::sync::LazyLock;
+use dashmap::DashMap;
+
 pub struct PrimitivePMUHwConfig {
     pub storage_num_values: usize,
     pub input_simd: usize,
@@ -53,6 +56,7 @@ pub struct PrimitivePMURtData {
 }
 
 static PMU_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static PMU_START_END_MAP: LazyLock<DashMap<usize, (u64, u64)>> = LazyLock::new(|| DashMap::new());
 
 #[context_macro]
 pub struct PrimitivePMU {
@@ -70,6 +74,7 @@ impl PrimitivePMU {
         token_output: Sender<ScalarVec>,
         data_request: Vec<Receiver<ScalarVec>>,
         data_send: Vec<Sender<ScalarVec>>) -> PrimitivePMU {
+        assert!(data_send.len() <= hw_config.num_outputs);
 
         if rt_config.stop_tokens.len() != 1 {
             panic!("Only one stop token is supported right now.");
@@ -128,10 +133,14 @@ impl PrimitivePMU {
 }
 
 impl Context for PrimitivePMU {
+
+    // Really not sure init is the right place to consider the "start" of a pmu
+    // But it's the only place I can think of right now
     fn init(&mut self) {
         self.rt_data.storage = vec![Scalar::I32(0); self.hw_config.storage_num_values];
         self.rt_data.current_storage_idx = 0;
         self.rt_data.end_of_segment = HashMap::new();
+        // print!("PMU Init Executed");
     }
 
     fn run(&mut self) {
@@ -144,6 +153,9 @@ impl Context for PrimitivePMU {
 
         loop {
             if self.data_available(&self.rt_data.input_data).is_ok_and(|x| x) {
+                if d_in_reads == 0 {
+                     PMU_START_END_MAP.insert(self.pmu_id, (self.time.tick().time(), 0));
+                }
                 let d_in = self.rt_data.input_data.dequeue(&self.time);
                 d_in_reads += 1;
                 
@@ -170,8 +182,9 @@ impl Context for PrimitivePMU {
             }
 
             let mut request_received = false;
-            self.rt_data.data_request.iter().enumerate().for_each(|(i, r)| {
+            for (i, r) in self.rt_data.data_request.iter().enumerate() {
                 if self.data_available(r).is_ok_and(|x| x) {
+                    self.hw_config.num_outputs -= 1;
                     let request = r.dequeue(&self.time).unwrap().data;
                     assert!(request.data.len() == 1);
                     let request = request.data[0];
@@ -193,6 +206,7 @@ impl Context for PrimitivePMU {
                                     data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_tokens[0]); self.hw_config.output_simd] }
                                 }).unwrap();
                             self.time.incr_cycles(1);
+
                         }
                         Scalar::StopToken(usize) => {
                             self.rt_data.data_send[i].enqueue(&self.time, 
@@ -206,8 +220,13 @@ impl Context for PrimitivePMU {
                     };
                     request_received = true;
                 }
-            });
+            }
             if request_received {continue;}
+
+            if self.hw_config.num_outputs == 0 {
+                println!("Cycles: {}", self.time.tick().time());
+                self.hw_config.num_outputs += 100000;
+            }
 
             // Close Token Sender if Input is closed
             let mut input_closed = false;
@@ -227,9 +246,13 @@ impl Context for PrimitivePMU {
                     });
 
             if all_closed {
+                PMU_START_END_MAP.entry(self.pmu_id)
+                                     .and_modify(|entry| entry.1 = self.time.tick().time())
+                                     .or_insert((0, self.time.tick().time())); 
                 pcu::CHANNEL_MAP.lock().unwrap().insert(self.rt_data.input_data.id(), d_in_reads);
                 for (id, reads) in request_reads.iter() {
                     pcu::CHANNEL_MAP.lock().unwrap().insert(*id, *reads);
+                    // print!("At all_closed, {id}, {reads}\n");
                 }
                 return;
             }
@@ -293,6 +316,124 @@ mod tests {
         .unwrap()
         .run(RunOptions::default());
 
-        executed.elapsed_cycles().unwrap();
+        println!("{}", executed.elapsed_cycles().unwrap());
+    }
+
+    #[test]
+    fn test_3_pmus_middle_stores_1_extra() {
+
+        let mut pgb = ProgramBuilder::default();
+
+        let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+        let (token_output, token_input) = pgb.unbounded();
+        let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+        let (input_data_send1, input_data_from_pcu1) = pgb.unbounded();
+        let (token_output1, token_input1) = pgb.unbounded();
+        let (data_send_to_pcu1, checker_input1) = pgb.unbounded();
+
+        let (input_data_send2, input_data_from_pcu2) = pgb.unbounded();
+        let (token_output2, token_input2) = pgb.unbounded();
+        let (data_send_to_pcu2, checker_input2) = pgb.unbounded();
+
+        let gen = GeneratorContext::new(
+            || 
+            {0..1}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , input_data_send);
+
+        let check = CheckerContext::new(
+            || (0..1).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , checker_input);
+        
+        let hw_config = PrimitivePMUHwConfig {
+            storage_num_values: 100,
+            input_simd: 1,
+            output_simd: 1,
+            num_outputs: 1,
+        };
+        let hw_config1 = PrimitivePMUHwConfig {
+            storage_num_values: 100,
+            input_simd: 1,
+            output_simd: 1,
+            num_outputs: 1,
+        };
+        let hw_config2 = PrimitivePMUHwConfig {
+            storage_num_values: 100,
+            input_simd: 1,
+            output_simd: 1,
+            num_outputs: 1,
+        };
+
+        let rt_config = PrimitivePMURtConfig { stop_token: 1 };
+        let rt_config1 = PrimitivePMURtConfig { stop_token: 1 };
+        let rt_config2 = PrimitivePMURtConfig { stop_token: 1 };
+
+        let pmu00 = PrimitivePMU::new(
+            hw_config, 
+            rt_config, 
+            input_data_from_pcu, 
+            token_output, 
+            vec![token_input], 
+            vec![data_send_to_pcu]);
+
+        let gen1 = GeneratorContext::new(
+            || 
+            {0..88}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , input_data_send1);
+
+        let check1 = CheckerContext::new(
+            || (0..88).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , checker_input1);
+
+        let pmu10 = PrimitivePMU::new(
+            hw_config1, 
+            rt_config1, 
+            input_data_from_pcu1, 
+            token_output1, 
+            vec![token_input1], 
+            vec![data_send_to_pcu1]);
+
+        let gen2 = GeneratorContext::new(
+            || 
+            {0..1}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , input_data_send2);
+
+        let check2 = CheckerContext::new(
+            || (0..1).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+            , checker_input2);
+
+        let pmu20 = PrimitivePMU::new(
+            hw_config2, 
+            rt_config2, 
+            input_data_from_pcu2, 
+            token_output2, 
+            vec![token_input2], 
+            vec![data_send_to_pcu2]);
+        
+        pgb.add_child(gen);
+        pgb.add_child(check);
+        pgb.add_child(pmu00);
+        pgb.add_child(pmu10);
+        pgb.add_child(pmu20);
+        
+        pgb.add_child(gen1);
+        pgb.add_child(check1);
+
+        pgb.add_child(gen2);
+        pgb.add_child(check2);
+
+        let executed = pgb
+        .initialize(InitializationOptionsBuilder::default().build().unwrap())
+        .unwrap()
+        .run(RunOptions::default());
+
+        println!("{}", executed.elapsed_cycles().unwrap());
+
     }
 }

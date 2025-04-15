@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 dam = { git = "https://github.com/stanford-ppl/DAM-RS.git", branch = "dev", default-features=false, features = ["os-threads", "dot"]}
-hop = {git = "ssh://git@github.com/stanford-ppl/Hop.git", branch="new-stream-def"}
+hop = {git = "ssh://git@github.com/stanford-ppl/Hop.git", branch="tile-support"}
 futures = "0.3.31"
 tokio = { version =  "1.41.1", features = ["full"] }
 flamegraph = "0.6.5"
@@ -13,6 +13,14 @@ itertools = "0.13.0"
 rand = "0.8.5"
 ndarray = "0.16.1"
 num = "0.4.0"
+dashmap = "5.3"
+plotters = "0.3"
+graphviz-rust = {version = "0.6.6", optional = true}
+frunk = "0.3"
+
+[features]
+default = ["dot"]
+dot = ["dep:graphviz-rust"]
 numpy = "0.23.0"
 pyo3 = { version = "0.23.4", features = ["extension-module"] }
 prost = "0.11"

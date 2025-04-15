@@ -1,4 +1,6 @@
-    use crate::hwsim::hwlib::{pcu::PCU, primitive_pmu::PrimitivePMU, stage::{ALUOp, StageHwConfig, StageHwOp}};
+use crate::hwsim::hwlib::{pcu::PCU, ppmu::VPMU, stage::{ALUOp, StageHwConfig, StageHwOp}};
+// use crate::hwsim::hwlib::primitive_pmu::PrimitivePMU;
+use crate::hwsim::hwlib::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE};
 
 /// Estimates the total area of a design. 
 /// Example Usage: Hints to an optimizer that tries to increase design performance while
@@ -47,6 +49,13 @@ fn estimate_alu_op_area(op: &ALUOp) -> f64 {
         ALUOp::EXP_I32 => 6,
         ALUOp::MAX_I32 => 2,
         ALUOp::MIN_I32 => 2,
+        ALUOp::POW_I32 => 2,
+        ALUOp::COS_I32 => 2,
+        ALUOp::NEGATE_I32 => 1,
+        ALUOp::SIN_I32 => 2,
+        ALUOp::LEQ_I32 => 2,
+        ALUOp::MODULO_I32 => 2,
+        ALUOp::POW_FP32 => 2,
         ALUOp::ADD_FP32 => 4,
         ALUOp::SUB_FP32 => 4,
         ALUOp::MUL_FP32 => 5,
@@ -54,6 +63,11 @@ fn estimate_alu_op_area(op: &ALUOp) -> f64 {
         ALUOp::EXP_FP32 => 8,
         ALUOp::MAX_FP32 => 4,
         ALUOp::MIN_FP32 => 4,
+        ALUOp::COS_FP32 => 4,
+        ALUOp::SIN_FP32 => 4,
+        ALUOp::LEQ_FP32 => 4,
+        ALUOp::MODULO_FP32 => 4,
+        ALUOp::NEGATE_FP32 => 1,
         ALUOp::ID => 0,
         ALUOp::SQUARE_FP32 => 5,
         ALUOp::SQUARE_I32 => 3,
@@ -65,10 +79,16 @@ fn estimate_alu_op_area(op: &ALUOp) -> f64 {
     area as f64
 }
 
-#[allow(dead_code)]
-pub(crate) fn estimate_pmu_area(pmu: &PrimitivePMU) -> f64 {
-    pmu.hw_config.input_simd as f64 +
-    pmu.hw_config.output_simd as f64 +
-    pmu.hw_config.num_outputs as f64 +
-    pmu.hw_config.storage_num_values as f64
+// pub(crate) fn estimate_pmu_area(pmu: &PrimitivePMU) -> f64 {
+//     pmu.hw_config.input_simd as f64 +
+//     pmu.hw_config.output_simd as f64 +
+//     pmu.hw_config.num_outputs as f64 +
+//     pmu.hw_config.storage_num_values as f64
+// }
+
+pub(crate) fn estimate_pmu_area(vpmu: &VPMU) -> f64 {
+    vpmu.ppmu.hw_config.input_simd as f64 + 
+    vpmu.ppmu.hw_config.output_simd as f64 + 
+    vpmu.ppmu.hw_config.max_num_outputs as f64 + 
+    FRAME_COUNT as f64 * FRAME_SIZE as f64
 }

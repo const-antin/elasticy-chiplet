@@ -10,6 +10,7 @@ pub trait NodeVisitor {
     fn visit_flatten(&mut self, node: &Flatten) { self.default(node) }
     fn visit_fnblock(&mut self, node: &FnBlock) { self.default(node) }
     fn visit_map(&mut self, node: &Map) { self.default(node) }
+    fn visit_filter(&mut self, node: &Filter) { self.default(node) }
     fn visit_partition(&mut self, node: &Partition) { self.default(node) }
     fn visit_promote(&mut self, node: &Promote) { self.default(node) }
     fn visit_reassemble(&mut self, node: &Reassemble) { self.default(node) }
