@@ -1,23 +1,10 @@
-// TODO: Once this is all working i should inspect the state in the middle of my test cases
-// Should be easy to tell if everything was stored, space properly deallocated, etc. 
-// Would this be best done in a debugger?
+// TODO: Something about finding neighboring free space isn't working
 
-// TODO: should be able to read any arbitrary Ref and appropriately count #reads
-// This should also take into account the reads by different output ports
+// TODO: Automatically allocating PMUs needs to take into account the graph and build inputs and outputs correctly
 
-// TODO: make sure not to send data one at a time, should instead chunk, this is inefficient
+// TODO: make sure I'm chunking
 
-// TODO: Check with Konstantin about when im incrementing the self.time values
-
-// TODO: Somehow know when VPMUs are closing so i can deallocate everything, this
-// sorta happens by nature of the entire struct being closed when the channels are closed, but
-// someday they shouldn't all close when the vpmu finishes
-// This really matters with the allocate_pmus function, because I default assume im sending two outputs
-// per pmu, no matter what. This means I can't deallocate data
-// This needs to be fixed
-
-// TODO: When I'm storing a ton of values i hit an out of on chip memory error too early
-
+// TODO: Deallocate data when reads complete
 
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::AtomicUsize};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
@@ -35,7 +22,6 @@ pub struct Frame {
 
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-// TODO: Convention on ordering of neighbors?
 // THIS IS HOW I WILL DO ORDERING OF NEIGHBORS:
 // IF THE PMU IS ON THE BOARDER, THEN THAT INDEX WILL JUST GET SKIPPED
 
@@ -336,8 +322,7 @@ impl VPMU {
         }
     }
 
-    // TODO: This should be tested
-    // or ideally not needed, what a terrible way to implement this
+    // find next index of ppmu given the x and y coordinates of the target
     fn find_next_index_when_targetting_x_y(&self, x_tar: usize, y_tar: usize) -> usize {
         let mut sub_factor = 0;
         if self.x == 0 {
@@ -368,15 +353,12 @@ impl VPMU {
             return 3 - sub_factor;
         }
 
-        return 0; // if I hit this the entire grid is 1x1 and i should never hit this
+        return 0; // if I hit this the entire grid is 1x1 (i should never hit this)
     }
 }
 
 impl Context for VPMU {
-    fn init(&mut self) {
-        // set the rt_data, might not be necessary
-        // currently nothing needed here
-    }
+    fn init(&mut self) {}
 
     fn run(&mut self) {
         // setup variables
@@ -854,40 +836,8 @@ impl Context for VPMU {
                 println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());
                 self.rt_data.num_reads_before_deallocation -= 1; // so we don't continue printing
             }
-
-            // // Close Token Sender if Input is closed
-            // if let dam::channel::PeekResult::Closed = self.rt_data.data_input_from_pcu.peek() {
-            //     self.rt_data.token_output = None;
-            // }
-
-            // // // Return if everything is closed 
-            // // // TODO: This is going to take some work
-            // let all_closed = self.rt_data.token_input
-            //     .iter()
-            //     .chain(std::iter::once(&self.rt_data.data_input_from_pcu))
-            //     .chain(self.ppmu.rt_data.receive_data_from_pmu_to_store.iter())
-            //     .chain(self.ppmu.rt_data.receive_data_from_pmu_to_load.iter())
-            //     .chain(self.ppmu.rt_data.receive_data_request_from_pmu.iter())
-            //     .chain(self.ppmu.rt_data.receive_free_space_request.iter())
-            //     .chain(self.ppmu.rt_data.receive_free_space_response.iter())
-            //     .chain(self.ppmu.rt_data.receive_deallocation_request.iter())
-            //     .all(
-            //         |x| match x.peek() {
-            //             dam::channel::PeekResult::Closed => true,
-            //             _ => false,
-            //         });
-
-            // if all_closed {
-            //     // no ppmu should actually close, but for now it's ok that they do
-            //     return;
-            // }
             
             self.time.incr_cycles(1);
-
-            // gotta be a better way to do this
-            // if self.time.tick().time() > 40 {
-            //     return;
-            // }
 
             num_loops += 1;
             if num_loops > 10000 {
@@ -1084,12 +1034,10 @@ mod tests {
         let gen1 = GeneratorContext::new(
             || 
             {0..0}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send1);
 
         let check1 = CheckerContext::new(
             || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input1);
 
         
@@ -1122,8 +1070,7 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1,  
             vec![input_data_from_pcu1],
             vec![token_output1],  
             vec![token_input1],
@@ -1135,12 +1082,10 @@ mod tests {
         let gen2 = GeneratorContext::new(
             || 
             {0..0}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send2);
 
         let check2 = CheckerContext::new(
             || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input2);
 
         
@@ -1173,8 +1118,7 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1, 
             vec![input_data_from_pcu2],
             vec![token_output2], 
             vec![token_input2],
@@ -1292,9 +1236,7 @@ mod tests {
             1,
 
             // VPMU stuff
-            4,  // TODO: wont actually know number of stop tokens read, so this is technically wrong
-                                              // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            4, 
             vec![input_data_from_pcu],
             vec![token_output], 
             vec![broadcast1_rcv, broadcast2_rcv],
@@ -1423,8 +1365,7 @@ mod tests {
             
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1, 
             vec![input_data_from_pcu],
             vec![token_output], 
             vec![token_input],
@@ -1474,8 +1415,7 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1, 
             vec![input_data_from_pcu1],
             vec![token_output1], 
             vec![token_input1],
@@ -1525,8 +1465,7 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1,  
             vec![input_data_from_pcu2],
             vec![token_output2],  
             vec![token_input2],
@@ -1664,8 +1603,7 @@ mod tests {
             
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1, 
             vec![input_data_from_pcu],
             vec![token_output], 
             vec![token_input],
@@ -1715,8 +1653,7 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1, 
             vec![input_data_from_pcu1],
             vec![token_output1], 
             vec![token_input1],
@@ -1766,8 +1703,7 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1,  
             vec![input_data_from_pcu2],
             vec![token_output2], 
             vec![token_input2],
@@ -1903,8 +1839,7 @@ mod tests {
             
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1,  
             vec![input_data_from_pcu],
             vec![token_output], 
             vec![token_input],
@@ -1954,8 +1889,7 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1, 
             vec![input_data_from_pcu1],
             vec![token_output1],  
             vec![token_input1],
@@ -1967,12 +1901,10 @@ mod tests {
         let gen2 = GeneratorContext::new(
             || 
             {0..0}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send2);
 
         let check2 = CheckerContext::new(
             || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            // .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input2);
 
         
@@ -2005,8 +1937,7 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
+            1,  
             vec![input_data_from_pcu2],
             vec![token_output2], 
             vec![token_input2],
@@ -2054,16 +1985,14 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((vpmu, input_send, token_recv, data_req_senders, data_recvs)) = elem {
-                    // idx = vpmus.len(); // Use the current length as the index
+                if let Some((vpmu, mut input_send, mut token_recv, data_req_senders, data_recvs)) = elem {
                     
                     // Create generator that sends data to this VPMU
                     let gen = GeneratorContext::new(
                         move || {
                             (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
-                            // .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
                         },
-                        input_send
+                        input_send.remove(0)
                     );
                     
                     // Extract a data receiver - assuming we have at least one
@@ -2073,12 +2002,11 @@ mod tests {
                     let check = CheckerContext::new(
                         move || {
                             (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
-                            // .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
                         },
                         data_recv_vec.remove(0)
                     );
 
-                    let mut broadcast = BroadcastContext::new(token_recv);
+                    let mut broadcast = BroadcastContext::new(token_recv.remove(0));
                     for sender in data_req_senders {
                         broadcast.add_target(sender);
                     }
@@ -2116,8 +2044,7 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((vpmu, input_send, token_recv, data_req_senders, data_recvs)) = elem {
-                    // idx = vpmus.len(); // Use the current length as the index
+                if let Some((vpmu, mut input_send, mut token_recv, data_req_senders, data_recvs)) = elem {
                 
                     // Create generator that sends data to this VPMU
                     let gen = GeneratorContext::new(
@@ -2125,7 +2052,7 @@ mod tests {
                             (0..32).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
                             .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
                         },
-                        input_send
+                        input_send.remove(0)
                     );
                     
                     // Extract a data receiver - assuming we have at least one
@@ -2140,7 +2067,7 @@ mod tests {
                         data_recv_vec.remove(0)
                     );
 
-                    let mut broadcast = BroadcastContext::new(token_recv);
+                    let mut broadcast = BroadcastContext::new(token_recv.remove(0));
                     for sender in data_req_senders {
                         broadcast.add_target(sender);
                     }
@@ -2180,7 +2107,7 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((vpmu, input_send, token_recv, data_req_senders, data_recvs)) = elem {
+                if let Some((vpmu, mut input_send, mut token_recv, data_req_senders, data_recvs)) = elem {
                 
                     // Create generator that sends data to this VPMU
                     let mut num_stores = 15;
@@ -2193,7 +2120,7 @@ mod tests {
                             (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
                             .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
                         },
-                        input_send
+                        input_send.remove(0)
                     );
                     
                     let mut data_recv_vec = data_recvs;
@@ -2207,7 +2134,7 @@ mod tests {
                         data_recv_vec.remove(0)
                     );
 
-                    let mut broadcast = BroadcastContext::new(token_recv);
+                    let mut broadcast = BroadcastContext::new(token_recv.remove(0));
                     for sender in data_req_senders {
                         broadcast.add_target(sender);
                     }

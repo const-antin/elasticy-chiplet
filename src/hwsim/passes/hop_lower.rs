@@ -724,7 +724,7 @@ impl Lowered {
     }
 
     // Returns input channels and output channels.
-    fn init_channels(pmus: &mut Vec<VPMU>, mut vpmus: Vec<Vec<Option<(VPMU, Sender<ScalarVec>, Receiver<ScalarVec>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>>, nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>) {
+    fn init_channels(pmus: &mut Vec<VPMU>, mut vpmus: Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>>, nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>) {
 
         let mut channels = HashSet::new();
         let mut senders = HashMap::new();
@@ -735,16 +735,16 @@ impl Lowered {
                 let row = index / PMU_N;
                 let col = index % PMU_N;
                 let vpmu_tuple = std::mem::replace(&mut vpmus[row][col], None);
-                if let Some((vpmu, input_send, token_recv, mut data_req_senders, mut data_recvs)) = vpmu_tuple {
+                if let Some((vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = vpmu_tuple {
                     pmus.push(vpmu);
                     let mut inputs = n.get_inputs();
                     let mut outputs = n.get_outputs();
 
                     // token senders goes to a token_recv
-                    receivers.insert(outputs.remove(0), token_recv);        
+                    receivers.insert(outputs.remove(0), token_recv.remove(0));        
 
                     // connect the input of the pmu
-                    senders.insert(inputs.remove(0), input_send);
+                    senders.insert(inputs.remove(0), input_send.remove(0));
 
                     // token receiver send from a data_req_sender
                     for (c, sender) in inputs.iter().zip(data_req_senders.drain(..)) {
@@ -773,9 +773,9 @@ impl Lowered {
             let row = index / PMU_N;
             let col = index % PMU_N;
             let vpmu_tuple = std::mem::replace(&mut vpmus[row][col], None);
-            if let Some((vpmu, input_send, token_recv, data_req_senders, data_recvs)) = vpmu_tuple {
+            if let Some((vpmu, mut input_send, mut token_recv, data_req_senders, data_recvs)) = vpmu_tuple {
                 pmus.push(vpmu);
-                let mut broadcast = BroadcastContext::new(token_recv);
+                let mut broadcast = BroadcastContext::new(token_recv.remove(0));
                 for sender in data_req_senders {
                     broadcast.add_target(sender);
                 }
@@ -785,7 +785,7 @@ impl Lowered {
                     move || {
                         (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] })
                     },
-                    input_send
+                    input_send.remove(0)
                 );
                 
                 // Extract a data receiver - assuming we have at least one

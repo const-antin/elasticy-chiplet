@@ -32,7 +32,7 @@ mod tests {
         let (bufferize_1_snd, bufferize_1_rcv) = ctx.unbounded();
 
         let (in2_snd, in2_rcv) = ctx.unbounded();
-        graph.add_bufferize_node(in2_rcv, bufferize_1_snd, 1usize);
+        graph.add_bufferize_node(vec![in2_rcv], vec![bufferize_1_snd], 1usize);
 
         let (repeat1_snd, repeat1_rcv) = ctx.unbounded();
 
@@ -129,7 +129,7 @@ mod tests {
 
         let (bufferize2_snd, bufferize2_rcv) = ctx.unbounded();
         
-        graph.add_bufferize_node(map3_rcv, bufferize2_snd, 1usize);
+        graph.add_bufferize_node(vec![map3_rcv], vec![bufferize2_snd], 1usize);
 
         let (broadcast13_snd, broadcast13_rcv) = ctx.unbounded();
         let (broadcast14_snd, broadcast14_rcv) = ctx.unbounded();
@@ -138,7 +138,7 @@ mod tests {
         let (in3_snd, in3_rcv) = ctx.unbounded();
         let (bufferize3_snd, bufferize3_rcv) = ctx.unbounded();
         
-        graph.add_bufferize_node(in3_rcv, bufferize3_snd, 1usize);
+        graph.add_bufferize_node(vec![in3_rcv], vec![bufferize3_snd], 1usize);
 
         let (repeat5_snd, repeat5_rcv) = ctx.unbounded();
         graph.add_repeat_ref_node(bufferize3_rcv, broadcast13_rcv, repeat5_snd);

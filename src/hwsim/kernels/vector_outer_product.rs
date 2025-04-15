@@ -31,7 +31,7 @@ mod tests {
         let (in_rhs_snd, in_rhs): (Sender<Elem<Value, usize>>, Receiver<Elem<Value, usize>>) = ctx.unbounded();
 
         let (bufferize_rhs_snd, bufferize_rhs_rcv) = ctx.unbounded();
-        graph.add_bufferize_node(in_rhs, bufferize_rhs_snd, rhs_broadcast_dim);
+        graph.add_bufferize_node(vec![in_rhs], vec![bufferize_rhs_snd], rhs_broadcast_dim);
 
         // Add broadcast nodes for lhs
         // - one for shape opeartionsl (repeat)

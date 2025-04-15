@@ -30,9 +30,9 @@ impl<T> ConnectionSet<T> {
 }
 
 // <<(VPMU, send_data, receive_token, <send_token>, <receive_data>)>>
-pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(VPMU, Sender<ScalarVec>, Receiver<ScalarVec>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> {
+pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> {
     // Create a grid structure to hold all the VPMUs
-    let mut vpmu_grid: Vec<Vec<Option<(VPMU, Sender<ScalarVec>, Receiver<ScalarVec>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> = Vec::with_capacity(n);
+    let mut vpmu_grid: Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> = Vec::with_capacity(n);
     
     // Create channels for PCU interaction for each VPMU
     // TODO: make #outputs more configurable
@@ -420,7 +420,7 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
                 rt_config,
             );
             
-            vpmu_row.push(Some((vpmu, input_senders.remove(0), token_receivers.remove(0), vec![data_request_senders.remove(0)], vec![data_receivers.remove(0)])));
+            vpmu_row.push(Some((vpmu, vec![input_senders.remove(0)], vec![token_receivers.remove(0)], vec![data_request_senders.remove(0)], vec![data_receivers.remove(0)])));
         }
         
         vpmu_grid.push(vpmu_row);
