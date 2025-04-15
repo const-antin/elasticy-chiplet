@@ -2,6 +2,7 @@ use dam::types::DAMType;
 
 #[derive(PartialEq, Debug, Clone, Copy)]
 pub enum Scalar {
+    U32(u32),
     I32(i32),
     FP32(f32),
     Bit(bool),

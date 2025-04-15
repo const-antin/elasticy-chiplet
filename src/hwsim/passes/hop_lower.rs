@@ -474,8 +474,44 @@ impl NodeVisitor for Lowered {
         self.pcus.push(pcu);
     }
 
-    fn visit_reshape(&mut self, _node: &Reshape) {
-        todo!("Need to do this eventually. Naive attention does not require this, though.")
+    fn visit_reshape(&mut self, node: &Reshape) {
+        let hw_config = pcu::HwConfig {
+            stage_configs: vec![StageHwConfig {
+                supported_ops: HashSet::from([StageHwOp::RESHAPE]),
+            }],
+            num_simd_lanes: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: 1,
+        };
+
+        let elem: Option<ScalarVec> = node.elem.iter().map(|e| 
+            match e {
+                hop::primitives::elem::Elem::Val(x) => {
+                    let content = match x {
+                        Value::UInt(x) => Scalar::U32(*x),
+                        Value::Int(x) => Scalar::I32(*x),
+                        Value::Float(x) => Scalar::FP32(*x),
+                    };
+                    ScalarVec::new(vec![content])
+                },
+                hop::primitives::elem::Elem::Stop(x) => ScalarVec::new(vec![Scalar::StopToken(*x)]),
+            }
+        ).next();
+
+        let rt_config = pcu::RtConfig {
+            stage_configs: vec![StageRtConfig {
+                op: StageRtOp::RESHAPE(0, 0, node.split_dims.clone(), node.chunk_sizes.clone(), elem),
+            }],
+            dequeue_from_inputs: HashSet::from([0]),
+            enqueue_to_outputs: HashSet::from([0]),
+        };
+
+        let input = self.receivers.remove(&node.input).unwrap();
+        let output = self.senders.remove(&node.output).unwrap();
+
+        let pcu = pcu::PCU::new(hw_config, rt_config, vec![input], vec![output]);
+        self.pcus.push(pcu);
     }
     
     fn visit_scan(&mut self, _node: &Scan) {
