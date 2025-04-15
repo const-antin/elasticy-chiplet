@@ -2,7 +2,7 @@ use hop::primitives::elem::Elem;
 // use prost::Message;
 use crate::{hwsim::{self, graph::{self, function::{Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, passes::{hop_lower::Lowered, run_all_passes}}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, ElemtoElemFunc}};
 //use protobuf::Message;
-use std::collections::HashMap;
+use std::{collections::HashMap, fs};
     // , fs, hash::Hash};
 
 use pyo3::exceptions::PyTypeError;
