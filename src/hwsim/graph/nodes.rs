@@ -84,7 +84,7 @@ pub trait Node: Any + Debug {
     fn get_outputs(&self) -> Vec<EdgeID>;
     fn is_bufferize(&self) -> bool { false }
     fn is_streamify(&self) -> bool { false }
-    fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) {
+    fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) -> bool{
         todo!("Node {:?} does not support source rewrite", self);
     }
     fn rewrite_target(&mut self, _old_target: EdgeID, _new_targets: Vec<EdgeID>) -> bool {
@@ -266,7 +266,7 @@ impl Node for Enumerate {
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
         // TODO: This one is special, as we only take in the first input for a rewrite. 
-        let success = (self.input == old_source);
+        let success = self.input == old_source;
         if success {
             self.input = new_sources[0];
         }
@@ -420,11 +420,12 @@ pub struct Filter {
     pub inputs: Vec<EdgeID>,
     pub output: EdgeID,
     pub func: TypelessFunction,
+    pub id: usize,
 }
 
 impl Filter {
     pub fn new(input: Vec<EdgeID>, output: EdgeID, func: TypelessFunction) -> Self {
-        Self { inputs: input, output, func }
+        Self { inputs: input, output, func, id: next_id()}
     }
 }
 
@@ -444,7 +445,7 @@ impl Node for Filter {
         vec![self.output]
     }
 
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) {
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
         let mut found = false;
 
         self.inputs = self.inputs.iter().flat_map(|&input| {
@@ -453,7 +454,7 @@ impl Node for Filter {
                 new_sources.clone()
             } else { vec![input] }
         }).collect();
-        assert!(found);
+        return found;
     }
 }
 

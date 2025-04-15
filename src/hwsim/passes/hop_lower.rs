@@ -325,7 +325,12 @@ impl NodeVisitor for Lowered {
                 Operation::Div(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::DIV_I32, ALUOp::DIV_FP32) }
                 Operation::Max(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::MAX_I32, ALUOp::MAX_FP32) }
                 Operation::Min(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::MIN_I32, ALUOp::MIN_FP32) }
+                Operation::Leq(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::LEQ_I32, ALUOp::LEQ_FP32) }
+                Operation::Modulo(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::MODULO_I32, ALUOp::MODULO_FP32) }
                 Operation::Exp(i1) => { handle_op!(vec![i1], ALUOp::EXP_I32, ALUOp::EXP_FP32) }
+                Operation::Negate(i1) => { handle_op!(vec![i1], ALUOp::NEGATE_I32, ALUOp::NEGATE_FP32) }
+                Operation::Cos(i1) => { handle_op!(vec![i1], ALUOp::COS_I32, ALUOp::COS_FP32) }
+                Operation::Sin(i1) => { handle_op!(vec![i1], ALUOp::SIN_I32, ALUOp::SIN_FP32) }
                 Operation::Identity(i1) => { handle_op!(vec![i1], ALUOp::ID, ALUOp::ID) }
                 Operation::Constant(value) => {
                     match value {

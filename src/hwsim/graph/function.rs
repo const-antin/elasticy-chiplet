@@ -109,7 +109,6 @@ pub enum Operation {
     Modulo(Box<Operation>, Box<Operation>),
     Exp(Box<Operation>),
     Square(Box<Operation>),
-    Pow(Box<Operation>, Box<Operation>),
     Tanh(Box<Operation>),
     Concatenate(Box<Operation>),
     Identity(Box<Operation>),

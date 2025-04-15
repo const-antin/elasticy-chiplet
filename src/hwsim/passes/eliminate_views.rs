@@ -6,7 +6,7 @@
  */
 
 use std::collections::{HashMap, HashSet};
-use petgraph::{graph::Edge, visit};
+// use petgraph::{graph::Edge, visit};
 
 use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::{EdgeID, Node, NodeID}};
 
