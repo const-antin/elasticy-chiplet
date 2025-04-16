@@ -6,6 +6,7 @@ use dam::channel::{Receiver, Sender};
 use crate::hwsim::types::ScalarVec;
 
 use super::ppmu::{PPMUHwConfig, VPMURtConfig, VPMU};
+use crate::hwsim::hwlib::pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS};
 
 // Use Vecs of Vecs for more flexible access
 struct ConnectionSet<T> {
@@ -33,33 +34,46 @@ impl<T> ConnectionSet<T> {
 pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> {
     // Create a grid structure to hold all the VPMUs
     let mut vpmu_grid: Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> = Vec::with_capacity(n);
-    
+
     // Create channels for PCU interaction for each VPMU
-    // TODO: make #outputs more configurable
-    let mut input_senders = Vec::with_capacity(n * n);
-    let mut input_receivers = Vec::with_capacity(n * n);
-    let mut token_senders = Vec::with_capacity(n * n);
-    let mut token_receivers = Vec::with_capacity(n * n);
-    let mut data_request_senders = Vec::with_capacity(n * n);
-    let mut data_request_receivers = Vec::with_capacity(n * n);
-    let mut data_senders = Vec::with_capacity(n * n);
-    let mut data_receivers = Vec::with_capacity(n * n);
+    let mut input_senders: Vec<Sender<ScalarVec>> = Vec::with_capacity(n * n * PMU_DATA_INPUT_PORTS);
+    let mut input_receivers = Vec::with_capacity(n * n * PMU_DATA_INPUT_PORTS);
+    let mut token_senders: Vec<Sender<ScalarVec>> = Vec::with_capacity(n * n * PMU_TOKEN_OUTPUT_PORTS);
+    let mut token_receivers = Vec::with_capacity(n * n * PMU_TOKEN_OUTPUT_PORTS);
+    let mut data_request_senders: Vec<Sender<ScalarVec>> = Vec::with_capacity(n * n * PMU_TOKEN_INPUT_PORTS);
+    let mut data_request_receivers = Vec::with_capacity(n * n * PMU_TOKEN_INPUT_PORTS);
+    let mut data_senders: Vec<Sender<ScalarVec>> = Vec::with_capacity(n * n * PMU_DATA_OUTPUT_PORTS);
+    let mut data_receivers = Vec::with_capacity(n * n * PMU_DATA_OUTPUT_PORTS);
     
     // Create PCU interaction channels
     for _ in 0..n*n {
-        let (input_send, input_recv) = pgb.unbounded();
-        let (output_token, receive_token) = pgb.unbounded();
-        let (request_data, receive_data_request) = pgb.unbounded();
-        let (data_send, data_recv) = pgb.unbounded();
+        // Create multiple input channels
+        for _ in 0..PMU_DATA_INPUT_PORTS {
+            let (input_send, input_recv) = pgb.unbounded();
+            input_senders.push(input_send);
+            input_receivers.push(input_recv);
+        }
         
-        input_senders.push(input_send);
-        input_receivers.push(input_recv);
-        token_senders.push(output_token);
-        token_receivers.push(receive_token);
-        data_request_senders.push(request_data);
-        data_request_receivers.push(receive_data_request);
-        data_senders.push(data_send);
-        data_receivers.push(data_recv);
+        // Create multiple token output channels
+        for _ in 0..PMU_TOKEN_OUTPUT_PORTS {
+            let (output_token, receive_token) = pgb.unbounded();
+            token_senders.push(output_token);
+            token_receivers.push(receive_token);
+        }
+        
+        // Create multiple token input channels
+        for _ in 0..PMU_TOKEN_INPUT_PORTS {
+            let (request_data, receive_data_request) = pgb.unbounded();
+            data_request_senders.push(request_data);
+            data_request_receivers.push(receive_data_request);
+        }
+        
+        // Create multiple data output channels
+        for _ in 0..PMU_DATA_OUTPUT_PORTS {
+            let (data_send, data_recv) = pgb.unbounded();
+            data_senders.push(data_send);
+            data_receivers.push(data_recv);
+        }
     }
     
     // Create channel sets for horizontal connections
@@ -375,22 +389,52 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
                 dealloc_req_receivers.push(v_dealloc_req_tb_receivers.rows[col].remove(0));
                 dealloc_req_senders.push(v_dealloc_req_bt_senders.rows[col].remove(0));
             }
-            
+
             // Create the VPMU with all the connections
             let hw_config = PPMUHwConfig {
                 input_simd: 1,
                 output_simd: 1,
-                max_num_outputs: 2,
+                max_num_outputs: PMU_DATA_OUTPUT_PORTS,
             };
             
             let rt_config = VPMURtConfig { stop_token: 1 };
-            
-            // Take PCU channels from the vectors
-            let input_recv = input_receivers.remove(0); 
-            let token_out = token_senders.remove(0);
-            let token_in = data_request_receivers.remove(0);
-            let data_send = data_senders.remove(0); // First of the two data senders
-            
+
+            // Initialize vectors for PMU ports
+            let mut pmu_input_receivers = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
+            let mut pmu_token_senders = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
+            let mut pmu_token_receivers = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
+            let mut pmu_data_senders = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
+
+            // Store corresponding senders/receivers for return value
+            let mut pmu_input_senders = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
+            let mut pmu_token_output_receivers = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
+            let mut pmu_token_input_senders = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
+            let mut pmu_data_receivers = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
+
+            // Get the appropriate number of input receivers and senders
+            for _ in 0..PMU_DATA_INPUT_PORTS {
+                pmu_input_receivers.push(input_receivers.remove(0));
+                pmu_input_senders.push(input_senders.remove(0));
+            }
+
+            // Get the appropriate number of token output senders and receivers
+            for _ in 0..PMU_TOKEN_OUTPUT_PORTS {
+                pmu_token_senders.push(token_senders.remove(0));
+                pmu_token_output_receivers.push(token_receivers.remove(0));
+            }
+
+            // Get the appropriate number of token input receivers and senders
+            for _ in 0..PMU_TOKEN_INPUT_PORTS {
+                pmu_token_receivers.push(data_request_receivers.remove(0));
+                pmu_token_input_senders.push(data_request_senders.remove(0));
+            }
+
+            // Get the appropriate number of data output senders and receivers
+            for _ in 0..PMU_DATA_OUTPUT_PORTS {
+                pmu_data_senders.push(data_senders.remove(0));
+                pmu_data_receivers.push(data_receivers.remove(0));
+            }
+
             let vpmu = VPMU::new(
                 // PPMU stuff
                 hw_config,
@@ -413,14 +457,20 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
                 
                 // VPMU stuff
                 2,  // TODO: This isn't correct
-                vec![input_recv],
-                vec![token_out],
-                vec![token_in],
-                vec![data_send],
+                pmu_input_receivers,
+                pmu_token_senders,
+                pmu_token_receivers,
+                pmu_data_senders,
                 rt_config,
             );
             
-            vpmu_row.push(Some((vpmu, vec![input_senders.remove(0)], vec![token_receivers.remove(0)], vec![data_request_senders.remove(0)], vec![data_receivers.remove(0)])));
+            vpmu_row.push(Some((
+                vpmu, 
+                pmu_input_senders, 
+                pmu_token_output_receivers, 
+                pmu_token_input_senders, 
+                pmu_data_receivers
+            )));
         }
         
         vpmu_grid.push(vpmu_row);

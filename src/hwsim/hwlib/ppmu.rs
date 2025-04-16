@@ -1985,36 +1985,37 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((vpmu, mut input_send, mut token_recv, data_req_senders, data_recvs)) = elem {
+                if let Some((vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
                     
                     // Create generator that sends data to this VPMU
-                    let gen = GeneratorContext::new(
-                        move || {
-                            (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
-                        },
-                        input_send.remove(0)
-                    );
-                    
-                    // Extract a data receiver - assuming we have at least one
-                    let mut data_recv_vec = data_recvs;
+                    while input_send.len() > 0 {
+                        let gen = GeneratorContext::new(
+                            move || {
+                                (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                            },
+                            input_send.remove(0)
+                        );
+                        pgb.add_child(gen);
+                    }
                     
                     // Create checker that verifies output from this VPMU
-                    let check = CheckerContext::new(
-                        move || {
-                            (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
-                        },
-                        data_recv_vec.remove(0)
-                    );
-
-                    let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                    for sender in data_req_senders {
-                        broadcast.add_target(sender);
+                    while data_recvs.len() > 0 {
+                        let check = CheckerContext::new(
+                            move || {
+                                (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                            },
+                            data_recvs.remove(0)
+                        );
+                        pgb.add_child(check);
                     }
-                    pgb.add_child(broadcast);
+
+                    while token_recv.len() > 0 {
+                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
+                        broadcast.add_target(data_req_senders.remove(0));
+                        pgb.add_child(broadcast);
+                    }
                     
                     // Store components
-                    pgb.add_child(gen);
-                    pgb.add_child(check);
                     pgb.add_child(vpmu);
 
                     idx += 1;
@@ -2044,38 +2045,38 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((vpmu, mut input_send, mut token_recv, data_req_senders, data_recvs)) = elem {
-                
+                if let Some((vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+
                     // Create generator that sends data to this VPMU
-                    let gen = GeneratorContext::new(
-                        move || {
-                            (0..32).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
-                            .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                        },
-                        input_send.remove(0)
-                    );
-                    
-                    // Extract a data receiver - assuming we have at least one
-                    let mut data_recv_vec = data_recvs;
+                    while input_send.len() > 0 {
+                        let gen = GeneratorContext::new(
+                            move || {
+                                (0..15).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                            },
+                            input_send.remove(0)
+                        );
+                        pgb.add_child(gen);
+                    }
                     
                     // Create checker that verifies output from this VPMU
-                    let check = CheckerContext::new(
-                        move || {
-                            (0..32).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
-                            .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                        },
-                        data_recv_vec.remove(0)
-                    );
-
-                    let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                    for sender in data_req_senders {
-                        broadcast.add_target(sender);
+                    while data_recvs.len() > 0 {
+                        let check = CheckerContext::new(
+                            move || {
+                                (0..15).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                            },
+                            data_recvs.remove(0)
+                        );
+                        pgb.add_child(check);
                     }
-                    pgb.add_child(broadcast);
-                    
-                    // Store components
-                    pgb.add_child(gen);
-                    pgb.add_child(check);
+
+                    while token_recv.len() > 0 {
+                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
+                        broadcast.add_target(data_req_senders.remove(0));
+                        pgb.add_child(broadcast);
+                    }
+
                     pgb.add_child(vpmu);
 
                     idx += 1;
@@ -2107,42 +2108,44 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((vpmu, mut input_send, mut token_recv, data_req_senders, data_recvs)) = elem {
+                if let Some((vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
                 
                     // Create generator that sends data to this VPMU
                     let mut num_stores = 15;
                     if idx == 6 || idx == 9 {
-                        num_stores = 4 * 16;
+                        num_stores = 4 * 16 - 1;
                     }
 
-                    let gen = GeneratorContext::new(
-                        move || {
-                            (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
-                            .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                        },
-                        input_send.remove(0)
-                    );
-                    
-                    let mut data_recv_vec = data_recvs;
+                    // Create generator that sends data to this VPMU
+                    while input_send.len() > 0 {
+                        let gen = GeneratorContext::new(
+                            move || {
+                                (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                            },
+                            input_send.remove(0)
+                        );
+                        pgb.add_child(gen);
+                    }
                     
                     // Create checker that verifies output from this VPMU
-                    let check = CheckerContext::new(
-                        move || {
-                            (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
-                            .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                        },
-                        data_recv_vec.remove(0)
-                    );
-
-                    let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                    for sender in data_req_senders {
-                        broadcast.add_target(sender);
+                    while data_recvs.len() > 0 {
+                        let check = CheckerContext::new(
+                            move || {
+                                (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                            },
+                            data_recvs.remove(0)
+                        );
+                        pgb.add_child(check);
                     }
-                    pgb.add_child(broadcast);
-                    
-                    // Store components
-                    pgb.add_child(gen);
-                    pgb.add_child(check);
+
+                    while token_recv.len() > 0 {
+                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
+                        broadcast.add_target(data_req_senders.remove(0));
+                        pgb.add_child(broadcast);
+                    }
+
                     pgb.add_child(vpmu);
 
                     idx += 1;

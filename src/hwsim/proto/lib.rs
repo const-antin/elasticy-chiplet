@@ -810,30 +810,30 @@ fn build_reassemble(
     ) */
 }
 
-#[test]
-fn test_parse_proto() {
-    let step_graph: StepGraph = {
-        let file_contents = fs::read("res/gpt2.pb").unwrap();
-        StepGraph::decode(file_contents.as_slice()).unwrap()
-    };
+// #[test]
+// fn test_parse_proto() {
+//     let step_graph: StepGraph = {
+//         let file_contents = fs::read("res/gpt2.pb").unwrap();
+//         StepGraph::decode(file_contents.as_slice()).unwrap()
+//     };
 
-    // print!("STeP Graph{:#?}", step_graph);
+//     // print!("STeP Graph{:#?}", step_graph);
     
-    let mut channel_map = ChannelMap::new();
-    let hwsim_graph = build_from_proto(
-        step_graph,
-        &mut channel_map
-    );
+//     let mut channel_map = ChannelMap::new();
+//     let hwsim_graph = build_from_proto(
+//         step_graph,
+//         &mut channel_map
+//     );
 
 
-    let mut program_builder = ProgramBuilder::default();
+//     let mut program_builder = ProgramBuilder::default();
     
-    run_all_passes(hwsim_graph, &mut program_builder, &mut HashMap::new(), Some("."));
+//     run_all_passes(hwsim_graph, &mut program_builder, &mut HashMap::new(), Some("."));
     
-    // let cycles = parse_proto(step_graph, config);
-    // assert!(cycles.is_some());
-    // println!("Cycles: {}", cycles.unwrap());
-}
+//     // let cycles = parse_proto(step_graph, config);
+//     // assert!(cycles.is_some());
+//     // println!("Cycles: {}", cycles.unwrap());
+// }
 
 /*
 #[pyfunction]

@@ -84,6 +84,7 @@ pub trait Node: Any + Debug {
     fn get_outputs(&self) -> Vec<EdgeID>;
     fn is_bufferize(&self) -> bool { false }
     fn is_streamify(&self) -> bool { false }
+    fn get_rank(&self) -> usize { 0 }
     fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) -> bool{
         todo!("Node {:?} does not support source rewrite", self);
     }
@@ -232,6 +233,10 @@ impl Node for Bufferize {
 
     fn is_bufferize(&self) -> bool {
         true
+    }
+
+    fn get_rank(&self) -> usize {
+        self.rank
     }
 }
 

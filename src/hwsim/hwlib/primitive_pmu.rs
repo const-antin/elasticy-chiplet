@@ -366,9 +366,9 @@ mod tests {
             num_outputs: 1,
         };
 
-        let rt_config = PrimitivePMURtConfig { stop_token: 1 };
-        let rt_config1 = PrimitivePMURtConfig { stop_token: 1 };
-        let rt_config2 = PrimitivePMURtConfig { stop_token: 1 };
+        let rt_config = PrimitivePMURtConfig { stop_tokens: vec![1] };
+        let rt_config1 = PrimitivePMURtConfig { stop_tokens: vec![1] };
+        let rt_config2 = PrimitivePMURtConfig { stop_tokens: vec![1] };
 
         let pmu00 = PrimitivePMU::new(
             hw_config, 
