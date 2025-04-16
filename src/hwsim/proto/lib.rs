@@ -1,6 +1,6 @@
 use hop::primitives::elem::Elem;
 use prost::Message;
-use crate::{hwsim::{self, graph::{self, function::{Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, passes::{hop_lower::Lowered, run_all_passes}}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, ElemtoElemFunc}};
+use crate::{hwsim::{self, graph::{self, function::{Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, passes::{hop_lower::Lowered, run_all_passes}}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc}};
 //use protobuf::Message;
 use std::{collections::HashMap, fs, hash::Hash};
 
@@ -15,7 +15,7 @@ use crate::proto_driver::proto_headers::graph_proto::{
 
 
 use dam::{
-    channel::ChannelID, simulation::ProgramBuilder
+    channel::{self, ChannelID}, simulation::ProgramBuilder
 };
 
 // Define a Rust struct matching the Python SimConfig
@@ -392,7 +392,14 @@ fn build_op_type_ab(
     channel_map: &mut ChannelMap
 ) -> Box<dyn Node> {
     match type_b.op_ab.as_ref().unwrap() {
-        Map(map) => build_map(&map, type_input_a, type_input_b, id, channel_map),
+        Map(map) => {
+            match map.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
+                ElemElemFn::Concat(concat) => {
+                    build_concat(&concat, id, map.node_id, channel_map)
+                },
+                _ => build_map(&map, type_input_a, type_input_b, id, channel_map)
+            }
+        },
         Accum(accum) => build_accum(&accum, type_input_a, type_input_b, id, channel_map),
         ScanExclusive(scan_exclusive) => build_scan_exclusive(&scan_exclusive, type_input_a, type_input_b, id, channel_map),
         FnBlock(fn_block) => build_fn_block(&fn_block, id, channel_map),
@@ -401,6 +408,17 @@ fn build_op_type_ab(
         FlatPartition(partition) => build_partition(&partition, id, channel_map),
         FlatReassemble(reassemble) => build_reassemble(&reassemble, id, channel_map),
     }
+}
+
+fn build_concat(concat: &Concat, output_id: u64, input_id: u64, channel_map: &mut ChannelMap) -> Box<dyn Node> {
+    let input_channel = channel_map.get(&(input_id, None)).unwrap();
+    let output_channel = channel_map.get(&(output_id, None)).unwrap();
+
+    Box::new(Concatenate::new(
+        vec![*input_channel],
+        *output_channel,
+        concat.axis as usize,
+    ))
 }
 
 fn proto_type_to_hwsim(
@@ -507,7 +525,9 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
             }
         },
         ElemElemFn::Tanh(_) => make_unary_op!(Operation::Tanh, vt),
-        ElemElemFn::Concat(_) => make_unary_op!(Operation::Concatenate, vt),
+        ElemElemFn::Concat(c) => {
+            panic!("Concat should be handled in build_concat");
+        },
         ElemElemFn::Add(add) => {
             let constant = add.operand.as_ref().unwrap();
             let constant = match constant {
@@ -576,15 +596,28 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 n_outputs: 1,
             }
         },
-        ElemElemFn::CausalMask(causal_mask) => {
+        ElemElemFn::CausalMask(_causal_mask) => {
+            // Causal Mask is translated into a predication-based implementation
             TypelessFunction {
                 operations: vec![
-                    (Operation::CausalMask(
+                    (Operation::Lt(
+                        Box::new(Operation::Variable(1, vt[1].clone())),
+                        Box::new(Operation::Variable(2, vt[2].clone()))), 3),
+                    (Operation::Sub(
+                        Box::new(Operation::Constant(Value::Float(1.0))), 
+                        Box::new(Operation::Variable(3, vt[1].clone()))), 4),
+                    (Operation::Mul(
+                        Box::new(Operation::Constant(Value::Float(f32::NEG_INFINITY))),
+                        Box::new(Operation::Variable(4, vt[0].clone()))), 5),
+                    (Operation::Mul(
                         Box::new(Operation::Variable(0, vt[0].clone())),
-                        Box::new(Operation::Variable(0, vt[1].clone())),
-                        Box::new(Operation::Variable(0, vt[2].clone())),
-                    ), 0)],
-                n_inputs: 1,
+                        Box::new(Operation::Variable(3, vt[0].clone()))), 6),
+                    (Operation::Add(
+                        Box::new(Operation::Variable(5, vt[0].clone())),
+                        Box::new(Operation::Variable(6, vt[0].clone()))
+                    ), 0) // .. assume number 0 is the output?
+                    ],
+                n_inputs: 3,
                 n_outputs: 1,
             }
         },
@@ -670,7 +703,7 @@ fn build_accum_function(func: &AccumFunc, vt: &Vec<ValueType>) -> TypelessFuncti
                     Box::new(Operation::Variable(2, vt[2].clone()))
                 ), 0)
                 },
-                n_inputs: 3,
+                n_inputs: 2,
                 n_outputs: 1,
             }
         },

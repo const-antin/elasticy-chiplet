@@ -15,9 +15,10 @@ pub enum ALUInput {
 #[derive(PartialEq, Eq, Hash, Copy, Clone, Debug)]
 #[allow(non_camel_case_types)]
 pub enum ALUOp {
-    ADD_I32, SUB_I32, MUL_I32, DIV_I32, EXP_I32, MAX_I32, MIN_I32,
-    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, EXP_FP32, MAX_FP32, MIN_FP32,
-    ID, SQUARE_FP32, SQUARE_I32, POW_FP32, POW_I32, TANH_FP32, TANH_I32
+    ADD_I32, SUB_I32, MUL_I32, DIV_I32, LT_I32, EXP_I32, MAX_I32, MIN_I32,
+    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, LT_FP32, EXP_FP32, MAX_FP32, MIN_FP32,
+    ID, SQUARE_FP32, SQUARE_I32, POW_FP32, POW_I32, TANH_FP32, TANH_I32,
+    SCALE_ADD_I32, SCALE_ADD_FP32
 }
 
 #[allow(non_camel_case_types)]
@@ -26,30 +27,32 @@ pub enum StageHwOp {
     MAP(ALUOp),
     ACCUMULATE(ALUOp), 
     BROADCAST,
+    FLATTEN,
+    FLATMAP,
     REPEAT_N, 
     REPEAT_REF,
     RESHAPE, 
     REASSEMBLE,
     PARTITION,
     PROMOTE,
-    FLATTEN,
-    FLATMAP
+    SCAN(ALUOp),
 }
 
 #[derive(Clone, Debug)]
 #[allow(non_camel_case_types)]
 pub enum StageRtOp {
     MAP(ALUOp, Vec<ALUInput>, usize),
-    Accumulate(ALUOp, Vec<ALUInput>, usize, usize),
+    ACCUMULATE(ALUOp, Vec<ALUInput>, usize, usize),
     BROADCAST(usize, usize, usize),
+    FLATTEN(usize, usize, Vec<usize>),
+    FLATMAP(usize, usize, usize),
     REPEAT_N(usize, usize, usize),
     REPEAT_REF(usize, usize, usize),
     RESHAPE(usize, usize, Vec<usize>, Vec<usize>, Option<PCUData>), 
     REASSEMBLE(Vec<usize>, usize, usize),
     PARTITION(usize, usize, Vec<usize>),
     PROMOTE(usize, usize, usize),
-    FLATTEN(usize, usize, Vec<usize>),
-    FLATMAP(usize, usize, usize)
+    SCAN(ALUOp, Vec<ALUInput>, usize, Option<PCUData>, usize)
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +72,7 @@ impl ALUOp {
             Self::SUB_I32 => 1,
             Self::MUL_I32 => 2,
             Self::DIV_I32 => 4,
+            Self::LT_I32 => 3,
             Self::MAX_I32 => 1,
             Self::MIN_I32 => 1,
             Self::EXP_I32 => 8,
@@ -76,6 +80,7 @@ impl ALUOp {
             Self::SUB_FP32 => 2,
             Self::MUL_FP32 => 3,
             Self::DIV_FP32 => 5,
+            Self::LT_FP32 => 3,
             Self::MAX_FP32 => 2,
             Self::MIN_FP32 => 2,
             Self::EXP_FP32 => 8,
@@ -85,7 +90,9 @@ impl ALUOp {
             Self::POW_FP32 => 5,
             Self::POW_I32 => 4,
             Self::TANH_FP32 => 6,
-            Self::TANH_I32 => 5
+            Self::TANH_I32 => 5,
+            Self::SCALE_ADD_I32 => todo!(),
+            Self::SCALE_ADD_FP32 => todo!(),
         }
     }
 

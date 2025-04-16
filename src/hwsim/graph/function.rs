@@ -100,19 +100,18 @@ pub enum Operation {
     Div(Box<Operation>, Box<Operation>),
     Max(Box<Operation>, Box<Operation>),
     Min(Box<Operation>, Box<Operation>),
+    Lt(Box<Operation>, Box<Operation>),
     ScaleAdd(Box<Operation>, Box<Operation>, Box<Operation>), // a * x + b, a being the accumulator
     Exp(Box<Operation>),
     Square(Box<Operation>),
     Pow(Box<Operation>, Box<Operation>),
     Tanh(Box<Operation>),
-    Concatenate(Box<Operation>),
     Identity(Box<Operation>),
     Constant(Value),
     Variable(usize, ValueType),
     RepeatStatic(RepeatStatic),
     ExpandStatic(Box<Operation>, HashMap<usize, usize>),
-    Permute(Box<Operation>, Vec<usize>),
-    CausalMask(Box<Operation>, Box<Operation>, Box<Operation>),
+    Permute(Box<Operation>, Vec<usize>)
 }
 
 impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS> {

@@ -26,6 +26,73 @@ pub struct Lowered {
     pub pmus: Vec<primitive_pmu::PrimitivePMU>
 }
 
+fn get_fold_op(
+    fold_op: Operation,
+) -> ALUOp {
+    match fold_op {
+        Operation::Add(input, _) => {
+                        match input.as_ref() {
+                            Operation::Variable(_, ValueType::Int) => ALUOp::ADD_I32,
+                            Operation::Variable(_, ValueType::Float) => ALUOp::ADD_FP32,
+                            _ => panic!("We don't support this operation yet")
+                        }
+            },
+        Operation::Mul(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::MUL_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::MUL_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+        Operation::Sub(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::SUB_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::SUB_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+        Operation::Div(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::DIV_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::DIV_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+        Operation::Max(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::MAX_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::MAX_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+        Operation::Min(input, _) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::MIN_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::MIN_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+        Operation::Exp(input) => {
+                match input.as_ref() {
+                    Operation::Variable(_, ValueType::Int) => ALUOp::EXP_I32,
+                    Operation::Variable(_, ValueType::Float) => ALUOp::EXP_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
+            },
+        Operation::Identity(_) => {
+                ALUOp::ID
+            },
+        Operation::ScaleAdd(operation, _operation1, _operation2) => {
+            match operation.as_ref() { // TODO: This is probably trash...
+                Operation::Variable(_, ValueType::Int) => ALUOp::SCALE_ADD_I32,
+                Operation::Variable(_, ValueType::Float) => ALUOp::SCALE_ADD_FP32,
+                _ => panic!("We don't support this operation yet")
+                }
+            },
+        _ => panic!("We don't support operation {:?} yet", fold_op)
+    }
+}
+
 impl NodeVisitor for Lowered {
     fn visit_accum(&mut self, accum: &Accum) {
         // Either just use Map and some filter that only triggers on a stop token
@@ -41,61 +108,7 @@ impl NodeVisitor for Lowered {
         assert!(function.n_inputs == 2, "We only support single input accumulator functions (input + acc feedback) for now.");
         assert_eq!(*self.simd_map.get(&accum.output).unwrap_or(&1usize), 1, "Accumulator output only supports SIMD 1");
 
-        let fold_op = match function.operations[0].0.clone() {
-            Operation::Add(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::ADD_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::ADD_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-            Operation::Mul(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::MUL_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::MUL_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-            Operation::Sub(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::SUB_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::SUB_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-            Operation::Div(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::DIV_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::DIV_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-            Operation::Max(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::MAX_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::MAX_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-            Operation::Min(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::MIN_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::MIN_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-            Operation::Exp(input) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::EXP_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::EXP_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-            Operation::Identity(_) => {
-                ALUOp::ID
-            },
-            _ => panic!("We don't support this operation yet")
-        };
+        let fold_op = get_fold_op(function.operations[0].0.clone());
 
         let hw_pcu = pcu::HwConfig {
             stage_configs: vec![
@@ -111,7 +124,7 @@ impl NodeVisitor for Lowered {
         let rt_pcu = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                     
-                    op: StageRtOp::Accumulate(fold_op, vec![stage::ALUInput::PREV(0)], 0, accum.rank),
+                    op: StageRtOp::ACCUMULATE(fold_op, vec![stage::ALUInput::PREV(0)], 0, accum.rank),
                     
                 }],
             dequeue_from_inputs: HashSet::from([0]),
@@ -128,22 +141,20 @@ impl NodeVisitor for Lowered {
         let simd_values: Vec<_> = node.data_outputs.iter().map(|o| *self.simd_map.get(&o).unwrap_or(&1)).collect();
         assert!(simd_values.windows(2).all(|w| w[0] == w[1]), "All SIMD values must be equal");
 
-        assert!(node.data_inputs.len() == 1, "Bufferize node currently must have exactly one input");
         let primitive_pmu_hw = PrimitivePMUHwConfig {
             storage_num_values: 0,
-            input_simd: self.simd_map.get(&node.data_inputs[0]).unwrap_or(&1).clone(),
-            output_simd: self.simd_map.get(&node.data_outputs[0]).unwrap_or(&1).clone(),
+            input_simd:  node.data_inputs. iter().map(|din|  *self.simd_map.get(din ).unwrap_or(&1)).collect(),
+            output_simd: node.data_outputs.iter().map(|dout| *self.simd_map.get(dout).unwrap_or(&1)).collect(),
             num_outputs: node.data_outputs.len(),
+            num_inputs: node.data_inputs.len(),
         };
 
         let primitive_pmu_rt = primitive_pmu::PrimitivePMURtConfig {
             stop_tokens: vec![node.rank],
         };
 
-        assert!(node.token_requests.len() == 1, "Bufferize node currently must have exactly one token request");
-        assert!(node.token_outputs.len() == 1, "Bufferize node currently must have exactly one token output");
-        let data_input = self.receivers.remove(&node.data_inputs[0]).unwrap();
-        let token_output = self.senders.remove(&node.token_outputs[0]).unwrap();
+        let data_input = node.data_inputs.iter().map(|i| self.receivers.remove(i).unwrap()).collect();
+        let token_output = node.token_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect();
 
         let token_requests = node.token_requests.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let data_outputs = node.data_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
@@ -243,6 +254,8 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_map(&mut self, node: &Map) {
+        // TODO: Handle this properly...
+
         node.inputs.iter().for_each(|i| {
             assert!(self.simd_map.get(i).unwrap_or(&1) == self.simd_map.get(&node.output).unwrap_or(&1), "Map step input and output must have same SIMD");
         });
@@ -250,11 +263,7 @@ impl NodeVisitor for Lowered {
         // Destination of the Map node
         let function = node.func.clone();
 
-        assert_eq!(function.operations.len(), 1);
         assert_eq!(function.n_outputs, 1);
-
-        let (_op, output_idx) = function.operations.get(0).unwrap();
-        assert_eq!(*output_idx, 0);
         
         struct RegisterAllocator {
             allocated_registers: usize
@@ -267,8 +276,6 @@ impl NodeVisitor for Lowered {
                 new_id
             }
         }
-
-
 
         fn build_aluops(op: Operation, aluops: &mut Vec<(ALUOp, Vec<usize>, usize)>, allocator: &mut RegisterAllocator) -> (ValueType, usize) {
             macro_rules! handle_op {
@@ -309,29 +316,27 @@ impl NodeVisitor for Lowered {
                 Operation::Sub(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::SUB_I32, ALUOp::SUB_FP32) }
                 Operation::Mul(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::MUL_I32, ALUOp::MUL_FP32) }
                 Operation::Div(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::DIV_I32, ALUOp::DIV_FP32) }
+                Operation::Lt(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::LT_I32, ALUOp::LT_FP32) }
                 Operation::Max(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::MAX_I32, ALUOp::MAX_FP32) }
                 Operation::Min(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::MIN_I32, ALUOp::MIN_FP32) }
                 Operation::Exp(i1) => { handle_op!(vec![i1], ALUOp::EXP_I32, ALUOp::EXP_FP32) }
                 Operation::Identity(i1) => { handle_op!(vec![i1], ALUOp::ID, ALUOp::ID) }
                 Operation::Constant(value) => {
-                    match value {
-                        Value::Int(_) => (ValueType::Int, allocator.aquire_register()),
-                        Value::Float(_) => (ValueType::Float, allocator.aquire_register()),
-                        _ => panic!("We don't support this operation yet")
-                    }
-                },
+                                match value {
+                                    Value::Int(_) => (ValueType::Int, allocator.aquire_register()),
+                                    Value::Float(_) => (ValueType::Float, allocator.aquire_register()),
+                                    _ => panic!("We don't support this operation yet")
+                                }
+                            },
                 Operation::Variable(v, value_type) => {(value_type, v)},
                 Operation::Square(operation) => { handle_op!(vec![operation], ALUOp::SQUARE_I32, ALUOp::SQUARE_FP32) }
                 Operation::Pow(operation, operation1) => { handle_op!(vec![operation, operation1], ALUOp::POW_I32, ALUOp::POW_FP32) }
-                Operation::Tanh(operation) => { handle_op!(vec![operation], ALUOp::TANH_I32, ALUOp::TANH_FP32) }
-                
-                Operation::Concatenate(operation) => todo!(),
-                Operation::CausalMask(operation, operation1, operation2) => todo!(),
-                Operation::ScaleAdd(operation, operation1, operation2) => todo!(),
-
+                Operation::Tanh(operation) => { handle_op!(vec![operation], ALUOp::TANH_I32, ALUOp::TANH_FP32) },
+                Operation::ScaleAdd(_operation, _operation1, _operation2) => todo!(),
                 Operation::RepeatStatic(_) => panic!("This node should have been eliminated."),
                 Operation::ExpandStatic(_, _) => panic!("This node should have been eliminated."),
                 Operation::Permute(_, _) => panic!("This node should have been eliminated."),
+
             }
         }
 
@@ -500,8 +505,41 @@ impl NodeVisitor for Lowered {
         self.pcus.push(pcu);
     }
     
-    fn visit_scan(&mut self, _node: &Scan) {
-        todo!("Need to do this eventually. Naive attention does not require this, though.")
+    fn visit_scan(&mut self, node: &Scan) {
+        let function = node.scan_fn.clone();
+
+        assert!(function.operations.len() == 1, "We only support single operation scans for now because of II issues.");
+        let fold_op = get_fold_op(function.operations[0].0.clone());
+
+        let hw_pcu = pcu::HwConfig {
+            stage_configs: vec![
+                stage::StageHwConfig {
+                    supported_ops: HashSet::from([StageHwOp::SCAN(fold_op)])
+                }],
+            num_simd_lanes: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: 1,
+        };
+
+        assert!(node.init_fn.is_none(), "We currently do not support init functions for scans.");
+        let init = None;
+
+        let rt_pcu = pcu::RtConfig {
+            stage_configs: vec![StageRtConfig {
+                    
+                    op: StageRtOp::SCAN(fold_op, vec![stage::ALUInput::PREV(0)], 0, init, node.rank),
+                    
+                }],
+            dequeue_from_inputs: HashSet::from([0]),
+            enqueue_to_outputs: HashSet::from([0]),
+        };
+
+        let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
+        let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
+        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
+        self.pcus.push(pcu);
+
     }
     
     fn visit_streamify(&mut self, _: &Streamify) { panic!("Streamify nodes should not be present in the graph. The pass eliminate_streamify should have removed them.");}
@@ -573,7 +611,8 @@ impl Lowered {
         };
 
         nodes.iter().for_each(|n| {
-            n.accept(&mut lowered);
+            println!("Lowering node: {:?}", n);
+            n.accept(&mut lowered)
         });
 
         // Pass external channels to the caller

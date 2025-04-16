@@ -114,9 +114,11 @@ impl DotGenerator {
                 self.channel_id_to_input.insert(input, cur_node_id);
             });
 
-            self.channel_id_to_input.insert(node.rt_data.input_data.id(), cur_node_id);
+            node.rt_data.input_data.iter().map(|i| i.id()).for_each(|input|{
+                self.channel_id_to_input.insert(input, cur_node_id);
+            });
 
-            node.rt_data.token_output.iter().map(|o| o.id()).for_each(|output|{
+            node.rt_data.token_outputs.iter().map(|o| o.as_ref().unwrap().id()).for_each(|output|{
                 self.channel_id_to_output.insert(output, cur_node_id);
             });
 

@@ -230,6 +230,44 @@ impl Node for Bufferize {
 }
 
 #[derive(Debug, Clone)]
+pub struct Concatenate {
+    pub inputs: Vec<EdgeID>,
+    pub output: EdgeID,
+    pub rank: usize,
+    pub id: usize,
+}
+
+impl Concatenate {
+    pub fn new(inputs: Vec<EdgeID>, output: EdgeID, rank: usize) -> Self {
+        Self { inputs, output, rank, id: next_id() }
+    }
+}
+
+impl Node for Concatenate {
+    impl_default_functions!();
+
+    fn accept(&self, visitor: &mut dyn NodeVisitor) {
+        visitor.visit_concatenate(self);
+    }
+    
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.inputs.clone()
+    }
+    
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.inputs, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Enumerate {
     pub input: EdgeID,
     pub output: Vec<EdgeID>,
@@ -444,6 +482,46 @@ impl Node for Map {
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Parallelize {
+    pub input: EdgeID,
+    pub outputs: Vec<EdgeID>,
+    pub par_factor: usize,
+    pub parallelized_dim: usize,
+    pub id: usize,
+}
+
+impl Parallelize {
+    pub fn new(input: EdgeID, outputs: Vec<EdgeID>, rank: usize, dim: usize) -> Self {
+        Self { input, outputs, par_factor: rank, 
+            parallelized_dim: dim, id: next_id() }
+    }
+}
+
+impl Node for Parallelize {
+    impl_default_functions!();
+
+    fn accept(&self, visitor: &mut dyn NodeVisitor) {
+        visitor.visit_parallelize(self);
+    }
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+    
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        self.outputs.clone()
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.outputs, old_target, new_targets)
     }
 }
 
@@ -732,13 +810,13 @@ pub struct Scan {
     pub output: EdgeID,
     pub scan_fn: TypelessFunction,
     pub init_fn: Option<TypelessFunction>,
-    pub size: usize,
+    pub rank: usize,
     pub id: usize,
 }
 
 impl Scan {
-    pub fn new(input: EdgeID, output: EdgeID, scan_fn: TypelessFunction, init_fn: Option<TypelessFunction>, size: usize) -> Self {
-        Self { input, output, scan_fn, init_fn, size, id: next_id() }
+    pub fn new(input: EdgeID, output: EdgeID, scan_fn: TypelessFunction, init_fn: Option<TypelessFunction>, rank: usize) -> Self {
+        Self { input, output, scan_fn, init_fn, rank, id: next_id() }
     }
 }
 
@@ -880,47 +958,5 @@ impl Node for Zip {
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_vec!(self.output, old_target, new_targets)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Parallelize {
-    pub input: EdgeID,
-    pub outputs: Vec<EdgeID>,
-    pub par_factor: usize,
-    pub parallelized_dim: usize,
-    pub id: usize,
-}
-
-impl Parallelize {
-    pub fn new(input: EdgeID, outputs: Vec<EdgeID>, rank: usize, dim: usize) -> Self {
-        Self { input, outputs, par_factor: rank, 
-            parallelized_dim: dim, id: next_id() }
-    }
-}
-
-
-
-impl Node for Parallelize {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_parallelize(self);
-    }
-
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        self.outputs.clone()
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.outputs, old_target, new_targets)
     }
 }

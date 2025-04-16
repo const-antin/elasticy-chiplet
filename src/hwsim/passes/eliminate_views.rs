@@ -6,8 +6,6 @@
  */
 
 use std::collections::{HashMap, HashSet};
-use petgraph::{graph::Edge, visit};
-
 use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::{EdgeID, Node, NodeID}};
 
 pub struct EliminateViews {
@@ -119,6 +117,13 @@ impl NodeVisitor for EliminateViews {
         return;
     }
 
+    fn visit_concatenate(&mut self, node: &crate::hwsim::graph::nodes::Concatenate) {
+        // Reference streams are only allowed in Data input.
+        node.inputs.iter().for_each(|input| {
+            self.input_channel_to_output_channel.insert(input.clone(), vec![node.output.clone()]);
+        });
+    }
+
     fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
         // Reference stream only propagates to first output.
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output[0].clone()]);
@@ -137,11 +142,11 @@ impl NodeVisitor for EliminateViews {
             self.input_channel_to_output_channel.insert(*input, vec![node.output.clone()]);
         }
 
-        assert!(node.func.operations.len() == 1);
         match &node.func.operations[0].0 {
             operation @ (crate::hwsim::graph::function::Operation::RepeatStatic(_) 
             | crate::hwsim::graph::function::Operation::ExpandStatic(_, _) 
             | crate::hwsim::graph::function::Operation::Permute(_, _)) => {
+                assert!(node.func.operations.len() == 1);
                 self.path_with_view.insert((*node.inputs.iter().next().unwrap(), node.output), operation.clone());
                 self.marked_for_deletion.insert(node.id);
 
