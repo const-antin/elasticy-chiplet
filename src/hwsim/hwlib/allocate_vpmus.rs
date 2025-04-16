@@ -1,50 +1,54 @@
-// TODO: Variable number of data request and output send ports
-
 use dam::simulation::ProgramBuilder;
 use dam::channel::{Receiver, Sender};
-
 use crate::hwsim::types::ScalarVec;
-
 use super::ppmu::{PPMUHwConfig, VPMURtConfig, VPMU};
 use crate::hwsim::hwlib::pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS};
 
-// Use Vecs of Vecs for more flexible access
-struct ConnectionSet<T> {
-    // Each row/column has a Vec of channels
-    rows: Vec<Vec<T>>,
+// A 2D grid to store channels by position
+struct ChannelGrid<T> {
+    // Grid dimensions
+    rows: usize,
+    cols: usize,
+    // Flat vector to store channels
+    // Access pattern: channels[row * cols + col]
+    channels: Vec<Option<T>>,
 }
 
-impl<T> ConnectionSet<T> {
-    fn new(n: usize) -> Self {
-        let mut rows = Vec::with_capacity(n);
-        for _ in 0..n {
-            rows.push(Vec::new());
+impl<T> ChannelGrid<T> {
+    fn new(rows: usize, cols: usize) -> Self {
+        let mut channels = Vec::with_capacity(rows * cols);
+        for _ in 0..rows * cols {
+            channels.push(None);
         }
-        ConnectionSet { rows }
+        ChannelGrid { rows, cols, channels }
     }
     
-    // Push a value to a specific row
-    fn push(&mut self, row: usize, value: T) {
-        self.rows[row].push(value);
+    fn set(&mut self, row: usize, col: usize, value: T) {
+        let idx = row * self.cols + col;
+        self.channels[idx] = Some(value);
     }
-
+    
+    fn take(&mut self, row: usize, col: usize) -> Option<T> {
+        let idx = row * self.cols + col;
+        self.channels[idx].take()
+    }
 }
 
 // <<(VPMU, send_data, receive_token, <send_token>, <receive_data>)>>
 pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> {
     // Create a grid structure to hold all the VPMUs
     let mut vpmu_grid: Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> = Vec::with_capacity(n);
-
-    // Create channels for PCU interaction for each VPMU
-    let mut input_senders: Vec<Sender<ScalarVec>> = Vec::with_capacity(n * n * PMU_DATA_INPUT_PORTS);
-    let mut input_receivers = Vec::with_capacity(n * n * PMU_DATA_INPUT_PORTS);
-    let mut token_senders: Vec<Sender<ScalarVec>> = Vec::with_capacity(n * n * PMU_TOKEN_OUTPUT_PORTS);
-    let mut token_receivers = Vec::with_capacity(n * n * PMU_TOKEN_OUTPUT_PORTS);
-    let mut data_request_senders: Vec<Sender<ScalarVec>> = Vec::with_capacity(n * n * PMU_TOKEN_INPUT_PORTS);
-    let mut data_request_receivers = Vec::with_capacity(n * n * PMU_TOKEN_INPUT_PORTS);
-    let mut data_senders: Vec<Sender<ScalarVec>> = Vec::with_capacity(n * n * PMU_DATA_OUTPUT_PORTS);
-    let mut data_receivers = Vec::with_capacity(n * n * PMU_DATA_OUTPUT_PORTS);
     
+    // Create PCU interaction channels
+    let mut input_senders = Vec::with_capacity(n * n * PMU_DATA_INPUT_PORTS);
+    let mut input_receivers = Vec::with_capacity(n * n * PMU_DATA_INPUT_PORTS);
+    let mut token_senders = Vec::with_capacity(n * n * PMU_TOKEN_OUTPUT_PORTS);
+    let mut token_receivers = Vec::with_capacity(n * n * PMU_TOKEN_OUTPUT_PORTS);
+    let mut data_request_senders = Vec::with_capacity(n * n * PMU_TOKEN_INPUT_PORTS);
+    let mut data_request_receivers = Vec::with_capacity(n * n * PMU_TOKEN_INPUT_PORTS);
+    let mut data_senders = Vec::with_capacity(n * n * PMU_DATA_OUTPUT_PORTS);
+    let mut data_receivers = Vec::with_capacity(n * n * PMU_DATA_OUTPUT_PORTS);
+
     // Create PCU interaction channels
     for _ in 0..n*n {
         // Create multiple input channels
@@ -75,73 +79,67 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
             data_receivers.push(data_recv);
         }
     }
-    
-    // Create channel sets for horizontal connections
-    let mut h_store_lr_senders = ConnectionSet::new(n);
-    let mut h_store_lr_receivers = ConnectionSet::new(n);
-    let mut h_store_rl_senders = ConnectionSet::new(n);
-    let mut h_store_rl_receivers = ConnectionSet::new(n);
-    
-    let mut h_load_lr_senders = ConnectionSet::new(n);
-    let mut h_load_lr_receivers = ConnectionSet::new(n);
-    let mut h_load_rl_senders = ConnectionSet::new(n);
-    let mut h_load_rl_receivers = ConnectionSet::new(n);
-    
-    let mut h_data_req_lr_senders = ConnectionSet::new(n);
-    let mut h_data_req_lr_receivers = ConnectionSet::new(n);
-    let mut h_data_req_rl_senders = ConnectionSet::new(n);
-    let mut h_data_req_rl_receivers = ConnectionSet::new(n);
-    
-    let mut h_free_space_req_lr_senders = ConnectionSet::new(n);
-    let mut h_free_space_req_lr_receivers = ConnectionSet::new(n);
-    let mut h_free_space_req_rl_senders = ConnectionSet::new(n);
-    let mut h_free_space_req_rl_receivers = ConnectionSet::new(n);
-    
-    let mut h_free_space_resp_lr_senders = ConnectionSet::new(n);
-    let mut h_free_space_resp_lr_receivers = ConnectionSet::new(n);
-    let mut h_free_space_resp_rl_senders = ConnectionSet::new(n);
-    let mut h_free_space_resp_rl_receivers = ConnectionSet::new(n);
-    
-    let mut h_dealloc_req_lr_senders = ConnectionSet::new(n);
-    let mut h_dealloc_req_lr_receivers = ConnectionSet::new(n);
-    let mut h_dealloc_req_rl_senders = ConnectionSet::new(n);
-    let mut h_dealloc_req_rl_receivers = ConnectionSet::new(n);
-    
-    // Create channel sets for vertical connections
-    let mut v_store_tb_senders = ConnectionSet::new(n);
-    let mut v_store_tb_receivers = ConnectionSet::new(n);
-    let mut v_store_bt_senders = ConnectionSet::new(n);
-    let mut v_store_bt_receivers = ConnectionSet::new(n);
-    
-    let mut v_load_tb_senders = ConnectionSet::new(n);
-    let mut v_load_tb_receivers = ConnectionSet::new(n);
-    let mut v_load_bt_senders = ConnectionSet::new(n);
-    let mut v_load_bt_receivers = ConnectionSet::new(n);
-    
-    let mut v_data_req_tb_senders = ConnectionSet::new(n);
-    let mut v_data_req_tb_receivers = ConnectionSet::new(n);
-    let mut v_data_req_bt_senders = ConnectionSet::new(n);
-    let mut v_data_req_bt_receivers = ConnectionSet::new(n);
-    
-    let mut v_free_space_req_tb_senders = ConnectionSet::new(n);
-    let mut v_free_space_req_tb_receivers = ConnectionSet::new(n);
-    let mut v_free_space_req_bt_senders = ConnectionSet::new(n);
-    let mut v_free_space_req_bt_receivers = ConnectionSet::new(n);
-    
-    let mut v_free_space_resp_tb_senders = ConnectionSet::new(n);
-    let mut v_free_space_resp_tb_receivers = ConnectionSet::new(n);
-    let mut v_free_space_resp_bt_senders = ConnectionSet::new(n);
-    let mut v_free_space_resp_bt_receivers = ConnectionSet::new(n);
-    
-    let mut v_dealloc_req_tb_senders = ConnectionSet::new(n);
-    let mut v_dealloc_req_tb_receivers = ConnectionSet::new(n);
-    let mut v_dealloc_req_bt_senders = ConnectionSet::new(n);
-    let mut v_dealloc_req_bt_receivers = ConnectionSet::new(n);
-    
-    // Create horizontal channels (left to right, right to left) for each row
+
+    // Create channel grids for horizontal connections (left-to-right)
+    let mut h_store_lr_senders = ChannelGrid::new(n, n-1);
+    let mut h_store_lr_receivers = ChannelGrid::new(n, n-1);
+    let mut h_load_lr_senders = ChannelGrid::new(n, n-1);
+    let mut h_load_lr_receivers = ChannelGrid::new(n, n-1);
+    let mut h_data_req_lr_senders = ChannelGrid::new(n, n-1);
+    let mut h_data_req_lr_receivers = ChannelGrid::new(n, n-1);
+    let mut h_free_space_req_lr_senders = ChannelGrid::new(n, n-1);
+    let mut h_free_space_req_lr_receivers = ChannelGrid::new(n, n-1);
+    let mut h_free_space_resp_lr_senders = ChannelGrid::new(n, n-1);
+    let mut h_free_space_resp_lr_receivers = ChannelGrid::new(n, n-1);
+    let mut h_dealloc_req_lr_senders = ChannelGrid::new(n, n-1);
+    let mut h_dealloc_req_lr_receivers = ChannelGrid::new(n, n-1);
+
+    // Create channel grids for horizontal connections (right-to-left)
+    let mut h_store_rl_senders = ChannelGrid::new(n, n-1);
+    let mut h_store_rl_receivers = ChannelGrid::new(n, n-1);
+    let mut h_load_rl_senders = ChannelGrid::new(n, n-1);
+    let mut h_load_rl_receivers = ChannelGrid::new(n, n-1);
+    let mut h_data_req_rl_senders = ChannelGrid::new(n, n-1);
+    let mut h_data_req_rl_receivers = ChannelGrid::new(n, n-1);
+    let mut h_free_space_req_rl_senders = ChannelGrid::new(n, n-1);
+    let mut h_free_space_req_rl_receivers = ChannelGrid::new(n, n-1);
+    let mut h_free_space_resp_rl_senders = ChannelGrid::new(n, n-1);
+    let mut h_free_space_resp_rl_receivers = ChannelGrid::new(n, n-1);
+    let mut h_dealloc_req_rl_senders = ChannelGrid::new(n, n-1);
+    let mut h_dealloc_req_rl_receivers = ChannelGrid::new(n, n-1);
+
+    // Create channel grids for vertical connections (top-to-bottom)
+    let mut v_store_tb_senders = ChannelGrid::new(n-1, n);
+    let mut v_store_tb_receivers = ChannelGrid::new(n-1, n);
+    let mut v_load_tb_senders = ChannelGrid::new(n-1, n);
+    let mut v_load_tb_receivers = ChannelGrid::new(n-1, n);
+    let mut v_data_req_tb_senders = ChannelGrid::new(n-1, n);
+    let mut v_data_req_tb_receivers = ChannelGrid::new(n-1, n);
+    let mut v_free_space_req_tb_senders = ChannelGrid::new(n-1, n);
+    let mut v_free_space_req_tb_receivers = ChannelGrid::new(n-1, n);
+    let mut v_free_space_resp_tb_senders = ChannelGrid::new(n-1, n);
+    let mut v_free_space_resp_tb_receivers = ChannelGrid::new(n-1, n);
+    let mut v_dealloc_req_tb_senders = ChannelGrid::new(n-1, n);
+    let mut v_dealloc_req_tb_receivers = ChannelGrid::new(n-1, n);
+
+    // Create channel grids for vertical connections (bottom-to-top)
+    let mut v_store_bt_senders = ChannelGrid::new(n-1, n);
+    let mut v_store_bt_receivers = ChannelGrid::new(n-1, n);
+    let mut v_load_bt_senders = ChannelGrid::new(n-1, n);
+    let mut v_load_bt_receivers = ChannelGrid::new(n-1, n);
+    let mut v_data_req_bt_senders = ChannelGrid::new(n-1, n);
+    let mut v_data_req_bt_receivers = ChannelGrid::new(n-1, n);
+    let mut v_free_space_req_bt_senders = ChannelGrid::new(n-1, n);
+    let mut v_free_space_req_bt_receivers = ChannelGrid::new(n-1, n);
+    let mut v_free_space_resp_bt_senders = ChannelGrid::new(n-1, n);
+    let mut v_free_space_resp_bt_receivers = ChannelGrid::new(n-1, n);
+    let mut v_dealloc_req_bt_senders = ChannelGrid::new(n-1, n);
+    let mut v_dealloc_req_bt_receivers = ChannelGrid::new(n-1, n);
+
+    // Create horizontal channels for each row
     for row in 0..n {
-        for _ in 0..n-1 {
-            // Left to right channels
+        for col in 0..n-1 {
+            // Create left-to-right channels between (row, col) and (row, col+1)
             let (store_send_lr, store_recv_lr) = pgb.unbounded();
             let (load_send_lr, load_recv_lr) = pgb.unbounded();
             let (data_req_send_lr, data_req_recv_lr) = pgb.unbounded();
@@ -149,7 +147,21 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
             let (free_space_resp_send_lr, free_space_resp_recv_lr) = pgb.unbounded();
             let (dealloc_req_send_lr, dealloc_req_recv_lr) = pgb.unbounded();
             
-            // Right to left channels
+            // Store in their respective grids
+            h_store_lr_senders.set(row, col, store_send_lr);
+            h_store_lr_receivers.set(row, col, store_recv_lr);
+            h_load_lr_senders.set(row, col, load_send_lr);
+            h_load_lr_receivers.set(row, col, load_recv_lr);
+            h_data_req_lr_senders.set(row, col, data_req_send_lr);
+            h_data_req_lr_receivers.set(row, col, data_req_recv_lr);
+            h_free_space_req_lr_senders.set(row, col, free_space_req_send_lr);
+            h_free_space_req_lr_receivers.set(row, col, free_space_req_recv_lr);
+            h_free_space_resp_lr_senders.set(row, col, free_space_resp_send_lr);
+            h_free_space_resp_lr_receivers.set(row, col, free_space_resp_recv_lr);
+            h_dealloc_req_lr_senders.set(row, col, dealloc_req_send_lr);
+            h_dealloc_req_lr_receivers.set(row, col, dealloc_req_recv_lr);
+            
+            // Create right-to-left channels between (row, col+1) and (row, col)
             let (store_send_rl, store_recv_rl) = pgb.unbounded();
             let (load_send_rl, load_recv_rl) = pgb.unbounded();
             let (data_req_send_rl, data_req_recv_rl) = pgb.unbounded();
@@ -157,43 +169,26 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
             let (free_space_resp_send_rl, free_space_resp_recv_rl) = pgb.unbounded();
             let (dealloc_req_send_rl, dealloc_req_recv_rl) = pgb.unbounded();
             
-            // Store in their respective collections
-            h_store_lr_senders.push(row, store_send_lr);
-            h_store_lr_receivers.push(row, store_recv_lr);
-            h_store_rl_senders.push(row, store_send_rl);
-            h_store_rl_receivers.push(row, store_recv_rl);
-            
-            h_load_lr_senders.push(row, load_send_lr);
-            h_load_lr_receivers.push(row, load_recv_lr);
-            h_load_rl_senders.push(row, load_send_rl);
-            h_load_rl_receivers.push(row, load_recv_rl);
-            
-            h_data_req_lr_senders.push(row, data_req_send_lr);
-            h_data_req_lr_receivers.push(row, data_req_recv_lr);
-            h_data_req_rl_senders.push(row, data_req_send_rl);
-            h_data_req_rl_receivers.push(row, data_req_recv_rl);
-            
-            h_free_space_req_lr_senders.push(row, free_space_req_send_lr);
-            h_free_space_req_lr_receivers.push(row, free_space_req_recv_lr);
-            h_free_space_req_rl_senders.push(row, free_space_req_send_rl);
-            h_free_space_req_rl_receivers.push(row, free_space_req_recv_rl);
-            
-            h_free_space_resp_lr_senders.push(row, free_space_resp_send_lr);
-            h_free_space_resp_lr_receivers.push(row, free_space_resp_recv_lr);
-            h_free_space_resp_rl_senders.push(row, free_space_resp_send_rl);
-            h_free_space_resp_rl_receivers.push(row, free_space_resp_recv_rl);
-            
-            h_dealloc_req_lr_senders.push(row, dealloc_req_send_lr);
-            h_dealloc_req_lr_receivers.push(row, dealloc_req_recv_lr);
-            h_dealloc_req_rl_senders.push(row, dealloc_req_send_rl);
-            h_dealloc_req_rl_receivers.push(row, dealloc_req_recv_rl);
+            // Store in their respective grids
+            h_store_rl_senders.set(row, col, store_send_rl);
+            h_store_rl_receivers.set(row, col, store_recv_rl);
+            h_load_rl_senders.set(row, col, load_send_rl);
+            h_load_rl_receivers.set(row, col, load_recv_rl);
+            h_data_req_rl_senders.set(row, col, data_req_send_rl);
+            h_data_req_rl_receivers.set(row, col, data_req_recv_rl);
+            h_free_space_req_rl_senders.set(row, col, free_space_req_send_rl);
+            h_free_space_req_rl_receivers.set(row, col, free_space_req_recv_rl);
+            h_free_space_resp_rl_senders.set(row, col, free_space_resp_send_rl);
+            h_free_space_resp_rl_receivers.set(row, col, free_space_resp_recv_rl);
+            h_dealloc_req_rl_senders.set(row, col, dealloc_req_send_rl);
+            h_dealloc_req_rl_receivers.set(row, col, dealloc_req_recv_rl);
         }
     }
     
-    // Create vertical channels (top to bottom, bottom to top) for each column
+    // Create vertical channels for each column
     for col in 0..n {
-        for _ in 0..n-1 {
-            // Top to bottom channels
+        for row in 0..n-1 {
+            // Create top-to-bottom channels between (row, col) and (row+1, col)
             let (store_send_tb, store_recv_tb) = pgb.unbounded();
             let (load_send_tb, load_recv_tb) = pgb.unbounded();
             let (data_req_send_tb, data_req_recv_tb) = pgb.unbounded();
@@ -201,7 +196,21 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
             let (free_space_resp_send_tb, free_space_resp_recv_tb) = pgb.unbounded();
             let (dealloc_req_send_tb, dealloc_req_recv_tb) = pgb.unbounded();
             
-            // Bottom to top channels
+            // Store in their respective grids
+            v_store_tb_senders.set(row, col, store_send_tb);
+            v_store_tb_receivers.set(row, col, store_recv_tb);
+            v_load_tb_senders.set(row, col, load_send_tb);
+            v_load_tb_receivers.set(row, col, load_recv_tb);
+            v_data_req_tb_senders.set(row, col, data_req_send_tb);
+            v_data_req_tb_receivers.set(row, col, data_req_recv_tb);
+            v_free_space_req_tb_senders.set(row, col, free_space_req_send_tb);
+            v_free_space_req_tb_receivers.set(row, col, free_space_req_recv_tb);
+            v_free_space_resp_tb_senders.set(row, col, free_space_resp_send_tb);
+            v_free_space_resp_tb_receivers.set(row, col, free_space_resp_recv_tb);
+            v_dealloc_req_tb_senders.set(row, col, dealloc_req_send_tb);
+            v_dealloc_req_tb_receivers.set(row, col, dealloc_req_recv_tb);
+            
+            // Create bottom-to-top channels between (row+1, col) and (row, col)
             let (store_send_bt, store_recv_bt) = pgb.unbounded();
             let (load_send_bt, load_recv_bt) = pgb.unbounded();
             let (data_req_send_bt, data_req_recv_bt) = pgb.unbounded();
@@ -209,46 +218,26 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
             let (free_space_resp_send_bt, free_space_resp_recv_bt) = pgb.unbounded();
             let (dealloc_req_send_bt, dealloc_req_recv_bt) = pgb.unbounded();
             
-            // Store in their respective collections
-            v_store_tb_senders.push(col, store_send_tb);
-            v_store_tb_receivers.push(col, store_recv_tb);
-            v_store_bt_senders.push(col, store_send_bt);
-            v_store_bt_receivers.push(col, store_recv_bt);
-            
-            v_load_tb_senders.push(col, load_send_tb);
-            v_load_tb_receivers.push(col, load_recv_tb);
-            v_load_bt_senders.push(col, load_send_bt);
-            v_load_bt_receivers.push(col, load_recv_bt);
-            
-            v_data_req_tb_senders.push(col, data_req_send_tb);
-            v_data_req_tb_receivers.push(col, data_req_recv_tb);
-            v_data_req_bt_senders.push(col, data_req_send_bt);
-            v_data_req_bt_receivers.push(col, data_req_recv_bt);
-            
-            v_free_space_req_tb_senders.push(col, free_space_req_send_tb);
-            v_free_space_req_tb_receivers.push(col, free_space_req_recv_tb);
-            v_free_space_req_bt_senders.push(col, free_space_req_send_bt);
-            v_free_space_req_bt_receivers.push(col, free_space_req_recv_bt);
-            
-            v_free_space_resp_tb_senders.push(col, free_space_resp_send_tb);
-            v_free_space_resp_tb_receivers.push(col, free_space_resp_recv_tb);
-            v_free_space_resp_bt_senders.push(col, free_space_resp_send_bt);
-            v_free_space_resp_bt_receivers.push(col, free_space_resp_recv_bt);
-            
-            v_dealloc_req_tb_senders.push(col, dealloc_req_send_tb);
-            v_dealloc_req_tb_receivers.push(col, dealloc_req_recv_tb);
-            v_dealloc_req_bt_senders.push(col, dealloc_req_send_bt);
-            v_dealloc_req_bt_receivers.push(col, dealloc_req_recv_bt);
+            // Store in their respective grids
+            v_store_bt_senders.set(row, col, store_send_bt);
+            v_store_bt_receivers.set(row, col, store_recv_bt);
+            v_load_bt_senders.set(row, col, load_send_bt);
+            v_load_bt_receivers.set(row, col, load_recv_bt);
+            v_data_req_bt_senders.set(row, col, data_req_send_bt);
+            v_data_req_bt_receivers.set(row, col, data_req_recv_bt);
+            v_free_space_req_bt_senders.set(row, col, free_space_req_send_bt);
+            v_free_space_req_bt_receivers.set(row, col, free_space_req_recv_bt);
+            v_free_space_resp_bt_senders.set(row, col, free_space_resp_send_bt);
+            v_free_space_resp_bt_receivers.set(row, col, free_space_resp_recv_bt);
+            v_dealloc_req_bt_senders.set(row, col, dealloc_req_send_bt);
+            v_dealloc_req_bt_receivers.set(row, col, dealloc_req_recv_bt);
         }
     }
     
-    // Create VPMU grid
+    // Now create the VPMU grid by connecting each VPMU to its neighbors
     for row in 0..n {
         let mut vpmu_row = Vec::with_capacity(n);
-        
         for col in 0..n {
-            // let idx = row * n + col;
-            
             // Prepare collections for this VPMU's connections
             let mut store_senders = Vec::new();
             let mut store_receivers = Vec::new();
@@ -265,183 +254,223 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
             
             // Connect to the VPMU to the left (if not on left edge)
             if col > 0 {
-                // For channels to the left, we need to take the LAST item for the row
-                // We're taking ownership by removing the item
-                if let Some(recv) = h_store_lr_receivers.rows[row].pop() {
-                    store_receivers.push(recv);
+                // Get channels for the connection to the left
+                if let Some(s) = h_store_rl_senders.take(row, col-1) {
+                    store_senders.push(s);
                 }
-                if let Some(send) = h_store_rl_senders.rows[row].pop() {
-                    store_senders.push(send);
+                if let Some(r) = h_store_lr_receivers.take(row, col-1) {
+                    store_receivers.push(r);
                 }
-                
-                if let Some(recv) = h_load_lr_receivers.rows[row].pop() {
-                    load_receivers.push(recv);
+                if let Some(s) = h_load_rl_senders.take(row, col-1) {
+                    load_senders.push(s);
                 }
-                if let Some(send) = h_load_rl_senders.rows[row].pop() {
-                    load_senders.push(send);
+                if let Some(r) = h_load_lr_receivers.take(row, col-1) {
+                    load_receivers.push(r);
                 }
-                
-                if let Some(recv) = h_data_req_lr_receivers.rows[row].pop() {
-                    data_req_receivers.push(recv);
+                if let Some(s) = h_data_req_rl_senders.take(row, col-1) {
+                    data_req_senders.push(s);
                 }
-                if let Some(send) = h_data_req_rl_senders.rows[row].pop() {
-                    data_req_senders.push(send);
+                if let Some(r) = h_data_req_lr_receivers.take(row, col-1) {
+                    data_req_receivers.push(r);
                 }
-                
-                if let Some(recv) = h_free_space_req_rl_receivers.rows[row].pop() {
-                    free_space_req_receivers.push(recv);
+                if let Some(s) = h_free_space_req_lr_senders.take(row, col-1) {
+                    free_space_req_senders.push(s);
                 }
-                if let Some(send) = h_free_space_req_lr_senders.rows[row].pop() {
-                    free_space_req_senders.push(send);
+                if let Some(r) = h_free_space_req_rl_receivers.take(row, col-1) {
+                    free_space_req_receivers.push(r);
                 }
-                
-                if let Some(recv) = h_free_space_resp_lr_receivers.rows[row].pop() {
-                    free_space_resp_receivers.push(recv);
+                if let Some(s) = h_free_space_resp_rl_senders.take(row, col-1) {
+                    free_space_resp_senders.push(s);
                 }
-                if let Some(send) = h_free_space_resp_rl_senders.rows[row].pop() {
-                    free_space_resp_senders.push(send);
+                if let Some(r) = h_free_space_resp_lr_receivers.take(row, col-1) {
+                    free_space_resp_receivers.push(r);
                 }
-                
-                if let Some(recv) = h_dealloc_req_rl_receivers.rows[row].pop() {
-                    dealloc_req_receivers.push(recv);
+                if let Some(s) = h_dealloc_req_lr_senders.take(row, col-1) {
+                    dealloc_req_senders.push(s);
                 }
-                if let Some(send) = h_dealloc_req_lr_senders.rows[row].pop() {
-                    dealloc_req_senders.push(send);
+                if let Some(r) = h_dealloc_req_rl_receivers.take(row, col-1) {
+                    dealloc_req_receivers.push(r);
                 }
             }
             
             // Connect to the VPMU to the right (if not on right edge)
             if col < n - 1 {
-                // For channels to the right, we need to take the FIRST item for the row
-                store_senders.push(h_store_lr_senders.rows[row].remove(0));
-                store_receivers.push(h_store_rl_receivers.rows[row].remove(0));
-                load_senders.push(h_load_lr_senders.rows[row].remove(0));
-                load_receivers.push(h_load_rl_receivers.rows[row].remove(0));
-                data_req_senders.push(h_data_req_lr_senders.rows[row].remove(0));
-                data_req_receivers.push(h_data_req_rl_receivers.rows[row].remove(0));
-                free_space_req_receivers.push(h_free_space_req_lr_receivers.rows[row].remove(0));
-                free_space_req_senders.push(h_free_space_req_rl_senders.rows[row].remove(0));
-                free_space_resp_senders.push(h_free_space_resp_lr_senders.rows[row].remove(0));
-                free_space_resp_receivers.push(h_free_space_resp_rl_receivers.rows[row].remove(0));
-                dealloc_req_receivers.push(h_dealloc_req_lr_receivers.rows[row].remove(0));
-                dealloc_req_senders.push(h_dealloc_req_rl_senders.rows[row].remove(0));
+                // Get channels for the connection to the right
+                if let Some(s) = h_store_lr_senders.take(row, col) {
+                    store_senders.push(s);
+                }
+                if let Some(r) = h_store_rl_receivers.take(row, col) {
+                    store_receivers.push(r);
+                }
+                if let Some(s) = h_load_lr_senders.take(row, col) {
+                    load_senders.push(s);
+                }
+                if let Some(r) = h_load_rl_receivers.take(row, col) {
+                    load_receivers.push(r);
+                }
+                if let Some(s) = h_data_req_lr_senders.take(row, col) {
+                    data_req_senders.push(s);
+                }
+                if let Some(r) = h_data_req_rl_receivers.take(row, col) {
+                    data_req_receivers.push(r);
+                }
+                if let Some(s) = h_free_space_req_rl_senders.take(row, col) {
+                    free_space_req_senders.push(s);
+                }
+                if let Some(r) = h_free_space_req_lr_receivers.take(row, col) {
+                    free_space_req_receivers.push(r);
+                }
+                if let Some(s) = h_free_space_resp_lr_senders.take(row, col) {
+                    free_space_resp_senders.push(s);
+                }
+                if let Some(r) = h_free_space_resp_rl_receivers.take(row, col) {
+                    free_space_resp_receivers.push(r);
+                }
+                if let Some(s) = h_dealloc_req_rl_senders.take(row, col) {
+                    dealloc_req_senders.push(s);
+                }
+                if let Some(r) = h_dealloc_req_lr_receivers.take(row, col) {
+                    dealloc_req_receivers.push(r);
+                }
             }
             
             // Connect to the VPMU above (if not on top edge)
             if row > 0 {
-                // For channels to above, we need to take the LAST item for the column
-                if let Some(recv) = v_store_tb_receivers.rows[col].pop() {
-                    store_receivers.push(recv);
+                // Get channels for the connection above
+                if let Some(s) = v_store_bt_senders.take(row-1, col) {
+                    store_senders.push(s);
                 }
-                if let Some(send) = v_store_bt_senders.rows[col].pop() {
-                    store_senders.push(send);
+                if let Some(r) = v_store_tb_receivers.take(row-1, col) {
+                    store_receivers.push(r);
                 }
-                
-                if let Some(recv) = v_load_tb_receivers.rows[col].pop() {
-                    load_receivers.push(recv);
+                if let Some(s) = v_load_bt_senders.take(row-1, col) {
+                    load_senders.push(s);
                 }
-                if let Some(send) = v_load_bt_senders.rows[col].pop() {
-                    load_senders.push(send);
+                if let Some(r) = v_load_tb_receivers.take(row-1, col) {
+                    load_receivers.push(r);
                 }
-                
-                if let Some(recv) = v_data_req_tb_receivers.rows[col].pop() {
-                    data_req_receivers.push(recv);
+                if let Some(s) = v_data_req_bt_senders.take(row-1, col) {
+                    data_req_senders.push(s);
                 }
-                if let Some(send) = v_data_req_bt_senders.rows[col].pop() {
-                    data_req_senders.push(send);
+                if let Some(r) = v_data_req_tb_receivers.take(row-1, col) {
+                    data_req_receivers.push(r);
                 }
-                
-                if let Some(recv) = v_free_space_req_bt_receivers.rows[col].pop() {
-                    free_space_req_receivers.push(recv);
+                if let Some(s) = v_free_space_req_tb_senders.take(row-1, col) {
+                    free_space_req_senders.push(s);
                 }
-                if let Some(send) = v_free_space_req_tb_senders.rows[col].pop() {
-                    free_space_req_senders.push(send);
+                if let Some(r) = v_free_space_req_bt_receivers.take(row-1, col) {
+                    free_space_req_receivers.push(r);
                 }
-                
-                if let Some(recv) = v_free_space_resp_tb_receivers.rows[col].pop() {
-                    free_space_resp_receivers.push(recv);
+                if let Some(s) = v_free_space_resp_bt_senders.take(row-1, col) {
+                    free_space_resp_senders.push(s);
                 }
-                if let Some(send) = v_free_space_resp_bt_senders.rows[col].pop() {
-                    free_space_resp_senders.push(send);
+                if let Some(r) = v_free_space_resp_tb_receivers.take(row-1, col) {
+                    free_space_resp_receivers.push(r);
                 }
-                
-                if let Some(recv) = v_dealloc_req_bt_receivers.rows[col].pop() {
-                    dealloc_req_receivers.push(recv);
+                if let Some(s) = v_dealloc_req_tb_senders.take(row-1, col) {
+                    dealloc_req_senders.push(s);
                 }
-                if let Some(send) = v_dealloc_req_tb_senders.rows[col].pop() {
-                    dealloc_req_senders.push(send);
+                if let Some(r) = v_dealloc_req_bt_receivers.take(row-1, col) {
+                    dealloc_req_receivers.push(r);
                 }
             }
             
             // Connect to the VPMU below (if not on bottom edge)
             if row < n - 1 {
-                // For channels to below, we need to take the FIRST item for the column
-                store_senders.push(v_store_tb_senders.rows[col].remove(0));
-                store_receivers.push(v_store_bt_receivers.rows[col].remove(0));
-                load_senders.push(v_load_tb_senders.rows[col].remove(0));
-                load_receivers.push(v_load_bt_receivers.rows[col].remove(0));
-                data_req_senders.push(v_data_req_tb_senders.rows[col].remove(0));
-                data_req_receivers.push(v_data_req_bt_receivers.rows[col].remove(0));
-                free_space_req_receivers.push(v_free_space_req_tb_receivers.rows[col].remove(0));
-                free_space_req_senders.push(v_free_space_req_bt_senders.rows[col].remove(0));
-                free_space_resp_senders.push(v_free_space_resp_tb_senders.rows[col].remove(0));
-                free_space_resp_receivers.push(v_free_space_resp_bt_receivers.rows[col].remove(0));
-                dealloc_req_receivers.push(v_dealloc_req_tb_receivers.rows[col].remove(0));
-                dealloc_req_senders.push(v_dealloc_req_bt_senders.rows[col].remove(0));
+                // Get channels for the connection below
+                if let Some(s) = v_store_tb_senders.take(row, col) {
+                    store_senders.push(s);
+                }
+                if let Some(r) = v_store_bt_receivers.take(row, col) {
+                    store_receivers.push(r);
+                }
+                if let Some(s) = v_load_tb_senders.take(row, col) {
+                    load_senders.push(s);
+                }
+                if let Some(r) = v_load_bt_receivers.take(row, col) {
+                    load_receivers.push(r);
+                }
+                if let Some(s) = v_data_req_tb_senders.take(row, col) {
+                    data_req_senders.push(s);
+                }
+                if let Some(r) = v_data_req_bt_receivers.take(row, col) {
+                    data_req_receivers.push(r);
+                }
+                if let Some(s) = v_free_space_req_bt_senders.take(row, col) {
+                    free_space_req_senders.push(s);
+                }
+                if let Some(r) = v_free_space_req_tb_receivers.take(row, col) {
+                    free_space_req_receivers.push(r);
+                }
+                if let Some(s) = v_free_space_resp_tb_senders.take(row, col) {
+                    free_space_resp_senders.push(s);
+                }
+                if let Some(r) = v_free_space_resp_bt_receivers.take(row, col) {
+                    free_space_resp_receivers.push(r);
+                }
+                if let Some(s) = v_dealloc_req_bt_senders.take(row, col) {
+                    dealloc_req_senders.push(s);
+                }
+                if let Some(r) = v_dealloc_req_tb_receivers.take(row, col) {
+                    dealloc_req_receivers.push(r);
+                }
             }
-
+            
             // Create the VPMU with all the connections
             let hw_config = PPMUHwConfig {
                 input_simd: 1,
                 output_simd: 1,
                 max_num_outputs: PMU_DATA_OUTPUT_PORTS,
             };
-            
             let rt_config = VPMURtConfig { stop_token: 1 };
-
+            
             // Initialize vectors for PMU ports
             let mut pmu_input_receivers = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
             let mut pmu_token_senders = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
             let mut pmu_token_receivers = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
             let mut pmu_data_senders = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
-
+            
             // Store corresponding senders/receivers for return value
             let mut pmu_input_senders = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
             let mut pmu_token_output_receivers = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
             let mut pmu_token_input_senders = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
             let mut pmu_data_receivers = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
-
-            // Get the appropriate number of input receivers and senders
+            
+            // Get PMU data input channels
             for _ in 0..PMU_DATA_INPUT_PORTS {
-                pmu_input_receivers.push(input_receivers.remove(0));
-                pmu_input_senders.push(input_senders.remove(0));
+                let (input_send, input_recv) = (input_senders.remove(0), input_receivers.remove(0));
+                pmu_input_senders.push(input_send);
+                pmu_input_receivers.push(input_recv);
             }
-
-            // Get the appropriate number of token output senders and receivers
+            
+            // Get PMU token output channels
             for _ in 0..PMU_TOKEN_OUTPUT_PORTS {
-                pmu_token_senders.push(token_senders.remove(0));
-                pmu_token_output_receivers.push(token_receivers.remove(0));
+                let (token_send, token_recv) = (token_senders.remove(0), token_receivers.remove(0));
+                pmu_token_senders.push(token_send);
+                pmu_token_output_receivers.push(token_recv);
             }
-
-            // Get the appropriate number of token input receivers and senders
+            
+            // Get PMU token input channels
             for _ in 0..PMU_TOKEN_INPUT_PORTS {
-                pmu_token_receivers.push(data_request_receivers.remove(0));
-                pmu_token_input_senders.push(data_request_senders.remove(0));
+                let (request_send, request_recv) = (data_request_senders.remove(0), data_request_receivers.remove(0));
+                pmu_token_input_senders.push(request_send);
+                pmu_token_receivers.push(request_recv);
             }
-
-            // Get the appropriate number of data output senders and receivers
+            
+            // Get PMU data output channels
             for _ in 0..PMU_DATA_OUTPUT_PORTS {
-                pmu_data_senders.push(data_senders.remove(0));
-                pmu_data_receivers.push(data_receivers.remove(0));
+                let (data_send, data_recv) = (data_senders.remove(0), data_receivers.remove(0));
+                pmu_data_senders.push(data_send);
+                pmu_data_receivers.push(data_recv);
             }
-
+            
             let vpmu = VPMU::new(
                 // PPMU stuff
                 hw_config,
                 store_senders,
                 store_receivers,
                 load_senders,
-                load_receivers, 
+                load_receivers,
                 data_req_senders,
                 data_req_receivers,
                 free_space_req_receivers,
@@ -452,11 +481,10 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
                 dealloc_req_senders,
                 col,
                 row,
-                n,  
                 n,
-                
+                n,
                 // VPMU stuff
-                2,  // TODO: This isn't correct
+                2, // TODO: This isn't correct
                 pmu_input_receivers,
                 pmu_token_senders,
                 pmu_token_receivers,
@@ -465,14 +493,13 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
             );
             
             vpmu_row.push(Some((
-                vpmu, 
-                pmu_input_senders, 
-                pmu_token_output_receivers, 
-                pmu_token_input_senders, 
+                vpmu,
+                pmu_input_senders,
+                pmu_token_output_receivers,
+                pmu_token_input_senders,
                 pmu_data_receivers
             )));
         }
-        
         vpmu_grid.push(vpmu_row);
     }
     

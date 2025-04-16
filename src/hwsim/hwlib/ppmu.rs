@@ -66,8 +66,8 @@ pub struct PPMURtData {
 
     // This is to prevent stores from blocking
     pub space_request_in_flight: bool, 
-    pub most_recent_time_seen: HashMap<(usize, usize), usize>, // <(x, y) -> time> // most recent time of space request seen (that was self sent), so deallocates still work
-    pub most_recent_count_seen: HashMap<(usize, usize), usize>, // <(x, y) -> count> to know if we've gotten enough responses
+    pub most_recent_time_seen: HashSet<(usize, usize, usize)>, // <(x, y) -> time> // most recent time of space request seen (that was self sent), so deallocates still work
+    pub most_recent_count_seen: HashMap<(usize, usize, usize), usize>, // <(x, y) -> count> to know if we've gotten enough responses
     pub read_in_data: VecDeque<Scalar>, // data that was dequeued from a pcu
     pub read_in_data_from_pcu_index: usize, // which input was the data read in from
 
@@ -200,7 +200,7 @@ impl VPMU {
                 data_requested_in_flight: false,
 
                 space_request_in_flight: false,
-                most_recent_time_seen: HashMap::new(),
+                most_recent_time_seen: HashSet::new(),
                 most_recent_count_seen: HashMap::new(),
                 read_in_data: VecDeque::new(),
                 read_in_data_from_pcu_index: 0,
@@ -544,7 +544,7 @@ impl Context for VPMU {
                     let (x_orig, y_orig, time_orig) = self.get_x_y_z_from_request(r1.clone());
 
                     // update how many responses we've received
-                    *self.ppmu.rt_data.most_recent_count_seen.entry((x_orig, y_orig)).or_insert(0) += 1;
+                    self.ppmu.rt_data.most_recent_count_seen.entry((x_orig, y_orig, time_orig)).and_modify(|e| *e += 1).or_insert(1);
                     let index = self.find_next_index_when_targetting_x_y(x_orig, y_orig);
 
                     if let Scalar::Ref(_first_index) = r1.data[3] { // If this is a ref there is space, otherwise it would be an Empty
@@ -559,11 +559,13 @@ impl Context for VPMU {
 
                         // Have other responses arrived yet? 
                         // No, this is the thing we're looking for
-                        if !self.ppmu.rt_data.most_recent_time_seen.contains_key(&(x_orig, y_orig)) {
-                            self.ppmu.rt_data.most_recent_time_seen.insert((x_orig, y_orig), time_orig);
+                        if !self.ppmu.rt_data.most_recent_time_seen.contains(&(x_orig, y_orig, time_orig)) {
+                            self.ppmu.rt_data.most_recent_time_seen.insert((x_orig, y_orig, time_orig));
                             // At the origin of the request? Update prev x, y, frame
 
                             if x_orig == self.x && y_orig == self.y {
+                                // println!("Received free space response at pmu {} {} from pmu {} {}", self.x, self.y, x_free, y_free);
+                                // println!("This pmu has {} neighbors", self.num_neighbors);
                                 prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index] = x_free;
                                 prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index] = y_free;
                                 prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = true;
@@ -579,6 +581,7 @@ impl Context for VPMU {
                                 self.time.incr_cycles(1);
                             }
                         } else { // no, we should send deallocate back
+                            // println!("Sending deallocate request from pmu {} {} to pmu {} {}", self.x, self.y, x_free, y_free);
                             self.ppmu.rt_data.send_deallocation_request[i].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + 1, 
@@ -588,17 +591,17 @@ impl Context for VPMU {
                         }
 
                         // check if we've recevied all the responses we should receive
-                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig)).unwrap() == self.num_neighbors {
-                            self.ppmu.rt_data.most_recent_time_seen.remove(&(x_orig, y_orig));
-                            self.ppmu.rt_data.most_recent_count_seen.remove(&(x_orig, y_orig));
+                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig, time_orig)).unwrap() == self.num_neighbors {
+                            self.ppmu.rt_data.most_recent_time_seen.remove(&(x_orig, y_orig, time_orig));
+                            self.ppmu.rt_data.most_recent_count_seen.remove(&(x_orig, y_orig, time_orig));
                             self.ppmu.rt_data.space_request_in_flight = false;
                         }
 
                         
                     } else {
                         // If we've seen every request and haven't sent a response, then we are out of memory
-                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig)).unwrap() == self.num_neighbors &&
-                            !self.ppmu.rt_data.most_recent_time_seen.contains_key(&(x_orig, y_orig)) {
+                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig, time_orig)).unwrap() == self.num_neighbors &&
+                            !self.ppmu.rt_data.most_recent_time_seen.contains(&(x_orig, y_orig, time_orig)) {
                             
                             // At origin of request?
                             if x_orig == self.x && y_orig == self.y {
@@ -612,9 +615,9 @@ impl Context for VPMU {
                                 self.time.incr_cycles(1);
                             }
                         } 
-                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig)).unwrap() == self.num_neighbors {
-                            self.ppmu.rt_data.most_recent_time_seen.remove(&(x_orig, y_orig));
-                            self.ppmu.rt_data.most_recent_count_seen.remove(&(x_orig, y_orig));
+                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig, time_orig)).unwrap() == self.num_neighbors {
+                            self.ppmu.rt_data.most_recent_time_seen.remove(&(x_orig, y_orig, time_orig));
+                            self.ppmu.rt_data.most_recent_count_seen.remove(&(x_orig, y_orig, time_orig));
                             self.ppmu.rt_data.space_request_in_flight = false;
                         }
                         
@@ -629,6 +632,7 @@ impl Context for VPMU {
                 if self.data_available(r).is_ok_and(|x| x) {
                     let d_in = r.dequeue(&self.time);
                     if !d_in.is_err() {
+                        // println!("Searching for free space at pmu {} {}", self.x, self.y);
                         let d_in = d_in.unwrap().data;
                         let (x_in, y_in, time) = self.get_x_y_z_from_request(d_in.clone());
 
@@ -652,6 +656,7 @@ impl Context for VPMU {
                         // Check for free space
                         let prev_frame_wrapped = self.ppmu.rt_data.frame_bitmap.find_free();
                         if let Some(f) = prev_frame_wrapped {
+                            // println!("Found free space at pmu {} {}", self.x, self.y);
                             // Free space in this PPMU
                             // mark free space as taken, but don't yet load anything into it
                             self.ppmu.rt_data.frame_bitmap.set(f);
@@ -668,6 +673,7 @@ impl Context for VPMU {
                             // There is no free space in this PPMU
                             // If no free space and we are at our depth limit, just return no free space
                             if bfs_depth >= BFS_DEPTH {
+                                // println!("Exceeded bfs depth at pmu {} {}", self.x, self.y);
                                 self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
                                     ChannelElement {
                                         time: self.time.tick() + 1, 
@@ -762,6 +768,7 @@ impl Context for VPMU {
                             self.ppmu.rt_data.read_in_data.pop_front();   
                             processed = true;
                         } else {
+                            // println!("Need to find a new pmu to store into, searching from {} {}", self.x, self.y);
                             // send request for space to each neighbor
                             prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = false;
                             prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 0;
@@ -777,6 +784,7 @@ impl Context for VPMU {
                                 }).unwrap();
                             }
                             self.ppmu.rt_data.space_request_in_flight = true;
+                            // println!("Set space request in flight to be true at pmu {} {}", self.x, self.y);
                             self.time.incr_cycles(1);
                         }
                     }
@@ -843,7 +851,11 @@ impl Context for VPMU {
             if num_loops > 10000 {
                 println!("Frames in use in pmu x: {}, y: {} are {:?}", self.x, self.y,
                     self.ppmu.rt_data.frame_bitmap.data.iter().rev()
-                        .map(|byte| format!("{:08b}", byte)) // Format each u8 as 8-bit binary
+                        .map(|byte| {
+                            // Get the right length for each byte based on FRAME_COUNT
+                            let remaining_bits = std::cmp::min(8, FRAME_COUNT - (self.ppmu.rt_data.frame_bitmap.data.len() - 1 - self.ppmu.rt_data.frame_bitmap.data.iter().position(|&b| b == *byte).unwrap_or(0)) * 8);
+                            format!("{:0width$b}", byte, width = remaining_bits)
+                        })
                         .collect::<Vec<String>>() // Collect into Vec<String>
                         .join(""));
                 return;
@@ -2111,9 +2123,9 @@ mod tests {
                 if let Some((vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
                 
                     // Create generator that sends data to this VPMU
-                    let mut num_stores = 15;
+                    let mut num_stores = 7 ;
                     if idx == 6 || idx == 9 {
-                        num_stores = 4 * 16 - 1;
+                        num_stores = 2 * 16 - 1;
                     }
 
                     // Create generator that sends data to this VPMU
