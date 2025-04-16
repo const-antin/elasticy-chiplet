@@ -162,6 +162,33 @@ impl NodeVisitor for Lowered {
         let pmu = PrimitivePMU::new(primitive_pmu_hw, primitive_pmu_rt, data_input, token_output, token_requests, data_outputs);
         self.pmus.push(pmu);
     }
+
+    fn visit_concatenate(&mut self, node: &Concatenate) {
+        let hw_pcu = pcu::HwConfig {
+            stage_configs: vec![StageHwConfig {
+                supported_ops: HashSet::from([StageHwOp::CONCAT])
+            }],
+            num_simd_lanes: 1,
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: 1,
+        };
+
+        let rt_pcu = pcu::RtConfig {
+            stage_configs: vec![StageRtConfig {
+                op: StageRtOp::CONCAT(0, 1, 0, node.rank)
+            }],
+            dequeue_from_inputs: HashSet::from([0, 1]),
+            enqueue_to_outputs: HashSet::from([0])
+        };
+
+        let input_0 = self.receivers.remove(&node.inputs[0]).unwrap();
+        let input_1 = self.receivers.remove(&node.inputs[1]).unwrap();
+        let output = self.senders.remove(&node.output).unwrap();
+
+        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, vec![input_0, input_1], vec![output]);
+        self.pcus.push(pcu);
+    }
     
     fn visit_enumerate(&mut self, node: &Enumerate) {
         assert!(self.simd_map.get(&node.input).unwrap_or(&1) == &1, "Enumerate input must have SIMD 1 for now");
@@ -380,6 +407,33 @@ impl NodeVisitor for Lowered {
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
     
+    fn visit_parallelize(&mut self, node: &Parallelize) {
+        let hw_pcu = pcu::HwConfig {
+            stage_configs: vec![StageHwConfig {
+                supported_ops: HashSet::from([StageHwOp::PARALLELIZE])
+            }],
+            num_simd_lanes: 1,
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: node.par_factor,
+        };
+        
+
+        let rt_pcu = pcu::RtConfig {
+            stage_configs: vec![StageRtConfig {
+                op: StageRtOp::PARALLELIZE(0, (0..node.par_factor).collect::<Vec<_>>(), node.parallelized_dim)
+            }],
+            dequeue_from_inputs: HashSet::from([0]),
+            enqueue_to_outputs: HashSet::from([0])
+        };
+
+        let input = self.receivers.remove(&node.input).unwrap();
+        let outputs = node.outputs.iter().map(|o| self.senders.remove(&o).unwrap()).collect::<Vec<_>>();
+
+        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, vec![input], outputs);
+        self.pcus.push(pcu);
+    }
+
     fn visit_promote(&mut self, node: &Promote) {
         let hw_pcu = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
@@ -462,6 +516,28 @@ impl NodeVisitor for Lowered {
         let output = self.senders.remove(&node.output).unwrap();
 
         let pcu = pcu::PCU::new(hw_config, rt_config, vec![input, ref_input], vec![output]);
+        self.pcus.push(pcu);
+    }
+
+    fn visit_repeat_static(&mut self, node: &RepeatStatic) {
+        let hw_config = pcu::HwConfig {
+            stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_STATIC]) }],
+            num_simd_lanes: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: 1,
+        };
+
+        let input = self.receivers.remove(&node.input).unwrap();
+        let output = self.senders.remove(&node.output).unwrap();
+
+        let repeat_config = pcu::RtConfig {
+            stage_configs: vec![StageRtConfig { op: StageRtOp::REPEAT_STATIC(0, 0, node.count) }],
+            dequeue_from_inputs: HashSet::from([0]),
+            enqueue_to_outputs: HashSet::from([0]),
+        };
+
+        let pcu = pcu::PCU::new(hw_config, repeat_config, vec![input], vec![output]);
         self.pcus.push(pcu);
     }
 

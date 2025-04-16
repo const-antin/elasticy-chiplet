@@ -727,15 +727,14 @@ impl Node for RepeatRef {
 #[derive(Debug, Clone)]
 pub struct RepeatStatic {
     pub input: EdgeID,
-    pub count: usize,
     pub output: EdgeID,
-    pub rank: usize,
+    pub count: usize,
     pub id: usize,
 }
 
 impl RepeatStatic {
-    pub fn new(input: EdgeID, count: usize, output: EdgeID, rank: usize) -> Self {
-        Self { input, count, output, rank, id: next_id() }
+    pub fn new(input: EdgeID, count: usize, output: EdgeID) -> Self {
+        Self { input, count, output, id: next_id() }
     }
 }
 

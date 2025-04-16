@@ -179,6 +179,64 @@ impl PCU {
         }
     }
 
+    async fn concat(mut input_a: pipeline_fifo::Receiver<PCUData>, mut input_b: pipeline_fifo::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>, rank: usize) {
+        enum State { Left, Right }
+        impl State {
+            fn next(&self) -> State {
+                match self {
+                    State::Left => State::Right,
+                    State::Right => State::Left
+                }
+            }
+        }
+
+        let mngr = TimeManager::default();
+
+        let mut state = State::Left;
+        loop {
+            let cur_input = if let State::Left = state {
+                &mut input_a
+            } else {
+                &mut input_b
+            };
+            let cur = cur_input.peek_once(&mngr).await;
+
+            match cur {
+                Some(tk) => {
+                    let all_scalars = tk.data.iter().all(|x| matches!(x, Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_)));
+                    let all_stop_tokens = tk.data.iter().all(|x| matches!(x, Scalar::StopToken(_)));
+
+                    if all_scalars {
+                        output.send(tk, &mngr, 1).await.unwrap();
+                    } 
+                    
+                    else if all_stop_tokens {
+                        let st_rank = if let Scalar::StopToken(r) = tk.data[0] {
+                            r
+                        } else { panic!(); };
+
+                        if st_rank == rank {
+                            if let State::Right = state {
+                                output.send(PCUData { data: vec![Scalar::StopToken(rank)] }, &mngr, 1).await.unwrap();
+                            }
+                            state = state.next();
+                        } else {
+                            output.send(PCUData { data: vec![Scalar::StopToken(rank)] }, &mngr, 1).await.unwrap();
+                        }
+                    }
+
+                    cur_input.advance(&mngr).await;
+                    PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
+                    mngr.incr_cycles(1);
+                },
+                None => {
+                    println!("Concat: No input.");
+                    return;
+                }
+            }            
+        }
+    }
+
     async fn map(mut input: Vec<pipeline_fifo::Receiver<PCUData>>, mut output: pipeline_fifo::Sender<PCUData>, op: ALUOp) {
         let mngr = TimeManager::default();
 
@@ -378,6 +436,91 @@ impl PCU {
             }
         }
     }
+
+    async fn repeat_static(mut input: pipeline_fifo::Receiver<PCUData>, mut output: pipeline_fifo::Sender<PCUData>, count: usize) {
+        let mngr = TimeManager::default();
+
+        loop {
+            let cur_in = input.peek(&mngr).await;
+
+            if cur_in.is_none() {
+                println!("Repeat: No input.");
+                return;
+            }
+            
+            let in_data = cur_in.unwrap().data.clone();
+            assert! (in_data.len() == 1);
+            let in_data = in_data[0];
+            
+            match in_data {
+                Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_) => {
+                    for _ in 0..count {
+                        output.send(PCUData{data: vec![in_data.clone()]}, &mngr, 1).await.unwrap();
+                    }
+                    PCU_META_OP_COUNTER.fetch_add(count as usize, Ordering::SeqCst);
+                    input.advance(&mngr).await;                
+                },
+                Scalar::StopToken(r1) => {
+                    PCU_META_OP_COUNTER.fetch_add(1 as usize, Ordering::SeqCst);
+                    output.send(PCUData{data: vec![Scalar::StopToken(r1 + 1)]}, &mngr, 1).await.unwrap();
+                    input.advance(&mngr).await;
+                },
+                a => panic!("Unexpected value in repeat {:?}", a)
+            }
+        }
+    }
+
+    async fn parallelize(
+        mut input: pipeline_fifo::Receiver<PCUData>,
+        mut outputs: Vec<pipeline_fifo::Sender<PCUData>>,
+        rank: usize
+    ) {
+        let mngr = TimeManager::default();
+
+        loop {
+            let cur_input = input.peek(&mngr).await;
+            
+            if cur_input.is_none() {
+                println!("Partition: No input.");
+                return;
+            }
+
+            let cur_input = cur_input.unwrap().data.clone();
+
+            assert!(cur_input.len() == 1);
+            let mut cur_input = cur_input[0];
+            let mut idx = 0;
+
+            loop {
+                match cur_input {
+                    Scalar::I32(_) | Scalar::FP32(_) | Scalar::Ref(_) | Scalar::Bit(_) => {
+                        outputs[idx].send(ScalarVec { data: vec![cur_input.clone()] }, &mngr, 1).await.unwrap();
+                        input.advance(&mngr).await;
+                        PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
+                        cur_input = input.peek(&mngr).await.unwrap().data[0].clone();
+                    },
+                    Scalar::StopToken(r) => {
+                        if r < rank {
+                            outputs[idx].send(ScalarVec { data: vec![cur_input.clone()] }, &mngr, 1).await.unwrap();
+                            input.advance(&mngr).await;
+                            PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
+                        } else if r == rank {
+                            outputs[idx].send(ScalarVec { data: vec![cur_input.clone()] }, &mngr, 1).await.unwrap();
+                            input.advance(&mngr).await;
+                            PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
+                            idx = (idx + 1) % outputs.len();
+                        } else {
+                            outputs[idx].send(ScalarVec { data: vec![cur_input.clone()] }, &mngr, 1).await.unwrap();
+                            input.advance(&mngr).await;
+                            PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
+                            idx = 0;
+                        }
+                    },
+                    _ => panic!("Unexpected value partition.")
+                }
+            }
+        }
+    }
     
     async fn partition(mut input: pipeline_fifo::Receiver<PCUData>, 
         mut select: pipeline_fifo::Receiver<PCUData>, 
@@ -445,7 +588,6 @@ impl PCU {
             }
             
         }
-
     }
 
     async fn reassemble(
@@ -673,22 +815,6 @@ impl PCU {
             let mut new_signals: HashMap<usize, pipeline_fifo::Receiver<PCUData>> = HashMap::new();
 
             let stage = match stage_config.op.clone() {
-                super::stage::StageRtOp::MAP(aluop, vec, output) => {
-                                let (snd, rcv) = pipeline_fifo::channel();
-                                new_signals.insert(output, rcv);
-
-                                let required_inputs = vec.into_iter().map(|i| match i {
-                                    super::stage::ALUInput::PREV(i) => i,
-                                    _ => todo!()
-                                });
-
-                                tokio::spawn(
-                                    PCU::map(
-                                        required_inputs.map(|i| get_input(i, &mut stage_signals)).collect::<Vec<_>>(),
-                                        snd,
-                                        aluop
-                                ))
-                            },
                 super::stage::StageRtOp::ACCUMULATE(aluop, aluinput, output, rank) => {
                                 let (snd, rcv) = pipeline_fifo::channel();
                                 new_signals.insert(output, rcv);
@@ -719,6 +845,50 @@ impl PCU {
                                     snd_1
                                 ))
                             }
+                super::stage::StageRtOp::CONCAT(input_a, input_b, output, rank) => {
+                                let (snd, rcv) = pipeline_fifo::channel();
+                                new_signals.insert(output, rcv);
+                                tokio::spawn(PCU::concat(
+                                    get_input(input_a, &mut stage_signals),
+                                    get_input(input_b, &mut stage_signals),
+                                    snd,
+                                    rank
+                                ))
+                            }
+                super::stage::StageRtOp::FLATTEN(in_a, out, rank) => {
+                                let (snd, rcv) = pipeline_fifo::channel();
+                                new_signals.insert(out, rcv);
+                                tokio::spawn(PCU::flatten(
+                                    get_input(in_a, &mut stage_signals),
+                                    snd,
+                                    rank
+                                ))
+                            }
+                super::stage::StageRtOp::FLATMAP(fn_out, flatmap_out, rank) => {
+                                let (snd, rcv) = pipeline_fifo::channel();
+                                new_signals.insert(flatmap_out, rcv);
+                                tokio::spawn(PCU::flatmap_tail(
+                                    get_input(fn_out, &mut stage_signals),
+                                    snd,
+                                    rank
+                                ))
+                            }
+                            super::stage::StageRtOp::MAP(aluop, vec, output) => {
+                                let (snd, rcv) = pipeline_fifo::channel();
+                                new_signals.insert(output, rcv);
+
+                                let required_inputs = vec.into_iter().map(|i| match i {
+                                    super::stage::ALUInput::PREV(i) => i,
+                                    _ => todo!()
+                                });
+
+                                tokio::spawn(
+                                    PCU::map(
+                                        required_inputs.map(|i| get_input(i, &mut stage_signals)).collect::<Vec<_>>(),
+                                        snd,
+                                        aluop
+                                ))
+                            },
                 super::stage::StageRtOp::REPEAT_N(in_a_idx, in_b_idx, out_idx) => {
                                 let (snd, rcv) = pipeline_fifo::channel();
                                 new_signals.insert(out_idx, rcv);
@@ -738,24 +908,17 @@ impl PCU {
                                     snd
                                 ))
                             },
-                super::stage::StageRtOp::RESHAPE(in_a_idx, out_idx, vec, vec1, scalar_vec) => {
-                                let (snd, rcv) = pipeline_fifo::channel();
-                                new_signals.insert(out_idx, rcv);
-                                tokio::spawn(PCU::reshape(
-                                    get_input(in_a_idx, &mut stage_signals),
-                                    snd,
-                                    vec,
-                                    vec1,
-                                    scalar_vec
-                                ))
-                            },
-                super::stage::StageRtOp::REASSEMBLE(in_a, sel, out) => {
-                                let (snd, rcv) = pipeline_fifo::channel();
-                                new_signals.insert(out, rcv);
-                                tokio::spawn(PCU::reassemble(
-                                    in_a.iter().map(|i| get_input(*i, &mut stage_signals)).collect(),
-                                    get_input(sel, &mut stage_signals),
-                                    snd
+                super::stage::StageRtOp::PARALLELIZE(in_a, outs, par_dim) => {
+                                let mut snds = Vec::new();
+                                for i in outs {
+                                    let (snd, rcv) = pipeline_fifo::channel();
+                                    snds.push(snd);
+                                    new_signals.insert(i, rcv);
+                                }
+                                tokio::spawn(PCU::parallelize(
+                                    get_input(in_a, &mut stage_signals),
+                                    snds,
+                                    par_dim
                                 ))
                             },
                 super::stage::StageRtOp::PARTITION(in_a, sel, out) => {
@@ -782,24 +945,35 @@ impl PCU {
                                     rank
                                 ))
                             },
-                super::stage::StageRtOp::FLATTEN(in_a, out, rank) => {
+                            super::stage::StageRtOp::REPEAT_STATIC(input, out, count) => {
                                 let (snd, rcv) = pipeline_fifo::channel();
                                 new_signals.insert(out, rcv);
-                                tokio::spawn(PCU::flatten(
-                                    get_input(in_a, &mut stage_signals),
+                                tokio::spawn(PCU::repeat_static(
+                                    get_input(input, &mut stage_signals),
                                     snd,
-                                    rank
+                                    count
                                 ))
-                            }
-                super::stage::StageRtOp::FLATMAP(fn_out, flatmap_out, rank) => {
+                            },
+                super::stage::StageRtOp::RESHAPE(in_a_idx, out_idx, vec, vec1, scalar_vec) => {
                                 let (snd, rcv) = pipeline_fifo::channel();
-                                new_signals.insert(flatmap_out, rcv);
-                                tokio::spawn(PCU::flatmap_tail(
-                                    get_input(fn_out, &mut stage_signals),
+                                new_signals.insert(out_idx, rcv);
+                                tokio::spawn(PCU::reshape(
+                                    get_input(in_a_idx, &mut stage_signals),
                                     snd,
-                                    rank
+                                    vec,
+                                    vec1,
+                                    scalar_vec
                                 ))
-                            }
+                            },
+                super::stage::StageRtOp::REASSEMBLE(in_a, sel, out) => {
+                                let (snd, rcv) = pipeline_fifo::channel();
+                                new_signals.insert(out, rcv);
+                                tokio::spawn(PCU::reassemble(
+                                    in_a.iter().map(|i| get_input(*i, &mut stage_signals)).collect(),
+                                    get_input(sel, &mut stage_signals),
+                                    snd
+                                ))
+                            },
                 super::stage::StageRtOp::SCAN(aluop, aluinputs, output, scalar_vec, rank) => {
                     let (snd, rcv) = pipeline_fifo::channel();
                     new_signals.insert(output, rcv);

@@ -5,6 +5,7 @@ pub mod rewrite_flatmap;
 pub mod eliminate_promote_flatmap;
 pub mod throughput_ilses;
 pub mod eliminate_views;
+pub mod push_concat;
 
 use std::collections::HashMap;
 
@@ -13,10 +14,13 @@ use eliminate_promote_flatmap::EliminatePromoteFlatMap;
 use eliminate_streamify::EliminateStreamify;
 use eliminate_views::EliminateViews;
 use eliminate_zip::EliminateZips;
+use push_concat::PushConcat;
 use hop_lower::Lowered;
 use rewrite_flatmap::RewriteFlatmap;
 use throughput_ilses::ThroughputIsles;
 use crate::hwsim::{dot::graph_dot, graph::nodes::{EdgeID, Node}, types::ScalarVec};
+
+use super::dot::hw_dot;
 
 
 pub fn run_all_passes(
@@ -44,9 +48,11 @@ pub fn run_all_passes(
         EliminateZips::run,
         EliminateStreamify::run,
         EliminateViews::run,
+        PushConcat::run,
         RewriteFlatmap::run,
         EliminatePromoteFlatMap::run];
     for (i, pass) in passes.into_iter().enumerate() {
+        
         nodes = pass(nodes);
 
         if let Some(path) = dot_path {
@@ -55,6 +61,12 @@ pub fn run_all_passes(
     }
 
     let lowered = Lowered::new(&nodes, program_builder, simd_map);
+
+    if let Some(path) = dot_path {
+        let mut gen = hw_dot::DotGenerator::new(false);
+        gen.add_hardware(&lowered.0.pcus, &lowered.0.pmus);
+        gen.write_dot_graph(&format!("{}/pass_{}_hw.dot", path, passes.len()+1));
+    }
 
     lowered
 }

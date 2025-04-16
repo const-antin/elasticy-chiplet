@@ -213,8 +213,7 @@ fn build_repeat_static(
         RepeatStatic::new(
             input_channel.clone(), 
             repeat_static.repeat as usize,
-            output_channel.clone(),
-            1usize
+            output_channel.clone()
         )
     )
 }

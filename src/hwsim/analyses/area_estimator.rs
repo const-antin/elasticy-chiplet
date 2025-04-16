@@ -1,4 +1,4 @@
-    use crate::hwsim::hwlib::{pcu::PCU, primitive_pmu::PrimitivePMU, stage::{ALUOp, StageHwConfig, StageHwOp}};
+use crate::hwsim::hwlib::{pcu::PCU, primitive_pmu::PrimitivePMU, stage::{ALUOp, StageHwConfig, StageHwOp}};
 
 /// Estimates the total area of a design. 
 /// Example Usage: Hints to an optimizer that tries to increase design performance while
@@ -27,13 +27,16 @@ fn estimate_op_area(op: &StageHwOp) -> f64 {
     match op {
         StageHwOp::MAP(aluop) => estimate_alu_op_area(aluop),
         StageHwOp::ACCUMULATE(aluop) => estimate_alu_op_area(aluop),
+        StageHwOp::CONCAT => 2.0,
         StageHwOp::FLATTEN => 2.0,
         StageHwOp::FLATMAP => 2.0,
         StageHwOp::BROADCAST => 2.0,
         StageHwOp::REPEAT_N => 2.0,
         StageHwOp::REPEAT_REF => 2.0,
+        StageHwOp::REPEAT_STATIC => 2.0,
         StageHwOp::RESHAPE => 2.0,
         StageHwOp::REASSEMBLE => 2.0,
+        StageHwOp::PARALLELIZE => 2.0,
         StageHwOp::PARTITION => 2.0,
         StageHwOp::PROMOTE => 2.0,
         StageHwOp::SCAN(aluop) => estimate_alu_op_area(aluop),
