@@ -205,7 +205,8 @@ impl NodeVisitor for EliminateStreamify{
 
     fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
         // Reference stream only propagates to first output.
-        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output[0].clone()]);
+        assert!(node.inputs.len() == 1, "Enumerate node should only have one input.");
+        self.input_channel_to_output_channel.insert(node.inputs[0].clone(), vec![node.output[0].clone()]);
     }
 
     fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) {

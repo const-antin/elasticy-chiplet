@@ -269,15 +269,15 @@ impl Node for Concatenate {
 
 #[derive(Debug, Clone)]
 pub struct Enumerate {
-    pub input: EdgeID,
+    pub inputs: Vec<EdgeID>,
     pub output: Vec<EdgeID>,
     pub size: usize,
     pub id: usize,
 }
 
 impl Enumerate {
-    pub fn new(input: EdgeID, output: EdgeID, size: usize) -> Self {
-        Self { input, output: vec![output], size, id: next_id()  }
+    pub fn new(inputs: Vec<EdgeID>, output: EdgeID, size: usize) -> Self {
+        Self { inputs, output: vec![output], size, id: next_id()  }
     }
 }
 
@@ -289,7 +289,7 @@ impl Node for Enumerate {
     }
     
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
+        self.inputs.clone()
     }
     
     fn get_outputs(&self) -> Vec<EdgeID> {
@@ -298,15 +298,14 @@ impl Node for Enumerate {
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
         // TODO: This one is special, as we only take in the first input for a rewrite. 
-        let success = (self.input == old_source);
-        if success {
-            self.input = new_sources[0];
-        }
-        success
+        rewrite_vec!(self.inputs, old_source, new_sources)
     }
     
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.output, old_target, new_targets)
+        println!("Before: {:?}", self.output);
+        let b = rewrite_vec!(self.output, old_target, new_targets);
+        println!("After: {:?}", self.output);
+        b
     }
 
 }

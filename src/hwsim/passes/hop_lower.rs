@@ -191,7 +191,8 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_enumerate(&mut self, node: &Enumerate) {
-        assert!(self.simd_map.get(&node.input).unwrap_or(&1) == &1, "Enumerate input must have SIMD 1 for now");
+        assert!(node.inputs.len() == 1, "Enumerate node should only have one input.");
+        assert!(self.simd_map.get(&node.inputs[0]).unwrap_or(&1) == &1, "Enumerate input must have SIMD 1 for now");
 
         let hw_pcu = pcu::HwConfig {
             stage_configs: vec![

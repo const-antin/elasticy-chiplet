@@ -102,11 +102,20 @@ pub fn parse_proto<'a>(step_graph: StepGraph, config: SimConfig) -> Option<u64> 
 fn build_from_proto<'a>(
     step_graph: StepGraph,
     channel_map: &mut ChannelMap,
-) -> Vec<Box<dyn Node>>{
+) -> (Vec<Box<dyn Node>>, Vec<u64>, Vec<u64>) {
     let prog_graph = step_graph.graph.unwrap();
+
+    let mut inputs = vec![];
+    let mut outputs = vec![];
 
     for operation in &prog_graph.operators {
         if let TypeA(t_a) = operation.op_type.as_ref().unwrap() {
+            if let Input(input) = t_a.op_a.as_ref().unwrap() {
+                inputs.push(operation.id);
+            } else if let Output(output) = t_a.op_a.as_ref().unwrap() {
+                outputs.push(operation.id);
+            } 
+            
             if let Broadcast(bc) = t_a.op_a.as_ref().unwrap() {
                 bc.out_stream_idxes.iter().for_each(|idx| {
                     channel_map.insert((operation.id, Some(*idx)), ChannelID::new());
@@ -146,7 +155,7 @@ fn build_from_proto<'a>(
         println!("Node: {:#?}", n);
     });
 
-    nodes
+    (nodes, inputs, outputs)
 }
 
 fn build_op_type_a(
@@ -356,7 +365,7 @@ fn build_enumerate(
     
     Box::new(
         Enumerate::new(
-            input_channel.clone(), 
+            vec![input_channel.clone()], 
             output_channel.clone(), 
             enumerate.rank as usize,
         )
@@ -851,7 +860,7 @@ fn test_parse_proto() {
     // print!("STeP Graph{:#?}", step_graph);
     
     let mut channel_map = ChannelMap::new();
-    let hwsim_graph = build_from_proto(
+    let (hwsim_graph, inputs, outputs) = build_from_proto(
         step_graph,
         &mut channel_map
     );
@@ -860,6 +869,9 @@ fn test_parse_proto() {
     let mut program_builder = ProgramBuilder::default();
     
     run_all_passes(hwsim_graph, &mut program_builder, &mut HashMap::new(), Some("."));
+
+    println!("Inputs: {:#?}", inputs);
+    println!("Outputs: {:#?}", outputs);
     
     // let cycles = parse_proto(step_graph, config);
     // assert!(cycles.is_some());

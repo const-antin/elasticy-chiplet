@@ -147,7 +147,8 @@ impl NodeVisitor for ThroughputIsles {
         node.outputs.iter().for_each(|o| self.equal_throughput_arcs.push((node.input, *o)));
     }
     fn visit_enumerate(&mut self, node: &Enumerate) { 
-        node.output.iter().for_each(|o| self.equal_throughput_arcs.push((node.input, *o))); // TODO: I def have to refactor this into two discrete outputs
+        assert!(node.inputs.len() == 1, "Enumerate only supports one input stream.");
+        node.output.iter().for_each(|o| self.equal_throughput_arcs.push((node.inputs[0], *o))); // TODO: I def have to refactor this into two discrete outputs
     }
     fn visit_flatmap(&mut self, node: &FlatMap) { 
         node.in_stream.iter().for_each(|i| self.equal_throughput_arcs.push((*i, node.fn_send.unwrap())));

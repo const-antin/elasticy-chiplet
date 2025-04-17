@@ -6,6 +6,9 @@
  */
 
 use std::collections::{HashMap, HashSet};
+use dam::channel::ChannelID;
+use itertools::Itertools;
+
 use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::{EdgeID, Node, NodeID}};
 
 pub struct EliminateViews {
@@ -35,27 +38,21 @@ pub struct EliminateViews {
         // bufferize input. 
         // Process the nodes and remove the marked ones
 
-        let mut views_of_channel = HashMap::new();
+        let mut views_of_channel: HashMap<ChannelID, Vec<Operation>> = HashMap::new();
 
         let mut queue: Vec<_> = Vec::new();
         visitor_data.path_with_view.iter().for_each(|p| {
-            // views_of_channel.insert(p.0.1, vec![p.1.clone()]);
-            queue.push(p.0.1);
+            queue.push(p.0.0);
         });
 
         let mut append_views_to_channel = 
             |old_channel, new_channel: EdgeID| {
-                let this_channels_views = views_of_channel.get(&new_channel).cloned();
-                if let Some(x) = this_channels_views {
-                    panic!["Channel {} is already associated with another view {:?}. Each channel can only have one view. Did multiple views feed into a merging node?", 
-                        new_channel, x];
-                } else {
-                    let old_views: Vec<Operation> = views_of_channel.get(&old_channel).cloned().unwrap_or_default();
-                    let channels_view = visitor_data.path_with_view.get(&(old_channel, new_channel.clone())).cloned();
-                    
-                    let new_views = old_views.into_iter().chain(channels_view.into_iter()).collect::<Vec<_>>();
-                    views_of_channel.insert(new_channel.clone(), new_views);
-                }
+                let view_of_node: Option<Operation> = visitor_data.path_with_view.get(&(old_channel, new_channel.clone())).cloned();
+                let incoming_views: Vec<Operation> = views_of_channel.get(&old_channel).cloned().unwrap_or_default();
+                
+                let total_views = incoming_views.into_iter().chain(view_of_node.into_iter()).collect::<Vec<_>>();
+
+                views_of_channel.insert(new_channel.clone(), total_views);
         };
 
         while let Some(node) = queue.pop() {
@@ -75,18 +72,31 @@ pub struct EliminateViews {
         // At this point, views have propagated to their bufferize's inputs. 
         let nodes = nodes.into_iter().filter(|node| {
             if visitor_data.marked_for_deletion.get(&node.get_id()).is_some() {
-                println!("Deleting node: {:?}", node);
                 return false;
             }
             true
         });
 
+        // Remove views, but start with len(1) views first, so the rewiring is
+        // correct. Starting in a non-sorted way would lead to unconnected 
+        // channels.
+
+        fn get_final_rewrite<'a>(el: &'a EdgeID, rewrite_edges: &'a HashMap<EdgeID, EdgeID>) -> &'a EdgeID {
+            if let Some(target_edge) = rewrite_edges.get(el) {
+                get_final_rewrite(target_edge, rewrite_edges)
+            } else {
+                el
+            }
+        }
+
+        let final_rewrites = visitor_data.rewrite_edges.iter().map(|e| (e.0, get_final_rewrite(e.1, &visitor_data.rewrite_edges))).collect::<HashMap<_, _>>();
+
         let nodes = nodes.map(|mut node| {
             // Change input for nodes after the view node.
             for old_input in node.get_inputs() {
                 if visitor_data.rewrite_edges.contains_key(&old_input) {
-                    let new_inputs = visitor_data.rewrite_edges.get(&old_input).unwrap();
-                    node.rewrite_source(old_input, vec![new_inputs.clone()]);
+                    let new_input = final_rewrites.get(&old_input).unwrap();
+                    node.rewrite_source(old_input, vec![**new_input]);
                 }
             }
             node
@@ -126,7 +136,8 @@ impl NodeVisitor for EliminateViews {
 
     fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
         // Reference stream only propagates to first output.
-        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output[0].clone()]);
+        assert!(node.inputs.len() == 1, "Enumerate node should only have one input.");
+        self.input_channel_to_output_channel.insert(node.inputs[0], vec![node.output[0].clone()]);
     }
 
     fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) {
