@@ -605,12 +605,12 @@ impl Context for VPMU {
                             
                             // At origin of request?
                             if x_orig == self.x && y_orig == self.y {
-                            panic!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH D AT PMU {}, {} **************", self.x, self.y);
+                                panic!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH D AT PMU {}, {} **************", self.x, self.y);
                             } else { // otherwise pass on the message
                                 self.ppmu.rt_data.send_free_space_response[index].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + 1, 
-                                    data: ScalarVec {data: vec![Scalar::Ref(x_orig), Scalar::Ref(y_orig), Scalar::Ref(time_orig), Scalar::StopToken(0)]}
+                                    data: ScalarVec {data: vec![Scalar::Ref(x_orig), Scalar::Ref(y_orig), Scalar::Ref(time_orig), Scalar::Empty]}
                                 }).unwrap();
                                 self.time.incr_cycles(1);
                             }
@@ -627,7 +627,6 @@ impl Context for VPMU {
 
 
             // INCOMING REQUEST FOR SPACE
-            // TODO: can make simulation a little faster by checking space_request_in_flight first
             for (i, r) in self.ppmu.rt_data.receive_free_space_request.iter().enumerate() {
                 if self.data_available(r).is_ok_and(|x| x) {
                     let d_in = r.dequeue(&self.time);
@@ -694,6 +693,7 @@ impl Context for VPMU {
                                 }).unwrap();
                             }
                             self.time.incr_cycles(1);
+                            self.ppmu.rt_data.space_request_in_flight = true;
                         }
                     }
                 }
@@ -2123,9 +2123,9 @@ mod tests {
                 if let Some((vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
                 
                     // Create generator that sends data to this VPMU
-                    let mut num_stores = 7 ;
-                    if idx == 6 || idx == 9 {
-                        num_stores = 2 * 16 - 1;
+                    let mut num_stores = 7 ; // 2 * 15 left
+                    if idx == 6 || idx == 9 || idx == 15 {
+                        num_stores = 4 * 8 - 1;
                     }
 
                     // Create generator that sends data to this VPMU

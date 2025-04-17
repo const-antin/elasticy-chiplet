@@ -21,11 +21,3 @@ pub const FRAME_COUNT: usize = 4;
 pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT; 
 
 pub const BFS_DEPTH: usize = 4;
-
-// Alternative values
-
-// pub const MEMORY_SIZE: usize = 32; 
-// // Number of chunk each frame (page) can store
-// pub const FRAME_SIZE: usize = 4;
-// // Number of frames in each PMU
-// pub const FRAME_COUNT: usize = MEMORY_SIZE / FRAME_SIZE; // 32 / 4 = 8 frames
