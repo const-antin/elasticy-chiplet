@@ -81,6 +81,7 @@ pub struct PPMUHwConfig {
     pub max_num_outputs: usize, // total number of channels out to pcus
     pub input_simd: usize, // TODO: MOVE TO CONFIG
     pub output_simd: usize, // TODO: MOVE TO CONFIG
+    pub repeat_count: usize, 
 }
 
 
@@ -355,6 +356,22 @@ impl VPMU {
 
         return 0; // if I hit this the entire grid is 1x1 (i should never hit this)
     }
+
+    fn queue_token_for_output(&mut self, token: Scalar, i: usize) {
+        match token {
+            Scalar::Ref(idx) => {
+                self.ppmu.rt_data.load_queue = self.rt_data.data.get(&idx).unwrap().clone().into(); 
+                self.ppmu.rt_data.data_out_index = i;
+                self.ppmu.rt_data.data_requested_in_flight = false;
+            }
+            Scalar::StopToken(val) => {
+                self.ppmu.rt_data.load_queue = VecDeque::from(vec![(self.n + 1, 0, val + self.rt_config.stop_token)]);
+                self.ppmu.rt_data.data_out_index = i;
+                // no need to do anything
+            }
+            _ => panic!("Invalid token type {:?}", token),
+        }
+    }
 }
 
 impl Context for VPMU {
@@ -369,6 +386,9 @@ impl Context for VPMU {
         let mut prev_frame_num_stores = vec![0; self.rt_data.data_input_from_pcu.len()];
 
         let mut num_loops = 0;
+
+        let mut num_repeats_for_repeat_static = vec![0; self.rt_data.data_input_from_pcu.len()];
+        let mut prev_token = vec![Scalar::Empty; self.rt_data.data_input_from_pcu.len()];
 
         loop {
 
@@ -807,27 +827,26 @@ impl Context for VPMU {
 
             // LOADS
             let mut request_received = false;
-            for (i, r) in self.rt_data.token_input.iter().enumerate() {
-                if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out.is_empty() && self.data_available(r).is_ok_and(|x| x) {
-                    
-                    let request = r.dequeue(&self.time).unwrap().data;
-                    assert!(request.data.len() == 1); // one reference at a time
-                    let request0 = request.data[0];
+            for i in 0..self.rt_data.token_input.len() {
+                if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out.is_empty() {
+                    if num_repeats_for_repeat_static[i] < self.ppmu.hw_config.repeat_count && prev_token[i] != Scalar::Empty {
+                        self.queue_token_for_output(prev_token[i].clone(), i);
+                        num_repeats_for_repeat_static[i] += 1;
+                        request_received = true;
+                    } else if self.data_available(&self.rt_data.token_input[i]).is_ok_and(|x| x) {
+                        let request = self.rt_data.token_input[i].dequeue(&self.time).unwrap().data;
+                        assert!(request.data.len() == 1); // one reference at a time
+                        let request0 = request.data[0];
+                        self.queue_token_for_output(request0.clone(), i);
+                        prev_token[i] = request0;
+                        num_repeats_for_repeat_static[i] = 1;
+                        request_received = true;
+                    } 
 
-                    match request0 {
-                        Scalar::Ref(idx) => {
-                            self.ppmu.rt_data.load_queue = self.rt_data.data.get(&idx).unwrap().clone().into(); 
-                            self.ppmu.rt_data.data_out_index = i;
-                            self.ppmu.rt_data.data_requested_in_flight = false;
-                        }
-                        Scalar::StopToken(val) => {
-                            self.ppmu.rt_data.load_queue = VecDeque::from(vec![(self.n + 1, 0, val + self.rt_config.stop_token)]);
-                            self.ppmu.rt_data.data_out_index = i;
-                           // no need to do anything
-                        }
-                        _ => panic!("Invalid request type {:?}", request),
+                    if num_repeats_for_repeat_static[i] == self.ppmu.hw_config.repeat_count {
+                        prev_token[i] = Scalar::Empty;
+                        num_repeats_for_repeat_static[i] = 0;
                     }
-                    request_received = true;
                 }
             }
 
@@ -1007,6 +1026,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 2,
+            repeat_count: 1, 
         };
 
         let rt_config = VPMURtConfig { stop_token: 2 };
@@ -1057,6 +1077,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config1 = VPMURtConfig { stop_token: 1 };
@@ -1105,6 +1126,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config2 = VPMURtConfig { stop_token: 1 };
@@ -1223,6 +1245,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 2,
+            repeat_count: 1, 
         };
 
         let rt_config = VPMURtConfig { stop_token: 1 };
@@ -1351,6 +1374,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config = VPMURtConfig { stop_token: 1 };
@@ -1402,6 +1426,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config1 = VPMURtConfig { stop_token: 1 };
@@ -1452,6 +1477,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config2 = VPMURtConfig { stop_token: 1 };
@@ -1589,6 +1615,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config = VPMURtConfig { stop_token: 1 };
@@ -1626,12 +1653,12 @@ mod tests {
 
         let gen1 = GeneratorContext::new(
             || 
-            {0..88}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            {0..44}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send1);
 
         let check1 = CheckerContext::new(
-            || (0..88).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+            || (0..44).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input1);
 
@@ -1640,6 +1667,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config1 = VPMURtConfig { stop_token: 1 };
@@ -1690,6 +1718,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config2 = VPMURtConfig { stop_token: 1 };
@@ -1825,6 +1854,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config = VPMURtConfig { stop_token: 1 };
@@ -1876,6 +1906,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config1 = VPMURtConfig { stop_token: 1 };
@@ -1924,6 +1955,7 @@ mod tests {
             input_simd: 1,
             output_simd: 1,
             max_num_outputs: 1,
+            repeat_count: 1, 
         };
 
         let rt_config2 = VPMURtConfig { stop_token: 1 };
@@ -2150,6 +2182,88 @@ mod tests {
                             data_recvs.remove(0)
                         );
                         pgb.add_child(check);
+                    }
+
+                    while token_recv.len() > 0 {
+                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
+                        broadcast.add_target(data_req_senders.remove(0));
+                        pgb.add_child(broadcast);
+                    }
+
+                    pgb.add_child(vpmu);
+
+                    idx += 1;
+                }
+            }
+        }
+        
+        // Run the simulation
+        let _executed = pgb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+    }
+
+    #[test]
+    fn test_4x4_spill_over_and_repeat_reads() {
+        use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
+
+        let mut pgb = ProgramBuilder::default();
+        
+        // Create a 4x4 grid of VPMUs using your grid creation function
+        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
+        
+        let mut idx = 0;
+        
+        // First collect all the components we need
+        for row in 0..4 {
+            let row_components = std::mem::take(&mut vpmu_grid[row]);
+            for elem in row_components {
+                if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                
+                    // Create generator that sends data to this VPMU
+                    let mut num_stores = 7 ; // 2 * 15 left
+                    if idx == 6 || idx == 9 || idx == 15 {
+                        num_stores = 4 * 8 - 1;
+                        vpmu.ppmu.hw_config.repeat_count = 2;
+                        vpmu.rt_data.num_reads_before_deallocation *= 2;
+                    }
+
+                    // Create generator that sends data to this VPMU
+                    while input_send.len() > 0 {
+                        let gen = GeneratorContext::new(
+                            move || {
+                                (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                            },
+                            input_send.remove(0)
+                        );
+                        pgb.add_child(gen);
+                    }
+                    
+                    // Create checker that verifies output from this VPMU
+                    while data_recvs.len() > 0 {
+                        if idx == 6 || idx == 9 || idx == 15 {
+                            let check = CheckerContext::new(
+                                move || {
+                                    (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                    .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                    .chain((0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] }))
+                                    .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                },
+                                data_recvs.remove(0)
+                            );
+                            pgb.add_child(check);
+                        } else {
+                            let check = CheckerContext::new(
+                                move || {
+                                    (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                    .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                },
+                                data_recvs.remove(0)
+                            );
+                            pgb.add_child(check);
+                        }
                     }
 
                     while token_recv.len() > 0 {
