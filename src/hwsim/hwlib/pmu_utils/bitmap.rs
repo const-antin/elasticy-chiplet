@@ -41,4 +41,14 @@ impl Bitmap {
         }
         None
     }
+
+    pub fn get_set_count(&self) -> usize {
+    let mut count = 0;
+    for i in 0..self.size {
+        if self.get(i) {
+            count += 1;
+        }
+    }
+    count
+}
 }
