@@ -2,18 +2,21 @@
 
 // TODO: Deallocate data when reads complete - how do I know when this happens
 
-// TODO: clean up old data once the time is gone (already_seen variables, most_recent variables), and ensure caps on sizing
-
 // TODO: Transpose / permute
 
 // CONSIDERATIONS: 
 // - number of messages that can be sent to different channels at once. Currently if I send a message on a channel, I always increment the time
 // - route through message passing always prioritizes up over sideways
+// - tiling will naturally chunk input data, which is the remaining spot to be chunked
+// - switching current chunking to tiling should be easy
+// - formal bound on size of most recent hash maps? 
+// - formal bound on size of vpmu data mapping
+    // - above two are only unbounded size things, but the way they're implemented neither should get too large
 
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::AtomicUsize};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
-use super::pmu_utils::config::{FRAME_SIZE, BFS_DEPTH, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TO_PCU_BW};
+use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TO_PCU_BW};
 use crate::hwsim::{scalar::Scalar, types::ScalarVec};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 
@@ -45,8 +48,8 @@ pub struct PPMURtData {
     pub send_free_space_response: Vec<Sender<ScalarVec>>, 
     
     // storing what requests have already been seen
-    // (request x, request y, time stamp)
-    pub already_seen: HashSet<(usize, usize, usize)>, // TODO: cap size, throw error if it runs out
+    // (request x, request y) -> time stamp
+    pub already_seen: [[usize; PMU_N]; PMU_N],
 
     pub send_deallocation_request: Vec<Sender<ScalarVec>>,
     pub receive_deallocation_request: Vec<Receiver<ScalarVec>>,
@@ -62,7 +65,7 @@ pub struct PPMURtData {
     pub space_request_in_flight: bool, 
     pub most_recent_time_seen: HashSet<(usize, usize, usize)>, // <(x, y, time)> // To know if we've seen a valid response, so deallocates still work
     pub most_recent_count_seen: HashMap<(usize, usize, usize), usize>, // <(x, y, time) -> count> to know if we've gotten responses from all neighbors
-    pub read_in_data: VecDeque<Scalar>, // data that was dequeued from a pcu
+    pub read_in_data: VecDeque<Scalar>, // data that was dequeued from a pcu -> this will change to be chunked with tiles
     pub read_in_data_from_pcu_index: usize, // which input was the pcu data read in from
 }
 
@@ -191,7 +194,7 @@ impl VPMU {
                 receive_deallocation_request, 
                 send_deallocation_request,
 
-                already_seen: HashSet::new(),
+                already_seen: [[0; PMU_N]; PMU_N], // <(x, y) -> time stamp>
 
                 load_queue: VecDeque::new(),
                 data_out: [Scalar::I32(0); PMU_TO_PCU_BW],
@@ -576,11 +579,11 @@ impl Context for VPMU {
                         }
 
                         // Check if the request returned to some place it that the request had already been
-                        if (x_in == self.x && y_in == self.y) || self.ppmu.rt_data.already_seen.contains(&(x_in, y_in, time)){
+                        if (x_in == self.x && y_in == self.y) || self.ppmu.rt_data.already_seen[x_in][y_in] == time {
                             route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }, self.ppmu.rt_data.send_free_space_response[i], 1, true);
                             continue;
                         }
-                        self.ppmu.rt_data.already_seen.insert((x_in, y_in, time));
+                        self.ppmu.rt_data.already_seen[x_in][y_in] = time;
                         
                         // Check for free space
                         let prev_frame_wrapped = self.ppmu.rt_data.frame_storage.allocate();
@@ -622,8 +625,6 @@ impl Context for VPMU {
 
             // HAVE DATA WAITING TO BE STORED
             if !self.ppmu.rt_data.space_request_in_flight && !self.ppmu.rt_data.read_in_data.is_empty() {
-                // go through each chunk of the input, and for each scalar in the chunk
-                // TODO: storing can be chunked
                 let val = *self.ppmu.rt_data.read_in_data.front().unwrap();
                 let process_scalar = match val {
                     Scalar::StopToken(rank) => {
@@ -679,7 +680,7 @@ impl Context for VPMU {
                             // send request for space to each neighbor
                             prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = false;
                             prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 0;
-                            self.ppmu.rt_data.already_seen.insert((self.x, self.y, self.time.tick().time() as usize));
+                            self.ppmu.rt_data.already_seen[self.x][self.y] = self.time.tick().time() as usize;
                             for r in self.ppmu.rt_data.send_free_space_request.iter() {
                                 // (x, y, time, depth)
                                 route_message!(self, ScalarVec { data: vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(self.time.tick().time() as usize), Scalar::StopToken(0)]}, r, 1, false);
