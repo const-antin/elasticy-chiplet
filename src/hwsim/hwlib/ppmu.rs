@@ -1,7 +1,5 @@
 // TODO: Something about finding neighboring free space isn't working
 
-// TODO: make sure I'm chunking appropriately
-
 // TODO: Deallocate data when reads complete - how do I know when this happens
 
 // TODO: clean up old data once the time is gone (already_seen variables, most_recent variables), and ensure caps on sizing
@@ -15,7 +13,7 @@
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::AtomicUsize};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
-use super::pmu_utils::config::{FRAME_SIZE, BFS_DEPTH, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TO_PMU_BW, PMU_TO_PCU_BW};
+use super::pmu_utils::config::{FRAME_SIZE, BFS_DEPTH, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TO_PCU_BW};
 use crate::hwsim::{scalar::Scalar, types::ScalarVec};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 
