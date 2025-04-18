@@ -418,9 +418,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
             
             // Create the VPMU with all the connections
             let hw_config = PPMUHwConfig {
-                input_simd: 1,
-                output_simd: 1,
-                max_num_outputs: PMU_DATA_OUTPUT_PORTS,
                 repeat_count: 1, 
             };
             let rt_config = VPMURtConfig { stop_token: 1 };

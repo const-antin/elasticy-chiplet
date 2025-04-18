@@ -5,6 +5,8 @@ pub const PMU_TOKEN_OUTPUT_PORTS: usize = 2;
 pub const PMU_TOKEN_INPUT_PORTS: usize = 2;
 pub const PMU_DATA_OUTPUT_PORTS: usize = 2;
 
+pub const PMU_INPUT_SIMD: usize = 1; // This isn't used anywhere yet
+pub const PMU_OUTPUT_SIMD: usize = 1;
 
 // Contains memory configuration values
 
@@ -21,3 +23,9 @@ pub const FRAME_COUNT: usize = 4;
 pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT; 
 
 pub const BFS_DEPTH: usize = 4;
+
+
+
+// Bandwidth
+pub const PMU_TO_PMU_BW: usize = FRAME_SIZE;
+pub const PMU_TO_PCU_BW: usize = FRAME_SIZE; // Should be a multiple of FRAME_SIZE

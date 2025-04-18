@@ -138,9 +138,6 @@ mod tests {
         // if stoptoken > buff rank -> send stop token - buff rank as token
 
         let hw_config = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 2,
             repeat_count: 1, 
         };
 
@@ -189,9 +186,6 @@ mod tests {
 
         
         let hw_config1 = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
@@ -238,9 +232,6 @@ mod tests {
 
         
         let hw_config2 = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
@@ -357,9 +348,6 @@ mod tests {
 
         
         let hw_config = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 2,
             repeat_count: 1, 
         };
 
@@ -486,9 +474,6 @@ mod tests {
             , checker_input);
         
         let hw_config = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
@@ -538,9 +523,6 @@ mod tests {
 
         
         let hw_config1 = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
@@ -589,9 +571,6 @@ mod tests {
 
         
         let hw_config2 = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
@@ -727,9 +706,6 @@ mod tests {
             , checker_input);
         
         let hw_config = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
@@ -779,9 +755,6 @@ mod tests {
 
         
         let hw_config1 = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
@@ -830,9 +803,6 @@ mod tests {
 
         
         let hw_config2 = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
@@ -966,9 +936,6 @@ mod tests {
             , checker_input);
         
         let hw_config = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
@@ -1018,9 +985,6 @@ mod tests {
 
         
         let hw_config1 = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
@@ -1067,9 +1031,6 @@ mod tests {
 
         
         let hw_config2 = PPMUHwConfig {
-            input_simd: 1,
-            output_simd: 1,
-            max_num_outputs: 1,
             repeat_count: 1, 
         };
 
