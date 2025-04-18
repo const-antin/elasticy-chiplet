@@ -1,3 +1,4 @@
 pub mod bitmap;
 pub mod config;
 pub mod frame;
+pub mod custom_checker;

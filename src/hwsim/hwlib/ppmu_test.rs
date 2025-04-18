@@ -2,10 +2,11 @@
 // Note that running all tests at once doesn't pass because the atomic PMU_REFERENCE_COUNT doesn't reset between tests
 #[cfg(test)]
 mod tests {
+    use crate::hwsim::hwlib::pmu_utils::custom_checker::CustomCheckerContext;
     use crate::hwsim::hwlib::ppmu::{VPMU, PPMUHwConfig, VPMURtConfig};
     use crate::hwsim::scalar::Scalar;
     use crate::hwsim::types::ScalarVec;
-    use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{BroadcastContext, CheckerContext, GeneratorContext}};
+    use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{BroadcastContext, GeneratorContext}};
 
     #[test]
     fn test_3_pmus() {
@@ -106,14 +107,14 @@ mod tests {
         broadcast.add_target(broadcast_snd);
         broadcast.add_target(checker_token_snd);
 
-        let check_token = CheckerContext::new(
+        let check_token = CustomCheckerContext::new(
             || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(0)]})) 
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(1)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
             , checker_token_rcv);
 
-        let check = CheckerContext::new(
+        let check = CustomCheckerContext::new(
             || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x * 10)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
@@ -123,7 +124,7 @@ mod tests {
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]})) 
             , checker_input);
 
-        let checkx = CheckerContext::new(
+        let checkx = CustomCheckerContext::new(
             || (0..17).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]})) 
@@ -180,7 +181,7 @@ mod tests {
             {0..0}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             , input_data_send1);
 
-        let check1 = CheckerContext::new(
+        let check1 = CustomCheckerContext::new(
             || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             , checker_input1);
 
@@ -226,7 +227,7 @@ mod tests {
             {0..0}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             , input_data_send2);
 
-        let check2 = CheckerContext::new(
+        let check2 = CustomCheckerContext::new(
             || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             , checker_input2);
 
@@ -332,19 +333,20 @@ mod tests {
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
             , input_data_send);
 
-        let check = CheckerContext::new(
+        let check = CustomCheckerContext::new(
             || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             .chain((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input);
 
-        let check2 = CheckerContext::new(
+        let check2 = CustomCheckerContext::new(
             || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             .chain((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]}))
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input2);
+
 
         
         let hw_config = PPMUHwConfig {
@@ -468,7 +470,7 @@ mod tests {
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send);
 
-        let check = CheckerContext::new(
+        let check = CustomCheckerContext::new(
             || (0..1).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input);
@@ -516,7 +518,7 @@ mod tests {
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send1);
 
-        let check1 = CheckerContext::new(
+        let check1 = CustomCheckerContext::new(
             || (0..33).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input1);
@@ -564,7 +566,7 @@ mod tests {
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send2);
 
-        let check2 = CheckerContext::new(
+        let check2 = CustomCheckerContext::new(
             || (0..1).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input2);
@@ -700,7 +702,7 @@ mod tests {
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send);
 
-        let check = CheckerContext::new(
+        let check = CustomCheckerContext::new(
             || (0..1).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input);
@@ -748,7 +750,7 @@ mod tests {
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send1);
 
-        let check1 = CheckerContext::new(
+        let check1 = CustomCheckerContext::new(
             || (0..44).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input1);
@@ -796,7 +798,7 @@ mod tests {
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send2);
 
-        let check2 = CheckerContext::new(
+        let check2 = CustomCheckerContext::new(
             || (0..1).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input2);
@@ -930,7 +932,7 @@ mod tests {
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send);
 
-        let check = CheckerContext::new(
+        let check = CustomCheckerContext::new(
             || (0..45).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input);
@@ -978,7 +980,7 @@ mod tests {
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , input_data_send1);
 
-        let check1 = CheckerContext::new(
+        let check1 = CustomCheckerContext::new(
             || (0..45).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
             , checker_input1);
@@ -1025,7 +1027,7 @@ mod tests {
             {0..0}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             , input_data_send2);
 
-        let check2 = CheckerContext::new(
+        let check2 = CustomCheckerContext::new(
             || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
             , checker_input2);
 
@@ -1120,7 +1122,7 @@ mod tests {
                     
                     // Create checker that verifies output from this VPMU
                     while data_recvs.len() > 0 {
-                        let check = CheckerContext::new(
+                        let check = CustomCheckerContext::new(
                             move || {
                                 (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
                             },
@@ -1181,7 +1183,7 @@ mod tests {
                     
                     // Create checker that verifies output from this VPMU
                     while data_recvs.len() > 0 {
-                        let check = CheckerContext::new(
+                        let check = CustomCheckerContext::new(
                             move || {
                                 (0..15).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
                                 .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
@@ -1250,7 +1252,7 @@ mod tests {
                     
                     // Create checker that verifies output from this VPMU
                     while data_recvs.len() > 0 {
-                        let check = CheckerContext::new(
+                        let check = CustomCheckerContext::new(
                             move || {
                                 (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
                                 .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
@@ -1320,7 +1322,7 @@ mod tests {
                     // Create checker that verifies output from this VPMU
                     while data_recvs.len() > 0 {
                         if idx == 6 || idx == 9 || idx == 15 {
-                            let check = CheckerContext::new(
+                            let check = CustomCheckerContext::new(
                                 move || {
                                     (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
                                     .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
@@ -1331,7 +1333,7 @@ mod tests {
                             );
                             pgb.add_child(check);
                         } else {
-                            let check = CheckerContext::new(
+                            let check = CustomCheckerContext::new(
                                 move || {
                                     (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
                                     .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))

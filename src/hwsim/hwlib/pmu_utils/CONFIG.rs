@@ -5,9 +5,6 @@ pub const PMU_TOKEN_OUTPUT_PORTS: usize = 2;
 pub const PMU_TOKEN_INPUT_PORTS: usize = 2;
 pub const PMU_DATA_OUTPUT_PORTS: usize = 2;
 
-pub const PMU_INPUT_SIMD: usize = 1; // This isn't used anywhere yet
-pub const PMU_OUTPUT_SIMD: usize = 1;
-
 // Contains memory configuration values
 
 // Assumes everything is 32 bit (4 byte) addressable / each storage spot is in terms of 4 bytes 
@@ -26,6 +23,7 @@ pub const BFS_DEPTH: usize = 4;
 
 
 
-// Bandwidth
+// Bandwidth should generally be a multiple of FRAME_SIZE, but with a few extra wires for metadata at the front of the vector
+pub const PCU_TO_PMU_BW: usize = FRAME_SIZE; // Should be a multiple of FRAME_SIZE
 pub const PMU_TO_PMU_BW: usize = FRAME_SIZE;
-pub const PMU_TO_PCU_BW: usize = FRAME_SIZE; // Should be a multiple of FRAME_SIZE
+pub const PMU_TO_PCU_BW: usize = FRAME_SIZE * 2; // Should be a multiple of FRAME_SIZE
