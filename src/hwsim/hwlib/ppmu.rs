@@ -109,6 +109,26 @@ pub struct VPMU {
     
 }
 
+macro_rules! route_message {
+    ($s:expr, $snd_data:expr, $channel:expr, $channel_time:expr, $incr_cycles:expr) => {
+        {
+            $channel.enqueue(&$s.time, 
+                ChannelElement {
+                    time: $s.time.tick() + $channel_time as u64, 
+                    data: $snd_data
+                }
+            ).unwrap(); 
+            if $incr_cycles {
+                $s.time.incr_cycles(1);
+            }           
+        }
+    };
+    ($s:expr, $target_x:expr, $target_y:expr, $snd_data:expr, $channel:expr, $channel_time:expr, $incr_cycles:expr) => {
+        let index = $s.find_next_index_when_targetting_x_y($target_x, $target_y);
+        route_message!($s, $snd_data, $channel[index], $channel_time, $incr_cycles);
+    };
+}
+
 impl VPMU {
     pub fn new(
         // ppmu initialization stuff
@@ -254,24 +274,14 @@ impl VPMU {
     fn stop_encountered(&mut self, rank: usize, index: usize) {
         if rank < self.rt_config.stop_token {return}
 
-        // VPMU will know to output it's own tokens when it sees any stop token
         if rank > self.rt_config.stop_token {
-            // println!("Rank is bigger than stop token at rank: {rank}");
-            self.rt_data.token_output[index].as_ref().unwrap().enqueue(&self.time, 
-                ChannelElement { 
-                    time: self.time.tick() + 1,
-                    data: (ScalarVec { data: vec![Scalar::StopToken(rank - self.rt_config.stop_token)]})
-                }).unwrap();
+            route_message!(self, ScalarVec { data: vec![Scalar::StopToken(rank - self.rt_config.stop_token)]}, self.rt_data.token_output[index].as_ref().unwrap(), 1, true);
             return;
         }
 
         let storage_id: usize = PMU_REFERENCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // otherwise send out all the x, y, frame data we've accumulated
-        self.rt_data.token_output[index].as_ref().unwrap().enqueue(&self.time, 
-            ChannelElement { 
-                time: self.time.tick() + 1,
-                data: (ScalarVec { data: vec![Scalar::Ref(storage_id)]}) 
-            }).unwrap();
+        route_message!(self, ScalarVec { data: vec![Scalar::Ref(storage_id)]}, self.rt_data.token_output[index].as_ref().unwrap(), 1, true);
         self.rt_data.data.insert(storage_id, self.rt_data.storage_locations[index].clone()); 
         self.rt_data.storage_locations[index] = Vec::new();
     }
@@ -360,22 +370,6 @@ impl VPMU {
 
 }
 
-macro_rules! route_message {
-    ($s:expr, $target_x:expr, $target_y:expr, $snd_data:expr, $channel:expr) => {
-        {
-            let index = $s.find_next_index_when_targetting_x_y($target_x, $target_y);
-            $channel[index].enqueue(&$s.time, 
-                ChannelElement {
-                    time: $s.time.tick() + 1, 
-                    // (target x, target y, frame, requester x, requester y)
-                    data: $snd_data
-                }
-            ).unwrap();
-            $s.time.incr_cycles(1);
-        }
-    };
-}
-
 impl Context for VPMU {
     fn init(&mut self) {}
 
@@ -405,9 +399,8 @@ impl Context for VPMU {
                             self.ppmu.rt_data.data_requested_in_flight = false;
                             self.ppmu.rt_data.data_out.extend(&d_in_data.data[2..]);
                         } else {
-                            // this cannot be the appropriate ppmu
-                            // determine index of where to pass it to in neighbors list
-                            route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_to_pmu_to_load);
+                            // Pass on the message to the appropriate pmu
+                            route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_to_pmu_to_load, 1, true);
                             continue;
                         }
                     }
@@ -417,14 +410,8 @@ impl Context for VPMU {
             // ACTUALLY SEND DATA TO PCU
             if !self.ppmu.rt_data.data_requested_in_flight && self.ppmu.rt_data.load_queue.is_empty() && !self.ppmu.rt_data.data_out.is_empty() {
                 self.ppmu.rt_data.data_out.iter().chunks(self.ppmu.hw_config.output_simd).into_iter().enumerate().for_each(|(j, d)| {
-                    let data: ScalarVec = ScalarVec {data: d.cloned().collect()};
-                    self.rt_data.data_output_to_pcu[self.ppmu.rt_data.data_out_index].enqueue(&self.time, 
-                        ChannelElement {
-                            time: self.time.tick() + j as u64 + 1,
-                            data: data.clone()
-                        }).unwrap();
+                    route_message!(self, ScalarVec {data: d.cloned().collect()}, self.rt_data.data_output_to_pcu[self.ppmu.rt_data.data_out_index], j + 1, false);
                 });
-                
                 self.time.incr_cycles(1);
                 self.rt_data.num_reads_before_deallocation -= 1;
                 self.ppmu.rt_data.data_out.clear();
@@ -442,7 +429,7 @@ impl Context for VPMU {
                 } else { // data needs to be retreived from elsewhere
                     // send request to load the data
                     self.ppmu.rt_data.data_requested_in_flight = true;
-                    route_message!(self, tar_x, tar_y, ScalarVec {data: vec![Scalar::Ref(tar_x), Scalar::Ref(tar_y), Scalar::Ref(frame), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu);
+                    route_message!(self, tar_x, tar_y, ScalarVec {data: vec![Scalar::Ref(tar_x), Scalar::Ref(tar_y), Scalar::Ref(frame), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu, 1, true);
                 }
             }
 
@@ -468,14 +455,12 @@ impl Context for VPMU {
                             }
 
                             if let (Scalar::Ref(x_orig), Scalar::Ref(y_orig)) = (x_orig, y_orig) {
-                                // send the data load on back
-                                route_message!(self, x_orig, y_orig, ScalarVec { data: data_send}, self.ppmu.rt_data.send_data_to_pmu_to_load);
+                                route_message!(self, x_orig, y_orig, ScalarVec { data: data_send}, self.ppmu.rt_data.send_data_to_pmu_to_load, 1, true);
                             }
                             
                             continue;
                         } else { // need to pass the load request onwards
-                            // determine index of where to pass it to in neighbors list
-                            route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_request_to_pmu);
+                            route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_request_to_pmu, 1, true);
                             continue;
                         }
                     }
@@ -493,7 +478,7 @@ impl Context for VPMU {
                         if x_in == self.x && y_in == self.y {
                             let _ = self.ppmu.rt_data.frame_storage.store_data(f,  d_in_data.data[3]);
                         } else { // need to pass the store request onwards
-                            route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_to_pmu_to_store);
+                            route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_to_pmu_to_store, 1, true);
                             continue;
                         }
                     }
@@ -511,7 +496,7 @@ impl Context for VPMU {
                         if x_in == self.x && y_in == self.y {
                             let _ = self.ppmu.rt_data.frame_storage.deallocate(f);
                         } else { // need to pass the deallocate request onwards
-                            route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_deallocation_request);
+                            route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_deallocation_request, 1, true);
                             continue;
                         }
                     }
@@ -526,7 +511,6 @@ impl Context for VPMU {
 
                     // update how many responses we've received
                     self.ppmu.rt_data.most_recent_count_seen.entry((x_orig, y_orig, time_orig)).and_modify(|e| *e += 1).or_insert(1);
-                    
 
                     if let Scalar::Ref(_first_index) = r1.data[3] { // If this is a ref there is space, otherwise it would be an Empty
                         let mut x_free: usize = 0;
@@ -551,14 +535,10 @@ impl Context for VPMU {
                                 prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 0;
                                 self.rt_data.storage_locations[self.ppmu.rt_data.read_in_data_from_pcu_index].push((prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]));
                             } else { // Otherwise pass on the free values in correct direction
-                                route_message!(self, x_orig, y_orig, r1, self.ppmu.rt_data.send_free_space_response);
+                                route_message!(self, x_orig, y_orig, r1, self.ppmu.rt_data.send_free_space_response, 1, true);
                             }
                         } else { // no, we should send deallocate back
-                            self.ppmu.rt_data.send_deallocation_request[i].enqueue(&self.time, 
-                                ChannelElement {
-                                    time: self.time.tick() + 1, 
-                                    data: ScalarVec {data: vec![Scalar::Ref(x_free), Scalar::Ref(y_free), Scalar::Ref(f_free)]}
-                                }).unwrap();
+                            route_message!(self, ScalarVec {data: vec![Scalar::Ref(x_free), Scalar::Ref(y_free), Scalar::Ref(f_free)]}, self.ppmu.rt_data.send_deallocation_request[i], 1, false);
                             // self.time.incr_cycles(1); // TODO: don't know if we need to increment cycles for this one
                         }
 
@@ -569,7 +549,6 @@ impl Context for VPMU {
                             self.ppmu.rt_data.space_request_in_flight = false;
                         }
 
-                        
                     } else {
                         // If we've seen every request and haven't sent a response, then we are out of memory
                         if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig, time_orig)).unwrap() == self.num_neighbors &&
@@ -579,7 +558,7 @@ impl Context for VPMU {
                             if x_orig == self.x && y_orig == self.y {
                                 panic!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH D AT PMU {}, {} **************", self.x, self.y);
                             } else { // otherwise pass on the message
-                                route_message!(self, x_orig, y_orig, ScalarVec {data: vec![Scalar::Ref(x_orig), Scalar::Ref(y_orig), Scalar::Ref(time_orig), Scalar::Empty]}, self.ppmu.rt_data.send_free_space_response);
+                                route_message!(self, x_orig, y_orig, ScalarVec {data: vec![Scalar::Ref(x_orig), Scalar::Ref(y_orig), Scalar::Ref(time_orig), Scalar::Empty]}, self.ppmu.rt_data.send_free_space_response, 1, true);
                             }
                         } 
                         if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig, time_orig)).unwrap() == self.num_neighbors {
@@ -608,12 +587,7 @@ impl Context for VPMU {
 
                         // Check if the request returned to some place it that the request had already been
                         if (x_in == self.x && y_in == self.y) || self.ppmu.rt_data.already_seen.contains(&(x_in, y_in, time)){
-                            self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
-                                ChannelElement {
-                                    time: self.time.tick() + 1, 
-                                    data: ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }
-                                }).unwrap();
-                            self.time.incr_cycles(1);
+                            route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }, self.ppmu.rt_data.send_free_space_response[i], 1, true);
                             continue;
                         }
                         self.ppmu.rt_data.already_seen.insert((x_in, y_in, time));
@@ -622,35 +596,19 @@ impl Context for VPMU {
                         let prev_frame_wrapped = self.ppmu.rt_data.frame_storage.allocate();
                         if let Some(f) = prev_frame_wrapped {
                             // return that there is free space
-                            self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
-                                ChannelElement {
-                                    time: self.time.tick() + 1, 
-                                    data: ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(f)] }
-                                }).unwrap();
-                            self.time.incr_cycles(1);
+                            route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(f)] }, self.ppmu.rt_data.send_free_space_response[i], 1, true);
                             continue;
                         } else {
                             // There is no free space in this PPMU
                             // If no free space and we are at our depth limit, just return no free space
                             if bfs_depth >= BFS_DEPTH {
-                                self.ppmu.rt_data.send_free_space_response[i].enqueue(&self.time, 
-                                    ChannelElement {
-                                        time: self.time.tick() + 1, 
-                                        data: ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }
-                                    }).unwrap();
-                                self.time.incr_cycles(1);
+                                route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }, self.ppmu.rt_data.send_free_space_response[i], 1, true);
                                 continue;
                             }
 
                             // Send out other free space requests
                             for r2 in self.ppmu.rt_data.send_free_space_request.iter() {
-                                let d = vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::StopToken(bfs_depth + 1)];
-                                
-                                r2.enqueue(&self.time, 
-                                    ChannelElement {
-                                        time: self.time.tick() + 1,
-                                        data: ScalarVec { data: d.clone() }
-                                }).unwrap();
+                                route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::StopToken(bfs_depth + 1)] }, r2, 1, false);
                             }
                             self.time.incr_cycles(1);
                             self.ppmu.rt_data.space_request_in_flight = true;
@@ -706,13 +664,7 @@ impl Context for VPMU {
                             }
                         } else { 
                             // storing into some other ppmu
-                            let index = self.find_next_index_when_targetting_x_y(prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index]);
-                            self.ppmu.rt_data.send_data_to_pmu_to_store[index].enqueue(&self.time, 
-                                ChannelElement {
-                                    time: self.time.tick() + 1, 
-                                    data: ScalarVec {data: vec![Scalar::Ref(prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index]), Scalar::Ref(prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index]), Scalar::Ref(prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]), val.clone()]}
-                                }).unwrap();
-                            self.time.incr_cycles(1);
+                            route_message!(self, prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index], ScalarVec {data: vec![Scalar::Ref(prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index]), Scalar::Ref(prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index]), Scalar::Ref(prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]), val.clone()]}, self.ppmu.rt_data.send_data_to_pmu_to_store, 1, true);
                         }
                         processed = true;
                         self.ppmu.rt_data.read_in_data.pop_front();
@@ -741,13 +693,7 @@ impl Context for VPMU {
                             self.ppmu.rt_data.already_seen.insert((self.x, self.y, self.time.tick().time() as usize));
                             for r in self.ppmu.rt_data.send_free_space_request.iter() {
                                 // (x, y, time, depth)
-                                let d = vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(self.time.tick().time() as usize), Scalar::StopToken(0)];
-                                
-                                r.enqueue(&self.time, 
-                                    ChannelElement {
-                                        time: self.time.tick() + 1,
-                                        data: ScalarVec { data: d.clone() }
-                                }).unwrap();
+                                route_message!(self, ScalarVec { data: vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(self.time.tick().time() as usize), Scalar::StopToken(0)]}, r, 1, false);
                             }
                             self.ppmu.rt_data.space_request_in_flight = true;
                             self.time.incr_cycles(1);
