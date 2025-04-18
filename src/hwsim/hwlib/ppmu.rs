@@ -2,14 +2,14 @@
 
 // TODO: Automatically allocating PMUs needs to take into account the graph and build inputs and outputs correctly
 
-// TODO: make sure I'm chunking
+// TODO: make sure I'm chunking appropriately
 
 // TODO: Deallocate data when reads complete
 
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::AtomicUsize};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
-use super::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE, BFS_DEPTH};
+use super::pmu_utils::config::{FRAME_SIZE, BFS_DEPTH};
 use crate::hwsim::{scalar::Scalar, types::ScalarVec};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 
@@ -493,14 +493,7 @@ impl Context for VPMU {
                         if x_in == self.x && y_in == self.y {
                             let _ = self.ppmu.rt_data.frame_storage.store_data(f,  d_in_data.data[3]);
                         } else { // need to pass the store request onwards
-                            // determine index of where to pass it to in neighbors list
-                            let index = self.find_next_index_when_targetting_x_y(x_in, y_in);
-                            self.ppmu.rt_data.send_data_to_pmu_to_store[index].enqueue(&self.time, 
-                                ChannelElement {
-                                    time: self.time.tick() + 1, 
-                                    data: d_in_data
-                                }).unwrap();
-                            self.time.incr_cycles(1);
+                            route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_to_pmu_to_store);
                             continue;
                         }
                     }
@@ -518,14 +511,7 @@ impl Context for VPMU {
                         if x_in == self.x && y_in == self.y {
                             let _ = self.ppmu.rt_data.frame_storage.deallocate(f);
                         } else { // need to pass the deallocate request onwards
-                            // determine index of where to pass it to in neighbors list
-                            let index = self.find_next_index_when_targetting_x_y(x_in, y_in);
-                            self.ppmu.rt_data.send_deallocation_request[index].enqueue(&self.time, 
-                                ChannelElement {
-                                    time: self.time.tick() + 1, 
-                                    data: d_in_data
-                                }).unwrap();
-                            self.time.incr_cycles(1);
+                            route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_deallocation_request);
                             continue;
                         }
                     }
@@ -540,7 +526,7 @@ impl Context for VPMU {
 
                     // update how many responses we've received
                     self.ppmu.rt_data.most_recent_count_seen.entry((x_orig, y_orig, time_orig)).and_modify(|e| *e += 1).or_insert(1);
-                    let index = self.find_next_index_when_targetting_x_y(x_orig, y_orig);
+                    
 
                     if let Scalar::Ref(_first_index) = r1.data[3] { // If this is a ref there is space, otherwise it would be an Empty
                         let mut x_free: usize = 0;
@@ -565,12 +551,7 @@ impl Context for VPMU {
                                 prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 0;
                                 self.rt_data.storage_locations[self.ppmu.rt_data.read_in_data_from_pcu_index].push((prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]));
                             } else { // Otherwise pass on the free values in correct direction
-                                self.ppmu.rt_data.send_free_space_response[index].enqueue(&self.time, 
-                                    ChannelElement {
-                                        time: self.time.tick() + 1, 
-                                        data: r1
-                                    }).unwrap();
-                                self.time.incr_cycles(1);
+                                route_message!(self, x_orig, y_orig, r1, self.ppmu.rt_data.send_free_space_response);
                             }
                         } else { // no, we should send deallocate back
                             self.ppmu.rt_data.send_deallocation_request[i].enqueue(&self.time, 
@@ -598,12 +579,7 @@ impl Context for VPMU {
                             if x_orig == self.x && y_orig == self.y {
                                 panic!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH D AT PMU {}, {} **************", self.x, self.y);
                             } else { // otherwise pass on the message
-                                self.ppmu.rt_data.send_free_space_response[index].enqueue(&self.time, 
-                                ChannelElement {
-                                    time: self.time.tick() + 1, 
-                                    data: ScalarVec {data: vec![Scalar::Ref(x_orig), Scalar::Ref(y_orig), Scalar::Ref(time_orig), Scalar::Empty]}
-                                }).unwrap();
-                                self.time.incr_cycles(1);
+                                route_message!(self, x_orig, y_orig, ScalarVec {data: vec![Scalar::Ref(x_orig), Scalar::Ref(y_orig), Scalar::Ref(time_orig), Scalar::Empty]}, self.ppmu.rt_data.send_free_space_response);
                             }
                         } 
                         if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig, time_orig)).unwrap() == self.num_neighbors {
