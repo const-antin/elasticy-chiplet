@@ -385,9 +385,8 @@ impl Context for VPMU {
             // INCOMING DATA BEING LOADED
             for r in self.ppmu.rt_data.receive_data_from_pmu_to_load.iter() {
                 if self.data_available(r).is_ok_and(|x| x) {
-                    let d_in = r.dequeue(&self.time);
-                    if !d_in.is_err() {
-                        let d_in_data = d_in.unwrap().data;
+                    if let Ok(d_in) = r.dequeue(&self.time) {
+                        let d_in_data = d_in.data;
                         let (x_in, y_in) = self.get_x_y_from_request(d_in_data.clone()); // target
                         if x_in == self.x && y_in == self.y {
                             self.ppmu.rt_data.data_requested_in_flight = false;
@@ -437,9 +436,8 @@ impl Context for VPMU {
             // INCOMING LOAD REQUEST FROM PMU
             for r in self.ppmu.rt_data.receive_data_request_from_pmu.iter() {
                 if self.data_available(r).is_ok_and(|x| x) {
-                    let d_in = r.dequeue(&self.time);
-                    if !d_in.is_err() {
-                        let d_in_data = d_in.unwrap().data;
+                    if let Ok(d_in) = r.dequeue(&self.time) {
+                        let d_in_data = d_in.data;
                         let (x_in, y_in, f) = self.get_x_y_z_from_request(d_in_data.clone()); // target
                         // data is stored in this PMU
                         if x_in == self.x && y_in == self.y {
@@ -466,9 +464,8 @@ impl Context for VPMU {
             // INCOMING STORE REQUEST
             for r in self.ppmu.rt_data.receive_data_from_pmu_to_store.iter() {
                 if self.data_available(r).is_ok_and(|x| x) {
-                    let d_in = r.dequeue(&self.time);
-                    if !d_in.is_err() {
-                        let d_in_data = d_in.unwrap().data;
+                    if let Ok(d_in) = r.dequeue(&self.time) {
+                        let d_in_data = d_in.data;
                         let (x_in, y_in, f) = self.get_x_y_z_from_request(d_in_data.clone());
                         // store in this pmu
                         if x_in == self.x && y_in == self.y {
@@ -484,9 +481,8 @@ impl Context for VPMU {
             // INCOMING DEALLOCATE REQUEST
             for r in self.ppmu.rt_data.receive_deallocation_request.iter() {
                 if self.data_available(r).is_ok_and(|x| x) {
-                    let d_in = r.dequeue(&self.time);
-                    if !d_in.is_err() {
-                        let d_in_data = d_in.unwrap().data;
+                     if let Ok(d_in) = r.dequeue(&self.time) {
+                        let d_in_data = d_in.data;
                         let (x_in, y_in, f) = self.get_x_y_z_from_request(d_in_data.clone());
                         // deallocate frame in this pmu
                         if x_in == self.x && y_in == self.y {
@@ -568,9 +564,8 @@ impl Context for VPMU {
             // INCOMING REQUEST FOR SPACE
             for (i, r) in self.ppmu.rt_data.receive_free_space_request.iter().enumerate() {
                 if self.data_available(r).is_ok_and(|x| x) {
-                    let d_in = r.dequeue(&self.time);
-                    if !d_in.is_err() {
-                        let d_in = d_in.unwrap().data;
+                     if let Ok(d_in) = r.dequeue(&self.time) {
+                        let d_in = d_in.data;
                         let (x_in, y_in, time) = self.get_x_y_z_from_request(d_in.clone());
 
                         let mut bfs_depth = 0;
@@ -612,11 +607,8 @@ impl Context for VPMU {
             // INCOMING DATA FROM PCU
             for (i, r) in self.rt_data.data_input_from_pcu.iter().enumerate() { 
                 if !self.ppmu.rt_data.space_request_in_flight && self.ppmu.rt_data.read_in_data.is_empty() && self.data_available(r).is_ok_and(|x| x) {
-                    let d_in = r.dequeue(&self.time);
-
-                    // do something with the data
-                    if !d_in.is_err() {
-                        let d_in = d_in.unwrap().data;
+                    if let Ok(d_in) = r.dequeue(&self.time) {
+                        let d_in = d_in.data;
                         self.ppmu.rt_data.read_in_data = d_in.data.into();
                         self.ppmu.rt_data.read_in_data_from_pcu_index = i;
                     }
