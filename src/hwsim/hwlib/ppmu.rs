@@ -7,11 +7,12 @@
 // CONSIDERATIONS: 
 // - number of messages that can be sent to different channels at once. Currently if I send a message on a channel, I always increment the time
 // - route through message passing always prioritizes up over sideways
-// - tiling will naturally chunk input data, which is the remaining spot to be chunked
+// - tiling will naturally chunk input data, which is the only remaining thing to be chunked
 // - switching current chunking to tiling should be easy
 // - formal bound on size of most recent hash maps? 
 // - formal bound on size of vpmu data mapping
     // - above two are only unbounded size things, but the way they're implemented neither should get too large
+// - is there a difference between expand and repeat?
 
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::AtomicUsize};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
@@ -105,6 +106,8 @@ pub struct VPMU {
     pub rt_data: VPMURtData,
     pub rt_config: VPMURtConfig, 
     num_neighbors: usize,
+    pub permute: Vec<usize>,
+    pub dims: Vec<usize>,
 }
 
 macro_rules! route_message {
@@ -237,6 +240,8 @@ impl VPMU {
             rt_data: vpmu_rt_data,
             rt_config,
             num_neighbors,
+            permute: Vec::new(),
+            dims: Vec::new(),
         };
 
         // attach senders and receivers of PPMU
@@ -620,10 +625,10 @@ impl Context for VPMU {
                 let val = *self.ppmu.rt_data.read_in_data.front().unwrap();
                 let process_scalar = match val {
                     Scalar::StopToken(rank) => {
-                        if rank == self.rt_config.stop_token {
+                        if rank == self.rt_config.stop_token && self.permute.len() == 0 {
                             prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = true;
                             true
-                        } else if rank < self.rt_config.stop_token {
+                        } else if rank < self.rt_config.stop_token && self.permute.len() == 0 {
                             true
                         } else {
                             false
@@ -685,10 +690,10 @@ impl Context for VPMU {
                 if processed || !process_scalar {
                     match val {
                         Scalar::StopToken(rank) => {
-                            if rank >= self.rt_config.stop_token {
+                            if rank >= self.rt_config.stop_token && self.permute.len() == 0 {
                                 prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = false;
                             } 
-                            if rank > self.rt_config.stop_token {
+                            if rank > self.rt_config.stop_token || self.permute.len() > 0 {
                                 self.ppmu.rt_data.read_in_data.pop_front();
                             }
                             self.stop_encountered(rank, self.ppmu.rt_data.read_in_data_from_pcu_index);

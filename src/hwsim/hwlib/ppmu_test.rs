@@ -1363,4 +1363,79 @@ mod tests {
             .unwrap()
             .run(RunOptions::default());
     }
+
+    #[test]
+    fn permute_1x1() {
+        use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
+
+        let mut pgb = ProgramBuilder::default();
+        
+        // Create a 4x4 grid of VPMUs using your grid creation function
+        let mut vpmu_grid = create_vpmu_grid(1, &mut pgb);
+        
+        let mut idx = 0;
+        
+        // First collect all the components we need
+        for row in 0..1 {
+            let row_components = std::mem::take(&mut vpmu_grid[row]);
+            for elem in row_components {
+                if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+
+                    vpmu.rt_config.stop_token = 3;
+                    vpmu.permute = vec![2, 0, 1];
+                    // Create generator that sends data to this VPMU
+                    while input_send.len() > 0 {
+                        let gen = GeneratorContext::new(
+                            move || {
+                                (1..4).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain((4..7).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
+                                .chain((7..10).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain((10..13).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]}))
+                                
+                            },
+                            input_send.remove(0)
+                        );
+                        pgb.add_child(gen);
+                    }
+                    
+                    // Create checker that verifies output from this VPMU
+                    while data_recvs.len() > 0 {
+                       
+                        let check = CustomCheckerContext::new(
+                            move || {
+                                (0..1).map(|_| ScalarVec { data: vec![Scalar::I32(1), Scalar::I32(4), Scalar::StopToken(1), Scalar::I32(7), Scalar::I32(10), Scalar::StopToken(1), Scalar::StopToken(2),
+                                    Scalar::I32(2), Scalar::I32(5), Scalar::StopToken(1), Scalar::I32(8), Scalar::I32(11), Scalar::StopToken(1), Scalar::StopToken(2), 
+                                    Scalar::I32(3), Scalar::I32(6), Scalar::StopToken(1), Scalar::I32(9), Scalar::I32(12), Scalar::StopToken(1), Scalar::StopToken(2), Scalar::StopToken(3)] } )
+                            },
+                            data_recvs.remove(0)
+                        );
+                        pgb.add_child(check);
+                    }
+
+                    while token_recv.len() > 0 {
+                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
+                        broadcast.add_target(data_req_senders.remove(0));
+                        pgb.add_child(broadcast);
+                    }
+
+                    pgb.add_child(vpmu);
+
+                    idx += 1;
+                }
+            }
+        }
+        
+        // Run the simulation
+        let _executed = pgb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+    }
 }
