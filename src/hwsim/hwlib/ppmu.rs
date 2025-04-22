@@ -4,6 +4,8 @@
 
 // TODO: Transpose / permute
 
+// TODO: Off chip memory
+
 // CONSIDERATIONS: 
 // - number of messages that can be sent to different channels at once. Currently if I send a message on a channel, I always increment the time
 // - route through message passing always prioritizes up over sideways
@@ -20,6 +22,7 @@ use itertools::Itertools;
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TO_PCU_BW};
 use crate::hwsim::{scalar::Scalar, types::ScalarVec};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
+use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -94,6 +97,8 @@ pub struct VPMURtData {
     pub data_output_to_pcu: Vec<Sender<ScalarVec>>,
     pub num_reads_before_deallocation: i32, // TODO: This is wrong but really complicated to get right
     pub storage_locations: Vec<Vec<(usize, usize, usize)>>, // live as they are being loaded in, not necessary but convenient
+    pub loc_in_frame: usize,
+    pub current_permute_index: usize, 
 }
 
 #[context_macro]
@@ -106,8 +111,9 @@ pub struct VPMU {
     pub rt_data: VPMURtData,
     pub rt_config: VPMURtConfig, 
     num_neighbors: usize,
+    pub orig_dims: Vec<Vec<usize>>,
     pub permute: Vec<usize>,
-    pub dims: Vec<usize>,
+    highest_stoptoken: Vec<usize>,
 }
 
 macro_rules! route_message {
@@ -164,6 +170,8 @@ impl VPMU {
         assert!(data_output_to_pcu.len() <= PMU_DATA_OUTPUT_PORTS);
         assert!(data_input_from_pcu.len() <= PMU_DATA_INPUT_PORTS);
 
+        let data_input_len: usize = data_input_from_pcu.len();
+
         let vpmu_rt_data = VPMURtData {
             data: HashMap::new(),
             storage_locations: vec![Vec::new(); data_input_from_pcu.len()],
@@ -172,6 +180,8 @@ impl VPMU {
             token_input,
             data_output_to_pcu,
             num_reads_before_deallocation,
+            loc_in_frame: 0,
+            current_permute_index: 0,
         };
 
         let ppmu = PPMU {
@@ -240,8 +250,9 @@ impl VPMU {
             rt_data: vpmu_rt_data,
             rt_config,
             num_neighbors,
+            orig_dims: vec![vec![0]; data_input_len],
             permute: Vec::new(),
-            dims: Vec::new(),
+            highest_stoptoken: vec![0; data_input_len],
         };
 
         // attach senders and receivers of PPMU
@@ -395,10 +406,15 @@ impl Context for VPMU {
                         let (x_in, y_in) = self.get_x_y_from_request(d_in_data.clone()); // target
                         if x_in == self.x && y_in == self.y {
                             self.ppmu.rt_data.data_requested_in_flight = false;
-                            for scalar in &d_in_data.data[2..] {
-                                self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = *scalar;
+                            if self.permute.len() == 0 {
+                                for scalar in &d_in_data.data[2..] {
+                                    self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = *scalar;
+                                    self.ppmu.rt_data.data_out_filled += 1;
+                                }
+                            } else {
+                                self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = d_in_data.data[self.rt_data.loc_in_frame + 2];
                                 self.ppmu.rt_data.data_out_filled += 1;
-                            }
+                            }   
                         } else {
                             // Pass on the message to the appropriate pmu
                             route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_to_pmu_to_load, 1, true);
@@ -421,21 +437,83 @@ impl Context for VPMU {
 
             // ACCUMULATE DATA TO SEND TO PCU
             while !self.ppmu.rt_data.data_requested_in_flight && !self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out_filled <= PMU_TO_PCU_BW - FRAME_SIZE {
-                let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
-                if tar_x == self.n + 1 {
-                    self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = Scalar::StopToken(frame); // this is just outputting a stop token that wasn't being stored (> pmu rank)
-                    self.ppmu.rt_data.data_out_filled += 1;
-                } else if tar_x == self.x && tar_y == self.y { // data is stored in this ppmu
-                    if let Ok(frame_ref) = self.ppmu.rt_data.frame_storage.get_frame(frame) {
-                        for scalar in frame_ref.retrieve_all() {
-                            self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = *scalar;
+                if self.permute.len() == 0 {
+                    let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
+                    if tar_x == self.n + 1 {
+                        self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = Scalar::StopToken(frame); // this is just outputting a stop token that wasn't being stored (> pmu rank)
+                        self.ppmu.rt_data.data_out_filled += 1;
+                    } else if tar_x == self.x && tar_y == self.y { // data is stored in this ppmu
+                        if let Ok(frame_ref) = self.ppmu.rt_data.frame_storage.get_frame(frame) {
+                            for scalar in frame_ref.retrieve_all() {
+                                self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = *scalar;
+                                self.ppmu.rt_data.data_out_filled += 1;
+                            }
+                        }
+                    } else { // data needs to be retreived from elsewhere
+                        self.ppmu.rt_data.data_requested_in_flight = true;
+                        route_message!(self, tar_x, tar_y, ScalarVec {data: vec![Scalar::Ref(tar_x), Scalar::Ref(tar_y), Scalar::Ref(frame), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu, 1, true);
+                    }
+                } else { // When we have to permute the data, the order it's loaded matters
+                    // 0) the *true* tensor shape
+                    let channel_dims = &self.orig_dims[self.ppmu.rt_data.output_channel];
+                    let total_elems  = channel_dims.iter().product::<usize>();
+                    if self.rt_data.current_permute_index >= total_elems {
+                        // done → reset
+                        for dim in 0..channel_dims.len() {
+                            self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = Scalar::StopToken(dim + 1);
                             self.ppmu.rt_data.data_out_filled += 1;
                         }
+                        self.rt_data.current_permute_index = 0;
+                        self.ppmu.rt_data.load_queue.clear();
+                        break;
                     }
-                } else { // data needs to be retreived from elsewhere
-                    self.ppmu.rt_data.data_requested_in_flight = true;
-                    route_message!(self, tar_x, tar_y, ScalarVec {data: vec![Scalar::Ref(tar_x), Scalar::Ref(tar_y), Scalar::Ref(frame), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu, 1, true);
+
+                    let perm = &self.permute;
+
+                    let reversed_dims: Vec<usize> = channel_dims.iter().rev().cloned().collect();
+
+                    let perm_dims: Vec<usize> = perm.iter().map(|&d| reversed_dims[d]).collect();
+
+                    let mut stride = total_elems;
+                    for (e, dim) in perm_dims.iter().enumerate() {
+                        if e == perm_dims.len() - 1 || self.rt_data.current_permute_index == 0 {
+                            break;
+                        }
+                        stride /= dim;
+                        if self.rt_data.current_permute_index % stride == 0 {
+                            for stop in 1..perm_dims.len() - e {
+                                self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = Scalar::StopToken(stop);
+                                self.ppmu.rt_data.data_out_filled += 1;
+                            }                            
+                            break;
+                        }
+                    }
+
+                    // fetch the next value
+                    let out_flat = self.rt_data.current_permute_index;
+                    let orig_flat = permuted_to_original_flat_index(out_flat, &reversed_dims, perm);
+                    self.rt_data.loc_in_frame = orig_flat % FRAME_SIZE;
+
+                    let (tx, ty, frame_id) = self.ppmu.rt_data.load_queue[orig_flat / FRAME_SIZE];
+                    let value = if tx == self.x && ty == self.y {
+                        let frame_ref = self.ppmu.rt_data.frame_storage.get_frame(frame_id).unwrap();
+                        *frame_ref.retrieve(self.rt_data.loc_in_frame)
+                    } else {
+                        // remote: fire off the request and return early
+                        self.ppmu.rt_data.data_requested_in_flight = true;
+                        route_message!(self, tx, ty, ScalarVec { data: vec![Scalar::Ref(tx), Scalar::Ref(ty), Scalar::Ref(frame_id), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu, 1, true);
+                        break;
+                    };
+
+                    // emit the real data
+                    let out_i = self.ppmu.rt_data.data_out_filled;
+                    self.ppmu.rt_data.data_out[out_i] = value;
+                    self.ppmu.rt_data.data_out_filled += 1;
+
+                    // advance to the next element
+                    self.rt_data.current_permute_index += 1;
                 }
+                
             }
 
             // INCOMING LOAD REQUEST FROM PMU
@@ -625,6 +703,15 @@ impl Context for VPMU {
                 let val = *self.ppmu.rt_data.read_in_data.front().unwrap();
                 let process_scalar = match val {
                     Scalar::StopToken(rank) => {
+                        if rank > self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
+                            self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] = rank;
+                            // self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].push(1);
+                        } else if rank == self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
+                            if self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].len() <= self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
+                                self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].push(1);
+                            }
+                            self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index][self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index]] += 1;
+                        }
                         if rank == self.rt_config.stop_token && self.permute.len() == 0 {
                             prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = true;
                             true
@@ -634,7 +721,12 @@ impl Context for VPMU {
                             false
                         }
                     },
-                    Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => true,
+                    Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
+                        if self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] == 0 {
+                            self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index][self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index]] += 1;
+                        }
+                        true   
+                    },
                     _ => todo!()
                 };
                 let mut processed = false;

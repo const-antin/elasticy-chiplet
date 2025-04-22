@@ -43,6 +43,10 @@ impl Frame {
     pub fn retrieve_all(&self) -> &[Scalar] {
         &self.data[0..self.bits_in_frame]
     }
+
+    pub fn retrieve(&self, loc:usize) -> &Scalar {
+        &self.data[loc]
+    }
 }
 
 pub struct FrameStorage {

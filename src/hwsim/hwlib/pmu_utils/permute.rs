@@ -1,6 +1,6 @@
 use std::vec;
 
-fn get_original_index(
+pub fn permuted_to_original_flat_index(
     output_idx: usize,
     orig_dims: &Vec<usize>,
     permutation: &Vec<usize>,
@@ -44,4 +44,14 @@ fn get_original_index(
     }
     
     input_idx
+}
+
+fn main() {
+    let orig_dims = vec![2, 2, 3];
+    let permutation = vec![2, 0, 1];
+
+    for output_idx in 0..12 {
+        let input_idx = permuted_to_original_flat_index(output_idx, &orig_dims, &permutation);
+        println!("Output index: {}, Input index: {}", output_idx, input_idx);
+    }
 }
