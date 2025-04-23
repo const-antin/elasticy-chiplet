@@ -24,13 +24,13 @@ use dam::channel::ChannelID;
 use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::Node};
 
 pub struct EliminateZips {
-    id_map: HashMap<ChannelID, Vec<ChannelID>>
+    id_map: HashMap<ChannelID, Vec<ChannelID>>,
 }
 
 impl EliminateZips {
     pub fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
         let mut visitor = EliminateZips {
-            id_map: HashMap::new()
+            id_map: HashMap::new(), 
         };
 
         // Build map from old channel IDs to now IDs.
@@ -67,6 +67,52 @@ impl EliminateZips {
                 }
             }
         });
+
+        // Right now, nested enumerates are still not transformed properly. 
+        // We work our way through the nest from the first enumerates (which only
+        // have one input) to the next enumerates (which always have more than one input).
+        // Then, we reroute all second enumerate inputs to the end of the chain.
+        let (nodes, first_enumerates) = nodes.into_iter().partition::<Vec<_>, _>(|node| {
+            if let Some(enumerate) = node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Enumerate>() {
+                if enumerate.inputs.len() == 1 {
+                    return false;
+                }
+            }
+            return true;
+        });
+
+        let mut nodes = nodes.into_iter().map(|n| (n.get_id(), n)).collect::<HashMap<_, _>>();
+        
+        let input_channel_to_node = nodes.iter().flat_map(|(id, n)| {
+            n.get_inputs().clone().into_iter().map(move |input| (input, id.clone()))
+        }).collect::<HashMap<_, _>>();
+
+        first_enumerates.iter().for_each(|f| {
+            let mut index_outputs = vec![f.get_outputs()[0]];
+
+            let mut queue = input_channel_to_node.get(&&index_outputs[0]).into_iter().cloned().collect::<Vec<_>>();
+            while !queue.is_empty() {
+                let current = queue.remove(0);
+                let mut node = nodes.remove(&current).unwrap();
+
+                if let Some(enumerate) = node.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::Enumerate>() {
+                    // We're in the middle of the chain.
+                    // Unhook one of the inputs
+                    enumerate.inputs.remove(0);
+
+                    // Add index output to 
+                    index_outputs.push(enumerate.output[0]);
+                    queue.push(input_channel_to_node.get(&enumerate.output[0]).unwrap().clone());
+                } else {
+                    // We're at the end of the chain.
+                    node.rewrite_source(*index_outputs.last().unwrap(), index_outputs.clone());
+                }
+
+                nodes.insert(node.get_id(), node);
+            }
+        });
+
+        let nodes = nodes.into_iter().map(|(_, n)| n).chain(first_enumerates.into_iter()).collect::<Vec<_>>();
         nodes
     }
 }
@@ -77,6 +123,7 @@ impl NodeVisitor for EliminateZips {
         // No hierarchical constructs like Zip(Enumerate(xy)) are supported yet.
         let old_output = node.output[0];
         let new_ids = vec![ChannelID::new(), ChannelID::new()];
+
         self.id_map.insert(old_output, new_ids);
     }
 

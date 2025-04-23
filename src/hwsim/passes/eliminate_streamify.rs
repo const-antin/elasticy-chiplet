@@ -196,9 +196,17 @@ impl NodeVisitor for EliminateStreamify{
         self.token_output_to_bufferize_id.insert(node.token_outputs[0].clone(), node.id.clone());
     }
 
+    fn visit_concatenate(&mut self, node: &crate::hwsim::graph::nodes::Concatenate) {
+        // Reference streams are only allowed in Data input.
+        for input in &node.inputs {
+            self.input_channel_to_output_channel.insert(input.clone(), vec![node.output.clone()]);
+        }
+    }
+
     fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
         // Reference stream only propagates to first output.
-        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output[0].clone()]);
+        assert!(node.inputs.len() == 1, "Enumerate node should only have one input.");
+        self.input_channel_to_output_channel.insert(node.inputs[0].clone(), vec![node.output[0].clone()]);
     }
 
     fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) {

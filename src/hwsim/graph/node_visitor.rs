@@ -5,6 +5,7 @@ pub trait NodeVisitor {
     fn visit_accum(&mut self, node: &Accum) { self.default(node) }
     fn visit_broadcast(&mut self, node: &Broadcast) { self.default(node) }
     fn visit_bufferize(&mut self, node: &Bufferize) { self.default(node) }
+    fn visit_concatenate(&mut self, node: &Concatenate) { self.default(node) }
     fn visit_enumerate(&mut self, node: &Enumerate) { self.default(node) }
     fn visit_flatmap(&mut self, node: &FlatMap) { self.default(node) }
     fn visit_flatten(&mut self, node: &Flatten) { self.default(node) }

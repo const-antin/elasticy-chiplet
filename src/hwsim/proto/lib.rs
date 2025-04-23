@@ -1,8 +1,6 @@
 use hop::primitives::elem::Elem;
-// use prost::Message;
-use crate::{hwsim::{self, graph::{self, function::{Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, passes::{hop_lower::Lowered, run_all_passes}}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, ElemtoElemFunc}};
-//use protobuf::Message;
-use std::{collections::HashMap, fs};
+use crate::{hwsim::{self, graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc}};
+use std::collections::HashMap;
     // , fs, hash::Hash};
 
 use pyo3::exceptions::PyTypeError;
@@ -16,8 +14,98 @@ use crate::proto_driver::proto_headers::graph_proto::{
 
 
 use dam::{
-    channel::ChannelID, simulation::ProgramBuilder
+    channel::{ChannelID, Sender}, simulation::ProgramBuilder, utility_contexts::GeneratorContext
 };
+
+macro_rules! make_input {
+    ($collection:expr, $operation:expr,$type:tt, $chan_type:ident, $sim_config: expr, $builder:expr) => {
+        let snd = $collection
+            .$chan_type
+            .get_sender($operation.id, None, $builder);
+
+        if $sim_config.input_json.contains(&($operation.id as i32)) {
+            let file_path = $operation.name.clone() + ".json";
+            let file_data = fs::read_to_string(file_path).unwrap();
+
+            let data: Vec<Elem<$type, ST>> = serde_json::from_str(&file_data).unwrap();
+
+            $builder.add_child(GeneratorContext::new(|| data.into_iter(), snd));
+        } else if $sim_config.input_numpy.contains(&($operation.id as i32)) {
+            if $sim_config.per_user_nodes.contains(&($operation.id as i32)) {
+                let users = $sim_config.users;
+
+                let mut arr_vec: Vec<ndarray::ArcArray<$type, ndarray::IxDyn>> = vec![];
+
+                for i in 0..users {
+                    // Open the file
+                    let file_path = format!("{}_{}.npy", $operation.name.clone(), i);
+                    let mut file = std::fs::File::open(file_path).unwrap();
+
+                    // Read the data and shape of the `.npy` file
+                    let file_data = npyz::NpyFile::new(&mut file).unwrap();
+                    let shape_vec = file_data
+                        .shape()
+                        .iter()
+                        .map(|x| *x as usize)
+                        .collect::<Vec<usize>>();
+                    let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
+
+                    let vec_data: Vec<$type> = file_data.into_vec().unwrap();
+                    let array = ndarray::ArcArray::from_shape_vec(shape, vec_data)
+                        .unwrap()
+                        .into_dyn();
+                    arr_vec.push(array);
+                }
+
+                $builder.add_child(GeneratorContext::new(
+                    || {
+                        let rank = (arr_vec[0].ndim() + 1) as ST;
+                        arr_vec
+                            .into_iter()
+                            .flat_map(|array| {
+                                Buffer::new(array)
+                                    .to_elem_iter::<ST>()
+                                    .collect::<Vec<_>>()
+                                    .into_iter()
+                            })
+                            .chain(std::iter::once(crate::primitives::elem::Elem::Stop(rank)))
+                    },
+                    snd,
+                ));
+            } else {
+                let file_path = $operation.name.clone() + ".npy";
+
+                // Open the file
+                let mut file = std::fs::File::open(file_path).unwrap();
+
+                // Read the data and shape of the `.npy` file
+                let file_data = npyz::NpyFile::new(&mut file).unwrap();
+                let shape_vec = file_data
+                    .shape()
+                    .iter()
+                    .map(|x| *x as usize)
+                    .collect::<Vec<usize>>();
+                let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
+
+                let vec_data: Vec<$type> = file_data.into_vec().unwrap();
+                let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
+
+                $builder.add_child(GeneratorContext::new(
+                    || {
+                        Buffer::new(array)
+                            .to_elem_iter::<ST>()
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                    },
+                    snd,
+                ));
+            }
+        } else {
+            panic!("The input should be provided in either a json or numpy file.");
+        }
+    };
+}
+
 
 // Define a Rust struct matching the Python SimConfig
 #[derive(Debug)]
@@ -103,11 +191,20 @@ pub fn parse_proto<'a>(step_graph: StepGraph, config: SimConfig) -> Option<u64> 
 fn build_from_proto<'a>(
     step_graph: StepGraph,
     channel_map: &mut ChannelMap,
-) -> Vec<Box<dyn Node>>{
+) -> (Vec<Box<dyn Node>>, Vec<u64>, Vec<u64>) {
     let prog_graph = step_graph.graph.unwrap();
+
+    let mut inputs = vec![];
+    let mut outputs = vec![];
 
     for operation in &prog_graph.operators {
         if let TypeA(t_a) = operation.op_type.as_ref().unwrap() {
+            if let Input(input) = t_a.op_a.as_ref().unwrap() {
+                inputs.push(operation.id);
+            } else if let Output(output) = t_a.op_a.as_ref().unwrap() {
+                outputs.push(output.node_id);
+            } 
+            
             if let Broadcast(bc) = t_a.op_a.as_ref().unwrap() {
                 bc.out_stream_idxes.iter().for_each(|idx| {
                     channel_map.insert((operation.id, Some(*idx)), ChannelID::new());
@@ -142,12 +239,8 @@ fn build_from_proto<'a>(
             ))
         }
     }).collect::<Vec<_>>();
-    
-    nodes.iter().for_each(|n| {
-        println!("Node: {:#?}", n);
-    });
 
-    nodes
+    (nodes, inputs, outputs)
 }
 
 fn build_op_type_a(
@@ -214,8 +307,7 @@ fn build_repeat_static(
         RepeatStatic::new(
             input_channel.clone(), 
             repeat_static.repeat as usize,
-            output_channel.clone(),
-            1usize
+            output_channel.clone()
         )
     )
 }
@@ -358,7 +450,7 @@ fn build_enumerate(
     
     Box::new(
         Enumerate::new(
-            input_channel.clone(), 
+            vec![input_channel.clone()], 
             output_channel.clone(), 
             enumerate.rank as usize,
         )
@@ -393,7 +485,14 @@ fn build_op_type_ab(
     channel_map: &mut ChannelMap
 ) -> Box<dyn Node> {
     match type_b.op_ab.as_ref().unwrap() {
-        Map(map) => build_map(&map, type_input_a, type_input_b, id, channel_map),
+        Map(map) => {
+            match map.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
+                ElemElemFn::Concat(concat) => {
+                    build_concat(&concat, id, map.node_id, channel_map)
+                },
+                _ => build_map(&map, type_input_a, type_input_b, id, channel_map)
+            }
+        },
         Accum(accum) => build_accum(&accum, type_input_a, type_input_b, id, channel_map),
         ScanExclusive(scan_exclusive) => build_scan_exclusive(&scan_exclusive, type_input_a, type_input_b, id, channel_map),
         FnBlock(fn_block) => build_fn_block(&fn_block, id, channel_map),
@@ -402,6 +501,17 @@ fn build_op_type_ab(
         FlatPartition(partition) => build_partition(&partition, id, channel_map),
         FlatReassemble(reassemble) => build_reassemble(&reassemble, id, channel_map),
     }
+}
+
+fn build_concat(concat: &Concat, output_id: u64, input_id: u64, channel_map: &mut ChannelMap) -> Box<dyn Node> {
+    let input_channel = channel_map.get(&(input_id, None)).unwrap();
+    let output_channel = channel_map.get(&(output_id, None)).unwrap();
+
+    Box::new(Concatenate::new(
+        vec![*input_channel],
+        *output_channel,
+        concat.axis as usize,
+    ))
 }
 
 fn proto_type_to_hwsim(
@@ -450,12 +560,12 @@ fn build_map(
     Box::new(map_node)
 }
 
-fn gen_typeless_tuple_function(operation: Operation, usize: usize) -> TypelessFunction {
+fn gen_typeless_tuple_function(operation: Operation, usize: usize, n_inputs: usize) -> TypelessFunction {
     TypelessFunction {
         operations: vec!{
             (operation, usize)
         },
-        n_inputs: 2,
+        n_inputs,
         n_outputs: 1,
     }
 }
@@ -464,10 +574,10 @@ macro_rules! make_binary_op {
     ($operation:expr, $vt:expr) => {
         gen_typeless_tuple_function(
             $operation(
-                Box::new(Operation::Variable(0, $vt[0].clone())),
-                Box::new(Operation::Variable(1, $vt[1].clone()))
+                BaseOp::Variable(0, $vt[0].clone()),
+                BaseOp::Variable(1, $vt[1].clone())
             ),
-        0usize)
+        0usize, 2usize)
     };
 }
 
@@ -475,9 +585,9 @@ macro_rules! make_unary_op {
     ($operation:expr, $vt:expr) => {
         gen_typeless_tuple_function(
             $operation(
-                Box::new(Operation::Variable(0, $vt[0].clone()))
+                BaseOp::Variable(0, $vt[0].clone())
             ),
-        0usize)
+        0usize, 1usize)
     };
 }
 
@@ -493,35 +603,37 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
         ElemElemFn::Pow(pow) => {
             let constant = pow.operand.as_ref().unwrap();
             let constant = match constant {
-                graph_proto::pow::Operand::F32(c) => Operation::Constant(Value::Float(*c)),
+                graph_proto::pow::Operand::F32(c) => BaseOp::Constant(Value::Float(*c)),
                 graph_proto::pow::Operand::F64(_) => todo!(),
-                graph_proto::pow::Operand::I32(c) => Operation::Constant(Value::Int(*c)),
+                graph_proto::pow::Operand::I32(c) => BaseOp::Constant(Value::Int(*c)),
                 graph_proto::pow::Operand::I64(c) => todo!(),
             };
             TypelessFunction {
                 operations: vec![
                     (Operation::Pow(
-                        Box::new(Operation::Variable(0, vt[0].clone())),
-                        Box::new(constant)), 0)],
+                        BaseOp::Variable(0, vt[0].clone()),
+                        constant), 0)],
                 n_inputs: 1,
                 n_outputs: 1,
             }
         },
         ElemElemFn::Tanh(_) => make_unary_op!(Operation::Tanh, vt),
-        ElemElemFn::Concat(_) => make_unary_op!(Operation::Concatenate, vt),
+        ElemElemFn::Concat(c) => {
+            panic!("Concat should be handled in build_concat");
+        },
         ElemElemFn::Add(add) => {
             let constant = add.operand.as_ref().unwrap();
             let constant = match constant {
-                graph_proto::add::Operand::F32(c) => Operation::Constant(Value::Float(*c)),
+                graph_proto::add::Operand::F32(c) => BaseOp::Constant(Value::Float(*c)),
                 graph_proto::add::Operand::F64(_) => todo!(),
-                graph_proto::add::Operand::I32(c) => Operation::Constant(Value::Int(*c)),
+                graph_proto::add::Operand::I32(c) => BaseOp::Constant(Value::Int(*c)),
                 graph_proto::add::Operand::I64(_) => todo!(),
             };
             TypelessFunction {
                 operations: vec![
                     (Operation::Add(
-                        Box::new(Operation::Variable(0, vt[0].clone())),
-                        Box::new(constant)), 0)],
+                        BaseOp::Variable(0, vt[0].clone()),
+                        constant), 0)],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -529,16 +641,16 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
         ElemElemFn::Sub(sub) => {
             let constant = sub.operand.as_ref().unwrap();
             let constant = match constant {
-                graph_proto::sub::Operand::F32(c) => Operation::Constant(Value::Float(*c)),
+                graph_proto::sub::Operand::F32(c) => BaseOp::Constant(Value::Float(*c)),
                 graph_proto::sub::Operand::F64(_) => todo!(),
-                graph_proto::sub::Operand::I32(c) => Operation::Constant(Value::Int(*c)),
+                graph_proto::sub::Operand::I32(c) => BaseOp::Constant(Value::Int(*c)),
                 graph_proto::sub::Operand::I64(_) => todo!(),
             };
             TypelessFunction {
                 operations: vec![
                     (Operation::Sub(
-                        Box::new(Operation::Variable(0, vt[0].clone())),
-                        Box::new(constant)), 0)],
+                        BaseOp::Variable(0, vt[0].clone()),
+                        constant), 0)],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -546,16 +658,16 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
         ElemElemFn::Mul(mul) =>  {
             let constant = mul.operand.as_ref().unwrap();
             let constant = match constant {
-                graph_proto::mul::Operand::F32(c) => Operation::Constant(Value::Float(*c)),
+                graph_proto::mul::Operand::F32(c) => BaseOp::Constant(Value::Float(*c)),
                 graph_proto::mul::Operand::F64(_) => todo!(),
-                graph_proto::mul::Operand::I32(c) => Operation::Constant(Value::Int(*c)),
+                graph_proto::mul::Operand::I32(c) => BaseOp::Constant(Value::Int(*c)),
                 graph_proto::mul::Operand::I64(_) => todo!(),
             };
             TypelessFunction {
                 operations: vec![
                     (Operation::Mul(
-                        Box::new(Operation::Variable(0, vt[0].clone())),
-                        Box::new(constant)), 0)],
+                        BaseOp::Variable(0, vt[0].clone()),
+                        constant), 0)],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -563,29 +675,42 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
         ElemElemFn::Div(div) => {
             let constant = div.operand.as_ref().unwrap();
             let constant = match constant {
-                graph_proto::div::Operand::F32(c) => Operation::Constant(Value::Float(*c)),
+                graph_proto::div::Operand::F32(c) => BaseOp::Constant(Value::Float(*c)),
                 graph_proto::div::Operand::F64(_) => todo!(),
-                graph_proto::div::Operand::I32(c) => Operation::Constant(Value::Int(*c)),
+                graph_proto::div::Operand::I32(c) => BaseOp::Constant(Value::Int(*c)),
                 graph_proto::div::Operand::I64(_) => todo!(),
             };
             TypelessFunction {
                 operations: vec![
                     (Operation::Div(
-                        Box::new(Operation::Variable(0, vt[0].clone())),
-                        Box::new(constant)), 0)],
+                        BaseOp::Variable(0, vt[0].clone()),
+                        constant), 0)],
                 n_inputs: 1,
                 n_outputs: 1,
             }
         },
-        ElemElemFn::CausalMask(causal_mask) => {
+        ElemElemFn::CausalMask(_causal_mask) => {
+            // Causal Mask is translated into a predication-based implementation
             TypelessFunction {
                 operations: vec![
-                    (Operation::CausalMask(
-                        Box::new(Operation::Variable(0, vt[0].clone())),
-                        Box::new(Operation::Variable(0, vt[1].clone())),
-                        Box::new(Operation::Variable(0, vt[2].clone())),
-                    ), 0)],
-                n_inputs: 1,
+                    (Operation::Lt(
+                        BaseOp::Variable(1, vt[1].clone()),
+                        BaseOp::Variable(2, vt[2].clone())), 3),
+                    (Operation::Sub(
+                        BaseOp::Constant(Value::Float(1.0)), 
+                        BaseOp::Variable(3, vt[1].clone())), 4),
+                    (Operation::Mul(
+                        BaseOp::Constant(Value::Float(f32::NEG_INFINITY)),
+                        BaseOp::Variable(4, vt[0].clone())), 5),
+                    (Operation::Mul(
+                        BaseOp::Variable(0, vt[0].clone()),
+                        BaseOp::Variable(3, vt[0].clone())), 6),
+                    (Operation::Add(
+                        BaseOp::Variable(5, vt[0].clone()),
+                        BaseOp::Variable(6, vt[0].clone())
+                    ), 0) // .. assume number 0 is the output?
+                    ],
+                n_inputs: 3,
                 n_outputs: 1,
             }
         },
@@ -594,7 +719,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
             TypelessFunction {
                 operations: vec![
                     (Operation::Permute(
-                        Box::new(Operation::Variable(0, vt[0].clone())),
+                        BaseOp::Variable(0, vt[0].clone()),
                         permute), 0)],
                 n_inputs: 1,
                 n_outputs: 1,
@@ -610,9 +735,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
             TypelessFunction {
                 operations: vec![
                     ((Operation::ExpandStatic(
-                        Box::new(
-                            Operation::Variable(0,vt[0].clone())
-                        ), 
+                        BaseOp::Variable(0,vt[0].clone()), 
                         ranks)), 0)],
                 n_inputs: 1,
                 n_outputs: 1,
@@ -623,7 +746,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 operations: vec![
                     (Operation::RepeatStatic(
                         graph::function::RepeatStatic {
-                            op: Box::new(Operation::Variable(0,vt[0].clone())),
+                            op: BaseOp::Variable(0,vt[0].clone()),
                             expand_rank: repeat_static_fn.expand_rank as usize, 
                             expand_size: repeat_static_fn.expand_size as usize }), 0)],
                 n_inputs: 1,
@@ -666,12 +789,12 @@ fn build_accum_function(func: &AccumFunc, vt: &Vec<ValueType>) -> TypelessFuncti
         graph_proto::accum_func::AccumFn::ScaleAdd(accum_scale_add) => {
             TypelessFunction {
                 operations: vec!{
-                    (Operation::ScaleAdd(Box::new(Operation::Variable(0, vt[0].clone())), 
-                    Box::new(Operation::Variable(1, vt[1].clone())), 
-                    Box::new(Operation::Variable(2, vt[2].clone()))
+                    (Operation::ScaleAdd(BaseOp::Variable(0, vt[0].clone()), 
+                    BaseOp::Variable(1, vt[1].clone()), 
+                    BaseOp::Variable(2, vt[2].clone())
                 ), 0)
                 },
-                n_inputs: 3,
+                n_inputs: 2,
                 n_outputs: 1,
             }
         },
@@ -810,59 +933,116 @@ fn build_reassemble(
     ) */
 }
 
-// #[test]
-// fn test_parse_proto() {
-//     let step_graph: StepGraph = {
-//         let file_contents = fs::read("res/gpt2.pb").unwrap();
-//         StepGraph::decode(file_contents.as_slice()).unwrap()
-//     };
-
-//     // print!("STeP Graph{:#?}", step_graph);
-    
-//     let mut channel_map = ChannelMap::new();
-//     let hwsim_graph = build_from_proto(
-//         step_graph,
-//         &mut channel_map
-//     );
-
-
-//     let mut program_builder = ProgramBuilder::default();
-    
-//     run_all_passes(hwsim_graph, &mut program_builder, &mut HashMap::new(), Some("."));
-    
-//     // let cycles = parse_proto(step_graph, config);
-//     // assert!(cycles.is_some());
-//     // println!("Cycles: {}", cycles.unwrap());
-// }
-
-/*
-#[pyfunction]
-fn run_graph(py: Python, proto: String, config: SimConfig) -> Option<u64> {
-    let step_graph: StepGraph = {
-        let file_contents = fs::read(proto).unwrap();
-        StepGraph::decode(file_contents.as_slice()).unwrap()
-    };
-
-    let cycles = parse_proto(step_graph, config);
-
-    match cycles {
-        Some(cycles) => {
-            println!("Cycles: {}", cycles);
-            true
-        }
-        None => {
-            println!("Failed to parse proto");
-            false
-        }
-    };
-    cycles
+fn gen_input_stimulus(
+    program_builder: &mut ProgramBuilder,
+    input_id: &u64,
+    input: Sender<ScalarVec>,
+) {
+    program_builder.add_child(GeneratorContext::new(
+        || {
+            (0..1).map(|_| {
+                ScalarVec::new(
+                    vec![Scalar::StopToken(1)]
+                )
+            })
+        },
+        input,
+    ));
 }
 
-/// A Python module implemented in Rust.
-#[pymodule]
-fn hop(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(run_graph, m)?)?;
-    //    m.add_function(wrap_pyfunction!(run_graph_f64, m)?)?;
-    Ok(())
+#[cfg(test)]
+mod test {
+    use std::{collections::HashMap, fs};
+
+    use dam::{simulation::ProgramBuilder, utility_contexts::PrinterContext};
+    use prost::Message;
+
+    use crate::{hwsim::passes::run_all_passes, proto_driver::proto_headers::graph_proto::StepGraph};
+
+    use super::{build_from_proto, gen_input_stimulus, ChannelMap};
+
+    #[test]
+    
+    fn test_parse_proto() {
+        let step_graph: StepGraph = {
+            let file_contents = fs::read("res/gpt2.pb").unwrap();
+            StepGraph::decode(file_contents.as_slice()).unwrap()
+        };
+    
+    //     // print!("STeP Graph{:#?}", step_graph);
+        
+        let mut channel_idx_to_channel_id = ChannelMap::new();
+        let (hwsim_graph, input_ids, output_ids) = build_from_proto(
+            step_graph,
+            &mut channel_idx_to_channel_id
+        );
+    
+    
+        let mut program_builder = ProgramBuilder::default();
+        
+        let (mut inputs, mut outputs, _channel_map) = 
+                run_all_passes(
+                    hwsim_graph, 
+                    &mut program_builder,
+                    &mut HashMap::new(),
+                    Some(".")
+                );
+    
+        let inputs = input_ids.iter().map(|i_id| {
+            let former_channel_id = channel_idx_to_channel_id.get(&(*i_id, None)).unwrap();
+    
+            (i_id, inputs.remove(former_channel_id).unwrap())
+        }).collect::<HashMap<_, _>>();
+    
+        let outputs = output_ids.iter().map(|o_id| {
+            let former_channel_id = channel_idx_to_channel_id.get(&(*o_id, None)).unwrap();
+    
+            (o_id, outputs.remove(former_channel_id).unwrap())
+        }).collect::<HashMap<_, _>>();
+    
+        // So, now we've got our lowered implementation, all inputs and all outputs. 
+        // Time to attach the input stimuli. 
+        inputs.into_iter().for_each(|(i_id, input)| {
+            gen_input_stimulus(&mut program_builder, i_id, input);
+        });
+    
+        outputs.into_iter().for_each(|(o_id, output)| {
+            program_builder.add_child(PrinterContext::new(output));
+        });
+    
+        let initialized = program_builder.initialize(Default::default()).unwrap();
+        initialized.run(Default::default());
+    }
+    
+    /*
+    #[pyfunction]
+    fn run_graph(py: Python, proto: String, config: SimConfig) -> Option<u64> {
+        let step_graph: StepGraph = {
+            let file_contents = fs::read(proto).unwrap();
+            StepGraph::decode(file_contents.as_slice()).unwrap()
+        };
+    
+        let cycles = parse_proto(step_graph, config);
+    
+        match cycles {
+            Some(cycles) => {
+                println!("Cycles: {}", cycles);
+                true
+            }
+            None => {
+                println!("Failed to parse proto");
+                false
+            }
+        };
+        cycles
+    }
+    
+    /// A Python module implemented in Rust.
+    #[pymodule]
+    fn hop(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(run_graph, m)?)?;
+        //    m.add_function(wrap_pyfunction!(run_graph_f64, m)?)?;
+        Ok(())
+    }
+     */
 }
- */

@@ -214,7 +214,7 @@ impl DotGenerator {
     }
 
     pub fn to_string(&self) -> String {
-        let mut graph = String::from("digraph G {\n");
+        let mut graph = String::from("digraph G {\n\tnode [shape=box];\n");
         self.emit_nodes(&mut graph);
         self.emit_edges(&mut graph);
         self.emit_table(&mut graph);

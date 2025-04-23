@@ -17,9 +17,9 @@ pub enum ALUInput {
 #[derive(PartialEq, Eq, Hash, Copy, Clone, Debug)]
 #[allow(non_camel_case_types)]
 pub enum ALUOp {
-    ADD_I32, SUB_I32, MUL_I32, DIV_I32, EXP_I32, MAX_I32, MIN_I32, POW_I32, COS_I32, SIN_I32, LEQ_I32, MODULO_I32, NEGATE_I32,
-    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, EXP_FP32, MAX_FP32, MIN_FP32, POW_FP32, COS_FP32, SIN_FP32, LEQ_FP32, MODULO_FP32, NEGATE_FP32,
-    ID, SQUARE_FP32, SQUARE_I32, TANH_FP32, TANH_I32,
+    ADD_I32, SUB_I32, MUL_I32, DIV_I32, LT_I32, EXP_I32, MAX_I32, MIN_I32, POW_I32, COS_I32, SIN_I32, LEQ_I32, MODULO_I32, NEGATE_I32,
+    ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, LT_FP32, EXP_FP32, MAX_FP32, MIN_FP32, POW_FP32, COS_FP32, SIN_FP32, LEQ_FP32, MODULO_FP32, NEGATE_FP32,
+    ID, SQUARE_FP32, SQUARE_I32, TANH_FP32, TANH_I32, SCALE_ADD_I32, SCALE_ADD_FP32
 }
 
 #[allow(non_camel_case_types)]
@@ -28,30 +28,99 @@ pub enum StageHwOp {
     MAP(ALUOp),
     ACCUMULATE(ALUOp), 
     BROADCAST,
-    REPEAT_N, 
+    CONCAT,
+    ENUMERATE,
+    FLATTEN,
+    FLATMAP,
+    REPEAT_N,
     REPEAT_REF,
+    REPEAT_STATIC,
     RESHAPE, 
     REASSEMBLE,
+    PARALLELIZE,
     PARTITION,
     PROMOTE,
-    FLATTEN,
-    FLATMAP
+    SCAN(ALUOp),
 }
 
 #[derive(Clone, Debug)]
 #[allow(non_camel_case_types)]
 pub enum StageRtOp {
     MAP(ALUOp, Vec<ALUInput>, usize),
-    Accumulate(ALUOp, Vec<ALUInput>, usize, usize),
-    BROADCAST(usize, usize, usize),
+    ACCUMULATE(ALUOp, Vec<ALUInput>, usize, usize),
+    BROADCAST(usize, Vec<usize>),
+    CONCAT(usize, usize, usize, usize),
+    ENUMERATE(usize, Vec<usize>, usize),
+    FLATTEN(usize, usize, Vec<usize>),
+    FLATMAP(usize, usize, usize),
     REPEAT_N(usize, usize, usize),
     REPEAT_REF(usize, usize, usize),
+    REPEAT_STATIC(usize, usize, usize),
     RESHAPE(usize, usize, Vec<usize>, Vec<usize>, Option<PCUData>), 
     REASSEMBLE(Vec<usize>, usize, usize),
+    PARALLELIZE(usize, Vec<usize>, usize),
     PARTITION(usize, usize, Vec<usize>),
     PROMOTE(usize, usize, usize),
-    FLATTEN(usize, usize, Vec<usize>),
-    FLATMAP(usize, usize, usize)
+    SCAN(ALUOp, Vec<ALUInput>, usize, Option<PCUData>, usize)
+}
+
+impl StageRtOp {
+    pub fn get_reads(&self) -> Vec<usize> {
+        match self {
+            StageRtOp::MAP(_, inputs, _) => inputs.iter().filter_map(|input| match input {
+                ALUInput::PREV(idx) => Some(*idx),
+                ALUInput::PREV_BELOW(idx) => Some(*idx),
+                ALUInput::NEXT(idx) => Some(*idx),
+                ALUInput::CONSTANT(_) => None,
+            }).collect(),
+            StageRtOp::ACCUMULATE(_, inputs, _, _) => inputs.iter().filter_map(|input| match input {
+                ALUInput::PREV(idx) => Some(*idx),
+                ALUInput::PREV_BELOW(idx) => Some(*idx),
+                ALUInput::NEXT(idx) => Some(*idx),
+                ALUInput::CONSTANT(_) => None,
+            }).collect(),
+            StageRtOp::BROADCAST(input, _) => vec![*input],
+            StageRtOp::CONCAT(input1, input2, _, _) => vec![*input1, *input2],
+            StageRtOp::ENUMERATE(input, _, _) => vec![*input],
+            StageRtOp::FLATTEN(input, _, _) => vec![*input],
+            StageRtOp::FLATMAP(input, _, _) => vec![*input],
+            StageRtOp::REPEAT_N(input, count, _) => vec![*input, *count],
+            StageRtOp::REPEAT_REF(input, ref_, _) => vec![*input, *ref_],
+            StageRtOp::REPEAT_STATIC(input, _, _) => vec![*input],
+            StageRtOp::RESHAPE(input, _, _, _, _) => vec![*input],
+            StageRtOp::REASSEMBLE(inputs, _, _) => inputs.clone(),
+            StageRtOp::PARALLELIZE(input, _, _) => vec![*input],
+            StageRtOp::PARTITION(input, _, _) => vec![*input],
+            StageRtOp::PROMOTE(input, _, _) => vec![*input],
+            StageRtOp::SCAN(_, inputs, _, _, _) => inputs.iter().filter_map(|input| match input {
+                ALUInput::PREV(idx) => Some(*idx),
+                ALUInput::PREV_BELOW(idx) => Some(*idx),
+                ALUInput::NEXT(idx) => Some(*idx),
+                ALUInput::CONSTANT(_) => None,
+            }).collect(),
+        }   
+    }
+
+    pub fn get_writes(&self) -> Vec<usize> {
+        match self {
+            StageRtOp::MAP(_, _, output) => vec![*output],
+            StageRtOp::ACCUMULATE(_, _, output, _) => vec![*output],
+            StageRtOp::BROADCAST(_, outputs) => outputs.clone(),
+            StageRtOp::CONCAT(_, _, output, _) => vec![*output],
+            StageRtOp::ENUMERATE(_, outputs, _) => outputs.clone(),
+            StageRtOp::FLATTEN(_, output, _) => vec![*output],
+            StageRtOp::FLATMAP(_, output, _) => vec![*output],
+            StageRtOp::REPEAT_N(_, _, output) => vec![*output],
+            StageRtOp::REPEAT_REF(_, _, output) => vec![*output],
+            StageRtOp::REPEAT_STATIC(_, output, _) => vec![*output],
+            StageRtOp::RESHAPE(_, output, _, _, _) => vec![*output],
+            StageRtOp::REASSEMBLE(_, output, _) => vec![*output],
+            StageRtOp::PARALLELIZE(_, output, _) => output.clone(),
+            StageRtOp::PARTITION(_, output, _) => vec![*output],
+            StageRtOp::PROMOTE(_, output, _) => vec![*output],
+            StageRtOp::SCAN(_, _, output, _, _) => vec![*output],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +140,7 @@ impl ALUOp {
             Self::SUB_I32 => 1,
             Self::MUL_I32 => 2,
             Self::DIV_I32 => 4,
+            Self::LT_I32 => 3,
             Self::MAX_I32 => 1,
             Self::MIN_I32 => 1,
             Self::EXP_I32 => 8,
@@ -84,6 +154,7 @@ impl ALUOp {
             Self::SUB_FP32 => 2,
             Self::MUL_FP32 => 3,
             Self::DIV_FP32 => 5,
+            Self::LT_FP32 => 3,
             Self::MAX_FP32 => 2,
             Self::MIN_FP32 => 2,
             Self::EXP_FP32 => 8,
@@ -97,11 +168,13 @@ impl ALUOp {
             Self::SQUARE_FP32 => 3,
             Self::SQUARE_I32 => 2,
             Self::TANH_FP32 => 6,
-            Self::TANH_I32 => 5
+            Self::TANH_I32 => 5,
+            Self::SCALE_ADD_I32 => todo!(),
+            Self::SCALE_ADD_FP32 => todo!(),
         }
     }
 
-    pub fn apply_simd(&self, values: Vec<Vec<Scalar>>) -> Vec<Scalar> {
+    pub fn apply_simd(&self, values: Vec<Vec<Scalar>>) -> Result<Vec<Scalar>, ()> {
         // Assert that all inner dimensions are equal: s
         let inner_dim = values[0].len();
         assert!(values.iter().all(|v| v.len() == inner_dim), "Inner dimensions of SIMD values are not equal.");
@@ -110,13 +183,13 @@ impl ALUOp {
         let mut result = Vec::with_capacity(inner_dim);
         for i in 0..inner_dim {
             let element: Vec<_> = values.iter().map(|v| &v[i]).collect();
-            result.push(self.apply(&element));
+            result.push(self.apply(&element)?);
         }
-        result
+        Ok(result)
     }
 
-    pub fn apply(&self, values: &[&Scalar]) -> Scalar {
-        match (self, &values[..]) {
+    pub fn apply(&self, values: &[&Scalar]) -> Result<Scalar, ()> {
+        let res = match (self, &values[..]) {
             (Self::ADD_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x + y),
             (Self::SUB_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x - y),
             (Self::MUL_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x * y),
@@ -149,9 +222,10 @@ impl ALUOp {
             (Self::TANH_FP32, &[Scalar::FP32(x)]) => Scalar::FP32(x.tanh()),
             (Self::TANH_I32, &[Scalar::I32(x)]) => Scalar::FP32((*x as f32).tanh()),
             _ => {
-                panic!("Unsupported arithmetic operation! Operation: {:?} {:?}", self, values)
+                return Err(());
             }
-        }
+        };
+        return Ok(res);
     }
 
     pub fn is_floating_point_op(&self) -> bool {
@@ -173,7 +247,7 @@ mod tests {
         let v1 = Scalar::I32(5);
         let v2 = Scalar::I32(10);
         let r = op.apply(&vec![&v1, &v2]);
-        if let Scalar::I32(x) = r {
+        if let Scalar::I32(x) = r.unwrap() {
             assert_eq!(x, 15, "Failed addition.")
         } else {
             assert!(false, "Wrong resulting type.")

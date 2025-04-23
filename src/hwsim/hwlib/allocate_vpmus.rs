@@ -7,6 +7,7 @@ use crate::hwsim::hwlib::pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_TOKEN_OUT
 // A 2D grid to store channels by position
 struct ChannelGrid<T> {
     // Grid dimensions
+    #[allow(dead_code)] // could be useful in the future
     rows: usize,
     cols: usize,
     // Flat vector to store channels
