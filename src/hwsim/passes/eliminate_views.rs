@@ -7,7 +7,6 @@
 
 use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
-use itertools::Itertools;
 
 use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::{EdgeID, Node, NodeID}};
 

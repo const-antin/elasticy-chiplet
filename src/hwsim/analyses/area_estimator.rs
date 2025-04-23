@@ -28,6 +28,7 @@ fn estimate_op_area(op: &StageHwOp) -> f64 {
         StageHwOp::MAP(aluop) => estimate_alu_op_area(aluop),
         StageHwOp::ACCUMULATE(aluop) => estimate_alu_op_area(aluop),
         StageHwOp::CONCAT => 2.0,
+        StageHwOp::ENUMERATE => 2.0,
         StageHwOp::FLATTEN => 2.0,
         StageHwOp::FLATMAP => 2.0,
         StageHwOp::BROADCAST => 2.0,

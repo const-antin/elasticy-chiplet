@@ -18,10 +18,10 @@
  *              program yet, so it does not support those.         
  */
 
-use std::{collections::{HashMap, HashSet}, hash::Hash};
+use std::collections::HashMap;
 
 use dam::channel::ChannelID;
-use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::{Node, NodeID}};
+use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::Node};
 
 pub struct EliminateZips {
     id_map: HashMap<ChannelID, Vec<ChannelID>>,
@@ -88,8 +88,6 @@ impl EliminateZips {
         }).collect::<HashMap<_, _>>();
 
         first_enumerates.iter().for_each(|f| {
-            println!("Loop start with enumerate node: {:?}", f.get_id());
-
             let mut index_outputs = vec![f.get_outputs()[0]];
 
             let mut queue = input_channel_to_node.get(&&index_outputs[0]).into_iter().cloned().collect::<Vec<_>>();
@@ -99,8 +97,6 @@ impl EliminateZips {
 
                 if let Some(enumerate) = node.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::Enumerate>() {
                     // We're in the middle of the chain.
-                    println!("Found enumerate node: {:?}", enumerate);
-
                     // Unhook one of the inputs
                     enumerate.inputs.remove(0);
 

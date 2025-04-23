@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use dam::channel::{ChannelID, Receiver, Sender};
 use dam::simulation::ProgramBuilder;
-use crate::hwsim::graph::function::{Operation, Value, ValueType};
+use crate::hwsim::graph::function::{BaseOp, Operation, Value, ValueType};
 use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
 
@@ -31,51 +31,51 @@ fn get_fold_op(
 ) -> ALUOp {
     match fold_op {
         Operation::Add(input, _) => {
-                        match input.as_ref() {
-                            Operation::Variable(_, ValueType::Int) => ALUOp::ADD_I32,
-                            Operation::Variable(_, ValueType::Float) => ALUOp::ADD_FP32,
-                            _ => panic!("We don't support this operation yet")
-                        }
+                match input {
+                    BaseOp::Variable(_, ValueType::Int) => ALUOp::ADD_I32,
+                    BaseOp::Variable(_, ValueType::Float) => ALUOp::ADD_FP32,
+                    _ => panic!("We don't support this operation yet")
+                }
             },
         Operation::Mul(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::MUL_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::MUL_FP32,
+                match input {
+                    BaseOp::Variable(_, ValueType::Int) => ALUOp::MUL_I32,
+                    BaseOp::Variable(_, ValueType::Float) => ALUOp::MUL_FP32,
                     _ => panic!("We don't support this operation yet")
                 }
             },
         Operation::Sub(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::SUB_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::SUB_FP32,
+                match input {
+                    BaseOp::Variable(_, ValueType::Int) => ALUOp::SUB_I32,
+                    BaseOp::Variable(_, ValueType::Float) => ALUOp::SUB_FP32,
                     _ => panic!("We don't support this operation yet")
                 }
             },
         Operation::Div(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::DIV_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::DIV_FP32,
+                match input {
+                    BaseOp::Variable(_, ValueType::Int) => ALUOp::DIV_I32,
+                    BaseOp::Variable(_, ValueType::Float) => ALUOp::DIV_FP32,
                     _ => panic!("We don't support this operation yet")
                 }
             },
         Operation::Max(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::MAX_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::MAX_FP32,
+                match input {
+                    BaseOp::Variable(_, ValueType::Int) => ALUOp::MAX_I32,
+                    BaseOp::Variable(_, ValueType::Float) => ALUOp::MAX_FP32,
                     _ => panic!("We don't support this operation yet")
                 }
             },
         Operation::Min(input, _) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::MIN_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::MIN_FP32,
+                match input {
+                    BaseOp::Variable(_, ValueType::Int) => ALUOp::MIN_I32,
+                    BaseOp::Variable(_, ValueType::Float) => ALUOp::MIN_FP32,
                     _ => panic!("We don't support this operation yet")
                 }
             },
         Operation::Exp(input) => {
-                match input.as_ref() {
-                    Operation::Variable(_, ValueType::Int) => ALUOp::EXP_I32,
-                    Operation::Variable(_, ValueType::Float) => ALUOp::EXP_FP32,
+                match input {
+                    BaseOp::Variable(_, ValueType::Int) => ALUOp::EXP_I32,
+                    BaseOp::Variable(_, ValueType::Float) => ALUOp::EXP_FP32,
                     _ => panic!("We don't support this operation yet")
                 }
             },
@@ -83,9 +83,9 @@ fn get_fold_op(
                 ALUOp::ID
             },
         Operation::ScaleAdd(operation, _operation1, _operation2) => {
-            match operation.as_ref() { // TODO: This is probably trash...
-                Operation::Variable(_, ValueType::Int) => ALUOp::SCALE_ADD_I32,
-                Operation::Variable(_, ValueType::Float) => ALUOp::SCALE_ADD_FP32,
+            match operation { // TODO: This is probably trash...
+                BaseOp::Variable(_, ValueType::Int) => ALUOp::SCALE_ADD_I32,
+                BaseOp::Variable(_, ValueType::Float) => ALUOp::SCALE_ADD_FP32,
                 _ => panic!("We don't support this operation yet")
                 }
             },
@@ -169,8 +169,8 @@ impl NodeVisitor for Lowered {
                 supported_ops: HashSet::from([StageHwOp::CONCAT])
             }],
             num_simd_lanes: 1,
-            num_register_sets: 1,
-            num_vector_input_ports: 1,
+            num_register_sets: 2,
+            num_vector_input_ports: 2,
             num_vector_outputs: 1,
         };
 
@@ -197,7 +197,7 @@ impl NodeVisitor for Lowered {
         let hw_pcu = pcu::HwConfig {
             stage_configs: vec![
                 StageHwConfig {
-                    supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::ADD_I32), StageHwOp::MAP(ALUOp::MUL_I32)])
+                    supported_ops: HashSet::from([StageHwOp::ENUMERATE])
                 }],
             num_simd_lanes: 1,
             num_register_sets: 2,
@@ -208,11 +208,8 @@ impl NodeVisitor for Lowered {
         let rt_pcu = pcu::RtConfig {
             stage_configs: vec![
                 StageRtConfig { 
-                    op: StageRtOp::MAP(ALUOp::ADD_I32, 
-                    vec![ALUInput::CONSTANT(Scalar::I32(1)),
-                    ALUInput::PREV(1)],
-                    1
-                )}],
+                    op: StageRtOp::ENUMERATE(0, vec![0, 1], node.size)
+                }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0, 1])
         };
@@ -282,7 +279,7 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_map(&mut self, node: &Map) {
-        // TODO: Handle this properly...
+        // println!("Building Map for node {}: {:#?}", node.id, node.func);
 
         node.inputs.iter().for_each(|i| {
             assert!(self.simd_map.get(i).unwrap_or(&1) == self.simd_map.get(&node.output).unwrap_or(&1), "Map step input and output must have same SIMD");
@@ -291,111 +288,94 @@ impl NodeVisitor for Lowered {
         // Destination of the Map node
         let function = node.func.clone();
 
+        assert_eq!(node.inputs.len(), function.n_inputs, "Error at node_id {}: #Map Inputs ({}) and #Function Inputs ({}) must match", node.get_id(), node.inputs.len(), function.n_inputs);
         assert_eq!(function.n_outputs, 1);
-        
-        struct RegisterAllocator {
-            allocated_registers: usize
-        }
 
-        impl RegisterAllocator {
-            fn aquire_register(&mut self) -> usize {
-                let new_id = self.allocated_registers;
-                self.allocated_registers += 1;
-                new_id
-            }
-        }
+        macro_rules! handle_op {
+            ($ops:expr, $impl_int:expr, $impl_fp:expr, $target:expr) => {
+                {
+                    let mut is_float = false;
 
-        fn build_aluops(op: Operation, aluops: &mut Vec<(ALUOp, Vec<usize>, usize)>, allocator: &mut RegisterAllocator) -> (ValueType, usize) {
-            macro_rules! handle_op {
-                ($inputs:expr, $int_op:expr, $float_op:expr) => {
-                    {
-                        let input_registers = $inputs.iter()
-                            .map(|input| build_aluops(*input.clone(), aluops, allocator))
-                            .collect::<Vec<_>>();
-
-                        let out = allocator.aquire_register();
-
-                        let value_type = input_registers.iter()
-                            .map(|(t, _)| t)
-                            .fold(None, |acc, &t| match acc {
-                                None => Some(t),
-                                Some(prev) if prev == t => Some(t),
-                                _ => panic!("Mismatched input types for operation"),
-                            })
-                            .expect("No inputs provided");
-
-                        match value_type {
-                            ValueType::Int => {
-                                aluops.push(($int_op, input_registers.iter().map(|(_, r)| *r).collect(), out));
-                                (ValueType::Int, out)
+                    let inputs = $ops.iter().map(|i| {
+                        match i {
+                            BaseOp::Variable(i, ValueType::Int) => {
+                                is_float = false;
+                                ALUInput::PREV(*i)
                             },
-                            ValueType::Float => {
-                                aluops.push(($float_op, input_registers.iter().map(|(_, r)| *r).collect(), out));
-                                (ValueType::Float, out)
+                            BaseOp::Variable(i, ValueType::Float) => {
+                                is_float = true;
+                                ALUInput::PREV(*i)
                             },
-                            _ => panic!("We don't support this operation yet"),
+                            BaseOp::Constant(Value::UInt(_)) => {
+                                is_float = false;
+                                panic!("Not supported yet");
+                            },
+                            BaseOp::Constant(Value::Int(x)) => {
+                                is_float = false;
+                                ALUInput::CONSTANT(Scalar::I32(*x))
+                            },
+                            BaseOp::Constant(Value::Float(x)) => {
+                                is_float = true;
+                                ALUInput::CONSTANT(Scalar::FP32(*x))
+                            },
+                            _ => {
+                                panic!("Not {:#?} supported yet", i);
+                            }
                         }
-                    }
-                };
-            }
+                    }).collect::<Vec<_>>();
 
+                    if is_float {
+                        return ($impl_fp, inputs, *$target)
+                    } else {
+                        return ($impl_int, inputs, *$target)
+                    };
+                }
+            }
+        }
+
+        let aluops: Vec<(ALUOp, Vec<ALUInput>, usize)> = function.operations.iter().map(|(op, target)| {
             match op {
-                Operation::Add(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::ADD_I32, ALUOp::ADD_FP32) }
-                Operation::Sub(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::SUB_I32, ALUOp::SUB_FP32) }
-                Operation::Mul(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::MUL_I32, ALUOp::MUL_FP32) }
-                Operation::Div(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::DIV_I32, ALUOp::DIV_FP32) }
-                Operation::Lt(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::LT_I32, ALUOp::LT_FP32) }
-                Operation::Max(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::MAX_I32, ALUOp::MAX_FP32) }
-                Operation::Min(i1, i2) => { handle_op!(vec![i1, i2], ALUOp::MIN_I32, ALUOp::MIN_FP32) }
-                Operation::Exp(i1) => { handle_op!(vec![i1], ALUOp::EXP_I32, ALUOp::EXP_FP32) }
-                Operation::Identity(i1) => { handle_op!(vec![i1], ALUOp::ID, ALUOp::ID) }
-                Operation::Constant(value) => {
-                                match value {
-                                    Value::Int(_) => (ValueType::Int, allocator.aquire_register()),
-                                    Value::Float(_) => (ValueType::Float, allocator.aquire_register()),
-                                    _ => panic!("We don't support this operation yet")
-                                }
-                            },
-                Operation::Variable(v, value_type) => {(value_type, v)},
-                Operation::Square(operation) => { handle_op!(vec![operation], ALUOp::SQUARE_I32, ALUOp::SQUARE_FP32) }
-                Operation::Pow(operation, operation1) => { handle_op!(vec![operation, operation1], ALUOp::POW_I32, ALUOp::POW_FP32) }
-                Operation::Tanh(operation) => { handle_op!(vec![operation], ALUOp::TANH_I32, ALUOp::TANH_FP32) },
-                Operation::ScaleAdd(_operation, _operation1, _operation2) => todo!(),
-                Operation::RepeatStatic(_) => panic!("This node should have been eliminated."),
-                Operation::ExpandStatic(_, _) => panic!("This node should have been eliminated."),
-                Operation::Permute(_, _) => panic!("This node should have been eliminated."),
+                Operation::Add(base_op1, base_op2) => handle_op!([base_op1, base_op2], ALUOp::ADD_I32, ALUOp::ADD_FP32, target),
+                Operation::Sub(base_op1, base_op2) => handle_op!([base_op1, base_op2], ALUOp::SUB_I32, ALUOp::SUB_FP32, target),
+                Operation::Mul(base_op1, base_op2) => handle_op!([base_op1, base_op2], ALUOp::MUL_I32, ALUOp::MUL_FP32, target),
+                Operation::Div(base_op1, base_op2) => handle_op!([base_op1, base_op2], ALUOp::DIV_I32, ALUOp::DIV_FP32, target),
+                Operation::Max(base_op1, base_op2) => handle_op!([base_op1, base_op2], ALUOp::MAX_I32, ALUOp::MAX_FP32, target),
+                Operation::Min(base_op1, base_op2) => handle_op!([base_op1, base_op2], ALUOp::MIN_I32, ALUOp::MIN_FP32, target),
+                Operation::Lt(base_op1, base_op2) =>  handle_op!([base_op1, base_op2], ALUOp::LT_I32, ALUOp::LT_FP32, target),
+                Operation::ScaleAdd(base_op1, base_op2, base_op3) => handle_op!([base_op1, base_op2, base_op3], ALUOp::SCALE_ADD_I32, ALUOp::SCALE_ADD_FP32, target),
+                Operation::Exp(base_op) => handle_op!([base_op], ALUOp::EXP_I32, ALUOp::EXP_FP32, target),
+                Operation::Square(base_op) => handle_op!([base_op], ALUOp::SQUARE_I32, ALUOp::SQUARE_FP32, target),
+                Operation::Pow(base_op, base_op1) => handle_op!([base_op1, base_op], ALUOp::POW_I32, ALUOp::POW_FP32, target),
+                Operation::Tanh(base_op) => handle_op!([base_op], ALUOp::TANH_I32, ALUOp::TANH_FP32, target),
+                Operation::Identity(base_op) => handle_op!([base_op], ALUOp::ID, ALUOp::ID, target),
 
+                Operation::RepeatStatic(base_op) => todo!(),
+                Operation::ExpandStatic(base_op, hash_map) => todo!(),
+                Operation::Permute(base_op, items) => todo!(),
             }
-        }
+        }).collect::<Vec<_>>();
 
-        let mut aluops = Vec::new();
-        let mut allocator = RegisterAllocator { allocated_registers: function.n_inputs };
+        // Either we need no_inputs registers, or even more. Then, build registers up to the highest used index for storing.
+        let num_register_sets = function.operations.iter().map(|op| op.1+1 /* because we're using lengths, not indexes */).chain(std::iter::once(function.n_inputs)).max().unwrap();
 
-        let _ = build_aluops(node.func.operations[0].0.clone(), &mut aluops, &mut allocator);
-
-        // Set output register of last map operation to 0
-        if let Some(last) = aluops.last_mut() {
-            last.2 = 0;
-        }
-
-        let hw_ops = aluops.iter().map(|(op, _input, _out)| StageHwOp::MAP(*op)).collect::<HashSet<_>>();
         let hw_pcu = pcu::HwConfig {
-            stage_configs: vec![
-                StageHwConfig {
-                    supported_ops: hw_ops
-                }],
+            stage_configs: aluops.iter().map(|(op, _, _)| StageHwConfig{ supported_ops: HashSet::from([StageHwOp::MAP(*op)])}).collect(),
             num_simd_lanes: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
-            num_register_sets: allocator.allocated_registers,
-            num_vector_input_ports: function.n_inputs,
-            num_vector_outputs: function.n_outputs
+            num_register_sets,
+            num_vector_input_ports: node.inputs.len(),
+            num_vector_outputs: 1,
         };
 
-        let ops = aluops.iter().map(|(op, input, out)| StageRtConfig{ op: StageRtOp::MAP(*op, input.iter().map(|i| ALUInput::PREV(*i)).collect(), *out) }).collect();
         let rt_pcu = pcu::RtConfig {
-            stage_configs: ops,
-            dequeue_from_inputs: (0..function.n_inputs).collect::<HashSet<_>>(),
+            stage_configs: aluops.into_iter().map(|(op, inputs, target)| StageRtConfig {
+                op: StageRtOp::MAP(op, inputs, target)
+            }).collect(),
+            dequeue_from_inputs: (0..node.inputs.len()).collect(),
             enqueue_to_outputs: HashSet::from([0])
         };
+
+        // println!("HW Config: {:#?}", hw_pcu);
+        // println!("RT Config: {:#?}", rt_pcu);
 
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
@@ -414,7 +394,7 @@ impl NodeVisitor for Lowered {
                 supported_ops: HashSet::from([StageHwOp::PARALLELIZE])
             }],
             num_simd_lanes: 1,
-            num_register_sets: 1,
+            num_register_sets: node.par_factor,
             num_vector_input_ports: 1,
             num_vector_outputs: node.par_factor,
         };
@@ -425,7 +405,7 @@ impl NodeVisitor for Lowered {
                 op: StageRtOp::PARALLELIZE(0, (0..node.par_factor).collect::<Vec<_>>(), node.parallelized_dim)
             }],
             dequeue_from_inputs: HashSet::from([0]),
-            enqueue_to_outputs: HashSet::from([0])
+            enqueue_to_outputs: (0..node.par_factor).collect::<HashSet<_>>(),
         };
 
         let input = self.receivers.remove(&node.input).unwrap();
@@ -499,9 +479,9 @@ impl NodeVisitor for Lowered {
         assert_eq!(*self.simd_map.get(&node.input).unwrap_or(&1), 1, "RepeatRef input must have SIMD 1");
 
         let hw_config = pcu::HwConfig {
-            stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_N]) }],
+            stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_REF]) }],
             num_simd_lanes: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
-            num_register_sets: 1,
+            num_register_sets: 2,
             num_vector_input_ports: 2,
             num_vector_outputs: 1,
         };
@@ -631,13 +611,13 @@ impl NodeVisitor for Lowered {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig{ supported_ops: HashSet::from([StageHwOp::BROADCAST])}],
             num_simd_lanes: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
-            num_register_sets: 1,
+            num_register_sets: node.outputs.len(),
             num_vector_input_ports: 1,
             num_vector_outputs: node.outputs.len(),
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig{ op: StageRtOp::BROADCAST(0, 0, 1) }],
+            stage_configs: vec![StageRtConfig{ op: StageRtOp::BROADCAST(0, (0..node.outputs.len()).collect()) }],
             dequeue_from_inputs: vec![0].into_iter().collect(),
             enqueue_to_outputs: (0..node.outputs.len()).collect(),
         };
@@ -688,7 +668,6 @@ impl Lowered {
         };
 
         nodes.iter().for_each(|n| {
-            println!("Lowering node: {:?}", n);
             n.accept(&mut lowered)
         });
 

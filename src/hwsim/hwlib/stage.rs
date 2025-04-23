@@ -28,6 +28,7 @@ pub enum StageHwOp {
     ACCUMULATE(ALUOp), 
     BROADCAST,
     CONCAT,
+    ENUMERATE,
     FLATTEN,
     FLATMAP,
     REPEAT_N,
@@ -46,8 +47,9 @@ pub enum StageHwOp {
 pub enum StageRtOp {
     MAP(ALUOp, Vec<ALUInput>, usize),
     ACCUMULATE(ALUOp, Vec<ALUInput>, usize, usize),
-    BROADCAST(usize, usize, usize),
+    BROADCAST(usize, Vec<usize>),
     CONCAT(usize, usize, usize, usize),
+    ENUMERATE(usize, Vec<usize>, usize),
     FLATTEN(usize, usize, Vec<usize>),
     FLATMAP(usize, usize, usize),
     REPEAT_N(usize, usize, usize),
@@ -59,6 +61,65 @@ pub enum StageRtOp {
     PARTITION(usize, usize, Vec<usize>),
     PROMOTE(usize, usize, usize),
     SCAN(ALUOp, Vec<ALUInput>, usize, Option<PCUData>, usize)
+}
+
+impl StageRtOp {
+    pub fn get_reads(&self) -> Vec<usize> {
+        match self {
+            StageRtOp::MAP(_, inputs, _) => inputs.iter().filter_map(|input| match input {
+                ALUInput::PREV(idx) => Some(*idx),
+                ALUInput::PREV_BELOW(idx) => Some(*idx),
+                ALUInput::NEXT(idx) => Some(*idx),
+                ALUInput::CONSTANT(_) => None,
+            }).collect(),
+            StageRtOp::ACCUMULATE(_, inputs, _, _) => inputs.iter().filter_map(|input| match input {
+                ALUInput::PREV(idx) => Some(*idx),
+                ALUInput::PREV_BELOW(idx) => Some(*idx),
+                ALUInput::NEXT(idx) => Some(*idx),
+                ALUInput::CONSTANT(_) => None,
+            }).collect(),
+            StageRtOp::BROADCAST(input, _) => vec![*input],
+            StageRtOp::CONCAT(input1, input2, _, _) => vec![*input1, *input2],
+            StageRtOp::ENUMERATE(input, _, _) => vec![*input],
+            StageRtOp::FLATTEN(input, _, _) => vec![*input],
+            StageRtOp::FLATMAP(input, _, _) => vec![*input],
+            StageRtOp::REPEAT_N(input, count, _) => vec![*input, *count],
+            StageRtOp::REPEAT_REF(input, ref_, _) => vec![*input, *ref_],
+            StageRtOp::REPEAT_STATIC(input, _, _) => vec![*input],
+            StageRtOp::RESHAPE(input, _, _, _, _) => vec![*input],
+            StageRtOp::REASSEMBLE(inputs, _, _) => inputs.clone(),
+            StageRtOp::PARALLELIZE(input, _, _) => vec![*input],
+            StageRtOp::PARTITION(input, _, _) => vec![*input],
+            StageRtOp::PROMOTE(input, _, _) => vec![*input],
+            StageRtOp::SCAN(_, inputs, _, _, _) => inputs.iter().filter_map(|input| match input {
+                ALUInput::PREV(idx) => Some(*idx),
+                ALUInput::PREV_BELOW(idx) => Some(*idx),
+                ALUInput::NEXT(idx) => Some(*idx),
+                ALUInput::CONSTANT(_) => None,
+            }).collect(),
+        }   
+    }
+
+    pub fn get_writes(&self) -> Vec<usize> {
+        match self {
+            StageRtOp::MAP(_, _, output) => vec![*output],
+            StageRtOp::ACCUMULATE(_, _, output, _) => vec![*output],
+            StageRtOp::BROADCAST(_, outputs) => outputs.clone(),
+            StageRtOp::CONCAT(_, _, output, _) => vec![*output],
+            StageRtOp::ENUMERATE(_, outputs, _) => outputs.clone(),
+            StageRtOp::FLATTEN(_, output, _) => vec![*output],
+            StageRtOp::FLATMAP(_, output, _) => vec![*output],
+            StageRtOp::REPEAT_N(_, _, output) => vec![*output],
+            StageRtOp::REPEAT_REF(_, _, output) => vec![*output],
+            StageRtOp::REPEAT_STATIC(_, output, _) => vec![*output],
+            StageRtOp::RESHAPE(_, output, _, _, _) => vec![*output],
+            StageRtOp::REASSEMBLE(_, output, _) => vec![*output],
+            StageRtOp::PARALLELIZE(_, output, _) => output.clone(),
+            StageRtOp::PARTITION(_, output, _) => vec![*output],
+            StageRtOp::PROMOTE(_, output, _) => vec![*output],
+            StageRtOp::SCAN(_, _, output, _, _) => vec![*output],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -102,7 +163,7 @@ impl ALUOp {
         }
     }
 
-    pub fn apply_simd(&self, values: Vec<Vec<Scalar>>) -> Vec<Scalar> {
+    pub fn apply_simd(&self, values: Vec<Vec<Scalar>>) -> Result<Vec<Scalar>, ()> {
         // Assert that all inner dimensions are equal: s
         let inner_dim = values[0].len();
         assert!(values.iter().all(|v| v.len() == inner_dim), "Inner dimensions of SIMD values are not equal.");
@@ -111,13 +172,13 @@ impl ALUOp {
         let mut result = Vec::with_capacity(inner_dim);
         for i in 0..inner_dim {
             let element: Vec<_> = values.iter().map(|v| &v[i]).collect();
-            result.push(self.apply(&element));
+            result.push(self.apply(&element)?);
         }
-        result
+        Ok(result)
     }
 
-    pub fn apply(&self, values: &[&Scalar]) -> Scalar {
-        match (self, &values[..]) {
+    pub fn apply(&self, values: &[&Scalar]) -> Result<Scalar, ()> {
+        let res = match (self, &values[..]) {
             (Self::ADD_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x + y),
             (Self::SUB_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x - y),
             (Self::MUL_I32, &[Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(x * y),
@@ -140,9 +201,10 @@ impl ALUOp {
             (Self::TANH_FP32, &[Scalar::FP32(x)]) => Scalar::FP32(x.tanh()),
             (Self::TANH_I32, &[Scalar::I32(x)]) => Scalar::FP32((*x as f32).tanh()),
             _ => {
-                panic!("Unsupported arithmetic operation! Operation: {:?} {:?}", self, values)
+                return Err(());
             }
-        }
+        };
+        return Ok(res);
     }
 
     pub fn is_floating_point_op(&self) -> bool {
@@ -164,7 +226,7 @@ mod tests {
         let v1 = Scalar::I32(5);
         let v2 = Scalar::I32(10);
         let r = op.apply(&vec![&v1, &v2]);
-        if let Scalar::I32(x) = r {
+        if let Scalar::I32(x) = r.unwrap() {
             assert_eq!(x, 15, "Failed addition.")
         } else {
             assert!(false, "Wrong resulting type.")

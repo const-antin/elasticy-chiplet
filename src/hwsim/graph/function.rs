@@ -87,31 +87,37 @@ pub struct TypelessFunction {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepeatStatic {
-    pub op: Box<Operation>,
+    pub op: BaseOp,
     pub expand_rank: usize, 
     pub expand_size: usize
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Operation {
-    Add(Box<Operation>, Box<Operation>),
-    Sub(Box<Operation>, Box<Operation>),
-    Mul(Box<Operation>, Box<Operation>),
-    Div(Box<Operation>, Box<Operation>),
-    Max(Box<Operation>, Box<Operation>),
-    Min(Box<Operation>, Box<Operation>),
-    Lt(Box<Operation>, Box<Operation>),
-    ScaleAdd(Box<Operation>, Box<Operation>, Box<Operation>), // a * x + b, a being the accumulator
-    Exp(Box<Operation>),
-    Square(Box<Operation>),
-    Pow(Box<Operation>, Box<Operation>),
-    Tanh(Box<Operation>),
-    Identity(Box<Operation>),
-    Constant(Value),
+pub enum BaseOp {
     Variable(usize, ValueType),
+    Constant(Value),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Operation {
+    Add(BaseOp, BaseOp),
+    Sub(BaseOp, BaseOp),
+    Mul(BaseOp, BaseOp),
+    Div(BaseOp, BaseOp),
+    Max(BaseOp, BaseOp),
+    Min(BaseOp, BaseOp),
+    Lt(BaseOp, BaseOp),
+    ScaleAdd(BaseOp, BaseOp, BaseOp), // a * x + b, a being the accumulator
+    Exp(BaseOp),
+    Square(BaseOp),
+    Pow(BaseOp, BaseOp),
+    Tanh(BaseOp),
+    Identity(BaseOp),
+
+    // We should maybe remove those later.
     RepeatStatic(RepeatStatic),
-    ExpandStatic(Box<Operation>, HashMap<usize, usize>),
-    Permute(Box<Operation>, Vec<usize>)
+    ExpandStatic(BaseOp, HashMap<usize, usize>),
+    Permute(BaseOp, Vec<usize>)
 }
 
 impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS> {
@@ -123,9 +129,9 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
         StaticArray { data: output }
     }
 
-    pub fn sub(&self, x: &[Value; N_INPUTS], l: &Operation, r: &Operation) -> Value {
-        let l = self.get_value(x, l);
-        let r = self.get_value(x, r);
+    pub fn sub(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
+        let l = self.get_base_op_value(x, l);
+        let r = self.get_base_op_value(x, r);
         match (l, r) {
             (Value::UInt(l), Value::UInt(r)) => Value::UInt(l - r),
             (Value::Int(l), Value::Int(r)) => Value::Int(l - r),
@@ -134,8 +140,8 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
         }
     }
 
-    pub fn exp(&self, x: &[Value; N_INPUTS], l: &Operation) -> Value {
-        let l = self.get_value(x, l);
+    pub fn exp(&self, x: &[Value; N_INPUTS], l: &BaseOp) -> Value {
+        let l = self.get_base_op_value(x, l);
         match l {
             Value::UInt(l) => Value::UInt((l as f64).exp() as u32),
             Value::Int(l) => Value::Int((l as f64).exp() as i32),
@@ -143,9 +149,9 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
         }
     }
 
-    pub fn add(&self, x: &[Value; N_INPUTS], l: &Operation, r: &Operation) -> Value {
-        let l = self.get_value(x, l);
-        let r = self.get_value(x, r);
+    pub fn add(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
+        let l = self.get_base_op_value(x, l);
+        let r = self.get_base_op_value(x, r);
         match (l, r) {
             (Value::UInt(l), Value::UInt(r)) => Value::UInt(l + r),
             (Value::Int(l), Value::Int(r)) => Value::Int(l + r),
@@ -154,9 +160,9 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
         }
     }
 
-    pub fn mul(&self, x: &[Value; N_INPUTS], l: &Operation, r: &Operation) -> Value {
-        let l = self.get_value(x, l);
-        let r = self.get_value(x, r);
+    pub fn mul(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
+        let l = self.get_base_op_value(x, l);
+        let r = self.get_base_op_value(x, r);
         match (l, r) {
             (Value::UInt(l), Value::UInt(r)) => Value::UInt(l * r),
             (Value::Int(l), Value::Int(r)) => Value::Int(l * r),
@@ -165,9 +171,9 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
         }
     }
 
-    pub fn div(&self, x: &[Value; N_INPUTS], l: &Operation, r: &Operation) -> Value {
-        let l = self.get_value(x, l);
-        let r = self.get_value(x, r);
+    pub fn div(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
+        let l = self.get_base_op_value(x, l);
+        let r = self.get_base_op_value(x, r);
         match (l, r) {
             (Value::UInt(l), Value::UInt(r)) => Value::UInt(l / r),
             (Value::Int(l), Value::Int(r)) => Value::Int(l / r),
@@ -176,9 +182,9 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
         }
     }
 
-    pub fn max(&self, x: &[Value; N_INPUTS], l: &Operation, r: &Operation) -> Value {
-        let l = self.get_value(x, l);
-        let r = self.get_value(x, r);
+    pub fn max(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
+        let l = self.get_base_op_value(x, l);
+        let r = self.get_base_op_value(x, r);
         match (l, r) {
             (Value::UInt(l), Value::UInt(r)) => Value::UInt(l.max(r)),
             (Value::Int(l), Value::Int(r)) => Value::Int(l.max(r)),
@@ -187,9 +193,9 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
         }
     }
 
-    pub fn min(&self, x: &[Value; N_INPUTS], l: &Operation, r: &Operation) -> Value {
-        let l = self.get_value(x, l);
-        let r = self.get_value(x, r);
+    pub fn min(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
+        let l = self.get_base_op_value(x, l);
+        let r = self.get_base_op_value(x, r);
         match (l, r) {
             (Value::UInt(l), Value::UInt(r)) => Value::UInt(l.min(r)),
             (Value::Int(l), Value::Int(r)) => Value::Int(l.min(r)),
@@ -198,8 +204,8 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
         }
     }
 
-    pub fn identity(&self, x: &[Value; N_INPUTS], l: &Operation) -> Value {
-        self.get_value(x, l)
+    pub fn identity(&self, x: &[Value; N_INPUTS], l: &BaseOp) -> Value {
+        self.get_base_op_value(x, l)
     }
 
     pub fn get_value(&self, x: &[Value; N_INPUTS], f: &Operation) -> Value {
@@ -212,9 +218,14 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
             Operation::Min(l, r) => self.min(&x, &l, &r),
             Operation::Exp(l) => self.exp(&x, &l),
             Operation::Identity(l) => self.identity(&x, &l),
-            &Operation::Constant(v) => v.clone(),
-            &Operation::Variable(i, _) => x[i].clone(),
             _ => panic!("Unsupported operation"),
+        }
+    }
+
+    pub fn get_base_op_value(&self, x: &[Value; N_INPUTS], op: &BaseOp) -> Value {
+        match op {
+            BaseOp::Variable(i, _) => x[*i],
+            BaseOp::Constant(v) => *v,
         }
     }
 }
@@ -227,7 +238,7 @@ mod tests {
     fn test_function() {
         let f = Function::<2, 1> {
             operations: vec![
-                (Operation::Add(Box::new(Operation::Variable(0, ValueType::Int)), Box::new(Operation::Variable(1, ValueType::Int))), 1)
+                (Operation::Add(BaseOp::Variable(0, ValueType::Int), BaseOp::Variable(1, ValueType::Int)), 1)
             ]
         };
 

@@ -302,9 +302,7 @@ impl Node for Enumerate {
     }
     
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        println!("Before: {:?}", self.output);
         let b = rewrite_vec!(self.output, old_target, new_targets);
-        println!("After: {:?}", self.output);
         b
     }
 
