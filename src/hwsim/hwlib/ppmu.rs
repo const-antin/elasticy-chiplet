@@ -414,6 +414,7 @@ impl Context for VPMU {
                             } else {
                                 self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = d_in_data.data[self.rt_data.loc_in_frame + 2];
                                 self.ppmu.rt_data.data_out_filled += 1;
+                                self.rt_data.current_permute_index += 1;
                             }   
                         } else {
                             // Pass on the message to the appropriate pmu
@@ -469,7 +470,7 @@ impl Context for VPMU {
                     }
 
                     let perm = &self.permute;
-
+                    
                     let reversed_dims: Vec<usize> = channel_dims.iter().rev().cloned().collect();
 
                     let perm_dims: Vec<usize> = perm.iter().map(|&d| reversed_dims[d]).collect();

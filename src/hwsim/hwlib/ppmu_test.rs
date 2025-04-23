@@ -1365,24 +1365,25 @@ mod tests {
     }
 
     #[test]
-    fn permute_1x1() {
+    fn permute_4x4_simple() {
         use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
 
         let mut pgb = ProgramBuilder::default();
         
         // Create a 4x4 grid of VPMUs using your grid creation function
-        let mut vpmu_grid = create_vpmu_grid(1, &mut pgb);
+        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
         
         let mut idx = 0;
         
         // First collect all the components we need
-        for row in 0..1 {
+        for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
                 if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
-
                     vpmu.rt_config.stop_token = 3;
-                    vpmu.permute = vec![2, 0, 1];
+                    if idx == 7 {                        
+                        vpmu.permute = vec![2, 0, 1];
+                    }
                     // Create generator that sends data to this VPMU
                     while input_send.len() > 0 {
                         let gen = GeneratorContext::new(
@@ -1398,7 +1399,6 @@ mod tests {
                                 .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
                                 .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
                                 .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]}))
-                                
                             },
                             input_send.remove(0)
                         );
@@ -1407,16 +1407,397 @@ mod tests {
                     
                     // Create checker that verifies output from this VPMU
                     while data_recvs.len() > 0 {
-                       
-                        let check = CustomCheckerContext::new(
+                        if idx == 7 {
+                            let check = CustomCheckerContext::new(
+                                move || {
+                                    (0..1).map(|_| ScalarVec { data: vec![Scalar::I32(1), Scalar::I32(4), Scalar::StopToken(1), Scalar::I32(7), Scalar::I32(10), Scalar::StopToken(1), Scalar::StopToken(2),
+                                        Scalar::I32(2), Scalar::I32(5), Scalar::StopToken(1), Scalar::I32(8), Scalar::I32(11), Scalar::StopToken(1), Scalar::StopToken(2), 
+                                        Scalar::I32(3), Scalar::I32(6), Scalar::StopToken(1), Scalar::I32(9), Scalar::I32(12), Scalar::StopToken(1), Scalar::StopToken(2), Scalar::StopToken(3)] } )
+                                },
+                                data_recvs.remove(0)
+                            );
+                            pgb.add_child(check);
+                        } else {
+                            let check = CustomCheckerContext::new(
+                                move || {
+                                (1..4).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain((4..7).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
+                                .chain((7..10).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain((10..13).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]}))
+                                },
+                                data_recvs.remove(0)
+                            );
+                            pgb.add_child(check);
+                        }
+                    }
+
+                    while token_recv.len() > 0 {
+                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
+                        broadcast.add_target(data_req_senders.remove(0));
+                        pgb.add_child(broadcast);
+                    }
+
+                    pgb.add_child(vpmu);
+
+                    idx += 1;
+                }
+            }
+        }
+        
+        // Run the simulation
+        let _executed = pgb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+    }
+
+    #[test]
+    fn permute_4x4_transpose() {
+        use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
+
+        let mut pgb = ProgramBuilder::default();
+        
+        // Create a 4x4 grid of VPMUs using your grid creation function
+        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
+        
+        let mut idx = 0;
+        
+        // First collect all the components we need
+        for row in 0..4 {
+            let row_components = std::mem::take(&mut vpmu_grid[row]);
+            for elem in row_components {
+                if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                    vpmu.rt_config.stop_token = 2;
+                    if idx == 7 {                        
+                        vpmu.permute = vec![1, 0];
+                    }
+                    // Create generator that sends data to this VPMU
+                    while input_send.len() > 0 {
+                        let gen = GeneratorContext::new(
                             move || {
-                                (0..1).map(|_| ScalarVec { data: vec![Scalar::I32(1), Scalar::I32(4), Scalar::StopToken(1), Scalar::I32(7), Scalar::I32(10), Scalar::StopToken(1), Scalar::StopToken(2),
-                                    Scalar::I32(2), Scalar::I32(5), Scalar::StopToken(1), Scalar::I32(8), Scalar::I32(11), Scalar::StopToken(1), Scalar::StopToken(2), 
-                                    Scalar::I32(3), Scalar::I32(6), Scalar::StopToken(1), Scalar::I32(9), Scalar::I32(12), Scalar::StopToken(1), Scalar::StopToken(2), Scalar::StopToken(3)] } )
+                                (1..4).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain((4..7).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))                                
                             },
-                            data_recvs.remove(0)
+                            input_send.remove(0)
                         );
-                        pgb.add_child(check);
+                        pgb.add_child(gen);
+                    }
+                    
+                    // Create checker that verifies output from this VPMU
+                    while data_recvs.len() > 0 {
+                        if idx == 7 {
+                            let check = CustomCheckerContext::new(
+                                move || {
+                                    (0..1).map(|_| ScalarVec { data: vec![Scalar::I32(1), Scalar::I32(4), Scalar::StopToken(1), Scalar::I32(2), Scalar::I32(5), Scalar::StopToken(1), Scalar::I32(3), Scalar::I32(6), Scalar::StopToken(1), Scalar::StopToken(2)] } )
+                                },
+                                data_recvs.remove(0)
+                            );
+                            pgb.add_child(check);
+                        } else {
+                            let check = CustomCheckerContext::new(
+                                move || {
+                                (1..4).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain((4..7).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
+                                },
+                                data_recvs.remove(0)
+                            );
+                            pgb.add_child(check);
+                        }
+                    }
+
+                    while token_recv.len() > 0 {
+                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
+                        broadcast.add_target(data_req_senders.remove(0));
+                        pgb.add_child(broadcast);
+                    }
+
+                    pgb.add_child(vpmu);
+
+                    idx += 1;
+                }
+            }
+        }
+        
+        // Run the simulation
+        let _executed = pgb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+    }
+
+    #[test]
+    fn permute_4x4_large() {
+        use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
+
+        let mut pgb = ProgramBuilder::default();
+        
+        // Create a 4x4 grid of VPMUs using your grid creation function
+        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
+        
+        let mut idx = 0;
+        
+        // First collect all the components we need
+        for row in 0..4 {
+            let row_components = std::mem::take(&mut vpmu_grid[row]);
+            for elem in row_components {
+                if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                    vpmu.rt_config.stop_token = 3;
+                    if idx == 7 {                        
+                        vpmu.permute = vec![2, 0, 1];
+                    }
+                    // Create generator that sends data to this VPMU
+                    while input_send.len() > 0 {
+                        if idx == 7 {
+                            let gen = GeneratorContext::new(
+                                move || {
+                                    (0..10).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] })
+                                    .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                    .chain((10..20).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                    .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                    .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
+                                    .chain((20..30).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                    .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                    .chain((30..40).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] }))
+                                    .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                    .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(2)]}))
+                                    .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(3)]}))
+                                },
+                                input_send.remove(0)
+                            );
+                            pgb.add_child(gen);
+                        } else {
+                            let gen = GeneratorContext::new(
+                                move || {
+                                    (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                },
+                                input_send.remove(0)
+                            );
+                            pgb.add_child(gen);
+                        }
+                        
+                    }
+                    
+                    // Create checker that verifies output from this VPMU
+                    while data_recvs.len() > 0 {
+                        if idx == 7 {
+                            let check = CustomCheckerContext::new(
+                                move || {
+                                    (0..1).map(|_| ScalarVec {
+                                        data: vec![
+                                            Scalar::I32(0),  Scalar::I32(10), Scalar::StopToken(1),
+                                            Scalar::I32(20), Scalar::I32(30), Scalar::StopToken(1),
+                                            Scalar::StopToken(2),
+                                            Scalar::I32(1),  Scalar::I32(11), Scalar::StopToken(1),
+                                            Scalar::I32(21), Scalar::I32(31), Scalar::StopToken(1),
+                                            Scalar::StopToken(2),
+                                            Scalar::I32(2),  Scalar::I32(12), Scalar::StopToken(1),
+                                            Scalar::I32(22), Scalar::I32(32), Scalar::StopToken(1),
+                                            Scalar::StopToken(2),
+                                            Scalar::I32(3),  Scalar::I32(13), Scalar::StopToken(1),
+                                            Scalar::I32(23), Scalar::I32(33), Scalar::StopToken(1),
+                                            Scalar::StopToken(2),
+                                            Scalar::I32(4),  Scalar::I32(14), Scalar::StopToken(1),
+                                            Scalar::I32(24), Scalar::I32(34), Scalar::StopToken(1),
+                                            Scalar::StopToken(2),
+                                            Scalar::I32(5),  Scalar::I32(15), Scalar::StopToken(1),
+                                            Scalar::I32(25), Scalar::I32(35), Scalar::StopToken(1),
+                                            Scalar::StopToken(2),
+                                            Scalar::I32(6),  Scalar::I32(16), Scalar::StopToken(1),
+                                            Scalar::I32(26), Scalar::I32(36), Scalar::StopToken(1),
+                                            Scalar::StopToken(2),
+                                            Scalar::I32(7),  Scalar::I32(17), Scalar::StopToken(1),
+                                            Scalar::I32(27), Scalar::I32(37), Scalar::StopToken(1),
+                                            Scalar::StopToken(2),
+                                            Scalar::I32(8),  Scalar::I32(18), Scalar::StopToken(1),
+                                            Scalar::I32(28), Scalar::I32(38), Scalar::StopToken(1),
+                                            Scalar::StopToken(2),
+                                            Scalar::I32(9),  Scalar::I32(19), Scalar::StopToken(1),
+                                            Scalar::I32(29), Scalar::I32(39), Scalar::StopToken(1),
+                                            Scalar::StopToken(2),
+                                            Scalar::StopToken(3),
+                                        ]
+                                    })
+                                },
+                                data_recvs.remove(0)
+                            );
+                            pgb.add_child(check);
+                        } else {
+                            let check = CustomCheckerContext::new(
+                                move || {
+                                    (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                },
+                                data_recvs.remove(0)
+                            );
+                            pgb.add_child(check);
+                        }
+                    }
+
+                    while token_recv.len() > 0 {
+                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
+                        broadcast.add_target(data_req_senders.remove(0));
+                        pgb.add_child(broadcast);
+                    }
+
+                    pgb.add_child(vpmu);
+
+                    idx += 1;
+                }
+            }
+        }
+        
+        // Run the simulation
+        let _executed = pgb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+    }
+
+    #[test]
+    fn permute_4x4_weird_shape() {
+        use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
+
+        let mut pgb = ProgramBuilder::default();
+        
+        // Create a 4x4 grid of VPMUs using your grid creation function
+        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
+        
+        let mut idx = 0;
+        
+        // First collect all the components we need
+        for row in 0..4 {
+            let row_components = std::mem::take(&mut vpmu_grid[row]);
+            for elem in row_components {
+                if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                    if idx == 7 {                        
+                        vpmu.permute = vec![2, 3, 1, 0]; // permute [A, B, C, D] → [C, D, B, A]
+                    }
+                    vpmu.rt_config.stop_token = 4;
+
+                    while input_send.len() > 0 {
+                        let gen = GeneratorContext::new(
+                            move || {
+                                (0..32)
+                                    .map(|x| ScalarVec { data: vec![Scalar::I32(100 + x)] }) // fun data
+                                    .enumerate()
+                                    .flat_map(|(i, val)| {
+                                        let mut v = vec![val];
+
+                                        // original shape: [2, 2, 2, 4] (A, B, C, D)
+                                        // permuted shape: [2, 4, 2, 2] (C, D, B, A)
+                                        let a = i % 2;
+                                        let b = (i / 2) % 2;
+                                        let d = (i / 4) % 4;
+                                        let c = (i / 16) % 2;
+
+                                        // stop tokens: innermost → outermost
+                                        if a == 1 { v.push(ScalarVec { data: vec![Scalar::StopToken(1)] }); }
+                                        if b == 1 && a == 1 { v.push(ScalarVec { data: vec![Scalar::StopToken(2)] }); }
+                                        if d == 3 && b == 1 && a == 1 { v.push(ScalarVec { data: vec![Scalar::StopToken(3)] }); }
+                                        if c == 1 && d == 3 && b == 1 && a == 1 {
+                                            v.push(ScalarVec { data: vec![Scalar::StopToken(4)] });
+                                        }
+
+                                        v.into_iter()
+                                    })
+                            },
+                            input_send.remove(0),
+                        );
+                        pgb.add_child(gen);
+                    }
+                    
+                    // Create checker that verifies output from this VPMU
+                    while data_recvs.len() > 0 {
+                        if idx == 7 {
+                            let check = CustomCheckerContext::new(
+                            move || {
+                                (0..1).map(|_| ScalarVec {
+                                    data: vec![
+                                        // c=0 d=0
+                                        Scalar::I32(100), Scalar::I32(116), Scalar::StopToken(1),
+                                        Scalar::I32(108), Scalar::I32(124), Scalar::StopToken(1),
+                                        Scalar::StopToken(2),
+                                        // c=0 d=1
+                                        Scalar::I32(101), Scalar::I32(117), Scalar::StopToken(1),
+                                        Scalar::I32(109), Scalar::I32(125), Scalar::StopToken(1),
+                                        Scalar::StopToken(2),
+                                        // c=0 d=2
+                                        Scalar::I32(102), Scalar::I32(118), Scalar::StopToken(1),
+                                        Scalar::I32(110), Scalar::I32(126), Scalar::StopToken(1),
+                                        Scalar::StopToken(2),
+                                        // c=0 d=3
+                                        Scalar::I32(103), Scalar::I32(119), Scalar::StopToken(1),
+                                        Scalar::I32(111), Scalar::I32(127), Scalar::StopToken(1),
+                                        Scalar::StopToken(2),
+                                        Scalar::StopToken(3),
+
+                                        // c=1 d=0
+                                        Scalar::I32(104), Scalar::I32(120), Scalar::StopToken(1),
+                                        Scalar::I32(112), Scalar::I32(128), Scalar::StopToken(1),
+                                        Scalar::StopToken(2),
+                                        // c=1 d=1
+                                        Scalar::I32(105), Scalar::I32(121), Scalar::StopToken(1),
+                                        Scalar::I32(113), Scalar::I32(129), Scalar::StopToken(1),
+                                        Scalar::StopToken(2),
+                                        // c=1 d=2
+                                        Scalar::I32(106), Scalar::I32(122), Scalar::StopToken(1),
+                                        Scalar::I32(114), Scalar::I32(130), Scalar::StopToken(1),
+                                        Scalar::StopToken(2),
+                                        // c=1 d=3
+                                        Scalar::I32(107), Scalar::I32(123), Scalar::StopToken(1),
+                                        Scalar::I32(115), Scalar::I32(131), Scalar::StopToken(1),
+                                        Scalar::StopToken(2),
+                                        Scalar::StopToken(3),
+                                        Scalar::StopToken(4),
+                                    ]
+                                })
+                            },
+                                data_recvs.remove(0)
+                            );
+                            pgb.add_child(check);
+                        } else {
+                            let check = CustomCheckerContext::new(
+                                move || {
+                                    (0..32)
+                                        .map(|x| ScalarVec { data: vec![Scalar::I32(100 + x)] }) // fun data
+                                        .enumerate()
+                                        .flat_map(|(i, val)| {
+                                            let mut v = vec![val];
+
+                                            // original shape: [2, 2, 2, 4] (A, B, C, D)
+                                            // permuted shape: [2, 4, 2, 2] (C, D, B, A)
+                                            let a = i % 2;
+                                            let b = (i / 2) % 2;
+                                            let d = (i / 4) % 4;
+                                            let c = (i / 16) % 2;
+
+                                            // stop tokens: innermost → outermost
+                                            if a == 1 { v.push(ScalarVec { data: vec![Scalar::StopToken(1)] }); }
+                                            if b == 1 && a == 1 { v.push(ScalarVec { data: vec![Scalar::StopToken(2)] }); }
+                                            if d == 3 && b == 1 && a == 1 { v.push(ScalarVec { data: vec![Scalar::StopToken(3)] }); }
+                                            if c == 1 && d == 3 && b == 1 && a == 1 {
+                                                v.push(ScalarVec { data: vec![Scalar::StopToken(4)] });
+                                            }
+
+                                            v.into_iter()
+                                        })
+                                },
+                                data_recvs.remove(0)
+                            );
+                            pgb.add_child(check);
+                        }
                     }
 
                     while token_recv.len() > 0 {
