@@ -493,6 +493,7 @@ impl Context for VPMU {
                     // fetch the next value
                     let out_flat = self.rt_data.current_permute_index;
                     let orig_flat = permuted_to_original_flat_index(out_flat, &reversed_dims, perm);
+                    println!("out_flat: {}, reversed_dims: {:?}, perm: {:?}", out_flat, reversed_dims, perm);
                     self.rt_data.loc_in_frame = orig_flat % FRAME_SIZE;
 
                     let (tx, ty, frame_id) = self.ppmu.rt_data.load_queue[orig_flat / FRAME_SIZE];

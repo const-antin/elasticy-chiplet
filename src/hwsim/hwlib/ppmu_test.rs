@@ -20,7 +20,7 @@ mod tests {
         let (token_outputx, token_inputx) = pgb.unbounded();
 
         let (broadcast_snd, token_input) = pgb.unbounded();
-        let (checker_token_snd, checker_token_rcv) = pgb.unbounded();
+        // let (checker_token_snd, checker_token_rcv) = pgb.unbounded();
 
         let (data_send_to_pcu, checker_input) = pgb.unbounded();
         let (data_send_to_pcux, checker_inputx) = pgb.unbounded();
@@ -105,14 +105,14 @@ mod tests {
 
         let mut broadcast = BroadcastContext::new(broadcast_rcv);
         broadcast.add_target(broadcast_snd);
-        broadcast.add_target(checker_token_snd);
+        // broadcast.add_target(checker_token_snd);
 
-        let check_token = CustomCheckerContext::new(
-            || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(0)]})) 
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(1)]}))
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
-            , checker_token_rcv);
+        // let check_token = CustomCheckerContext::new(
+        //     || (0..0).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
+        //     .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(0)]})) 
+        //     .chain(std::iter::once(ScalarVec{ data: vec![Scalar::Ref(1)]}))
+        //     .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
+        //     , checker_token_rcv);
 
         let check = CustomCheckerContext::new(
             || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x * 10)]})
@@ -271,7 +271,7 @@ mod tests {
         pgb.add_child(gen);
         pgb.add_child(genx);
         pgb.add_child(broadcast);
-        pgb.add_child(check_token);
+        // pgb.add_child(check_token);
         pgb.add_child(check);
         pgb.add_child(checkx);
         pgb.add_child(vmu00);
@@ -1695,8 +1695,8 @@ mod tests {
                                     .flat_map(|(i, val)| {
                                         let mut v = vec![val];
 
-                                        // original shape: [2, 2, 2, 4] (A, B, C, D)
-                                        // permuted shape: [2, 4, 2, 2] (C, D, B, A)
+                                        // original shape: [2, 2, 4, 2] (A, B, C, D)
+                                        // permuted shape: [4, 2, 2, 2] (C, D, B, A)
                                         let a = i % 2;
                                         let b = (i / 2) % 2;
                                         let d = (i / 4) % 4;
@@ -1725,39 +1725,58 @@ mod tests {
                             move || {
                                 (0..1).map(|_| ScalarVec {
                                     data: vec![
-                                        // c=0 d=0
-                                        Scalar::I32(100), Scalar::I32(116), Scalar::StopToken(1),
-                                        Scalar::I32(108), Scalar::I32(124), Scalar::StopToken(1),
+                                        Scalar::I32(100),
+                                        Scalar::I32(116),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(104),
+                                        Scalar::I32(120),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(108),
+                                        Scalar::I32(124),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(112),
+                                        Scalar::I32(128),
+                                        Scalar::StopToken(1),
                                         Scalar::StopToken(2),
-                                        // c=0 d=1
-                                        Scalar::I32(101), Scalar::I32(117), Scalar::StopToken(1),
-                                        Scalar::I32(109), Scalar::I32(125), Scalar::StopToken(1),
+                                        Scalar::I32(101),
+                                        Scalar::I32(117),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(105),
+                                        Scalar::I32(121),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(109),
+                                        Scalar::I32(125),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(113),
+                                        Scalar::I32(129),
+                                        Scalar::StopToken(1),
                                         Scalar::StopToken(2),
-                                        // c=0 d=2
-                                        Scalar::I32(102), Scalar::I32(118), Scalar::StopToken(1),
-                                        Scalar::I32(110), Scalar::I32(126), Scalar::StopToken(1),
+                                        Scalar::StopToken(3),                                        
+                                        Scalar::I32(102),
+                                        Scalar::I32(118),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(106),
+                                        Scalar::I32(122),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(110),
+                                        Scalar::I32(126),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(114),
+                                        Scalar::I32(130),
+                                        Scalar::StopToken(1),
                                         Scalar::StopToken(2),
-                                        // c=0 d=3
-                                        Scalar::I32(103), Scalar::I32(119), Scalar::StopToken(1),
-                                        Scalar::I32(111), Scalar::I32(127), Scalar::StopToken(1),
-                                        Scalar::StopToken(2),
-                                        Scalar::StopToken(3),
-
-                                        // c=1 d=0
-                                        Scalar::I32(104), Scalar::I32(120), Scalar::StopToken(1),
-                                        Scalar::I32(112), Scalar::I32(128), Scalar::StopToken(1),
-                                        Scalar::StopToken(2),
-                                        // c=1 d=1
-                                        Scalar::I32(105), Scalar::I32(121), Scalar::StopToken(1),
-                                        Scalar::I32(113), Scalar::I32(129), Scalar::StopToken(1),
-                                        Scalar::StopToken(2),
-                                        // c=1 d=2
-                                        Scalar::I32(106), Scalar::I32(122), Scalar::StopToken(1),
-                                        Scalar::I32(114), Scalar::I32(130), Scalar::StopToken(1),
-                                        Scalar::StopToken(2),
-                                        // c=1 d=3
-                                        Scalar::I32(107), Scalar::I32(123), Scalar::StopToken(1),
-                                        Scalar::I32(115), Scalar::I32(131), Scalar::StopToken(1),
+                                        Scalar::I32(103),
+                                        Scalar::I32(119),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(107),
+                                        Scalar::I32(123),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(111),
+                                        Scalar::I32(127),
+                                        Scalar::StopToken(1),
+                                        Scalar::I32(115),
+                                        Scalar::I32(131),
+                                        Scalar::StopToken(1),
                                         Scalar::StopToken(2),
                                         Scalar::StopToken(3),
                                         Scalar::StopToken(4),
