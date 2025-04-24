@@ -456,7 +456,7 @@ impl Context for VPMU {
                     }
                 } else { // When we have to permute the data, the order it's loaded matters
                     // 0) the *true* tensor shape
-                    let channel_dims = &self.orig_dims[self.ppmu.rt_data.output_channel];
+                    let channel_dims = &self.orig_dims[self.ppmu.rt_data.output_channel][0..self.orig_dims[self.ppmu.rt_data.output_channel].len() - 1];
                     let total_elems  = channel_dims.iter().product::<usize>();
                     if self.rt_data.current_permute_index >= total_elems {
                         // done → reset
@@ -706,12 +706,12 @@ impl Context for VPMU {
                     Scalar::StopToken(rank) => {
                         if rank > self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
                             self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] = rank;
-                            // self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].push(1);
-                        } else if rank == self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
+                        } 
+                        if rank == self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
                             if self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].len() <= self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
-                                self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].push(1);
-                            }
-                            self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index][self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index]] += 1;
+                                self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].push(0);
+                            } 
+                            self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index][self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index]] += 1;   
                         }
                         if rank == self.rt_config.stop_token && self.permute.len() == 0 {
                             prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = true;
