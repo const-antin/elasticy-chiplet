@@ -309,11 +309,17 @@ impl Node for Enumerate {
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
         // TODO: This one is special, as we only take in the first input for a rewrite. 
+        
+        println!("Enumerate rewrite_source called for node {}, old {:?}, new {:?}", self.id, old_source, new_sources);
+        /*
         let success = self.inputs[0] == old_source;
         if success {
             self.inputs[0] = new_sources[0];
         }
         success
+         */
+        let b = rewrite_vec!(self.inputs, old_source, new_sources);
+        b
     }
     
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
