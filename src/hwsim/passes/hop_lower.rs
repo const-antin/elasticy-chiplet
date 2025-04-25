@@ -297,7 +297,7 @@ impl NodeVisitor for Lowered {
         // Destination of the Map node
         let function = node.func.clone();
 
-        assert_eq!(node.inputs.len(), function.n_inputs, "Error at node_id {}: #Map Inputs ({}) and #Function Inputs ({}) must match", node.get_id(), node.inputs.len(), function.n_inputs);
+        assert_eq!(node.inputs.len(), function.n_inputs, "Error at node_id {}: #Map Inputs ({}) and #Function Inputs ({}) must match. Function: {:?}", node.get_id(), node.inputs.len(), function.n_inputs, function);
         assert_eq!(function.n_outputs, 1);
 
         macro_rules! handle_op {
