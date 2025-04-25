@@ -674,12 +674,14 @@ impl Lowered {
                 for (i, input) in pmu.rt_data.data_input_from_pcu.iter().enumerate() {
                     if input.id() == s.1.id() {
                         pmu.rt_data.data_input_from_pcu[i] = input_recv.take().expect("input_recv already used");
+                        pmu.rt_data.data_input_from_pcu[i].attach_receiver(pmu);
                         break;
                     }
                 }
                 for (i, output) in pmu.rt_data.data_output_to_pcu.iter().enumerate() {
                     if output.id() == s.1.id() {
                         pmu.rt_data.data_output_to_pcu[i] = input_send.take().expect("input_send already used");
+                        pmu.rt_data.data_output_to_pcu[i].attach_sender(pmu);
                         break;
                     }
                 }
