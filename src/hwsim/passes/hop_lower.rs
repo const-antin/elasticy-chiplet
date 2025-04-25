@@ -663,11 +663,30 @@ impl Lowered {
         });
 
         let senders = mem::take(&mut lowered.senders);
-        for s in senders.into_iter() {
-            let r = lowered.receivers.remove(&s.0).unwrap();
-            let mut broadcast = BroadcastContext::new(r);
-            broadcast.add_target(s.1);
-            pgm.add_child(broadcast);
+        let pmus = &mut lowered.pmus;
+        for s in senders.iter() {
+            // let r = lowered.receivers.remove(&s.0).unwrap();
+            let (input_send, input_recv) = pgm.unbounded();
+            let mut input_recv = Some(input_recv);
+            let mut input_send = Some(input_send);
+
+            for pmu in pmus.iter_mut() {
+                for (i, input) in pmu.rt_data.data_input_from_pcu.iter().enumerate() {
+                    if input.id() == s.1.id() {
+                        pmu.rt_data.data_input_from_pcu[i] = input_recv.take().expect("input_recv already used");
+                        break;
+                    }
+                }
+                for (i, output) in pmu.rt_data.data_output_to_pcu.iter().enumerate() {
+                    if output.id() == s.1.id() {
+                        pmu.rt_data.data_output_to_pcu[i] = input_send.take().expect("input_send already used");
+                        break;
+                    }
+                }
+            }
+            // let mut broadcast = BroadcastContext::new(r);
+            // broadcast.add_target(s.1);
+            // pgm.add_child(broadcast);
         }
 
         // Pass external channels to the caller
