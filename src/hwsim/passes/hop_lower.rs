@@ -693,41 +693,39 @@ impl Lowered {
 
     // Returns input channels and output channels.
     fn init_channels(pmus: &mut Vec<VPMU>, mut vpmus: Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>>, nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>) {
-
         let mut channels = HashSet::new();
         let mut senders = HashMap::new();
         let mut receivers = HashMap::new();
 
         for (index, n) in nodes.iter().enumerate() {
-            if n.is_bufferize() {
+            if let Some(buf) = n.as_any().downcast_ref::<Bufferize>() {
                 let row = index / PMU_N;
                 let col = index % PMU_N;
                 let vpmu_tuple = std::mem::replace(&mut vpmus[row][col], None);
                 if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = vpmu_tuple {
                     vpmu.rt_config.stop_token = n.get_rank();
                     pmus.push(vpmu);
-                    let inputs = n.get_inputs();
-                    let outputs = n.get_outputs();
-
+                    
                     // token senders goes to a token_recv
-                    for (c, sender) in outputs.iter().zip(token_recv.drain(..)) {
+                    for (c, sender) in buf.token_outputs.iter().zip(token_recv.drain(..)) {
                         receivers.insert(*c, sender);
                     }
 
                     // connect the input of the pmu
-                    for (c, receiver) in inputs.iter().zip(input_send.drain(..)) {
+                    for (c, receiver) in buf.data_inputs.iter().zip(input_send.drain(..)) {
                         senders.insert(*c, receiver);
                     }
                    
                     // token receiver send from a data_req_sender
-                    for (c, sender) in inputs.iter().zip(data_req_senders.drain(..)) {
+                    for (c, sender) in buf.token_requests.iter().zip(data_req_senders.drain(..)) {
                         senders.insert(*c, sender);
                     }
 
-                    for (c, receiver) in outputs.iter().zip(data_recvs.drain(..)) {
+                    for (c, receiver) in buf.data_outputs.iter().zip(data_recvs.drain(..)) {
                         receivers.insert(*c, receiver);
                     }
 
+                    remove_unused_channels(pgm, input_send, token_recv, data_req_senders, data_recvs);
                 }
             } else {
                 let inputs = n.get_inputs();
@@ -746,35 +744,10 @@ impl Lowered {
             let row = index / PMU_N;
             let col = index % PMU_N;
             let vpmu_tuple = std::mem::replace(&mut vpmus[row][col], None);
-            if let Some((vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = vpmu_tuple {
+            if let Some((vpmu, input_send, token_recv, data_req_senders, data_recvs)) = vpmu_tuple {
                 pmus.push(vpmu);
 
-                while token_recv.len() > 0 {
-                    let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                    broadcast.add_target(data_req_senders.remove(0));
-                    pgm.add_child(broadcast);
-                }
-
-                while input_send.len() > 0 {
-                    let gen = GeneratorContext::new(
-                        move || {
-                            (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] })
-                        },
-                        input_send.remove(0)
-                    );
-                    pgm.add_child(gen);
-                }
-                
-                // Create checker that verifies output from this VPMU
-                while data_recvs.len() > 0 {
-                    let check = CheckerContext::new(
-                        move || {
-                            (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] })
-                        },
-                        data_recvs.remove(0)
-                    );
-                    pgm.add_child(check);
-                }
+                remove_unused_channels(pgm, input_send, token_recv, data_req_senders, data_recvs);
             }
         }
 
@@ -788,5 +761,34 @@ impl Lowered {
         });
 
         (senders, receivers)
+    }
+}
+
+fn remove_unused_channels(pgm: &mut ProgramBuilder<'_>, mut input_send: Vec<Sender<ScalarVec>>, mut token_recv: Vec<Receiver<ScalarVec>>, mut data_req_senders: Vec<Sender<ScalarVec>>, mut data_recvs: Vec<Receiver<ScalarVec>>) {
+    while token_recv.len() > 0 {
+        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
+        broadcast.add_target(data_req_senders.remove(0));
+        pgm.add_child(broadcast);
+    }
+
+    while input_send.len() > 0 {
+        let gen = GeneratorContext::new(
+            move || {
+                (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] })
+            },
+            input_send.remove(0)
+        );
+        pgm.add_child(gen);
+    }
+                
+    // Create checker that verifies output from this VPMU
+    while data_recvs.len() > 0 {
+        let check = CheckerContext::new(
+            move || {
+                (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x) as i32)] })
+            },
+            data_recvs.remove(0)
+        );
+        pgm.add_child(check);
     }
 }
