@@ -110,7 +110,7 @@ impl DotGenerator {
         }
 
         for node in pmus {
-            let cur_node_id = self.add_node(&format!("PMU {}", {node.y * node.m + node.y})); // TODO: verify this
+            let cur_node_id = self.add_node(&format!("PMU {}", {node.y * node.m + node.x}));
 
             // node.rt_data.data_request.iter().map(|i| i.id()).for_each(|input|{
             node.rt_data.token_input.iter().map(|i| i.id()).for_each(|input|{
@@ -150,15 +150,15 @@ impl DotGenerator {
         let all_outputs = self.channel_id_to_output.keys().map(|x| x.clone()).collect::<HashSet<_>>();
         let remaining_outputs = all_outputs.difference(&used_channels);
         
-        for input in remaining_inputs.into_iter() {
-            let input_id = self.add_node(&format!("Input {:?}", input));
-            self.add_edge(input_id, *self.channel_id_to_input.get(input).unwrap(), input);
-        }
-
-        for output in remaining_outputs.into_iter() {
-            let output_id = self.add_node(&format!("Output {:?}", output));
-            self.add_edge(*self.channel_id_to_output.get(output).unwrap(), output_id, output);
-        }
+        // for input in remaining_inputs.into_iter() {
+        //     let input_id = self.add_node(&format!("Input {:?}", input));
+        //     self.add_edge(input_id, *self.channel_id_to_input.get(input).unwrap(), input);
+        // }
+// 
+        // for output in remaining_outputs.into_iter() {
+        //     let output_id = self.add_node(&format!("Output {:?}", output));
+        //     self.add_edge(*self.channel_id_to_output.get(output).unwrap(), output_id, output);
+        // }
     }
 
     pub fn add_link_utilization(&mut self, util: &HashMap<ChannelID, f64>) {

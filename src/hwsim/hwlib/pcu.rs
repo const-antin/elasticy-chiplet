@@ -130,6 +130,7 @@ impl PCU {
             sendall_id!(outputs, data, tokio_mngr, id);
         }
 
+        println!("PCU {} Input {} ended at time {}.", id, input.id(), tokio_mngr.tick().time());
         CHANNEL_MAP.lock().unwrap().insert(input.id(), inputs_processed);
     }
 
@@ -139,7 +140,7 @@ impl PCU {
     // Just checking that the location of my end time is correct - I think it is but it might also execute too many times
     
     // other issue - this isn't specific to a pcu instance and thus im not sure how to update a specific PCU's self
-    async fn output_to_dam(tm: TimeManager, mut input: pipeline_fifo::Receiver<PCUData>, output: dam::channel::Sender<PCUData>) {
+    async fn output_to_dam(id: usize, tm: TimeManager, mut input: pipeline_fifo::Receiver<PCUData>, output: dam::channel::Sender<PCUData>) {
         let tokio_mngr = TimeManager::default();
 
         loop {
@@ -157,6 +158,7 @@ impl PCU {
                     // let mut map = PCU_START_END_MAP.lock().unwrap();
                     // let old_value = map.entry(id).or_insert((0, 0));
                     // PCU_START_END_MAP.lock().unwrap().insert(id, (old_value.0, tokio_mngr.tick().time()));
+                    println!("PCU {} output {} ended at time {}.", id, output.id(), tokio_mngr.tick().time());
                     return
                 },
             }
@@ -238,7 +240,7 @@ impl PCU {
         }
     }
 
-    async fn concat(mut input_a: pipeline_fifo::Receiver<PCUData>, mut input_b: pipeline_fifo::Receiver<PCUData>, mut outputs: Vec<pipeline_fifo::Sender<PCUData>>, rank: usize) {
+    async fn concat(id: usize, mut input_a: pipeline_fifo::Receiver<PCUData>, mut input_b: pipeline_fifo::Receiver<PCUData>, mut outputs: Vec<pipeline_fifo::Sender<PCUData>>, rank: usize) {
         enum State { Left, Right }
         impl State {
             fn next(&self) -> State {
@@ -292,7 +294,7 @@ impl PCU {
                     mngr.incr_cycles(1);
                 },
                 None => {
-                    println!("Concat: No input.");
+                    println!("Concat {}: No input.", id);
                     return;
                 }
             }            
@@ -300,6 +302,7 @@ impl PCU {
     }
 
     async fn enumerate(
+        id: usize, 
         mut input: pipeline_fifo::Receiver<PCUData>, 
         mut count_outputs: Vec<pipeline_fifo::Sender<PCUData>>, 
         mut data_outputs: Vec<pipeline_fifo::Sender<PCUData>>, rank: usize) {
@@ -310,7 +313,7 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-                println!("Enumerate: No input.");
+                println!("Enumerate {}: No input.", id);
                 return;
             }
 
@@ -349,7 +352,7 @@ impl PCU {
         }
     }
 
-    async fn map(mut input: Vec<pipeline_fifo::Receiver<PCUData>>, mut outputs: Vec<pipeline_fifo::Sender<PCUData>>, op: ALUOp, input_select: Vec<ALUInput>) {
+    async fn map(id: usize, mut input: Vec<pipeline_fifo::Receiver<PCUData>>, mut outputs: Vec<pipeline_fifo::Sender<PCUData>>, op: ALUOp, input_select: Vec<ALUInput>) {
         let mngr = TimeManager::default();
 
         // PREV(3), PREV(4) would translate to cur_in[0], cur_in[1]
@@ -363,7 +366,7 @@ impl PCU {
             for i in input.iter_mut() {
                 let el_in = i.peek_once(&mngr).await;
                 if el_in.is_none() {
-                    println!("Map: No input.");
+                    println!("Map {}: No input.", id);
                     return;
                 }
                 cur_in.push(el_in.unwrap().data);
@@ -413,6 +416,7 @@ impl PCU {
     // As the header of flatmap in hop does absolutely nothing, 
     // We only need to map the tail to the PCU.
     async fn flatmap_tail(
+        id: usize, 
         mut fn_rcv: pipeline_fifo::Receiver<PCUData>,
         mut out_streams: Vec<pipeline_fifo::Sender<PCUData>>,
         rank: usize
@@ -422,7 +426,7 @@ impl PCU {
         loop {
             let cur_fn = fn_rcv.peek_once(&mngr).await;
             if cur_fn.is_none() {
-                println!("Flatmap: No input.");
+                println!("Flatmap {}: No input.", id);
                 return;
             }
 
@@ -452,7 +456,7 @@ impl PCU {
         }
     }
 
-    async fn repeat(mut input: pipeline_fifo::Receiver<PCUData>, mut count: pipeline_fifo::Receiver<PCUData>, mut outputs: Vec<pipeline_fifo::Sender<PCUData>>) {
+    async fn repeat(id: usize, mut input: pipeline_fifo::Receiver<PCUData>, mut count: pipeline_fifo::Receiver<PCUData>, mut outputs: Vec<pipeline_fifo::Sender<PCUData>>) {
         let mngr = TimeManager::default();
 
         loop {
@@ -460,7 +464,7 @@ impl PCU {
             let cur_count = count.peek(&mngr).await;
 
             if cur_in.is_none() || cur_count.is_none() {
-                println!("Repeat: No input.");
+                println!("Repeat {}: No input.", id);
                 return;
             }
             
@@ -508,7 +512,7 @@ impl PCU {
             let cur_ref = ref_input.peek(&mngr).await;
 
             if cur_in.is_none() || cur_ref.is_none() {
-                println!("Repeat_ref: No input on PCU {}: in: {:?}, ref_in: {:?}", id, cur_in, cur_ref);
+                println!("Repeat_ref {}: No input. In: {:?}, ref_in: {:?}", id, cur_in, cur_ref);
                 return;
             }
 
@@ -574,14 +578,14 @@ impl PCU {
         }
     }
 
-    async fn repeat_static(mut input: pipeline_fifo::Receiver<PCUData>, mut output: Vec<pipeline_fifo::Sender<PCUData>>, count: usize) {
+    async fn repeat_static(id: usize, mut input: pipeline_fifo::Receiver<PCUData>, mut output: Vec<pipeline_fifo::Sender<PCUData>>, count: usize) {
         let mngr = TimeManager::default();
 
         loop {
             let cur_in = input.peek(&mngr).await;
 
             if cur_in.is_none() {
-                println!("Repeat: No input.");
+                println!("Repeat {}: No input.", id);
                 return;
             }
             
@@ -610,6 +614,7 @@ impl PCU {
     }
 
     async fn parallelize(
+        id: usize, 
         mut input: pipeline_fifo::Receiver<PCUData>,
         mut outputs: Vec<Vec<pipeline_fifo::Sender<PCUData>>>, // Outer: Different parallel channels. Inner: Different simulator outputs
         rank: usize
@@ -620,7 +625,7 @@ impl PCU {
             let cur_input = input.peek(&mngr).await;
             
             if cur_input.is_none() {
-                println!("Partition: No input.");
+                println!("Partition {}: No input.", id);
                 return;
             }
 
@@ -662,7 +667,9 @@ impl PCU {
         }
     }
     
-    async fn partition(mut input: pipeline_fifo::Receiver<PCUData>, 
+    async fn partition(
+        id: usize, 
+        mut input: pipeline_fifo::Receiver<PCUData>, 
         mut select: pipeline_fifo::Receiver<PCUData>, 
         mut outputs: Vec<Vec<pipeline_fifo::Sender<PCUData>>>,
         rank: usize
@@ -674,7 +681,7 @@ impl PCU {
             let cur_select = select.peek(&mngr).await;
 
             if cur_input.is_none() || cur_select.is_none() {
-                println!("Partition: No input.");
+                println!("Partition {}: No input.", id);
                 return;
             }
 
@@ -731,15 +738,16 @@ impl PCU {
     }
 
     async fn reassemble(
+        id: usize, 
         _input: Vec<pipeline_fifo::Receiver<PCUData>>,
         _select: pipeline_fifo::Receiver<PCUData>,
         _output: Vec<pipeline_fifo::Sender<PCUData>>) {
 
-        todo! ("How would be properly reassemble a vector?")
+        todo! ("How would be properly reassemble a vector? (Node {})", id);
     }
 
     async fn broadcast(
-        _id: usize,
+        id: usize,
         mut input: pipeline_fifo::Receiver<PCUData>,
         mut outputs: Vec<Vec<pipeline_fifo::Sender<PCUData>>>,
     ) {
@@ -748,6 +756,7 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
+                println!("Broadcast {}: No input.", id);
                 return;
             }
             
@@ -759,6 +768,7 @@ impl PCU {
     }
 
     async fn reshape(
+        id: usize, 
         mut input: pipeline_fifo::Receiver<PCUData>,
         mut output: Vec<pipeline_fifo::Sender<PCUData>>, 
         split_dims: Vec<usize>,
@@ -771,7 +781,7 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-            println!("Reshape: No input.");
+            println!("Reshape {}: No input.", id);
             return;
             }
 
@@ -873,6 +883,7 @@ impl PCU {
     }
     
     async fn flatten(
+        id: usize, 
         mut input: pipeline_fifo::Receiver<PCUData>,
         mut outputs: Vec<pipeline_fifo::Sender<PCUData>>, 
         dims: Vec<usize>) {
@@ -882,7 +893,7 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-                println!("Flatten: No input.");
+                println!("Flatten {id}: No input.");
                 return;
             }
 
@@ -915,6 +926,7 @@ impl PCU {
     }
 
     async fn passthrough(
+        id: usize, 
         mut input: pipeline_fifo::Receiver<PCUData>,
         mut output: Vec<pipeline_fifo::Sender<PCUData>>
     ) {
@@ -923,7 +935,7 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-                println!("Passthrough: No input.");
+                println!("Passthrough {id}: No input.");
                 return;
             }
 
@@ -953,8 +965,8 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-                println!("Accumulate {}: No input.", id);
-                println!("Accumulate {}: FP OPs: {}. Total Cycles: {}", id, scan_fp_op_counter, scan_total_cycles);
+                println!("Scan {}: No input.", id);
+                println!("Scan {}: FP OPs: {}. Total Cycles: {}", id, scan_fp_op_counter, scan_total_cycles);
                 return;
             }
             scan_total_cycles += 1;
@@ -1196,6 +1208,7 @@ impl PCU {
                             }
                 super::stage::StageRtOp::CONCAT(input_a, input_b, output, rank) => {
                                 tokio::spawn(PCU::concat(
+                                    self.pcu_id,
                                     get_input!(input_a),
                                     get_input!(input_b),
                                     get_outputs!(output),
@@ -1204,6 +1217,7 @@ impl PCU {
                             }
                 super::stage::StageRtOp::ENUMERATE(input_a, outputs, rank) => {
                                 tokio::spawn(PCU::enumerate(
+                                    self.pcu_id,
                                     get_input!(input_a),
                                     get_outputs!(outputs[0]),
                                     get_outputs!(outputs[1]),
@@ -1212,6 +1226,7 @@ impl PCU {
                 }
                 super::stage::StageRtOp::FLATTEN(in_a, out, rank) => {
                                 tokio::spawn(PCU::flatten(
+                                    self.pcu_id,
                                     get_input!(in_a),
                                     get_outputs!(out),
                                     rank
@@ -1219,6 +1234,7 @@ impl PCU {
                             }
                 super::stage::StageRtOp::FLATMAP(fn_out, flatmap_out, rank) => {
                                 tokio::spawn(PCU::flatmap_tail(
+                                    self.pcu_id,
                                     get_input!(fn_out),
                                     get_outputs!(flatmap_out),
                                     rank
@@ -1232,6 +1248,7 @@ impl PCU {
                                 }).sorted().collect::<Vec<_>>();
                                 tokio::spawn(
                                     PCU::map(
+                                        self.pcu_id,
                                         required_inputs.iter().map(|i| get_input!(*i)).collect::<Vec<_>>(),
                                         get_outputs!(output),
                                         aluop,
@@ -1241,6 +1258,7 @@ impl PCU {
                             },
                 super::stage::StageRtOp::REPEAT_N(in_a_idx, in_b_idx, out_idx) => {
                                 tokio::spawn(PCU::repeat(
+                                    self.pcu_id,
                                     get_input!(in_a_idx),
                                     get_input!(in_b_idx),
                                     get_outputs!(out_idx)
@@ -1256,6 +1274,7 @@ impl PCU {
                             },
                 super::stage::StageRtOp::PARALLELIZE(in_a, outs, par_dim) => {
                                 tokio::spawn(PCU::parallelize(
+                                    self.pcu_id,
                                     get_input!(in_a),
                                     outs.iter().map(|o| get_outputs!(*o)).collect(),
                                     par_dim
@@ -1263,6 +1282,7 @@ impl PCU {
                             },
                 super::stage::StageRtOp::PARTITION(in_a, sel, out) => {
                                 tokio::spawn(PCU::partition(
+                                    self.pcu_id,
                                     get_input!(in_a),
                                     get_input!(sel),
                                     out.iter().map(|o| get_outputs!(o)).collect(),
@@ -1280,6 +1300,7 @@ impl PCU {
                 super::stage::StageRtOp::REPEAT_STATIC(input, out, count) => {
                             // println!("Before: Inputs len {:?}, Outputs len {:?}", inputs.get(&input).unwrap().len(), outputs.get(&input).unwrap().len());
                             let ret = tokio::spawn(PCU::repeat_static(
+                                    self.pcu_id,
                                     get_input!(input),
                                     get_outputs!(out),
                                     count
@@ -1288,6 +1309,7 @@ impl PCU {
                             },
                 super::stage::StageRtOp::RESHAPE(in_a_idx, out_idx, vec, vec1, scalar_vec) => {
                                 tokio::spawn(PCU::reshape(
+                                    self.pcu_id,
                                     get_input!(in_a_idx),
                                     get_outputs!(out_idx),
                                     vec,
@@ -1297,6 +1319,7 @@ impl PCU {
                             },
                 super::stage::StageRtOp::REASSEMBLE(in_a, sel, out) => {
                                 tokio::spawn(PCU::reassemble(
+                                    self.pcu_id,
                                     in_a.iter().map(|i| get_input!(*i)).collect(),
                                     get_input!(sel),
                                     get_outputs!(out)
@@ -1332,7 +1355,7 @@ impl PCU {
                     );
                     let rcv = receivers_of_port.remove(0);
 
-                    stages.push(tokio::spawn(PCU::passthrough(rcv, senders)))
+                    stages.push(tokio::spawn(PCU::passthrough(self.pcu_id,rcv, senders)))
                 }
             }
         }
@@ -1360,6 +1383,7 @@ impl PCU {
 
             let thread = tokio::spawn(
                 PCU::output_to_dam(
+                    self.pcu_id,
                     self.time.clone(), 
                     this_receivers.get_mut(&i).unwrap().remove(0), 
                     self.rt_data.output.remove(0)

@@ -664,8 +664,10 @@ impl Lowered {
 
         let senders = mem::take(&mut lowered.senders);
         let pmus = &mut lowered.pmus;
+        
         for s in senders.iter() {
-            // let r = lowered.receivers.remove(&s.0).unwrap();
+            let r = lowered.receivers.remove(&s.0).unwrap();
+
             let (input_send, input_recv) = pgm.unbounded();
             let mut input_recv = Some(input_recv);
             let mut input_send = Some(input_send);
@@ -675,6 +677,9 @@ impl Lowered {
                     if input.id() == s.1.id() {
                         pmu.rt_data.data_input_from_pcu[i] = input_recv.take().expect("input_recv already used");
                         pmu.rt_data.data_input_from_pcu[i].attach_receiver(pmu);
+
+                        s.1.attach_sender(pmu);
+                        r.attach_receiver(pmu);
                         break;
                     }
                 }
