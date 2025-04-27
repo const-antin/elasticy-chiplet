@@ -632,22 +632,13 @@ impl Lowered {
         // Construct all channels.
         let vpmu_grid = create_vpmu_grid(PMU_N, pgm); 
         let mut pmus = Vec::new();
-        let (mut senders, mut receivers) = Lowered::init_channels(&mut pmus, vpmu_grid, &nodes, pgm);
+        let (
+            edge_ids_to_channel_ids,
+            external_inputs, 
+            internal_inputs, 
+            external_outputs, 
+            internal_outputs) = Lowered::init_channels(&mut pmus, vpmu_grid, &nodes, pgm);
         
-        let edge_ids_to_channel_ids: HashMap<EdgeID, ChannelID> = senders.iter().map(|(k, v)| (*k, v.id())).collect();
-
-        let all_input_ids: HashSet<_> = nodes.iter().flat_map(|n| n.get_inputs()).collect(); // All channels that are not in the output of any node
-        let all_output_ids: HashSet<_> = nodes.iter().flat_map(|n| n.get_outputs()).collect(); // All channels that are not in the input of any node
-        
-        let external_input_ids: HashSet<_> = all_input_ids.iter().filter(|c| !all_output_ids.contains(c)).map(|c| c.clone()).collect();
-        let external_output_ids: HashSet<_> = all_output_ids.iter().filter(|c| !all_input_ids.contains(c)).map(|c| c.clone()).collect();
-
-        let external_inputs: HashMap<_, _> = external_input_ids.iter().map(|c| (c.clone(), senders.remove(c).unwrap())).collect();
-        let external_outputs: HashMap<_, _> = external_output_ids.iter().map(|c| (c.clone(), receivers.remove(c).unwrap())).collect();
-
-        let internal_inputs = receivers;
-        let internal_outputs = senders;
-
         // Reset internal state of PCU.rs
         pcu::CHANNEL_MAP.lock().unwrap().clear();
         pcu::PCU_FP_OP_COUNTER.store(0, Ordering::SeqCst);
@@ -701,71 +692,21 @@ impl Lowered {
     }
 
     // Returns input channels and output channels.
-    fn init_channels(pmus: &mut Vec<VPMU>, mut vpmus: Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>>, nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>) {
+    fn init_channels(
+        pmus: &mut Vec<VPMU>, 
+        mut vpmus: Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>>, 
+        nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (
+            HashMap<EdgeID, ChannelID>,
+            HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>,
+            HashMap<EdgeID, Receiver<ScalarVec>>, HashMap<EdgeID, Sender<ScalarVec>>
+        ) {
         let mut channels = HashSet::new();
         let mut senders = HashMap::new();
         let mut receivers = HashMap::new();
 
         for (index, n) in nodes.iter().enumerate() {
             if let Some(buf) = n.as_any().downcast_ref::<Bufferize>() {
-                let row = index / PMU_N;
-                let col = index % PMU_N;
-                let vpmu_tuple = std::mem::replace(&mut vpmus[row][col], None);
-                if let Some((mut vpmu, input_send, token_recv, data_req_senders, data_recvs)) = vpmu_tuple {
-                    vpmu.rt_config.stop_token = n.get_rank();
-                    pmus.push(vpmu);
-
-                    // Move into iterators
-                    let mut token_recv_iter = token_recv.into_iter();
-                    let mut input_send_iter = input_send.into_iter();
-                    let mut data_req_senders_iter = data_req_senders.into_iter();
-                    let mut data_recvs_iter = data_recvs.into_iter();
-                
-                    let mut token_senders = HashMap::new();
-                    let mut token_receivers = HashMap::new();
-                    // token senders go to token_recv
-                    for (c, recv) in buf.token_outputs.iter().zip(&mut token_recv_iter) {
-                        token_receivers.insert(*c, recv);
-                    }
-                    // token receiver send from data_req_sender
-                    for (c, sender) in buf.token_requests.iter().zip(&mut data_req_senders_iter) {
-                        token_senders.insert(*c, sender);
-                    }
-
-                    for c in buf.token_outputs.iter().chain(buf.token_requests.iter()) {
-                        let recv = token_receivers.remove(c);
-                        let send = token_senders.remove(c);
-
-                        match (recv, send) {
-                            (Some(recv), Some(send)) => {
-                                let mut broadcast = BroadcastContext::new(recv);
-                                broadcast.add_target(send);
-                                pgm.add_child(broadcast);
-                            }
-                            (Some(recv), None) => {
-                                receivers.insert(*c, recv);
-                            }
-                            (None, Some(send)) => {
-                                senders.insert(*c, send);
-                            }
-                            (None, None) => {}
-                        }
-                    }
-
-                    // connect input of pmu
-                    for (c, receiver) in buf.data_inputs.iter().zip(&mut input_send_iter) {
-                        senders.insert(*c, receiver);
-                    }
-
-                    // connect output
-                    for (c, receiver) in buf.data_outputs.iter().zip(&mut data_recvs_iter) {
-                        receivers.insert(*c, receiver);
-                    }
-
-                    // Now you can still access leftovers
-                    remove_unused_channels(pgm, input_send_iter.collect(), token_recv_iter.collect(), data_req_senders_iter.collect(), data_recvs_iter.collect(),
-                    );
-                }
+                handle_init_bufferize(pgm, pmus, &mut vpmus, &mut senders, &mut receivers, index, buf);
             } else {
                 let inputs = n.get_inputs();
                 let outputs = n.get_outputs();
@@ -774,21 +715,13 @@ impl Lowered {
                     channels.insert(*c);
                 });
             }
-            
         }
 
-        for index in 0..PMU_N * PMU_N {
-            
-            // Create generator that sends data to this VPMU
-            let row = index / PMU_N;
-            let col = index % PMU_N;
-            let vpmu_tuple = std::mem::replace(&mut vpmus[row][col], None);
-            if let Some((vpmu, input_send, token_recv, data_req_senders, data_recvs)) = vpmu_tuple {
-                pmus.push(vpmu);
-
-                remove_unused_channels(pgm, input_send, token_recv, data_req_senders, data_recvs);
-            }
-        }
+        vpmus.into_iter().flatten().filter_map(|v| v).for_each(
+            |(vpmu, input_send, token_recvs, data_req_senders, data_recvs)| {
+            pmus.push(vpmu);
+            remove_unused_channels(pgm, input_send, token_recvs, data_req_senders, data_recvs);
+        });
 
         channels.iter().for_each(|c| {
             if senders.contains_key(c) || receivers.contains_key(c) {
@@ -799,7 +732,90 @@ impl Lowered {
             receivers.insert(*c, receiver);
         });
 
-        (senders, receivers)
+        let edge_ids_to_channel_ids: HashMap<EdgeID, ChannelID> = senders.iter().map(|(k, v)| (*k, v.id())).collect();
+
+        let all_input_ids: HashSet<_> = nodes.iter().flat_map(|n| n.get_inputs()).collect(); // All channels that are not in the output of any node
+        let all_output_ids: HashSet<_> = nodes.iter().flat_map(|n| n.get_outputs()).collect(); // All channels that are not in the input of any node
+        
+        let external_input_ids: HashSet<_> = all_input_ids.iter().filter(|c| !all_output_ids.contains(c)).map(|c| c.clone()).collect();
+        let external_output_ids: HashSet<_> = all_output_ids.iter().filter(|c| !all_input_ids.contains(c)).map(|c| c.clone()).collect();
+
+        let external_inputs: HashMap<_, _> = external_input_ids.iter().map(|c| (c.clone(), senders.remove(c).unwrap())).collect();
+        let external_outputs: HashMap<_, _> = external_output_ids.iter().map(|c| (c.clone(), receivers.remove(c).unwrap())).collect();
+
+        let internal_inputs = receivers;
+        let internal_outputs = senders;
+
+        (edge_ids_to_channel_ids, external_inputs, internal_inputs, external_outputs, internal_outputs)
+    }
+}
+
+fn handle_init_bufferize(
+    pgm: &mut ProgramBuilder<'_>, 
+    pmus: &mut Vec<VPMU>, 
+    vpmus: &mut Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>>, 
+    senders: &mut HashMap<ChannelID, Sender<ScalarVec>>, 
+    receivers: &mut HashMap<ChannelID, Receiver<ScalarVec>>, 
+    index: usize,
+    buf: &Bufferize
+) {
+    let row = index / PMU_N;
+    let col = index % PMU_N;
+
+    if let Some((mut vpmu, input_send, token_recv, data_req_senders, data_recvs)) = vpmus[row][col].take() {
+        vpmu.rt_config.stop_token = buf.get_rank();
+        pmus.push(vpmu);
+
+        // Move into iterators
+        let mut token_recv_iter = token_recv.into_iter();
+        let mut input_send_iter = input_send.into_iter();
+        let mut data_req_senders_iter = data_req_senders.into_iter();
+        let mut data_recvs_iter = data_recvs.into_iter();
+
+        let mut token_senders = HashMap::new();
+        let mut token_receivers = HashMap::new();
+        // token senders go to token_recv
+        for (c, recv) in buf.token_outputs.iter().zip(&mut token_recv_iter) {
+            token_receivers.insert(*c, recv);
+        }
+        // token receiver send from data_req_sender
+        for (c, sender) in buf.token_requests.iter().zip(&mut data_req_senders_iter) {
+            token_senders.insert(*c, sender);
+        }
+
+        for c in buf.token_outputs.iter().chain(buf.token_requests.iter()) {
+            let recv = token_receivers.remove(c);
+            let send = token_senders.remove(c);
+
+            match (recv, send) {
+                (Some(recv), Some(send)) => {
+                    let mut broadcast = BroadcastContext::new(recv);
+                    broadcast.add_target(send);
+                    pgm.add_child(broadcast);
+                }
+                (Some(recv), None) => {
+                    receivers.insert(*c, recv);
+                }
+                (None, Some(send)) => {
+                    senders.insert(*c, send);
+                }
+                (None, None) => {}
+            }
+        }
+
+        // connect input of pmu
+        for (c, receiver) in buf.data_inputs.iter().zip(&mut input_send_iter) {
+            senders.insert(*c, receiver);
+        }
+
+        // connect output
+        for (c, receiver) in buf.data_outputs.iter().zip(&mut data_recvs_iter) {
+            receivers.insert(*c, receiver);
+        }
+
+        // Now you can still access leftovers
+        remove_unused_channels(pgm, input_send_iter.collect(), token_recv_iter.collect(), data_req_senders_iter.collect(), data_recvs_iter.collect(),
+        );
     }
 }
 
