@@ -1,4 +1,3 @@
-use hop::primitives::elem::Elem;
 use crate::{hwsim::{self, graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc}};
 use std::collections::HashMap;
     // , fs, hash::Hash};
@@ -354,10 +353,9 @@ fn build_reshape(
             output_channel.clone(), 
             reshape.split_dims.iter().map(|v| *v as usize).collect(),
             reshape.chunk_sizes.iter().map(|v| *v as usize).collect(),
-            reshape.pad_val.map(|v| Elem::Val(
-                hwsim::graph::function::Value::UInt(v as u32)
-            )),
-        ))
+            reshape.pad_val.map(|v| Scalar::U32(v as u32)),
+            ),
+        )
 }
 
 fn build_flatten(

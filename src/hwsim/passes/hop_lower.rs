@@ -2,13 +2,11 @@
 
 use core::panic;
 use std::collections::{HashMap, HashSet};
-use std::mem;
 use std::sync::atomic::Ordering;
 
 use dam::channel::{ChannelID, Receiver, Sender};
 use dam::simulation::ProgramBuilder;
-use dam::utility_contexts::{BroadcastContext, CheckerContext, ConsumerContext, GeneratorContext};
-use itertools::Itertools;
+use dam::utility_contexts::{BroadcastContext, ConsumerContext, GeneratorContext};
 use crate::hwsim::graph::function::{BaseOp, Operation, Value, ValueType};
 use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
@@ -522,18 +520,9 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let elem: Option<ScalarVec> = node.elem.iter().map(|e| 
-            match e {
-                hop::primitives::elem::Elem::Val(x) => {
-                    let content = match x {
-                        Value::UInt(x) => Scalar::U32(*x),
-                        Value::Int(x) => Scalar::I32(*x),
-                        Value::Float(x) => Scalar::FP32(*x),
-                    };
-                    ScalarVec::new(vec![content])
-                },
-                hop::primitives::elem::Elem::Stop(x) => ScalarVec::new(vec![Scalar::StopToken(*x)]),
-            }
+        let elem: Option<ScalarVec> = node.elem.iter().map(|e|
+            ScalarVec { data: vec!(e.clone()) }
+            
         ).next();
 
         let rt_config = pcu::RtConfig {
@@ -652,18 +641,15 @@ impl Lowered {
         nodes.iter().for_each(|n| {
             n.accept(&mut lowered)
         });
-
-        let senders = mem::take(&mut lowered.senders);
-        let pmus = &mut lowered.pmus;
         
-        for s in senders.iter() {
+        for s in &mut lowered.senders.iter() {
             let r = lowered.receivers.remove(&s.0).unwrap();
 
             let (input_send, input_recv) = pgm.unbounded();
             let mut input_recv = Some(input_recv);
             let mut input_send = Some(input_send);
 
-            for pmu in pmus.iter_mut() {
+            for pmu in &mut lowered.pmus.iter_mut() {
                 for (i, input) in pmu.rt_data.data_input_from_pcu.iter().enumerate() {
                     if input.id() == s.1.id() {
                         pmu.rt_data.data_input_from_pcu[i] = input_recv.take().expect("input_recv already used");

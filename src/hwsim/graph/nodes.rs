@@ -2,8 +2,7 @@ use std::{any::Any, fmt::Debug};
 
 use dam::channel::ChannelID;
 
-use hop::primitives::elem::Elem;
-use crate::hwsim::graph::function::TypelessFunction;
+use crate::hwsim::{graph::function::TypelessFunction, scalar::Scalar};
 
 use super::{function::Value, node_visitor::NodeVisitor};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -820,12 +819,12 @@ pub struct Reshape {
     pub output: EdgeID,
     pub split_dims: Vec<usize>,
     pub chunk_sizes: Vec<usize>,
-    pub elem: Option<Elem<Value, usize>>,
+    pub elem: Option<Scalar>,
     pub id: usize,
 }
 
 impl Reshape {
-    pub fn new(input: EdgeID, output: EdgeID, split_dims: Vec<usize>, chunk_sizes: Vec<usize>, elem: Option<Elem<Value, usize>>) -> Self {
+    pub fn new(input: EdgeID, output: EdgeID, split_dims: Vec<usize>, chunk_sizes: Vec<usize>, elem: Option<Scalar>) -> Self {
         Self { input, output, split_dims, chunk_sizes, elem, id: next_id() }
     }
 }
