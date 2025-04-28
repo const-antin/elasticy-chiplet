@@ -114,6 +114,8 @@ impl NodeVisitor for Lowered {
         pmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(pmu));
         pmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
             for_each(|sender| sender.attach_sender(pmu));
+        pmu.permute = node.permute.clone();
+        pmu.ppmu.hw_config.repeat_count = node.expand;
     }
 
     fn visit_concatenate(&mut self, node: &Concatenate) {
@@ -628,8 +630,7 @@ impl Lowered {
             let inputs = n.get_inputs();
             let outputs = n.get_outputs();
             
-            inputs.iter().chain(outputs.iter()).for_each(|c| {
-                
+            inputs.iter().chain(outputs.iter()).for_each(|c| {                
                 channels.insert(*c);
             });
         }

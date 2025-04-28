@@ -2,8 +2,6 @@
 
 // TODO: Deallocate data when reads complete - how do I know when this happens
 
-// TODO: Transpose / permute
-
 // TODO: Off chip memory
 
 // CONSIDERATIONS: 
@@ -15,6 +13,8 @@
 // - formal bound on size of vpmu data mapping
     // - above two are only unbounded size things, but the way they're implemented neither should get too large
 // - is there a difference between expand and repeat?
+// permute might want to work on a per input basis rather than per pmu
+// repeat static not just expand
 
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::AtomicUsize};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};

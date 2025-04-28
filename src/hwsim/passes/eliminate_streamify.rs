@@ -121,7 +121,7 @@ impl EliminateStreamify {
         // Replace all bufferize/streamify nodes in this WCC with a new bufferize/streamify node.
         wccs_with_bufferize.for_each(|wcc| {
             // Get all bufferize nodes in the component
-            let bufferizes = wcc.iter().filter_map(|cid| {
+            let mut bufferizes = wcc.iter().filter_map(|cid| {
                 annotate_bufferize.token_output_to_bufferize_id.get(cid).and_then(|buf_id| bufferizes.remove(buf_id))
             }).collect::<Vec<_>>();
 
@@ -158,6 +158,9 @@ impl EliminateStreamify {
                     streamify_input_to_data_output.get(x).unwrap().clone()
                 ).collect::<Vec<_>>();
 
+            let expand = bufferizes.get(0).unwrap().expand;
+            let permute = bufferizes.remove(0).permute;
+
             // Create a new bufferize node with the token outputs and data outputs
             let new_bufferize = Bufferize::new_inlined_streamify(
                 data_inputs, 
@@ -165,6 +168,8 @@ impl EliminateStreamify {
                 token_requests,
                 data_outputs, 
                 ranks[0],
+                permute, 
+                expand,
                 None
             );
 

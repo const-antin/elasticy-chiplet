@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
 
-use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::{EdgeID, Node, NodeID}};
+use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::{Bufferize, EdgeID, Node, NodeID}};
 
 pub struct EliminateViews {
 // This is used to find an implied graph that is cut at streamify and
@@ -101,10 +101,39 @@ pub struct EliminateViews {
             node
         });
 
-        // Attach the views to the bufferize node.
-        // TODO.
+        let mut result_nodes = Vec::new();
 
-        nodes.collect::<Vec<_>>()
+        for mut node in nodes {
+            if let Some(bufferize) = node.as_any_mut().downcast_mut::<Bufferize>() {
+                let inputs = bufferize.get_inputs();
+
+                let input_channel = inputs[0];
+
+                let view_ops = views_of_channel.get(&input_channel).cloned().unwrap_or_else(Vec::new);
+
+                if view_ops.is_empty() {
+                    // No view: attach empty expand and permute
+                    bufferize.expand = 0;
+                    bufferize.permute = Vec::new();
+                } else {
+                    // view_ops: Vec<Operation>
+                    for view in view_ops {
+                        match view {
+                            Operation::RepeatStatic(expand_axes) => {
+                                bufferize.expand = expand_axes.expand_size;
+                            }
+                            Operation::Permute(_baseop, permute_axes) => {
+                                bufferize.permute = permute_axes;
+                            }
+                            _ => {panic!("Not a valid operation for a view");}
+                        }
+                    }
+                }                
+            }
+            result_nodes.push(node);
+        }
+
+        result_nodes.into_iter().collect::<Vec<_>>()
     }
 }
  

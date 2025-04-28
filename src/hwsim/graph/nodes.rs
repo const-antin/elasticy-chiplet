@@ -176,6 +176,8 @@ pub struct Bufferize {
     pub data_outputs: Vec<EdgeID>,
     pub rank: usize,
     pub size: Option<usize>,
+    pub expand: usize, 
+    pub permute: Vec<usize>,
     pub id: usize,
 }
 
@@ -183,7 +185,7 @@ impl Bufferize {
     pub fn new(input: EdgeID, output: EdgeID, rank: usize) -> Self {
         Self { data_inputs: vec![input], token_outputs: vec![output], 
             token_requests: vec![], data_outputs: vec![], 
-            rank: rank, size: None, id: next_id() }
+            rank: rank, expand: 1, permute: Vec::new(), size: None, id: next_id() }
     }
 
     pub fn new_inlined_streamify(
@@ -192,10 +194,12 @@ impl Bufferize {
         token_requests: Vec<EdgeID>,
         data_outputs: Vec<EdgeID>,
         rank: usize,
+        permute: Vec<usize>,
+        expand: usize,
         size: Option<usize>,
     ) -> Self {
         Self { data_inputs: inputs, token_outputs: token_outputs, 
-            token_requests, data_outputs, rank, size, id: next_id() }
+            token_requests, data_outputs, rank, expand, permute, size, id: next_id() }
     }
 }
 
