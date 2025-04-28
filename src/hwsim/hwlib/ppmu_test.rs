@@ -8,7 +8,6 @@ mod tests {
     use crate::hwsim::types::ScalarVec;
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{BroadcastContext, GeneratorContext}};
 
-    /*
     #[test]
     fn test_3_pmus() {
 
@@ -1109,7 +1108,27 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some(vpmu) = elem {
+                if let Some(mut vpmu) = elem {
+
+                    let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+                    let (token_output, token_input) = pgb.unbounded();
+                    let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+                    let mut input_send = vec![input_data_send];
+                    let mut data_recvs = vec![checker_input];
+                    let token_recv = vec![Some(token_output)];
+                    let data_req_senders = vec![token_input];
+
+                    vpmu.rt_data.data_input_from_pcu = vec![input_data_from_pcu];
+                    vpmu.rt_data.data_output_to_pcu = vec![data_send_to_pcu];
+                    vpmu.rt_data.token_input = data_req_senders;
+                    vpmu.rt_data.token_output = token_recv;
+
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+                        for_each(|sender| sender.attach_sender(&vpmu));
                     
                     // Create generator that sends data to this VPMU
                     while input_send.len() > 0 {
@@ -1131,12 +1150,6 @@ mod tests {
                             data_recvs.remove(0)
                         );
                         pgb.add_child(check);
-                    }
-
-                    while token_recv.len() > 0 {
-                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                        broadcast.add_target(data_req_senders.remove(0));
-                        pgb.add_child(broadcast);
                     }
                     
                     // Store components
@@ -1169,7 +1182,27 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                if let Some(mut vpmu) = elem {
+
+                    let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+                    let (token_output, token_input) = pgb.unbounded();
+                    let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+                    let mut input_send = vec![input_data_send];
+                    let mut data_recvs = vec![checker_input];
+                    let token_recv = vec![Some(token_output)];
+                    let data_req_senders = vec![token_input];
+
+                    vpmu.rt_data.data_input_from_pcu = vec![input_data_from_pcu];
+                    vpmu.rt_data.data_output_to_pcu = vec![data_send_to_pcu];
+                    vpmu.rt_data.token_input = data_req_senders;
+                    vpmu.rt_data.token_output = token_recv;
+
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+                        for_each(|sender| sender.attach_sender(&vpmu));
 
                     // Create generator that sends data to this VPMU
                     while input_send.len() > 0 {
@@ -1195,12 +1228,6 @@ mod tests {
                         pgb.add_child(check);
                     }
 
-                    while token_recv.len() > 0 {
-                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                        broadcast.add_target(data_req_senders.remove(0));
-                        pgb.add_child(broadcast);
-                    }
-
                     pgb.add_child(vpmu);
 
                     idx += 1;
@@ -1215,7 +1242,7 @@ mod tests {
             .run(RunOptions::default());
     }
 
-    // Using allocate_vpmus
+    // // Using allocate_vpmus
 
     #[test]
     fn test_4x4_spill_over() {
@@ -1232,7 +1259,27 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                if let Some(mut vpmu) = elem {
+
+                    let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+                    let (token_output, token_input) = pgb.unbounded();
+                    let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+                    let mut input_send = vec![input_data_send];
+                    let mut data_recvs = vec![checker_input];
+                    let token_recv = vec![Some(token_output)];
+                    let data_req_senders = vec![token_input];
+
+                    vpmu.rt_data.data_input_from_pcu = vec![input_data_from_pcu];
+                    vpmu.rt_data.data_output_to_pcu = vec![data_send_to_pcu];
+                    vpmu.rt_data.token_input = data_req_senders;
+                    vpmu.rt_data.token_output = token_recv;
+
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+                        for_each(|sender| sender.attach_sender(&vpmu));
                 
                     // Create generator that sends data to this VPMU
                     let mut num_stores = 7 ; // 2 * 15 left
@@ -1264,12 +1311,6 @@ mod tests {
                         pgb.add_child(check);
                     }
 
-                    while token_recv.len() > 0 {
-                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                        broadcast.add_target(data_req_senders.remove(0));
-                        pgb.add_child(broadcast);
-                    }
-
                     pgb.add_child(vpmu);
 
                     idx += 1;
@@ -1299,7 +1340,27 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                if let Some(mut vpmu) = elem {
+
+                    let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+                    let (token_output, token_input) = pgb.unbounded();
+                    let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+                    let mut input_send = vec![input_data_send];
+                    let mut data_recvs = vec![checker_input];
+                    let token_recv = vec![Some(token_output)];
+                    let data_req_senders = vec![token_input];
+
+                    vpmu.rt_data.data_input_from_pcu = vec![input_data_from_pcu];
+                    vpmu.rt_data.data_output_to_pcu = vec![data_send_to_pcu];
+                    vpmu.rt_data.token_input = data_req_senders;
+                    vpmu.rt_data.token_output = token_recv;
+
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+                        for_each(|sender| sender.attach_sender(&vpmu));
                 
                     // Create generator that sends data to this VPMU
                     let mut num_stores = 7 ; // 2 * 15 left
@@ -1346,12 +1407,6 @@ mod tests {
                         }
                     }
 
-                    while token_recv.len() > 0 {
-                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                        broadcast.add_target(data_req_senders.remove(0));
-                        pgb.add_child(broadcast);
-                    }
-
                     pgb.add_child(vpmu);
 
                     idx += 1;
@@ -1381,7 +1436,28 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                if let Some(mut vpmu) = elem {
+
+                    let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+                    let (token_output, token_input) = pgb.unbounded();
+                    let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+                    let mut input_send = vec![input_data_send];
+                    let mut data_recvs = vec![checker_input];
+                    let token_recv = vec![Some(token_output)];
+                    let data_req_senders = vec![token_input];
+
+                    vpmu.rt_data.data_input_from_pcu = vec![input_data_from_pcu];
+                    vpmu.rt_data.data_output_to_pcu = vec![data_send_to_pcu];
+                    vpmu.rt_data.token_input = data_req_senders;
+                    vpmu.rt_data.token_output = token_recv;
+
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+                        for_each(|sender| sender.attach_sender(&vpmu));
+
                     vpmu.rt_config.stop_token = 3;
                     if idx == 7 {                        
                         vpmu.permute = vec![2, 0, 1];
@@ -1440,12 +1516,6 @@ mod tests {
                         }
                     }
 
-                    while token_recv.len() > 0 {
-                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                        broadcast.add_target(data_req_senders.remove(0));
-                        pgb.add_child(broadcast);
-                    }
-
                     pgb.add_child(vpmu);
 
                     idx += 1;
@@ -1475,7 +1545,28 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                if let Some(mut vpmu) = elem {
+
+                    let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+                    let (token_output, token_input) = pgb.unbounded();
+                    let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+                    let mut input_send = vec![input_data_send];
+                    let mut data_recvs = vec![checker_input];
+                    let token_recv = vec![Some(token_output)];
+                    let data_req_senders = vec![token_input];
+
+                    vpmu.rt_data.data_input_from_pcu = vec![input_data_from_pcu];
+                    vpmu.rt_data.data_output_to_pcu = vec![data_send_to_pcu];
+                    vpmu.rt_data.token_input = data_req_senders;
+                    vpmu.rt_data.token_output = token_recv;
+
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+                        for_each(|sender| sender.attach_sender(&vpmu));
+
                     vpmu.rt_config.stop_token = 2;
                     if idx == 7 {                        
                         vpmu.permute = vec![1, 0];
@@ -1520,12 +1611,6 @@ mod tests {
                         }
                     }
 
-                    while token_recv.len() > 0 {
-                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                        broadcast.add_target(data_req_senders.remove(0));
-                        pgb.add_child(broadcast);
-                    }
-
                     pgb.add_child(vpmu);
 
                     idx += 1;
@@ -1555,7 +1640,27 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                if let Some(mut vpmu) = elem {
+                    let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+                    let (token_output, token_input) = pgb.unbounded();
+                    let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+                    let mut input_send = vec![input_data_send];
+                    let mut data_recvs = vec![checker_input];
+                    let token_recv = vec![Some(token_output)];
+                    let data_req_senders = vec![token_input];
+
+                    vpmu.rt_data.data_input_from_pcu = vec![input_data_from_pcu];
+                    vpmu.rt_data.data_output_to_pcu = vec![data_send_to_pcu];
+                    vpmu.rt_data.token_input = data_req_senders;
+                    vpmu.rt_data.token_output = token_recv;
+
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+                        for_each(|sender| sender.attach_sender(&vpmu));
+
                     vpmu.rt_config.stop_token = 3;
                     if idx == 7 {                        
                         vpmu.permute = vec![2, 0, 1];
@@ -1647,12 +1752,6 @@ mod tests {
                         }
                     }
 
-                    while token_recv.len() > 0 {
-                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                        broadcast.add_target(data_req_senders.remove(0));
-                        pgb.add_child(broadcast);
-                    }
-
                     pgb.add_child(vpmu);
 
                     idx += 1;
@@ -1682,7 +1781,28 @@ mod tests {
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
-                if let Some((mut vpmu, mut input_send, mut token_recv, mut data_req_senders, mut data_recvs)) = elem {
+                if let Some(mut vpmu) = elem {
+
+                    let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+                    let (token_output, token_input) = pgb.unbounded();
+                    let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+                    let mut input_send = vec![input_data_send];
+                    let mut data_recvs = vec![checker_input];
+                    let token_recv = vec![Some(token_output)];
+                    let data_req_senders = vec![token_input];
+
+                    vpmu.rt_data.data_input_from_pcu = vec![input_data_from_pcu];
+                    vpmu.rt_data.data_output_to_pcu = vec![data_send_to_pcu];
+                    vpmu.rt_data.token_input = data_req_senders;
+                    vpmu.rt_data.token_output = token_recv;
+
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+                        for_each(|sender| sender.attach_sender(&vpmu));
+
                     if idx == 7 {                        
                         vpmu.permute = vec![2, 3, 1, 0]; // permute [A, B, C, D] → [C, D, B, A]
                     }
@@ -1821,12 +1941,6 @@ mod tests {
                         }
                     }
 
-                    while token_recv.len() > 0 {
-                        let mut broadcast = BroadcastContext::new(token_recv.remove(0));
-                        broadcast.add_target(data_req_senders.remove(0));
-                        pgb.add_child(broadcast);
-                    }
-
                     pgb.add_child(vpmu);
 
                     idx += 1;
@@ -1840,5 +1954,4 @@ mod tests {
             .unwrap()
             .run(RunOptions::default());
     }
-     */
 }
