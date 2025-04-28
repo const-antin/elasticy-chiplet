@@ -6,7 +6,6 @@ use std::sync::atomic::Ordering;
 
 use dam::channel::{ChannelID, Receiver, Sender};
 use dam::simulation::ProgramBuilder;
-use dam::utility_contexts::{ConsumerContext, GeneratorContext};
 use crate::hwsim::graph::function::{BaseOp, Operation, Value, ValueType};
 use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
@@ -30,9 +29,7 @@ pub struct Lowered {
     // pub pmus: Vec<primitive_pmu::PrimitivePMU>,
     pub pmus: Vec<VPMU>,
     // pub vpmu_grid: Vec<Vec<Option<(VPMU, Sender<ScalarVec>, Receiver<ScalarVec>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>>,
-    pub buf_ctr: usize,
-    senders_to_kill: Vec<Sender<ScalarVec>>,
-    receivers_to_kill: Vec<Receiver<ScalarVec>>,
+    pub buf_ctr: usize
 }
 
 macro_rules! match_fold_operation {
@@ -115,15 +112,9 @@ impl NodeVisitor for Lowered {
         let token_inputs = node.token_requests.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let token_outputs = node.token_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        self.receivers_to_kill.append(&mut pmu.rt_data.data_input_from_pcu);
-        self.senders_to_kill.append(&mut pmu.rt_data.data_output_to_pcu);
-        self.receivers_to_kill.append(&mut pmu.rt_data.token_input);
-
         let mut tok_output = Vec::new();
         tok_output.append(&mut pmu.rt_data.token_output);
-        let mut tok_output = tok_output.into_iter().flatten().collect::<Vec<_>>();
-        self.senders_to_kill.append(&mut tok_output);
-        
+
         pmu.rt_data.data_input_from_pcu = data_inputs;
         pmu.rt_data.data_output_to_pcu = data_outputs;
         pmu.rt_data.token_input = token_inputs;
@@ -637,7 +628,7 @@ impl Lowered {
 
         // Use internal channels to instantiate the nodes
         let mut lowered = Lowered {
-            pcus: Vec::new(), pmus, senders: internal_outputs, receivers: internal_inputs, simd_map: simd_map.clone(), buf_ctr: 0, senders_to_kill: Vec::new(), receivers_to_kill: Vec::new()   
+            pcus: Vec::new(), pmus, senders: internal_outputs, receivers: internal_inputs, simd_map: simd_map.clone(), buf_ctr: 0
         };
 
         nodes.iter().for_each(|n| {
