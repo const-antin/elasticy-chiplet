@@ -40,47 +40,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
     // Create a grid structure to hold all the VPMUs
     let mut vpmu_grid: Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> = Vec::with_capacity(n);
     
-    // Create PCU interaction channels
-    let mut input_senders = Vec::with_capacity(n * n * PMU_DATA_INPUT_PORTS);
-    let mut input_receivers = Vec::with_capacity(n * n * PMU_DATA_INPUT_PORTS);
-    let mut token_senders = Vec::with_capacity(n * n * PMU_TOKEN_OUTPUT_PORTS);
-    let mut token_receivers = Vec::with_capacity(n * n * PMU_TOKEN_OUTPUT_PORTS);
-    let mut data_request_senders = Vec::with_capacity(n * n * PMU_TOKEN_INPUT_PORTS);
-    let mut data_request_receivers = Vec::with_capacity(n * n * PMU_TOKEN_INPUT_PORTS);
-    let mut data_senders = Vec::with_capacity(n * n * PMU_DATA_OUTPUT_PORTS);
-    let mut data_receivers = Vec::with_capacity(n * n * PMU_DATA_OUTPUT_PORTS);
-
-    // Create PCU interaction channels
-    for _ in 0..n*n {
-        // Create multiple input channels
-        for _ in 0..PMU_DATA_INPUT_PORTS {
-            let (input_send, input_recv) = pgb.unbounded();
-            input_senders.push(input_send);
-            input_receivers.push(input_recv);
-        }
-        
-        // Create multiple token output channels
-        for _ in 0..PMU_TOKEN_OUTPUT_PORTS {
-            let (output_token, receive_token) = pgb.unbounded();
-            token_senders.push(output_token);
-            token_receivers.push(receive_token);
-        }
-        
-        // Create multiple token input channels
-        for _ in 0..PMU_TOKEN_INPUT_PORTS {
-            let (request_data, receive_data_request) = pgb.unbounded();
-            data_request_senders.push(request_data);
-            data_request_receivers.push(receive_data_request);
-        }
-        
-        // Create multiple data output channels
-        for _ in 0..PMU_DATA_OUTPUT_PORTS {
-            let (data_send, data_recv) = pgb.unbounded();
-            data_senders.push(data_send);
-            data_receivers.push(data_recv);
-        }
-    }
-
     // Create channel grids for horizontal connections (left-to-right)
     let mut h_store_lr_senders = ChannelGrid::new(n, n-1);
     let mut h_store_lr_receivers = ChannelGrid::new(n, n-1);
@@ -424,44 +383,16 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
             let rt_config = VPMURtConfig { stop_token: 1 };
             
             // Initialize vectors for PMU ports
-            let mut pmu_input_receivers = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
-            let mut pmu_token_senders = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
-            let mut pmu_token_receivers = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
-            let mut pmu_data_senders = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
+            let pmu_input_receivers = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
+            let pmu_token_senders = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
+            let pmu_token_receivers = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
+            let pmu_data_senders = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
             
             // Store corresponding senders/receivers for return value
-            let mut pmu_input_senders = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
-            let mut pmu_token_output_receivers = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
-            let mut pmu_token_input_senders = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
-            let mut pmu_data_receivers = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
-            
-            // Get PMU data input channels
-            for _ in 0..PMU_DATA_INPUT_PORTS {
-                let (input_send, input_recv) = (input_senders.remove(0), input_receivers.remove(0));
-                pmu_input_senders.push(input_send);
-                pmu_input_receivers.push(input_recv);
-            }
-            
-            // Get PMU token output channels
-            for _ in 0..PMU_TOKEN_OUTPUT_PORTS {
-                let (token_send, token_recv) = (token_senders.remove(0), token_receivers.remove(0));
-                pmu_token_senders.push(token_send);
-                pmu_token_output_receivers.push(token_recv);
-            }
-            
-            // Get PMU token input channels
-            for _ in 0..PMU_TOKEN_INPUT_PORTS {
-                let (request_send, request_recv) = (data_request_senders.remove(0), data_request_receivers.remove(0));
-                pmu_token_input_senders.push(request_send);
-                pmu_token_receivers.push(request_recv);
-            }
-            
-            // Get PMU data output channels
-            for _ in 0..PMU_DATA_OUTPUT_PORTS {
-                let (data_send, data_recv) = (data_senders.remove(0), data_receivers.remove(0));
-                pmu_data_senders.push(data_send);
-                pmu_data_receivers.push(data_recv);
-            }
+            let pmu_input_senders = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
+            let pmu_token_output_receivers = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
+            let pmu_token_input_senders = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
+            let pmu_data_receivers = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
             
             let vpmu = VPMU::new(
                 // PPMU stuff

@@ -19,7 +19,7 @@
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::AtomicUsize};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
-use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TO_PCU_BW};
+use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TOKEN_INPUT_PORTS, PMU_TO_PCU_BW};
 use crate::hwsim::{scalar::Scalar, types::ScalarVec};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
@@ -170,11 +170,9 @@ impl VPMU {
         assert!(data_output_to_pcu.len() <= PMU_DATA_OUTPUT_PORTS);
         assert!(data_input_from_pcu.len() <= PMU_DATA_INPUT_PORTS);
 
-        let data_input_len: usize = data_input_from_pcu.len();
-
         let vpmu_rt_data = VPMURtData {
             data: HashMap::new(),
-            storage_locations: vec![Vec::new(); data_input_from_pcu.len()],
+            storage_locations: vec![Vec::new(); PMU_DATA_INPUT_PORTS],
             data_input_from_pcu,
             token_output: token_output.into_iter().map(Some).collect(),
             token_input,
@@ -250,9 +248,9 @@ impl VPMU {
             rt_data: vpmu_rt_data,
             rt_config,
             num_neighbors,
-            orig_dims: vec![vec![0]; data_input_len],
+            orig_dims: vec![vec![0]; PMU_DATA_INPUT_PORTS],
             permute: Vec::new(),
-            highest_stoptoken: vec![0; data_input_len],
+            highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
         };
 
         // attach senders and receivers of PPMU
@@ -386,16 +384,16 @@ impl Context for VPMU {
 
     fn run(&mut self) {
         // setup variables
-        let mut prev_frame_valid = vec![false; self.rt_data.data_input_from_pcu.len()];
-        let mut prev_frame = vec![0; self.rt_data.data_input_from_pcu.len()];
-        let mut prev_x = vec![self.x; self.rt_data.data_input_from_pcu.len()];
-        let mut prev_y = vec![self.y; self.rt_data.data_input_from_pcu.len()];
-        let mut prev_frame_num_stores = vec![0; self.rt_data.data_input_from_pcu.len()];
+        let mut prev_frame_valid = vec![false; PMU_DATA_INPUT_PORTS];
+        let mut prev_frame = vec![0; PMU_DATA_INPUT_PORTS];
+        let mut prev_x = vec![self.x; PMU_DATA_INPUT_PORTS];
+        let mut prev_y = vec![self.y; PMU_DATA_INPUT_PORTS];
+        let mut prev_frame_num_stores = vec![0; PMU_DATA_INPUT_PORTS];
 
         let mut num_loops = 0;
 
-        let mut num_repeats_for_repeat_static = vec![0; self.rt_data.token_input.len()];
-        let mut prev_token = vec![Scalar::Empty; self.rt_data.token_input.len()];
+        let mut num_repeats_for_repeat_static = vec![0; PMU_TOKEN_INPUT_PORTS];
+        let mut prev_token = vec![Scalar::Empty; PMU_TOKEN_INPUT_PORTS];
 
         loop {
             // INCOMING DATA BEING LOADED
