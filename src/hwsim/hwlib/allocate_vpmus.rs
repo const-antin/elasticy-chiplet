@@ -210,168 +210,60 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
             let mut dealloc_req_senders = Vec::new();
             let mut dealloc_req_receivers = Vec::new();
             
+            macro_rules! connect_channels {
+                ($senders:expr, $receivers:expr, $grid_senders:expr, $grid_receivers:expr, $row:expr, $col:expr) => {
+                    if let Some(s) = $grid_senders.take($row, $col) {
+                        $senders.push(s);
+                    }
+                    if let Some(r) = $grid_receivers.take($row, $col) {
+                        $receivers.push(r);
+                    }
+                };
+            }
+
+
             // Connect to the VPMU to the left (if not on left edge)
             if col > 0 {
                 // Get channels for the connection to the left
-                if let Some(s) = h_store_rl_senders.take(row, col-1) {
-                    store_senders.push(s);
-                }
-                if let Some(r) = h_store_lr_receivers.take(row, col-1) {
-                    store_receivers.push(r);
-                }
-                if let Some(s) = h_load_rl_senders.take(row, col-1) {
-                    load_senders.push(s);
-                }
-                if let Some(r) = h_load_lr_receivers.take(row, col-1) {
-                    load_receivers.push(r);
-                }
-                if let Some(s) = h_data_req_rl_senders.take(row, col-1) {
-                    data_req_senders.push(s);
-                }
-                if let Some(r) = h_data_req_lr_receivers.take(row, col-1) {
-                    data_req_receivers.push(r);
-                }
-                if let Some(s) = h_free_space_req_lr_senders.take(row, col-1) {
-                    free_space_req_senders.push(s);
-                }
-                if let Some(r) = h_free_space_req_rl_receivers.take(row, col-1) {
-                    free_space_req_receivers.push(r);
-                }
-                if let Some(s) = h_free_space_resp_rl_senders.take(row, col-1) {
-                    free_space_resp_senders.push(s);
-                }
-                if let Some(r) = h_free_space_resp_lr_receivers.take(row, col-1) {
-                    free_space_resp_receivers.push(r);
-                }
-                if let Some(s) = h_dealloc_req_lr_senders.take(row, col-1) {
-                    dealloc_req_senders.push(s);
-                }
-                if let Some(r) = h_dealloc_req_rl_receivers.take(row, col-1) {
-                    dealloc_req_receivers.push(r);
-                }
+                connect_channels!(store_senders, store_receivers, h_store_rl_senders, h_store_lr_receivers, row, col-1);
+                connect_channels!(load_senders, load_receivers, h_load_rl_senders, h_load_lr_receivers, row, col-1);
+                connect_channels!(data_req_senders, data_req_receivers, h_data_req_rl_senders, h_data_req_lr_receivers, row, col-1);
+                connect_channels!(free_space_req_senders, free_space_req_receivers, h_free_space_req_lr_senders, h_free_space_req_rl_receivers, row, col-1);
+                connect_channels!(free_space_resp_senders, free_space_resp_receivers, h_free_space_resp_rl_senders, h_free_space_resp_lr_receivers, row, col-1);
+                connect_channels!(dealloc_req_senders, dealloc_req_receivers, h_dealloc_req_lr_senders, h_dealloc_req_rl_receivers, row, col-1);
             }
             
             // Connect to the VPMU to the right (if not on right edge)
             if col < n - 1 {
                 // Get channels for the connection to the right
-                if let Some(s) = h_store_lr_senders.take(row, col) {
-                    store_senders.push(s);
-                }
-                if let Some(r) = h_store_rl_receivers.take(row, col) {
-                    store_receivers.push(r);
-                }
-                if let Some(s) = h_load_lr_senders.take(row, col) {
-                    load_senders.push(s);
-                }
-                if let Some(r) = h_load_rl_receivers.take(row, col) {
-                    load_receivers.push(r);
-                }
-                if let Some(s) = h_data_req_lr_senders.take(row, col) {
-                    data_req_senders.push(s);
-                }
-                if let Some(r) = h_data_req_rl_receivers.take(row, col) {
-                    data_req_receivers.push(r);
-                }
-                if let Some(s) = h_free_space_req_rl_senders.take(row, col) {
-                    free_space_req_senders.push(s);
-                }
-                if let Some(r) = h_free_space_req_lr_receivers.take(row, col) {
-                    free_space_req_receivers.push(r);
-                }
-                if let Some(s) = h_free_space_resp_lr_senders.take(row, col) {
-                    free_space_resp_senders.push(s);
-                }
-                if let Some(r) = h_free_space_resp_rl_receivers.take(row, col) {
-                    free_space_resp_receivers.push(r);
-                }
-                if let Some(s) = h_dealloc_req_rl_senders.take(row, col) {
-                    dealloc_req_senders.push(s);
-                }
-                if let Some(r) = h_dealloc_req_lr_receivers.take(row, col) {
-                    dealloc_req_receivers.push(r);
-                }
+                connect_channels!(store_senders, store_receivers, h_store_lr_senders, h_store_rl_receivers, row, col);
+                connect_channels!(load_senders, load_receivers, h_load_lr_senders, h_load_rl_receivers, row, col);
+                connect_channels!(data_req_senders, data_req_receivers, h_data_req_lr_senders, h_data_req_rl_receivers, row, col);
+                connect_channels!(free_space_req_senders, free_space_req_receivers, h_free_space_req_rl_senders, h_free_space_req_lr_receivers, row, col);
+                connect_channels!(free_space_resp_senders, free_space_resp_receivers, h_free_space_resp_lr_senders, h_free_space_resp_rl_receivers, row, col);
+                connect_channels!(dealloc_req_senders, dealloc_req_receivers, h_dealloc_req_rl_senders, h_dealloc_req_lr_receivers, row, col);
             }
             
             // Connect to the VPMU above (if not on top edge)
             if row > 0 {
                 // Get channels for the connection above
-                if let Some(s) = v_store_bt_senders.take(row-1, col) {
-                    store_senders.push(s);
-                }
-                if let Some(r) = v_store_tb_receivers.take(row-1, col) {
-                    store_receivers.push(r);
-                }
-                if let Some(s) = v_load_bt_senders.take(row-1, col) {
-                    load_senders.push(s);
-                }
-                if let Some(r) = v_load_tb_receivers.take(row-1, col) {
-                    load_receivers.push(r);
-                }
-                if let Some(s) = v_data_req_bt_senders.take(row-1, col) {
-                    data_req_senders.push(s);
-                }
-                if let Some(r) = v_data_req_tb_receivers.take(row-1, col) {
-                    data_req_receivers.push(r);
-                }
-                if let Some(s) = v_free_space_req_tb_senders.take(row-1, col) {
-                    free_space_req_senders.push(s);
-                }
-                if let Some(r) = v_free_space_req_bt_receivers.take(row-1, col) {
-                    free_space_req_receivers.push(r);
-                }
-                if let Some(s) = v_free_space_resp_bt_senders.take(row-1, col) {
-                    free_space_resp_senders.push(s);
-                }
-                if let Some(r) = v_free_space_resp_tb_receivers.take(row-1, col) {
-                    free_space_resp_receivers.push(r);
-                }
-                if let Some(s) = v_dealloc_req_tb_senders.take(row-1, col) {
-                    dealloc_req_senders.push(s);
-                }
-                if let Some(r) = v_dealloc_req_bt_receivers.take(row-1, col) {
-                    dealloc_req_receivers.push(r);
-                }
+                connect_channels!(store_senders, store_receivers, v_store_bt_senders, v_store_tb_receivers, row-1, col);
+                connect_channels!(load_senders, load_receivers, v_load_bt_senders, v_load_tb_receivers, row-1, col);
+                connect_channels!(data_req_senders, data_req_receivers, v_data_req_bt_senders, v_data_req_tb_receivers, row-1, col);
+                connect_channels!(free_space_req_senders, free_space_req_receivers, v_free_space_req_tb_senders, v_free_space_req_bt_receivers, row-1, col);
+                connect_channels!(free_space_resp_senders, free_space_resp_receivers, v_free_space_resp_bt_senders, v_free_space_resp_tb_receivers, row-1, col);
+                connect_channels!(dealloc_req_senders, dealloc_req_receivers, v_dealloc_req_tb_senders, v_dealloc_req_bt_receivers, row-1, col);
             }
             
             // Connect to the VPMU below (if not on bottom edge)
             if row < n - 1 {
                 // Get channels for the connection below
-                if let Some(s) = v_store_tb_senders.take(row, col) {
-                    store_senders.push(s);
-                }
-                if let Some(r) = v_store_bt_receivers.take(row, col) {
-                    store_receivers.push(r);
-                }
-                if let Some(s) = v_load_tb_senders.take(row, col) {
-                    load_senders.push(s);
-                }
-                if let Some(r) = v_load_bt_receivers.take(row, col) {
-                    load_receivers.push(r);
-                }
-                if let Some(s) = v_data_req_tb_senders.take(row, col) {
-                    data_req_senders.push(s);
-                }
-                if let Some(r) = v_data_req_bt_receivers.take(row, col) {
-                    data_req_receivers.push(r);
-                }
-                if let Some(s) = v_free_space_req_bt_senders.take(row, col) {
-                    free_space_req_senders.push(s);
-                }
-                if let Some(r) = v_free_space_req_tb_receivers.take(row, col) {
-                    free_space_req_receivers.push(r);
-                }
-                if let Some(s) = v_free_space_resp_tb_senders.take(row, col) {
-                    free_space_resp_senders.push(s);
-                }
-                if let Some(r) = v_free_space_resp_bt_receivers.take(row, col) {
-                    free_space_resp_receivers.push(r);
-                }
-                if let Some(s) = v_dealloc_req_bt_senders.take(row, col) {
-                    dealloc_req_senders.push(s);
-                }
-                if let Some(r) = v_dealloc_req_tb_receivers.take(row, col) {
-                    dealloc_req_receivers.push(r);
-                }
+                connect_channels!(store_senders, store_receivers, v_store_tb_senders, v_store_bt_receivers, row, col);
+                connect_channels!(load_senders, load_receivers, v_load_tb_senders, v_load_bt_receivers, row, col);
+                connect_channels!(data_req_senders, data_req_receivers, v_data_req_tb_senders, v_data_req_bt_receivers, row, col);
+                connect_channels!(free_space_req_senders, free_space_req_receivers, v_free_space_req_bt_senders, v_free_space_req_tb_receivers, row, col);
+                connect_channels!(free_space_resp_senders, free_space_resp_receivers, v_free_space_resp_tb_senders, v_free_space_resp_bt_receivers, row, col);
+                connect_channels!(dealloc_req_senders, dealloc_req_receivers, v_dealloc_req_bt_senders, v_dealloc_req_tb_receivers, row, col);
             }
             
             // Create the VPMU with all the connections
