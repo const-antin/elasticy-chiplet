@@ -38,157 +38,115 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
     // Create a grid structure to hold all the VPMUs
     let mut vpmu_grid: Vec<Vec<Option<VPMU>>> = Vec::with_capacity(n);
     
-    // Create channel grids for horizontal connections (left-to-right)
-    let mut h_store_lr_senders = ChannelGrid::new(n, n-1);
-    let mut h_store_lr_receivers = ChannelGrid::new(n, n-1);
-    let mut h_load_lr_senders = ChannelGrid::new(n, n-1);
-    let mut h_load_lr_receivers = ChannelGrid::new(n, n-1);
-    let mut h_data_req_lr_senders = ChannelGrid::new(n, n-1);
-    let mut h_data_req_lr_receivers = ChannelGrid::new(n, n-1);
-    let mut h_free_space_req_lr_senders = ChannelGrid::new(n, n-1);
-    let mut h_free_space_req_lr_receivers = ChannelGrid::new(n, n-1);
-    let mut h_free_space_resp_lr_senders = ChannelGrid::new(n, n-1);
-    let mut h_free_space_resp_lr_receivers = ChannelGrid::new(n, n-1);
-    let mut h_dealloc_req_lr_senders = ChannelGrid::new(n, n-1);
-    let mut h_dealloc_req_lr_receivers = ChannelGrid::new(n, n-1);
+    // Helper macro to create channel grids
+    macro_rules! create_horizontal_channel_grids {
+        ($($name:ident),*) => {
+            $(
+                let mut $name = ChannelGrid::new(n, n-1);
+            )*
+        };
+    }
 
-    // Create channel grids for horizontal connections (right-to-left)
-    let mut h_store_rl_senders = ChannelGrid::new(n, n-1);
-    let mut h_store_rl_receivers = ChannelGrid::new(n, n-1);
-    let mut h_load_rl_senders = ChannelGrid::new(n, n-1);
-    let mut h_load_rl_receivers = ChannelGrid::new(n, n-1);
-    let mut h_data_req_rl_senders = ChannelGrid::new(n, n-1);
-    let mut h_data_req_rl_receivers = ChannelGrid::new(n, n-1);
-    let mut h_free_space_req_rl_senders = ChannelGrid::new(n, n-1);
-    let mut h_free_space_req_rl_receivers = ChannelGrid::new(n, n-1);
-    let mut h_free_space_resp_rl_senders = ChannelGrid::new(n, n-1);
-    let mut h_free_space_resp_rl_receivers = ChannelGrid::new(n, n-1);
-    let mut h_dealloc_req_rl_senders = ChannelGrid::new(n, n-1);
-    let mut h_dealloc_req_rl_receivers = ChannelGrid::new(n, n-1);
+    // Create channel grids for horizontal connections
+    create_horizontal_channel_grids!(
+        h_store_lr_senders, h_store_lr_receivers, h_load_lr_senders, h_load_lr_receivers,
+        h_data_req_lr_senders, h_data_req_lr_receivers, h_free_space_req_lr_senders, h_free_space_req_lr_receivers,
+        h_free_space_resp_lr_senders, h_free_space_resp_lr_receivers, h_dealloc_req_lr_senders, h_dealloc_req_lr_receivers,
+        h_store_rl_senders, h_store_rl_receivers, h_load_rl_senders, h_load_rl_receivers,
+        h_data_req_rl_senders, h_data_req_rl_receivers, h_free_space_req_rl_senders, h_free_space_req_rl_receivers,
+        h_free_space_resp_rl_senders, h_free_space_resp_rl_receivers, h_dealloc_req_rl_senders, h_dealloc_req_rl_receivers
+    );
 
-    // Create channel grids for vertical connections (top-to-bottom)
-    let mut v_store_tb_senders = ChannelGrid::new(n-1, n);
-    let mut v_store_tb_receivers = ChannelGrid::new(n-1, n);
-    let mut v_load_tb_senders = ChannelGrid::new(n-1, n);
-    let mut v_load_tb_receivers = ChannelGrid::new(n-1, n);
-    let mut v_data_req_tb_senders = ChannelGrid::new(n-1, n);
-    let mut v_data_req_tb_receivers = ChannelGrid::new(n-1, n);
-    let mut v_free_space_req_tb_senders = ChannelGrid::new(n-1, n);
-    let mut v_free_space_req_tb_receivers = ChannelGrid::new(n-1, n);
-    let mut v_free_space_resp_tb_senders = ChannelGrid::new(n-1, n);
-    let mut v_free_space_resp_tb_receivers = ChannelGrid::new(n-1, n);
-    let mut v_dealloc_req_tb_senders = ChannelGrid::new(n-1, n);
-    let mut v_dealloc_req_tb_receivers = ChannelGrid::new(n-1, n);
+    // Create channel grids for vertical connections
+    macro_rules! create_vertical_channel_grids {
+        ($($name:ident),*) => {
+            $(
+                let mut $name = ChannelGrid::new(n-1, n);
+            )*
+        };
+    }
 
-    // Create channel grids for vertical connections (bottom-to-top)
-    let mut v_store_bt_senders = ChannelGrid::new(n-1, n);
-    let mut v_store_bt_receivers = ChannelGrid::new(n-1, n);
-    let mut v_load_bt_senders = ChannelGrid::new(n-1, n);
-    let mut v_load_bt_receivers = ChannelGrid::new(n-1, n);
-    let mut v_data_req_bt_senders = ChannelGrid::new(n-1, n);
-    let mut v_data_req_bt_receivers = ChannelGrid::new(n-1, n);
-    let mut v_free_space_req_bt_senders = ChannelGrid::new(n-1, n);
-    let mut v_free_space_req_bt_receivers = ChannelGrid::new(n-1, n);
-    let mut v_free_space_resp_bt_senders = ChannelGrid::new(n-1, n);
-    let mut v_free_space_resp_bt_receivers = ChannelGrid::new(n-1, n);
-    let mut v_dealloc_req_bt_senders = ChannelGrid::new(n-1, n);
-    let mut v_dealloc_req_bt_receivers = ChannelGrid::new(n-1, n);
+    create_vertical_channel_grids!(
+        v_store_tb_senders, v_store_tb_receivers, v_load_tb_senders, v_load_tb_receivers,
+        v_data_req_tb_senders, v_data_req_tb_receivers, v_free_space_req_tb_senders, v_free_space_req_tb_receivers,
+        v_free_space_resp_tb_senders, v_free_space_resp_tb_receivers, v_dealloc_req_tb_senders, v_dealloc_req_tb_receivers,
+        v_store_bt_senders, v_store_bt_receivers, v_load_bt_senders, v_load_bt_receivers,
+        v_data_req_bt_senders, v_data_req_bt_receivers, v_free_space_req_bt_senders, v_free_space_req_bt_receivers,
+        v_free_space_resp_bt_senders, v_free_space_resp_bt_receivers, v_dealloc_req_bt_senders, v_dealloc_req_bt_receivers
+    );
 
     // Create horizontal channels for each row
     for row in 0..n {
         for col in 0..n-1 {
             // Create left-to-right channels between (row, col) and (row, col+1)
-            let (store_send_lr, store_recv_lr) = pgb.unbounded();
-            let (load_send_lr, load_recv_lr) = pgb.unbounded();
-            let (data_req_send_lr, data_req_recv_lr) = pgb.unbounded();
-            let (free_space_req_send_lr, free_space_req_recv_lr) = pgb.unbounded();
-            let (free_space_resp_send_lr, free_space_resp_recv_lr) = pgb.unbounded();
-            let (dealloc_req_send_lr, dealloc_req_recv_lr) = pgb.unbounded();
-            
-            // Store in their respective grids
-            h_store_lr_senders.set(row, col, store_send_lr);
-            h_store_lr_receivers.set(row, col, store_recv_lr);
-            h_load_lr_senders.set(row, col, load_send_lr);
-            h_load_lr_receivers.set(row, col, load_recv_lr);
-            h_data_req_lr_senders.set(row, col, data_req_send_lr);
-            h_data_req_lr_receivers.set(row, col, data_req_recv_lr);
-            h_free_space_req_lr_senders.set(row, col, free_space_req_send_lr);
-            h_free_space_req_lr_receivers.set(row, col, free_space_req_recv_lr);
-            h_free_space_resp_lr_senders.set(row, col, free_space_resp_send_lr);
-            h_free_space_resp_lr_receivers.set(row, col, free_space_resp_recv_lr);
-            h_dealloc_req_lr_senders.set(row, col, dealloc_req_send_lr);
-            h_dealloc_req_lr_receivers.set(row, col, dealloc_req_recv_lr);
-            
-            // Create right-to-left channels between (row, col+1) and (row, col)
-            let (store_send_rl, store_recv_rl) = pgb.unbounded();
-            let (load_send_rl, load_recv_rl) = pgb.unbounded();
-            let (data_req_send_rl, data_req_recv_rl) = pgb.unbounded();
-            let (free_space_req_send_rl, free_space_req_recv_rl) = pgb.unbounded();
-            let (free_space_resp_send_rl, free_space_resp_recv_rl) = pgb.unbounded();
-            let (dealloc_req_send_rl, dealloc_req_recv_rl) = pgb.unbounded();
-            
-            // Store in their respective grids
-            h_store_rl_senders.set(row, col, store_send_rl);
-            h_store_rl_receivers.set(row, col, store_recv_rl);
-            h_load_rl_senders.set(row, col, load_send_rl);
-            h_load_rl_receivers.set(row, col, load_recv_rl);
-            h_data_req_rl_senders.set(row, col, data_req_send_rl);
-            h_data_req_rl_receivers.set(row, col, data_req_recv_rl);
-            h_free_space_req_rl_senders.set(row, col, free_space_req_send_rl);
-            h_free_space_req_rl_receivers.set(row, col, free_space_req_recv_rl);
-            h_free_space_resp_rl_senders.set(row, col, free_space_resp_send_rl);
-            h_free_space_resp_rl_receivers.set(row, col, free_space_resp_recv_rl);
-            h_dealloc_req_rl_senders.set(row, col, dealloc_req_send_rl);
-            h_dealloc_req_rl_receivers.set(row, col, dealloc_req_recv_rl);
+            macro_rules! create_and_store_channels {
+                ($grid_lr_senders:expr, $grid_lr_receivers:expr, $grid_rl_senders:expr, $grid_rl_receivers:expr) => {
+                    {
+                        {
+                            let (send_lr, recv_lr) = pgb.unbounded();
+                            let (send_rl, recv_rl) = pgb.unbounded();
+                            $grid_lr_senders.set(row, col, send_lr);
+                            $grid_lr_receivers.set(row, col, recv_lr);
+                            $grid_rl_senders.set(row, col, send_rl);
+                            $grid_rl_receivers.set(row, col, recv_rl);
+                        }
+                    }
+                };
+            }
+
+            create_and_store_channels!(
+                h_store_lr_senders, h_store_lr_receivers, h_store_rl_senders, h_store_rl_receivers);
+
+            create_and_store_channels!(
+                h_load_lr_senders, h_load_lr_receivers, h_load_rl_senders, h_load_rl_receivers);
+
+            create_and_store_channels!(
+                h_data_req_lr_senders, h_data_req_lr_receivers, h_data_req_rl_senders, h_data_req_rl_receivers);
+
+            create_and_store_channels!(
+                h_free_space_req_lr_senders, h_free_space_req_lr_receivers, h_free_space_req_rl_senders, h_free_space_req_rl_receivers);
+
+            create_and_store_channels!(
+                h_free_space_resp_lr_senders, h_free_space_resp_lr_receivers, h_free_space_resp_rl_senders, h_free_space_resp_rl_receivers);
+
+            create_and_store_channels!(
+                h_dealloc_req_lr_senders, h_dealloc_req_lr_receivers, h_dealloc_req_rl_senders, h_dealloc_req_rl_receivers);
         }
     }
     
     // Create vertical channels for each column
     for col in 0..n {
         for row in 0..n-1 {
-            // Create top-to-bottom channels between (row, col) and (row+1, col)
-            let (store_send_tb, store_recv_tb) = pgb.unbounded();
-            let (load_send_tb, load_recv_tb) = pgb.unbounded();
-            let (data_req_send_tb, data_req_recv_tb) = pgb.unbounded();
-            let (free_space_req_send_tb, free_space_req_recv_tb) = pgb.unbounded();
-            let (free_space_resp_send_tb, free_space_resp_recv_tb) = pgb.unbounded();
-            let (dealloc_req_send_tb, dealloc_req_recv_tb) = pgb.unbounded();
-            
-            // Store in their respective grids
-            v_store_tb_senders.set(row, col, store_send_tb);
-            v_store_tb_receivers.set(row, col, store_recv_tb);
-            v_load_tb_senders.set(row, col, load_send_tb);
-            v_load_tb_receivers.set(row, col, load_recv_tb);
-            v_data_req_tb_senders.set(row, col, data_req_send_tb);
-            v_data_req_tb_receivers.set(row, col, data_req_recv_tb);
-            v_free_space_req_tb_senders.set(row, col, free_space_req_send_tb);
-            v_free_space_req_tb_receivers.set(row, col, free_space_req_recv_tb);
-            v_free_space_resp_tb_senders.set(row, col, free_space_resp_send_tb);
-            v_free_space_resp_tb_receivers.set(row, col, free_space_resp_recv_tb);
-            v_dealloc_req_tb_senders.set(row, col, dealloc_req_send_tb);
-            v_dealloc_req_tb_receivers.set(row, col, dealloc_req_recv_tb);
-            
-            // Create bottom-to-top channels between (row+1, col) and (row, col)
-            let (store_send_bt, store_recv_bt) = pgb.unbounded();
-            let (load_send_bt, load_recv_bt) = pgb.unbounded();
-            let (data_req_send_bt, data_req_recv_bt) = pgb.unbounded();
-            let (free_space_req_send_bt, free_space_req_recv_bt) = pgb.unbounded();
-            let (free_space_resp_send_bt, free_space_resp_recv_bt) = pgb.unbounded();
-            let (dealloc_req_send_bt, dealloc_req_recv_bt) = pgb.unbounded();
-            
-            // Store in their respective grids
-            v_store_bt_senders.set(row, col, store_send_bt);
-            v_store_bt_receivers.set(row, col, store_recv_bt);
-            v_load_bt_senders.set(row, col, load_send_bt);
-            v_load_bt_receivers.set(row, col, load_recv_bt);
-            v_data_req_bt_senders.set(row, col, data_req_send_bt);
-            v_data_req_bt_receivers.set(row, col, data_req_recv_bt);
-            v_free_space_req_bt_senders.set(row, col, free_space_req_send_bt);
-            v_free_space_req_bt_receivers.set(row, col, free_space_req_recv_bt);
-            v_free_space_resp_bt_senders.set(row, col, free_space_resp_send_bt);
-            v_free_space_resp_bt_receivers.set(row, col, free_space_resp_recv_bt);
-            v_dealloc_req_bt_senders.set(row, col, dealloc_req_send_bt);
-            v_dealloc_req_bt_receivers.set(row, col, dealloc_req_recv_bt);
+            macro_rules! create_and_store_channels {
+            ($grid_tb_senders:expr, $grid_tb_receivers:expr, $grid_bt_senders:expr, $grid_bt_receivers:expr) => {
+                {
+                    let (send_tb, recv_tb) = pgb.unbounded();
+                    let (send_bt, recv_bt) = pgb.unbounded();
+                    $grid_tb_senders.set(row, col, send_tb);
+                    $grid_tb_receivers.set(row, col, recv_tb);
+                    $grid_bt_senders.set(row, col, send_bt);
+                    $grid_bt_receivers.set(row, col, recv_bt);
+                }
+            };
+            }
+
+            create_and_store_channels!(
+                v_store_tb_senders, v_store_tb_receivers, v_store_bt_senders, v_store_bt_receivers);
+
+            create_and_store_channels!(
+                v_load_tb_senders, v_load_tb_receivers, v_load_bt_senders, v_load_bt_receivers);
+
+            create_and_store_channels!(
+                v_data_req_tb_senders, v_data_req_tb_receivers, v_data_req_bt_senders, v_data_req_bt_receivers);
+
+            create_and_store_channels!(
+                v_free_space_req_tb_senders, v_free_space_req_tb_receivers, v_free_space_req_bt_senders, v_free_space_req_bt_receivers);
+
+            create_and_store_channels!(
+                v_free_space_resp_tb_senders, v_free_space_resp_tb_receivers, v_free_space_resp_bt_senders, v_free_space_resp_bt_receivers);
+
+            create_and_store_channels!(
+                v_dealloc_req_tb_senders, v_dealloc_req_tb_receivers, v_dealloc_req_bt_senders, v_dealloc_req_bt_receivers);
         }
     }
     
@@ -220,7 +178,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                     }
                 };
             }
-
 
             // Connect to the VPMU to the left (if not on left edge)
             if col > 0 {
