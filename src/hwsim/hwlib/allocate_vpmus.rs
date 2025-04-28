@@ -1,6 +1,4 @@
 use dam::simulation::ProgramBuilder;
-use dam::channel::{Receiver, Sender};
-use crate::hwsim::types::ScalarVec;
 use super::ppmu::{PPMUHwConfig, VPMURtConfig, VPMU};
 use crate::hwsim::hwlib::pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS};
 
@@ -36,9 +34,9 @@ impl<T> ChannelGrid<T> {
 }
 
 // <<(VPMU, send_data, receive_token, <send_token>, <receive_data>)>>
-pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> {
+pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VPMU>>> {
     // Create a grid structure to hold all the VPMUs
-    let mut vpmu_grid: Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>> = Vec::with_capacity(n);
+    let mut vpmu_grid: Vec<Vec<Option<VPMU>>> = Vec::with_capacity(n);
     
     // Create channel grids for horizontal connections (left-to-right)
     let mut h_store_lr_senders = ChannelGrid::new(n, n-1);
@@ -387,13 +385,7 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
             let pmu_token_senders = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
             let pmu_token_receivers = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
             let pmu_data_senders = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
-            
-            // Store corresponding senders/receivers for return value
-            let pmu_input_senders = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
-            let pmu_token_output_receivers = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
-            let pmu_token_input_senders = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
-            let pmu_data_receivers = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
-            
+                        
             let vpmu = VPMU::new(
                 // PPMU stuff
                 hw_config,
@@ -422,13 +414,7 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<(V
                 rt_config,
             );
             
-            vpmu_row.push(Some((
-                vpmu,
-                pmu_input_senders,
-                pmu_token_output_receivers,
-                pmu_token_input_senders,
-                pmu_data_receivers
-            )));
+            vpmu_row.push(Some(vpmu));
         }
         vpmu_grid.push(vpmu_row);
     }

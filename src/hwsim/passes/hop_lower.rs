@@ -696,7 +696,7 @@ impl Lowered {
     // Returns input channels and output channels.
     fn init_channels(
         pmus: &mut Vec<VPMU>, 
-        vpmus: Vec<Vec<Option<(VPMU, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>>, 
+        vpmus: Vec<Vec<Option<VPMU>>>, 
         nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (
             HashMap<EdgeID, ChannelID>,
             HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>,
@@ -717,7 +717,7 @@ impl Lowered {
         }
 
         vpmus.into_iter().flatten().filter_map(|v| v).for_each(
-            |(vpmu, _, _, _, _)| {
+            |vpmu| {
                 pmus.push(vpmu);
         });
 
