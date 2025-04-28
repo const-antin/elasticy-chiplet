@@ -188,7 +188,9 @@ impl PCU {
             ALUOp::MAX_FP32 => Scalar::FP32(f32::MIN),
             ALUOp::MIN_FP32 => Scalar::FP32(f32::MAX),
             ALUOp::EXP_FP32 => todo!("Whats the neutral element for exponentiation?"),
-            _ => todo!("Operation not supported in accumulate yet.")
+            ALUOp::SCALE_ADD_FP32 => Scalar::FP32(0.0),
+            ALUOp::SCALE_ADD_I32 => Scalar::I32(0),
+            _ => todo!("Operation {op:?} not supported in accumulate yet.")
         };
 
         let mut acc = init;
