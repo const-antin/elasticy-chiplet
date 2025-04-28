@@ -35,70 +35,30 @@ pub struct Lowered {
     receivers_to_kill: Vec<Receiver<ScalarVec>>,
 }
 
+macro_rules! match_fold_operation {
+    ($op:expr, $int_op:expr, $float_op:expr) => {
+        match $op {
+            BaseOp::Variable(_, ValueType::Int) => $int_op,
+            BaseOp::Variable(_, ValueType::Float) => $float_op,
+            _ => panic!("We don't support this operation yet"),
+        }
+    };
+}
+
 fn get_fold_op(
     fold_op: Operation,
 ) -> ALUOp {
     match fold_op {
-        Operation::Add(input, _) => {
-                match input {
-                    BaseOp::Variable(_, ValueType::Int) => ALUOp::ADD_I32,
-                    BaseOp::Variable(_, ValueType::Float) => ALUOp::ADD_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-        Operation::Mul(input, _) => {
-                match input {
-                    BaseOp::Variable(_, ValueType::Int) => ALUOp::MUL_I32,
-                    BaseOp::Variable(_, ValueType::Float) => ALUOp::MUL_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-        Operation::Sub(input, _) => {
-                match input {
-                    BaseOp::Variable(_, ValueType::Int) => ALUOp::SUB_I32,
-                    BaseOp::Variable(_, ValueType::Float) => ALUOp::SUB_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-        Operation::Div(input, _) => {
-                match input {
-                    BaseOp::Variable(_, ValueType::Int) => ALUOp::DIV_I32,
-                    BaseOp::Variable(_, ValueType::Float) => ALUOp::DIV_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-        Operation::Max(input, _) => {
-                match input {
-                    BaseOp::Variable(_, ValueType::Int) => ALUOp::MAX_I32,
-                    BaseOp::Variable(_, ValueType::Float) => ALUOp::MAX_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-        Operation::Min(input, _) => {
-                match input {
-                    BaseOp::Variable(_, ValueType::Int) => ALUOp::MIN_I32,
-                    BaseOp::Variable(_, ValueType::Float) => ALUOp::MIN_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-        Operation::Exp(input) => {
-                match input {
-                    BaseOp::Variable(_, ValueType::Int) => ALUOp::EXP_I32,
-                    BaseOp::Variable(_, ValueType::Float) => ALUOp::EXP_FP32,
-                    _ => panic!("We don't support this operation yet")
-                }
-            },
-        Operation::Identity(_) => {
-                ALUOp::ID
-            },
-        Operation::ScaleAdd(operation, _operation1, _operation2) => {
-            match operation { // TODO: This is probably trash...
-                BaseOp::Variable(_, ValueType::Int) => ALUOp::SCALE_ADD_I32,
-                BaseOp::Variable(_, ValueType::Float) => ALUOp::SCALE_ADD_FP32,
-                _ => panic!("We don't support this operation yet")
-                }
-            },
-        _ => panic!("We don't support operation {:?} yet", fold_op)
+        Operation::Mul(input, _) => match_fold_operation!(input, ALUOp::MUL_I32, ALUOp::MUL_FP32),
+        Operation::Add(input, _) => match_fold_operation!(input, ALUOp::ADD_I32, ALUOp::ADD_FP32),
+        Operation::Sub(input, _) => match_fold_operation!(input, ALUOp::SUB_I32, ALUOp::SUB_FP32),
+        Operation::Div(input, _) => match_fold_operation!(input, ALUOp::DIV_I32, ALUOp::DIV_FP32),
+        Operation::Max(input, _) => match_fold_operation!(input, ALUOp::MAX_I32, ALUOp::MAX_FP32),
+        Operation::Min(input, _) => match_fold_operation!(input, ALUOp::MIN_I32, ALUOp::MIN_FP32),
+        Operation::Exp(input) => match_fold_operation!(input, ALUOp::EXP_I32, ALUOp::EXP_FP32),
+        Operation::Identity(_) => ALUOp::ID,
+        Operation::ScaleAdd(operation, _, _) => match_fold_operation!(operation, ALUOp::SCALE_ADD_I32, ALUOp::SCALE_ADD_FP32),
+        _ => panic!("We don't support operation {:?} yet", fold_op),
     }
 }
 
@@ -661,13 +621,14 @@ impl Lowered {
         
         // Construct all channels.
         let vpmu_grid = create_vpmu_grid(PMU_N, pgm); 
-        let mut pmus = Vec::new();
+        let pmus = vpmu_grid.into_iter().flatten().flatten().collect::<Vec<_>>();
+
         let (
             edge_ids_to_channel_ids,
             external_inputs, 
             internal_inputs, 
             external_outputs, 
-            internal_outputs) = Lowered::init_channels(&mut pmus, vpmu_grid, &nodes, pgm);
+            internal_outputs) = Lowered::init_channels(&nodes, pgm);
         
         // Reset internal state of PCU.rs
         pcu::CHANNEL_MAP.lock().unwrap().clear();
@@ -683,20 +644,12 @@ impl Lowered {
             n.accept(&mut lowered)
         });
 
-        while lowered.buf_ctr < lowered.pmus.len() { // Kill remaining unused ports
-            let pmu = &mut lowered.pmus[lowered.buf_ctr];
-            lowered.buf_ctr += 1;
-
-        }
-
         // Pass external channels to the caller
         (lowered, external_inputs, external_outputs, edge_ids_to_channel_ids)
     }
 
     // Returns input channels and output channels.
     fn init_channels(
-        pmus: &mut Vec<VPMU>, 
-        vpmus: Vec<Vec<Option<VPMU>>>, 
         nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (
             HashMap<EdgeID, ChannelID>,
             HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>,
@@ -716,15 +669,7 @@ impl Lowered {
             });
         }
 
-        vpmus.into_iter().flatten().filter_map(|v| v).for_each(
-            |vpmu| {
-                pmus.push(vpmu);
-        });
-
         channels.iter().for_each(|c| {
-            // if senders.contains_key(c) || receivers.contains_key(c) {
-//                return;
-            //}
             let (sender, receiver) = pgm.unbounded();
             senders.insert(*c, sender);
             receivers.insert(*c, receiver);
