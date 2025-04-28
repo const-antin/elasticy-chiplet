@@ -21,25 +21,6 @@ use crate::hwsim::scalar::Scalar;
 use super::super::hwlib::ppmu::VPMU;
 use super::super::types::ScalarVec;
 
-macro_rules! kill_sender {
-    ($pgm:expr, $sender:expr) => {
-        {
-        println!("Killing sender {:?}", $sender.id());
-        $pgm.add_child(GeneratorContext::new(
-            || {std::iter::empty()}, $sender
-        ))}
-    };
-}
-
-macro_rules! kill_receiver {
-    ($pgm:expr, $receiver:expr) => {
-        {println!("Killing receiver {:?}", $receiver.id());
-        $pgm.add_child(ConsumerContext::new(
-            $receiver
-        ))}
-    };
-}
-
 pub struct Lowered {
     senders: HashMap<EdgeID, Sender<ScalarVec>>, // Maps from Graph EdgeID to Sender
     receivers: HashMap<EdgeID, Receiver<ScalarVec>>,  // Maps from Graph EdgeID to Receiver
@@ -706,18 +687,7 @@ impl Lowered {
             let pmu = &mut lowered.pmus[lowered.buf_ctr];
             lowered.buf_ctr += 1;
 
-            std::mem::take(&mut pmu.rt_data.data_input_from_pcu).into_iter().for_each(|i| kill_receiver!(pgm, i));
-            std::mem::take(&mut pmu.rt_data.data_output_to_pcu).into_iter().for_each(|o| kill_sender!(pgm, o));
-            std::mem::take(&mut pmu.rt_data.token_input).into_iter().for_each(|i| kill_receiver!(pgm, i));
-            std::mem::take(&mut pmu.rt_data.token_output).into_iter().flatten().for_each(|o| kill_sender!(pgm, o));
         }
-
-        std::mem::take(&mut lowered.senders_to_kill).into_iter().for_each(|s| {
-            kill_sender!(pgm, s);
-        });
-        std::mem::take(&mut lowered.receivers_to_kill).into_iter().for_each(|r| {
-            kill_receiver!(pgm, r);
-        });
 
         // Pass external channels to the caller
         (lowered, external_inputs, external_outputs, edge_ids_to_channel_ids)
@@ -747,12 +717,7 @@ impl Lowered {
         }
 
         vpmus.into_iter().flatten().filter_map(|v| v).for_each(
-            |(vpmu, input_senders, token_output_receivers, token_input_senders, pmu_data_receivers)| {
-                input_senders.into_iter().for_each(|s| kill_sender!(pgm, s));
-                token_output_receivers.into_iter().for_each(|s| kill_receiver!(pgm, s));
-                token_input_senders.into_iter().for_each(|s| kill_sender!(pgm, s));
-                pmu_data_receivers.into_iter().for_each(|r| kill_receiver!(pgm, r));
-
+            |(vpmu, _, _, _, _)| {
                 pmus.push(vpmu);
         });
 
