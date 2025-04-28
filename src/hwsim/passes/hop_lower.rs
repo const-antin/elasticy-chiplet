@@ -16,7 +16,6 @@ use crate::hwsim::hwlib::{pcu, stage};
 use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
 
-// use super::super::hwlib::primitive_pmu::{self, PrimitivePMU, PrimitivePMUHwConfig};
 use super::super::hwlib::ppmu::VPMU;
 use super::super::types::ScalarVec;
 
@@ -26,9 +25,7 @@ pub struct Lowered {
     simd_map: HashMap<EdgeID, usize>, // Desired SIMD width for each channel
     
     pub pcus: Vec<pcu::PCU>,
-    // pub pmus: Vec<primitive_pmu::PrimitivePMU>,
     pub pmus: Vec<VPMU>,
-    // pub vpmu_grid: Vec<Vec<Option<(VPMU, Sender<ScalarVec>, Receiver<ScalarVec>, Vec<Sender<ScalarVec>>, Vec<Receiver<ScalarVec>>)>>>,
     pub buf_ctr: usize
 }
 
@@ -235,8 +232,6 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_map(&mut self, node: &Map) {
-        // println!("Building Map for node {}: {:#?}", node.id, node.func);
-
         node.inputs.iter().for_each(|i| {
             assert!(self.simd_map.get(i).unwrap_or(&1) == self.simd_map.get(&node.output).unwrap_or(&1), "Map step input and output must have same SIMD");
         });
@@ -334,9 +329,6 @@ impl NodeVisitor for Lowered {
             dequeue_from_inputs: (0..node.inputs.len()).collect(),
             enqueue_to_outputs: HashSet::from([0])
         };
-
-        // println!("HW Config: {:#?}", hw_pcu);
-        // println!("RT Config: {:#?}", rt_pcu);
 
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();

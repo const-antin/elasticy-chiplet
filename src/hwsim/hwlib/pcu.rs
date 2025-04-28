@@ -120,7 +120,6 @@ impl PCU {
 
         while let Ok(ChannelElement { time: t, data }) = input.dequeue(&tm) {
             if inputs_processed == 0 {
-                // println!("PCU {} started at time {}.", id, t.time());
                 // PCU_START_END_MAP.insert(id, (t.time(), 0));
                 // PCU_START_END_MAP.lock().unwrap().insert(id, (t.time(), 0));
             }
@@ -1052,9 +1051,6 @@ impl PCU {
             .rev()
             .for_each(|(stage_idx, ((_stage, inputs), outputs))| {
             (0..self.hw_config.num_register_sets).rev().for_each(|port| {
-
-                // println!("Inputs: {:?}, Outputs: {:?}", inputs, outputs);
-
                 let reads_this_stage = *inputs.get(&port).unwrap_or(&0);
                 let reads_next_stages = *upcoming_uses.get(&(stage_idx + 1, port)).unwrap_or(&0);
                 let write_this_stage = outputs.get(&port).unwrap_or(&0) > &0;
@@ -1062,16 +1058,12 @@ impl PCU {
                 let (upcoming_uses_here, number_of_senders_here) = if write_this_stage { // If we're writing in this stage, just use uses ot this stage
                     (reads_this_stage, reads_this_stage)
                 } else {
-                    // println!("Reads next stages: {}, reads this stage: {}", reads_next_stages, reads_this_stage);
                     (reads_next_stages + reads_this_stage, reads_this_stage + (if reads_next_stages > 0 {1} else {0})) // Otherwise, sum uses over this and later stages
                 };
                 upcoming_uses.insert((stage_idx, port), upcoming_uses_here);
                 number_of_senders.insert((stage_idx, port), number_of_senders_here);
             })
         });
-
-        // println!("{:?}, \n{:?}\n{:?}", &self.rt_config, &number_of_senders, upcoming_uses);
-
         // Now we know, for each port, how many senders we need to create
         // We have to create a passthrough if writes_this_stage == 0. 
         // Otherwise, we create the node with number_of_senders outputs.
@@ -1298,7 +1290,6 @@ impl PCU {
                                 ))
                             },
                 super::stage::StageRtOp::REPEAT_STATIC(input, out, count) => {
-                            // println!("Before: Inputs len {:?}, Outputs len {:?}", inputs.get(&input).unwrap().len(), outputs.get(&input).unwrap().len());
                             let ret = tokio::spawn(PCU::repeat_static(
                                     self.pcu_id,
                                     get_input!(input),
@@ -1370,7 +1361,6 @@ impl PCU {
             for (port, receivers) in receivers_last_stage.iter() {
                 debug_info.push_str(&format!("Port: {}, Receivers: {}\n", port, receivers.len()));
             }
-            // println!("{}", debug_info);
             assert!(total_receivers == self.rt_config.enqueue_to_outputs.len(), "Wrong number of receivers left for stage {} in pcu {} (hwcfg) {:#?}, (swcfg) {:#?}", receivers_len - 1, self.pcu_id, self.hw_config, self.rt_config);
 
             assert!(receivers_last_stage.get(o_idx).unwrap().len() == 1, "Wrong number of receivers left for stage {} port {} in pcu {} (hwcfg) {:#?}, (swcfg) {:#?}", receivers_len - 1, o_idx, self.pcu_id, self.hw_config, self.rt_config);
