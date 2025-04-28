@@ -107,34 +107,16 @@ impl NodeVisitor for Lowered {
         let pmu = &mut self.pmus[self.buf_ctr];
         self.buf_ctr += 1;
 
-        let data_inputs = node.data_inputs.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
-        let data_outputs = node.data_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-        let token_inputs = node.token_requests.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
-        let token_outputs = node.token_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
+        pmu.rt_data.data_input_from_pcu = node.data_inputs.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
+        pmu.rt_data.data_output_to_pcu = node.data_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
+        pmu.rt_data.token_input = node.token_requests.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
+        pmu.rt_data.token_output = node.token_outputs.iter().map(|o| Some(self.senders.remove(o).unwrap())).collect::<Vec<_>>();
 
-        let mut tok_output = Vec::new();
-        tok_output.append(&mut pmu.rt_data.token_output);
-
-        pmu.rt_data.data_input_from_pcu = data_inputs;
-        pmu.rt_data.data_output_to_pcu = data_outputs;
-        pmu.rt_data.token_input = token_inputs;
-        pmu.rt_data.token_output = token_outputs.into_iter().map(|o| Some(o)).collect::<Vec<_>>();
-
-        for receiver in &pmu.rt_data.data_input_from_pcu {
-            receiver.attach_receiver(pmu);
-        }
-        for sender in &pmu.rt_data.data_output_to_pcu {
-            sender.attach_sender(pmu);
-        }
-        for receiver in &pmu.rt_data.token_input {
-            receiver.attach_receiver(pmu);
-        }
-        for sender in &pmu.rt_data.token_output {
-            if let Some(sender) = sender {
-                sender.attach_sender(pmu);
-            }
-        }
-
+        pmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(pmu));
+        pmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(pmu));
+        pmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(pmu));
+        pmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+            for_each(|sender| sender.attach_sender(pmu));
     }
 
     fn visit_concatenate(&mut self, node: &Concatenate) {
