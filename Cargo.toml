@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 dam = { git = "https://github.com/stanford-ppl/DAM-RS.git", branch = "dev", default-features=false, features = ["os-threads", "dot"]}
+ramulator_wrapper = { path = "external/ramulator2_wrapper" }
 futures = "0.3.31"
 tokio = { version =  "1.41.1", features = ["full"] }
 flamegraph = "0.6.5"
