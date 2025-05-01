@@ -2,6 +2,7 @@
 // Note that running all tests at once doesn't pass because the atomic PMU_REFERENCE_COUNT doesn't reset between tests
 #[cfg(test)]
 mod tests {
+    use crate::hwsim::hwlib::pmu_utils::config::MEMORY_SIZE;
     use crate::hwsim::hwlib::pmu_utils::custom_checker::CustomCheckerContext;
     use crate::hwsim::hwlib::ppmu::{VPMU, PPMUHwConfig, VPMURtConfig};
     use crate::hwsim::scalar::Scalar;
@@ -1939,6 +1940,89 @@ mod tests {
                             );
                             pgb.add_child(check);
                         }
+                    }
+
+                    pgb.add_child(vpmu);
+
+                    idx += 1;
+                }
+            }
+        }
+        
+        // Run the simulation
+        let _executed = pgb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+    }
+
+
+    #[test]
+    fn test_4x4_off_chip() {
+        use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
+
+        let mut pgb = ProgramBuilder::default();
+        
+        // Create a 4x4 grid of VPMUs using your grid creation function
+        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
+        
+        let mut idx = 0;
+        
+        // First collect all the components we need
+        for row in 0..4 {
+            let row_components = std::mem::take(&mut vpmu_grid[row]);
+            for elem in row_components {
+                if let Some(mut vpmu) = elem {
+
+                    let (input_data_send, input_data_from_pcu) = pgb.unbounded();
+                    let (token_output, token_input) = pgb.unbounded();
+                    let (data_send_to_pcu, checker_input) = pgb.unbounded();
+
+                    let mut input_send = vec![input_data_send];
+                    let mut data_recvs = vec![checker_input];
+                    let token_recv = vec![Some(token_output)];
+                    let data_req_senders = vec![token_input];
+
+                    vpmu.rt_data.data_input_from_pcu = vec![input_data_from_pcu];
+                    vpmu.rt_data.data_output_to_pcu = vec![data_send_to_pcu];
+                    vpmu.rt_data.token_input = data_req_senders;
+                    vpmu.rt_data.token_output = token_recv;
+
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+                        for_each(|sender| sender.attach_sender(&vpmu));
+                
+                    // Create generator that sends data to this VPMU
+                    let mut num_stores = 0;
+
+                    if idx == 7 || idx == 9 {
+                        num_stores = MEMORY_SIZE * 30;
+                    }
+
+                    // Create generator that sends data to this VPMU
+                    while input_send.len() > 0 {
+                        let gen = GeneratorContext::new(
+                            move || {
+                                (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                            },
+                            input_send.remove(0)
+                        );
+                        pgb.add_child(gen);
+                    }
+                    
+                    // Create checker that verifies output from this VPMU
+                    while data_recvs.len() > 0 {
+                        let check = CustomCheckerContext::new(
+                            move || {
+                                (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                            },
+                            data_recvs.remove(0)
+                        );
+                        pgb.add_child(check);
                     }
 
                     pgb.add_child(vpmu);

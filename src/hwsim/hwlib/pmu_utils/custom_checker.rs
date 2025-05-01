@@ -30,7 +30,10 @@ where
                         Some(expected) => {
                             if v != expected {
                                 panic!("Mismatch on custom checker: Expected {:?} but found {:?}", expected, v)
-                            }
+                            } 
+                            // else {
+                            //     println!("Found correct value of {:?}", expected);
+                            // }
                         },
                         None => {
                             panic!("Ran out of expected values but received {:?}", v)

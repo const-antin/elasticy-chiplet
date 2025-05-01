@@ -10,6 +10,7 @@ pub enum Scalar {
     DontCare,
     Empty,
     Ref(usize),
+    End, 
 }
 
 impl Default for Scalar {
