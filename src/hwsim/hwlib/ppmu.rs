@@ -1,6 +1,6 @@
 // TODO: Something about finding neighboring free space isn't working
 
-// TODO: Off chip memory
+// TODO: Off chip memory with ramulator
 
 // CONSIDERATIONS: 
 // - number of messages that can be sent to different channels at once. Currently if I send a message on a channel, I always increment the time
@@ -23,6 +23,7 @@ use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
 
 // Ordering of neighbors
 
@@ -115,6 +116,7 @@ pub struct VPMU {
     pub orig_dims: Vec<Vec<usize>>,
     pub permute: Vec<usize>,
     highest_stoptoken: Vec<usize>,
+    pub total_num_read_channels: usize,
 }
 
 macro_rules! route_message {
@@ -254,6 +256,7 @@ impl VPMU {
             orig_dims: vec![vec![0]; PMU_DATA_INPUT_PORTS],
             permute: Vec::new(),
             highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
+            total_num_read_channels: 0,
         };
 
         // attach senders and receivers of PPMU
@@ -383,6 +386,7 @@ impl VPMU {
                 if token_input_end.iter().all(|x| *x) {
                     self.deallocate_all();    
                     println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
+                    NUM_INPUTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
                 route_message!(self, ScalarVec { data: vec![Scalar::End]}, self.rt_data.data_output_to_pcu[i], 1, true);
             }
@@ -398,18 +402,14 @@ impl VPMU {
                     if USE_RAMULATOR {
                         // Add RAMULATOR-specific deallocation logic here
                     } else { // simulating loading from off chip   
-                        println!("deallocating from off chip");
                         self.ppmu.rt_data.off_chip_data = Vec::new();
                     }
                 } else if *x == self.n + 1 {
                     // nothing to deallocate here
                 } else if *x == self.x && *y == self.y { // deallocate from on chip at this pmu
-                    println!("Deallocating from self");
                     let _ = self.ppmu.rt_data.frame_storage.deallocate(*frame as usize);
                 } else { // send deallocate message
-                    println!("sending deallocate message");
                     route_message!(self, *x, *y, ScalarVec { data: vec![Scalar::Ref(*x), Scalar::Ref(*y), Scalar::Ref(*frame as usize)] }, self.ppmu.rt_data.send_deallocation_request, 1, true);
-                    println!("after sending deallocate message");
                 }
             }
         }
@@ -426,8 +426,6 @@ impl Context for VPMU {
         let mut prev_x = vec![self.x; PMU_DATA_INPUT_PORTS];
         let mut prev_y = vec![self.y; PMU_DATA_INPUT_PORTS];
         let mut prev_frame_num_stores = vec![0; PMU_DATA_INPUT_PORTS];
-
-        let mut num_loops:i128 = 0;
 
         let mut num_repeats_for_repeat_static = vec![0; PMU_TOKEN_INPUT_PORTS];
         let mut prev_token = vec![Scalar::Empty; PMU_TOKEN_INPUT_PORTS];
@@ -874,6 +872,7 @@ impl Context for VPMU {
             let mut request_received = false;
             for i in 0..self.rt_data.token_input.len() {
                 if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out_filled == 0 && self.ppmu.rt_data.data_requested_in_flight == false {
+                    println!("Found incoming token");
                     if num_repeats_for_repeat_static[i] < self.ppmu.hw_config.repeat_count && prev_token[i] != Scalar::Empty {
                         self.queue_token_for_output(prev_token[i].clone(), i, token_input_end.clone());
                         num_repeats_for_repeat_static[i] += 1;
@@ -899,17 +898,11 @@ impl Context for VPMU {
             
             self.time.incr_cycles(1);
 
-            // I don't know how to automatically end the pmus, in theory they should run indefinitely but for tests I need them to close? 
-            // This is such a pain here
-            num_loops += 1;
-            if num_loops > 1500000 {
-                println!("Frames in use in pmu x: {}, y: {} are: {}", 
-                    self.x, 
-                    self.y,
-                    self.ppmu.rt_data.frame_storage.debug_bitmap());
-                
+            if NUM_INPUTS.load(std::sync::atomic::Ordering::SeqCst) == self.total_num_read_channels {
+                println!("Frames in use in pmu x: {}, y: {} at cycle {} are: {}", self.x, self.y, self.time.tick().time(), self.ppmu.rt_data.frame_storage.debug_bitmap());
                 return;
             }
+
         }
     }
 }

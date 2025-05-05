@@ -1116,12 +1116,15 @@ mod tests {
                     vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
                     vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
                         for_each(|sender| sender.attach_sender(&vpmu));
+
+                    vpmu.total_num_read_channels = 16;
                     
                     // Create generator that sends data to this VPMU
                     while input_send.len() > 0 {
                         let gen = GeneratorContext::new(
                             move || {
                                 (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::End]}))
                             },
                             input_send.remove(0)
                         );
@@ -1133,6 +1136,7 @@ mod tests {
                         let check = CustomCheckerContext::new(
                             move || {
                                 (0..0).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::End]}))
                             },
                             data_recvs.remove(0)
                         );
@@ -1789,6 +1793,8 @@ mod tests {
                     vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
                         for_each(|sender| sender.attach_sender(&vpmu));
 
+                    vpmu.total_num_read_channels = 32;
+
                     if idx == 7 {                        
                         vpmu.permute = vec![2, 3, 1, 0]; // permute [A, B, C, D] → [C, D, B, A]
                     }
@@ -1817,6 +1823,8 @@ mod tests {
                                         if c == 1 && d == 3 && b == 1 && a == 1 {
                                             v.push(ScalarVec { data: vec![Scalar::StopToken(4)] });
                                         }
+
+                                        v.push(ScalarVec { data: vec![Scalar::End] });
 
                                         v.into_iter()
                                     })
@@ -1888,6 +1896,7 @@ mod tests {
                                         Scalar::StopToken(2),
                                         Scalar::StopToken(3),
                                         Scalar::StopToken(4),
+                                        Scalar::End,
                                     ]
                                 })
                             },
@@ -1917,6 +1926,8 @@ mod tests {
                                             if c == 1 && d == 3 && b == 1 && a == 1 {
                                                 v.push(ScalarVec { data: vec![Scalar::StopToken(4)] });
                                             }
+
+                                            v.push(ScalarVec { data: vec![Scalar::End] });
 
                                             v.into_iter()
                                         })
@@ -1978,6 +1989,8 @@ mod tests {
                     vpmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(&vpmu));
                     vpmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
                         for_each(|sender| sender.attach_sender(&vpmu));
+
+                    vpmu.total_num_read_channels = 16;
                 
                     // Create generator that sends data to this VPMU
                     let mut num_stores = 0;
