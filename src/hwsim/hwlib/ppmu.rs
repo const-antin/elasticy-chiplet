@@ -1,7 +1,5 @@
 // TODO: Something about finding neighboring free space isn't working
 
-// TODO: Deallocate data when reads complete - how do I know when this happens
-
 // TODO: Off chip memory
 
 // CONSIDERATIONS: 
@@ -94,12 +92,11 @@ pub struct PPMU {
 }
 
 pub struct VPMURtData {
-    pub data: HashMap<usize, Vec<(usize, usize, i32)>>, // Ref(usize), Vec<(x, y, frame)>
+    pub data: HashMap<usize, Vec<(usize, usize, i32)>>, // index of input/output channel, Vec<(x, y, frame)>
     pub data_input_from_pcu: Vec<Receiver<ScalarVec>>,
     pub token_output: Vec<Option<Sender<ScalarVec>>>, 
     pub token_input: Vec<Receiver<ScalarVec>>, 
     pub data_output_to_pcu: Vec<Sender<ScalarVec>>,
-    pub num_reads_before_deallocation: i32, // TODO: This is wrong but really complicated to get right
     pub storage_locations: Vec<Vec<(usize, usize, i32)>>, // live as they are being loaded in, not necessary but convenient
     pub loc_in_frame: usize,
     pub current_permute_index: usize, 
@@ -163,7 +160,6 @@ impl VPMU {
         x_id: usize, y_id: usize, n: usize, m: usize,
     
         // vpmu initialization stuff
-        num_reads_before_deallocation: i32, 
         data_input_from_pcu: Vec<Receiver<ScalarVec>>, 
         token_output: Vec<Sender<ScalarVec>>, 
         token_input: Vec<Receiver<ScalarVec>>, 
@@ -181,7 +177,6 @@ impl VPMU {
             token_output: token_output.into_iter().map(Some).collect(),
             token_input,
             data_output_to_pcu,
-            num_reads_before_deallocation,
             loc_in_frame: 0,
             current_permute_index: 0,
         };
@@ -373,18 +368,50 @@ impl VPMU {
         return 0; // if I hit this the entire grid is 1x1 (i should never hit this)
     }
 
-    fn queue_token_for_output(&mut self, token: Scalar, i: usize) {
+    fn queue_token_for_output(&mut self, token: Scalar, i: usize, mut token_input_end: Vec<bool>) {
+        self.ppmu.rt_data.output_channel = i;
         match token {
             Scalar::Ref(idx) => {
                 self.ppmu.rt_data.load_queue = self.rt_data.data.get(&idx).unwrap().clone().into(); 
-                self.ppmu.rt_data.output_channel = i;
                 self.ppmu.rt_data.data_requested_in_flight = false;
             }
             Scalar::StopToken(val) => {
                 self.ppmu.rt_data.load_queue = VecDeque::from(vec![(self.n + 1, 0, (val + self.rt_config.stop_token) as i32)]);
-                self.ppmu.rt_data.output_channel = i;
+            }
+            Scalar::End => {
+                token_input_end[i] = true;
+                if token_input_end.iter().all(|x| *x) {
+                    self.deallocate_all();    
+                    println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
+                }
+                route_message!(self, ScalarVec { data: vec![Scalar::End]}, self.rt_data.data_output_to_pcu[i], 1, true);
             }
             _ => panic!("Invalid token type {:?}", token),
+        }
+    }
+
+    fn deallocate_all(&mut self) {
+        // clear VPMU
+        for (_channel, vector) in self.rt_data.data.iter() {
+            for (x, y, frame) in vector.iter() {
+                if *frame == -1 { // deallocate from off chip
+                    if USE_RAMULATOR {
+                        // Add RAMULATOR-specific deallocation logic here
+                    } else { // simulating loading from off chip   
+                        println!("deallocating from off chip");
+                        self.ppmu.rt_data.off_chip_data = Vec::new();
+                    }
+                } else if *x == self.n + 1 {
+                    // nothing to deallocate here
+                } else if *x == self.x && *y == self.y { // deallocate from on chip at this pmu
+                    println!("Deallocating from self");
+                    let _ = self.ppmu.rt_data.frame_storage.deallocate(*frame as usize);
+                } else { // send deallocate message
+                    println!("sending deallocate message");
+                    route_message!(self, *x, *y, ScalarVec { data: vec![Scalar::Ref(*x), Scalar::Ref(*y), Scalar::Ref(*frame as usize)] }, self.ppmu.rt_data.send_deallocation_request, 1, true);
+                    println!("after sending deallocate message");
+                }
+            }
         }
     }
 }
@@ -407,6 +434,8 @@ impl Context for VPMU {
 
         let mut store_to_dram = false;
         let mut processed = false;
+
+        let token_input_end = vec![false; self.rt_data.token_input.len()];
 
         loop {
             // INCOMING DATA BEING LOADED
@@ -442,7 +471,6 @@ impl Context for VPMU {
                     route_message!(self, ScalarVec {data: d.cloned().collect()}, self.rt_data.data_output_to_pcu[self.ppmu.rt_data.output_channel], j + 1, false);
                 });
                 self.time.incr_cycles(1);
-                self.rt_data.num_reads_before_deallocation -= 1;
                 self.ppmu.rt_data.data_out = [Scalar::I32(0); PMU_TO_PCU_BW];
                 self.ppmu.rt_data.data_out_filled = 0;
             }
@@ -587,6 +615,7 @@ impl Context for VPMU {
             for r in self.ppmu.rt_data.receive_deallocation_request.iter() {
                 if self.data_available(r).is_ok_and(|x| x) {
                      if let Ok(d_in) = r.dequeue(&self.time) {
+                        println!("Received deallocate request");
                         let d_in_data = d_in.data;
                         let (x_in, y_in, f) = self.get_x_y_z_from_request(d_in_data.clone());
                         // deallocate frame in this pmu
@@ -751,6 +780,11 @@ impl Context for VPMU {
                         }
                         true   
                     },
+                    Scalar::End => {
+                        route_message!(self, ScalarVec { data: vec![Scalar::End]}, self.rt_data.token_output[self.ppmu.rt_data.read_in_data_from_pcu_index].as_ref().unwrap(), 1, true);
+                        self.ppmu.rt_data.read_in_data.pop_front();
+                        false
+                    }
                     _ => todo!()
                 };
                 processed = false;
@@ -841,14 +875,14 @@ impl Context for VPMU {
             for i in 0..self.rt_data.token_input.len() {
                 if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out_filled == 0 && self.ppmu.rt_data.data_requested_in_flight == false {
                     if num_repeats_for_repeat_static[i] < self.ppmu.hw_config.repeat_count && prev_token[i] != Scalar::Empty {
-                        self.queue_token_for_output(prev_token[i].clone(), i);
+                        self.queue_token_for_output(prev_token[i].clone(), i, token_input_end.clone());
                         num_repeats_for_repeat_static[i] += 1;
                         request_received = true;
                     } else if self.data_available(&self.rt_data.token_input[i]).is_ok_and(|x| x) {
                         let request = self.rt_data.token_input[i].dequeue(&self.time).unwrap().data;
                         assert!(request.data.len() == 1); // one reference at a time
                         let request0 = request.data[0];
-                        self.queue_token_for_output(request0.clone(), i);
+                        self.queue_token_for_output(request0.clone(), i, token_input_end.clone());
                         prev_token[i] = request0;
                         num_repeats_for_repeat_static[i] = 1;
                         request_received = true;
@@ -862,20 +896,13 @@ impl Context for VPMU {
             }
 
             if request_received {continue;}
-
-            // When did this ppmu return all output?
-            if self.rt_data.num_reads_before_deallocation == 0 {
-                // TODO: Deallocate all data from this vpmu
-                println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());
-                self.rt_data.num_reads_before_deallocation -= 1; // so we don't continue printing
-            }
             
             self.time.incr_cycles(1);
 
             // I don't know how to automatically end the pmus, in theory they should run indefinitely but for tests I need them to close? 
             // This is such a pain here
             num_loops += 1;
-            if num_loops > 700000 {
+            if num_loops > 1500000 {
                 println!("Frames in use in pmu x: {}, y: {} are: {}", 
                     self.x, 
                     self.y,

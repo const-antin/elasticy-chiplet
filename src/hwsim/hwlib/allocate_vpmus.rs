@@ -255,7 +255,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                 n,
                 n,
                 // VPMU stuff
-                2, // TODO: This isn't correct
                 pmu_input_receivers,
                 pmu_token_senders,
                 pmu_token_receivers,

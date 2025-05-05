@@ -167,8 +167,6 @@ mod tests {
             
 
             // VPMU stuff
-            6,  // Not sure if this is necessary, i can check when all the token input
-                                              // channels are closed that this should also be closed
             vec![input_data_from_pcu, input_data_from_pcux],
             vec![token_output, token_outputx], 
             vec![token_input, token_inputx],
@@ -214,7 +212,6 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  
             vec![input_data_from_pcu1],
             vec![token_output1],  
             vec![token_input1],
@@ -260,7 +257,6 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1, 
             vec![input_data_from_pcu2],
             vec![token_output2], 
             vec![token_input2],
@@ -377,7 +373,6 @@ mod tests {
             1,
 
             // VPMU stuff
-            4, 
             vec![input_data_from_pcu],
             vec![token_output], 
             vec![broadcast1_rcv, broadcast2_rcv],
@@ -504,7 +499,6 @@ mod tests {
             
 
             // VPMU stuff
-            1, 
             vec![input_data_from_pcu],
             vec![token_output], 
             vec![token_input],
@@ -552,7 +546,6 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1, 
             vec![input_data_from_pcu1],
             vec![token_output1], 
             vec![token_input1],
@@ -600,7 +593,6 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  
             vec![input_data_from_pcu2],
             vec![token_output2],  
             vec![token_input2],
@@ -736,7 +728,6 @@ mod tests {
             
 
             // VPMU stuff
-            1, 
             vec![input_data_from_pcu],
             vec![token_output], 
             vec![token_input],
@@ -784,7 +775,6 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1, 
             vec![input_data_from_pcu1],
             vec![token_output1], 
             vec![token_input1],
@@ -832,7 +822,6 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  
             vec![input_data_from_pcu2],
             vec![token_output2], 
             vec![token_input2],
@@ -966,7 +955,6 @@ mod tests {
             
 
             // VPMU stuff
-            1,  
             vec![input_data_from_pcu],
             vec![token_output], 
             vec![token_input],
@@ -1014,7 +1002,6 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1, 
             vec![input_data_from_pcu1],
             vec![token_output1],  
             vec![token_input1],
@@ -1060,7 +1047,6 @@ mod tests {
             1, 
 
             // VPMU stuff
-            1,  
             vec![input_data_from_pcu2],
             vec![token_output2], 
             vec![token_input2],
@@ -1368,7 +1354,6 @@ mod tests {
                     if idx == 6 || idx == 9 || idx == 15 {
                         num_stores = 4 * 8 - 1;
                         vpmu.ppmu.hw_config.repeat_count = 2;
-                        vpmu.rt_data.num_reads_before_deallocation *= 2;
                     }
 
                     // Create generator that sends data to this VPMU
@@ -2007,6 +1992,7 @@ mod tests {
                             move || {
                                 (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
                                 .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::End]}))
                             },
                             input_send.remove(0)
                         );
@@ -2019,6 +2005,7 @@ mod tests {
                             move || {
                                 (0..num_stores).map(move |x| ScalarVec { data: vec![Scalar::I32((x + idx * 10) as i32)] })
                                 .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
+                                .chain(std::iter::once(ScalarVec{ data: vec![Scalar::End]}))
                             },
                             data_recvs.remove(0)
                         );
