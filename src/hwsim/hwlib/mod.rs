@@ -7,4 +7,4 @@ pub mod stage;
 pub mod switch;
 pub mod ppmu;
 pub mod allocate_vpmus;
-pub mod ppmu_test;
+pub mod pmu_testing;

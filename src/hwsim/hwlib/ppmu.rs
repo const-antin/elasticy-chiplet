@@ -14,13 +14,14 @@
 // permute might want to work on a per input basis rather than per pmu
 // repeat static not just expand
 
-use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::AtomicUsize};
+use std::{collections::{HashMap, HashSet, VecDeque}, sync::{atomic::AtomicUsize, Arc}};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TOKEN_INPUT_PORTS, PMU_TO_DRAM_BW, PMU_TO_PCU_BW};
 use crate::hwsim::{hwlib::pmu_utils::config::USE_RAMULATOR, scalar::Scalar, types::ScalarVec};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
+use ramulator_wrapper::{self, RamulatorWrapper};
 
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
@@ -117,6 +118,7 @@ pub struct VPMU {
     pub permute: Vec<usize>,
     highest_stoptoken: Vec<usize>,
     pub total_num_read_channels: usize,
+    ramulator: Arc<RamulatorWrapper>,
 }
 
 macro_rules! route_message {
@@ -167,6 +169,7 @@ impl VPMU {
         token_input: Vec<Receiver<ScalarVec>>, 
         data_output_to_pcu: Vec<Sender<ScalarVec>>,
         rt_config: VPMURtConfig,
+        ramulator: Arc<RamulatorWrapper>,
     
         ) -> VPMU {
         assert!(data_output_to_pcu.len() <= PMU_DATA_OUTPUT_PORTS);
@@ -257,6 +260,7 @@ impl VPMU {
             permute: Vec::new(),
             highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
             total_num_read_channels: 0,
+            ramulator,
         };
 
         // attach senders and receivers of PPMU
@@ -386,7 +390,7 @@ impl VPMU {
                 if token_input_end.iter().all(|x| *x) {
                     self.deallocate_all();    
                     println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
-                    NUM_INPUTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    NUM_INPUTS.fetch_add(token_input_end.len(), std::sync::atomic::Ordering::SeqCst);
                 }
                 route_message!(self, ScalarVec { data: vec![Scalar::End]}, self.rt_data.data_output_to_pcu[i], 1, true);
             }
@@ -401,6 +405,7 @@ impl VPMU {
                 if *frame == -1 { // deallocate from off chip
                     if USE_RAMULATOR {
                         // Add RAMULATOR-specific deallocation logic here
+                        panic!("Deallocate ramulator");
                     } else { // simulating loading from off chip   
                         self.ppmu.rt_data.off_chip_data = Vec::new();
                     }
@@ -435,7 +440,14 @@ impl Context for VPMU {
 
         let token_input_end = vec![false; self.rt_data.token_input.len()];
 
+        let mut clean_up_loops: i64 = 1000000000000000;
+
         loop {
+            clean_up_loops -= 1;
+            if clean_up_loops == 0 {
+                println!("Frames in use in pmu x: {}, y: {} at cycle {} are: {}", self.x, self.y, self.time.tick().time(), self.ppmu.rt_data.frame_storage.debug_bitmap());
+                return;
+            }
             // INCOMING DATA BEING LOADED
             for r in self.ppmu.rt_data.receive_data_from_pmu_to_load.iter() {
                 if self.data_available(r).is_ok_and(|x| x) {
@@ -479,7 +491,7 @@ impl Context for VPMU {
                     let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
                     if frame == -1 {    
                         if USE_RAMULATOR {
-
+                            panic!("Load ramulator");
                         } else { // simulating loading from off chip   
                             self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = self.ppmu.rt_data.off_chip_data[tar_x]; // loading from off chip
                             // Might be a problem to figure out because of different bandwidths
@@ -613,7 +625,6 @@ impl Context for VPMU {
             for r in self.ppmu.rt_data.receive_deallocation_request.iter() {
                 if self.data_available(r).is_ok_and(|x| x) {
                      if let Ok(d_in) = r.dequeue(&self.time) {
-                        println!("Received deallocate request");
                         let d_in_data = d_in.data;
                         let (x_in, y_in, f) = self.get_x_y_z_from_request(d_in_data.clone());
                         // deallocate frame in this pmu
@@ -788,8 +799,9 @@ impl Context for VPMU {
                 processed = false;
                 if process_scalar {
                     if store_to_dram {
-                        // panic!("At least I got to ramulator when storing *****************");
                         if USE_RAMULATOR {
+                            NUM_INPUTS.fetch_add(token_input_end.len(), std::sync::atomic::Ordering::SeqCst);
+                            panic!("Hit using ramulator");
 
                         } else { // simulating off chip very simply
                             self.ppmu.rt_data.data_to_off_chip[self.ppmu.rt_data.data_to_off_chip_filled] = val.clone();                                                        
@@ -872,7 +884,6 @@ impl Context for VPMU {
             let mut request_received = false;
             for i in 0..self.rt_data.token_input.len() {
                 if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out_filled == 0 && self.ppmu.rt_data.data_requested_in_flight == false {
-                    println!("Found incoming token");
                     if num_repeats_for_repeat_static[i] < self.ppmu.hw_config.repeat_count && prev_token[i] != Scalar::Empty {
                         self.queue_token_for_output(prev_token[i].clone(), i, token_input_end.clone());
                         num_repeats_for_repeat_static[i] += 1;
@@ -898,9 +909,8 @@ impl Context for VPMU {
             
             self.time.incr_cycles(1);
 
-            if NUM_INPUTS.load(std::sync::atomic::Ordering::SeqCst) == self.total_num_read_channels {
-                println!("Frames in use in pmu x: {}, y: {} at cycle {} are: {}", self.x, self.y, self.time.tick().time(), self.ppmu.rt_data.frame_storage.debug_bitmap());
-                return;
+            if NUM_INPUTS.load(std::sync::atomic::Ordering::SeqCst) == self.total_num_read_channels && clean_up_loops > 100 {
+                clean_up_loops = 100;
             }
 
         }

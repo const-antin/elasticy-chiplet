@@ -3,9 +3,11 @@
 use core::panic;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use dam::channel::{ChannelID, Receiver, Sender};
 use dam::simulation::ProgramBuilder;
+use ramulator_wrapper::RamulatorWrapper;
 use crate::hwsim::graph::function::{BaseOp, Operation, Value, ValueType};
 use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
@@ -26,7 +28,8 @@ pub struct Lowered {
     
     pub pcus: Vec<pcu::PCU>,
     pub pmus: Vec<VPMU>,
-    pub buf_ctr: usize
+    pub buf_ctr: usize,
+    pub ramulator: Arc<RamulatorWrapper>,
 }
 
 macro_rules! match_fold_operation {
@@ -587,7 +590,9 @@ impl Lowered {
         ) {
         
         // Construct all channels.
-        let vpmu_grid = create_vpmu_grid(PMU_N, pgm); 
+        let ramulator = RamulatorWrapper::new("external/ramulator2_wrapper/configs/hbm2.yaml");
+        let ramulator_arc = Arc::new(ramulator);
+        let vpmu_grid = create_vpmu_grid(PMU_N, pgm, ramulator_arc.clone()); 
         let pmus = vpmu_grid.into_iter().flatten().flatten().collect::<Vec<_>>();
 
         let (
@@ -604,7 +609,7 @@ impl Lowered {
 
         // Use internal channels to instantiate the nodes
         let mut lowered = Lowered {
-            pcus: Vec::new(), pmus, senders: internal_outputs, receivers: internal_inputs, simd_map: simd_map.clone(), buf_ctr: 0
+            pcus: Vec::new(), pmus, senders: internal_outputs, receivers: internal_inputs, simd_map: simd_map.clone(), buf_ctr: 0, ramulator: ramulator_arc.clone()
         };
 
         nodes.iter().for_each(|n| {
