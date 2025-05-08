@@ -126,6 +126,9 @@ pub struct VPMU {
     prev_y: Vec<usize>,
     prev_frame_num_stores: Vec<usize>,
     store_to_dram: bool,
+    num_repeats_for_repeat_static: Vec<usize>,
+    prev_token: Vec<Scalar>,
+    token_input_end: Vec<bool>,
 }
 
 macro_rules! route_message {
@@ -276,6 +279,10 @@ impl VPMU {
             prev_frame_num_stores: vec![0; PMU_DATA_INPUT_PORTS],
 
             store_to_dram: false,
+
+            num_repeats_for_repeat_static: vec![0; PMU_TOKEN_INPUT_PORTS],
+            prev_token: vec![Scalar::Empty; PMU_TOKEN_INPUT_PORTS],
+            token_input_end: vec![false; 0],
         };
 
         // attach senders and receivers of PPMU
@@ -390,7 +397,7 @@ impl VPMU {
         return 0; // if I hit this the entire grid is 1x1 (i should never hit this)
     }
 
-    fn queue_token_for_output(&mut self, token: Scalar, i: usize, mut token_input_end: Vec<bool>) {
+    fn queue_token_for_output(&mut self, token: Scalar, i: usize) {
         self.ppmu.rt_data.output_channel = i;
         match token {
             Scalar::Ref(idx) => {
@@ -401,11 +408,11 @@ impl VPMU {
                 self.ppmu.rt_data.load_queue = VecDeque::from(vec![(self.n + 1, 0, (val + self.rt_config.stop_token) as i32)]);
             }
             Scalar::End => {
-                token_input_end[i] = true;
-                if token_input_end.iter().all(|x| *x) {
+                self.token_input_end[i] = true;
+                if self.token_input_end.iter().all(|x| *x) {
                     self.deallocate_all();    
                     println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
-                    NUM_INPUTS.fetch_add(token_input_end.len(), std::sync::atomic::Ordering::SeqCst);
+                    NUM_INPUTS.fetch_add(self.token_input_end.len(), std::sync::atomic::Ordering::SeqCst);
                     self.store_to_dram = false;
                 }
                 route_message!(self, ScalarVec { data: vec![Scalar::End]}, self.rt_data.data_output_to_pcu[i], 1, true);
@@ -578,10 +585,7 @@ impl Context for VPMU {
     fn run(&mut self) {
         // setup variables
 
-        let mut num_repeats_for_repeat_static = vec![0; PMU_TOKEN_INPUT_PORTS];
-        let mut prev_token = vec![Scalar::Empty; PMU_TOKEN_INPUT_PORTS];
-
-        let token_input_end = vec![false; self.rt_data.token_input.len()];
+        self.token_input_end = vec![false; self.rt_data.token_input.len()];
 
         let mut clean_up_loops: i64 = 1000000000000000;
 
@@ -954,23 +958,23 @@ impl Context for VPMU {
             let mut request_received = false;
             for i in 0..self.rt_data.token_input.len() {
                 if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out_filled == 0 && self.ppmu.rt_data.data_requested_in_flight == false {
-                    if num_repeats_for_repeat_static[i] < self.ppmu.hw_config.repeat_count && prev_token[i] != Scalar::Empty && prev_token[i] != Scalar::End {
-                        self.queue_token_for_output(prev_token[i].clone(), i, token_input_end.clone());
-                        num_repeats_for_repeat_static[i] += 1;
+                    if self.num_repeats_for_repeat_static[i] < self.ppmu.hw_config.repeat_count && self.prev_token[i] != Scalar::Empty && self.prev_token[i] != Scalar::End {
+                        self.queue_token_for_output(self.prev_token[i].clone(), i);
+                        self.num_repeats_for_repeat_static[i] += 1;
                         request_received = true;
                     } else if self.data_available(&self.rt_data.token_input[i]).is_ok_and(|x| x) {
                         let request = self.rt_data.token_input[i].dequeue(&self.time).unwrap().data;
                         assert!(request.data.len() == 1); // one reference at a time
                         let request0 = request.data[0];
-                        self.queue_token_for_output(request0.clone(), i, token_input_end.clone());
-                        prev_token[i] = request0;
-                        num_repeats_for_repeat_static[i] = 1;
+                        self.queue_token_for_output(request0.clone(), i);
+                        self.prev_token[i] = request0;
+                        self.num_repeats_for_repeat_static[i] = 1;
                         request_received = true;
                     } 
 
-                    if num_repeats_for_repeat_static[i] == self.ppmu.hw_config.repeat_count || prev_token[i] == Scalar::End {
-                        prev_token[i] = Scalar::Empty;
-                        num_repeats_for_repeat_static[i] = 0;
+                    if self.num_repeats_for_repeat_static[i] == self.ppmu.hw_config.repeat_count || self.prev_token[i] == Scalar::End {
+                        self.prev_token[i] = Scalar::Empty;
+                        self.num_repeats_for_repeat_static[i] = 0;
                     }
                 }
             }
