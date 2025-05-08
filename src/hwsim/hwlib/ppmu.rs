@@ -119,6 +119,13 @@ pub struct VPMU {
     highest_stoptoken: Vec<usize>,
     pub total_num_read_channels: usize,
     ramulator: Arc<RamulatorWrapper>,
+
+    prev_frame_valid: Vec<bool>,
+    prev_frame: Vec<usize>,
+    prev_x: Vec<usize>,
+    prev_y: Vec<usize>,
+    prev_frame_num_stores: Vec<usize>,
+    store_to_dram: bool,
 }
 
 macro_rules! route_message {
@@ -261,6 +268,14 @@ impl VPMU {
             highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
             total_num_read_channels: 0,
             ramulator,
+
+            prev_frame_valid: vec![false; PMU_DATA_INPUT_PORTS],
+            prev_frame: vec![0; PMU_DATA_INPUT_PORTS],
+            prev_x: vec![x_id; PMU_DATA_INPUT_PORTS],
+            prev_y: vec![y_id; PMU_DATA_INPUT_PORTS],
+            prev_frame_num_stores: vec![0; PMU_DATA_INPUT_PORTS],
+
+            store_to_dram: false,
         };
 
         // attach senders and receivers of PPMU
@@ -391,7 +406,7 @@ impl VPMU {
                     self.deallocate_all();    
                     println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
                     NUM_INPUTS.fetch_add(token_input_end.len(), std::sync::atomic::Ordering::SeqCst);
-                    println!("Num inputs are at: {} on pmu {} {}", NUM_INPUTS.load(std::sync::atomic::Ordering::SeqCst), self.x, self.y);
+                    self.store_to_dram = true;
                 }
                 route_message!(self, ScalarVec { data: vec![Scalar::End]}, self.rt_data.data_output_to_pcu[i], 1, true);
             }
@@ -420,6 +435,141 @@ impl VPMU {
             }
         }
     }
+
+    fn forward_end_token(&mut self, idx: usize) {
+        route_message!(self, ScalarVec { data: vec![Scalar::End] }, self.rt_data.token_output[idx].as_ref().unwrap(), 1, true);
+        self.ppmu.rt_data.read_in_data.pop_front();
+    }
+
+    fn update_highest_stoptoken(&mut self, rank: usize, idx: usize) {
+        if rank > self.highest_stoptoken[idx] {
+            self.highest_stoptoken[idx] = rank;
+        }
+    }
+
+    fn record_stop_dimension(&mut self, rank: usize, idx: usize) {
+        if rank == self.highest_stoptoken[idx] {
+            let dim_len = &mut self.orig_dims[idx];
+            if dim_len.len() <= rank {
+                dim_len.resize(rank + 1, 0);
+            }
+            dim_len[rank] += 1;
+        }
+    }
+
+    fn track_shape(&mut self, idx: usize) {
+        if self.highest_stoptoken[idx] == 0 {
+            self.orig_dims[idx][0] += 1;
+        }
+    }
+
+    fn should_store_stop(&self, rank: usize) -> bool {
+        self.permute.is_empty() && (rank <= self.rt_config.stop_token)
+    }
+
+    fn complete_frame(&mut self, rank: usize, idx: usize) {
+        if rank >= self.rt_config.stop_token && self.permute.is_empty() {
+            self.prev_frame_valid[idx] = false;
+        }
+    }
+
+    fn store_scalar(&mut self, val: Scalar, idx: usize) -> bool {
+        if self.store_to_dram {
+            self.store_scalar_off_chip(val, idx);
+            true
+        } else if self.prev_frame_valid[idx] && self.prev_frame_num_stores[idx] < FRAME_SIZE {
+            self.store_to_current_frame(val, idx);
+            true
+        } else {
+            self.try_allocate_and_store(val, idx)
+        }
+    }
+
+    fn try_allocate_and_store(&mut self, val: Scalar, idx: usize) -> bool {
+        if let Some(f) = self.ppmu.rt_data.frame_storage.allocate() {
+            self.prev_frame[idx] = f;
+            self.prev_x[idx] = self.x;
+            self.prev_y[idx] = self.y;
+            self.prev_frame_valid[idx] = true;
+
+            if let Ok(frame) = self.ppmu.rt_data.frame_storage.get_frame_mut(f) {
+                frame.data[frame.bits_in_frame] = val;
+                frame.bits_in_frame += 1;
+            }
+
+            self.rt_data.storage_locations[idx].push((self.x, self.y, f as i32));
+            self.prev_frame_num_stores[idx] = 1;
+            self.ppmu.rt_data.read_in_data.pop_front();
+            true
+        } else {
+            self.request_free_space(idx);
+            false
+        }
+    }
+
+    fn request_free_space(&mut self, idx: usize) {
+        self.prev_frame_valid[idx] = false;
+        self.prev_frame_num_stores[idx] = 0;
+
+        let t = self.time.tick().time() as usize;
+        self.ppmu.rt_data.already_seen[self.x][self.y] = t;
+
+        for sender in &self.ppmu.rt_data.send_free_space_request {
+            let msg = ScalarVec {data: vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(t), Scalar::StopToken(1),],
+            };
+            route_message!(self, msg, sender, 1, false);
+        }
+
+        self.ppmu.rt_data.space_request_in_flight = true;
+        self.time.incr_cycles(1);
+    }
+
+    fn store_scalar_off_chip(&mut self, val: Scalar, idx: usize) {
+        if USE_RAMULATOR {
+            panic!("RAMULATOR path for off-chip store not implemented");
+        }
+
+        self.ppmu.rt_data.data_to_off_chip[self.ppmu.rt_data.data_to_off_chip_filled] = val;
+        self.ppmu.rt_data.data_to_off_chip_filled += 1;
+        self.ppmu.rt_data.read_in_data.pop_front();
+
+        if self.ppmu.rt_data.data_to_off_chip_filled == PMU_TO_DRAM_BW || self.ppmu.rt_data.read_in_data.is_empty() {
+            let offset = self.ppmu.rt_data.off_chip_data.len();
+            self.rt_data.storage_locations[idx].push((offset, 0, -1));
+            self.ppmu.rt_data.off_chip_data.extend(self.ppmu.rt_data.data_to_off_chip);
+            self.ppmu.rt_data.data_to_off_chip_filled = 0;
+            self.ppmu.rt_data.data_to_off_chip = [Scalar::I32(0); PMU_TO_DRAM_BW];
+            self.time.incr_cycles(100); // simulate latency
+        }
+    }
+
+    fn store_to_current_frame(&mut self, val: Scalar, idx: usize) {
+        self.prev_frame_num_stores[idx] += 1;
+
+        if self.prev_x[idx] == self.x && self.prev_y[idx] == self.y {
+            if let Ok(frame) = self.ppmu.rt_data.frame_storage.get_frame_mut(self.prev_frame[idx]) {
+                if frame.bits_in_frame < FRAME_SIZE {
+                    frame.data[frame.bits_in_frame] = val;
+                    frame.bits_in_frame += 1;
+                }
+            }
+        } else {
+            self.send_scalar_to_remote(val, idx);
+        }
+
+        self.ppmu.rt_data.read_in_data.pop_front();
+    }
+
+    fn send_scalar_to_remote(&mut self, val: Scalar, idx: usize) {
+        let x = self.prev_x[idx];
+        let y = self.prev_y[idx];
+        let frame = self.prev_frame[idx];
+
+        let msg = ScalarVec {data: vec![Scalar::Ref(x), Scalar::Ref(y), Scalar::Ref(frame), val,],};
+
+        route_message!(self, x, y, msg, self.ppmu.rt_data.send_data_to_pmu_to_store, 1, true);
+    }
+
 }
 
 impl Context for VPMU {
@@ -427,17 +577,9 @@ impl Context for VPMU {
 
     fn run(&mut self) {
         // setup variables
-        let mut prev_frame_valid = vec![false; PMU_DATA_INPUT_PORTS];
-        let mut prev_frame = vec![0; PMU_DATA_INPUT_PORTS];
-        let mut prev_x = vec![self.x; PMU_DATA_INPUT_PORTS];
-        let mut prev_y = vec![self.y; PMU_DATA_INPUT_PORTS];
-        let mut prev_frame_num_stores = vec![0; PMU_DATA_INPUT_PORTS];
 
         let mut num_repeats_for_repeat_static = vec![0; PMU_TOKEN_INPUT_PORTS];
         let mut prev_token = vec![Scalar::Empty; PMU_TOKEN_INPUT_PORTS];
-
-        let mut store_to_dram = false;
-        let mut processed = false;
 
         let token_input_end = vec![false; self.rt_data.token_input.len()];
 
@@ -672,12 +814,12 @@ impl Context for VPMU {
                             self.ppmu.rt_data.most_recent_time_seen.insert((x_orig, y_orig, time_orig as usize));
                             // At the origin of the request? Update prev x, y, frame
                             if x_orig == self.x && y_orig == self.y {
-                                prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index] = x_free;
-                                prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index] = y_free;
-                                prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = true;
-                                prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index] = f_free;
-                                prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 0;
-                                self.rt_data.storage_locations[self.ppmu.rt_data.read_in_data_from_pcu_index].push((prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index] as i32));
+                                self.prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index] = x_free;
+                                self.prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index] = y_free;
+                                self.prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = true;
+                                self.prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index] = f_free;
+                                self.prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 0;
+                                self.rt_data.storage_locations[self.ppmu.rt_data.read_in_data_from_pcu_index].push((self.prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], self.prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index], self.prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index] as i32));
                             } else { // Otherwise pass on the free values in correct direction
                                 route_message!(self, x_orig, y_orig, r1, self.ppmu.rt_data.send_free_space_response, 1, true);
                             }
@@ -700,7 +842,7 @@ impl Context for VPMU {
                             // At origin of request?
                             if x_orig == self.x && y_orig == self.y {
                                 println!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH {BFS_DEPTH} AT PMU {}, {} **************", self.x, self.y);
-                                store_to_dram = true;     
+                                self.store_to_dram = true;     
                                 self.ppmu.rt_data.space_request_in_flight = false;                           
                             } else { // otherwise pass on the message
                                 route_message!(self, x_orig, y_orig, ScalarVec {data: vec![Scalar::Ref(x_orig), Scalar::Ref(y_orig), Scalar::Ref(time_orig as usize), Scalar::Empty]}, self.ppmu.rt_data.send_free_space_response, 1, true);
@@ -773,128 +915,38 @@ impl Context for VPMU {
 
             // HAVE DATA WAITING TO BE STORED
             if !self.ppmu.rt_data.space_request_in_flight && !self.ppmu.rt_data.read_in_data.is_empty() {
+                let idx = self.ppmu.rt_data.read_in_data_from_pcu_index;
                 let val = *self.ppmu.rt_data.read_in_data.front().unwrap();
-                let process_scalar = match val {
-                    Scalar::StopToken(rank) => {
-                        if rank > self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
-                            println!("Rank increasing from {} to: {}", self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index], rank);
-                            self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] = rank;
-                        } 
-                        if rank == self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] { // TODO THIS HAS A PROBLEM IF YOU FAIL TO STORE A STOP TOKEN AND LOOP HERE AGAIN
-                            if self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].len() <= self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
-                                self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].push(0);
-                            }                             
-                            // NUM_INPUTS.fetch_add(token_input_end.len(), std::sync::atomic::Ordering::SeqCst);
-                            // panic!("{}, {}", self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].len(), self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index]);
-                            self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index][self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index]] += 1;   
-                            if self.permute.len() > 0 {
-                                println!("Self orig dims: {:?}", self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index]);
-                            }
-                        }
-                        if rank == self.rt_config.stop_token && self.permute.len() == 0 {
-                            true
-                        } else if rank < self.rt_config.stop_token && self.permute.len() == 0 {
-                            true
-                        } else {
-                            false
-                        }
-                    },
-                    Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
-                        if self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] == 0 {
-                            self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index][0] += 1;
-                        }
-                        true   
-                    },
-                    Scalar::End => {
-                        route_message!(self, ScalarVec { data: vec![Scalar::End]}, self.rt_data.token_output[self.ppmu.rt_data.read_in_data_from_pcu_index].as_ref().unwrap(), 1, true);
-                        self.ppmu.rt_data.read_in_data.pop_front();
-                        processed = true;
-                        false
-                    }
-                    _ => todo!()
-                };
-                processed = false;
-                if process_scalar {
-                    if store_to_dram {
-                        if USE_RAMULATOR {
-                            NUM_INPUTS.fetch_add(token_input_end.len(), std::sync::atomic::Ordering::SeqCst);
-                            panic!("Hit using ramulator");
 
-                        } else { // simulating off chip very simply
-                            self.ppmu.rt_data.data_to_off_chip[self.ppmu.rt_data.data_to_off_chip_filled] = val.clone();                                                        
-                            self.ppmu.rt_data.data_to_off_chip_filled += 1;
-                            self.ppmu.rt_data.read_in_data.pop_front();
-                            if self.ppmu.rt_data.data_to_off_chip_filled == PMU_TO_DRAM_BW || self.ppmu.rt_data.read_in_data.is_empty() {
-                                self.rt_data.storage_locations[self.ppmu.rt_data.read_in_data_from_pcu_index].push((self.ppmu.rt_data.off_chip_data.len(), 0, -1));
-                                self.ppmu.rt_data.off_chip_data.extend(self.ppmu.rt_data.data_to_off_chip);                                
-                                self.ppmu.rt_data.data_to_off_chip_filled = 0;
-                                self.ppmu.rt_data.data_to_off_chip = [Scalar::I32(0); PMU_TO_DRAM_BW];
-                                self.time.incr_cycles(100);
+                match val {
+                    Scalar::End => {
+                        self.forward_end_token(idx);
+                    }
+
+                    Scalar::StopToken(rank) => {
+                        self.update_highest_stoptoken(rank, idx);
+
+                        if self.should_store_stop(rank) {
+                            if self.store_scalar(val.clone(), idx) {
+                                self.record_stop_dimension(rank, idx);
                             }
-                            processed = true;
-                        }                        
-                    } else if prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] && prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] < FRAME_SIZE {
-                        prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] += 1;
-                        // storing into self
-                        if prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index] == self.x && prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index] == self.y {
-                            if let Ok(frame) = self.ppmu.rt_data.frame_storage.get_frame_mut(prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]) {
-                                if frame.bits_in_frame < FRAME_SIZE {
-                                    frame.data[frame.bits_in_frame] = val.clone();
-                                    frame.bits_in_frame += 1;
-                                }
-                            }
-                        } else { 
-                            // storing into some other ppmu
-                            route_message!(self, prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index], ScalarVec {data: vec![Scalar::Ref(prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index]), Scalar::Ref(prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index]), Scalar::Ref(prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]), val.clone()]}, self.ppmu.rt_data.send_data_to_pmu_to_store, 1, true);
-                        }
-                        processed = true;
-                        self.ppmu.rt_data.read_in_data.pop_front();
-                        
-                    } else { // need to find a new frame to store into
-                        let prev_frame_wrapped = self.ppmu.rt_data.frame_storage.allocate();
-                        if let Some(f) = prev_frame_wrapped { // can store into self
-                            prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index] = f;   
-                            prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index] = self.x;
-                            prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index] = self.y;
-                            prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = true;
-                            if let Ok(frame) = self.ppmu.rt_data.frame_storage.get_frame_mut(prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index]) {
-                                if frame.bits_in_frame < FRAME_SIZE {
-                                    frame.data[frame.bits_in_frame] = val.clone();
-                                    frame.bits_in_frame += 1;
-                                }
-                            }
-                            self.rt_data.storage_locations[self.ppmu.rt_data.read_in_data_from_pcu_index].push((prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index], prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index] as i32));   
-                            prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 1;    
-                            self.ppmu.rt_data.read_in_data.pop_front();   
-                            processed = true;
                         } else {
-                            // send request for space to each neighbor
-                            prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = false;
-                            prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 0;
-                            self.ppmu.rt_data.already_seen[self.x][self.y] = self.time.tick().time() as usize;
-                            for r in self.ppmu.rt_data.send_free_space_request.iter() {
-                                // (x, y, time, depth)
-                                route_message!(self, ScalarVec { data: vec![Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(self.time.tick().time() as usize), Scalar::StopToken(1)]}, r, 1, false);
-                            }
-                            self.ppmu.rt_data.space_request_in_flight = true;
-                            self.time.incr_cycles(1);
+                            self.ppmu.rt_data.read_in_data.pop_front();
+                            self.record_stop_dimension(rank, idx);
+                        }
+
+                        self.complete_frame(rank, idx);                        
+
+                        self.stop_encountered(rank, idx);
+                    }
+
+                    Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
+                        if self.store_scalar(val.clone(), idx) {
+                            self.track_shape(idx); // ← only track if stored
                         }
                     }
-                }
-                if processed || !process_scalar {
-                    match val {
-                        Scalar::StopToken(rank) => {
-                            if rank >= self.rt_config.stop_token && self.permute.len() == 0 {
-                                prev_frame_valid[self.ppmu.rt_data.read_in_data_from_pcu_index] = false;
-                            } 
-                            if rank > self.rt_config.stop_token || self.permute.len() > 0 {
-                                self.ppmu.rt_data.read_in_data.pop_front();
-                                processed = true;
-                            }
-                            self.stop_encountered(rank, self.ppmu.rt_data.read_in_data_from_pcu_index);
-                        },
-                        _ => {},
-                    }
+
+                    _ => unimplemented!(),
                 }
             }
 
