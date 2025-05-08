@@ -13,9 +13,9 @@ pub const PMU_DATA_OUTPUT_PORTS: usize = 2;
 // and are set up to pass if memory_size != 32 and FRAME_SIZE != 4
 
 // Number of chunk each frame (page) can store
-pub const FRAME_SIZE: usize = 32;
+pub const FRAME_SIZE: usize = 8;
 // Number of frames in each PMU
-pub const FRAME_COUNT: usize = 8; 
+pub const FRAME_COUNT: usize = 4; 
 // Total size of memory
 pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT; 
 

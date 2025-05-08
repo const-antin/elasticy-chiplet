@@ -391,6 +391,7 @@ impl VPMU {
                     self.deallocate_all();    
                     println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
                     NUM_INPUTS.fetch_add(token_input_end.len(), std::sync::atomic::Ordering::SeqCst);
+                    println!("Num inputs are at: {} on pmu {} {}", NUM_INPUTS.load(std::sync::atomic::Ordering::SeqCst), self.x, self.y);
                 }
                 route_message!(self, ScalarVec { data: vec![Scalar::End]}, self.rt_data.data_output_to_pcu[i], 1, true);
             }
@@ -513,8 +514,10 @@ impl Context for VPMU {
                         route_message!(self, tar_x, tar_y, ScalarVec {data: vec![Scalar::Ref(tar_x), Scalar::Ref(tar_y), Scalar::Ref(frame as usize), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu, 1, true);
                     }
                 } else { // When we have to permute the data, the order it's loaded matters
+                    println! ("Permute logic");
                     // 0) the *true* tensor shape
                     let channel_dims = &self.orig_dims[self.ppmu.rt_data.output_channel][0..self.orig_dims[self.ppmu.rt_data.output_channel].len() - 1];
+                    println!("Channel dims: {:?}", channel_dims);
                     let total_elems  = channel_dims.iter().product::<usize>();
                     if self.rt_data.current_permute_index >= total_elems {
                         // done → reset
@@ -558,6 +561,13 @@ impl Context for VPMU {
                     let value = if tx == self.x && ty == self.y {
                         let frame_ref = self.ppmu.rt_data.frame_storage.get_frame(frame_id as usize).unwrap();
                         *frame_ref.retrieve(self.rt_data.loc_in_frame)
+                    } else if frame_id == -1 {
+                        if USE_RAMULATOR {
+                            panic!("Hit using ramulator in permute");
+                        } else { // simulating off chip very simply
+                            // TODO: Not sure if this is correct
+                            self.ppmu.rt_data.off_chip_data[tx + self.rt_data.loc_in_frame] // loading from off chip
+                        }       
                     } else {
                         // remote: fire off the request and return early
                         self.ppmu.rt_data.data_requested_in_flight = true;
@@ -767,13 +777,19 @@ impl Context for VPMU {
                 let process_scalar = match val {
                     Scalar::StopToken(rank) => {
                         if rank > self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
+                            println!("Rank increasing from {} to: {}", self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index], rank);
                             self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] = rank;
                         } 
-                        if rank == self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] && processed == false {
+                        if rank == self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] { // TODO THIS HAS A PROBLEM IF YOU FAIL TO STORE A STOP TOKEN AND LOOP HERE AGAIN
                             if self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].len() <= self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] {
                                 self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].push(0);
-                            } 
+                            }                             
+                            // NUM_INPUTS.fetch_add(token_input_end.len(), std::sync::atomic::Ordering::SeqCst);
+                            // panic!("{}, {}", self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index].len(), self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index]);
                             self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index][self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index]] += 1;   
+                            if self.permute.len() > 0 {
+                                println!("Self orig dims: {:?}", self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index]);
+                            }
                         }
                         if rank == self.rt_config.stop_token && self.permute.len() == 0 {
                             true
@@ -785,13 +801,14 @@ impl Context for VPMU {
                     },
                     Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
                         if self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index] == 0 {
-                            self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index][self.highest_stoptoken[self.ppmu.rt_data.read_in_data_from_pcu_index]] += 1;
+                            self.orig_dims[self.ppmu.rt_data.read_in_data_from_pcu_index][0] += 1;
                         }
                         true   
                     },
                     Scalar::End => {
                         route_message!(self, ScalarVec { data: vec![Scalar::End]}, self.rt_data.token_output[self.ppmu.rt_data.read_in_data_from_pcu_index].as_ref().unwrap(), 1, true);
                         self.ppmu.rt_data.read_in_data.pop_front();
+                        processed = true;
                         false
                     }
                     _ => todo!()
@@ -872,6 +889,7 @@ impl Context for VPMU {
                             } 
                             if rank > self.rt_config.stop_token || self.permute.len() > 0 {
                                 self.ppmu.rt_data.read_in_data.pop_front();
+                                processed = true;
                             }
                             self.stop_encountered(rank, self.ppmu.rt_data.read_in_data_from_pcu_index);
                         },
@@ -884,7 +902,7 @@ impl Context for VPMU {
             let mut request_received = false;
             for i in 0..self.rt_data.token_input.len() {
                 if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out_filled == 0 && self.ppmu.rt_data.data_requested_in_flight == false {
-                    if num_repeats_for_repeat_static[i] < self.ppmu.hw_config.repeat_count && prev_token[i] != Scalar::Empty {
+                    if num_repeats_for_repeat_static[i] < self.ppmu.hw_config.repeat_count && prev_token[i] != Scalar::Empty && prev_token[i] != Scalar::End {
                         self.queue_token_for_output(prev_token[i].clone(), i, token_input_end.clone());
                         num_repeats_for_repeat_static[i] += 1;
                         request_received = true;
@@ -898,7 +916,7 @@ impl Context for VPMU {
                         request_received = true;
                     } 
 
-                    if num_repeats_for_repeat_static[i] == self.ppmu.hw_config.repeat_count {
+                    if num_repeats_for_repeat_static[i] == self.ppmu.hw_config.repeat_count || prev_token[i] == Scalar::End {
                         prev_token[i] = Scalar::Empty;
                         num_repeats_for_repeat_static[i] = 0;
                     }
@@ -909,7 +927,7 @@ impl Context for VPMU {
             
             self.time.incr_cycles(1);
 
-            if NUM_INPUTS.load(std::sync::atomic::Ordering::SeqCst) == self.total_num_read_channels && clean_up_loops > 100 {
+            if NUM_INPUTS.load(std::sync::atomic::Ordering::SeqCst) >= self.total_num_read_channels && clean_up_loops > 100 {
                 clean_up_loops = 100;
             }
 

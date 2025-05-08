@@ -175,8 +175,7 @@ mod tests {
                 }
             },
             |idx| {
-                let data: Vec<ScalarVec> = if idx == 7 {
-                    (1..4).map(|x| ScalarVec { data: vec![Scalar::I32(x)] })
+                let data: Vec<ScalarVec> = (1..4).map(|x| ScalarVec { data: vec![Scalar::I32(x)] })
                         .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }])
                         .chain((4..7).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }))
                         .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }, ScalarVec { data: vec![Scalar::StopToken(2)] }])
@@ -184,7 +183,13 @@ mod tests {
                         .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }])
                         .chain((10..13).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }))
                         .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }, ScalarVec { data: vec![Scalar::StopToken(2)] }, ScalarVec { data: vec![Scalar::StopToken(3)] }, ScalarVec { data: vec![Scalar::End] }])
-                        .collect()
+                        .collect();
+
+                let expected: Vec<ScalarVec> = if idx == 7 {
+                    (0..1).map(|_| ScalarVec { data: vec![Scalar::I32(1), Scalar::I32(4), Scalar::StopToken(1), Scalar::I32(7), Scalar::I32(10), Scalar::StopToken(1), Scalar::StopToken(2),
+                                        Scalar::I32(2), Scalar::I32(5), Scalar::StopToken(1), Scalar::I32(8), Scalar::I32(11), Scalar::StopToken(1), Scalar::StopToken(2), 
+                                        Scalar::I32(3), Scalar::I32(6), Scalar::StopToken(1), Scalar::I32(9), Scalar::I32(12), Scalar::StopToken(1), Scalar::StopToken(2), Scalar::StopToken(3)] } )
+                                        .chain(std::iter::once(ScalarVec{ data: vec![Scalar::End]})).collect()
                 } else {
                     (1..4).map(|x| ScalarVec { data: vec![Scalar::I32(x)] })
                         .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }])
@@ -197,7 +202,7 @@ mod tests {
                         .collect()
                 };
 
-                (data.clone(), data)
+                (data.clone(), expected)
             }
         );
     }
@@ -213,14 +218,28 @@ mod tests {
                 }
             },
             |idx| {
-                let data = if idx == 7 {
-                    vec![
+                let data = vec![
                         ScalarVec { data: vec![Scalar::I32(1)] },
                         ScalarVec { data: vec![Scalar::I32(2)] },
                         ScalarVec { data: vec![Scalar::I32(3)] },
                         ScalarVec { data: vec![Scalar::StopToken(1)] },
                         ScalarVec { data: vec![Scalar::I32(4)] },
                         ScalarVec { data: vec![Scalar::I32(5)] },
+                        ScalarVec { data: vec![Scalar::I32(6)] },
+                        ScalarVec { data: vec![Scalar::StopToken(1)] },
+                        ScalarVec { data: vec![Scalar::StopToken(2)] },
+                        ScalarVec { data: vec![Scalar::End] }
+                    ];
+
+                let expected: Vec<ScalarVec> = if idx == 7 {
+                    vec![
+                        ScalarVec { data: vec![Scalar::I32(1)] },
+                        ScalarVec { data: vec![Scalar::I32(4)] },
+                        ScalarVec { data: vec![Scalar::StopToken(1)] },
+                        ScalarVec { data: vec![Scalar::I32(2)] },
+                        ScalarVec { data: vec![Scalar::I32(5)] },
+                        ScalarVec { data: vec![Scalar::StopToken(1)] },
+                        ScalarVec { data: vec![Scalar::I32(3)] },
                         ScalarVec { data: vec![Scalar::I32(6)] },
                         ScalarVec { data: vec![Scalar::StopToken(1)] },
                         ScalarVec { data: vec![Scalar::StopToken(2)] },
@@ -241,7 +260,7 @@ mod tests {
                     ]
                 };
 
-                (data.clone(), data)
+                (data.clone(), expected)
             }
         );
     }
@@ -257,33 +276,68 @@ mod tests {
                 }
             },
             |idx| {
-                let data = if idx == 7 {
-                    let mut vec = vec![];
-                    for i in 0..10 {
-                        vec.push(ScalarVec { data: vec![Scalar::I32(i)] });
-                    }
-                    vec.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
-                    for i in 10..20 {
-                        vec.push(ScalarVec { data: vec![Scalar::I32(i)] });
-                    }
-                    vec.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
-                    vec.push(ScalarVec { data: vec![Scalar::StopToken(2)] });
-                    for i in 20..30 {
-                        vec.push(ScalarVec { data: vec![Scalar::I32(i)] });
-                    }
-                    vec.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
-                    for i in 30..40 {
-                        vec.push(ScalarVec { data: vec![Scalar::I32(i)] });
-                    }
-                    vec.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
-                    vec.push(ScalarVec { data: vec![Scalar::StopToken(2)] });
-                    vec.push(ScalarVec { data: vec![Scalar::StopToken(3)] });
-                    vec.push(ScalarVec { data: vec![Scalar::End] });
-                    vec
+                let data;
+                let expected;
+                if idx == 7 {
+                    let mut parts: Vec<Vec<i32>> = vec![];
+                    parts.push((0..10).collect());
+                    parts.push((10..20).collect());
+                    parts.push((20..30).collect());
+                    parts.push((30..40).collect());
+
+                    data = parts.iter()
+                        .flat_map(|block| block.iter().map(|&x| ScalarVec { data: vec![Scalar::I32(x)] }))
+                        .chain([
+                            ScalarVec { data: vec![Scalar::StopToken(1)] },
+                            ScalarVec { data: vec![Scalar::StopToken(1)] },
+                            ScalarVec { data: vec![Scalar::StopToken(2)] },
+                            ScalarVec { data: vec![Scalar::StopToken(1)] },
+                            ScalarVec { data: vec![Scalar::StopToken(1)] },
+                            ScalarVec { data: vec![Scalar::StopToken(2)] },
+                            ScalarVec { data: vec![Scalar::StopToken(3)] },
+                            ScalarVec { data: vec![Scalar::End] },
+                        ])
+                        .collect();
+
+                    expected = vec![ScalarVec{ data: vec![
+                        Scalar::I32(0),  Scalar::I32(10), Scalar::StopToken(1),
+                        Scalar::I32(20), Scalar::I32(30), Scalar::StopToken(1),
+                        Scalar::StopToken(2),
+                        Scalar::I32(1),  Scalar::I32(11), Scalar::StopToken(1),
+                        Scalar::I32(21), Scalar::I32(31), Scalar::StopToken(1),
+                        Scalar::StopToken(2),
+                        Scalar::I32(2),  Scalar::I32(12), Scalar::StopToken(1),
+                        Scalar::I32(22), Scalar::I32(32), Scalar::StopToken(1),
+                        Scalar::StopToken(2),
+                        Scalar::I32(3),  Scalar::I32(13), Scalar::StopToken(1),
+                        Scalar::I32(23), Scalar::I32(33), Scalar::StopToken(1),
+                        Scalar::StopToken(2),
+                        Scalar::I32(4),  Scalar::I32(14), Scalar::StopToken(1),
+                        Scalar::I32(24), Scalar::I32(34), Scalar::StopToken(1),
+                        Scalar::StopToken(2),
+                        Scalar::I32(5),  Scalar::I32(15), Scalar::StopToken(1),
+                        Scalar::I32(25), Scalar::I32(35), Scalar::StopToken(1),
+                        Scalar::StopToken(2),
+                        Scalar::I32(6),  Scalar::I32(16), Scalar::StopToken(1),
+                        Scalar::I32(26), Scalar::I32(36), Scalar::StopToken(1),
+                        Scalar::StopToken(2),
+                        Scalar::I32(7),  Scalar::I32(17), Scalar::StopToken(1),
+                        Scalar::I32(27), Scalar::I32(37), Scalar::StopToken(1),
+                        Scalar::StopToken(2),
+                        Scalar::I32(8),  Scalar::I32(18), Scalar::StopToken(1),
+                        Scalar::I32(28), Scalar::I32(38), Scalar::StopToken(1),
+                        Scalar::StopToken(2),
+                        Scalar::I32(9),  Scalar::I32(19), Scalar::StopToken(1),
+                        Scalar::I32(29), Scalar::I32(39), Scalar::StopToken(1),
+                        Scalar::StopToken(2),
+                        Scalar::StopToken(3),   
+                        Scalar::End,
+                    ]}];
                 } else {
-                    vec![ScalarVec { data: vec![Scalar::End] }]
-                };
-                (data.clone(), data)
+                    data = vec![ScalarVec { data: vec![Scalar::End] }];
+                    expected = data.clone();
+                }
+                (data, expected)
             }
         );
     }
@@ -292,7 +346,7 @@ mod tests {
     fn permute_4x4_weird_shape() {
         build_vpmu_grid_test(4,
             |idx, vpmu| {
-                vpmu.total_num_read_channels = 32;
+                vpmu.total_num_read_channels = 16;
                 vpmu.rt_config = VPMURtConfig { stop_token: 4 };
                 if idx == 7 {
                     vpmu.permute = vec![2, 3, 1, 0];
@@ -300,29 +354,64 @@ mod tests {
             },
             |idx| {
                 let mut data = vec![];
+                let mut values = vec![];
                 if idx == 7 {
-                    for i in 0..32 {
-                        data.push(ScalarVec { data: vec![Scalar::I32(100 + i)] });
-                        let a = i % 2;
-                        let b = (i / 2) % 2;
-                        let d = (i / 4) % 4;
-                        let c = (i / 16) % 2;
-                        if a == 1 {
-                            data.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
-                        }
-                        if b == 1 && a == 1 {
-                            data.push(ScalarVec { data: vec![Scalar::StopToken(2)] });
-                        }
-                        if d == 3 && b == 1 && a == 1 {
-                            data.push(ScalarVec { data: vec![Scalar::StopToken(3)] });
-                        }
-                        if c == 1 && d == 3 && b == 1 && a == 1 {
-                            data.push(ScalarVec { data: vec![Scalar::StopToken(4)] });
+                    // Original shape [2,2,4,2] -> total 32 values
+                    for a in 0..2 {
+                        for b in 0..2 {
+                            for c in 0..4 {
+                                for d in 0..2 {
+                                    let flat_idx = (((a * 2 + b) * 4 + c) * 2 + d) as i32;
+                                    values.push(Scalar::I32(100 + flat_idx));
+
+                                    if d == 1 {
+                                        values.push(Scalar::StopToken(1));
+                                    }
+                                    if c == 3 && d == 1 {
+                                        values.push(Scalar::StopToken(2));
+                                    }
+                                    if b == 1 && c == 3 && d == 1 {
+                                        values.push(Scalar::StopToken(3));
+                                    }
+                                    if a == 1 && b == 1 && c == 3 && d == 1 {
+                                        values.push(Scalar::StopToken(4));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+                for val in values.chunks(1) {
+                    data.push(ScalarVec { data: val.to_vec() });
+                }
                 data.push(ScalarVec { data: vec![Scalar::End] });
-                (data.clone(), data)
+
+                // Expected shape is permuted [4,2,2,2] which reorders dimension nesting
+                let mut expected = vec![];
+                for c in 0..4 {
+                    for d in 0..2 {
+                        for b in 0..2 {
+                            for a in 0..2 {
+                                let flat_idx = (((a * 2 + b) * 4 + c) * 2 + d) as i32;
+                                expected.push(ScalarVec { data: vec![Scalar::I32(100 + flat_idx)] });
+
+                                if d == 1 {
+                                    expected.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
+                                }
+                            }
+                            if d == 1 {
+                                expected.push(ScalarVec { data: vec![Scalar::StopToken(2)] });
+                            }
+                        }
+                        if d == 1 {
+                            expected.push(ScalarVec { data: vec![Scalar::StopToken(3)] });
+                        }
+                    }
+                }
+                expected.push(ScalarVec { data: vec![Scalar::StopToken(4)] });
+                expected.push(ScalarVec { data: vec![Scalar::End] });
+
+                (data, expected)
             }
         );
     }
@@ -347,5 +436,4 @@ mod tests {
         );
     }
 
-    // Additional permute/transpose tests could go here using the same pattern...
 }
