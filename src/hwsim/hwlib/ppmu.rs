@@ -406,7 +406,7 @@ impl VPMU {
                     self.deallocate_all();    
                     println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
                     NUM_INPUTS.fetch_add(token_input_end.len(), std::sync::atomic::Ordering::SeqCst);
-                    self.store_to_dram = true;
+                    self.store_to_dram = false;
                 }
                 route_message!(self, ScalarVec { data: vec![Scalar::End]}, self.rt_data.data_output_to_pcu[i], 1, true);
             }
