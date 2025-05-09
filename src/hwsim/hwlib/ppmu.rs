@@ -1,8 +1,10 @@
-// TODO: Once this is working again, update timing to be doing more per cycle
+// TODO: Timing and pipelining of timing
 
 // TODO: Something about finding neighboring free space isn't working
 
 // TODO: Off chip memory with ramulator
+
+// TODO: Message types could be an enum
 
 // CONSIDERATIONS: 
 // - number of messages that can be sent to different channels at once. Currently if I send a message on a channel, I always increment the time
@@ -602,7 +604,7 @@ impl VPMU {
                         }   
                     } else {
                         // Pass on the message to the appropriate pmu
-                        route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_to_pmu_to_load, 1, true);
+                        route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_to_pmu_to_load, 1, false);
                         continue;
                     }
                 }
@@ -654,7 +656,7 @@ impl VPMU {
                     }
                 } else { // data needs to be retreived from elsewhere
                     self.ppmu.rt_data.data_requested_in_flight = true;
-                    route_message!(self, tar_x, tar_y, ScalarVec {data: vec![Scalar::Ref(tar_x), Scalar::Ref(tar_y), Scalar::Ref(frame as usize), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu, 1, true);
+                    route_message!(self, tar_x, tar_y, ScalarVec {data: vec![Scalar::Ref(tar_x), Scalar::Ref(tar_y), Scalar::Ref(frame as usize), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
                 }
             } else { // When we have to permute the data, the order it's loaded matters
                 println! ("Permute logic");
@@ -714,7 +716,7 @@ impl VPMU {
                 } else {
                     // remote: fire off the request and return early
                     self.ppmu.rt_data.data_requested_in_flight = true;
-                    route_message!(self, tx, ty, ScalarVec { data: vec![Scalar::Ref(tx), Scalar::Ref(ty), Scalar::Ref(frame_id as usize), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu, 1, true);
+                    route_message!(self, tx, ty, ScalarVec { data: vec![Scalar::Ref(tx), Scalar::Ref(ty), Scalar::Ref(frame_id as usize), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
                     break;
                 };
 
@@ -753,10 +755,10 @@ impl VPMU {
                         }
 
                         if let (Scalar::Ref(x_orig), Scalar::Ref(y_orig)) = (x_orig, y_orig) {
-                            route_message!(self, x_orig, y_orig, ScalarVec { data: data_send}, self.ppmu.rt_data.send_data_to_pmu_to_load, 1, true);
+                            route_message!(self, x_orig, y_orig, ScalarVec { data: data_send}, self.ppmu.rt_data.send_data_to_pmu_to_load, 1, false);
                         }
                     } else { // need to pass the load request onwards
-                        route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_request_to_pmu, 1, true);
+                        route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
                     }
                 }
             }
@@ -777,6 +779,7 @@ impl VPMU {
                     if x_in == self.x && y_in == self.y {
                         let _ = self.ppmu.rt_data.frame_storage.store_data(f as usize,  d_in_data.data[3]);
                     } else { // pass the store request onwards
+                        // TODO: This is one spot where pipelining really matters
                         route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_to_pmu_to_store, 1, true);
                         continue;
                     }
@@ -799,6 +802,7 @@ impl VPMU {
                     if x_in == self.x && y_in == self.y {
                         let _ = self.ppmu.rt_data.frame_storage.deallocate(f as usize);
                     } else { // pass the deallocate request onwards
+                        // TODO: This is one spot where pipelining really matters
                         route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_deallocation_request, 1, true);
                         continue;
                     }
@@ -842,10 +846,10 @@ impl VPMU {
                             self.prev_frame_num_stores[self.ppmu.rt_data.read_in_data_from_pcu_index] = 0;
                             self.rt_data.storage_locations[self.ppmu.rt_data.read_in_data_from_pcu_index].push((self.prev_x[self.ppmu.rt_data.read_in_data_from_pcu_index], self.prev_y[self.ppmu.rt_data.read_in_data_from_pcu_index], self.prev_frame[self.ppmu.rt_data.read_in_data_from_pcu_index] as i32));
                         } else { // Otherwise pass on the free values in correct direction
-                            route_message!(self, x_orig, y_orig, r1, self.ppmu.rt_data.send_free_space_response, 1, true);
+                            route_message!(self, x_orig, y_orig, r1, self.ppmu.rt_data.send_free_space_response, 1, false);
                         }
                     } else { // free space has already been found
-                        route_message!(self, ScalarVec {data: vec![Scalar::Ref(x_free), Scalar::Ref(y_free), Scalar::Ref(f_free)]}, self.ppmu.rt_data.send_deallocation_request[i], 1, true);
+                        route_message!(self, ScalarVec {data: vec![Scalar::Ref(x_free), Scalar::Ref(y_free), Scalar::Ref(f_free)]}, self.ppmu.rt_data.send_deallocation_request[i], 1, false);
                     }
 
                     // check if we've recevied all the responses we should receive
@@ -866,7 +870,7 @@ impl VPMU {
                             self.store_to_dram = true;     
                             self.ppmu.rt_data.space_request_in_flight = false;                           
                         } else { // otherwise pass on the message
-                            route_message!(self, x_orig, y_orig, ScalarVec {data: vec![Scalar::Ref(x_orig), Scalar::Ref(y_orig), Scalar::Ref(time_orig as usize), Scalar::Empty]}, self.ppmu.rt_data.send_free_space_response, 1, true);
+                            route_message!(self, x_orig, y_orig, ScalarVec {data: vec![Scalar::Ref(x_orig), Scalar::Ref(y_orig), Scalar::Ref(time_orig as usize), Scalar::Empty]}, self.ppmu.rt_data.send_free_space_response, 1, false);
                         }
                     } 
                     if *self.ppmu.rt_data.most_recent_count_seen.get(&(x_orig, y_orig, time_orig as usize)).unwrap() == self.num_neighbors {
@@ -899,7 +903,7 @@ impl VPMU {
 
                     // Check if the request returned to some place it that the request had already been
                     if (x_in == self.x && y_in == self.y) || self.ppmu.rt_data.already_seen[x_in][y_in] == time {
-                        route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }, self.ppmu.rt_data.send_free_space_response[i], 1, true);
+                        route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }, self.ppmu.rt_data.send_free_space_response[i], 1, false);
                         continue;
                     }
                     self.ppmu.rt_data.already_seen[x_in][y_in] = time;
@@ -908,12 +912,12 @@ impl VPMU {
                     let prev_frame_wrapped = self.ppmu.rt_data.frame_storage.allocate();
                     if let Some(f) = prev_frame_wrapped {
                         // return that there is free space
-                        route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(f)] }, self.ppmu.rt_data.send_free_space_response[i], 1, true);
+                        route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Ref(self.x), Scalar::Ref(self.y), Scalar::Ref(f)] }, self.ppmu.rt_data.send_free_space_response[i], 1, false);
                         continue;
                     } else {
                         // Out of space and at depth limit
                         if bfs_depth >= BFS_DEPTH {
-                            route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }, self.ppmu.rt_data.send_free_space_response[i], 1, true);
+                            route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::Empty] }, self.ppmu.rt_data.send_free_space_response[i], 1, false);
                             continue;
                         }
 
@@ -921,7 +925,6 @@ impl VPMU {
                         for r2 in self.ppmu.rt_data.send_free_space_request.iter() {
                             route_message!(self, ScalarVec { data: vec![Scalar::Ref(x_in), Scalar::Ref(y_in), Scalar::Ref(time), Scalar::StopToken(bfs_depth + 1)] }, r2, 1, false);
                         }
-                        self.time.incr_cycles(1);
                         self.ppmu.rt_data.space_request_in_flight = true;
                     }
                 }
