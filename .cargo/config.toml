@@ -1,0 +1,2 @@
+[env]
+DYLD_LIBRARY_PATH = { value = "external/ramulator2_wrapper/ext/ramulator2", relative = true }

@@ -13,13 +13,13 @@ pub const PMU_DATA_OUTPUT_PORTS: usize = 3;
 // and are set up to pass if memory_size != 32 and FRAME_SIZE != 4
 
 // Number of chunk each frame (page) can store
-pub const FRAME_SIZE: usize = 32;
+pub const FRAME_SIZE: usize = 8;
 // Number of frames in each PMU
-pub const FRAME_COUNT: usize = 8; 
+pub const FRAME_COUNT: usize = 4; 
 // Total size of memory
 pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT; 
 
-pub const BFS_DEPTH: usize = 4;
+pub const BFS_DEPTH: usize = 2;
 
 
 
@@ -27,3 +27,6 @@ pub const BFS_DEPTH: usize = 4;
 pub const PCU_TO_PMU_BW: usize = FRAME_SIZE; // Should be a multiple of FRAME_SIZE, not yet actually used but should be at some point
 pub const PMU_TO_PMU_BW: usize = FRAME_SIZE; // Technically not used, this is assumed to be FRAME_SIZE implicitly
 pub const PMU_TO_PCU_BW: usize = FRAME_SIZE * 2; // Should be a multiple of FRAME_SIZE
+pub const PMU_TO_DRAM_BW: usize = FRAME_SIZE * 4; // should be a multiple of FRAME_SIZE
+
+pub const USE_RAMULATOR: bool = false;
