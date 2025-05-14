@@ -1,7 +1,8 @@
-use crate::{hwsim::{self, graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc}};
-use std::collections::HashMap;
+use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc}};
+use std::{collections::HashMap, fs};
     // , fs, hash::Hash};
 
+use prost::Message;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 
@@ -15,96 +16,6 @@ use crate::proto_driver::proto_headers::graph_proto::{
 use dam::{
     channel::{ChannelID, Sender}, simulation::ProgramBuilder, utility_contexts::GeneratorContext
 };
-
-macro_rules! make_input {
-    ($collection:expr, $operation:expr,$type:tt, $chan_type:ident, $sim_config: expr, $builder:expr) => {
-        let snd = $collection
-            .$chan_type
-            .get_sender($operation.id, None, $builder);
-
-        if $sim_config.input_json.contains(&($operation.id as i32)) {
-            let file_path = $operation.name.clone() + ".json";
-            let file_data = fs::read_to_string(file_path).unwrap();
-
-            let data: Vec<Elem<$type, ST>> = serde_json::from_str(&file_data).unwrap();
-
-            $builder.add_child(GeneratorContext::new(|| data.into_iter(), snd));
-        } else if $sim_config.input_numpy.contains(&($operation.id as i32)) {
-            if $sim_config.per_user_nodes.contains(&($operation.id as i32)) {
-                let users = $sim_config.users;
-
-                let mut arr_vec: Vec<ndarray::ArcArray<$type, ndarray::IxDyn>> = vec![];
-
-                for i in 0..users {
-                    // Open the file
-                    let file_path = format!("{}_{}.npy", $operation.name.clone(), i);
-                    let mut file = std::fs::File::open(file_path).unwrap();
-
-                    // Read the data and shape of the `.npy` file
-                    let file_data = npyz::NpyFile::new(&mut file).unwrap();
-                    let shape_vec = file_data
-                        .shape()
-                        .iter()
-                        .map(|x| *x as usize)
-                        .collect::<Vec<usize>>();
-                    let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
-
-                    let vec_data: Vec<$type> = file_data.into_vec().unwrap();
-                    let array = ndarray::ArcArray::from_shape_vec(shape, vec_data)
-                        .unwrap()
-                        .into_dyn();
-                    arr_vec.push(array);
-                }
-
-                $builder.add_child(GeneratorContext::new(
-                    || {
-                        let rank = (arr_vec[0].ndim() + 1) as ST;
-                        arr_vec
-                            .into_iter()
-                            .flat_map(|array| {
-                                Buffer::new(array)
-                                    .to_elem_iter::<ST>()
-                                    .collect::<Vec<_>>()
-                                    .into_iter()
-                            })
-                            .chain(std::iter::once(crate::primitives::elem::Elem::Stop(rank)))
-                    },
-                    snd,
-                ));
-            } else {
-                let file_path = $operation.name.clone() + ".npy";
-
-                // Open the file
-                let mut file = std::fs::File::open(file_path).unwrap();
-
-                // Read the data and shape of the `.npy` file
-                let file_data = npyz::NpyFile::new(&mut file).unwrap();
-                let shape_vec = file_data
-                    .shape()
-                    .iter()
-                    .map(|x| *x as usize)
-                    .collect::<Vec<usize>>();
-                let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
-
-                let vec_data: Vec<$type> = file_data.into_vec().unwrap();
-                let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
-
-                $builder.add_child(GeneratorContext::new(
-                    || {
-                        Buffer::new(array)
-                            .to_elem_iter::<ST>()
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                    },
-                    snd,
-                ));
-            }
-        } else {
-            panic!("The input should be provided in either a json or numpy file.");
-        }
-    };
-}
-
 
 // Define a Rust struct matching the Python SimConfig
 #[derive(Debug)]
@@ -931,39 +842,73 @@ fn build_reassemble(
     ) */
 }
 
-fn gen_input_stimulus(
-    program_builder: &mut ProgramBuilder,
-    input_id: &u64,
-    input: Sender<ScalarVec>,
-) {
-    program_builder.add_child(GeneratorContext::new(
-        || {
-            (0..1).map(|_| {
-                ScalarVec::new(
-                    vec![Scalar::StopToken(1)]
-                )
-            })
-        },
-        input,
-    ));
-}
-
 #[cfg(test)]
 mod test {
-    use std::{collections::HashMap, fs};
+    use std::{collections::{HashMap, VecDeque}, fs};
 
-    use dam::{simulation::ProgramBuilder, utility_contexts::PrinterContext};
+    use dam::{simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
+    use ndarray::{ArrayD, ArrayViewD, IntoDimension, IxDynImpl};
+    use numpy::IxDyn;
     use prost::Message;
+    use pyo3::{pyfunction, pymodule, types::{PyModule, PyModuleMethods}, wrap_pyfunction, Bound, PyResult, Python};
 
-    use crate::{hwsim::passes::run_all_passes, proto_driver::proto_headers::graph_proto::StepGraph};
+    use crate::{hwsim::{passes::run_all_passes, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::StepGraph};
 
-    use super::{build_from_proto, gen_input_stimulus, ChannelMap};
+    use super::{build_from_proto, ChannelMap, SimConfig};
+
+    fn scalar_iter(
+        array: ArrayD<f32>,
+    ) -> impl Iterator<Item = ScalarVec> {
+        let shape = array.shape().to_vec();
+        let ndim = shape.len();
+        let total = shape.iter().product::<usize>();
+    
+        let mut data_iter = array.into_iter(); // consumes the array
+        let mut indices = vec![0; ndim];
+        let mut buffer = VecDeque::new();
+        let mut count = 0;
+    
+        std::iter::from_fn(move || {
+            // If we have tokens or values queued, emit those first
+            if let Some(item) = buffer.pop_front() {
+                return Some(item);
+            }
+    
+            // End once we've yielded all real data
+            if count >= total {
+                return None;
+            }
+    
+            // Push the next value
+            let val = data_iter.next().unwrap();
+            buffer.push_back(ScalarVec::new(vec![Scalar::FP32(val)]));
+            count += 1;
+    
+            // Collect any StopTokens for dimensions that rolled over
+            let mut tokens = Vec::new();
+            for dim in (0..ndim).rev() {
+                indices[dim] += 1;
+                if indices[dim] < shape[dim] {
+                    break;
+                }
+                // overflow: reset and record a token
+                indices[dim] = 0;
+                tokens.push(ScalarVec::new(vec![Scalar::StopToken(dim)]));
+            }
+            // Reverse so outer dims' tokens come first
+            for tok in tokens.into_iter().rev() {
+                buffer.push_back(tok);
+            }
+    
+            // Finally, emit the next queued item
+            buffer.pop_front()
+        })
+    }
 
     #[test]
-    
     fn test_parse_proto() {
         let step_graph: StepGraph = {
-            let file_contents = fs::read("res/gpt2.pb").unwrap();
+            let file_contents = fs::read("res/gpt_2_testsuite/graph.pb").unwrap();
             StepGraph::decode(file_contents.as_slice()).unwrap()
         };
     
@@ -974,7 +919,6 @@ mod test {
             step_graph,
             &mut channel_idx_to_channel_id
         );
-    
     
         let mut program_builder = ProgramBuilder::default();
         
@@ -988,59 +932,127 @@ mod test {
     
         let inputs = input_ids.iter().map(|i_id| {
             let former_channel_id = channel_idx_to_channel_id.get(&(*i_id, None)).unwrap();
-    
             (i_id, inputs.remove(former_channel_id).unwrap())
         }).collect::<HashMap<_, _>>();
     
         let outputs = output_ids.iter().map(|o_id| {
             let former_channel_id = channel_idx_to_channel_id.get(&(*o_id, None)).unwrap();
-    
             (o_id, outputs.remove(former_channel_id).unwrap())
         }).collect::<HashMap<_, _>>();
+
+        let sim_config = SimConfig {
+            input_json: vec![],
+            input_numpy: (0..12).collect(),
+            per_user_nodes: vec![13, 14],
+            users: 6,
+            outputs: vec![225],
+        };
     
-        // So, now we've got our lowered implementation, all inputs and all outputs. 
-        // Time to attach the input stimuli. 
-        inputs.into_iter().for_each(|(i_id, input)| {
-            gen_input_stimulus(&mut program_builder, i_id, input);
-        });
-    
-        outputs.into_iter().for_each(|(o_id, output)| {
-            program_builder.add_child(PrinterContext::new(output));
-        });
-    
+        for (input, sender) in inputs {
+            if sim_config.per_user_nodes.contains(&(*input as i32)) {
+                let mut arr_vec = vec![];
+                for i in 0..sim_config.users {
+                    // Open the file
+                    let file_path = format!("res/gpt_2_testsuite/Input_{}_{}.npy", input, i);
+                    let mut file = std::fs::File::open(file_path).unwrap();
+
+                    // Read the data and shape of the `.npy` file
+                    let file_data = npyz::NpyFile::new(&mut file).unwrap();
+                    let shape_vec = file_data
+                        .shape()
+                        .iter()
+                        .map(|x| *x as usize)
+                        .collect::<Vec<usize>>();
+                    let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
+
+                    let vec_data = file_data.into_vec().unwrap();
+                    let array = ndarray::ArcArray::from_shape_vec(shape, vec_data)
+                        .unwrap()
+                        .into_dyn()
+                        .to_owned();
+                    arr_vec.push(array);
+                }
+                            
+                program_builder.add_child(GeneratorContext::new(
+                    || {
+                        let rank = arr_vec[0].ndim() + 1;
+                        arr_vec.into_iter().flat_map(|i| scalar_iter(i))
+                            .chain(std::iter::once(ScalarVec::new(vec![Scalar::StopToken(rank)])))
+                    },
+                    sender,
+                ));
+            } else {
+                let file_path = format!("res/gpt_2_testsuite/Input_{}.npy", *input);
+
+                // Open the file
+                let mut file = std::fs::File::open(file_path.clone()).unwrap_or_else(|e| {
+                    panic!("Failed to open file {} due to {e}", file_path);
+                });
+
+                // Read the data and shape of the `.npy` file
+                let file_data = npyz::NpyFile::new(&mut file).unwrap();
+                let shape_vec = file_data
+                    .shape()
+                    .iter()
+                    .map(|x| *x as usize)
+                    .collect::<Vec<usize>>();
+                let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
+
+                let vec_data: Vec<f32> = file_data.into_vec().unwrap();
+                let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap().to_owned();
+
+                program_builder.add_child(GeneratorContext::new(
+                    || {
+                        scalar_iter(array)
+                    },
+                    sender,
+                ));
+            }
+        }
+
+        for (output, receiver) in outputs {
+            program_builder.add_child(PrinterContext::new(
+                receiver
+            ));
+        }
+
+        // println!("Inputs: {:#?}", inputs.keys().collect::<Vec<_>>());
+        // println!("Outputs: {:#?}", outputs.keys().collect::<Vec<_>>());
+
         let initialized = program_builder.initialize(Default::default()).unwrap();
         initialized.run(Default::default());
     }
-    
-    /*
-    #[pyfunction]
-    fn run_graph(py: Python, proto: String, config: SimConfig) -> Option<u64> {
-        let step_graph: StepGraph = {
-            let file_contents = fs::read(proto).unwrap();
-            StepGraph::decode(file_contents.as_slice()).unwrap()
-        };
-    
-        let cycles = parse_proto(step_graph, config);
-    
-        match cycles {
-            Some(cycles) => {
-                println!("Cycles: {}", cycles);
-                true
-            }
-            None => {
-                println!("Failed to parse proto");
-                false
-            }
-        };
-        cycles
-    }
-    
-    /// A Python module implemented in Rust.
-    #[pymodule]
-    fn hop(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(run_graph, m)?)?;
-        //    m.add_function(wrap_pyfunction!(run_graph_f64, m)?)?;
-        Ok(())
-    }
-     */
+}
+
+#[pyfunction]
+fn run_graph(py: Python, proto: String, config: SimConfig) -> Option<u64> {
+    let step_graph: StepGraph = {
+        let file_contents = fs::read(proto).unwrap();
+        StepGraph::decode(file_contents.as_slice()).unwrap()
+    };
+
+    todo!();
+/*
+    let cycles = parse_proto(step_graph, config);
+
+    match cycles {
+        Some(cycles) => {
+            println!("Cycles: {}", cycles);
+            true
+        }
+        None => {
+            println!("Failed to parse proto");
+            false
+        }
+    };
+    cycles
+}
+ */
+}
+
+#[pymodule]
+fn hwsim(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(run_graph, m)?)?;
+    //    m.add_function(wrap_pyfunction!(run_graph_f64, m)?)?;
+    Ok(())
 }

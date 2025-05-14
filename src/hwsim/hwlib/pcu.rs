@@ -55,14 +55,7 @@ macro_rules! sendall_id(
     ($outputs:ident, $data:ident, $mngr: ident, $id:ident) => { 
         {
             let awaits = $outputs.iter_mut().map(|output| output.send($data.clone(), &$mngr, 0)).collect::<Vec<_>>();
-
-            for a in awaits.into_iter() {
-                a.await.unwrap_or_else(
-                    |_| {
-                        println!("Failed to send data to PCU {}.", $id);
-                        return;
-                })
-            }
+            join_all(awaits).await;
         }
     }
 );
@@ -71,14 +64,7 @@ macro_rules! sendall(
     ($outputs:expr, $data:expr, $mngr: ident) => { 
         {
             let awaits = $outputs.iter_mut().map(|output| output.send($data.clone(), &$mngr, 0)).collect::<Vec<_>>();
-
-            for a in awaits.into_iter() {
-                a.await.unwrap_or_else(
-                    |_| {
-                        println!("Failed to send data.");
-                        return;
-                })
-            }
+            join_all(awaits).await;
         }
     }
 );
@@ -198,10 +184,13 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-                println!("Accumulate {}: No input.", id);
+                println!("Accumulate {}: No input at {}", id, mngr.tick().time());
                 println!("Accumulate {}: FP OPs: {}. Total Cycles: {}", id, acc_fp_op_counter, acc_total_cycles);
                 return;
             }
+
+            // println!("Accumulate {}: Cur_in: {:?}", id, cur_in);
+
             acc_total_cycles += 1;
 
             let cur_in = cur_in.unwrap().data;
@@ -295,7 +284,7 @@ impl PCU {
                     mngr.incr_cycles(1);
                 },
                 None => {
-                    println!("Concat {}: No input.", id);
+                    println!("Concat {}: No input at {}.", id, mngr.tick().time());
                     return;
                 }
             }            
@@ -314,7 +303,7 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-                println!("Enumerate {}: No input.", id);
+                println!("Enumerate {}: No input at {}", id, mngr.tick().time());
                 return;
             }
 
@@ -367,12 +356,16 @@ impl PCU {
             for i in input.iter_mut() {
                 let el_in = i.peek_once(&mngr).await;
                 if el_in.is_none() {
-                    println!("Map {}: No input.", id);
+                    println!("Map {}: No input at {}", id, mngr.tick().time());
                     return;
                 }
                 cur_in.push(el_in.unwrap().data);
             }
 
+            if op == ALUOp::MUL_FP32 {
+                println!("Map {:?}: Cur_in: {:#?}", op, cur_in);
+            }
+            
             // If all elements in cur_in are Scalars, run the computation 
             let all_scalars = cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_))));
             let all_stop_tokens = cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::StopToken(_))));
@@ -406,7 +399,7 @@ impl PCU {
                     sendall![outputs, data, mngr];
                 }
             } else {
-                panic!("Invalid input {:#?}!", cur_in);
+                panic!("Invalid input {:#?} at PCU {} at cycle {}!", cur_in, id, mngr.tick().time());
             }
             for i in input.iter_mut() {
                 i.advance(&mngr).await;
@@ -427,7 +420,7 @@ impl PCU {
         loop {
             let cur_fn = fn_rcv.peek_once(&mngr).await;
             if cur_fn.is_none() {
-                println!("Flatmap {}: No input.", id);
+                println!("Flatmap {}: No input at {}", id, mngr.tick().time());
                 return;
             }
 
@@ -465,7 +458,7 @@ impl PCU {
             let cur_count = count.peek(&mngr).await;
 
             if cur_in.is_none() || cur_count.is_none() {
-                println!("Repeat {}: No input.", id);
+                println!("Repeat {}: No input at {}", id, mngr.tick().time());
                 return;
             }
             
@@ -513,7 +506,7 @@ impl PCU {
             let cur_ref = ref_input.peek(&mngr).await;
 
             if cur_in.is_none() || cur_ref.is_none() {
-                println!("Repeat_ref {}: No input. In: {:?}, ref_in: {:?}", id, cur_in, cur_ref);
+                println!("Repeat_ref {}: No input at {} In: {:?}, ref_in: {:?}", id, mngr.tick().time(), cur_in, cur_ref);
                 return;
             }
 
@@ -580,13 +573,15 @@ impl PCU {
     }
 
     async fn repeat_static(id: usize, mut input: pipeline_fifo::Receiver<PCUData>, mut output: Vec<pipeline_fifo::Sender<PCUData>>, count: usize) {
+        println!("Repeat_static {}: Count: {}", id, count);
         let mngr = TimeManager::default();
 
         loop {
             let cur_in = input.peek(&mngr).await;
+            println!("Repeat_static {}: Cur_in: {:?}", id, cur_in);
 
             if cur_in.is_none() {
-                println!("Repeat {}: No input.", id);
+                println!("Repeat_static {}: No input at {}", id, mngr.tick().time());
                 return;
             }
             
@@ -601,7 +596,10 @@ impl PCU {
                         sendall![output, data, mngr];
                     }
                     PCU_META_OP_COUNTER.fetch_add(count as usize, Ordering::SeqCst);
-                    input.advance(&mngr).await;                
+                    input.advance(&mngr).await;
+                    let stop = Scalar::StopToken(1);
+                    sendall![output, PCUData{ data: vec![stop] }, mngr];
+                    PCU_META_OP_COUNTER.fetch_add(1, Ordering::SeqCst);
                 },
                 Scalar::StopToken(r1) => {
                     PCU_META_OP_COUNTER.fetch_add(1 as usize, Ordering::SeqCst);
@@ -626,7 +624,7 @@ impl PCU {
             let cur_input = input.peek(&mngr).await;
             
             if cur_input.is_none() {
-                println!("Partition {}: No input.", id);
+                println!("Partition {}: No input at {}", id, mngr.tick().time());
                 return;
             }
 
@@ -682,7 +680,7 @@ impl PCU {
             let cur_select = select.peek(&mngr).await;
 
             if cur_input.is_none() || cur_select.is_none() {
-                println!("Partition {}: No input.", id);
+                println!("Partition {}: No input at {}", id, mngr.tick().time());
                 return;
             }
 
@@ -756,8 +754,10 @@ impl PCU {
 
         loop {
             let cur_in = input.peek_once(&mngr).await;
+            println!("Broadcast {}: Cur_in: {:?}", id, cur_in);
+
             if cur_in.is_none() {
-                println!("Broadcast {}: No input.", id);
+                println!("Broadcast {}: No input at {}.", id, mngr.tick().time());
                 return;
             }
             
@@ -782,7 +782,7 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-            println!("Reshape {}: No input.", id);
+            println!("Reshape {}: No input at {}", id, mngr.tick().time());
             return;
             }
 
@@ -852,7 +852,7 @@ impl PCU {
             let cur_in = input.peek_once(&mngr).await;
             
             if cur_in.is_none() {
-                println!("Promote {id}: No input.");
+                println!("Promote {id}: No input at {}", mngr.tick().time());
                 return;
             }
 
@@ -894,7 +894,7 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-                println!("Flatten {id}: No input.");
+                println!("Flatten {id}: No input at {}", mngr.tick().time());
                 return;
             }
 
@@ -936,7 +936,7 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-                println!("Passthrough {id}: No input.");
+                println!("Passthrough {id}: No input at {}", mngr.tick().time());
                 return;
             }
 
@@ -966,7 +966,7 @@ impl PCU {
         loop {
             let cur_in = input.peek_once(&mngr).await;
             if cur_in.is_none() {
-                println!("Scan {}: No input.", id);
+                println!("Scan {}: No input at {}", id, mngr.tick().time());
                 println!("Scan {}: FP OPs: {}. Total Cycles: {}", id, scan_fp_op_counter, scan_total_cycles);
                 return;
             }
@@ -1133,6 +1133,7 @@ impl PCU {
         });
         receivers.append(&mut new_receivers);
 
+        /*
         let mut string = format!("HwCfg {:#?}, RtCfg {:#?}", self.hw_config, self.rt_config);
 
         receivers.iter().enumerate().for_each(|(stage_id, stage)| {
@@ -1147,6 +1148,7 @@ impl PCU {
         });
 
         println!("{}", string);
+         */
 
         let mut stages = Vec::new();
         // Construct the stages.
