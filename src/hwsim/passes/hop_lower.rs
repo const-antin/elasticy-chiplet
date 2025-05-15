@@ -2,7 +2,6 @@
 
 use core::panic;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
 
 use dam::channel::{ChannelID, Receiver, Sender};
 use dam::simulation::ProgramBuilder;
@@ -11,6 +10,7 @@ use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
 
 use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
+use crate::hwsim::hwlib::pcu::new_pcu;
 use crate::hwsim::hwlib::pmu_utils::config::PMU_N;
 use crate::hwsim::hwlib::{pcu, stage};
 use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
@@ -19,7 +19,8 @@ use crate::hwsim::scalar::Scalar;
 use super::super::hwlib::ppmu::VPMU;
 use super::super::types::ScalarVec;
 
-pub struct Lowered {
+pub struct Lowered<'a> {
+    program_builder: Option<ProgramBuilder<'a>>,
     senders: HashMap<EdgeID, Sender<ScalarVec>>, // Maps from Graph EdgeID to Sender
     receivers: HashMap<EdgeID, Receiver<ScalarVec>>,  // Maps from Graph EdgeID to Receiver
     simd_map: HashMap<EdgeID, usize>, // Desired SIMD width for each channel
@@ -56,7 +57,7 @@ fn get_fold_op(
     }
 }
 
-impl NodeVisitor for Lowered {
+impl<'a> NodeVisitor for Lowered<'a> {
     fn visit_accum(&mut self, accum: &Accum) {
         // Either just use Map and some filter that only triggers on a stop token
         // Or modify the PCU so that it can hold output until a stop token arrives
@@ -73,7 +74,7 @@ impl NodeVisitor for Lowered {
 
         let fold_op = get_fold_op(function.operations[0].0.clone());
 
-        let hw_pcu = pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![
                 stage::StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::ACCUMULATE(fold_op)])
@@ -84,7 +85,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_pcu = pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                     
                     op: StageRtOp::ACCUMULATE(fold_op, vec![stage::ALUInput::PREV(0)], 0, accum.rank),
@@ -96,8 +97,7 @@ impl NodeVisitor for Lowered {
     
         let inputs = accum.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = accum.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, 0);
     }
         
     fn visit_bufferize(&mut self, node: &Bufferize) {
@@ -119,7 +119,7 @@ impl NodeVisitor for Lowered {
     }
 
     fn visit_concatenate(&mut self, node: &Concatenate) {
-        let hw_pcu = pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::CONCAT])
             }],
@@ -129,7 +129,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_pcu = pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                 op: StageRtOp::CONCAT(0, 1, 0, node.rank)
             }],
@@ -141,15 +141,14 @@ impl NodeVisitor for Lowered {
         let input_1 = self.receivers.remove(&node.inputs[1]).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, vec![input_0, input_1], vec![output]);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input_0, input_1], vec![output], hw_config, rt_config, 0);
     }
     
     fn visit_enumerate(&mut self, node: &Enumerate) {
         assert!(node.inputs.len() == 1, "Enumerate node should only have one input.");
         assert!(self.simd_map.get(&node.inputs[0]).unwrap_or(&1) == &1, "Enumerate input must have SIMD 1 for now");
 
-        let hw_pcu = pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![
                 StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::ENUMERATE])
@@ -160,7 +159,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 2,
         };
 
-        let rt_pcu = pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![
                 StageRtConfig { 
                     op: StageRtOp::ENUMERATE(0, vec![0, 1], node.size)
@@ -172,13 +171,12 @@ impl NodeVisitor for Lowered {
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, 0);
     }
     
     fn visit_flatmap(&mut self, node: &FlatMap) {
         // Just connect the flatmap input to the function output. 
-        let hw_pcu = pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::FLATMAP])
             }],
@@ -188,7 +186,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_pcu = pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                 op: StageRtOp::FLATMAP(0, 0, node.rank)
             }],
@@ -199,12 +197,11 @@ impl NodeVisitor for Lowered {
         let input = self.receivers.remove(&node.fn_rcv).unwrap();
         let output = self.senders.remove(&node.out_stream).unwrap();
 
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, vec![input], vec![output]);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, 0);
     }
     
     fn visit_flatten(&mut self, node: &Flatten) {
-        let hw_pcu = pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::FLATTEN])
             }],
@@ -214,7 +211,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_pcu = pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                 op: StageRtOp::FLATTEN(0, 0, node.sizes.clone()) // TODO: This should maybe be multiple stages instead.
             }],
@@ -225,8 +222,7 @@ impl NodeVisitor for Lowered {
         let input = self.receivers.remove(&node.input).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, vec![input], vec![output]);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, 0);
     }
     
     fn visit_fnblock(&mut self, _node: &FnBlock) {
@@ -316,7 +312,7 @@ impl NodeVisitor for Lowered {
         // Either we need no_inputs registers, or even more. Then, build registers up to the highest used index for storing.
         let num_register_sets = function.operations.iter().map(|op| op.1+1 /* because we're using lengths, not indexes */).chain(std::iter::once(function.n_inputs)).max().unwrap();
 
-        let hw_pcu = pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: aluops.iter().map(|(op, _, _)| StageHwConfig{ supported_ops: HashSet::from([StageHwOp::MAP(*op)])}).collect(),
             num_simd_lanes: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
             num_register_sets,
@@ -324,7 +320,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_pcu = pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: aluops.into_iter().map(|(op, inputs, target)| StageRtConfig {
                 op: StageRtOp::MAP(op, inputs, target)
             }).collect(),
@@ -335,8 +331,7 @@ impl NodeVisitor for Lowered {
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, 0);
     }
     
     fn visit_partition(&mut self, _node: &Partition) {
@@ -344,7 +339,7 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_parallelize(&mut self, node: &Parallelize) {
-        let hw_pcu = pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::PARALLELIZE])
             }],
@@ -355,7 +350,7 @@ impl NodeVisitor for Lowered {
         };
         
 
-        let rt_pcu = pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                 op: StageRtOp::PARALLELIZE(0, (0..node.par_factor).collect::<Vec<_>>(), node.parallelized_dim)
             }],
@@ -366,12 +361,11 @@ impl NodeVisitor for Lowered {
         let input = self.receivers.remove(&node.input).unwrap();
         let outputs = node.outputs.iter().map(|o| self.senders.remove(&o).unwrap()).collect::<Vec<_>>();
 
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, vec![input], outputs);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], outputs, hw_config, rt_config, 0);
     }
 
     fn visit_promote(&mut self, node: &Promote) {
-        let hw_pcu = pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::PROMOTE])
             }],
@@ -381,7 +375,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_pcu = pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                 op: StageRtOp::PROMOTE(0, 0, node.st)
             }],
@@ -392,8 +386,7 @@ impl NodeVisitor for Lowered {
         let input = self.receivers.remove(&node.input).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, vec![input], vec![output]);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, 0);
     }
     
     fn visit_reassemble(&mut self, _node: &Reassemble) {
@@ -402,7 +395,7 @@ impl NodeVisitor for Lowered {
     }
     
     fn visit_repeat(&mut self, node: &Repeat) {
-        let hw_cfg = pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::REPEAT_N])
             }],
@@ -412,7 +405,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let rt_cfg = pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                 op: StageRtOp::REPEAT_N(0, 1, 0)
             }],
@@ -425,8 +418,7 @@ impl NodeVisitor for Lowered {
         let output_data = self.senders.remove(&node.output).unwrap();
         
 
-        let pcu = pcu::PCU::new(hw_cfg, rt_cfg, vec![input_data, input_count], vec![output_data]);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input_data, input_count], vec![output_data], hw_config, rt_config, 0);
     }
 
     fn visit_repeat_ref(&mut self, node: &RepeatRef) {
@@ -451,8 +443,7 @@ impl NodeVisitor for Lowered {
         let ref_input = self.receivers.remove(&node.count).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        let pcu = pcu::PCU::new(hw_config, rt_config, vec![input, ref_input], vec![output]);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input, ref_input], vec![output], hw_config, rt_config, 0);
     }
 
     fn visit_repeat_static(&mut self, node: &RepeatStatic) {
@@ -473,8 +464,7 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        let pcu = pcu::PCU::new(hw_config, repeat_config, vec![input], vec![output]);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, repeat_config, 0);
     }
 
     fn visit_reshape(&mut self, node: &Reshape) {
@@ -504,8 +494,8 @@ impl NodeVisitor for Lowered {
         let input = self.receivers.remove(&node.input).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        let pcu = pcu::PCU::new(hw_config, rt_config, vec![input], vec![output]);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, 0);
+
     }
     
     fn visit_scan(&mut self, node: &Scan) {
@@ -514,7 +504,7 @@ impl NodeVisitor for Lowered {
         assert!(function.operations.len() == 1, "We only support single operation scans for now because of II issues.");
         let fold_op = get_fold_op(function.operations[0].0.clone());
 
-        let hw_pcu = pcu::HwConfig {
+        let hw_config = pcu::HwConfig {
             stage_configs: vec![
                 stage::StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::SCAN(fold_op)])
@@ -528,7 +518,7 @@ impl NodeVisitor for Lowered {
         assert!(node.init_fn.is_none(), "We currently do not support init functions for scans.");
         let init = None;
 
-        let rt_pcu = pcu::RtConfig {
+        let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                     
                     op: StageRtOp::SCAN(fold_op, vec![stage::ALUInput::PREV(0)], 0, init, node.rank),
@@ -540,8 +530,8 @@ impl NodeVisitor for Lowered {
 
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-        let pcu = pcu::PCU::new(hw_pcu, rt_pcu, inputs, outputs);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, 0);
+
 
     }
     
@@ -571,23 +561,23 @@ impl NodeVisitor for Lowered {
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        let pcu = pcu::PCU::new(hw_config, rt_config, inputs, outputs);
-        self.pcus.push(pcu);
+        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, 0);
     }
 }
 
-impl Lowered {
+impl<'a> Lowered<'a> {
     pub fn new(nodes: &Vec<Box<dyn Node>>, 
-        pgm: &mut ProgramBuilder, 
+        mut pgm: ProgramBuilder<'a>, 
         simd_map: &HashMap<EdgeID, usize>) -> 
-        (Self, 
+        (   
+            ProgramBuilder<'a>,
             HashMap<EdgeID, Sender<ScalarVec>>, 
             HashMap<EdgeID, Receiver<ScalarVec>>,
             HashMap<EdgeID, ChannelID>
         ) {
         
         // Construct all channels.
-        let vpmu_grid = create_vpmu_grid(PMU_N, pgm); 
+        let vpmu_grid = create_vpmu_grid(PMU_N, &mut pgm); 
         let pmus = vpmu_grid.into_iter().flatten().flatten().collect::<Vec<_>>();
 
         let (
@@ -595,24 +585,24 @@ impl Lowered {
             external_inputs, 
             internal_inputs, 
             external_outputs, 
-            internal_outputs) = Lowered::init_channels(&nodes, pgm);
+            internal_outputs) = Lowered::init_channels(&nodes, &mut pgm);
         
-        // Reset internal state of PCU.rs
-        pcu::CHANNEL_MAP.lock().unwrap().clear();
-        pcu::PCU_FP_OP_COUNTER.store(0, Ordering::SeqCst);
-        pcu::PCU_META_OP_COUNTER.store(0, Ordering::SeqCst);
-
         // Use internal channels to instantiate the nodes
         let mut lowered = Lowered {
-            pcus: Vec::new(), pmus, senders: internal_outputs, receivers: internal_inputs, simd_map: simd_map.clone(), buf_ctr: 0
+            pcus: Vec::new(), pmus: Vec::new(), senders: internal_outputs, receivers: internal_inputs, simd_map: simd_map.clone(), buf_ctr: 0,
+            program_builder: Some(pgm),
         };
 
         nodes.iter().for_each(|n| {
             n.accept(&mut lowered)
         });
 
+        pmus.into_iter().for_each(|pmu| {
+            lowered.program_builder.as_mut().unwrap().add_child(pmu);
+        });
+
         // Pass external channels to the caller
-        (lowered, external_inputs, external_outputs, edge_ids_to_channel_ids)
+        (lowered.program_builder.take().unwrap(), external_inputs, external_outputs, edge_ids_to_channel_ids)
     }
 
     // Returns input channels and output channels.

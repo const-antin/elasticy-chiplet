@@ -23,11 +23,11 @@ use crate::hwsim::{dot::graph_dot, graph::nodes::{EdgeID, Node}, types::ScalarVe
 use super::dot::hw_dot;
 
 
-pub fn run_all_passes(
+pub fn run_all_passes<'a>(
     mut nodes: Vec<Box<dyn Node>>, 
-    program_builder: &mut ProgramBuilder, 
+    program_builder: ProgramBuilder<'a>, 
     simd_map: &mut HashMap<ChannelID, usize>,
-    dot_path: Option<&str>) -> (HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>, HashMap<EdgeID, ChannelID>) {
+    dot_path: Option<&str>) -> (ProgramBuilder<'a>, HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>, HashMap<EdgeID, ChannelID>) {
     
     if let Some(path) = dot_path {
         graph_dot::DotGenerator::write_dot_graph(&nodes, None, &format!("{}/pass_{}.dot", path, 0), false);
@@ -60,24 +60,5 @@ pub fn run_all_passes(
         }
     }
 
-    let lowered = Lowered::new(&nodes, program_builder, simd_map);
-    let hardware = lowered.0;
-    let interface = (lowered.1, lowered.2, lowered.3);
-
-    if let Some(path) = dot_path {
-        let mut gen = hw_dot::DotGenerator::new(false);
-        gen.add_hardware(&hardware.pcus, &hardware.pmus);
-        gen.write_dot_graph(&format!("{}/pass_{}_hw.dot", path, passes.len()+1));
-    }
-
-    hardware.pcus.into_iter().for_each(|pcu| {
-       program_builder.add_child(pcu);
-    });
-
-    hardware.pmus.into_iter().for_each(|pmu| {
-        program_builder.add_child(pmu);
-    });
-
-    interface
-    
+    Lowered::new(&nodes, program_builder, simd_map)
 }

@@ -252,9 +252,8 @@ impl Context for PrimitivePMU {
                     });
 
             if all_closed {
-                self.rt_data.input_data.iter().enumerate().for_each(|(idx, x)| {pcu::CHANNEL_MAP.lock().unwrap().insert(x.id(), d_in_reads[idx]);});
+                // self.rt_data.input_data.iter().enumerate().for_each(|(idx, x)| {pcu::CHANNEL_MAP.lock().unwrap().insert(x.id(), d_in_reads[idx]);});
                 for (id, reads) in request_reads.iter() {
-                    pcu::CHANNEL_MAP.lock().unwrap().insert(*id, *reads);
                     // print!("At all_closed, {id}, {reads}\n");
                 }
                 return;

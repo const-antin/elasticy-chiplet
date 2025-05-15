@@ -922,10 +922,10 @@ mod test {
     
         let mut program_builder = ProgramBuilder::default();
         
-        let (mut inputs, mut outputs, _channel_map) = 
+        let (mut program_builder, mut inputs, mut outputs, _channel_map) = 
                 run_all_passes(
                     hwsim_graph, 
-                    &mut program_builder,
+                    program_builder,
                     &mut HashMap::new(),
                     Some(".")
                 );

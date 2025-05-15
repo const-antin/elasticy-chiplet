@@ -4,7 +4,7 @@ mod tests {
     use std::collections::HashSet;
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
-    use crate::hwsim::{hwlib::pcu::{self, HwConfig, RtConfig}, scalar::Scalar, hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, hwlib::switch, types::ScalarVec};
+    use crate::hwsim::{hwlib::{pcu::{self, new_pcu, HwConfig, RtConfig}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, switch}, scalar::Scalar, types::ScalarVec};
 
     #[test]
     fn switch_and_pcu_test() {
@@ -78,9 +78,9 @@ mod tests {
         let (switch_out_0, pcu_3_in_0) = parent.bounded(CHAN_SIZE);
         let (switch_out_1, pcu_3_in_1) = parent.bounded(CHAN_SIZE);
 
-        let pcu_1 = pcu::PCU::new(pcu_hw_config.clone(), pcu_rt_config_1, vec![in_0, in_1], vec![pcu_1_out]);
-        let pcu_2 = pcu::PCU::new(pcu_hw_config.clone(), pcu_rt_config_2, vec![in_2, in_3], vec![pcu_2_out]);
-        let pcu_3 = pcu::PCU::new(pcu_hw_config.clone(), pcu_rt_config_3, vec![pcu_3_in_0, pcu_3_in_1], vec![pcu_3_out]);
+        new_pcu(&mut parent, vec![in_0, in_1], vec![pcu_1_out], pcu_hw_config.clone(), pcu_rt_config_1, 0);
+        new_pcu(&mut parent, vec![in_2, in_3], vec![pcu_2_out], pcu_hw_config.clone(), pcu_rt_config_2, 1);
+        new_pcu(&mut parent, vec![pcu_3_in_0, pcu_3_in_1], vec![pcu_3_out], pcu_hw_config.clone(), pcu_rt_config_3, 2);
 
         fn switch_delay(_: usize, _: usize) -> usize { SWITCH_DELAY }
 
@@ -103,8 +103,6 @@ mod tests {
             vec![switch_in_0, switch_in_1],
             vec![switch_out_0, switch_out_1]
         );
-
-        parent.add_child(pcu_1); parent.add_child(pcu_2); parent.add_child(pcu_3); parent.add_child(switch);
 
         let executed = parent
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
