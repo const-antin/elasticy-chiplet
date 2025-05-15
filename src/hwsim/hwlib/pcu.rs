@@ -50,8 +50,8 @@ pub fn new_pcu(
     rt_config: RtConfig,
     pcu_id: usize,
 ) {
-    let mut inputs: Vec<Vec<Receiver<PCUData>>> = vec![];
-    let mut outputs: Vec<Vec<Sender<PCUData>>> = vec![];
+    let mut inputs: Vec<Vec<Receiver<PCUData>>> = (0..hw_config.num_register_sets).map(|_| Vec::new()).collect();
+    let mut outputs: Vec<Vec<Sender<PCUData>>> = (0..hw_config.num_register_sets).map(|_| Vec::new()).collect();
 
     for i in rt_config.dequeue_from_inputs.iter() {
         inputs[*i].push(data_inputs.remove(0));
@@ -85,12 +85,12 @@ pub fn new_pcu(
 
             let len_prev = outputs[i].len();
             let len_prev = if len_prev == 0 { 0 } else { len_prev - 1};
-            outputs[i].insert(len_prev-1, tx);
+            outputs[i].insert(len_prev, tx);
             inputs[i].push(rx);
         }
     }
 
-    for stage in rt_config.stage_configs {
+    for stage in rt_config.clone().stage_configs {
         let data_in: HashMap<_, _> = stage.op.get_reads().iter().map(|&i| (i, inputs[i].remove(0))).collect();
         let data_out: HashMap<_, _> = stage.op.get_writes().iter().map(|&i| (i, outputs[i].remove(0))).collect();
 
@@ -98,8 +98,8 @@ pub fn new_pcu(
         pgm.add_child(compute);
     }
 
-    assert!(inputs.iter().flatten().count() == 0, "Not all inputs were consumed.");
-    assert!(outputs.iter().flatten().count() == 0, "Not all outputs were consumed.");
+    assert!(inputs.iter().flatten().count() == 0, "Not all inputs were consumed for config {:?}.", rt_config.clone());
+    assert!(outputs.iter().flatten().count() == 0, "Not all outputs were consumed for config {:?}.", rt_config);
 }
 
 #[context_macro]

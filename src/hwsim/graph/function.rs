@@ -65,7 +65,7 @@ impl<const N: usize> StaticallySized for StaticArray<N> {
 
 #[derive(Debug, Clone)]
 pub struct Function<const N_INPUTS: usize, const N_OUTPUTS: usize> {
-    pub operations: Vec<(Operation, usize)>,
+    pub operations: Vec<(Operation, Vec<usize>)>,
 }
 
 impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS> {
@@ -80,7 +80,7 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
 
 #[derive(Debug, Clone)]
 pub struct TypelessFunction {
-    pub operations: Vec<(Operation, usize)>,
+    pub operations: Vec<(Operation, Vec<usize>)>,
     pub n_inputs: usize,
     pub n_outputs: usize
 }
@@ -119,7 +119,7 @@ pub enum Operation {
     Identity(BaseOp),
     Modulo(BaseOp, BaseOp),
 
-    // We should maybe remove those later.
+    // todo: We should maybe remove those later.
     RepeatStatic(RepeatStatic),
     ExpandStatic(BaseOp, HashMap<usize, usize>),
     Permute(BaseOp, Vec<usize>)
@@ -129,7 +129,11 @@ impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS
     pub fn eval(&self, x: &StaticArray<N_INPUTS>) -> StaticArray<N_OUTPUTS> {
         let mut output = [Value::UInt(0); N_OUTPUTS];
         for (op, t) in &self.operations {
-            output[*t] = self.get_value(&x.data, op);
+            let v = self.get_value(&x.data, op);
+            t.iter().for_each(|t| {
+                output[*t] = v.clone();
+            });
+            
         }
         StaticArray { data: output }
     }
@@ -313,7 +317,7 @@ mod tests {
     fn test_function() {
         let f = Function::<2, 1> {
             operations: vec![
-                (Operation::Add(BaseOp::Variable(0, ValueType::Int), BaseOp::Variable(1, ValueType::Int)), 1)
+                (Operation::Add(BaseOp::Variable(0, ValueType::Int), BaseOp::Variable(1, ValueType::Int)), vec![1])
             ]
         };
 

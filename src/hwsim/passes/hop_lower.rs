@@ -274,15 +274,15 @@ impl<'a> NodeVisitor for Lowered<'a> {
                     }).collect::<Vec<_>>();
 
                     if is_float {
-                        return ($impl_fp, inputs, *$target)
+                        return ($impl_fp, inputs, $target.clone())
                     } else {
-                        return ($impl_int, inputs, *$target)
+                        return ($impl_int, inputs, $target.clone())
                     };
                 }
             }
         }
 
-        let aluops: Vec<(ALUOp, Vec<ALUInput>, usize)> = function.operations.iter().map(|(op, target)| {
+        let aluops: Vec<(ALUOp, Vec<ALUInput>, Vec<usize>)> = function.operations.iter().map(|(op, target)| {
             match op {
                 Operation::Add(base_op1, base_op2) => handle_op!([base_op1, base_op2], ALUOp::ADD_I32, ALUOp::ADD_FP32, target),
                 Operation::Sub(base_op1, base_op2) => handle_op!([base_op1, base_op2], ALUOp::SUB_I32, ALUOp::SUB_FP32, target),
@@ -310,7 +310,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         }).collect::<Vec<_>>();
 
         // Either we need no_inputs registers, or even more. Then, build registers up to the highest used index for storing.
-        let num_register_sets = function.operations.iter().map(|op| op.1+1 /* because we're using lengths, not indexes */).chain(std::iter::once(function.n_inputs)).max().unwrap();
+        let num_register_sets = function.operations.iter().flat_map(|op| op.1.iter().map(|i| i+1) /* because we're using lengths, not indexes */).chain(std::iter::once(function.n_inputs)).max().unwrap();
 
         let hw_config = pcu::HwConfig {
             stage_configs: aluops.iter().map(|(op, _, _)| StageHwConfig{ supported_ops: HashSet::from([StageHwOp::MAP(*op)])}).collect(),
@@ -321,9 +321,22 @@ impl<'a> NodeVisitor for Lowered<'a> {
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: aluops.into_iter().map(|(op, inputs, target)| StageRtConfig {
-                op: StageRtOp::MAP(op, inputs, target)
-            }).collect(),
+            stage_configs: aluops.into_iter().flat_map(|(op, inputs, target)| 
+                if target.len() == 1 {
+                    vec![StageRtConfig {
+                        op: StageRtOp::MAP(op, inputs, target[0])
+                    }]
+                } else {
+                    vec![
+                        StageRtConfig {
+                            op: StageRtOp::MAP(op, inputs, target[0])
+                        }, 
+                        StageRtConfig {
+                            op: StageRtOp::BROADCAST(target[0], target.clone())
+                        }
+                    ]
+                }
+            ).collect(),
             dequeue_from_inputs: (0..node.inputs.len()).collect(),
             enqueue_to_outputs: HashSet::from([0])
         };
@@ -589,7 +602,7 @@ impl<'a> Lowered<'a> {
         
         // Use internal channels to instantiate the nodes
         let mut lowered = Lowered {
-            pcus: Vec::new(), pmus: Vec::new(), senders: internal_outputs, receivers: internal_inputs, simd_map: simd_map.clone(), buf_ctr: 0,
+            pcus: Vec::new(), pmus: pmus, senders: internal_outputs, receivers: internal_inputs, simd_map: simd_map.clone(), buf_ctr: 0,
             program_builder: Some(pgm),
         };
 
@@ -597,7 +610,7 @@ impl<'a> Lowered<'a> {
             n.accept(&mut lowered)
         });
 
-        pmus.into_iter().for_each(|pmu| {
+        lowered.pmus.into_iter().for_each(|pmu| {
             lowered.program_builder.as_mut().unwrap().add_child(pmu);
         });
 

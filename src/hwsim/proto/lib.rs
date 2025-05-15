@@ -1,4 +1,4 @@
-use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc}};
+use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc}};
 use std::{collections::HashMap, fs};
     // , fs, hash::Hash};
 
@@ -14,7 +14,7 @@ use crate::proto_driver::proto_headers::graph_proto::{
 
 
 use dam::{
-    channel::{ChannelID, Sender}, simulation::ProgramBuilder, utility_contexts::GeneratorContext
+    channel::ChannelID, simulation::ProgramBuilder
 };
 
 // Define a Rust struct matching the Python SimConfig
@@ -84,7 +84,7 @@ impl<'py> FromPyObject<'py> for SimConfig {
 // (Channel, Option(Out_Stream_Idx) => ChannelID)
 type ChannelMap = HashMap<(u64, Option<u64>), ChannelID>;
 
-pub fn parse_proto<'a>(step_graph: StepGraph, config: SimConfig) -> Option<u64> {
+pub fn parse_proto<'a>(step_graph: StepGraph, _config: SimConfig) -> Option<u64> {
     let builder = ProgramBuilder::default();
     let mut channel_map = ChannelMap::new();
     build_from_proto(
@@ -469,10 +469,10 @@ fn build_map(
     Box::new(map_node)
 }
 
-fn gen_typeless_tuple_function(operation: Operation, usize: usize, n_inputs: usize) -> TypelessFunction {
+fn gen_typeless_tuple_function(operation: Operation, usizes: Vec<usize>, n_inputs: usize) -> TypelessFunction {
     TypelessFunction {
         operations: vec!{
-            (operation, usize)
+            (operation, usizes)
         },
         n_inputs,
         n_outputs: 1,
@@ -486,7 +486,7 @@ macro_rules! make_binary_op {
                 BaseOp::Variable(0, $vt[0].clone()),
                 BaseOp::Variable(1, $vt[1].clone())
             ),
-        0usize, 2usize)
+        vec![0usize], 2usize)
     };
 }
 
@@ -496,7 +496,7 @@ macro_rules! make_unary_op {
             $operation(
                 BaseOp::Variable(0, $vt[0].clone())
             ),
-        0usize, 1usize)
+        vec![0usize], 1usize)
     };
 }
 
@@ -521,7 +521,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 operations: vec![
                     (Operation::Pow(
                         BaseOp::Variable(0, vt[0].clone()),
-                        constant), 0)],
+                        constant), vec![0])],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -542,7 +542,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 operations: vec![
                     (Operation::Add(
                         BaseOp::Variable(0, vt[0].clone()),
-                        constant), 0)],
+                        constant), vec![0])],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -559,7 +559,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 operations: vec![
                     (Operation::Sub(
                         BaseOp::Variable(0, vt[0].clone()),
-                        constant), 0)],
+                        constant), vec![0])],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -576,7 +576,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 operations: vec![
                     (Operation::Mul(
                         BaseOp::Variable(0, vt[0].clone()),
-                        constant), 0)],
+                        constant), vec![0])],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -593,7 +593,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 operations: vec![
                     (Operation::Div(
                         BaseOp::Variable(0, vt[0].clone()),
-                        constant), 0)],
+                        constant), vec![0])],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -604,20 +604,20 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 operations: vec![
                     (Operation::Lt(
                         BaseOp::Variable(1, vt[1].clone()),
-                        BaseOp::Variable(2, vt[2].clone())), 3),
+                        BaseOp::Variable(2, vt[2].clone())), vec![3, 7]),
                     (Operation::Sub(
                         BaseOp::Constant(Value::Float(1.0)), 
-                        BaseOp::Variable(3, vt[1].clone())), 4),
+                        BaseOp::Variable(3, vt[1].clone())), vec![4]),
                     (Operation::Mul(
                         BaseOp::Constant(Value::Float(f32::NEG_INFINITY)),
-                        BaseOp::Variable(4, vt[0].clone())), 5),
+                        BaseOp::Variable(4, vt[0].clone())), vec![5]),
                     (Operation::Mul(
                         BaseOp::Variable(0, vt[0].clone()),
-                        BaseOp::Variable(3, vt[0].clone())), 6),
+                        BaseOp::Variable(7, vt[0].clone())), vec![6]),
                     (Operation::Add(
                         BaseOp::Variable(5, vt[0].clone()),
                         BaseOp::Variable(6, vt[0].clone())
-                    ), 0) // .. assume number 0 is the output?
+                    ), vec![0]) // .. assume number 0 is the output?
                     ],
                 n_inputs: 3,
                 n_outputs: 1,
@@ -629,7 +629,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 operations: vec![
                     (Operation::Permute(
                         BaseOp::Variable(0, vt[0].clone()),
-                        permute), 0)],
+                        permute), vec![0])],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -645,7 +645,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                 operations: vec![
                     ((Operation::ExpandStatic(
                         BaseOp::Variable(0,vt[0].clone()), 
-                        ranks)), 0)],
+                        ranks)), vec![0])],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -657,7 +657,7 @@ fn build_map_function(func: &ElemtoElemFunc, vt: &Vec<ValueType>) -> TypelessFun
                         graph::function::RepeatStatic {
                             op: BaseOp::Variable(0,vt[0].clone()),
                             expand_rank: repeat_static_fn.expand_rank as usize, 
-                            expand_size: repeat_static_fn.expand_size as usize }), 0)],
+                            expand_size: repeat_static_fn.expand_size as usize }), vec![0])],
                 n_inputs: 1,
                 n_outputs: 1,
             }
@@ -701,7 +701,7 @@ fn build_accum_function(func: &AccumFunc, vt: &Vec<ValueType>) -> TypelessFuncti
                     (Operation::ScaleAdd(BaseOp::Variable(0, vt[0].clone()), 
                     BaseOp::Variable(1, vt[1].clone()), 
                     BaseOp::Variable(2, vt[2].clone())
-                ), 0)
+                ), vec![0])
                 },
                 n_inputs: 2,
                 n_outputs: 1,
