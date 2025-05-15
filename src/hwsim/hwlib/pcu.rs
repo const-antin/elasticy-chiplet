@@ -361,10 +361,6 @@ impl PCU {
                 }
                 cur_in.push(el_in.unwrap().data);
             }
-
-            if op == ALUOp::MUL_FP32 {
-                println!("Map {:?}: Cur_in: {:#?}", op, cur_in);
-            }
             
             // If all elements in cur_in are Scalars, run the computation 
             let all_scalars = cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_))));
@@ -500,10 +496,13 @@ impl PCU {
     async fn repeat_ref(id: usize, mut input: pipeline_fifo::Receiver<PCUData>, mut ref_input: pipeline_fifo::Receiver<PCUData>, mut outputs: Vec<pipeline_fifo::Sender<PCUData>>) {
         // Current assumption: Input is SIMD1, ref_input and output have same SIMD width
         let mngr = TimeManager::default();
+        println!("Started up Repeat_ref {}.", id);
 
         loop {
             let cur_in = input.peek(&mngr).await;
+            println!("Repeat_ref {}: Cur_in: {:?}", id, cur_in);
             let cur_ref = ref_input.peek(&mngr).await;
+            println!("Repeat_ref {}: Cur_ref: {:?}", id, cur_ref);
 
             if cur_in.is_none() || cur_ref.is_none() {
                 println!("Repeat_ref {}: No input at {} In: {:?}, ref_in: {:?}", id, mngr.tick().time(), cur_in, cur_ref);
@@ -754,7 +753,6 @@ impl PCU {
 
         loop {
             let cur_in = input.peek_once(&mngr).await;
-            println!("Broadcast {}: Cur_in: {:?}", id, cur_in);
 
             if cur_in.is_none() {
                 println!("Broadcast {}: No input at {}.", id, mngr.tick().time());
@@ -1261,6 +1259,7 @@ impl PCU {
                                 ))
                             },
                 super::stage::StageRtOp::REPEAT_REF(in_a_idx, in_b_idx, out_idx) => {
+                    println!("Repeat_ref {}: in_a_idx: {}, in_b_idx: {}, out_idx: {}", self.pcu_id, in_a_idx, in_b_idx, out_idx);
                                 tokio::spawn(PCU::repeat_ref(
                                     self.pcu_id,
                                     get_input!(in_a_idx),

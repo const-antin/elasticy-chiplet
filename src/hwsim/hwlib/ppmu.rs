@@ -25,7 +25,6 @@ use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_
 use crate::hwsim::{hwlib::pmu_utils::config::USE_RAMULATOR, scalar::Scalar, types::ScalarVec};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
-use ramulator_wrapper::{self, RamulatorWrapper};
 
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
@@ -122,7 +121,6 @@ pub struct VPMU {
     pub permute: Vec<usize>,
     highest_stoptoken: Vec<usize>,
     pub total_num_read_channels: usize,
-    ramulator: Arc<RamulatorWrapper>,
 
     prev_frame_valid: Vec<bool>,
     prev_frame: Vec<usize>,
@@ -182,8 +180,7 @@ impl VPMU {
         token_output: Vec<Sender<ScalarVec>>, 
         token_input: Vec<Receiver<ScalarVec>>, 
         data_output_to_pcu: Vec<Sender<ScalarVec>>,
-        rt_config: VPMURtConfig,
-        ramulator: Arc<RamulatorWrapper>,
+        rt_config: VPMURtConfig
     
         ) -> VPMU {
         assert!(data_output_to_pcu.len() <= PMU_DATA_OUTPUT_PORTS);
@@ -273,8 +270,7 @@ impl VPMU {
             orig_dims: vec![vec![0]; PMU_DATA_INPUT_PORTS],
             permute: Vec::new(),
             highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
-            total_num_read_channels: 0,
-            ramulator,
+            total_num_read_channels: 27,
 
             prev_frame_valid: vec![false; PMU_DATA_INPUT_PORTS],
             prev_frame: vec![0; PMU_DATA_INPUT_PORTS],
@@ -550,7 +546,7 @@ impl VPMU {
             self.ppmu.rt_data.off_chip_data.extend(self.ppmu.rt_data.data_to_off_chip);
             self.ppmu.rt_data.data_to_off_chip_filled = 0;
             self.ppmu.rt_data.data_to_off_chip = [Scalar::I32(0); PMU_TO_DRAM_BW];
-            self.time.incr_cycles(100); // simulate latency
+            self.time.incr_cycles(1); // simulate latency todo: this is cap
         }
     }
 

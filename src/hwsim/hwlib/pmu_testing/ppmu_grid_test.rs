@@ -2,7 +2,6 @@
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use crate::hwsim::scalar::Scalar;
     use crate::hwsim::types::ScalarVec;
     use crate::hwsim::hwlib::pmu_utils::config::MEMORY_SIZE;
@@ -10,7 +9,6 @@ mod tests {
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
     use dam::simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions};
-    use ramulator_wrapper::RamulatorWrapper;
 
     fn default_hw_config() -> PPMUHwConfig {
         PPMUHwConfig { repeat_count: 1 }
@@ -26,10 +24,8 @@ mod tests {
         gen_check_data: impl Fn(usize) -> (Vec<ScalarVec>, Vec<ScalarVec>)
     ) {
         let mut pgb = ProgramBuilder::default();
-        let ramulator = RamulatorWrapper::new("external/ramulator2_wrapper/configs/hbm2.yaml");
-        let ramulator_arc = Arc::new(ramulator);
 
-        let mut vpmu_grid = create_vpmu_grid(grid_size, &mut pgb, ramulator_arc.clone());
+        let mut vpmu_grid = create_vpmu_grid(grid_size, &mut pgb);
         let mut idx = 0;
 
         for row in 0..grid_size {

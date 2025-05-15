@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use dam::simulation::ProgramBuilder;
-use ramulator_wrapper::RamulatorWrapper;
 use super::ppmu::{PPMUHwConfig, VPMURtConfig, VPMU};
 use crate::hwsim::hwlib::pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS};
 
@@ -37,7 +36,7 @@ impl<T> ChannelGrid<T> {
 }
 
 // <<(VPMU, send_data, receive_token, <send_token>, <receive_data>)>>
-pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder, ramulator_arc: Arc<RamulatorWrapper>) -> Vec<Vec<Option<VPMU>>> {
+pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VPMU>>> {
     // Create a grid structure to hold all the VPMUs
     let mut vpmu_grid: Vec<Vec<Option<VPMU>>> = Vec::with_capacity(n);
     
@@ -262,8 +261,7 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder, ramulator_arc: Arc<R
                 pmu_token_senders,
                 pmu_token_receivers,
                 pmu_data_senders,
-                rt_config,
-                ramulator_arc.clone(),
+                rt_config
             );
             
             vpmu_row.push(Some(vpmu));

@@ -9,18 +9,10 @@ mod tests {
     use crate::hwsim::hwlib::ppmu::{VPMU, PPMUHwConfig, VPMURtConfig};
     use dam::simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions};
     use dam::utility_contexts::BroadcastContext;
-    use ramulator_wrapper::RamulatorWrapper;
 
-    fn build_channels(pgb: &mut ProgramBuilder) -> (Vec<()>, Arc<RamulatorWrapper>) {
-        let ramulator = RamulatorWrapper::new("external/ramulator2_wrapper/configs/hbm2.yaml");
-        let ramulator_arc = Arc::new(ramulator);
-        (Vec::new(), ramulator_arc)
-    }
-
-    fn build_3pmu_test<F: FnOnce(&mut ProgramBuilder, Arc<RamulatorWrapper>)>(test_logic: F) {
+    fn build_3pmu_test<F: FnOnce(&mut ProgramBuilder)>(test_logic: F) {
         let mut pgb = ProgramBuilder::default();
-        let (_, ramulator_arc) = build_channels(&mut pgb);
-        test_logic(&mut pgb, ramulator_arc);
+        test_logic(&mut pgb);
 
         let _executed = pgb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -30,7 +22,7 @@ mod tests {
 
     #[test]
     fn test_3_pmus() {
-        build_3pmu_test(|pgb, ram| {
+        build_3pmu_test(|pgb| {
             // Generators
             let (gen_tx_a, gen_rx_a) = pgb.unbounded();
             let gen_a = create_generator(|| {
@@ -99,8 +91,7 @@ mod tests {
                 vec![tok_out_a, tok_out_b],
                 vec![broadcast_rcv, tok_in_b],
                 vec![chk_tx_a, chk_tx_b],
-                VPMURtConfig { stop_token: 2 },
-                ram.clone(),
+                VPMURtConfig { stop_token: 2 }
             );
 
             // PMU 1 (middle)
@@ -111,8 +102,7 @@ mod tests {
                 vec![], vec![], vec![], vec![],
                 1, 0, 3, 1,
                 vec![], vec![], vec![], vec![],
-                VPMURtConfig { stop_token: 1 },
-                ram.clone(),
+                VPMURtConfig { stop_token: 1 }
             );
 
             // PMU 2 (dummy end)
@@ -123,8 +113,7 @@ mod tests {
                 vec![], vec![], vec![], vec![],
                 2, 0, 3, 1,
                 vec![], vec![], vec![], vec![],
-                VPMURtConfig { stop_token: 1 },
-                ram.clone(),
+                VPMURtConfig { stop_token: 1 }
             );
 
             pgb.add_child(gen_a);
