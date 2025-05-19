@@ -68,7 +68,7 @@ impl DotGenerator {
     pub fn generate_dot_graph(&mut self, nodes: &[Box<dyn Node>], edge_annotations: Option<&HashMap<ChannelID, String>>) {
         // Visit each node to add it and its connections to the DOT graph
         for node in nodes {
-            let cur_node_id = self.add_node(&format!("{:?}", node));
+            let cur_node_id = self.add_node(&format!("{} {:?}", node.get_id(), node));
 
             node.get_inputs().iter().for_each(|input| {
                 self.channel_id_to_input.insert(input.clone(), cur_node_id);

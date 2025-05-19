@@ -22,6 +22,8 @@ pub fn get_max_flops_per_cycle (pcus: &[pcu::PCU]) -> usize {
 }
 
 pub fn get_max_io_bandwidth (pcus: &[pcu::PCU], pmus: &[ppmu::VPMU]) -> usize {
+    todo!();
+    /*
     let pcu_inputs = pcus.into_iter().flat_map(|pcu| pcu.rt_data.input.iter().map(|i| i.id()));
     let pmu_inputs = pmus.into_iter().flat_map(|pmu| {
         let data_requests = pmu.rt_data.token_input.iter().map(|i| i.id());
@@ -45,4 +47,5 @@ pub fn get_max_io_bandwidth (pcus: &[pcu::PCU], pmus: &[ppmu::VPMU]) -> usize {
 
     // Bandwidth is the sum of the number of input and output channels
     input_bandwidth.len() + output_bandwidth.len()
+     */
 }

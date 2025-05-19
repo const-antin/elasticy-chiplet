@@ -99,6 +99,7 @@ impl DotGenerator {
         for node in pcus {
             let cur_node_id = self.add_node(&format!("PCU {} {:?}", node.pcu_id, node.rt_config.stage_configs.iter().map(|x| x.op.clone()).collect::<Vec<_>>()));
 
+            /*
             node.rt_data.input.iter().map(|i| i.id()).for_each(|input|{
                 self.channel_id_to_input.insert(input, cur_node_id);
             });
@@ -106,6 +107,7 @@ impl DotGenerator {
             node.rt_data.output.iter().map(|o| o.id()).for_each(|output|{
                 self.channel_id_to_output.insert(output, cur_node_id);
             });
+             */
         }
 
         for node in pmus {

@@ -68,8 +68,6 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let function = &accum.fold;
         
         assert!(function.operations.len() == 1, "We only support single operation accumulators for now.");
-        assert!(function.n_outputs == 1, "We only support single output accumulator functions for now.");
-        assert!(function.n_inputs == 2, "We only support single input accumulator functions (input + acc feedback) for now.");
         assert_eq!(*self.simd_map.get(&accum.output).unwrap_or(&1usize), 1, "Accumulator output only supports SIMD 1");
 
         let fold_op = get_fold_op(function.operations[0].0.clone());
@@ -80,24 +78,51 @@ impl<'a> NodeVisitor for Lowered<'a> {
                     supported_ops: HashSet::from([StageHwOp::ACCUMULATE(fold_op)])
                 }],
             num_simd_lanes: self.simd_map.get(&accum.input[0]).unwrap_or(&1).clone(),
-            num_register_sets: 1,
-            num_vector_input_ports: 1,
+            num_register_sets: function.n_inputs,
+            num_vector_input_ports: function.n_inputs - 1,
             num_vector_outputs: 1,
         };
 
+        let formal_inputs = match function.operations[0].0.clone() {
+            Operation::Add(base_op, base_op1) => vec![base_op],
+            Operation::Sub(base_op, base_op1) => vec![base_op],
+            Operation::Mul(base_op, base_op1) => vec![base_op],
+            Operation::Div(base_op, base_op1) => vec![base_op],
+            Operation::Max(base_op, base_op1) => vec![base_op],
+            Operation::Min(base_op, base_op1) => vec![base_op],
+            Operation::Lt(base_op, base_op1) => vec![base_op],
+            Operation::Leq(base_op, base_op1) => vec![base_op],
+            Operation::ScaleAdd(base_op, base_op1, base_op2) => vec![base_op, base_op1],
+            _ => panic!("Operation not supported in accumulator"),
+        };
+
+        let aluops: Vec<_> = formal_inputs.clone().iter().map(|i| {
+            match i {
+                BaseOp::Variable(i, value_type) => ALUInput::PREV(*i),
+                BaseOp::Constant(value) => todo!(),
+            }
+        }).collect();
+
+        let dequeue_from_inputs = formal_inputs.iter().map(|i| {
+            match i {
+                BaseOp::Variable(i, value_type) => *i,
+                BaseOp::Constant(value) => todo!(),
+            }
+        }).collect::<HashSet<usize>>();
+
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
-                    
-                    op: StageRtOp::ACCUMULATE(fold_op, vec![stage::ALUInput::PREV(0)], 0, accum.rank),
+                    op: StageRtOp::ACCUMULATE(fold_op, aluops.clone(), 0, accum.rank),
                     
                 }],
-            dequeue_from_inputs: HashSet::from([0]),
+            dequeue_from_inputs: dequeue_from_inputs,
             enqueue_to_outputs: HashSet::from([0]),
         };
     
         let inputs = accum.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
+        println!("Accum: Input length: {}", inputs.len());
         let outputs = accum.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, accum.get_id());
     }
         
     fn visit_bufferize(&mut self, node: &Bufferize) {
@@ -141,7 +166,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let input_1 = self.receivers.remove(&node.inputs[1]).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input_0, input_1], vec![output], hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input_0, input_1], vec![output], hw_config, rt_config, node.get_id());
     }
     
     fn visit_enumerate(&mut self, node: &Enumerate) {
@@ -171,7 +196,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, node.get_id());
     }
     
     fn visit_flatmap(&mut self, node: &FlatMap) {
@@ -197,7 +222,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let input = self.receivers.remove(&node.fn_rcv).unwrap();
         let output = self.senders.remove(&node.out_stream).unwrap();
 
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, node.get_id());
     }
     
     fn visit_flatten(&mut self, node: &Flatten) {
@@ -222,7 +247,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let input = self.receivers.remove(&node.input).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, node.get_id());
     }
     
     fn visit_fnblock(&mut self, _node: &FnBlock) {
@@ -344,7 +369,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, node.get_id());
     }
     
     fn visit_partition(&mut self, _node: &Partition) {
@@ -374,7 +399,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let input = self.receivers.remove(&node.input).unwrap();
         let outputs = node.outputs.iter().map(|o| self.senders.remove(&o).unwrap()).collect::<Vec<_>>();
 
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], outputs, hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], outputs, hw_config, rt_config, node.get_id());
     }
 
     fn visit_promote(&mut self, node: &Promote) {
@@ -399,7 +424,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let input = self.receivers.remove(&node.input).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, node.get_id());
     }
     
     fn visit_reassemble(&mut self, _node: &Reassemble) {
@@ -431,7 +456,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let output_data = self.senders.remove(&node.output).unwrap();
         
 
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input_data, input_count], vec![output_data], hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input_data, input_count], vec![output_data], hw_config, rt_config, node.get_id());
     }
 
     fn visit_repeat_ref(&mut self, node: &RepeatRef) {
@@ -456,7 +481,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let ref_input = self.receivers.remove(&node.count).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input, ref_input], vec![output], hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input, ref_input], vec![output], hw_config, rt_config, node.get_id());
     }
 
     fn visit_repeat_static(&mut self, node: &RepeatStatic) {
@@ -477,7 +502,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, repeat_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, repeat_config, node.get_id());
     }
 
     fn visit_reshape(&mut self, node: &Reshape) {
@@ -507,7 +532,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let input = self.receivers.remove(&node.input).unwrap();
         let output = self.senders.remove(&node.output).unwrap();
 
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, node.get_id());
 
     }
     
@@ -543,7 +568,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, node.get_id());
 
 
     }
@@ -574,7 +599,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
 
-        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, 0);
+        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, node.get_id());
     }
 }
 
@@ -640,6 +665,8 @@ impl<'a> Lowered<'a> {
 
         channels.iter().for_each(|c| {
             let (sender, receiver) = pgm.unbounded();
+            println!("Hop Lower: Created channel {:?} for ChannelID {:?}", sender.id(), c);
+
             senders.insert(*c, sender);
             receivers.insert(*c, receiver);
         });

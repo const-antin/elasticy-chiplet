@@ -698,12 +698,14 @@ fn build_accum_function(func: &AccumFunc, vt: &Vec<ValueType>) -> TypelessFuncti
         graph_proto::accum_func::AccumFn::ScaleAdd(accum_scale_add) => {
             TypelessFunction {
                 operations: vec!{
-                    (Operation::ScaleAdd(BaseOp::Variable(0, vt[0].clone()), 
-                    BaseOp::Variable(1, vt[1].clone()), 
-                    BaseOp::Variable(2, vt[2].clone())
+                    (Operation::ScaleAdd(
+                        BaseOp::Variable(0, vt[0].clone()), 
+                        BaseOp::Variable(1, vt[1].clone()), 
+                        BaseOp::Variable(2, vt[2].clone()
+                    )
                 ), vec![0])
                 },
-                n_inputs: 2,
+                n_inputs: 3,
                 n_outputs: 1,
             }
         },
@@ -847,7 +849,7 @@ mod test {
     use std::{collections::{HashMap, VecDeque}, fs};
 
     use dam::{simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
-    use ndarray::{ArrayD, ArrayViewD, IntoDimension, IxDynImpl};
+    use ndarray::{ArrayD, ArrayViewD, Axis, Dimension, IntoDimension, IxDynImpl};
     use numpy::IxDyn;
     use prost::Message;
     use pyo3::{pyfunction, pymodule, types::{PyModule, PyModuleMethods}, wrap_pyfunction, Bound, PyResult, Python};
@@ -856,54 +858,22 @@ mod test {
 
     use super::{build_from_proto, ChannelMap, SimConfig};
 
-    fn scalar_iter(
-        array: ArrayD<f32>,
-    ) -> impl Iterator<Item = ScalarVec> {
-        let shape = array.shape().to_vec();
-        let ndim = shape.len();
-        let total = shape.iter().product::<usize>();
-    
-        let mut data_iter = array.into_iter(); // consumes the array
-        let mut indices = vec![0; ndim];
-        let mut buffer = VecDeque::new();
-        let mut count = 0;
-    
-        std::iter::from_fn(move || {
-            // If we have tokens or values queued, emit those first
-            if let Some(item) = buffer.pop_front() {
-                return Some(item);
-            }
-    
-            // End once we've yielded all real data
-            if count >= total {
-                return None;
-            }
-    
-            // Push the next value
-            let val = data_iter.next().unwrap();
-            buffer.push_back(ScalarVec::new(vec![Scalar::FP32(val)]));
-            count += 1;
-    
-            // Collect any StopTokens for dimensions that rolled over
-            let mut tokens = Vec::new();
-            for dim in (0..ndim).rev() {
-                indices[dim] += 1;
-                if indices[dim] < shape[dim] {
-                    break;
-                }
-                // overflow: reset and record a token
-                indices[dim] = 0;
-                tokens.push(ScalarVec::new(vec![Scalar::StopToken(dim)]));
-            }
-            // Reverse so outer dims' tokens come first
-            for tok in tokens.into_iter().rev() {
-                buffer.push_back(tok);
-            }
-    
-            // Finally, emit the next queued item
-            buffer.pop_front()
-        })
+    fn tensor_to_step(array: ArrayViewD<f32>) -> Box<dyn Iterator<Item = ScalarVec>> {
+        let dim = array.ndim();
+        if dim == 1 {
+            return Box::new(array.iter().map(|&v| ScalarVec::new(vec![Scalar::FP32(v)])).collect::<Vec<_>>().into_iter()
+                .chain(std::iter::once(ScalarVec::new(vec![Scalar::StopToken(1)]))).into_iter());
+        }
+        
+        let mut iter: Box<dyn Iterator<Item = ScalarVec>> = Box::new(std::iter::empty());
+        for arr in array.axis_iter(ndarray::Axis(0) ) {
+            iter = Box::new(iter.chain(tensor_to_step(arr))).into_iter();
+        }
+        iter = Box::new(iter.chain(std::iter::once(ScalarVec::new(vec![Scalar::StopToken(dim.try_into().unwrap())]))));
+
+        iter
     }
+    
 
     #[test]
     fn test_parse_proto() {
@@ -922,7 +892,7 @@ mod test {
     
         let mut program_builder = ProgramBuilder::default();
         
-        let (mut program_builder, mut inputs, mut outputs, _channel_map) = 
+        let (mut program_builder, mut inputs_map, mut outputs_map, _channel_map) = 
                 run_all_passes(
                     hwsim_graph, 
                     program_builder,
@@ -932,13 +902,16 @@ mod test {
     
         let inputs = input_ids.iter().map(|i_id| {
             let former_channel_id = channel_idx_to_channel_id.get(&(*i_id, None)).unwrap();
-            (i_id, inputs.remove(former_channel_id).unwrap())
+            (i_id, inputs_map.remove(former_channel_id).unwrap())
         }).collect::<HashMap<_, _>>();
     
         let outputs = output_ids.iter().map(|o_id| {
             let former_channel_id = channel_idx_to_channel_id.get(&(*o_id, None)).unwrap();
-            (o_id, outputs.remove(former_channel_id).unwrap())
+            (o_id, outputs_map.remove(former_channel_id).unwrap())
         }).collect::<HashMap<_, _>>();
+
+        assert!(outputs_map.is_empty(), "There is an output left in the program builder, output id: {:#?}", outputs.keys().collect::<Vec<_>>());
+        assert!(inputs_map.is_empty(), "Inputs left in the program builder, input id: {:#?}", inputs.keys().collect::<Vec<_>>());
 
         let sim_config = SimConfig {
             input_json: vec![],
@@ -968,16 +941,17 @@ mod test {
                     let vec_data = file_data.into_vec().unwrap();
                     let array = ndarray::ArcArray::from_shape_vec(shape, vec_data)
                         .unwrap()
-                        .into_dyn()
-                        .to_owned();
+                        .into_dyn();
                     arr_vec.push(array);
                 }
                             
                 program_builder.add_child(GeneratorContext::new(
                     || {
                         let rank = arr_vec[0].ndim() + 1;
-                        arr_vec.into_iter().flat_map(|i| scalar_iter(i))
-                            .chain(std::iter::once(ScalarVec::new(vec![Scalar::StopToken(rank)])))
+                        arr_vec
+                        .into_iter()
+                        .flat_map(|i| tensor_to_step(i.view()))
+                        .chain(std::iter::once(ScalarVec::new(vec![Scalar::StopToken(rank)])))
                     },
                     sender,
                 ));
@@ -999,11 +973,11 @@ mod test {
                 let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
 
                 let vec_data: Vec<f32> = file_data.into_vec().unwrap();
-                let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap().to_owned();
+                let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
 
                 program_builder.add_child(GeneratorContext::new(
                     || {
-                        scalar_iter(array)
+                        tensor_to_step(array.into_owned().view())
                     },
                     sender,
                 ));

@@ -29,6 +29,8 @@ use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
 
+static INPUT_ELEMENT_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
 // Ordering of neighbors
 
 // send_free_space_request (to): <(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)>
@@ -936,6 +938,10 @@ impl VPMU {
             if !self.ppmu.rt_data.space_request_in_flight && self.ppmu.rt_data.read_in_data.is_empty() && self.data_available(r).is_ok_and(|x| x) {
                 ret = true;
                 if let Ok(d_in) = r.dequeue(&self.time) {
+                    INPUT_ELEMENT_COUNTER.fetch_add(1, Ordering::SeqCst);
+                    if INPUT_ELEMENT_COUNTER.load(Ordering::SeqCst) % 1000 == 0 {
+                        println!("Received word {} from PCU at pmu {}, {} at cycle {}", INPUT_ELEMENT_COUNTER.load(Ordering::SeqCst), self.x, self.y, self.time.tick().time());
+                    }
                     let d_in = d_in.data;
                     self.ppmu.rt_data.read_in_data = d_in.data.into();
                     self.ppmu.rt_data.read_in_data_from_pcu_index = i;
