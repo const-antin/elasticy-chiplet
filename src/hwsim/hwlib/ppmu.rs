@@ -653,7 +653,7 @@ impl VPMU {
     fn try_send_to_pcu(&mut self) -> bool {
         // ACTUALLY SEND DATA TO PCU
         let mut ret = false;
-        if !self.ppmu.rt_data.data_requested_in_flight && (self.ppmu.rt_data.data_out_filled > PMU_TO_PCU_BW - FRAME_SIZE || (self.ppmu.rt_data.data_out_filled > 0 && self.ppmu.rt_data.load_queue.is_empty())) {
+        if !self.ppmu.rt_data.data_requested_in_flight && (self.ppmu.rt_data.data_out_filled as i64 > PMU_TO_PCU_BW as i64 - FRAME_SIZE as i64|| (self.ppmu.rt_data.data_out_filled > 0 && self.ppmu.rt_data.load_queue.is_empty())) {
             ret = true;
             self.ppmu.rt_data.data_out[0..self.ppmu.rt_data.data_out_filled].iter().chunks(PMU_TO_PCU_BW).into_iter().enumerate().for_each(|(j, d)| {
                 route_message!(self, ScalarVec {data: d.cloned().collect()}, self.rt_data.data_output_to_pcu[self.ppmu.rt_data.output_channel], j + 1, false);
@@ -668,7 +668,7 @@ impl VPMU {
     fn try_accumulate_data(&mut self) -> bool {
         // ACCUMULATE DATA TO SEND TO PCU
         let mut ret = false;
-        while !self.ppmu.rt_data.data_requested_in_flight && !self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out_filled <= PMU_TO_PCU_BW - FRAME_SIZE {
+        while !self.ppmu.rt_data.data_requested_in_flight && !self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out_filled as i64 <= PMU_TO_PCU_BW as i64 - FRAME_SIZE as i64 {
             ret = true;
             if self.permute.len() == 0 {
                 let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
