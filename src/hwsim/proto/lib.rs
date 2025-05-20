@@ -846,7 +846,7 @@ fn build_reassemble(
 
 #[cfg(test)]
 mod test {
-    use std::{collections::{HashMap, VecDeque}, fs};
+    use std::{collections::{HashMap, VecDeque}, fs, sync::atomic::AtomicUsize};
 
     use dam::{simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
     use ndarray::{ArrayD, ArrayViewD, Axis, Dimension, IntoDimension, IxDynImpl};
@@ -858,20 +858,58 @@ mod test {
 
     use super::{build_from_proto, ChannelMap, SimConfig};
 
-    fn tensor_to_step(array: ArrayViewD<f32>) -> Box<dyn Iterator<Item = ScalarVec>> {
-        let dim = array.ndim();
-        if dim == 1 {
-            return Box::new(array.iter().map(|&v| ScalarVec::new(vec![Scalar::FP32(v)])).collect::<Vec<_>>().into_iter()
-                .chain(std::iter::once(ScalarVec::new(vec![Scalar::StopToken(1)]))).into_iter());
-        }
-        
-        let mut iter: Box<dyn Iterator<Item = ScalarVec>> = Box::new(std::iter::empty());
-        for arr in array.axis_iter(ndarray::Axis(0) ) {
-            iter = Box::new(iter.chain(tensor_to_step(arr))).into_iter();
-        }
-        iter = Box::new(iter.chain(std::iter::once(ScalarVec::new(vec![Scalar::StopToken(dim.try_into().unwrap())]))));
+    static TENSOR_TO_STEP_IDX: AtomicUsize = AtomicUsize::new(0);
 
-        iter
+    fn tensor_to_step(array: ArrayViewD<f32>) -> Box<dyn Iterator<Item = ScalarVec>> {
+        let this_idx = TENSOR_TO_STEP_IDX.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+        // 1) figure out how many real values there are
+        let total = array.len();
+        // 2) our two mutable counters
+        let mut seen = 0;
+        let mut next_pct = 1;
+    
+        // 3) exactly the same recursive logic you had, pulled into a nested fn
+        fn inner(a: ArrayViewD<f32>) -> Box<dyn Iterator<Item = ScalarVec>> {
+            let dim = a.ndim();
+            if dim == 1 {
+                return Box::new(
+                    a.iter()
+                     .map(|&v| ScalarVec { data: vec![Scalar::FP32(v)] })
+                     .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
+                     .collect::<Vec<_>>()
+                     .into_iter()
+                );
+            }
+            let mut it: Box<dyn Iterator<Item = ScalarVec>> = Box::new(std::iter::empty());
+            for sub in a.axis_iter(ndarray::Axis(0)) {
+                it = Box::new(it.chain(inner(sub)));
+            }
+            Box::new(
+                it.chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(
+                    dim.try_into().unwrap(),
+                )] }))
+            )
+        }
+    
+        // 4) build the raw iterator…
+        let raw = inner(array);
+        // 5) …then wrap it in a `.map` that prints progress whenever you cross each % point
+        let with_progress = raw.map(move |item| {
+            // detect a real data‐value (not a stop token)
+            if let [Scalar::FP32(_)] = &item.data[..] {
+                seen += 1;
+                let pct = seen * 100 / total;
+                if pct >= next_pct {
+                    println!("Iterator {}, Progress: {}%", this_idx, pct);
+                    next_pct = pct + 1;
+                }
+            }
+            item
+        });
+    
+        // 6) return it
+        Box::new(with_progress)
     }
     
 

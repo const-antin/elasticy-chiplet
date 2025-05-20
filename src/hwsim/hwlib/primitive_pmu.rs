@@ -40,6 +40,7 @@ pub struct PrimitivePMURtConfig {
 }
 
 pub struct PrimitivePMURtData {
+    pmu_id: usize,
     storage: Vec<Vec<Scalar>>,
     current_storage_idx: Vec<usize>,
     end_of_segment: HashMap<(usize, usize), usize>,
@@ -50,14 +51,11 @@ pub struct PrimitivePMURtData {
     pub data_send: Vec<Sender<ScalarVec>>,
 }
 
-static PMU_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
 #[context_macro]
 pub struct PrimitivePMU {
     pub hw_config: PrimitivePMUHwConfig,
     pub rt_config: PrimitivePMURtConfig,
-    pub rt_data: PrimitivePMURtData,
-    pub pmu_id: usize,
+    pub rt_data: PrimitivePMURtData
 }
 
 impl PrimitivePMU {
@@ -67,7 +65,8 @@ impl PrimitivePMU {
         input_data: Vec<Receiver<ScalarVec>>,
         token_outputs: Vec<Sender<ScalarVec>>,
         data_request: Vec<Receiver<ScalarVec>>,
-        data_send: Vec<Sender<ScalarVec>>) -> PrimitivePMU {
+        data_send: Vec<Sender<ScalarVec>>, 
+        pmu_id: usize) -> PrimitivePMU {
         assert!(data_send.len() <= hw_config.num_outputs);
 
         if rt_config.stop_tokens.len() != 1 {
@@ -77,19 +76,24 @@ impl PrimitivePMU {
         let pmu = PrimitivePMU {
             rt_data: PrimitivePMURtData {
                 storage: vec![vec![Scalar::I32(0); hw_config.storage_num_values]; hw_config.num_inputs],
-                current_storage_idx: vec![hw_config.num_inputs; 0],
+                current_storage_idx: vec![0; hw_config.num_inputs],
                 end_of_segment: HashMap::new(),
                 input_data,
                 token_outputs: token_outputs.into_iter().map(|x| Some(x)).collect::<Vec<_>>(),
                 data_request,
                 data_send,
-                last_segment_start: vec![hw_config.num_inputs; 0usize],
+                last_segment_start: vec![0usize; hw_config.num_inputs],
+                pmu_id
             },
             hw_config,
             rt_config,
-            pmu_id: PMU_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             context_info: Default::default(),
         };
+
+        assert!(pmu.rt_data.input_data.len() == pmu.hw_config.num_inputs);
+        assert!(pmu.rt_data.token_outputs.len() == pmu.hw_config.num_inputs);
+        assert!(pmu.rt_data.data_request.len() == pmu.hw_config.num_outputs);
+        assert!(pmu.rt_data.data_send.len() == pmu.hw_config.num_outputs);
 
         pmu.rt_data.input_data.iter().for_each(|input| input.attach_receiver(&pmu));
         pmu.rt_data.token_outputs.iter().for_each(|output| output.as_ref().unwrap().attach_sender(&pmu));
@@ -113,13 +117,18 @@ impl PrimitivePMU {
                 time: self.time.tick() + 1,
                 data: (ScalarVec { data: vec![Scalar::Ref(self.rt_data.last_segment_start[input_id])]})
             }).unwrap();
+
         self.rt_data.end_of_segment.insert((input_id, self.rt_data.last_segment_start[input_id]), self.rt_data.current_storage_idx[input_id]);
+        println!("PMU {}: Segment end at {} for input {}", self.rt_data.pmu_id, self.rt_data.current_storage_idx[input_id], input_id);
         self.rt_data.last_segment_start[input_id] = self.rt_data.current_storage_idx[input_id];
     }
 
     fn data_available<T: DAMType>(&self, r: &Receiver<T>) -> Result<bool, ()> {
         match r.peek() {
-            dam::channel::PeekResult::Something(channel_element) => return Ok(channel_element.time <= self.time.tick()),
+            dam::channel::PeekResult::Something(channel_element) => {
+                let cond = channel_element.time <= self.time.tick();
+                return Ok(cond);
+            },
             dam::channel::PeekResult::Nothing(_) => return Ok(false),
             dam::channel::PeekResult::Closed => Err(()),
         } 
@@ -137,20 +146,15 @@ impl Context for PrimitivePMU {
     fn init(&mut self) {
         self.rt_data.storage = vec![vec![Scalar::I32(0); self.hw_config.storage_num_values]; self.hw_config.num_inputs];
         self.rt_data.current_storage_idx = vec![0, self.hw_config.num_inputs];
-        self.rt_data.end_of_segment = HashMap::new();
         // print!("PMU Init Executed");
     }
 
     fn run(&mut self) {
         let mut _warned = false;
         let mut d_in_reads = (0..self.rt_data.input_data.len()).into_iter().map(|_| 0).collect::<Vec<_>>();
-        let mut request_reads = HashMap::new();
-        for r in self.rt_data.data_request.iter() {
-            request_reads.insert(r.id(), 0);
-        }
 
         loop {
-            let available_data = self.get_all_data(&self.rt_data.data_request);
+            let available_data = self.get_all_data(&self.rt_data.input_data);
             let mut any_avail = false;
 
             available_data.iter().enumerate().for_each(|(idx, x)| {
@@ -170,9 +174,8 @@ impl Context for PrimitivePMU {
                                         warned = true;
                                         
                                     }
-                                     */
+                                     */ 
                                     self.rt_data.storage[idx].push(x.clone());
-                                    self.rt_data.storage[idx][self.rt_data.current_storage_idx[idx]] = x.clone();
                                     self.rt_data.current_storage_idx[idx] += 1;
                                 },
                                 Scalar::StopToken(rank) => self.stop_encountered(*rank, idx),
@@ -191,15 +194,15 @@ impl Context for PrimitivePMU {
             let mut request_received = false;
             for (i, r) in self.rt_data.data_request.iter().enumerate() {
                 if self.data_available(r).is_ok_and(|x| x) {
-                    self.hw_config.num_outputs -= 1;
                     let request = r.dequeue(&self.time).unwrap().data;
                     assert!(request.data.len() == 1);
                     let request = request.data[0];
 
-                    *request_reads.get_mut(&r.id()).unwrap() += 1;
                     match request {
                         Scalar::Ref(idx) => {
-                            let data: Vec<_> = self.rt_data.storage[i][idx..*self.rt_data.end_of_segment.get(&(i, idx)).unwrap()].iter().map(|x| x.clone()).collect();
+                            let data: Vec<_> = self.rt_data.storage[i][idx..*self.rt_data.end_of_segment.get(&(i, idx)).unwrap_or_else(
+                                || panic!("PMU {}: No segment end found for input {} and idx {}", self.rt_data.pmu_id, i, idx)
+                            )].iter().map(|x| x.clone()).collect();
                             data.iter().chunks(self.hw_config.output_simd[i]).into_iter().enumerate().for_each(|(j, d)| {
                                 self.rt_data.data_send[i].enqueue(&self.time, 
                                     ChannelElement {
@@ -223,17 +226,12 @@ impl Context for PrimitivePMU {
                                 }).unwrap();
                             self.time.incr_cycles(1);
                         },
-                        _ => panic!("Invalid request type {:?}", request),
+                        _ => panic!("Invalid request type {:?} from input {:?}", request, r.id()),
                     };
                     request_received = true;
                 }
             }
             if request_received {continue;}
-
-            if self.hw_config.num_outputs == 0 {
-                println!("Cycles: {}", self.time.tick().time());
-                self.hw_config.num_outputs += 100000;
-            }
 
             // Close Token Sender if Input is closed
             available_data.iter().enumerate().filter(|(_, x)| x.is_err()).for_each(|(idx, _)| {
@@ -253,9 +251,6 @@ impl Context for PrimitivePMU {
 
             if all_closed {
                 // self.rt_data.input_data.iter().enumerate().for_each(|(idx, x)| {pcu::CHANNEL_MAP.lock().unwrap().insert(x.id(), d_in_reads[idx]);});
-                for (id, reads) in request_reads.iter() {
-                    // print!("At all_closed, {id}, {reads}\n");
-                }
                 return;
             }
             self.time.incr_cycles(1);
@@ -308,7 +303,7 @@ mod tests {
             vec![pmu_input_data], 
             vec![token_output], 
             vec![token_input], 
-            vec![data_output]);
+            vec![data_output], 0);
 
         pgb.add_child(gen);
         pgb.add_child(check);
@@ -382,7 +377,7 @@ mod tests {
             vec![input_data_from_pcu], 
             vec![token_output], 
             vec![token_input], 
-            vec![data_send_to_pcu]);
+            vec![data_send_to_pcu], 0);
 
         let gen1 = GeneratorContext::new(
             || 
@@ -401,7 +396,7 @@ mod tests {
             vec![input_data_from_pcu1], 
             vec![token_output1], 
             vec![token_input1], 
-            vec![data_send_to_pcu1]);
+            vec![data_send_to_pcu1], 0);
 
         let gen2 = GeneratorContext::new(
             || 
@@ -420,7 +415,7 @@ mod tests {
             vec![input_data_from_pcu2],
             vec![token_output2],
             vec![token_input2], 
-            vec![data_send_to_pcu2]);
+            vec![data_send_to_pcu2], 0);
         
         pgb.add_child(gen);
         pgb.add_child(check);

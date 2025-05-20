@@ -344,39 +344,66 @@ impl StageCompute {
 
     pub fn flatten(&mut self, id: usize, input: usize, output: usize, ranks: Vec<usize>) {
         assert!(ranks.len() == 1, "Flatten currently only supports one dimension.");
+        let flatten_rank = ranks[0];
 
         loop {
-            let cur_in = self.data_in.get(&input).unwrap().dequeue(&self.time);
-            if cur_in.is_err() {
+            // 1) grab next element
+            let cur = self.data_in.get(&input).unwrap().dequeue(&self.time);
+            if cur.is_err() {
                 println!("Flatten {id}: No input.");
                 return;
             }
 
-            let cur_in_data = cur_in.as_ref().unwrap().data.data.clone();
-            assert!(cur_in_data.len() == 1);
+            // 2) we only ever have one scalar per PCUData here
+            let elem = &cur.as_ref().unwrap().data.data[0];
 
-            match cur_in_data[0] {
+            match *elem {
                 Scalar::End => {
-                    let data = PCUData { data: vec![Scalar::End] };
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                    // end‐of‐stream → propagate and return
+                    let d = PCUData { data: vec![Scalar::End] };
+                    self.data_out
+                        .get(&output).unwrap()
+                        .enqueue(&self.time, ChannelElement::new(self.time.tick(), d))
+                        .unwrap();
                     return;
                 }
-                Scalar::StopToken(st_rank) => {
-                    if st_rank == ranks[0] {
-                        // Just don't do anything lol
-                    } else {
-                        let data = PCUData { data: vec![Scalar::StopToken(st_rank - 1)] };
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                    }
+
+                Scalar::StopToken(st) if st == flatten_rank => {
+                    // exactly the flattened dimension → drop
                 }
+
+                Scalar::StopToken(st) if st > flatten_rank => {
+                    // above the flattened dimension → decrement by one
+                    let d = PCUData { data: vec![Scalar::StopToken(st - 1)] };
+                    self.data_out
+                        .get(&output).unwrap()
+                        .enqueue(&self.time, ChannelElement::new(self.time.tick(), d))
+                        .unwrap();
+                }
+
+                Scalar::StopToken(st) /* st < flatten_rank */ => {
+                    // below the flattened dimension → leave unchanged
+                    let d = PCUData { data: vec![Scalar::StopToken(st)] };
+                    self.data_out
+                        .get(&output).unwrap()
+                        .enqueue(&self.time, ChannelElement::new(self.time.tick(), d))
+                        .unwrap();
+                }
+
+                // any “real” data → pass through
                 _ => {
-                    let data = PCUData { data: cur_in_data.clone() };
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                    let d = PCUData { data: cur.as_ref().unwrap().data.data.clone() };
+                    self.data_out
+                        .get(&output).unwrap()
+                        .enqueue(&self.time, ChannelElement::new(self.time.tick(), d))
+                        .unwrap();
                 }
             }
+
             self.time.incr_cycles(1);
         }
     }
+
 
     pub fn flatmap(&mut self, id: usize, input: usize, output: usize, rank: usize) {
         loop {
@@ -517,80 +544,137 @@ impl StageCompute {
         }
     }
 
-    pub fn repeat_ref(&mut self, id: usize, input: usize, ref_input: usize, output: usize) {
+    pub fn repeat_ref(
+        &mut self,
+        id: usize,
+        input: usize,
+        ref_input: usize,
+        output: usize,
+        rank: usize,
+    ) {
         loop {
+            // 1) Dequeue one element from the data stream
             let cur_in = self.data_in.get(&input).unwrap().dequeue(&self.time);
-            let cur_ref = self.data_in.get(&ref_input).unwrap().dequeue(&self.time);
-
-            if cur_in.is_err() || cur_ref.is_err() {
-                println!("Repeat_ref {id}: No input. In: {:?}, ref_in: {:?}", cur_in, cur_ref);
+            if cur_in.is_err() {
+                println!("Repeat_ref {id}: No input. In: {:?}", cur_in);
                 return;
             }
+            let in_elem = cur_in.as_ref().unwrap().data.data.clone();
+            println!("Repeat_ref {id}: In data: {:?}", in_elem);
 
-            let in_data = cur_in.as_ref().unwrap().data.data.clone();
-            let ref_data = cur_ref.as_ref().unwrap().data.data.clone();
+            // We expect exactly one payload element at a time
+            assert!(in_elem.len() == 1);
 
-            assert!(in_data.len() == 1);
-
-            match in_data[0] {
+            match in_elem[0] {
+                // --- Normal payload -----------------------------------------
                 Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_) => {
+                    // Read from ref_input until we hit its stop token
                     loop {
-                        let ref_data = self.data_in.get(&ref_input).unwrap().dequeue(&self.time);
-                        if ref_data.is_err() {
-                            println!("Repeat_ref: Ref Input drained for PCU.");
+                        let ref_deq = self.data_in.get(&ref_input).unwrap().dequeue(&self.time);
+                        println!("Repeat_ref {id}: Ref data: {:?}", ref_deq);
+                        if ref_deq.is_err() {
+                            println!("Repeat_ref {id}: Ref Input drained for PCU.");
                             return;
                         }
-                        let ref_data = &ref_data.unwrap().data;
+                        let ref_elem = ref_deq.unwrap().data.data[0].clone();
 
-                        match ref_data.data[0] {
-                            Scalar::StopToken(st_rank) => {
-                                let data = PCUData{data: vec![Scalar::StopToken(st_rank)]};
-                                self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                                println!("RepeatRef: Enqueued StopToken {st_rank}.");
+                        match ref_elem {
+                            // ref is still payload ⇒ re‐enqueue the original payload
+                            e @ Scalar::I32(_) | e @ Scalar::FP32(_) | e @ Scalar::Bit(_) | e @ Scalar::Ref(_) => {
+                                // you probably never have this, but just in case:
+                                let data = PCUData { data: vec![in_elem[0].clone()] };
+                                self.data_out.get(&output).unwrap()
+                                    .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
+                                    .unwrap();
+                                println!("RepeatRef {id}: Enqueued data {:?}", in_elem[0]);
                                 self.time.incr_cycles(1);
-                                break;
                             }
+                            // ref stop token ⇒ forward it and check rank
+                            Scalar::StopToken(st_rank) => {
+                                // enqueue the ref’s stop token so downstream sees it
+                                let data = PCUData { data: vec![Scalar::StopToken(st_rank)] };
+                                self.data_out.get(&output).unwrap()
+                                    .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
+                                    .unwrap();
+                                println!("RepeatRef {id}: Enqueued StopToken {st_rank}.");
+                                self.time.incr_cycles(1);
+
+                                // once we’ve repeated rank times (i.e. seen ref stop ≥ rank),
+                                // break back to pulling the next input element
+                                if (st_rank as usize) >= rank {
+                                    break;
+                                }
+                            }
+                            // ref End ⇒ terminate everything
                             Scalar::End => {
-                                todo!()
-                            },
-                            _ => {
-                                let d_end = self.data_in.get(&input).unwrap().dequeue(&self.time).unwrap();
-                                assert!(d_end.data.data[0] == Scalar::End, "RepeatRef: End token not found in input.");
-                                println!("RepeatRef: Enqueued data {:?}.", d_end.data.data[0]);
-                                self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.as_ref().unwrap().data.clone())).unwrap();
+                                // consume the matching End on the input side
+                                let _ = self.data_in.get(&input).unwrap().dequeue(&self.time).unwrap();
+                                let data = PCUData { data: vec![Scalar::End] };
+                                self.data_out.get(&output).unwrap()
+                                    .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
+                                    .unwrap();
+                                println!("RepeatRef {id}: Enqueued End.");
                                 return;
+                            }
+                            _ => {
+                                panic!(
+                                    "RepeatRef {id}: Expected payload or StopToken on ref stream but got {:?}",
+                                    ref_elem
+                                );
                             }
                         }
                     }
-                },
-                Scalar::StopToken(st_in) => {
-                    let all_stop_tokens = ref_data.iter().map(|x| matches!(x, Scalar::StopToken(_))).all(|x| x);
+                }
 
-                    match (all_stop_tokens, ref_data[0]) {
-                        (true, Scalar::StopToken(st_ref)) => {
-                            if st_in + 1 == st_ref {
-                                let data = PCUData{data: vec![Scalar::StopToken(st_ref)]};
-                                println!("RepeatRef: Enqueuing StopToken {st_ref}.");
-                                self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                                println!("RepeatRef: Enqueue returned.");
-                            } else {
-                                panic!("Incorrect combination of StopTokens in RepeatRef.")
-                            }
-                        },
-                        _ => panic!("Unexpected value in repeat_ref: Input ST: {} Ref: {:?}.", st_in, ref_data)
+                // --- Input stop token --------------------------------------
+                Scalar::StopToken(st_in) => {
+                    // Grab the matching stop from the ref stream:
+                    let ref_deq = self.data_in.get(&ref_input).unwrap().dequeue(&self.time);
+                    if ref_deq.is_err() {
+                        println!("RepeatRef {id}: Ref Input drained for PCU.");
+                        return;
                     }
-                },
+                    let ref_elem = ref_deq.unwrap().data.data[0].clone();
+
+                    if let Scalar::StopToken(st_ref) = ref_elem {
+                        // only forward the stop when st_in + rank == st_ref
+                        if (st_in as usize) + rank == (st_ref as usize) {
+                            let data = PCUData { data: vec![Scalar::StopToken(st_ref)] };
+                            println!("RepeatRef {id}: Enqueuing StopToken {st_ref}.");
+                            self.data_out.get(&output).unwrap()
+                                .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
+                                .unwrap();
+                        } else {
+                            panic!(
+                                "RepeatRef {id}: Stop-token rank mismatch (in={} ref={} rank={})",
+                                st_in, st_ref, rank
+                            );
+                        }
+                    } else {
+                        panic!(
+                            "RepeatRef {id}: Expected StopToken on ref stream but got {:?}",
+                            ref_elem
+                        );
+                    }
+                }
                 Scalar::End => {
                     let ref_end = self.data_in.get(&ref_input).unwrap().dequeue(&self.time).unwrap();
-                    assert!(ref_end.data.data[0] == Scalar::End, "RepeatRef: End token not found in ref input.");
-
-                    let data = PCUData{data: vec![Scalar::End]};
-                    println!("RepeatRef: Enqueued End.");
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                    assert!(
+                        ref_end.data.data[0] == Scalar::End,
+                        "RepeatRef {id}: Expected End on ref_input"
+                    );
+                    let data = PCUData { data: vec![Scalar::End] };
+                    println!("RepeatRef {id}: Enqueued End.");
+                    self.data_out.get(&output).unwrap()
+                        .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
+                        .unwrap();
                     return;
-                },
-                _ => panic!("Unexpected value in repeat_ref.")
+                }
+
+                _ => panic!("RepeatRef {id}: Unexpected scalar {:?}", in_elem[0]),
             }
+
+            // advance time before looping to next input
             self.time.incr_cycles(1);
         }
     }
@@ -932,7 +1016,7 @@ impl Context for StageCompute {
             StageRtOp::FLATMAP(inputs, outputs, ranks) => self.flatmap(self.pcu_id, inputs, outputs, ranks),
             StageRtOp::MAP(op, inputs, output) => self.map(self.pcu_id, op, inputs, output),
             StageRtOp::REPEAT_N(input, count_input, output) => self.repeat_n(self.pcu_id, input, count_input, output),
-            StageRtOp::REPEAT_REF(input, ref_input, output) => self.repeat_ref(self.pcu_id, input, ref_input, output),
+            StageRtOp::REPEAT_REF(input, ref_input, output, rank) => self.repeat_ref(self.pcu_id, input, ref_input, output, rank),
             StageRtOp::REPEAT_STATIC(input, output, static_count) => self.repeat_static(self.pcu_id, input, output, static_count),
             StageRtOp::RESHAPE(input, output, split_dims, chunk_sizes, elem) => self.reshape(self.pcu_id, input, output, split_dims, chunk_sizes, elem),
             StageRtOp::REASSEMBLE(inputs, sel, output) => self.reassemble(self.pcu_id, inputs, sel, output),
@@ -1168,7 +1252,7 @@ mod tests {
         let rt_config = RtConfig {
             stage_configs: vec![
                 StageRtConfig{
-                    op: StageRtOp::REPEAT_REF(0, 1, 0)
+                    op: StageRtOp::REPEAT_REF(0, 1, 0, 1)
                 };1],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect()

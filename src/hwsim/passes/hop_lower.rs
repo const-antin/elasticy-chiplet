@@ -472,7 +472,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig { op: StageRtOp::REPEAT_REF(0, 1, 0) }],
+            stage_configs: vec![StageRtConfig { op: StageRtOp::REPEAT_REF(0, 1, 0, node.rank) }],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect()
         };
