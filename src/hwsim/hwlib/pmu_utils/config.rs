@@ -26,7 +26,7 @@ pub const BFS_DEPTH: usize = 2;
 // Bandwidth should generally be a multiple of FRAME_SIZE, but with a few extra wires for metadata at the front of the vector
 pub const PCU_TO_PMU_BW: usize = FRAME_SIZE; // Should be a multiple of FRAME_SIZE, not yet actually used but should be at some point
 pub const PMU_TO_PMU_BW: usize = FRAME_SIZE; // Technically not used, this is assumed to be FRAME_SIZE implicitly
-pub const PMU_TO_PCU_BW: usize = FRAME_SIZE * 2; // Should be a multiple of FRAME_SIZE
+pub const PMU_TO_PCU_BW: usize = 1; // Should be a multiple of FRAME_SIZE
 pub const PMU_TO_DRAM_BW: usize = FRAME_SIZE * 4; // should be a multiple of FRAME_SIZE
 
 pub const USE_RAMULATOR: bool = false;
