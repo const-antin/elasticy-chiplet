@@ -45,18 +45,16 @@ pub fn new_pcu(
 ) {
     data_inputs.iter().for_each(|i| println!("PCU input: {}", i.id()));
 
-    println!("PCU Hw Config: {:#?}", hw_config);
-    println!("PCU Rt Config: {:#?}", rt_config);
     assert_eq!(data_inputs.len(), rt_config.dequeue_from_inputs.len());
     assert_eq!(data_outputs.len(), rt_config.enqueue_to_outputs.len());
 
     let mut inputs: Vec<Vec<Receiver<PCUData>>> = (0..hw_config.num_register_sets).map(|_| Vec::new()).collect();
     let mut outputs: Vec<Vec<Sender<PCUData>>> = (0..hw_config.num_register_sets).map(|_| Vec::new()).collect();
 
-    for i in rt_config.dequeue_from_inputs.iter() {
+    for i in rt_config.dequeue_from_inputs.iter().sorted() {
         inputs[*i].push(data_inputs.remove(0));
     }
-    for i in rt_config.enqueue_to_outputs.iter() {
+    for i in rt_config.enqueue_to_outputs.iter().sorted() {
         outputs[*i].push(data_outputs.remove(0));
     }
 
@@ -233,7 +231,7 @@ impl StageCompute {
                 }
                 _ => {
                     outputs.iter().for_each(|i| {
-                        i.enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.clone())).unwrap();
+                        i.enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.clone())).unwrap_or_else(|e| panic!("Broadcast {id}: Failed to enqueue on output {:?} because {e}.", i.id()));
                     });
                 }
             }
@@ -465,7 +463,7 @@ impl StageCompute {
                     let debug_info = format!("{:#?}", cur_in);
                     let return_val = op.apply_simd(alu_input).unwrap_or_else(|()| panic!("Map {id}: Failed to apply {:#?} on {}, config is {input_select:?}", op, debug_info));
                     let data = ScalarVec { data: return_val };
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap_or_else(|e| panic!("Map {id}: Failed to enqueue on output {output} because {e}."));
                 }
             }
             self.time.incr_cycles(1);
@@ -1149,5 +1147,64 @@ mod tests {
 
         const NUM_ELEMENTS: u64 = 6;
         assert_eq!(executed.elapsed_cycles().unwrap(), NUM_ELEMENTS + 3 /* Delay from Stop Tokens */+ ALUOp::ADD_I32.delay() as u64 + ALUOp::MUL_I32.delay() as u64);
+    }
+
+
+    #[test]
+    fn pcu_repeat_ref_test() {
+        let mut parent = ProgramBuilder::default();
+        const CHAN_SIZE: usize = 3;
+        
+        let hw_config = HwConfig {
+            stage_configs: vec![StageHwConfig {
+                supported_ops: HashSet::from([StageHwOp::REPEAT_REF])
+            };1],
+            num_simd_lanes: 1,
+            num_vector_input_ports: 2,
+            num_register_sets: 2,
+            num_vector_outputs: 1,
+        };
+
+        let rt_config = RtConfig {
+            stage_configs: vec![
+                StageRtConfig{
+                    op: StageRtOp::REPEAT_REF(0, 1, 0)
+                };1],
+            dequeue_from_inputs: vec![0, 1].into_iter().collect(),
+            enqueue_to_outputs: vec![0].into_iter().collect()
+        };
+
+        let (snd0, i0) = parent.bounded(CHAN_SIZE);
+        let (snd1, i1) = parent.bounded(CHAN_SIZE);
+        let (o0, rcv) = parent.bounded(CHAN_SIZE);
+
+        new_pcu(&mut parent, vec![i0, i1], vec![o0], hw_config, rt_config, 0);
+
+        let snd0_gen = (0..1).map(|x| {
+            PCUData{data: vec![Scalar::Ref(x)]}
+        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+
+        let snd1_gen = (0..10).map(|x| {
+            PCUData{data: vec![Scalar::FP32(x as f32)]}
+        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+
+        let rcv_gen = (0..10).map(|x| {
+            PCUData{data: vec![
+                Scalar::Ref(0)
+            ]}
+        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+
+        let gen0 = GeneratorContext::new(|| {snd0_gen}, snd0);
+        let gen1 = GeneratorContext::new(|| {snd1_gen}, snd1);
+        // let rcv = CheckerContext::new(|| {rcv_gen}, rcv);
+        let rcv = PrinterContext::new(rcv);
+
+        parent.add_child(gen0);
+        parent.add_child(gen1);
+        parent.add_child(rcv);
+        let executed = parent
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
     }
 }
