@@ -29,7 +29,7 @@ use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
 
-static INPUT_ELEMENT_COUNTER: AtomicUsize = AtomicUsize::new(0);
+// static INPUT_ELEMENT_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 // Ordering of neighbors
 
@@ -80,6 +80,9 @@ pub struct PPMURtData {
     pub off_chip_data: Vec<Scalar>, 
     pub data_to_off_chip: [Scalar; PMU_TO_DRAM_BW],
     data_to_off_chip_filled: usize, // how much of data_to_off_chip is filled
+
+    input_element_counter: usize, // number of elements seen
+
 }
 
 pub struct VPMURtConfig {
@@ -239,6 +242,7 @@ impl VPMU {
                 off_chip_data: Vec::new(),
                 data_to_off_chip: [Scalar::I32(0); PMU_TO_DRAM_BW],
                 data_to_off_chip_filled: 0,
+                input_element_counter: 0,
                 
             },
             x_id, 
@@ -538,18 +542,53 @@ impl VPMU {
             panic!("RAMULATOR path for off-chip store not implemented");
         }
 
+        // Store into intermediate buffer first (keeping your original buffering approach)
         self.ppmu.rt_data.data_to_off_chip[self.ppmu.rt_data.data_to_off_chip_filled] = val;
         self.ppmu.rt_data.data_to_off_chip_filled += 1;
         self.ppmu.rt_data.read_in_data.pop_front();
-
-        if self.ppmu.rt_data.data_to_off_chip_filled == PMU_TO_DRAM_BW || self.ppmu.rt_data.read_in_data.is_empty() {
-            let offset = self.ppmu.rt_data.off_chip_data.len();
-            self.rt_data.storage_locations[idx].push((offset, 0, -1));
-            self.ppmu.rt_data.off_chip_data.extend(self.ppmu.rt_data.data_to_off_chip);
+        
+        // When buffer is full or no more input data, transfer to the main storage
+        if self.ppmu.rt_data.data_to_off_chip_filled == PMU_TO_DRAM_BW || 
+        self.ppmu.rt_data.read_in_data.is_empty() {
+            
+            // Initialize vector with large capacity if empty
+            if self.ppmu.rt_data.off_chip_data.capacity() == 0 {
+                self.ppmu.rt_data.off_chip_data = Vec::with_capacity(1_000_000);
+            }
+            
+            // Record the current length as the batch start position
+            let batch_start = self.ppmu.rt_data.off_chip_data.len();
+            
+            // Record this batch's location
+            self.rt_data.storage_locations[idx].push((batch_start, 0, -1));
+            
+            // Instead of extend, reserve and push each element individually
+            let filled = self.ppmu.rt_data.data_to_off_chip_filled;
+            self.ppmu.rt_data.off_chip_data.reserve(filled);
+            
+            for i in 0..filled {
+                self.ppmu.rt_data.off_chip_data.push(self.ppmu.rt_data.data_to_off_chip[i]);
+            }
+            
+            // Reset buffer
             self.ppmu.rt_data.data_to_off_chip_filled = 0;
-            self.ppmu.rt_data.data_to_off_chip = [Scalar::I32(0); PMU_TO_DRAM_BW];
-            self.time.incr_cycles(1); // simulate latency todo: this is cap
+            
+            // Simulate latency once per batch
+            self.time.incr_cycles(1);
         }
+
+        // self.ppmu.rt_data.data_to_off_chip[self.ppmu.rt_data.data_to_off_chip_filled] = val;
+        // self.ppmu.rt_data.data_to_off_chip_filled += 1;
+        // self.ppmu.rt_data.read_in_data.pop_front();
+
+        // if self.ppmu.rt_data.data_to_off_chip_filled == PMU_TO_DRAM_BW || self.ppmu.rt_data.read_in_data.is_empty() {
+        //     let offset = self.ppmu.rt_data.off_chip_data.len();
+        //     self.rt_data.storage_locations[idx].push((offset, 0, -1));
+        //     self.ppmu.rt_data.off_chip_data.extend(self.ppmu.rt_data.data_to_off_chip);
+        //     self.ppmu.rt_data.data_to_off_chip_filled = 0;
+        //     self.ppmu.rt_data.data_to_off_chip = [Scalar::I32(0); PMU_TO_DRAM_BW];
+        //     self.time.incr_cycles(1); // simulate latency todo: this is cap
+        // }
     }
 
     fn store_to_current_frame(&mut self, val: Scalar, idx: usize) {
@@ -634,13 +673,25 @@ impl VPMU {
             if self.permute.len() == 0 {
                 let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
                 if frame == -1 {    
+                    // let batch_start = tar_x; // This should be the batch_start value you stored
+                    // let offset_in_batch = self.rt_data.loc_in_frame % PMU_TO_DRAM_BW;
+                    // let actual_index = batch_start + offset_in_batch;
+                    
+                    // self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = 
+                    //     self.ppmu.rt_data.off_chip_data[actual_index];
+                    // self.ppmu.rt_data.data_out_filled += 1;
+                    
+                    // // Apply latency once per batch rather than per value
+                    // if offset_in_batch == 0 {
+                    //     self.time.incr_cycles(1); // TODO: This is cap
+                    // }
                     if USE_RAMULATOR {
                         panic!("Load ramulator");
                     } else { // simulating loading from off chip   
                         self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = self.ppmu.rt_data.off_chip_data[tar_x]; // loading from off chip
                         // Might be a problem to figure out because of different bandwidths
                         self.ppmu.rt_data.data_out_filled += 1;                            
-                        self.time.incr_cycles(100);
+                        self.time.incr_cycles(1);
                     }
                 } else if tar_x == self.n + 1 {
                     self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = Scalar::StopToken(frame as usize); // this is just outputting a stop token that wasn't being stored (> pmu rank)
@@ -938,9 +989,10 @@ impl VPMU {
             if !self.ppmu.rt_data.space_request_in_flight && self.ppmu.rt_data.read_in_data.is_empty() && self.data_available(r).is_ok_and(|x| x) {
                 ret = true;
                 if let Ok(d_in) = r.dequeue(&self.time) {
-                    INPUT_ELEMENT_COUNTER.fetch_add(1, Ordering::SeqCst);
-                    if INPUT_ELEMENT_COUNTER.load(Ordering::SeqCst) % 1000 == 0 {
-                        println!("Received word {} from PCU at pmu {}, {} at cycle {}", INPUT_ELEMENT_COUNTER.load(Ordering::SeqCst), self.x, self.y, self.time.tick().time());
+                    self.ppmu.rt_data.input_element_counter += 1;
+                    // INPUT_ELEMENT_COUNTER.fetch_add(1, Ordering::SeqCst);
+                    if self.ppmu.rt_data.input_element_counter % 1000 == 0 {
+                        println!("Received word {} from PCU at pmu {}, {} at cycle {}", self.ppmu.rt_data.input_element_counter, self.x, self.y, self.time.tick().time());
                     }
                     let d_in = d_in.data;
                     self.ppmu.rt_data.read_in_data = d_in.data.into();
@@ -1051,8 +1103,8 @@ impl Context for VPMU {
             
             self.time.incr_cycles(1);
 
-            if NUM_INPUTS.load(std::sync::atomic::Ordering::SeqCst) >= self.total_num_read_channels && clean_up_loops > 100 {
-                clean_up_loops = 100;
+            if NUM_INPUTS.load(std::sync::atomic::Ordering::SeqCst) >= self.total_num_read_channels && clean_up_loops > 200 {
+                clean_up_loops = 200;
             }
 
         }
