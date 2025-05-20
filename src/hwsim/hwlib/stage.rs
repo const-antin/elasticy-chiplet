@@ -177,7 +177,7 @@ impl ALUOp {
     pub fn apply_simd(&self, values: Vec<Vec<Scalar>>) -> Result<Vec<Scalar>, ()> {
         // Assert that all inner dimensions are equal: s
         let inner_dim = values[0].len();
-        assert!(values.iter().all(|v| v.len() == inner_dim), "Inner dimensions of SIMD values are not equal.");
+        assert!(values.iter().all(|v| v.len() == inner_dim), "Inner dimensions of SIMD values are not equal (got {values:?}).");
 
         // Run apply for each element in the inner dimension:
         let mut result = Vec::with_capacity(inner_dim);
