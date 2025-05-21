@@ -92,7 +92,12 @@ impl PushConcat {
         let concats = concats.iter().map(|c| -> Box<dyn Node> {
             let concat = c.as_any().downcast_ref::<crate::hwsim::graph::nodes::Concatenate>().unwrap();
             let inputs = concat.inputs.clone();
+
+            println!("Concat inputs: {inputs:?}");
+
             let output = concat.output.clone();
+
+            println!("Concat output: {output}");
 
             let buf_node_id = *bufferize_input_to_bufferize_node.get(&output).unwrap_or_else(|| {
                 panic!("Concat node {} is wired up incorrectly", concat.id);
@@ -104,7 +109,7 @@ impl PushConcat {
             let old_out_idx = bufferize.data_outputs[bufferize.token_requests.iter().position(|x| *x == output).unwrap()];
 
             bufferize.rewrite_source(output, inputs);
-
+            
             let new_concat = Concatenate::new(
                 vec![EdgeID::new(), EdgeID::new()],
                 old_out_idx,

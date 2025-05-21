@@ -55,8 +55,15 @@ pub fn run_all_passes<'a>(
         
         nodes = pass(nodes);
 
+        let edge_annotations = nodes.iter().flat_map(|node| {
+            node.get_inputs().iter().enumerate().map(|(port, channelid)| {
+                let text = format!("{:?} (Input Port {})", channelid, port);
+                (channelid.clone(), text)
+            }).collect::<Vec<_>>()
+        }).collect::<HashMap<_, _>>();
+
         if let Some(path) = dot_path {
-            graph_dot::DotGenerator::write_dot_graph(&nodes, None, &format!("{}/pass_{}.dot", path, i+1), false);
+            graph_dot::DotGenerator::write_dot_graph(&nodes, Some(&edge_annotations), &format!("{}/pass_{}.dot", path, i+1), false);
         }
     }
 

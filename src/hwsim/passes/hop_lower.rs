@@ -141,6 +141,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
             for_each(|sender| sender.attach_sender(pmu));
         pmu.permute = node.permute.clone();
         pmu.ppmu.hw_config.repeat_count = node.expand;
+        pmu.ppmu.ppmu_id = Some(node.id)
     }
 
     fn visit_concatenate(&mut self, node: &Concatenate) {

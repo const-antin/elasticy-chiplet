@@ -99,6 +99,8 @@ pub struct PPMU {
 
     pub rt_data: PPMURtData, 
     pub hw_config: PPMUHwConfig,
+
+    pub ppmu_id: Option<usize>
 }
 
 pub struct VPMURtData {
@@ -203,7 +205,7 @@ impl VPMU {
         };
 
         let ppmu = PPMU {
-            
+            ppmu_id: None,
             rt_data: PPMURtData {
                 frame_storage: FrameStorage::new(),
 
@@ -992,7 +994,7 @@ impl VPMU {
                     self.ppmu.rt_data.input_element_counter += 1;
                     // INPUT_ELEMENT_COUNTER.fetch_add(1, Ordering::SeqCst);
                     if self.ppmu.rt_data.input_element_counter % 1000 == 0 {
-                        println!("Received word {} from PCU at pmu {}, {} at cycle {}", self.ppmu.rt_data.input_element_counter, self.x, self.y, self.time.tick().time());
+                        println!("Received word {} from PCU at pmu {:?} at cycle {}", self.ppmu.rt_data.input_element_counter, self.ppmu.ppmu_id, self.time.tick().time());
                     }
                     let d_in = d_in.data;
                     self.ppmu.rt_data.read_in_data = d_in.data.into();

@@ -81,8 +81,6 @@ pub fn new_pcu(
         while inputs[i].len() < total_inputs[i] {
             let (tx, rx) = pgm.unbounded();
 
-            println!("Created channel {}", tx.id());
-            
             let len_prev = outputs[i].len();
             let len_prev = if len_prev == 0 { 0 } else { len_prev - 1};
             outputs[i].insert(len_prev, tx);
@@ -208,7 +206,6 @@ impl StageCompute {
     }
 
     pub fn broadcast(&mut self, id: usize, input: usize, outputs: Vec<usize>) {
-        println!("Broadcast Input {}, outputs {:?}", input, outputs);
         let input = self.data_in.remove(&input).unwrap_or_else(|| panic!("Broadcast failed on getting input {}", input));
         let outputs = outputs.iter().map(|i| self.data_out.remove(i).unwrap()).collect::<Vec<_>>();
 
@@ -218,6 +215,8 @@ impl StageCompute {
                 println!("Broadcast {id}: No input.");
                 return;
             }
+
+            println!("Broadcast {id}: cur_in: {:?}", cur_in);
 
             let cur_in = cur_in.unwrap().data;
 
@@ -464,6 +463,8 @@ impl StageCompute {
                 }
                 cur_in.push(el_in.unwrap().data.data);
             }
+
+            println!("Map {id}: cur_in: {:?}", cur_in);
 
             match cur_in[0][0] {
                 Scalar::End => {

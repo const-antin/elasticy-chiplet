@@ -19,7 +19,7 @@ pub const FRAME_COUNT: usize = 32;
 // Total size of memory
 pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT; 
 
-pub const BFS_DEPTH: usize = 2;
+pub const BFS_DEPTH: usize = 4;
 
 
 

@@ -58,8 +58,12 @@ impl DotGenerator {
     }
 
     fn get_edge_label(&mut self, edge_annotations: Option<&HashMap<ChannelID, String>>, id: ChannelID) -> String {
-        if let Some(edge_annotations) = edge_annotations {
-            id.to_string() + " \n" + edge_annotations.get(&id).unwrap().as_str()
+        if let Some(edge_annotations) = edge_annotations.as_ref() {
+            {
+                let id_str = id.to_string();
+                let annotation = edge_annotations.get(&id).map_or_else(|| id_str.clone(), |s| s.clone());
+                format!("{} \n{}", id_str, annotation)
+            }
         } else {
             id.to_string()
         }
@@ -68,7 +72,7 @@ impl DotGenerator {
     pub fn generate_dot_graph(&mut self, nodes: &[Box<dyn Node>], edge_annotations: Option<&HashMap<ChannelID, String>>) {
         // Visit each node to add it and its connections to the DOT graph
         for node in nodes {
-            let cur_node_id = self.add_node(&format!("{} {:?}", node.get_id(), node));
+            let cur_node_id = self.add_node(&format!("{:?}", node));
 
             node.get_inputs().iter().for_each(|input| {
                 self.channel_id_to_input.insert(input.clone(), cur_node_id);
