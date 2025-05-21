@@ -276,7 +276,7 @@ impl VPMU {
             orig_dims: vec![vec![0]; PMU_DATA_INPUT_PORTS],
             permute: Vec::new(),
             highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
-            total_num_read_channels: 100,
+            total_num_read_channels: 27,
 
             prev_frame_valid: vec![false; PMU_DATA_INPUT_PORTS],
             prev_frame: vec![0; PMU_DATA_INPUT_PORTS],

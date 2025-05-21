@@ -126,6 +126,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
     }
         
     fn visit_bufferize(&mut self, node: &Bufferize) {
+        // TODO: This is sub-optimal
         let pmu = &mut self.pmus[self.buf_ctr];
         self.buf_ctr += 1;
 
