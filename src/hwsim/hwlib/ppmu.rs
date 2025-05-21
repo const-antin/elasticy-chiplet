@@ -18,7 +18,7 @@
 // permute might want to work on a per input basis rather than per pmu
 // repeat static not just expand
 
-use std::{collections::{HashMap, HashSet, VecDeque}, sync::{atomic::{AtomicUsize, Ordering}, Arc}};
+use std::{cmp::max, collections::{HashMap, HashSet, VecDeque}, sync::{atomic::{AtomicUsize, Ordering}, Arc}};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TOKEN_INPUT_PORTS, PMU_TO_DRAM_BW, PMU_TO_PCU_BW};
@@ -655,7 +655,7 @@ impl VPMU {
     fn try_send_to_pcu(&mut self) -> bool {
         // ACTUALLY SEND DATA TO PCU
         let mut ret = false;
-        if !self.ppmu.rt_data.data_requested_in_flight && (self.ppmu.rt_data.data_out_filled as i64 > PMU_TO_PCU_BW as i64 - FRAME_SIZE as i64|| (self.ppmu.rt_data.data_out_filled > 0 && self.ppmu.rt_data.load_queue.is_empty())) {
+        if !self.ppmu.rt_data.data_requested_in_flight && (self.ppmu.rt_data.data_out_filled as i64 > max(PMU_TO_PCU_BW as i64 - FRAME_SIZE as i64, 0) || (self.ppmu.rt_data.data_out_filled > 0 && self.ppmu.rt_data.load_queue.is_empty())) {
             ret = true;
             self.ppmu.rt_data.data_out[0..self.ppmu.rt_data.data_out_filled].iter().chunks(PMU_TO_PCU_BW).into_iter().enumerate().for_each(|(j, d)| {
                 route_message!(self, ScalarVec {data: d.cloned().collect()}, self.rt_data.data_output_to_pcu[self.ppmu.rt_data.output_channel], j + 1, false);
@@ -670,7 +670,7 @@ impl VPMU {
     fn try_accumulate_data(&mut self) -> bool {
         // ACCUMULATE DATA TO SEND TO PCU
         let mut ret = false;
-        while !self.ppmu.rt_data.data_requested_in_flight && !self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out_filled as i64 <= PMU_TO_PCU_BW as i64 - FRAME_SIZE as i64 {
+        while !self.ppmu.rt_data.data_requested_in_flight && !self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out_filled as i64 <= max(PMU_TO_PCU_BW as i64 - FRAME_SIZE as i64, 0) {
             ret = true;
             if self.permute.len() == 0 {
                 let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
