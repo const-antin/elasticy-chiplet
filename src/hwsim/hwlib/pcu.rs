@@ -464,6 +464,12 @@ impl StageCompute {
                 cur_in.push(el_in.unwrap().data.data);
             }
 
+            // Assert that all elements in cur_in have the same enum variant
+            let first_variant = std::mem::discriminant(&cur_in[0][0]);
+            cur_in.iter().flatten().for_each(|x| {
+                assert_eq!(std::mem::discriminant(x), first_variant, "Map {id}: ScalarVec types in Map {id} are not the same {cur_in:?}");
+            });
+
             println!("Map {id}: cur_in: {:?}", cur_in);
 
             match cur_in[0][0] {

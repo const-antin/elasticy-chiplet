@@ -68,6 +68,8 @@ pub struct EliminateViews {
             );
         }
 
+        println!("Views of channel: {:#?}", views_of_channel);
+
         // At this point, views have propagated to their bufferize's inputs. 
         let nodes = nodes.into_iter().filter(|node| {
             if visitor_data.marked_for_deletion.get(&node.get_id()).is_some() {
@@ -90,7 +92,38 @@ pub struct EliminateViews {
 
         let final_rewrites = visitor_data.rewrite_edges.iter().map(|e| (e.0, get_final_rewrite(e.1, &visitor_data.rewrite_edges))).collect::<HashMap<_, _>>();
 
-        let nodes = nodes.map(|mut node| {
+        let mut result_nodes = Vec::new();
+
+        for mut node in nodes {
+            if let Some(bufferize) = node.as_any_mut().downcast_mut::<Bufferize>() {
+                let inputs = bufferize.get_inputs();
+                bufferize.expand = 0;
+                bufferize.permute = Vec::new();
+
+                for input in inputs {
+                    let view_ops = views_of_channel.get(&input).cloned().unwrap_or_else(Vec::new);
+
+                    if !view_ops.is_empty() {
+                        println!("Bufferize node {} has views: {:?}", bufferize.get_id(), view_ops);
+                        // view_ops: Vec<Operation>
+                        for view in view_ops {
+                            match view {
+                                Operation::RepeatStatic(expand_axes) => {
+                                    bufferize.expand = expand_axes.expand_size;
+                                }
+                                Operation::Permute(_baseop, permute_axes) => {
+                                    bufferize.permute = permute_axes;
+                                }
+                                _ => {panic!("Not a valid operation for a view");}
+                            }
+                        }
+                    }
+                }
+            }
+            result_nodes.push(node);
+        }
+
+        let nodes = result_nodes.into_iter().map(|mut node| {
             // Change input for nodes after the view node.
             for old_input in node.get_inputs() {
                 if visitor_data.rewrite_edges.contains_key(&old_input) {
@@ -101,39 +134,7 @@ pub struct EliminateViews {
             node
         });
 
-        let mut result_nodes = Vec::new();
-
-        for mut node in nodes {
-            if let Some(bufferize) = node.as_any_mut().downcast_mut::<Bufferize>() {
-                let inputs = bufferize.get_inputs();
-
-                let input_channel = inputs[0];
-
-                let view_ops = views_of_channel.get(&input_channel).cloned().unwrap_or_else(Vec::new);
-
-                if view_ops.is_empty() {
-                    // No view: attach empty expand and permute
-                    bufferize.expand = 0;
-                    bufferize.permute = Vec::new();
-                } else {
-                    // view_ops: Vec<Operation>
-                    for view in view_ops {
-                        match view {
-                            Operation::RepeatStatic(expand_axes) => {
-                                bufferize.expand = expand_axes.expand_size;
-                            }
-                            Operation::Permute(_baseop, permute_axes) => {
-                                bufferize.permute = permute_axes;
-                            }
-                            _ => {panic!("Not a valid operation for a view");}
-                        }
-                    }
-                }                
-            }
-            result_nodes.push(node);
-        }
-
-        result_nodes.into_iter().collect::<Vec<_>>()
+        nodes.into_iter().collect::<Vec<_>>()
     }
 }
  
@@ -185,6 +186,8 @@ impl NodeVisitor for EliminateViews {
             operation @ (crate::hwsim::graph::function::Operation::RepeatStatic(_) 
             | crate::hwsim::graph::function::Operation::ExpandStatic(_, _) 
             | crate::hwsim::graph::function::Operation::Permute(_, _)) => {
+                println!("Found a view node: {:?}", node);
+
                 assert!(node.func.operations.len() == 1);
                 self.path_with_view.insert((*node.inputs.iter().next().unwrap(), node.output), operation.clone());
                 self.marked_for_deletion.insert(node.id);
