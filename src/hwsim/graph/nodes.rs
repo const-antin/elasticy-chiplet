@@ -197,9 +197,10 @@ impl Bufferize {
         permute: Vec<usize>,
         expand: usize,
         size: Option<usize>,
+        id: usize,
     ) -> Self {
         Self { data_inputs: inputs, token_outputs: token_outputs, 
-            token_requests, data_outputs, rank, expand, permute, size, id: next_id() }
+            token_requests, data_outputs, rank, expand, permute, size, id: id }
     }
 }
 

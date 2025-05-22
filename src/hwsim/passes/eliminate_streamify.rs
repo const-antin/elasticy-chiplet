@@ -125,6 +125,9 @@ impl EliminateStreamify {
                 annotate_bufferize.token_output_to_bufferize_id.get(cid).and_then(|buf_id| bufferizes.remove(buf_id))
             }).collect::<Vec<_>>();
 
+            // Set the id of one bufferize node to the id of the first one
+            let id = bufferizes.get(0).unwrap().id.clone();
+
             // Get all streamify data_in -> data_out connections
             let streamifies = wcc.iter().filter_map(|cid| {
                 streamify_input_to_data_output.get(cid).map(|_| cid.clone()).and_then(|oid| Some((*cid, oid)))
@@ -170,7 +173,8 @@ impl EliminateStreamify {
                 ranks[0],
                 permute, 
                 expand,
-                None
+                None,
+                id
             );
 
             // Replace the old bufferize node with the new one
