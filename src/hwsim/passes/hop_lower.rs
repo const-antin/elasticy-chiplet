@@ -140,9 +140,11 @@ impl<'a> NodeVisitor for Lowered<'a> {
         pmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(pmu));
         pmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
             for_each(|sender| sender.attach_sender(pmu));
+
+        pmu.rt_config.stop_token = node.rank;
         pmu.permute = node.permute.clone();
         pmu.ppmu.hw_config.repeat_count = node.expand;
-        pmu.ppmu.ppmu_id = Some(node.id)
+        pmu.ppmu.ppmu_id = Some(node.id);
     }
 
     fn visit_concatenate(&mut self, node: &Concatenate) {
