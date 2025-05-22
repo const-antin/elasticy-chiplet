@@ -669,7 +669,7 @@ impl VPMU {
                 
             self.time.incr_cycles(1);
             self.ppmu.rt_data.data_out.clear();
-            println!("Sending data from try_send_to_pcu from pmu {:?} {}", self.x, self.y);
+            // println!("Sending data from try_send_to_pcu from pmu {:?} {}", self.x, self.y);
         }
         ret
     }
