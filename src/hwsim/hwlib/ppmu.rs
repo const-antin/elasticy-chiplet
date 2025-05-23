@@ -1024,7 +1024,6 @@ impl VPMU {
             ret = true;
             let idx = self.ppmu.rt_data.read_in_data_from_pcu_index;
             let val = *self.ppmu.rt_data.read_in_data.front().unwrap();
-            println!("VALUES COMING IN: {:?}", val);
 
             match val {
                 Scalar::End => {
