@@ -2,6 +2,7 @@ use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction
 use std::{collections::HashMap, fs};
     // , fs, hash::Hash};
 
+use ndarray::{IntoDimension, IxDynImpl};
 use prost::Message;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -858,11 +859,7 @@ mod test {
 
     use super::{build_from_proto, ChannelMap, SimConfig};
 
-    static TENSOR_TO_STEP_IDX: AtomicUsize = AtomicUsize::new(0);
-
-    fn tensor_to_step(array: ArrayViewD<f32>) -> Box<dyn Iterator<Item = ScalarVec>> {
-        let this_idx = TENSOR_TO_STEP_IDX.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-
+    fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<Item = ScalarVec>> {
         // 1) figure out how many real values there are
         let total = array.len();
         // 2) our two mutable counters
@@ -901,7 +898,7 @@ mod test {
                 seen += 1;
                 let pct = seen * 100 / total;
                 if pct >= next_pct {
-                    println!("Iterator {}, Progress: {}%", this_idx, pct);
+                    println!("Iterator {}, Progress: {}%", idx, pct);
                     next_pct = pct + 1;
                 }
             }
@@ -964,7 +961,7 @@ mod test {
                 let mut arr_vec = vec![];
                 for i in 0..sim_config.users {
                     // Open the file
-                    let file_path = format!("res/gpt_2_testsuite/Input_{}_{}.npy", input, i);
+                    let file_path = format!("res/gpt_2_testsuite/Input_{}_{}.npy", input.clone(), i);
                     let mut file = std::fs::File::open(file_path).unwrap();
 
                     // Read the data and shape of the `.npy` file
@@ -982,13 +979,15 @@ mod test {
                         .into_dyn();
                     arr_vec.push(array);
                 }
+
+                println!("Rank of Stream {input} to channel {}: {}", sender.id(), arr_vec[0].ndim() + 1);
                             
                 program_builder.add_child(GeneratorContext::new(
                     || {
                         let rank = arr_vec[0].ndim() + 1;
                         arr_vec
                         .into_iter()
-                        .flat_map(|i| tensor_to_step(i.view()))
+                        .flat_map(|i| tensor_to_step(i.view(), format!("{}", input.clone())))
                         .chain(std::iter::once(ScalarVec::new(vec![Scalar::StopToken(rank)])))
                     },
                     sender,
@@ -1013,9 +1012,11 @@ mod test {
                 let vec_data: Vec<f32> = file_data.into_vec().unwrap();
                 let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
 
+                println!("Rank of Stream {input}: {}", array.ndim() + 1);
+
                 program_builder.add_child(GeneratorContext::new(
                     || {
-                        tensor_to_step(array.into_owned().view())
+                        tensor_to_step(array.into_owned().view(), format!("{}", input.clone()))
                     },
                     sender,
                 ));
@@ -1068,3 +1069,4 @@ fn hwsim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     //    m.add_function(wrap_pyfunction!(run_graph_f64, m)?)?;
     Ok(())
 }
+

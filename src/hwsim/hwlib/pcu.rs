@@ -455,6 +455,17 @@ impl StageCompute {
         loop {
             let mut cur_in = Vec::new();
 
+            if id == 35 {
+                for i in input.iter() {
+                    match i.peek() {
+                        dam::channel::PeekResult::Something(channel_element) => {
+                            println!("Map {id}: Peeked: {:?}", channel_element);
+                        },
+                        _ => {}
+                    }
+                }
+            }
+
             for i in input.iter() {
                 let el_in = i.dequeue(&self.time);
                 if el_in.is_err() {
@@ -804,6 +815,8 @@ impl StageCompute {
             }
 
             let cur_input = cur_input.unwrap().data.data.clone();
+
+            println!("Partition {id}: cur_input: {:?}", cur_input);
 
             assert!(cur_input.len() == 1);
             let mut cur_input = cur_input[0];

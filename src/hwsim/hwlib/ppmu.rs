@@ -662,7 +662,11 @@ impl VPMU {
             // Send data in chunks of PMU_TO_PCU_BW
             self.ppmu.rt_data.data_out.iter()
                 .chunks(PMU_TO_PCU_BW).into_iter().enumerate().for_each(|(j, d)| {
-                    route_message!(self, ScalarVec {data: d.cloned().collect()}, 
+                    let collected = d.cloned().collect::<Vec<_>>();
+                    if self.ppmu.ppmu_id == Some(26) || self.ppmu.ppmu_id == Some(25) {
+                        println!("Sending data {:?} pmu {:?}", collected, self.ppmu.ppmu_id);
+                    }
+                    route_message!(self, ScalarVec {data: collected}, 
                                    self.rt_data.data_output_to_pcu[self.ppmu.rt_data.output_channel], 
                                    j + 1, false);
                 });
@@ -992,6 +996,11 @@ impl VPMU {
             if !self.ppmu.rt_data.space_request_in_flight && self.ppmu.rt_data.read_in_data.is_empty() && self.data_available(r).is_ok_and(|x| x) {
                 ret = true;
                 if let Ok(d_in) = r.dequeue(&self.time) {
+
+                    if self.ppmu.ppmu_id == Some(25) || self.ppmu.ppmu_id == Some(26) {
+                        println!("Received word {:?} from PCU at pmu {:?} at cycle {}", d_in, self.ppmu.ppmu_id, self.time.tick().time());
+                    }
+
                     self.ppmu.rt_data.input_element_counter += 1;
                     // INPUT_ELEMENT_COUNTER.fetch_add(1, Ordering::SeqCst);
                     if self.ppmu.rt_data.input_element_counter % 1000 == 0 {
