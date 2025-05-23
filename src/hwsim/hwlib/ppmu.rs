@@ -656,7 +656,9 @@ impl VPMU {
         if !self.ppmu.rt_data.data_requested_in_flight && 
            !self.ppmu.rt_data.data_out.is_empty() && 
            (self.ppmu.rt_data.data_out.len() >= PMU_TO_PCU_BW || self.ppmu.rt_data.load_queue.is_empty()) {
-            
+            if self.ppmu.ppmu_id == Some(119) {
+                println!("Sending data to pcu from pmu {:?} {:?}", self.ppmu.ppmu_id, self.ppmu.rt_data.data_out);
+            }
             ret = true;
             
             // Send data in chunks of PMU_TO_PCU_BW
@@ -673,7 +675,6 @@ impl VPMU {
                 
             self.time.incr_cycles(1);
             self.ppmu.rt_data.data_out.clear();
-            // println!("Sending data from try_send_to_pcu from pmu {:?} {}", self.x, self.y);
         }
         ret
     }
@@ -760,6 +761,7 @@ impl VPMU {
                 println!("out_flat: {}, reversed_dims: {:?}, perm: {:?}", out_flat, reversed_dims, perm);
                 self.rt_data.loc_in_frame = orig_flat % FRAME_SIZE;
 
+                println!("Before load queue access: {} {} {}", orig_flat, self.ppmu.rt_data.load_queue.len(), FRAME_SIZE);
                 let (tx, ty, frame_id) = self.ppmu.rt_data.load_queue[orig_flat / FRAME_SIZE];
                 let value = if tx == self.x && ty == self.y {
                     let frame_ref = self.ppmu.rt_data.frame_storage.get_frame(frame_id as usize).unwrap();
@@ -1022,6 +1024,7 @@ impl VPMU {
             ret = true;
             let idx = self.ppmu.rt_data.read_in_data_from_pcu_index;
             let val = *self.ppmu.rt_data.read_in_data.front().unwrap();
+            println!("VALUES COMING IN: {:?}", val);
 
             match val {
                 Scalar::End => {
