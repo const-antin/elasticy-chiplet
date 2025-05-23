@@ -53,7 +53,11 @@ mod tests {
         let pcu_rt_config_1 = RtConfig {
             stage_configs: vec![
                 StageRtConfig {
-                    op: StageRtOp::MAP(ALUOp::MUL_I32, vec![ALUInput::PREV(0), ALUInput::PREV(1)], 0)
+                    op: StageRtOp::MAP {
+                        op: ALUOp::MUL_I32,
+                        inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)],
+                        output: 0,
+                    }
                 }
             ],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
@@ -65,7 +69,11 @@ mod tests {
         let pcu_rt_config_3 = RtConfig {
             stage_configs: vec![
                 StageRtConfig {
-                    op: StageRtOp::MAP(ALUOp::ADD_I32, vec![ALUInput::PREV(0), ALUInput::PREV(1)], 0)
+                    op: StageRtOp::MAP {
+                        op: ALUOp::ADD_I32,
+                        inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)],
+                        output: 0,
+                    }
                 }
             ],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),

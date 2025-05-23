@@ -35,7 +35,7 @@ macro_rules! match_fold_operation {
         match $op {
             BaseOp::Variable(_, ValueType::Int) => $int_op,
             BaseOp::Variable(_, ValueType::Float) => $float_op,
-            _ => panic!("We don't support this operation yet"),
+            _ => panic!("Unsupported operation: {:?}", $op),
         }
     };
 }
@@ -99,7 +99,11 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let aluops: Vec<_> = formal_inputs.clone().iter().map(|i| {
             match i {
                 BaseOp::Variable(i, value_type) => ALUInput::PREV(*i),
-                BaseOp::Constant(value) => todo!(),
+                BaseOp::Constant(value) => match value {
+                    Value::Int(x) => ALUInput::CONSTANT(Scalar::I32(*x)),
+                    Value::Float(x) => ALUInput::CONSTANT(Scalar::FP32(*x)),
+                    _ => panic!("Unsupported constant value type: {:?}", value),
+                },
             }
         }).collect();
 
@@ -112,8 +116,12 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
-                    op: StageRtOp::ACCUMULATE(fold_op, aluops.clone(), 0, accum.rank),
-                    
+                    op: StageRtOp::ACCUMULATE {
+                        op: fold_op,
+                        inputs: aluops,
+                        output: 0,
+                        rank: accum.rank,
+                    },
                 }],
             dequeue_from_inputs: dequeue_from_inputs,
             enqueue_to_outputs: HashSet::from([0]),
@@ -160,7 +168,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
-                op: StageRtOp::CONCAT(0, 1, 0, node.rank)
+                op: StageRtOp::CONCAT { input1: 0, input2: 1, output: 0, rank: node.rank },
             }],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0])
@@ -191,7 +199,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let rt_config = pcu::RtConfig {
             stage_configs: vec![
                 StageRtConfig { 
-                    op: StageRtOp::ENUMERATE(0, vec![0, 1], node.size)
+                    op: StageRtOp::ENUMERATE { input: 0, outputs: vec![0, 1], rank: node.rank }
                 }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0, 1])
@@ -217,7 +225,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
-                op: StageRtOp::FLATMAP(0, 0, node.rank)
+                op: StageRtOp::FLATMAP { input: 0, output: 0, rank: node.rank }
             }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0])
@@ -242,7 +250,11 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
-                op: StageRtOp::FLATTEN(0, 0, node.sizes.clone()) // TODO: This should maybe be multiple stages instead.
+                op: StageRtOp::FLATTEN { 
+                    input: 0, 
+                    output: 0, 
+                    ranks: node.ranks.clone() 
+                }
             }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0])
@@ -353,15 +365,15 @@ impl<'a> NodeVisitor for Lowered<'a> {
             stage_configs: aluops.into_iter().flat_map(|(op, inputs, target)| 
                 if target.len() == 1 {
                     vec![StageRtConfig {
-                        op: StageRtOp::MAP(op, inputs, target[0])
+                        op: StageRtOp::MAP { op, inputs, output: target[0] }
                     }]
                 } else {
                     vec![
                         StageRtConfig {
-                            op: StageRtOp::MAP(op, inputs, target[0])
+                            op: StageRtOp::MAP { op, inputs, output: target[0] }
                         }, 
                         StageRtConfig {
-                            op: StageRtOp::BROADCAST(target[0], target.clone())
+                            op: StageRtOp::BROADCAST { input: target[0], outputs: target.clone() }
                         }
                     ]
                 }
@@ -394,7 +406,11 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
-                op: StageRtOp::PARALLELIZE(0, (0..node.par_factor).collect::<Vec<_>>(), node.parallelized_dim)
+                op: StageRtOp::PARALLELIZE {
+                    input: 0,
+                    outputs: (0..node.par_factor).collect::<Vec<_>>(),
+                    rank: node.parallelized_dim,
+                }
             }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: (0..node.par_factor).collect::<HashSet<_>>(),
@@ -419,7 +435,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
-                op: StageRtOp::PROMOTE(0, 0, node.st)
+                op: StageRtOp::PROMOTE { input: 0, output: 0, rank: node.rank }
             }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0])
@@ -449,8 +465,8 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
-                op: StageRtOp::REPEAT_N(0, 1, 0)
-            }],
+                op: StageRtOp::REPEAT_N { input: 0, count: 1, output: 0 },
+        }],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0])
         };
@@ -476,7 +492,9 @@ impl<'a> NodeVisitor for Lowered<'a> {
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig { op: StageRtOp::REPEAT_REF(0, 1, 0, node.rank) }],
+            stage_configs: vec![StageRtConfig { 
+                op: StageRtOp::REPEAT_REF { input: 0, reference: 1, output: 0, rank: node.rank } 
+            }],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect()
         };
@@ -501,7 +519,9 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let output = self.senders.remove(&node.output).unwrap();
 
         let repeat_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig { op: StageRtOp::REPEAT_STATIC(0, 0, node.count) }],
+            stage_configs: vec![StageRtConfig { 
+                op: StageRtOp::REPEAT_STATIC { input: 0, output: 0, count: node.count } 
+            }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
         };
@@ -527,7 +547,13 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
-                op: StageRtOp::RESHAPE(0, 0, node.split_dims.clone(), node.chunk_sizes.clone(), elem),
+                op: StageRtOp::RESHAPE {
+                    input: 0,
+                    output: 0,
+                    split_dims: node.split_dims.clone(),
+                    chunk_sizes: node.chunk_sizes.clone(),
+                    elem,
+                },
             }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
@@ -562,8 +588,13 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
-                    
-                    op: StageRtOp::SCAN(fold_op, vec![stage::ALUInput::PREV(0)], 0, init, node.rank),
+                    op: StageRtOp::SCAN {
+                        op: fold_op,
+                        inputs: vec![stage::ALUInput::PREV(0)],
+                        output: 0,
+                        init,
+                        rank: node.rank,
+                    },
                     
                 }],
             dequeue_from_inputs: HashSet::from([0]),
@@ -595,7 +626,12 @@ impl<'a> NodeVisitor for Lowered<'a> {
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig{ op: StageRtOp::BROADCAST(0, (0..node.outputs.len()).collect()) }],
+            stage_configs: vec![StageRtConfig { 
+                op: StageRtOp::BROADCAST { 
+                    input: 0, 
+                    outputs: (0..node.outputs.len()).collect() 
+                } 
+            }],
             dequeue_from_inputs: vec![0].into_iter().collect(),
             enqueue_to_outputs: (0..node.outputs.len()).collect(),
         };
@@ -680,8 +716,8 @@ impl<'a> Lowered<'a> {
         let all_input_ids: HashSet<_> = nodes.iter().flat_map(|n| n.get_inputs()).collect(); // All channels that are not in the output of any node
         let all_output_ids: HashSet<_> = nodes.iter().flat_map(|n| n.get_outputs()).collect(); // All channels that are not in the input of any node
         
-        let external_input_ids: HashSet<_> = all_input_ids.iter().filter(|c| !all_output_ids.contains(c)).map(|c| c.clone()).collect();
-        let external_output_ids: HashSet<_> = all_output_ids.iter().filter(|c| !all_input_ids.contains(c)).map(|c| c.clone()).collect();
+        let external_input_ids: HashSet<_> = all_input_ids.iter().filter_map(|c| if !all_output_ids.contains(c) { Some(*c) } else { None }).collect();
+        let external_output_ids: HashSet<_> = all_output_ids.iter().filter_map(|c| if !all_input_ids.contains(c) { Some(*c) } else { None }).collect();
 
         let external_inputs: HashMap<_, _> = external_input_ids.iter().map(|c| (c.clone(), senders.remove(c).unwrap())).collect();
         let external_outputs: HashMap<_, _> = external_output_ids.iter().map(|c| (c.clone(), receivers.remove(c).unwrap())).collect();

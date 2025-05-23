@@ -72,7 +72,7 @@ impl EliminatePromoteFlatMap {
 
 impl NodeVisitor for EliminatePromoteFlatMap {
     fn visit_promote(&mut self, node: &crate::hwsim::graph::nodes::Promote) {
-        if node.st == 1 {
+        if node.rank == 1 {
             self.marked_promotes.insert(node.output, node.input);
         }
     }

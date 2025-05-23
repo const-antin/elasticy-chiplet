@@ -20,9 +20,6 @@ use rewrite_flatmap::RewriteFlatmap;
 use throughput_ilses::ThroughputIsles;
 use crate::hwsim::{dot::graph_dot, graph::nodes::{EdgeID, Node}, types::ScalarVec};
 
-use super::dot::hw_dot;
-
-
 pub fn run_all_passes<'a>(
     mut nodes: Vec<Box<dyn Node>>, 
     program_builder: ProgramBuilder<'a>, 

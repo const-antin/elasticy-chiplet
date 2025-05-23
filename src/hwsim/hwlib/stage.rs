@@ -46,53 +46,123 @@ pub enum StageHwOp {
 #[derive(Clone, Debug)]
 #[allow(non_camel_case_types)]
 pub enum StageRtOp {
-    MAP(ALUOp, Vec<ALUInput>, usize),
-    ACCUMULATE(ALUOp, Vec<ALUInput>, usize, usize),
-    BROADCAST(usize, Vec<usize>),
-    CONCAT(usize, usize, usize, usize),
-    ENUMERATE(usize, Vec<usize>, usize),
-    FLATTEN(usize, usize, Vec<usize>),
-    FLATMAP(usize, usize, usize),
-    REPEAT_N(usize, usize, usize),
-    REPEAT_REF(usize, usize, usize, usize), // Last is a rank
-    REPEAT_STATIC(usize, usize, usize),
-    RESHAPE(usize, usize, Vec<usize>, Vec<usize>, Option<PCUData>), 
-    REASSEMBLE(Vec<usize>, usize, usize),
-    PARALLELIZE(usize, Vec<usize>, usize),
-    PARTITION(usize, usize, Vec<usize>),
-    PROMOTE(usize, usize, usize),
-    SCAN(ALUOp, Vec<ALUInput>, usize, Option<PCUData>, usize)
+    MAP {
+        op: ALUOp,
+        inputs: Vec<ALUInput>,
+        output: usize,
+    },
+    ACCUMULATE {
+        op: ALUOp,
+        inputs: Vec<ALUInput>,
+        output: usize,
+        rank: usize,
+    },
+    BROADCAST {
+        input: usize,
+        outputs: Vec<usize>,
+    },
+    CONCAT {
+        input1: usize,
+        input2: usize,
+        output: usize,
+        rank: usize,
+    },
+    ENUMERATE {
+        input: usize,
+        outputs: Vec<usize>,
+        rank: usize,
+    },
+    FLATTEN {
+        input: usize,
+        output: usize,
+        ranks: Vec<usize>,
+    },
+    FLATMAP {
+        input: usize,
+        output: usize,
+        rank: usize,
+    },
+    REPEAT_N {
+        input: usize,
+        count: usize,
+        output: usize,
+    },
+    REPEAT_REF {
+        input: usize,
+        reference: usize,
+        output: usize,
+        rank: usize,
+    },
+    REPEAT_STATIC {
+        input: usize,
+        output: usize,
+        count: usize,
+    },
+    RESHAPE {
+        input: usize,
+        output: usize,
+        split_dims: Vec<usize>,
+        chunk_sizes: Vec<usize>,
+        elem: Option<PCUData>,
+    },
+    REASSEMBLE {
+        inputs: Vec<usize>,
+        output: usize,
+        rank: usize,
+    },
+    PARALLELIZE {
+        input: usize,
+        outputs: Vec<usize>,
+        rank: usize,
+    },
+    PARTITION {
+        input: usize,
+        sel: usize,
+        outputs: Vec<usize>,
+    },
+    PROMOTE {
+        input: usize,
+        output: usize,
+        rank: usize,
+    },
+    SCAN {
+        op: ALUOp,
+        inputs: Vec<ALUInput>,
+        output: usize,
+        init: Option<PCUData>,
+        rank: usize,
+    },
 }
 
 impl StageRtOp {
     pub fn get_reads(&self) -> Vec<usize> {
         match self {
-            StageRtOp::MAP(_, inputs, _) => inputs.iter().filter_map(|input| match input {
+            StageRtOp::MAP { inputs, .. } => inputs.iter().filter_map(|input| match input {
                 ALUInput::PREV(idx) => Some(*idx),
                 ALUInput::PREV_BELOW(idx) => Some(*idx),
                 ALUInput::NEXT(idx) => Some(*idx),
                 ALUInput::CONSTANT(_) => None,
             }).collect(),
-            StageRtOp::ACCUMULATE(_, inputs, _, _) => inputs.iter().filter_map(|input| match input {
+            StageRtOp::ACCUMULATE { inputs, .. } => inputs.iter().filter_map(|input| match input {
                 ALUInput::PREV(idx) => Some(*idx),
                 ALUInput::PREV_BELOW(idx) => Some(*idx),
                 ALUInput::NEXT(idx) => Some(*idx),
                 ALUInput::CONSTANT(_) => None,
             }).collect(),
-            StageRtOp::BROADCAST(input, _) => vec![*input],
-            StageRtOp::CONCAT(input1, input2, _, _) => vec![*input1, *input2],
-            StageRtOp::ENUMERATE(input, _, _) => vec![*input],
-            StageRtOp::FLATTEN(input, _, _) => vec![*input],
-            StageRtOp::FLATMAP(input, _, _) => vec![*input],
-            StageRtOp::REPEAT_N(input, count, _) => vec![*input, *count],
-            StageRtOp::REPEAT_REF(input, ref_, _, _) => vec![*input, *ref_],
-            StageRtOp::REPEAT_STATIC(input, _, _) => vec![*input],
-            StageRtOp::RESHAPE(input, _, _, _, _) => vec![*input],
-            StageRtOp::REASSEMBLE(inputs, _, _) => inputs.clone(),
-            StageRtOp::PARALLELIZE(input, _, _) => vec![*input],
-            StageRtOp::PARTITION(input, _, _) => vec![*input],
-            StageRtOp::PROMOTE(input, _, _) => vec![*input],
-            StageRtOp::SCAN(_, inputs, _, _, _) => inputs.iter().filter_map(|input| match input {
+            StageRtOp::BROADCAST { input, .. } => vec![*input],
+            StageRtOp::CONCAT { input1, input2, .. } => vec![*input1, *input2],
+            StageRtOp::ENUMERATE { input, .. } => vec![*input],
+            StageRtOp::FLATTEN { input, .. } => vec![*input],
+            StageRtOp::FLATMAP { input, .. } => vec![*input],
+            StageRtOp::REPEAT_N { input, count, .. } => vec![*input, *count],
+            StageRtOp::REPEAT_REF { input, reference, .. } => vec![*input, *reference],
+            StageRtOp::REPEAT_STATIC { input, .. } => vec![*input],
+            StageRtOp::RESHAPE { input, .. } => vec![*input],
+            StageRtOp::REASSEMBLE { inputs, .. } => inputs.clone(),
+            StageRtOp::PARALLELIZE { input, .. } => vec![*input],
+            StageRtOp::PARTITION { input, .. } => vec![*input],
+            StageRtOp::PROMOTE { input, .. } => vec![*input],
+            StageRtOp::SCAN { inputs, .. } => inputs.iter().filter_map(|input| match input {
                 ALUInput::PREV(idx) => Some(*idx),
                 ALUInput::PREV_BELOW(idx) => Some(*idx),
                 ALUInput::NEXT(idx) => Some(*idx),
@@ -103,22 +173,22 @@ impl StageRtOp {
 
     pub fn get_writes(&self) -> Vec<usize> {
         match self {
-            StageRtOp::MAP(_, _, output) => vec![*output],
-            StageRtOp::ACCUMULATE(_, _, output, _) => vec![*output],
-            StageRtOp::BROADCAST(_, outputs) => outputs.clone(),
-            StageRtOp::CONCAT(_, _, output, _) => vec![*output],
-            StageRtOp::ENUMERATE(_, outputs, _) => outputs.clone(),
-            StageRtOp::FLATTEN(_, output, _) => vec![*output],
-            StageRtOp::FLATMAP(_, output, _) => vec![*output],
-            StageRtOp::REPEAT_N(_, _, output) => vec![*output],
-            StageRtOp::REPEAT_REF(_, _, output, _) => vec![*output],
-            StageRtOp::REPEAT_STATIC(_, output, _) => vec![*output],
-            StageRtOp::RESHAPE(_, output, _, _, _) => vec![*output],
-            StageRtOp::REASSEMBLE(_, output, _) => vec![*output],
-            StageRtOp::PARALLELIZE(_, output, _) => output.clone(),
-            StageRtOp::PARTITION(_, output, _) => vec![*output],
-            StageRtOp::PROMOTE(_, output, _) => vec![*output],
-            StageRtOp::SCAN(_, _, output, _, _) => vec![*output],
+            StageRtOp::MAP { output, .. } => vec![*output],
+            StageRtOp::ACCUMULATE { output, .. } => vec![*output],
+            StageRtOp::BROADCAST { outputs, .. } => outputs.clone(),
+            StageRtOp::CONCAT { output, .. } => vec![*output],
+            StageRtOp::ENUMERATE { outputs, .. } => outputs.clone(),
+            StageRtOp::FLATTEN { output, .. } => vec![*output],
+            StageRtOp::FLATMAP { output, .. } => vec![*output],
+            StageRtOp::REPEAT_N { output, .. } => vec![*output],
+            StageRtOp::REPEAT_REF { output, .. } => vec![*output],
+            StageRtOp::REPEAT_STATIC { output, .. } => vec![*output],
+            StageRtOp::RESHAPE { output, .. } => vec![*output],
+            StageRtOp::REASSEMBLE { output, .. } => vec![*output],
+            StageRtOp::PARALLELIZE { outputs, .. } => outputs.clone(),
+            StageRtOp::PARTITION { outputs, .. } => outputs.clone(),
+            StageRtOp::PROMOTE { output, .. } => vec![*output],
+            StageRtOp::SCAN { output, .. } => vec![*output],
         }
     }
 }

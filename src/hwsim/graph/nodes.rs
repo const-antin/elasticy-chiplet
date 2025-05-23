@@ -261,13 +261,13 @@ impl Node for Concatenate {
 pub struct Enumerate {
     pub inputs: Vec<EdgeID>,
     pub outputs: Vec<EdgeID>,
-    pub size: usize,
+    pub rank: usize,
     pub id: usize,
 }
 
 impl Enumerate {
-    pub fn new(inputs: Vec<EdgeID>, output: EdgeID, size: usize) -> Self {
-        Self { inputs, outputs: vec![output], size, id: next_id()  }
+    pub fn new(inputs: Vec<EdgeID>, output: EdgeID, rank: usize) -> Self {
+        Self { inputs, outputs: vec![output], rank, id: next_id()  }
     }
 }
 
@@ -353,13 +353,13 @@ impl Node for FlatMap {
 pub struct Flatten {
     pub input: EdgeID,
     pub output: EdgeID,
-    pub sizes: Vec<usize>,
+    pub ranks: Vec<usize>,
     pub id: usize,
 }
 
 impl Flatten {
-    pub fn new(input: EdgeID, output: EdgeID, sizes: Vec<usize>) -> Self {
-        Self { input, output, sizes, id: next_id() }
+    pub fn new(input: EdgeID, output: EdgeID, ranks: Vec<usize>) -> Self {
+        Self { input, output, ranks, id: next_id() }
     }
 }
 
@@ -388,13 +388,13 @@ pub struct FnBlock {
     pub input: EdgeID,
     pub output: EdgeID,
     pub func: TypelessFunction,
-    pub size: usize,
+    pub rank: usize,
     pub id: usize,
 }
 
 impl FnBlock {
-    pub fn new(input: EdgeID, output: EdgeID, func: TypelessFunction, size: usize) -> Self {
-        Self { input, output, func, size, id: next_id() }
+    pub fn new(input: EdgeID, output: EdgeID, func: TypelessFunction, rank: usize) -> Self {
+        Self { input, output, func, rank, id: next_id() }
     }
 }
 
@@ -567,13 +567,13 @@ impl Node for Partition {
 pub struct Promote {
     pub input: EdgeID,
     pub output: EdgeID,
-    pub st: usize,
+    pub rank: usize,
     pub id: usize,
 }
 
 impl Promote {
-    pub fn new(input: EdgeID, output: EdgeID, st: usize) -> Self {
-        Self { input, output, st, id: next_id() }
+    pub fn new(input: EdgeID, output: EdgeID, rank: usize) -> Self {
+        Self { input, output, rank, id: next_id() }
     }
 }
 

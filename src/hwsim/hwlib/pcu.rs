@@ -1028,22 +1028,22 @@ impl StageCompute {
 impl Context for StageCompute {
     fn run(&mut self) {
         match self.rt_config.op.clone() {
-            StageRtOp::ACCUMULATE(aluop, select, output, rank) => self.accumulate(self.pcu_id, aluop, select, output, rank),
-            StageRtOp::BROADCAST(input, outputs) => self.broadcast(self.pcu_id, input, outputs),
-            StageRtOp::CONCAT(in_a, in_b, sel, out) => self.concat(self.pcu_id, in_a, in_b, sel, out),
-            StageRtOp::ENUMERATE(input, outputs, rank) => self.enumerate(self.pcu_id, input, outputs, rank),
-            StageRtOp::FLATTEN(inputs, outputs, ranks) => self.flatten(self.pcu_id, inputs, outputs, ranks),
-            StageRtOp::FLATMAP(inputs, outputs, ranks) => self.flatmap(self.pcu_id, inputs, outputs, ranks),
-            StageRtOp::MAP(op, inputs, output) => self.map(self.pcu_id, op, inputs, output),
-            StageRtOp::REPEAT_N(input, count_input, output) => self.repeat_n(self.pcu_id, input, count_input, output),
-            StageRtOp::REPEAT_REF(input, ref_input, output, rank) => self.repeat_ref(self.pcu_id, input, ref_input, output, rank),
-            StageRtOp::REPEAT_STATIC(input, output, static_count) => self.repeat_static(self.pcu_id, input, output, static_count),
-            StageRtOp::RESHAPE(input, output, split_dims, chunk_sizes, elem) => self.reshape(self.pcu_id, input, output, split_dims, chunk_sizes, elem),
-            StageRtOp::REASSEMBLE(inputs, sel, output) => self.reassemble(self.pcu_id, inputs, sel, output),
-            StageRtOp::PARALLELIZE(input, outputs, rank) => self.parallelize(self.pcu_id, input, outputs, rank),
-            StageRtOp::PARTITION(input, sel, outputs) => self.partition(self.pcu_id, input, sel, outputs),
-            StageRtOp::PROMOTE(input, output, rank) => self.promote(self.pcu_id, input, output, rank),
-            StageRtOp::SCAN(op, input, output, init, rank) => self.scan(self.pcu_id, op, input, output, init, rank),
+            StageRtOp::ACCUMULATE { op, inputs: select, output, rank } => self.accumulate(self.pcu_id, op, select, output, rank),
+            StageRtOp::BROADCAST { input, outputs } => self.broadcast(self.pcu_id, input, outputs),
+            StageRtOp::CONCAT { input1, input2, output, rank } => self.concat(self.pcu_id, input1, input2, output, rank),
+            StageRtOp::ENUMERATE { input, outputs, rank } => self.enumerate(self.pcu_id, input, outputs, rank),
+            StageRtOp::FLATTEN { input, output, ranks} => self.flatten(self.pcu_id, input, output, ranks),
+            StageRtOp::FLATMAP { input, output, rank } => self.flatmap(self.pcu_id, input, output, rank),
+            StageRtOp::MAP { op, inputs, output } => self.map(self.pcu_id, op, inputs, output),
+            StageRtOp::REPEAT_N { input, count, output} => self.repeat_n(self.pcu_id, input, count, output),
+            StageRtOp::REPEAT_REF { input, reference, output, rank } => self.repeat_ref(self.pcu_id, input, reference, output, rank),
+            StageRtOp::REPEAT_STATIC { input, output, count } => self.repeat_static(self.pcu_id, input, output, count),
+            StageRtOp::RESHAPE { input, output, split_dims, chunk_sizes, elem } => self.reshape(self.pcu_id, input, output, split_dims, chunk_sizes, elem),
+            StageRtOp::REASSEMBLE { inputs, output, rank } => self.reassemble(self.pcu_id, inputs, output, rank),
+            StageRtOp::PARALLELIZE { input, outputs, rank } => self.parallelize(self.pcu_id, input, outputs, rank),
+            StageRtOp::PARTITION { input, sel, outputs } => self.partition(self.pcu_id, input, sel, outputs),
+            StageRtOp::PROMOTE { input, output, rank } => self.promote(self.pcu_id, input, output, rank),
+            StageRtOp::SCAN { op, inputs, output, init, rank } => self.scan(self.pcu_id, op, inputs, output, init, rank),
         }
     }
 }
@@ -1075,8 +1075,12 @@ mod tests {
 
         let rt_config = RtConfig {
             stage_configs: vec![
-                StageRtConfig{
-                    op: StageRtOp::MAP(ALUOp::ADD_I32, vec![ALUInput::PREV(0), ALUInput::PREV(1)], 0)
+                StageRtConfig {
+                    op: StageRtOp::MAP {
+                        op: ALUOp::ADD_I32,
+                        inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)],
+                        output: 0,
+                    }
                 };1],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect()
@@ -1136,7 +1140,14 @@ mod tests {
 
         let rt_config = RtConfig {
             stage_configs: vec![
-                StageRtConfig{ op: StageRtOp::ACCUMULATE(ALUOp::ADD_I32, vec![ALUInput::PREV(0)], 0, 1) }
+                StageRtConfig { 
+                    op: StageRtOp::ACCUMULATE { 
+                        op: ALUOp::ADD_I32, 
+                        inputs: vec![ALUInput::PREV(0)], 
+                        output: 0, 
+                        rank: 1 
+                    } 
+                }
                 ;1],
             dequeue_from_inputs: vec![0].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect()
@@ -1191,10 +1202,19 @@ mod tests {
         let rt_config = RtConfig {
             stage_configs: vec![
                 StageRtConfig {
-                    op: StageRtOp::MAP(ALUOp::MUL_I32, vec![ALUInput::PREV(0), ALUInput::PREV(1)], 0)
+                    op: StageRtOp::MAP {
+                        op: ALUOp::MUL_I32,
+                        inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)],
+                        output: 0,
+                    }
                 },
                 StageRtConfig {
-                    op: StageRtOp::ACCUMULATE(ALUOp::ADD_I32, vec![ALUInput::PREV(0)], 0, 1)
+                    op: StageRtOp::ACCUMULATE { 
+                        op: ALUOp::ADD_I32, 
+                        inputs: vec![ALUInput::PREV(0)], 
+                        output: 0, 
+                        rank: 1 
+                    }
                 }
             ],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
@@ -1272,7 +1292,7 @@ mod tests {
         let rt_config = RtConfig {
             stage_configs: vec![
                 StageRtConfig{
-                    op: StageRtOp::REPEAT_REF(0, 1, 0, 1)
+                    op: StageRtOp::REPEAT_REF { input: 0, reference: 1, output: 0, rank: 1 }
                 };1],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect()
