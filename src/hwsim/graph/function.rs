@@ -125,189 +125,113 @@ pub enum Operation {
     Permute(BaseOp, Vec<usize>)
 }
 
+// 1) Define your macros at the top of the module:
+macro_rules! bin_op {
+    ($name:ident, $u:expr, $i:expr, $f:expr) => {
+        pub fn $name(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
+            let (l, r) = (
+                self.get_base_op_value(x, l),
+                self.get_base_op_value(x, r),
+            );
+            match (l, r) {
+                (Value::UInt(l),  Value::UInt(r))  => Value::UInt($u(l, r)),
+                (Value::Int(l),   Value::Int(r))   => Value::Int($i(l, r)),
+                (Value::Float(l), Value::Float(r)) => Value::Float($f(l, r)),
+                _ => panic!(concat!(stringify!($name), ": type mismatch")),
+            }
+        }
+    };
+}
+
+macro_rules! un_op {
+    ($name:ident, $u:expr, $i:expr, $f:expr) => {
+        pub fn $name(&self, x: &[Value; N_INPUTS], l: &BaseOp) -> Value {
+            let l = self.get_base_op_value(x, l);
+            match l {
+                Value::UInt(l)  => Value::UInt($u(l)),
+                Value::Int(l)   => Value::Int($i(l)),
+                Value::Float(l) => Value::Float($f(l)),
+                #[allow(unreachable_patterns)]
+                _ => panic!(concat!(stringify!($name), ": type mismatch")),
+            }
+        }
+    };
+}
+
+// 2) Your impl, including eval plus all the macro calls:
 impl<const N_INPUTS: usize, const N_OUTPUTS: usize> Function<N_INPUTS, N_OUTPUTS> {
+    /// Evaluate the entire function in one shot
     pub fn eval(&self, x: &StaticArray<N_INPUTS>) -> StaticArray<N_OUTPUTS> {
         let mut output = [Value::UInt(0); N_OUTPUTS];
-        for (op, t) in &self.operations {
+        for (op, targets) in &self.operations {
             let v = self.get_value(&x.data, op);
-            t.iter().for_each(|t| {
-                output[*t] = v.clone();
-            });
-            
+            for &t in targets {
+                output[t] = v.clone();
+            }
         }
         StaticArray { data: output }
     }
 
-    pub fn sub(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        let r = self.get_base_op_value(x, r);
-        match (l, r) {
-            (Value::UInt(l), Value::UInt(r)) => Value::UInt(l - r),
-            (Value::Int(l), Value::Int(r)) => Value::Int(l - r),
-            (Value::Float(l), Value::Float(r)) => Value::Float(l - r),
-            _ => panic!("Unsupported value types for subtraction"),
-        }
-    }
+    // Binary ops
+    bin_op!(add,      |a,b| a + b,             |a,b| a + b,             |a,b| a + b);
+    bin_op!(sub,      |a,b| a - b,             |a,b| a - b,             |a,b| a - b);
+    bin_op!(mul,      |a,b| a * b,             |a,b| a * b,             |a,b| a * b);
+    bin_op!(div,      |a,b| a / b,             |a,b| a / b,             |a,b| a / b);
+    bin_op!(max,      u32::max,                i32::max,                f32::max);
+    bin_op!(min,      u32::min,                i32::min,                f32::min);
+    bin_op!(modulo,   |a,b| a % b,             |a,b| a % b,             |a,b| a % b);
+    bin_op!(leq,
+        |a,b| (a <= b) as u32,
+        |a,b| (a <= b) as i32,
+        |a,b| ((a <= b) as u32) as f32
+    );
+    bin_op!(pow,
+        |a: u32,b| a.pow(b),
+        |a: i32,b| a.pow(b as u32),
+        |a: f32,b| a.powf(b)
+    );
 
-    pub fn modulo(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        let r = self.get_base_op_value(x, r);
-        match (l, r) {
-            (Value::UInt(l), Value::UInt(r)) => Value::UInt(l % r),
-            (Value::Int(l), Value::Int(r)) => Value::Int(l % r),
-            (Value::Float(l), Value::Float(r)) => Value::Float(l % r),
-            _ => panic!("Unsupported value types for modulo"),
-        }
-    }
+    // Unary ops
+    un_op!(cos,     |a| (a as f64).cos() as u32,    |a| (a as f64).cos() as i32,    f32::cos);
+    un_op!(sin,     |a| (a as f64).sin() as u32,    |a| (a as f64).sin() as i32,    f32::sin);
+    un_op!(exp,     |a| (a as f64).exp() as u32,    |a| (a as f64).exp() as i32,    f32::exp);
+    un_op!(negate,  |a: u32| (-(a as i32) as u32),  |a: i32| -a,                    |a: f32| -a);
 
-    pub fn exp(&self, x: &[Value; N_INPUTS], l: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        match l {
-            Value::UInt(l) => Value::UInt((l as f64).exp() as u32),
-            Value::Int(l) => Value::Int((l as f64).exp() as i32),
-            Value::Float(l) => Value::Float(l.exp()),
-            // _ => panic!("Unsupported value types for exp"),
-        }
-    }
-
-    pub fn pow(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        let r = self.get_base_op_value(x, r);
-        match (l, r) {
-            (Value::UInt(l), Value::UInt(r)) => Value::UInt(l.pow(r as u32)),
-            (Value::Int(l), Value::Int(r)) => Value::Int(l.pow(r as u32)),
-            (Value::Float(l), Value::Float(r)) => Value::Float(l.powf(r)),
-            _ => panic!("Unsupported value types for power"),
-        }
-    }
-
-    pub fn add(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        let r = self.get_base_op_value(x, r);
-        match (l, r) {
-            (Value::UInt(l), Value::UInt(r)) => Value::UInt(l + r),
-            (Value::Int(l), Value::Int(r)) => Value::Int(l + r),
-            (Value::Float(l), Value::Float(r)) => Value::Float(l + r),
-            _ => panic!("Unsupported value types for addition"),
-        }
-    }
-
-    pub fn leq(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        let r = self.get_base_op_value(x, r);
-        match (l, r) {
-            (Value::UInt(l), Value::UInt(r)) => Value::UInt((l <= r) as u32),
-            (Value::Int(l), Value::Int(r)) => Value::Int((l <= r) as i32),
-            (Value::Float(l), Value::Float(r)) => Value::Float((l <= r) as u32 as f32),
-            _ => panic!("Unsupported value types for less than or equal to"),
-        }
-    }
-
-    pub fn cos(&self, x: &[Value; N_INPUTS], l: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        match l {
-            Value::UInt(l) => Value::UInt((l as f64).cos() as u32),
-            Value::Int(l) => Value::Int((l as f64).cos() as i32),
-            Value::Float(l) => Value::Float(l.cos()),
-            // _ => panic!("Unsupported value types for cos"),
-        }
-    }
-
-    pub fn negate(&self, x: &[Value; N_INPUTS], l: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        match l {
-            Value::UInt(l) => Value::UInt(-(l as i32) as u32),
-            Value::Int(l) => Value::Int(-l as i32),
-            Value::Float(l) => Value::Float(-l),
-            // _ => panic!("Unsupported value types for negate"),
-        }
-    }
-
-    pub fn sin(&self, x: &[Value; N_INPUTS], l: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        match l {
-            Value::UInt(l) => Value::UInt((l as f64).sin() as u32),
-            Value::Int(l) => Value::Int((l as f64).sin() as i32),
-            Value::Float(l) => Value::Float(l.sin()),
-            // _ => panic!("Unsupported value types for sin"),
-        }
-    }
-
-    pub fn mul(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        let r = self.get_base_op_value(x, r);
-        match (l, r) {
-            (Value::UInt(l), Value::UInt(r)) => Value::UInt(l * r),
-            (Value::Int(l), Value::Int(r)) => Value::Int(l * r),
-            (Value::Float(l), Value::Float(r)) => Value::Float(l * r),
-            _ => panic!("Unsupported value types for mul"),
-        }
-    }
-
-    pub fn div(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        let r = self.get_base_op_value(x, r);
-        match (l, r) {
-            (Value::UInt(l), Value::UInt(r)) => Value::UInt(l / r),
-            (Value::Int(l), Value::Int(r)) => Value::Int(l / r),
-            (Value::Float(l), Value::Float(r)) => Value::Float(l / r),
-            _ => panic!("Unsupported value types for div"),
-        }
-    }
-
-    pub fn max(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        let r = self.get_base_op_value(x, r);
-        match (l, r) {
-            (Value::UInt(l), Value::UInt(r)) => Value::UInt(l.max(r)),
-            (Value::Int(l), Value::Int(r)) => Value::Int(l.max(r)),
-            (Value::Float(l), Value::Float(r)) => Value::Float(l.max(r)),
-            _ => panic!("Unsupported value types for max"),
-        }
-    }
-
-    pub fn min(&self, x: &[Value; N_INPUTS], l: &BaseOp, r: &BaseOp) -> Value {
-        let l = self.get_base_op_value(x, l);
-        let r = self.get_base_op_value(x, r);
-        match (l, r) {
-            (Value::UInt(l), Value::UInt(r)) => Value::UInt(l.min(r)),
-            (Value::Int(l), Value::Int(r)) => Value::Int(l.min(r)),
-            (Value::Float(l), Value::Float(r)) => Value::Float(l.min(r)),
-            _ => panic!("Unsupported value types for min"),
-        }
-    }
-
+    /// Pass‐through
     pub fn identity(&self, x: &[Value; N_INPUTS], l: &BaseOp) -> Value {
         self.get_base_op_value(x, l)
     }
 
+    /// Dispatcher from Operation enum to your methods
     pub fn get_value(&self, x: &[Value; N_INPUTS], f: &Operation) -> Value {
         match f {
-            Operation::Add(l, r) => self.add(&x, &l, &r),
-            Operation::Mul(l, r) => self.mul(&x, &l, &r),
-            Operation::Sub(l, r) => self.sub(&x, &l, &r),
-            Operation::Div(l, r) => self.div(&x, &l, &r),
-            Operation::Max(l, r) => self.max(&x, &l, &r),
-            Operation::Min(l, r) => self.min(&x, &l, &r),
-            Operation::Pow(l, r) => self.pow(&x, &l, &r),
-            Operation::Leq(l, r) => self.leq(&x, &l, &r),
-            Operation::Cos(l) => self.cos(&x, &l),
-            Operation::Negate(l) => self.negate(&x, &l),
-            Operation::Sin(l) => self.sin(&x, &l),
-            Operation::Modulo(l, r) => self.modulo(&x, &l, &r),
-            Operation::Exp(l) => self.exp(&x, &l),
-            Operation::Identity(l) => self.identity(&x, &l),
+            Operation::Add(l, r)      => self.add(x, l, r),
+            Operation::Mul(l, r)      => self.mul(x, l, r),
+            Operation::Sub(l, r)      => self.sub(x, l, r),
+            Operation::Div(l, r)      => self.div(x, l, r),
+            Operation::Max(l, r)      => self.max(x, l, r),
+            Operation::Min(l, r)      => self.min(x, l, r),
+            Operation::Pow(l, r)      => self.pow(x, l, r),
+            Operation::Leq(l, r)      => self.leq(x, l, r),
+            Operation::Cos(l)         => self.cos(x, l),
+            Operation::Negate(l)      => self.negate(x, l),
+            Operation::Sin(l)         => self.sin(x, l),
+            Operation::Modulo(l, r)   => self.modulo(x, l, r),
+            Operation::Exp(l)         => self.exp(x, l),
+            Operation::Identity(l)    => self.identity(x, l),
             _ => panic!("Unsupported operation"),
         }
     }
 
+    /// Read a variable or constant
     pub fn get_base_op_value(&self, x: &[Value; N_INPUTS], op: &BaseOp) -> Value {
         match op {
             BaseOp::Variable(i, _) => x[*i],
-            BaseOp::Constant(v) => *v,
+            BaseOp::Constant(v)    => *v,
         }
     }
 }
+
 
 #[cfg(test)]
 mod tests {
