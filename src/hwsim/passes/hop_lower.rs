@@ -77,7 +77,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
                 stage::StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::ACCUMULATE(fold_op)])
                 }],
-            num_simd_lanes: self.simd_map.get(&accum.input[0]).unwrap_or(&1).clone(),
+            num_simd_lanes: self.simd_map.get(&accum.inputs[0]).unwrap_or(&1).clone(),
             num_register_sets: function.n_inputs,
             num_vector_input_ports: function.n_inputs - 1,
             num_vector_outputs: 1,

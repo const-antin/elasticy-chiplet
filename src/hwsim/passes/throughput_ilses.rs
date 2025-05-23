@@ -152,7 +152,7 @@ impl NodeVisitor for ThroughputIsles {
     }
     fn visit_enumerate(&mut self, node: &Enumerate) { 
         assert!(node.inputs.len() == 1, "Enumerate only supports one input stream.");
-        node.output.iter().for_each(|o| self.equal_throughput_arcs.push((node.inputs[0], *o))); // TODO: I def have to refactor this into two discrete outputs
+        node.outputs.iter().for_each(|o| self.equal_throughput_arcs.push((node.inputs[0], *o))); // TODO: I def have to refactor this into two discrete outputs
     }
     fn visit_flatmap(&mut self, node: &FlatMap) { 
         node.in_stream.iter().for_each(|i| self.equal_throughput_arcs.push((*i, node.fn_send.unwrap())));
@@ -182,7 +182,7 @@ impl NodeVisitor for ThroughputIsles {
     fn default(&mut self, _node: &dyn Node) { return; }
     
     fn visit_accum(&mut self, node: &crate::hwsim::graph::nodes::Accum) {
-        node.input.iter().for_each(|i| self.less_throughput_arcs.push((node.output, *i)));
+        node.inputs.iter().for_each(|i| self.less_throughput_arcs.push((node.output, *i)));
     }
     
     fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) { 

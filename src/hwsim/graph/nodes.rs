@@ -12,7 +12,11 @@ pub type NodeID = usize;
 
 // Each node has its ID, ID's of cloned nodes are equal.
 macro_rules! impl_default_functions {
-    () => {
+    ($visit_method:ident) => {
+        fn accept(&self, visitor: &mut dyn NodeVisitor) {
+            visitor.$visit_method(self);
+        }
+
         fn as_any(&self) -> &dyn Any {
             self
         }
@@ -68,8 +72,6 @@ macro_rules! rewrite_optional_port {
     };
 }
 
-
-
 static GLOBAL_ID_GENERATOR: AtomicUsize = AtomicUsize::new(0);
 pub fn next_id() -> NodeID {
     GLOBAL_ID_GENERATOR.fetch_add(1, Ordering::SeqCst)
@@ -92,7 +94,7 @@ pub trait Node: Any + Debug {
 
 #[derive(Debug, Clone)]
 pub struct Accum {
-    pub input: Vec<EdgeID>,
+    pub inputs: Vec<EdgeID>,
     pub output: EdgeID,
     pub fold: TypelessFunction,
     pub init_accum: Vec<Value>,
@@ -101,20 +103,16 @@ pub struct Accum {
 }
 
 impl Accum {
-    pub fn new(input: Vec<EdgeID>, output: EdgeID, fold: TypelessFunction, init_accum: Vec<Value>, rank: usize) -> Self {
-        Self { input, output, fold, init_accum, rank, id: next_id() }
+    pub fn new(inputs: Vec<EdgeID>, output: EdgeID, fold: TypelessFunction, init_accum: Vec<Value>, rank: usize) -> Self {
+        Self { inputs, output, fold, init_accum, rank, id: next_id() }
     }
 }
 
 impl Node for Accum {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_accum(self);
-    }
+    impl_default_functions!(visit_accum);
         
     fn get_inputs(&self) -> Vec<EdgeID> {
-        self.input.clone()
+        self.inputs.clone()
     }
     
     fn get_outputs(&self) -> Vec<EdgeID> {
@@ -122,7 +120,7 @@ impl Node for Accum {
     }
     
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.input, old_source, new_sources)
+        rewrite_vec!(self.inputs, old_source, new_sources)
     }
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
@@ -144,12 +142,8 @@ impl Broadcast {
 }
 
 impl Node for Broadcast {
-    impl_default_functions!();
+    impl_default_functions!(visit_broadcast);
 
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_broadcast(self);
-    }
-        
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
     }
@@ -204,11 +198,7 @@ impl Bufferize {
 }
 
 impl Node for Bufferize {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_bufferize(self);
-    }
+    impl_default_functions!(visit_bufferize);
     
     fn get_inputs(&self) -> Vec<EdgeID> {
         self.data_inputs.iter().cloned().chain(self.token_requests.iter().cloned()).collect()
@@ -248,11 +238,7 @@ impl Concatenate {
 }
 
 impl Node for Concatenate {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_concatenate(self);
-    }
+    impl_default_functions!(visit_concatenate);
     
     fn get_inputs(&self) -> Vec<EdgeID> {
         self.inputs.clone()
@@ -274,30 +260,26 @@ impl Node for Concatenate {
 #[derive(Debug, Clone)]
 pub struct Enumerate {
     pub inputs: Vec<EdgeID>,
-    pub output: Vec<EdgeID>,
+    pub outputs: Vec<EdgeID>,
     pub size: usize,
     pub id: usize,
 }
 
 impl Enumerate {
     pub fn new(inputs: Vec<EdgeID>, output: EdgeID, size: usize) -> Self {
-        Self { inputs, output: vec![output], size, id: next_id()  }
+        Self { inputs, outputs: vec![output], size, id: next_id()  }
     }
 }
 
 impl Node for Enumerate {
-    impl_default_functions!();
+    impl_default_functions!(visit_enumerate);
 
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_enumerate(self);
-    }
-    
     fn get_inputs(&self) -> Vec<EdgeID> {
         self.inputs.clone()
     }
     
     fn get_outputs(&self) -> Vec<EdgeID> {
-        self.output.clone()
+        self.outputs.clone()
     }
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
@@ -306,7 +288,7 @@ impl Node for Enumerate {
     }
     
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        let b = rewrite_vec!(self.output, old_target, new_targets);
+        let b = rewrite_vec!(self.outputs, old_target, new_targets);
         b
     }
 
@@ -335,11 +317,7 @@ impl FlatMap {
 }
 
 impl Node for FlatMap {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_flatmap(self);
-    }
+    impl_default_functions!(visit_flatmap);
         
     fn get_inputs(&self) -> Vec<EdgeID> {
         let mut vec = Vec::new();
@@ -386,12 +364,8 @@ impl Flatten {
 }
 
 impl Node for Flatten {
-    impl_default_functions!();
+    impl_default_functions!(visit_flatten);
 
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_flatten(self);
-    }
-    
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
     }
@@ -425,11 +399,7 @@ impl FnBlock {
 }
 
 impl Node for FnBlock {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_fnblock(self);
-    }
+    impl_default_functions!(visit_fnblock);
         
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
@@ -464,11 +434,7 @@ impl Filter {
 
 impl Node for Filter {
 
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_filter(self);
-    }
+    impl_default_functions!(visit_filter);
         
     fn get_inputs(&self) -> Vec<EdgeID> {
         self.inputs.clone()
@@ -506,11 +472,7 @@ impl Map {
 }
 
 impl Node for Map {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_map(self);
-    }
+    impl_default_functions!(visit_map);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
         self.inputs.clone()
@@ -546,11 +508,7 @@ impl Parallelize {
 }
 
 impl Node for Parallelize {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_parallelize(self);
-    }
+    impl_default_functions!(visit_parallelize);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
@@ -585,11 +543,7 @@ impl Partition {
 }
 
 impl Node for Partition {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_partition(self);
-    }
+    impl_default_functions!(visit_partition);
     
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input, self.sel]
@@ -624,11 +578,7 @@ impl Promote {
 }
 
 impl Node for Promote {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_promote(self);
-    }
+    impl_default_functions!(visit_promote);
     
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
@@ -663,11 +613,7 @@ impl Reassemble {
 }
 
 impl Node for Reassemble {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_reassemble(self);
-    }
+    impl_default_functions!(visit_reassemble);
     
     fn get_inputs(&self) -> Vec<EdgeID> {
         self.inputs.clone()
@@ -702,12 +648,8 @@ impl Repeat {
 }
 
 impl Node for Repeat {
-    impl_default_functions!();
+    impl_default_functions!(visit_repeat);
 
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_repeat(self);
-    }
-    
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input, self.count]
     }
@@ -743,12 +685,8 @@ impl RepeatRef {
 }
 
 impl Node for RepeatRef {
-    impl_default_functions!();
+    impl_default_functions!(visit_repeat_ref);
 
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_repeat_ref(self);
-    }
-    
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input, self.count]
     }
@@ -783,11 +721,7 @@ impl RepeatStatic {
 }
 
 impl Node for RepeatStatic {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_repeat_static(self);
-    }
+    impl_default_functions!(visit_repeat_static);
     
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
@@ -824,12 +758,8 @@ impl Reshape {
 }
 
 impl Node for Reshape {
-    impl_default_functions!();
+    impl_default_functions!(visit_reshape);
 
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_reshape(self);
-    }
-   
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
     }
@@ -864,11 +794,7 @@ impl Scan {
 }
 
 impl Node for Scan {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_scan(self);
-    }
+    impl_default_functions!(visit_scan);
    
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
@@ -901,11 +827,7 @@ impl Streamify {
 }
 
 impl Node for Streamify {
-    impl_default_functions!();
-
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_streamify(self);
-    }
+    impl_default_functions!(visit_streamify);
     
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
@@ -939,12 +861,8 @@ impl Unzip {
 }
 
 impl Node for Unzip {
-    impl_default_functions!();
+    impl_default_functions!(visit_unzip);
 
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_unzip(self);
-    }
-        
     fn get_inputs(&self) -> Vec<EdgeID> {
         self.input.clone()
     }
@@ -979,12 +897,8 @@ impl Zip {
 }
 
 impl Node for Zip {
-    impl_default_functions!();
+    impl_default_functions!(visit_zip);
 
-    fn accept(&self, visitor: &mut dyn NodeVisitor) {
-        visitor.visit_zip(self);
-    }
-   
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input1, self.input2]
     }

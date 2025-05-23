@@ -101,8 +101,8 @@ impl EliminateZips {
                     enumerate.inputs.remove(0);
 
                     // Add index output to 
-                    index_outputs.push(enumerate.output[0]);
-                    queue.push(input_channel_to_node.get(&enumerate.output[0]).unwrap().clone());
+                    index_outputs.push(enumerate.outputs[0]);
+                    queue.push(input_channel_to_node.get(&enumerate.outputs[0]).unwrap().clone());
                 } else {
                     // We're at the end of the chain.
                     node.rewrite_source(*index_outputs.last().unwrap(), index_outputs.clone());
@@ -121,7 +121,7 @@ impl NodeVisitor for EliminateZips {
     fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
         // We currently only support enumerating a singular Value.
         // No hierarchical constructs like Zip(Enumerate(xy)) are supported yet.
-        let old_output = node.output[0];
+        let old_output = node.outputs[0];
         let new_ids = vec![ChannelID::new(), ChannelID::new()];
 
         self.id_map.insert(old_output, new_ids);
