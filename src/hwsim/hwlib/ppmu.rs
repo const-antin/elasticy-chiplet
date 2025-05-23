@@ -665,7 +665,7 @@ impl VPMU {
             self.ppmu.rt_data.data_out.iter()
                 .chunks(PMU_TO_PCU_BW).into_iter().enumerate().for_each(|(j, d)| {
                     let collected = d.cloned().collect::<Vec<_>>();
-                    if self.ppmu.ppmu_id == Some(26) || self.ppmu.ppmu_id == Some(25) {
+                    if self.ppmu.ppmu_id == Some(26) {
                         println!("Sending data {:?} pmu {:?}", collected, self.ppmu.ppmu_id);
                     }
                     route_message!(self, ScalarVec {data: collected}, 
