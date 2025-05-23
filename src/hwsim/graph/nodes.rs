@@ -81,7 +81,6 @@ pub trait Node: Any + Debug {
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn get_inputs(&self) -> Vec<EdgeID>;
     fn get_outputs(&self) -> Vec<EdgeID>;
-    fn get_rank(&self) -> usize { 0 }
     fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) -> bool{
         todo!("Node {:?} does not support source rewrite", self);
     }
@@ -231,10 +230,6 @@ impl Node for Bufferize {
             rewrite_vec!(self.data_outputs, old_target, new_targets),
             rewrite_vec!(self.token_outputs, old_target, new_targets),
         ].iter().any(|f| *f)
-    }
-
-    fn get_rank(&self) -> usize {
-        self.rank
     }
 }
 
