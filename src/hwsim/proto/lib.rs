@@ -1,4 +1,4 @@
-use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc}};
+use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc, RepeatStaticFn}};
 use std::{collections::HashMap, fs};
     // , fs, hash::Hash};
 
@@ -399,6 +399,18 @@ fn build_op_type_ab(
             match map.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
                 ElemElemFn::Concat(concat) => {
                     build_concat(&concat, id, map.node_id, channel_map)
+                },
+                ElemElemFn::RepeatStatic(r@ RepeatStaticFn { expand_rank: 1, expand_size }) => {
+                     let input_channel = channel_map.get(&(map.node_id, None)).unwrap();
+                    let output_channel = channel_map.get(&(id, None)).unwrap();
+
+                    Box::new(
+                        RepeatStatic::new(
+                            input_channel.clone(), 
+                            *expand_size as usize,
+                            output_channel.clone(),
+                        )
+                    )
                 },
                 _ => build_map(&map, type_input_a, type_input_b, id, channel_map)
             }
@@ -1035,6 +1047,37 @@ mod test {
         let initialized = program_builder.initialize(Default::default()).unwrap();
         initialized.run(Default::default());
     }
+
+    #[test]
+    fn tmp () {
+        let input = &1;
+        let file_path = format!("res/gpt_2_testsuite/Input_{}.npy", *input);
+
+        // Open the file
+        let mut file = std::fs::File::open(file_path.clone()).unwrap_or_else(|e| {
+            panic!("Failed to open file {} due to {e}", file_path);
+        });
+
+        // Read the data and shape of the `.npy` file
+        let file_data = npyz::NpyFile::new(&mut file).unwrap();
+        let shape_vec = file_data
+            .shape()
+            .iter()
+            .map(|x| *x as usize)
+            .collect::<Vec<usize>>();
+        let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
+
+        let vec_data: Vec<f32> = file_data.into_vec().unwrap();
+        let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
+
+        println!("Rank of Stream {input}: {}", array.ndim() + 1);
+
+        let iter = tensor_to_step(array.into_owned().view(), format!("{}", input.clone()));
+        for item in iter {
+            println!("{:?}", item);
+        }
+    }
+
 }
 
 #[pyfunction]
@@ -1061,7 +1104,10 @@ fn run_graph(py: Python, proto: String, config: SimConfig) -> Option<u64> {
     cycles
 }
  */
+    
+
 }
+
 
 #[pymodule]
 fn hwsim(m: &Bound<'_, PyModule>) -> PyResult<()> {
