@@ -2,13 +2,22 @@
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::iter;
+
+    use crate::hwsim::hwlib::pcu::{new_pcu, HwConfig, RtConfig};
+    use crate::hwsim::hwlib::stage::{StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
+    use crate::hwsim::proto::lib::tensor_to_step;
     use crate::hwsim::scalar::Scalar;
     use crate::hwsim::types::ScalarVec;
     use crate::hwsim::hwlib::pmu_utils::config::MEMORY_SIZE;
     use crate::hwsim::hwlib::ppmu::{VPMU, PPMUHwConfig, VPMURtConfig};
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
+    use dam::channel::{Receiver, Sender};
     use dam::simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions};
+    use dam::utility_contexts::{ConsumerContext, GeneratorContext, PrinterContext};
+    use ndarray::{IntoDimension, IxDynImpl};
 
     fn default_hw_config() -> PPMUHwConfig {
         PPMUHwConfig { repeat_count: 1 }
@@ -438,4 +447,193 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_4x4_with_repeat_static() {
+        let file_path = format!("res/gpt_2_testsuite/Input_1.npy");
+
+        // Open the file
+        let mut file = std::fs::File::open(file_path.clone()).unwrap_or_else(|e| {
+            panic!("Failed to open file {} due to {e}", file_path);
+        });
+
+        // Read the data and shape of the `.npy` file
+        let file_data = npyz::NpyFile::new(&mut file).unwrap();
+        let shape_vec = file_data
+            .shape()
+            .iter()
+            .map(|x| *x as usize)
+            .collect::<Vec<usize>>();
+        let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
+
+        let vec_data: Vec<f32> = file_data.into_vec().unwrap();
+        let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
+        
+        let mut pgb = ProgramBuilder::default();
+
+        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
+
+        let mut data_in_snd = vec![];
+        let mut data_out_rcv = vec![];
+        let mut token_out_rcv = vec![];
+        let mut token_in_snd = vec![];
+
+        for row in 0..4 {
+            let row_components = std::mem::take(&mut vpmu_grid[row]);
+            for elem in row_components {
+                if let Some(mut vpmu) = elem {
+                    // Set runtime I/O
+
+                    let (data_send_to_pcu, data_input_from_pcu) = pgb.unbounded();
+                    let (token_output_snd, token_output_rcv) = pgb.unbounded();
+                    let (token_input_snd, token_input_rcv) = pgb.unbounded();
+                    let (data_output_to_pcu_snd, data_output_to_pcu_rcv) = pgb.unbounded();
+
+                    vpmu.rt_data.data_input_from_pcu = vec![data_input_from_pcu];
+                    data_in_snd.push(data_send_to_pcu);
+                    vpmu.rt_data.data_output_to_pcu = vec![data_output_to_pcu_snd];
+                    data_out_rcv.push(data_output_to_pcu_rcv);
+                    vpmu.rt_data.token_output = vec![Some(token_output_snd)];
+                    token_out_rcv.push(token_output_rcv);
+                    vpmu.rt_data.token_input = vec![token_input_rcv];
+                    token_in_snd.push(token_input_snd);
+
+                    // Attach VPMU to I/O
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|snd| snd.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|s| s.as_ref()).for_each(|s| s.attach_sender(&vpmu));
+
+                    // Custom configuration per VPMU
+                    vpmu.total_num_read_channels = 16;
+                    vpmu.ppmu.hw_config = default_hw_config();
+                    vpmu.rt_config = default_rt_config(1);
+
+                    // Generator and Checker
+                    pgb.add_child(vpmu);
+                }
+            }
+        }
+
+        let gen0 = GeneratorContext::new(|| tensor_to_step(array.into_owned().view(), format!("1")), data_in_snd.remove(0));
+        pgb.add_child(gen0);
+        data_in_snd.into_iter().for_each(|snd| {
+            pgb.add_child(GeneratorContext::new(|| std::iter::empty(), snd))
+        });
+
+        let hw_config = HwConfig {
+            stage_configs: vec![StageHwConfig {
+                supported_ops: HashSet::from([StageHwOp::REPEAT_STATIC]),
+            }],
+            num_simd_lanes: 1,
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: 1,
+        };
+        let rt_config = RtConfig {
+            stage_configs: vec![StageRtConfig {
+                op: StageRtOp::REPEAT_STATIC { input: 0, output: 0, count: 1 }
+            }],
+            dequeue_from_inputs: HashSet::from([0]),
+            enqueue_to_outputs: HashSet::from([0]),
+        };
+        new_pcu(&mut pgb, vec![token_out_rcv.remove(0)], vec![token_in_snd.remove(0)], hw_config, rt_config, 0);
+
+        token_in_snd.into_iter().for_each(|snd| {
+            pgb.add_child(GeneratorContext::new(|| std::iter::empty(), snd))
+        });
+        token_out_rcv.into_iter().for_each(|rcv| {
+            pgb.add_child(ConsumerContext::new(rcv))
+        });
+
+        data_out_rcv.into_iter().for_each(|rcv| {
+            pgb.add_child(PrinterContext::new(rcv))
+        });
+
+        let _executed = pgb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+
+    }
+    
+      #[test]
+    fn test_4x4_with_transpose() {
+        let file_path = format!("res/gpt_2_testsuite/Input_1.npy");
+
+        // Open the file
+        let mut file = std::fs::File::open(file_path.clone()).unwrap_or_else(|e| {
+            panic!("Failed to open file {} due to {e}", file_path);
+        });
+
+        // Read the data and shape of the `.npy` file
+        let file_data = npyz::NpyFile::new(&mut file).unwrap();
+        let shape_vec = file_data
+            .shape()
+            .iter()
+            .map(|x| *x as usize)
+            .collect::<Vec<usize>>();
+        let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
+
+        let vec_data: Vec<f32> = file_data.into_vec().unwrap();
+        let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
+        
+        let mut pgb = ProgramBuilder::default();
+
+        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
+
+        let mut data_in_snd = vec![];
+        let mut data_out_rcv = vec![];
+
+        for row in 0..4 {
+            let row_components = std::mem::take(&mut vpmu_grid[row]);
+            for elem in row_components {
+                if let Some(mut vpmu) = elem {
+                    // Set runtime I/O
+
+                    let (data_send_to_pcu, data_input_from_pcu) = pgb.unbounded();
+                    let (data_output_to_pcu_snd, data_output_to_pcu_rcv) = pgb.unbounded();
+                    let (token_input_snd, token_input_rcv) = pgb.unbounded();
+
+                    vpmu.rt_data.data_input_from_pcu = vec![data_input_from_pcu];
+                    data_in_snd.push(data_send_to_pcu);
+                    vpmu.rt_data.data_output_to_pcu = vec![data_output_to_pcu_snd];
+                    data_out_rcv.push(data_output_to_pcu_rcv);
+                    vpmu.rt_data.token_output = vec![Some(token_input_snd)];
+                    vpmu.rt_data.token_input = vec![token_input_rcv];
+                    vpmu.permute = vec![1, 0];
+                    vpmu.rt_config.stop_token = 2;
+
+                    // Attach VPMU to I/O
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|snd| snd.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|s| s.as_ref()).for_each(|s| s.attach_sender(&vpmu));
+
+                    // Custom configuration per VPMU
+                    vpmu.total_num_read_channels = 16;
+                    vpmu.ppmu.hw_config = default_hw_config();
+                    vpmu.rt_config = default_rt_config(1);
+
+                    // Generator and Checker
+                    pgb.add_child(vpmu);
+                }
+            }
+        }
+
+        let gen0 = GeneratorContext::new(|| tensor_to_step(array.into_owned().view(), format!("1")), data_in_snd.remove(0));
+        pgb.add_child(gen0);
+        data_in_snd.into_iter().for_each(|snd| {
+            pgb.add_child(GeneratorContext::new(|| std::iter::empty(), snd))
+        });
+
+        data_out_rcv.into_iter().for_each(|rcv| {
+            pgb.add_child(PrinterContext::new(rcv))
+        });
+
+        let _executed = pgb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+
+    }
 }

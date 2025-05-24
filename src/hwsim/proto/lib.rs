@@ -1,8 +1,8 @@
-use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc, RepeatStaticFn}};
+use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc, RepeatStaticFn}};
 use std::{collections::HashMap, fs};
     // , fs, hash::Hash};
 
-use ndarray::{IntoDimension, IxDynImpl};
+use ndarray::{ArrayViewD, IntoDimension, IxDynImpl};
 use prost::Message;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -400,7 +400,7 @@ fn build_op_type_ab(
                 ElemElemFn::Concat(concat) => {
                     build_concat(&concat, id, map.node_id, channel_map)
                 },
-                ElemElemFn::RepeatStatic(r@ RepeatStaticFn { expand_rank: 1, expand_size }) => {
+                ElemElemFn::RepeatStatic(r@ RepeatStaticFn { expand_rank: 1, expand_size }) => { // I don't think we can always do this.
                      let input_channel = channel_map.get(&(map.node_id, None)).unwrap();
                     let output_channel = channel_map.get(&(id, None)).unwrap();
 
@@ -857,6 +857,57 @@ fn build_reassemble(
     ) */
 }
 
+pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<Item = ScalarVec>> {
+    // 1) figure out how many real values there are
+    let total = array.len();
+    // 2) our two mutable counters
+    let mut seen = 0;
+    let mut next_pct = 1;
+
+    // 3) exactly the same recursive logic you had, pulled into a nested fn
+    fn inner(a: ArrayViewD<f32>) -> Box<dyn Iterator<Item = ScalarVec>> {
+        let dim = a.ndim();
+        if dim == 1 {
+            return Box::new(
+                a.iter()
+                    .map(|&v| ScalarVec { data: vec![Scalar::FP32(v)] })
+                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+            );
+        }
+        let mut it: Box<dyn Iterator<Item = ScalarVec>> = Box::new(std::iter::empty());
+        for sub in a.axis_iter(ndarray::Axis(0)) {
+            it = Box::new(it.chain(inner(sub)));
+        }
+        Box::new(
+            it.chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(
+                dim.try_into().unwrap(),
+            )] }))
+        )
+    }
+
+    // 4) build the raw iterator…
+    let raw = inner(array);
+    // 5) …then wrap it in a `.map` that prints progress whenever you cross each % point
+    let with_progress = raw.map(move |item| {
+        // detect a real data‐value (not a stop token)
+        if let [Scalar::FP32(_)] = &item.data[..] {
+            seen += 1;
+            let pct = seen * 100 / total;
+            if pct >= next_pct {
+                println!("Iterator {}, Progress: {}%", idx, pct);
+                next_pct = pct + 1;
+            }
+        }
+        item
+    });
+
+    // 6) return it
+    Box::new(with_progress)
+}
+
+
 #[cfg(test)]
 mod test {
     use std::{collections::{HashMap, VecDeque}, fs, sync::atomic::AtomicUsize};
@@ -867,60 +918,9 @@ mod test {
     use prost::Message;
     use pyo3::{pyfunction, pymodule, types::{PyModule, PyModuleMethods}, wrap_pyfunction, Bound, PyResult, Python};
 
-    use crate::{hwsim::{passes::run_all_passes, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::StepGraph};
+    use crate::{hwsim::{passes::run_all_passes, proto::lib::tensor_to_step, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::StepGraph};
 
     use super::{build_from_proto, ChannelMap, SimConfig};
-
-    fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<Item = ScalarVec>> {
-        // 1) figure out how many real values there are
-        let total = array.len();
-        // 2) our two mutable counters
-        let mut seen = 0;
-        let mut next_pct = 1;
-    
-        // 3) exactly the same recursive logic you had, pulled into a nested fn
-        fn inner(a: ArrayViewD<f32>) -> Box<dyn Iterator<Item = ScalarVec>> {
-            let dim = a.ndim();
-            if dim == 1 {
-                return Box::new(
-                    a.iter()
-                     .map(|&v| ScalarVec { data: vec![Scalar::FP32(v)] })
-                     .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                     .collect::<Vec<_>>()
-                     .into_iter()
-                );
-            }
-            let mut it: Box<dyn Iterator<Item = ScalarVec>> = Box::new(std::iter::empty());
-            for sub in a.axis_iter(ndarray::Axis(0)) {
-                it = Box::new(it.chain(inner(sub)));
-            }
-            Box::new(
-                it.chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(
-                    dim.try_into().unwrap(),
-                )] }))
-            )
-        }
-    
-        // 4) build the raw iterator…
-        let raw = inner(array);
-        // 5) …then wrap it in a `.map` that prints progress whenever you cross each % point
-        let with_progress = raw.map(move |item| {
-            // detect a real data‐value (not a stop token)
-            if let [Scalar::FP32(_)] = &item.data[..] {
-                seen += 1;
-                let pct = seen * 100 / total;
-                if pct >= next_pct {
-                    println!("Iterator {}, Progress: {}%", idx, pct);
-                    next_pct = pct + 1;
-                }
-            }
-            item
-        });
-    
-        // 6) return it
-        Box::new(with_progress)
-    }
-    
 
     #[test]
     fn test_parse_proto() {
