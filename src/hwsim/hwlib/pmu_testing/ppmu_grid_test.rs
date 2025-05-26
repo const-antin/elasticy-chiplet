@@ -447,8 +447,31 @@ mod tests {
         );
     }
 
+    fn array_to_scalarvec_with_stoptokens<S, D>(array: &ndarray::ArrayBase<S, D>) -> Vec<ScalarVec>
+    where
+        S: ndarray::Data<Elem = f32>,
+        D: ndarray::Dimension,
+        [usize; 2]: ndarray::NdIndex<D>,
+    {
+        let shape = array.shape();
+        let (rows, cols) = (shape[0], shape[1]);
+        let mut result = Vec::new();
+
+        for y in 0..rows {
+            for x in 0..cols {
+                let val = array.get([y, x]).copied().unwrap();
+                result.push(ScalarVec { data: vec![Scalar::FP32(val)] });
+            }
+            result.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
+        }
+        result.push(ScalarVec { data: vec![Scalar::StopToken(2)] });
+
+        result.push(ScalarVec { data: vec![Scalar::End] });
+        result
+    }
+
     #[test]
-    fn test_4x4_with_repeat_static() {
+    fn test_repeat_static() {
         let file_path = format!("res/gpt_2_testsuite/Input_1.npy");
 
         // Open the file
@@ -464,20 +487,26 @@ mod tests {
             .map(|x| *x as usize)
             .collect::<Vec<usize>>();
         let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
+        println!("Shape: {:?}", shape);
 
         let vec_data: Vec<f32> = file_data.into_vec().unwrap();
         let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
+        println!("Array: {:?}", array);
+        println!("Array shape: {:?}", array.shape());
+
+        let data = array_to_scalarvec_with_stoptokens(&array);
         
         let mut pgb = ProgramBuilder::default();
 
-        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
+        let mut vpmu_grid = create_vpmu_grid(20, &mut pgb);
 
         let mut data_in_snd = vec![];
         let mut data_out_rcv = vec![];
         let mut token_out_rcv = vec![];
         let mut token_in_snd = vec![];
+        let mut idx = 0;
 
-        for row in 0..4 {
+        for row in 0..20 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
                 if let Some(mut vpmu) = elem {
@@ -504,9 +533,12 @@ mod tests {
                     vpmu.rt_data.token_output.iter().filter_map(|s| s.as_ref()).for_each(|s| s.attach_sender(&vpmu));
 
                     // Custom configuration per VPMU
-                    vpmu.total_num_read_channels = 16;
+                    vpmu.total_num_read_channels = 200;
                     vpmu.ppmu.hw_config = default_hw_config();
                     vpmu.rt_config = default_rt_config(1);
+
+                    vpmu.ppmu.ppmu_id = Some(idx);
+                    idx += 1;
 
                     // Generator and Checker
                     pgb.add_child(vpmu);
@@ -514,11 +546,18 @@ mod tests {
             }
         }
 
-        let gen0 = GeneratorContext::new(|| tensor_to_step(array.into_owned().view(), format!("1")), data_in_snd.remove(0));
-        pgb.add_child(gen0);
-        data_in_snd.into_iter().for_each(|snd| {
-            pgb.add_child(GeneratorContext::new(|| std::iter::empty(), snd))
-        });
+        for (i, snd) in data_in_snd.into_iter().enumerate() {
+            if i == 9 {
+                // Use your real data iterator here, e.g. `data.clone().into_iter()`
+                pgb.add_child(GeneratorContext::new(|| data.clone().into_iter(), snd));
+            } else {
+                // All others get just an End token
+                pgb.add_child(GeneratorContext::new(
+                    || std::iter::once(ScalarVec { data: vec![Scalar::End] }),
+                    snd,
+                ));
+            }
+        }
 
         let hw_config = HwConfig {
             stage_configs: vec![StageHwConfig {
@@ -557,7 +596,7 @@ mod tests {
     }
     
       #[test]
-    fn test_4x4_with_transpose() {
+    fn test_transpose() {
         let file_path = format!("res/gpt_2_testsuite/Input_1.npy");
 
         // Open the file

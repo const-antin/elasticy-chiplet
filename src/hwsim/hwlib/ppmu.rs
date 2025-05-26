@@ -18,7 +18,7 @@
 // permute might want to work on a per input basis rather than per pmu
 // repeat static not just expand
 
-use std::{cmp::max, collections::{HashMap, HashSet, VecDeque}, sync::{atomic::{AtomicUsize, Ordering}, Arc}};
+use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::{AtomicUsize, Ordering}};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TOKEN_INPUT_PORTS, PMU_TO_DRAM_BW, PMU_TO_PCU_BW};
@@ -135,6 +135,7 @@ pub struct VPMU {
     prev_frame_num_stores: Vec<usize>,
     store_to_dram: bool,
     num_repeats_for_repeat_static: Vec<usize>,
+    expand_rank: usize,
     prev_token: Vec<Scalar>,
     token_input_end: Vec<bool>,
 }
@@ -289,6 +290,7 @@ impl VPMU {
             num_repeats_for_repeat_static: vec![0; PMU_TOKEN_INPUT_PORTS],
             prev_token: vec![Scalar::Empty; PMU_TOKEN_INPUT_PORTS],
             token_input_end: vec![false; 0],
+            expand_rank: 0,
         };
 
         // attach senders and receivers of PPMU
@@ -404,6 +406,7 @@ impl VPMU {
     }
 
     fn queue_token_for_output(&mut self, token: Scalar, i: usize) {
+        println!("Saw token {:?} at pmu {} {}", token, self.x, self.y);
         self.ppmu.rt_data.output_channel = i;
         match token {
             Scalar::Ref(idx) => {
@@ -1101,19 +1104,19 @@ impl Context for VPMU {
         while clean_up_loops > 0 {
             clean_up_loops -= 1;
 
-            let mut did_work = false;
+            let mut _did_work = false;
 
-            did_work |= self.try_receive_data_to_load_from_pmu();
-            did_work |= self.try_send_to_pcu();
-            did_work |= self.try_accumulate_data();
-            did_work |= self.try_load_request_from_pmu();
-            did_work |= self.try_receive_data_from_pmu_to_store();
-            did_work |= self.try_deallocate();
-            did_work |= self.try_free_space_response();
-            did_work |= self.try_free_space_request();
-            did_work |= self.try_store_from_pcu();
-            did_work |= self.try_store_queued();
-            did_work |= self.try_load();
+            _did_work |= self.try_receive_data_to_load_from_pmu();
+            _did_work |= self.try_send_to_pcu();
+            _did_work |= self.try_accumulate_data();
+            _did_work |= self.try_load_request_from_pmu();
+            _did_work |= self.try_receive_data_from_pmu_to_store();
+            _did_work |= self.try_deallocate();
+            _did_work |= self.try_free_space_response();
+            _did_work |= self.try_free_space_request();
+            _did_work |= self.try_store_from_pcu();
+            _did_work |= self.try_store_queued();
+            _did_work |= self.try_load();
             
             self.time.incr_cycles(1);
 
