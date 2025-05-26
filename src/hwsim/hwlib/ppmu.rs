@@ -1003,7 +1003,7 @@ impl VPMU {
                 ret = true;
                 if let Ok(d_in) = r.dequeue(&self.time) {
 
-                    if self.ppmu.ppmu_id == Some(25) || self.ppmu.ppmu_id == Some(26) {
+                    if self.ppmu.ppmu_id == Some(9) || self.ppmu.ppmu_id == Some(26) {
                         println!("Received word {:?} from PCU at pmu {:?} at cycle {}", d_in, self.ppmu.ppmu_id, self.time.tick().time());
                     }
 
@@ -1039,7 +1039,7 @@ impl VPMU {
 
                     if self.should_store_stop(rank) {
                         if self.store_scalar(val.clone(), idx) {
-                            self.ppmu.rt_data.read_in_data.pop_front();
+                            // self.ppmu.rt_data.read_in_data.pop_front();
                             self.record_stop_dimension(rank, idx);
                             self.complete_frame(rank, idx);                        
                             self.stop_encountered(rank, idx);
