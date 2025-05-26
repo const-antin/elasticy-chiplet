@@ -570,12 +570,12 @@ mod tests {
         };
         let rt_config = RtConfig {
             stage_configs: vec![StageRtConfig {
-                op: StageRtOp::REPEAT_STATIC { input: 0, output: 0, count: 1 }
+                op: StageRtOp::REPEAT_STATIC { input: 0, output: 0, count: 2 }
             }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
         };
-        new_pcu(&mut pgb, vec![token_out_rcv.remove(0)], vec![token_in_snd.remove(0)], hw_config, rt_config, 0);
+        new_pcu(&mut pgb, vec![token_out_rcv.remove(9)], vec![token_in_snd.remove(9)], hw_config, rt_config, 0);
 
         token_in_snd.into_iter().for_each(|snd| {
             pgb.add_child(GeneratorContext::new(|| std::iter::empty(), snd))
@@ -585,7 +585,7 @@ mod tests {
         });
 
         data_out_rcv.into_iter().for_each(|rcv| {
-            pgb.add_child(PrinterContext::new(rcv))
+            pgb.add_child(ConsumerContext::new(rcv))
         });
 
         let _executed = pgb
@@ -623,6 +623,8 @@ mod tests {
         let mut data_in_snd = vec![];
         let mut data_out_rcv = vec![];
 
+        let mut idx = 0;
+
         for row in 0..4 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
@@ -653,17 +655,34 @@ mod tests {
                     vpmu.ppmu.hw_config = default_hw_config();
                     vpmu.rt_config = default_rt_config(1);
 
+                    vpmu.ppmu.ppmu_id = Some(idx);
+                    idx += 1;
+
                     // Generator and Checker
                     pgb.add_child(vpmu);
                 }
             }
         }
 
-        let gen0 = GeneratorContext::new(|| tensor_to_step(array.into_owned().view(), format!("1")), data_in_snd.remove(0));
-        pgb.add_child(gen0);
-        data_in_snd.into_iter().for_each(|snd| {
-            pgb.add_child(GeneratorContext::new(|| std::iter::empty(), snd))
-        });
+        // let gen0 = GeneratorContext::new(, data_in_snd.remove(0));
+        // pgb.add_child(gen0);
+        // data_in_snd.into_iter().for_each(|snd| {
+        //     pgb.add_child(GeneratorContext::new(|| std::iter::empty(), snd))
+        // });
+
+        for (i, snd) in data_in_snd.into_iter().enumerate() {
+            if i == 45 {
+                // Use your real data iterator here, e.g. `data.clone().into_iter()`
+                let array_clone = array.clone();
+                pgb.add_child(GeneratorContext::new(move || tensor_to_step(array_clone.clone().into_owned().view(), format!("1")), snd));
+            } else {
+                // All others get just an End token
+                pgb.add_child(GeneratorContext::new(
+                    || std::iter::once(ScalarVec { data: vec![Scalar::End] }),
+                    snd,
+                ));
+            }
+        }
 
         data_out_rcv.into_iter().for_each(|rcv| {
             pgb.add_child(PrinterContext::new(rcv))

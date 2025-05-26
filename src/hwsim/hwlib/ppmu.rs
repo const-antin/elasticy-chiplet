@@ -330,6 +330,7 @@ impl VPMU {
             return;
         }
 
+        println!("Emitting reference token at pmu {} {}", self.x, self.y);
         let storage_id: usize = PMU_REFERENCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // send out a token in the stop token = pmu rank
         route_message!(self, ScalarVec { data: vec![Scalar::Ref(storage_id)]}, self.rt_data.token_output[index].as_ref().unwrap(), 1, true);
@@ -659,16 +660,16 @@ impl VPMU {
         if !self.ppmu.rt_data.data_requested_in_flight && 
            !self.ppmu.rt_data.data_out.is_empty() && 
            (self.ppmu.rt_data.data_out.len() >= PMU_TO_PCU_BW || self.ppmu.rt_data.load_queue.is_empty()) {
-            if self.ppmu.ppmu_id == Some(119) {
-                println!("Sending data to pcu from pmu {:?} {:?}", self.ppmu.ppmu_id, self.ppmu.rt_data.data_out);
-            }
+            // if self.ppmu.ppmu_id == Some(9) {
+            //     println!("Sending data to pcu from pmu {:?} {:?}", self.ppmu.ppmu_id, self.ppmu.rt_data.data_out);
+            // }
             ret = true;
             
             // Send data in chunks of PMU_TO_PCU_BW
             self.ppmu.rt_data.data_out.iter()
                 .chunks(PMU_TO_PCU_BW).into_iter().enumerate().for_each(|(j, d)| {
                     let collected = d.cloned().collect::<Vec<_>>();
-                    if self.ppmu.ppmu_id == Some(26) {
+                    if self.ppmu.ppmu_id == Some(9) {
                         println!("Sending data {:?} pmu {:?}", collected, self.ppmu.ppmu_id);
                     }
                     route_message!(self, ScalarVec {data: collected}, 
