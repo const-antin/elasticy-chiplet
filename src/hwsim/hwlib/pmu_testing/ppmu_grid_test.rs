@@ -549,7 +549,8 @@ mod tests {
         for (i, snd) in data_in_snd.into_iter().enumerate() {
             if i == 9 {
                 // Use your real data iterator here, e.g. `data.clone().into_iter()`
-                pgb.add_child(GeneratorContext::new(|| data.clone().into_iter(), snd));
+                let array_clone = array.clone();
+                pgb.add_child(GeneratorContext::new(move || tensor_to_step(array_clone.clone().into_owned().view(), format!("1")), snd));
             } else {
                 // All others get just an End token
                 pgb.add_child(GeneratorContext::new(

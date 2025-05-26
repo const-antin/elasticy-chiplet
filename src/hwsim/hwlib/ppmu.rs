@@ -1039,16 +1039,17 @@ impl VPMU {
 
                     if self.should_store_stop(rank) {
                         if self.store_scalar(val.clone(), idx) {
+                            self.ppmu.rt_data.read_in_data.pop_front();
                             self.record_stop_dimension(rank, idx);
+                            self.complete_frame(rank, idx);                        
+                            self.stop_encountered(rank, idx);
                         }
                     } else {
                         self.ppmu.rt_data.read_in_data.pop_front();
                         self.record_stop_dimension(rank, idx);
+                        self.complete_frame(rank, idx);                        
+                        self.stop_encountered(rank, idx);
                     }
-
-                    self.complete_frame(rank, idx);                        
-
-                    self.stop_encountered(rank, idx);
                 }
 
                 Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
