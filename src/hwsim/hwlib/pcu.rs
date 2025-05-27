@@ -715,9 +715,9 @@ impl StageCompute {
                         self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), in_data.clone())).unwrap();
                         self.time.incr_cycles(1);                        
                     }
-                    let stop = ScalarVec::new(vec![Scalar::StopToken(1)]);
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), stop)).unwrap();
-                    self.time.incr_cycles(1);
+                    // let stop = ScalarVec::new(vec![Scalar::StopToken(1)]);
+                    // self.data_out.get(&output).unwrap()".enqueue(&self.time, ChannelElement::new(self.time.tick(), stop)).unwrap();
+                    // self.time.incr_cycles(1);"
                 },
                 Scalar::StopToken(r1) => {
                     let data = PCUData{data: vec![Scalar::StopToken(r1 + 1)]};

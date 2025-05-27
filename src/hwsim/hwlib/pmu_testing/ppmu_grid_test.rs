@@ -533,7 +533,7 @@ mod tests {
                     vpmu.rt_data.token_output.iter().filter_map(|s| s.as_ref()).for_each(|s| s.attach_sender(&vpmu));
 
                     // Custom configuration per VPMU
-                    vpmu.total_num_read_channels = 200;
+                    vpmu.total_num_read_channels = 400;
                     vpmu.ppmu.hw_config = default_hw_config();
                     vpmu.rt_config = default_rt_config(1);
 
@@ -614,19 +614,23 @@ mod tests {
             .collect::<Vec<usize>>();
         let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
 
+        println!("Shape: {:?}", shape);
+
         let vec_data: Vec<f32> = file_data.into_vec().unwrap();
         let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
+        println!("Array: {:?}", array);
+        println!("Array shape: {:?}", array.shape());
         
         let mut pgb = ProgramBuilder::default();
 
-        let mut vpmu_grid = create_vpmu_grid(4, &mut pgb);
+        let mut vpmu_grid = create_vpmu_grid(20, &mut pgb);
 
         let mut data_in_snd = vec![];
         let mut data_out_rcv = vec![];
 
         let mut idx = 0;
 
-        for row in 0..4 {
+        for row in 0..20 {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
                 if let Some(mut vpmu) = elem {
@@ -652,9 +656,9 @@ mod tests {
                     vpmu.rt_data.token_output.iter().filter_map(|s| s.as_ref()).for_each(|s| s.attach_sender(&vpmu));
 
                     // Custom configuration per VPMU
-                    vpmu.total_num_read_channels = 16;
+                    vpmu.total_num_read_channels = 400;
                     vpmu.ppmu.hw_config = default_hw_config();
-                    vpmu.rt_config = default_rt_config(1);
+                    // vpmu.rt_config = default_rt_config(1);
 
                     vpmu.ppmu.ppmu_id = Some(idx);
                     idx += 1;
@@ -686,7 +690,7 @@ mod tests {
         }
 
         data_out_rcv.into_iter().for_each(|rcv| {
-            pgb.add_child(PrinterContext::new(rcv))
+            pgb.add_child(ConsumerContext::new(rcv))
         });
 
         let _executed = pgb
