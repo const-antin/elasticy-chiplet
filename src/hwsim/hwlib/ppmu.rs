@@ -639,6 +639,8 @@ impl VPMU {
                             }
                         } else {
                             self.ppmu.rt_data.data_out.push(d_in_data.data[self.rt_data.loc_in_frame + 2]);
+                            let loaded = d_in_data.data[self.rt_data.loc_in_frame + 2];
+                            println!("Loading {:?} from off chip", loaded);
                             self.rt_data.current_permute_index += 1;
                         }   
                     } else {
@@ -669,7 +671,7 @@ impl VPMU {
             self.ppmu.rt_data.data_out.iter()
                 .chunks(PMU_TO_PCU_BW).into_iter().enumerate().for_each(|(j, d)| {
                     let collected = d.cloned().collect::<Vec<_>>();
-                    if self.ppmu.ppmu_id == Some(45) {
+                    if self.ppmu.ppmu_id == Some(0) {
                         println!("Sending data {:?} pmu {:?}", collected, self.ppmu.ppmu_id);
                     }
                     route_message!(self, ScalarVec {data: collected}, 
@@ -724,11 +726,10 @@ impl VPMU {
                     route_message!(self, tar_x, tar_y, ScalarVec {data: vec![Scalar::Ref(tar_x), Scalar::Ref(tar_y), Scalar::Ref(frame as usize), Scalar::Ref(self.x), Scalar::Ref(self.y)]}, self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
                 }
             } else { // When we have to permute the data, the order it's loaded matters
-                println! ("Permute logic");
                 // 0) the *true* tensor shape
                 let channel_dims = &self.orig_dims[self.ppmu.rt_data.output_channel][0..self.orig_dims[self.ppmu.rt_data.output_channel].len() - 1];
-                println!("Channel dims: {:?}", channel_dims);
                 let total_elems  = channel_dims.iter().product::<usize>();
+                println!("Channel dims: {:?}, total_elems: {}, current_permute_index: {}", channel_dims, total_elems, self.rt_data.current_permute_index);
                 if self.rt_data.current_permute_index >= total_elems {
                     // done → reset
                     for dim in 0..channel_dims.len() {
@@ -767,16 +768,21 @@ impl VPMU {
 
                 println!("Before load queue access: {} {} {}", orig_flat, self.ppmu.rt_data.load_queue.len(), FRAME_SIZE);
                 let (tx, ty, frame_id) = self.ppmu.rt_data.load_queue[orig_flat / FRAME_SIZE];
-                let value = if tx == self.x && ty == self.y {
-                    let frame_ref = self.ppmu.rt_data.frame_storage.get_frame(frame_id as usize).unwrap();
-                    *frame_ref.retrieve(self.rt_data.loc_in_frame)
-                } else if frame_id == -1 {
+                let value = if frame_id == -1 {
                     if USE_RAMULATOR {
                         panic!("Hit using ramulator in permute");
                     } else { // simulating off chip very simply
                         // TODO: Not sure if this is correct
-                        self.ppmu.rt_data.off_chip_data[tx + self.rt_data.loc_in_frame] // loading from off chip
+                        let loaded = *self.ppmu.rt_data.off_chip_data.get(tx + self.rt_data.loc_in_frame).unwrap();
+                        println!("Loading {:?} from off chip at index: {}", loaded, tx + self.rt_data.loc_in_frame);
+                        loaded // loading from off chip
+                        // *self.ppmu.rt_data.off_chip_data.get(tx + self.rt_data.loc_in_frame).unwrap()
                     }       
+                } else if tx == self.x && ty == self.y {
+                    let frame_ref = self.ppmu.rt_data.frame_storage.get_frame(frame_id as usize).unwrap();
+                    let loaded = *frame_ref.retrieve(self.rt_data.loc_in_frame);
+                    println!("Loading {:?} from off chip at index: {}", loaded, tx + self.rt_data.loc_in_frame);
+                    loaded
                 } else {
                     // remote: fire off the request and return early
                     self.ppmu.rt_data.data_requested_in_flight = true;

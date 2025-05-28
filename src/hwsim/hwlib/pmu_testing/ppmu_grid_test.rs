@@ -493,8 +493,6 @@ mod tests {
         let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
         println!("Array: {:?}", array);
         println!("Array shape: {:?}", array.shape());
-
-        let data = array_to_scalarvec_with_stoptokens(&array);
         
         let mut pgb = ProgramBuilder::default();
 
@@ -596,7 +594,7 @@ mod tests {
 
     }
     
-      #[test]
+    #[test]
     fn test_transpose() {
         let file_path = format!("res/gpt_2_testsuite/Input_1.npy");
 
@@ -698,5 +696,102 @@ mod tests {
             .unwrap()
             .run(RunOptions::default());
 
+    }
+
+    #[test]
+    fn test_transpose_small() {
+        // Create a small synthetic 64x32 array instead of loading from file
+        let rows = 64;
+        let cols = 32;
+        let total_elements = rows * cols;
+        
+        // Generate synthetic data - simple sequential values for easy verification
+        let vec_data: Vec<f32> = (0..total_elements).map(|i| i as f32).collect();
+        let shape_vec = vec![rows, cols];
+        let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
+        
+        println!("Shape: {:?}", shape);
+        
+        let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
+        println!("Array shape: {:?}", array.shape());
+        println!("First few elements: {:?}", &array.as_slice().unwrap()[..10]);
+        
+        let mut pgb = ProgramBuilder::default();
+
+        // Use a smaller VPMU grid for the smaller data - 8x8 should be sufficient
+        let grid_size = 8;
+        let mut vpmu_grid = create_vpmu_grid(grid_size, &mut pgb);
+
+        let mut data_in_snd = vec![];
+        let mut data_out_rcv = vec![];
+
+        let mut idx = 0;
+
+        for row in 0..grid_size {
+            let row_components = std::mem::take(&mut vpmu_grid[row]);
+            for elem in row_components {
+                if let Some(mut vpmu) = elem {
+                    // Set runtime I/O
+
+                    let (data_send_to_pcu, data_input_from_pcu) = pgb.unbounded();
+                    let (data_output_to_pcu_snd, data_output_to_pcu_rcv) = pgb.unbounded();
+                    let (token_input_snd, token_input_rcv) = pgb.unbounded();
+
+                    vpmu.rt_data.data_input_from_pcu = vec![data_input_from_pcu];
+                    data_in_snd.push(data_send_to_pcu);
+                    vpmu.rt_data.data_output_to_pcu = vec![data_output_to_pcu_snd];
+                    data_out_rcv.push(data_output_to_pcu_rcv);
+                    vpmu.rt_data.token_output = vec![Some(token_input_snd)];
+                    vpmu.rt_data.token_input = vec![token_input_rcv];
+                    vpmu.permute = vec![1, 0]; // Transpose operation
+                    vpmu.rt_config.stop_token = 2;
+
+                    // Attach VPMU to I/O
+                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
+                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|snd| snd.attach_sender(&vpmu));
+                    vpmu.rt_data.token_input.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
+                    vpmu.rt_data.token_output.iter().filter_map(|s| s.as_ref()).for_each(|s| s.attach_sender(&vpmu));
+
+                    // Custom configuration per VPMU - adjusted for smaller data
+                    vpmu.total_num_read_channels = 64; // Match our data size
+                    vpmu.ppmu.hw_config = default_hw_config();
+
+                    vpmu.ppmu.ppmu_id = Some(idx);
+                    idx += 1;
+
+                    // Generator and Checker
+                    pgb.add_child(vpmu);
+                }
+            }
+        }
+
+        // Feed data to the first VPMU (index 0) instead of 45 since we have fewer VPMUs
+        for (i, snd) in data_in_snd.into_iter().enumerate() {
+            if i == 0 {
+                // Use the synthetic 64x32 data
+                let array_clone = array.clone();
+                pgb.add_child(GeneratorContext::new(
+                    move || tensor_to_step(array_clone.clone().into_owned().view(), format!("1")), 
+                    snd
+                ));
+            } else {
+                // All others get just an End token
+                pgb.add_child(GeneratorContext::new(
+                    || std::iter::once(ScalarVec { data: vec![Scalar::End] }),
+                    snd,
+                ));
+            }
+        }
+
+        data_out_rcv.into_iter().for_each(|rcv| {
+            pgb.add_child(ConsumerContext::new(rcv))
+        });
+
+        let _executed = pgb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+
+        println!("Transpose test completed successfully with 64x32 data");
     }
 }

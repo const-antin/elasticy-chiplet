@@ -883,7 +883,7 @@ pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<I
         Box::new(
             it.chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(
                 dim.try_into().unwrap(),
-            )] }))
+            )] })).chain(std::iter::once(ScalarVec { data: vec![Scalar::End] }))
         )
     }
 
