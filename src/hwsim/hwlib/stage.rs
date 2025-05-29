@@ -4,8 +4,6 @@ use num::pow::Pow;
 
 use crate::hwsim::scalar::Scalar;
 
-use super::pcu::PCUData;
-
 // This should maybe be moved to pcu.rs or to pipeline_stage.rs.
 // TODO: Change the names instead of supressing the warnings.
 #[allow(non_camel_case_types)]
@@ -103,7 +101,7 @@ pub enum StageRtOp {
         output: usize,
         split_dims: Vec<usize>,
         chunk_sizes: Vec<usize>,
-        elem: Option<PCUData>,
+        elem: Option<Scalar>,
     },
     REASSEMBLE {
         inputs: Vec<usize>,
@@ -129,7 +127,7 @@ pub enum StageRtOp {
         op: ALUOp,
         inputs: Vec<ALUInput>,
         output: usize,
-        init: Option<PCUData>,
+        init: Option<Scalar>,
         rank: usize,
     },
 }
@@ -244,16 +242,26 @@ impl ALUOp {
         }
     }
 
-    pub fn apply_simd(&self, values: Vec<Vec<Scalar>>) -> Result<Vec<Scalar>, ()> {
-        // Assert that all inner dimensions are equal: s
-        let inner_dim = values[0].len();
-        assert!(values.iter().all(|v| v.len() == inner_dim), "Inner dimensions of SIMD values are not equal (got {values:?}).");
+    /// Applies the ALU operation to a 2D tile of values.
+    /// `values` is a Vec of input tensors, each shaped as [rows][cols].
+    /// All input tensors must have the same shape.
+    pub fn apply_tiled(&self, values: Vec<Vec<Vec<Scalar>>>) -> Result<Vec<Vec<Scalar>>, ()> {
+        // Check that all input tensors have the same shape
+        let rows = values[0].len();
+        let cols = if rows > 0 { values[0][0].len() } else { 0 };
+        assert!(
+            values.iter().all(|v| v.len() == rows && v.iter().all(|row| row.len() == cols)),
+            "All input tiles must have the same shape (got {values:?})"
+        );
 
-        // Run apply for each element in the inner dimension:
-        let mut result = Vec::with_capacity(inner_dim);
-        for i in 0..inner_dim {
-            let element: Vec<_> = values.iter().map(|v| &v[i]).collect();
-            result.push(self.apply(&element)?);
+        let mut result = Vec::with_capacity(rows);
+        for r in 0..rows {
+            let mut row_result = Vec::with_capacity(cols);
+            for c in 0..cols {
+                let element: Vec<_> = values.iter().map(|v| &v[r][c]).collect();
+                row_result.push(self.apply(&element)?);
+            }
+            result.push(row_result);
         }
         Ok(result)
     }
@@ -282,7 +290,7 @@ impl ALUOp {
             (Self::EXP_FP32, &[Scalar::FP32(x)]) => Scalar::FP32(x.exp()),
             (Self::POW_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x.pow(*y)),
             (Self::COS_FP32, &[Scalar::FP32(x), _]) => Scalar::FP32((*x as f32).cos()),
-             (Self::NEGATE_FP32, &[Scalar::FP32(x), _]) => Scalar::FP32(-x),
+            (Self::NEGATE_FP32, &[Scalar::FP32(x), _]) => Scalar::FP32(-x),
             (Self::SIN_FP32, &[Scalar::FP32(x), _]) => Scalar::FP32((*x as f32).sin()),
             (Self::LEQ_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32((x <= y) as u32 as f32),
             (Self::MODULO_FP32, &[Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(x % y),
@@ -295,7 +303,7 @@ impl ALUOp {
                 return Err(());
             }
         };
-        return Ok(res);
+        Ok(res)
     }
 
     pub fn is_floating_point_op(&self) -> bool {

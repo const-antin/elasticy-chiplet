@@ -2,9 +2,8 @@
 // Note that running all tests at once doesn't pass because the atomic PMU_REFERENCE_COUNT doesn't reset between tests
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use crate::hwsim::scalar::Scalar;
-    use crate::hwsim::types::ScalarVec;
+    use crate::hwsim::types::{Data, Tile};
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
     use crate::hwsim::hwlib::ppmu::{VPMU, PPMUHwConfig, VPMURtConfig};
     use dam::simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions};
@@ -26,51 +25,47 @@ mod tests {
             // Generators
             let (gen_tx_a, gen_rx_a) = pgb.unbounded();
             let gen_a = create_generator(|| {
-                (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x * 10)] })
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(2)] }))
-                    .chain((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x * 10)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(2)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(3)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::End] }))
+                (0..10).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x * 10)]],
+                    if x == 9 {Some(2)} else {None}
+                )))
+                .chain((0..10).map(|x| Data::Tile(Tile::new( vec![vec![Scalar::I32(x * 10)]], 
+                    if x == 9 {Some(3)} else {None}
+                ))))
+                .chain(std::iter::once(Data::End))
             }, gen_tx_a);
 
             let (gen_tx_b, gen_rx_b) = pgb.unbounded();
             let gen_b = create_generator(|| {
-                (0..17).map(|x| ScalarVec { data: vec![Scalar::I32(x)] })
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(2)] }))
-                    .chain((0..17).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(2)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(3)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::End] }))
+                (0..=16).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x * 10)]],
+                    if x == 16 {Some(2)} else {None}
+                )))
+                .chain((0..=16).map(|x| Data::Tile(Tile::new( vec![vec![Scalar::I32(x * 10)]], 
+                    if x == 16 {Some(3)} else {None}
+                ))))
+                .chain(std::iter::once(Data::End))
             }, gen_tx_b);
 
             // Checkers
             let (chk_tx_a, chk_rx_a) = pgb.unbounded();
             let chk_a = create_checker(|| {
-                (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x * 10)] })
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(2)] }))
-                    .chain((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x * 10)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(2)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(3)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::End] }))
+                (0..10).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x * 10)]],
+                    if x == 9 {Some(2)} else {None}
+                )))
+                .chain((0..10).map(|x| Data::Tile(Tile::new( vec![vec![Scalar::I32(x * 10)]], 
+                    if x == 9 {Some(3)} else {None}
+                ))))
+                .chain(std::iter::once(Data::End))
             }, chk_rx_a);
 
             let (chk_tx_b, chk_rx_b) = pgb.unbounded();
             let chk_b = create_checker(|| {
-                (0..17).map(|x| ScalarVec { data: vec![Scalar::I32(x)] })
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(2)] }))
-                    .chain((0..17).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(2)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(3)] }))
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::End] }))
+                (0..=16).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x * 10)]],
+                    if x == 16 {Some(2)} else {None}
+                )))
+                .chain((0..=16).map(|x| Data::Tile(Tile::new( vec![vec![Scalar::I32(x * 10)]], 
+                    if x == 19 {Some(3)} else {None}
+                ))))
+                .chain(std::iter::once(Data::End))
             }, chk_rx_b);
 
             // Token routing

@@ -18,13 +18,12 @@ use push_concat::PushConcat;
 use hop_lower::Lowered;
 use rewrite_flatmap::RewriteFlatmap;
 use throughput_ilses::ThroughputIsles;
-use crate::hwsim::{dot::graph_dot, graph::nodes::{EdgeID, Node}, types::ScalarVec};
+use crate::hwsim::{dot::graph_dot, graph::nodes::{EdgeID, Node}, types::Data};
 
 pub fn run_all_passes<'a>(
     mut nodes: Vec<Box<dyn Node>>, 
     program_builder: ProgramBuilder<'a>, 
-    simd_map: &mut HashMap<ChannelID, usize>,
-    dot_path: Option<&str>) -> (ProgramBuilder<'a>, HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>, HashMap<EdgeID, ChannelID>) {
+    simd_map: &mut HashMap<ChannelID, usize>,    dot_path: Option<&str>) -> (ProgramBuilder<'a>, HashMap<EdgeID, Sender<Data>>, HashMap<EdgeID, Receiver<Data>>, HashMap<EdgeID, ChannelID>) {
     
     if let Some(path) = dot_path {
         graph_dot::DotGenerator::write_dot_graph(&nodes, None, &format!("{}/pass_{}.dot", path, 0), false);

@@ -4,7 +4,7 @@ mod tests {
     use std::collections::HashSet;
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
-    use crate::hwsim::{hwlib::{pcu::{self, new_pcu, HwConfig, RtConfig}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, switch}, scalar::Scalar, types::ScalarVec};
+    use crate::hwsim::{hwlib::{pcu::{new_pcu, HwConfig, RtConfig}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, switch}, scalar::Scalar, types::Data};
 
     #[test]
     fn switch_and_pcu_test() {
@@ -20,21 +20,20 @@ mod tests {
         let (in_send_3, in_3) = parent.bounded(CHAN_SIZE);
 
         let gen0 = GeneratorContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| ScalarVec { data: vec![Scalar::I32(x   )]}), in_send_0);
+            || {0..NUM_ELEMENTS}.map(|x| Data::from_scalar(Scalar::I32(x))), in_send_0);
         let gen1 = GeneratorContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| ScalarVec { data: vec![Scalar::I32(x+10)]}), in_send_1);
+            || {0..NUM_ELEMENTS}.map(|x| Data::from_scalar(Scalar::I32(x+10))), in_send_1);
         let gen2 = GeneratorContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| ScalarVec { data: vec![Scalar::I32(x+20)]}), in_send_2);
+            || {0..NUM_ELEMENTS}.map(|x| Data::from_scalar(Scalar::I32(x+20))), in_send_2);
         let gen3 = GeneratorContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| ScalarVec { data: vec![Scalar::I32(x+30)]}), in_send_3);
+            || {0..NUM_ELEMENTS}.map(|x| Data::from_scalar(Scalar::I32(x+30))), in_send_3);
     
         let (pcu_3_out, checker_in) = parent.bounded(CHAN_SIZE);
 
         // Out := a*b + c*d
         let checker = CheckerContext::new(|| 
-            {(0..NUM_ELEMENTS).map(|i|  ScalarVec{data: vec![
-                Scalar::I32((i)*(10+i) + (20+i)*(30+i))
-            ]})
+            {(0..NUM_ELEMENTS).map(|i|
+                Data::from_scalar(Scalar::I32((i)*(10+i) + (20+i)*(30+i))))
             }, checker_in);
 
         parent.add_child(gen0); parent.add_child(gen1); parent.add_child(gen2); parent.add_child(gen3);

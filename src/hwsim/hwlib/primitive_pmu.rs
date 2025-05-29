@@ -20,10 +20,10 @@
  * Limitation: Currently, the PMU does not support SIMD for the token output or token request.
 */
 
-use std::{collections::HashMap, sync::atomic::AtomicUsize};
+use std::collections::HashMap;
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
-use crate::hwsim::{scalar::Scalar, types::ScalarVec};
+use crate::hwsim::{scalar::Scalar, types::Data};
 
 use super::pcu;
 
@@ -45,10 +45,10 @@ pub struct PrimitivePMURtData {
     current_storage_idx: Vec<usize>,
     end_of_segment: HashMap<(usize, usize), usize>,
     last_segment_start: Vec<usize>,
-    pub input_data: Vec<Receiver<ScalarVec>>,
-    pub token_outputs: Vec<Option<Sender<ScalarVec>>>,
-    pub data_request: Vec<Receiver<ScalarVec>>,
-    pub data_send: Vec<Sender<ScalarVec>>,
+    pub input_data: Vec<Receiver<Data>>,
+    pub token_outputs: Vec<Option<Sender<Data>>>,
+    pub data_request: Vec<Receiver<Data>>,
+    pub data_send: Vec<Sender<Data>>,
 }
 
 #[context_macro]
@@ -62,10 +62,10 @@ impl PrimitivePMU {
     pub fn new(
         hw_config: PrimitivePMUHwConfig, 
         rt_config: PrimitivePMURtConfig,
-        input_data: Vec<Receiver<ScalarVec>>,
-        token_outputs: Vec<Sender<ScalarVec>>,
-        data_request: Vec<Receiver<ScalarVec>>,
-        data_send: Vec<Sender<ScalarVec>>, 
+        input_data: Vec<Receiver<Data>>,
+        token_outputs: Vec<Sender<Data>>,
+        data_request: Vec<Receiver<Data>>,
+        data_send: Vec<Sender<Data>>, 
         pmu_id: usize) -> PrimitivePMU {
         assert!(data_send.len() <= hw_config.num_outputs);
 
@@ -109,13 +109,13 @@ impl PrimitivePMU {
             self.rt_data.token_outputs[input_id].as_ref().unwrap().enqueue(&self.time, 
                 ChannelElement { 
                     time: self.time.tick() + 1,
-                    data: (ScalarVec { data: vec![Scalar::StopToken(rank - self.rt_config.stop_tokens[0])]})
+                    data: (Data { data: vec![Scalar::StopToken(rank - self.rt_config.stop_tokens[0])]})
                 }).unwrap();
         }
         self.rt_data.token_outputs[input_id].as_ref().unwrap().enqueue(&self.time, 
             ChannelElement { 
                 time: self.time.tick() + 1,
-                data: (ScalarVec { data: vec![Scalar::Ref(self.rt_data.last_segment_start[input_id])]})
+                data: (Data::Ref(self.rt_data.last_segment_start[input_id]))
             }).unwrap();
 
         self.rt_data.end_of_segment.insert((input_id, self.rt_data.last_segment_start[input_id]), self.rt_data.current_storage_idx[input_id]);
@@ -167,7 +167,7 @@ impl Context for PrimitivePMU {
                         let d_in = d_in.unwrap().data;
                         d_in.data.iter().for_each(|x| {
                             match x {
-                                Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
+                                Scalar::I32(_) | Scalar::FP32(_) => {
                                     /*
                                     if self.rt_data.storage[idx].len() <= self.rt_data.current_storage_idx {
                                         if !warned {println!("Storage overflowed. Continuing with simulation, but hardware is sized incorrectly.");}
@@ -207,13 +207,13 @@ impl Context for PrimitivePMU {
                                 self.rt_data.data_send[i].enqueue(&self.time, 
                                     ChannelElement {
                                         time: self.time.tick() + j as u64 + 1,
-                                        data: ScalarVec { data: d.cloned().collect() }
+                                        data: Data { data: d.cloned().collect() }
                                     }).unwrap();
                             });
                             self.rt_data.data_send[i].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + data.len() as u64 + 1,
-                                    data: ScalarVec { data: vec![Scalar::StopToken(self.rt_config.stop_tokens[0]); self.hw_config.output_simd[i]] }
+                                    data: Data { data: vec![Scalar::StopToken(self.rt_config.stop_tokens[0]); self.hw_config.output_simd[i]] }
                                 }).unwrap();
                             self.time.incr_cycles(1);
 
@@ -222,7 +222,7 @@ impl Context for PrimitivePMU {
                             self.rt_data.data_send[i].enqueue(&self.time, 
                                 ChannelElement {
                                     time: self.time.tick() + 1,
-                                    data: ScalarVec { data: vec![Scalar::StopToken(usize + self.rt_config.stop_tokens[0]); self.hw_config.output_simd[i]] }
+                                    data: Data { data: vec![Scalar::StopToken(usize + self.rt_config.stop_tokens[0]); self.hw_config.output_simd[i]] }
                                 }).unwrap();
                             self.time.incr_cycles(1);
                         },
@@ -262,6 +262,8 @@ impl Context for PrimitivePMU {
 mod tests {
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
 
+    use crate::hwsim::types::Tile;
+
     use super::*;
 
     #[test]
@@ -274,18 +276,19 @@ mod tests {
 
         let gen = GeneratorContext::new(
             || 
-            {0..10}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
-            .chain({0..10}.map(|x| ScalarVec{ data: vec![Scalar::I32(x)]}))
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]})) 
-            , input_data_send);
+                (0..10).map(|x| Data::from_scalar(Scalar::I32(x)))
+                .chain(std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(9), 1))))
+                .chain((0..10).map(|x| Data::from_scalar(Scalar::I32(x))))
+                .chain(std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(9), 1)))),
+                input_data_send);
 
         let check = CheckerContext::new(
-            || (0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
-            .chain((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)]}))
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
-            , checker_input);
+            || 
+            (0..10).map(|x| Data::from_scalar(Scalar::I32(x)))
+            .chain(std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(9), 1))))
+            .chain((0..10).map(|x| Data::from_scalar(Scalar::I32(x))))
+            .chain(std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(9), 1)))),
+            checker_input);
 
         let hw_config = PrimitivePMUHwConfig {
             storage_num_values: 20,
@@ -335,15 +338,10 @@ mod tests {
         let (data_send_to_pcu2, checker_input2) = pgb.unbounded();
 
         let gen = GeneratorContext::new(
-            || 
-            {0..1}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
-            , input_data_send);
+                || std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(0), 1))), input_data_send);
 
         let check = CheckerContext::new(
-            || (0..1).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
-            , checker_input);
+            || std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(0), 1))), checker_input);
         
         let hw_config = PrimitivePMUHwConfig {
             storage_num_values: 100,
@@ -380,15 +378,15 @@ mod tests {
             vec![data_send_to_pcu], 0);
 
         let gen1 = GeneratorContext::new(
-            || 
-            {0..88}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
-            , input_data_send1);
+            ||
+            (0..87).map(|x| Data::from_scalar(Scalar::I32(x)))
+                .chain(std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(87), 1)))), 
+                input_data_send1);
 
         let check1 = CheckerContext::new(
-            || (0..88).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
-            , checker_input1);
+            || (0..87).map(|x| Data::from_scalar(Scalar::I32(x)))
+                .chain(std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(87), 1)))), 
+             checker_input1);
 
         let pmu10 = PrimitivePMU::new(
             hw_config1, 
@@ -399,15 +397,10 @@ mod tests {
             vec![data_send_to_pcu1], 0);
 
         let gen2 = GeneratorContext::new(
-            || 
-            {0..1}.map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
-            , input_data_send2);
+            || std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(0), 1))), input_data_send2);
 
         let check2 = CheckerContext::new(
-            || (0..1).map(|x| ScalarVec { data: vec![Scalar::I32(x)]})
-            .chain(std::iter::once(ScalarVec{ data: vec![Scalar::StopToken(1)]}))
-            , checker_input2);
+            || std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(0), 1))), checker_input2);
 
         let pmu20 = PrimitivePMU::new(
             hw_config2, 

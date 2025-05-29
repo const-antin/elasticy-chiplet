@@ -2,10 +2,11 @@ use std::{collections::{HashMap, HashSet}, vec};
 
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, simulation::ProgramBuilder, structures::ContextInfo};
 use itertools::Itertools;
+use petgraph::data;
 
 use crate::hwsim::{scalar::Scalar, types};
 
-use types::ScalarVec;
+use types::ChannelMessage;
 
 use super::stage::{ALUInput, ALUOp, StageHwConfig, StageRtConfig, StageRtOp};
 
@@ -13,7 +14,7 @@ use super::stage::{ALUInput, ALUOp, StageHwConfig, StageRtConfig, StageRtOp};
 #[derive(Clone, Debug)]
 pub struct HwConfig {
     pub stage_configs: Vec<StageHwConfig>, // alu_configs[row]
-    pub num_simd_lanes: usize,
+    pub tile_size: usize,
     pub num_register_sets: usize,
     pub num_vector_input_ports: usize,
     pub num_vector_outputs: usize,
@@ -26,7 +27,7 @@ pub struct RtConfig {
     pub enqueue_to_outputs: HashSet<usize>, // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
 }
 
-pub(crate) type PCUData = ScalarVec;
+pub(crate) type PCUChannelMessage = ChannelMessage;
 
 #[context_macro]
 pub struct PCU {
@@ -37,8 +38,8 @@ pub struct PCU {
 
 pub fn new_pcu(
     pgm: &mut ProgramBuilder, 
-    mut data_inputs: Vec<Receiver<PCUData>>,
-    mut data_outputs: Vec<Sender<PCUData>>,
+    mut data_inputs: Vec<Receiver<PCUChannelMessage>>,
+    mut data_outputs: Vec<Sender<PCUChannelMessage>>,
     hw_config: HwConfig,
     rt_config: RtConfig,
     pcu_id: usize,
@@ -48,8 +49,8 @@ pub fn new_pcu(
     assert_eq!(data_inputs.len(), rt_config.dequeue_from_inputs.len());
     assert_eq!(data_outputs.len(), rt_config.enqueue_to_outputs.len());
 
-    let mut inputs: Vec<Vec<Receiver<PCUData>>> = (0..hw_config.num_register_sets).map(|_| Vec::new()).collect();
-    let mut outputs: Vec<Vec<Sender<PCUData>>> = (0..hw_config.num_register_sets).map(|_| Vec::new()).collect();
+    let mut inputs: Vec<Vec<Receiver<PCUChannelMessage>>> = (0..hw_config.num_register_sets).map(|_| Vec::new()).collect();
+    let mut outputs: Vec<Vec<Sender<PCUChannelMessage>>> = (0..hw_config.num_register_sets).map(|_| Vec::new()).collect();
 
     for i in rt_config.dequeue_from_inputs.iter().sorted() {
         inputs[*i].push(data_inputs.remove(0));
@@ -103,16 +104,17 @@ pub fn new_pcu(
 #[context_macro]
 struct StageCompute {
     pcu_id: usize,
-    data_in: HashMap<usize, Receiver<ScalarVec>>,
-    data_out: HashMap<usize, Sender<ScalarVec>>,
+    data_in: HashMap<usize, Receiver<ChannelMessage>>,
+    data_out: HashMap<usize, Sender<ChannelMessage>>,
+    tile_size: usize,
     rt_config: StageRtConfig,
 }
 
 impl StageCompute {
     pub fn new(
         pcu_id: usize,
-        data_in: HashMap<usize, Receiver<ScalarVec>>,
-        data_out: HashMap<usize, Sender<ScalarVec>>,
+        data_in: HashMap<usize, Receiver<ChannelMessage>>,
+        data_out: HashMap<usize, Sender<ChannelMessage>>,
         rt_config: StageRtConfig,
     ) -> Self {
         let unit = Self { pcu_id, data_in, data_out, rt_config, context_info: ContextInfo::default() };
@@ -126,83 +128,7 @@ impl StageCompute {
     }
 
     pub fn accumulate(&mut self, id: usize, op: ALUOp, alu_input: Vec<ALUInput>, output: usize, rank: usize) {
-        let inputs = alu_input.iter().map(|i| {
-            match i {
-                ALUInput::PREV(idx) => self.data_in.get(idx).unwrap(),
-                ALUInput::CONSTANT(_) => panic!("Constant inputs not supported in accumulate."),
-                _ => panic!("Unexpected input type in accumulate.")
-            }
-        }).collect::<Vec<_>>();
-        
-        let mut acc_fp_op_counter = 0;
-        let mut acc_total_cycles = 0;
-
-        // neutral element for exponentiation is just 1 right?
-        let init = match op {
-            ALUOp::ADD_I32 => Scalar::I32(0),
-            ALUOp::SUB_I32 => Scalar::I32(0),
-            ALUOp::MUL_I32 => Scalar::I32(1),
-            ALUOp::DIV_I32 => Scalar::I32(1),
-            ALUOp::MAX_I32 => Scalar::I32(i32::MIN),
-            ALUOp::MIN_I32 => Scalar::I32(i32::MAX),
-            ALUOp::EXP_I32 => todo!("Whats the neutral element for exponentiation?"),
-            ALUOp::ADD_FP32 => Scalar::FP32(0.0),
-            ALUOp::SUB_FP32 => Scalar::FP32(0.0),
-            ALUOp::MUL_FP32 => Scalar::FP32(1.0),
-            ALUOp::DIV_FP32 => Scalar::FP32(1.0),
-            ALUOp::MAX_FP32 => Scalar::FP32(f32::MIN),
-            ALUOp::MIN_FP32 => Scalar::FP32(f32::MAX),
-            ALUOp::EXP_FP32 => todo!("Whats the neutral element for exponentiation?"),
-            ALUOp::SCALE_ADD_FP32 => Scalar::FP32(0.0),
-            ALUOp::SCALE_ADD_I32 => Scalar::I32(0),
-            _ => todo!("Operation {op:?} not supported in accumulate yet.")
-        };
-
-        let mut acc = init;
-
-        loop {
-            let cur_ins = inputs.iter().map(|i| i.dequeue(&self.time)).collect::<Vec<_>>();
-            for cur_in in cur_ins.iter() {
-                if cur_in.is_err() {
-                    println!("Accumulate {id}: No input.");
-                    return;
-                }
-            }
-            let cur_ins = cur_ins.into_iter().map(|c| c.unwrap().data).collect::<Vec<_>>();
-
-            match cur_ins[0].data[0] {
-                Scalar::StopToken(st_rank) => {
-                    if st_rank == rank {
-                        let out_data = ScalarVec { data: vec![acc] };
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), out_data)).unwrap();
-                        acc = init;
-                        
-                    } else if st_rank > rank {
-                        let out_data = ScalarVec { data: vec![Scalar::StopToken(st_rank - rank)] };
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), out_data)).unwrap();
-                    } else {
-                        
-                    }
-                }
-                Scalar::End => {
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_ins[0].clone())).unwrap();
-                    return;
-                },
-                _ => {
-                    let input_simd = cur_ins[0].data.len();
-
-                    (0..input_simd).for_each(|i| {
-                        let mut this = cur_ins.iter().map(|x| &x.data[i]).collect::<Vec<_>>();
-                        this.push(&acc);
-                        acc = op.apply(&this).unwrap();
-                        if op.is_floating_point_op() {
-                            acc_fp_op_counter += 1;
-                        }
-                    });
-                }
-            }
-            self.time.incr_cycles(1);
-        }
+        panic!("Accumulate is not implemented yet.");
     }
 
     pub fn broadcast(&mut self, id: usize, input: usize, outputs: Vec<usize>) {
@@ -220,9 +146,9 @@ impl StageCompute {
 
             let cur_in = cur_in.unwrap().data;
 
-            match cur_in.data[0] {
-                Scalar::End => {
-                    let data = PCUData { data: vec![Scalar::End] };
+            match cur_in {
+                ChannelMessage::End => {
+                    let data = ChannelMessage::End;
                     outputs.iter().for_each(|i| {
                         i.enqueue(&self.time, ChannelElement::new(self.time.tick(), data.clone())).unwrap();
                     });
@@ -263,36 +189,31 @@ impl StageCompute {
             }
             let cur = cur.unwrap().data;
 
-            match cur.data[0] {
-                Scalar::StopToken(st_rank) => {
+            match cur {
+                ChannelMessage::Data(data, st_rank) => {
+                    let st;
                     if st_rank == rank {
                         if let State::Right = state {
-                            let data = PCUData { data: vec![Scalar::StopToken(rank)] };
-                            self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                         }
                         state = state.next();
                     } else {
-                        let data = PCUData { data: vec![Scalar::StopToken(rank)] };
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                     }
+                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), cur)).unwrap();
                 }
-                Scalar::End => {
-                    let data = PCUData { data: vec![Scalar::End] };
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                    
+                ChannelMessage::End => {
+                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
+        
                     let other = if let State::Left = state {
                         self.data_in.get(&input_b).unwrap().dequeue(&self.time).unwrap().data
                     } else {
                         self.data_in.get(&input_a).unwrap().dequeue(&self.time).unwrap().data
                     };
 
-                    assert!(other.data[0] == Scalar::End, "Concat: End token not found in other input.");
+                    assert!(other == ChannelMessage::End, "Concat: End token not found in other input.");
                     return;
                 },
-                _ => {
-                    let data = PCUData { data: cur.data.clone() };
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                }
+                ChannelMessage::Empty => panic!("Concat: Empty input received, but expected data."),
+                
             }
             self.time.incr_cycles(1);
         }
@@ -312,7 +233,7 @@ impl StageCompute {
 
             match cur_in.data[0] {
                 Scalar::End => {
-                    let data = PCUData { data: vec![Scalar::End] };
+                    let data = PCUChannelMessage { data: vec![Scalar::End] };
                     self.data_out.get(&outputs[0]).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data.clone())).unwrap();
                     self.data_out.get(&outputs[1]).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                     return;
@@ -325,15 +246,15 @@ impl StageCompute {
                     }
     
                     for o in [&self.data_out.get(&outputs[0]).unwrap(), &self.data_out.get(&outputs[1]).unwrap()] {
-                        let data = PCUData {
+                        let data = PCUChannelMessage {
                             data: vec![Scalar::I32(index as i32)],
                         };
                         o.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                     }
                 }
                 _ => {
-                    let _count_output = PCUData { data: vec![Scalar::I32(index as i32)] };
-                    let _data_output = PCUData { data: cur_in.data.clone() }; // todo: This node is probably implemented incorrectly somewhere..
+                    let _count_output = PCUChannelMessage { data: vec![Scalar::I32(index as i32)] };
+                    let _data_output = PCUChannelMessage { data: cur_in.data.clone() }; // todo: This node is probably implemented incorrectly somewhere..
                     index += 1;
                 }
             }
@@ -353,13 +274,13 @@ impl StageCompute {
                 return;
             }
 
-            // 2) we only ever have one scalar per PCUData here
+            // 2) we only ever have one scalar per PCUChannelMessage here
             let elem = &cur.as_ref().unwrap().data.data[0];
 
             match *elem {
                 Scalar::End => {
                     // end‐of‐stream → propagate and return
-                    let d = PCUData { data: vec![Scalar::End] };
+                    let d = PCUChannelMessage { data: vec![Scalar::End] };
                     self.data_out
                         .get(&output).unwrap()
                         .enqueue(&self.time, ChannelElement::new(self.time.tick(), d))
@@ -373,7 +294,7 @@ impl StageCompute {
 
                 Scalar::StopToken(st) if st > flatten_rank => {
                     // above the flattened dimension → decrement by one
-                    let d = PCUData { data: vec![Scalar::StopToken(st - 1)] };
+                    let d = PCUChannelMessage { data: vec![Scalar::StopToken(st - 1)] };
                     self.data_out
                         .get(&output).unwrap()
                         .enqueue(&self.time, ChannelElement::new(self.time.tick(), d))
@@ -382,7 +303,7 @@ impl StageCompute {
 
                 Scalar::StopToken(st) /* st < flatten_rank */ => {
                     // below the flattened dimension → leave unchanged
-                    let d = PCUData { data: vec![Scalar::StopToken(st)] };
+                    let d = PCUChannelMessage { data: vec![Scalar::StopToken(st)] };
                     self.data_out
                         .get(&output).unwrap()
                         .enqueue(&self.time, ChannelElement::new(self.time.tick(), d))
@@ -391,7 +312,7 @@ impl StageCompute {
 
                 // any “real” data → pass through
                 _ => {
-                    let d = PCUData { data: cur.as_ref().unwrap().data.data.clone() };
+                    let d = PCUChannelMessage { data: cur.as_ref().unwrap().data.data.clone() };
                     self.data_out
                         .get(&output).unwrap()
                         .enqueue(&self.time, ChannelElement::new(self.time.tick(), d))
@@ -413,27 +334,26 @@ impl StageCompute {
             }
 
             let cur_fn = cur_fn.unwrap().data;
-            assert!(cur_fn.data.len() == 1);
-
-            match cur_fn.data[0] {
-                Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_) => {
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_fn)).unwrap();
+            match &cur_fn {
+                ChannelMessage::Data(data, r) => {
+                    let data = if *r > rank {
+                        cur_fn.with_updated_rank(r-1)
+                    } else if *r == rank {
+                        // drop the stop token
+                        cur_fn.with_updated_rank(0)
+                    } else /* r < rank */{
+                        // we just pass through the data
+                        cur_fn
+                    };
+                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap_or_else(|e| panic!("Flatmap {id}: Failed to enqueue on output {output} because {e}."));
                 },
-                Scalar::StopToken(r) => {
-                    if r > rank {
-                        let data = PCUData{data: vec![Scalar::StopToken(r - 1)]};
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                    } else if r == rank {
-                    } else {
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_fn)).unwrap();
-                    }
+                ChannelMessage::Empty => {
+                    panic!("Flatmap {id}: Empty input received, but expected data.");
                 },
-                Scalar::End => {
-                    let data = PCUData { data: vec![Scalar::End] };
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                ChannelMessage::End => {
+                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap_or_else(|e| panic!("Flatmap {id}: Failed to enqueue on output {output} because {e}."));
                     return;
                 }
-                _ => panic!("Unexpected value in Flatmap.")
             }
             self.time.incr_cycles(1);
         }
@@ -455,111 +375,60 @@ impl StageCompute {
         loop {
             let mut cur_in = Vec::new();
 
-            if id == 35 {
-                for i in input.iter() {
-                    match i.peek() {
-                        dam::channel::PeekResult::Something(channel_element) => {
-                            println!("Map {id}: Peeked: {:?}", channel_element);
-                        },
-                        _ => {}
-                    }
-                }
-            }
-
             for i in input.iter() {
                 let el_in = i.dequeue(&self.time);
                 if el_in.is_err() {
                     println!("Map {id}: No input.");
                     return;
                 }
-                cur_in.push(el_in.unwrap().data.data);
+                cur_in.push(el_in.unwrap().data);
             }
 
             // Assert that all elements in cur_in have the same enum variant
-            let first_variant = std::mem::discriminant(&cur_in[0][0]);
-            cur_in.iter().flatten().for_each(|x| {
-                assert_eq!(std::mem::discriminant(x), first_variant, "Map {id}: ScalarVec types in Map {id} are not the same {cur_in:?}");
+            let first_variant = std::mem::discriminant(&cur_in[0]);
+            cur_in.iter().for_each(|x| {
+                assert_eq!(std::mem::discriminant(x), first_variant, "Map {id}: ChannelMessage types in Map {id} are not the same {cur_in:?}");
             });
 
             println!("Map {id}: cur_in: {:?}", cur_in);
 
-            match cur_in[0][0] {
-                Scalar::End => {
-                    let data = PCUData { data: vec![Scalar::End] };
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                    return;
-                }
-                Scalar::StopToken(r) => {
-                    let all_stop_tokens = cur_in.iter().all(|x| x.iter().all(|y| matches!(y, Scalar::StopToken(_rank))));
-                    if all_stop_tokens {
-                        let data = PCUData { data: vec![Scalar::StopToken(r)] };
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                    }
-                }
-                _ => {
-                    let input_simd = cur_in[0].len();
+            match &cur_in[0] {
+                ChannelMessage::Data(_data_0, st) => {
+                    // Assert all stop tokens are the same
+                    cur_in.iter().for_each(|x| {
+                        if let ChannelMessage::Data(_, stop_token) = x {
+                            assert_eq!(stop_token, st, "Map {id}: Stop tokens in Map {id} are not the same: {:?} != {:?}", st, stop_token);
+                        }
+                    });
 
                     let alu_input = input_select.iter().map(|x| match x {
-                        ALUInput::PREV(x) => cur_in[prev_to_signal_input[x]].clone(),
-                        ALUInput::CONSTANT(scalar) => (0..input_simd).map(|_| scalar.clone()).collect::<Vec<_>>(),
+                        ALUInput::PREV(x) => {
+                            let t = cur_in[prev_to_signal_input[x]].to_tile().unwrap_or_else(|e| panic!("Map {id}: Expected tile: {cur_in:?}")).data;
+                            t
+                        },
+                        ALUInput::CONSTANT(scalar) => vec![vec![scalar.clone(); self.tile_size]; self.tile_size],
                         _ => panic!("Unexpected map config.")
                     }).collect::<Vec<_>>();
     
                     let debug_info = format!("{:#?}", cur_in);
-                    let return_val = op.apply_simd(alu_input).unwrap_or_else(|()| panic!("Map {id}: Failed to apply {:#?} on {}, config is {input_select:?}", op, debug_info));
-                    let data = ScalarVec { data: return_val };
+                    let return_val = op.apply_tiled(alu_input).unwrap_or_else(|()| panic!("Map {id}: Failed to apply {:#?} on {}, config is {input_select:?}", op, debug_info));
+                    let data = ChannelMessage::new_tile(return_val, *st);
                     self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap_or_else(|e| panic!("Map {id}: Failed to enqueue on output {output} because {e}."));
-                }
+                },
+                ChannelMessage::Empty => {
+                    panic!("Map {id}: Empty input received, but expected data.");
+                },
+                ChannelMessage::End => {
+                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
+                    return;
+                },
             }
             self.time.incr_cycles(1);
         }
     }
 
     pub fn repeat_n(&mut self, id: usize, input: usize, count: usize, output: usize) {
-        loop {
-            let cur_in = self.data_in.get(&input).unwrap().dequeue(&self.time);
-            let cur_count = self.data_in.get(&count).unwrap().dequeue(&self.time);
-
-            if cur_in.is_err() || cur_count.is_err() {
-                println!("Repeat {id}: No input");
-                return;
-            }
-            
-            let in_data = cur_in.unwrap().data.data.clone();
-            let count_data = cur_count.unwrap().data.data.clone();
-
-            assert! (in_data.len() == 1);
-            assert! (count_data.len() == 1);
-
-            let in_data = in_data[0];
-            let count_data = count_data[0];
-            
-            match (in_data, count_data) {
-                (Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_), Scalar::I32(cnt)) => {
-                    for _ in 0..cnt {
-                        let data = PCUData{data: vec![in_data.clone()]};
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                    }
-                    self.time.incr_cycles(1);                    
-                },
-                (Scalar::StopToken(r1), Scalar::StopToken(r2)) => {
-                    if r1 == r2 {
-                        let data = PCUData{data: vec![Scalar::StopToken(r1 + 1)]};
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                        self.time.incr_cycles(1);
-                    } else {
-                        panic!("Stop tokens do not match.")
-                    }
-                },
-                (Scalar::End, Scalar::End) => {
-                    let data = PCUData{data: vec![Scalar::End]};
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                    return;
-                },
-                (a, b) => panic!("Unexpected value in repeat {:?}, {:?}", a, b)
-            }
-            self.time.incr_cycles(1);
-        }
+        panic!("This is a little harder since count is a scalar. How do we encode it?");
     }
 
     pub fn repeat_ref(
@@ -600,7 +469,7 @@ impl StageCompute {
                             // ref is still payload ⇒ re‐enqueue the original payload
                             e @ Scalar::I32(_) | e @ Scalar::FP32(_) | e @ Scalar::Bit(_) | e @ Scalar::Ref(_) => {
                                 // you probably never have this, but just in case:
-                                let data = PCUData { data: vec![in_elem[0].clone()] };
+                                let data = PCUChannelMessage { data: vec![in_elem[0].clone()] };
                                 self.data_out.get(&output).unwrap()
                                     .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
                                     .unwrap();
@@ -610,7 +479,7 @@ impl StageCompute {
                             // ref stop token ⇒ forward it and check rank
                             Scalar::StopToken(st_rank) => {
                                 // enqueue the ref’s stop token so downstream sees it
-                                let data = PCUData { data: vec![Scalar::StopToken(st_rank)] };
+                                let data = PCUChannelMessage { data: vec![Scalar::StopToken(st_rank)] };
                                 self.data_out.get(&output).unwrap()
                                     .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
                                     .unwrap();
@@ -627,7 +496,7 @@ impl StageCompute {
                             Scalar::End => {
                                 // consume the matching End on the input side
                                 let _ = self.data_in.get(&input).unwrap().dequeue(&self.time).unwrap();
-                                let data = PCUData { data: vec![Scalar::End] };
+                                let data = PCUChannelMessage { data: vec![Scalar::End] };
                                 self.data_out.get(&output).unwrap()
                                     .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
                                     .unwrap();
@@ -657,7 +526,7 @@ impl StageCompute {
                     if let Scalar::StopToken(st_ref) = ref_elem {
                         // only forward the stop when st_in + rank == st_ref
                         if (st_in as usize) + rank == (st_ref as usize) {
-                            let data = PCUData { data: vec![Scalar::StopToken(st_ref)] };
+                            let data = PCUChannelMessage { data: vec![Scalar::StopToken(st_ref)] };
                             println!("RepeatRef {id}: Enqueuing StopToken {st_ref}.");
                             self.data_out.get(&output).unwrap()
                                 .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
@@ -681,7 +550,7 @@ impl StageCompute {
                         ref_end.data.data[0] == Scalar::End,
                         "RepeatRef {id}: Expected End on ref_input"
                     );
-                    let data = PCUData { data: vec![Scalar::End] };
+                    let data = PCUChannelMessage { data: vec![Scalar::End] };
                     println!("RepeatRef {id}: Enqueued End.");
                     self.data_out.get(&output).unwrap()
                         .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
@@ -707,34 +576,32 @@ impl StageCompute {
             }
             
             let in_data = cur_in.unwrap().data.clone();
-            assert! (in_data.data.len() == 1);
             
-            match in_data.data[0] {
-                Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_) => {
-                    for _ in 0..count {
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), in_data.clone())).unwrap();
-                        self.time.incr_cycles(1);                        
-                    }
-                    let stop = ScalarVec::new(vec![Scalar::StopToken(1)]);
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), stop)).unwrap();
-                    self.time.incr_cycles(1);
-                },
-                Scalar::StopToken(r1) => {
-                    let data = PCUData{data: vec![Scalar::StopToken(r1 + 1)]};
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                },
-                Scalar::End => {
-                    let data = PCUData{data: vec![Scalar::End]};
-                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+            match in_data {
+                ChannelMessage::End => {
+                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
                     return;
                 },
-                a => panic!("Unexpected value in repeat {:?}", a)
+                ChannelMessage::Data(d, st) => {
+                    for _ in 0..count-1 {
+                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(d.clone(), 0))).unwrap();
+                        self.time.incr_cycles(1);
+                    }
+                    if count > 0 {
+                        let new_stop = st.max(1); // It's at least one, but if we had a higher dimension end anyways, use the even higher one.
+                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(d, new_stop))).unwrap();
+                        self.time.incr_cycles(1);
+                    }
+                }
+                ChannelMessage::Empty => {
+                    panic!("Repeat {id}: Empty input received, but expected data.");
+                }
             }
             self.time.incr_cycles(1);
         }
     }
 
-    pub fn reshape(&mut self, id: usize, input: usize, output: usize, split_dims: Vec<usize>, chunk_sizes: Vec<usize>, pad_val: Option<ScalarVec>) {
+    pub fn reshape(&mut self, id: usize, input: usize, output: usize, split_dims: Vec<usize>, chunk_sizes: Vec<usize>, pad_val: Option<ChannelMessage>) {
         let mut counters = vec![0; split_dims.len()];
 
         loop {
@@ -754,7 +621,7 @@ impl StageCompute {
                         if counters[0] == chunk_sizes[0] {
                             counters[0] = 0;
                             let stop_token = Scalar::StopToken(1);
-                            self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![stop_token] })).unwrap();
+                            self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage { data: vec![stop_token] })).unwrap();
                         }
                     }
                     Scalar::StopToken(level) => {
@@ -764,12 +631,12 @@ impl StageCompute {
                             counters[idx] += 1;
 
                             let stop_token = Scalar::StopToken(level + idx);
-                            self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![stop_token] })).unwrap();
+                            self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage { data: vec![stop_token] })).unwrap();
 
                             if counters[idx] == chunk_sizes[idx] {
                                 counters[idx] = 0;
                                 let next_stop_token = Scalar::StopToken(level + idx + 1);
-                                self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![next_stop_token] })).unwrap();
+                                self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage { data: vec![next_stop_token] })).unwrap();
                             }
                         } else {
                             let offset = split_dims.iter().filter(|&&dim| dim < level).count();
@@ -782,16 +649,16 @@ impl StageCompute {
                                     }
                                     counters[offset - 1] = 0;
                                     let padded_stop_token = vec![Scalar::StopToken(level + offset - 1)];
-                                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec::new(padded_stop_token))).unwrap();
+                                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::new(padded_stop_token))).unwrap();
                                 }
                             }
 
                             let adjusted_stop_token = vec![Scalar::StopToken(level + offset)];
-                            self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec::new(adjusted_stop_token))).unwrap();
+                            self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::new(adjusted_stop_token))).unwrap();
                         }
                     }
                     Scalar::End => {
-                        let data = PCUData { data: vec![Scalar::End] };
+                        let data = PCUChannelMessage { data: vec![Scalar::End] };
                         self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                         return;
                     }
@@ -813,44 +680,33 @@ impl StageCompute {
                 println!("Partition {id}: No input.");
                 return;
             }
-
-            let cur_input = cur_input.unwrap().data.data.clone();
+            let cur_input = cur_input.unwrap().data;
 
             println!("Partition {id}: cur_input: {:?}", cur_input);
 
-            assert!(cur_input.len() == 1);
-            let mut cur_input = cur_input[0];
             let mut idx = 0;
 
-            loop {
-                match cur_input {
-                    Scalar::I32(_) | Scalar::FP32(_) | Scalar::Ref(_) | Scalar::Bit(_) => {
-                        let data = PCUData { data: vec![cur_input.clone()] };
-                        self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                        cur_input = self.data_in.get(&input).unwrap().dequeue(&self.time).unwrap().data.data[0].clone();  
-                    },
-                    Scalar::StopToken(r) => {
-                        if r < rank {
-                            self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
-                        } else if r == rank {
-                            self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
-                            idx = (idx + 1) % self.data_out.len();
-                        } else {
-                            self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
-                            idx = 0;
-                        }
-                    },
-                    Scalar::End => {
-                        let data = PCUData { data: vec![Scalar::End] };
-                        outputs.iter().for_each(|i| {
-                            self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data.clone())).unwrap();
-                        });
-                        return;
+            match &cur_input {
+                ChannelMessage::Data(_, r) => {
+                    self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_input.clone())).unwrap();
+                    if *r < rank {
+                        // Nothing
+                    } else if *r == rank {
+                        idx = (idx + 1) % self.data_out.len();
+                    } else /* r > rank */ {
+                        idx = 0;
                     }
-                    _ => panic!("Unexpected value partition.")
-                }
-                self.time.incr_cycles(1);
+                },
+                ChannelMessage::Empty => panic!("Partition {id}: Empty input received, but expected data."),
+                ChannelMessage::End => {
+                    let data = ChannelMessage::End;
+                    outputs.iter().for_each(|i| {
+                        self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data.clone())).unwrap();
+                    });
+                    return;
+                },
             }
+            self.time.incr_cycles(1);
         }
     }
 
@@ -878,7 +734,7 @@ impl StageCompute {
                     loop {
                         match cur_input {
                             Scalar::I32(_) | Scalar::FP32(_) | Scalar::Ref(_) | Scalar::Bit(_) => {
-                                self.data_out.get(&(o_idx as usize)).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
+                                self.data_out.get(&(o_idx as usize)).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage { data: vec![cur_input.clone()] })).unwrap();
                                 if sel == 0 {
                                     break;
                                 }
@@ -888,12 +744,12 @@ impl StageCompute {
                                 if r == sel {
                                     break;
                                 } else {
-                                    self.data_out.get(&(o_idx as usize)).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
+                                    self.data_out.get(&(o_idx as usize)).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage { data: vec![cur_input.clone()] })).unwrap();
                                     cur_input = self.data_in.get(&input).unwrap().dequeue(&self.time).unwrap().data.data[0].clone();
                                 }
                             },
                             Scalar::End => {
-                                let data = PCUData { data: vec![Scalar::End] };
+                                let data = PCUChannelMessage { data: vec![Scalar::End] };
                                 outputs.iter().for_each(|i| {
                                     self.data_out.get(i).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data.clone())).unwrap();
                                 });
@@ -913,7 +769,7 @@ impl StageCompute {
                     let end_input = self.data_in.get(&input).unwrap().dequeue(&self.time).unwrap();
                     assert!(end_input.data.data[0] == Scalar::End, "Partition: End token not found in input.");
 
-                    let data = PCUData { data: vec![Scalar::End] };
+                    let data = PCUChannelMessage { data: vec![Scalar::End] };
                     outputs.iter().for_each(|i| {
                         self.data_out.get(i).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data.clone())).unwrap();
                     });
@@ -933,40 +789,27 @@ impl StageCompute {
                 println!("Promote: End");
                 return;
             }
-            let cur_in = cur_in.unwrap().data.data;
-            assert!(cur_in.len() == 1);
+            let cur_in = cur_in.unwrap().data;
 
-            match cur_in[0] {
-                Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit (_) | Scalar::Ref(_) => {
-                    if rank == 0 {
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec::new(cur_in.clone()))).unwrap();
-                        self.time.incr_cycles(1);
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec::new(vec![Scalar::StopToken(1)]))).unwrap();
-                    } else {
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec::new(cur_in.clone()))).unwrap();
-                    }
-                },
-                Scalar::StopToken(s) => {
-                    if s == rank {
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec::new(vec![Scalar::StopToken(s)]))).unwrap();
-                        self.time.incr_cycles(1);
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec::new(vec![Scalar::StopToken(s + 1)]))).unwrap();
-                    } else {
-                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec::new(vec![Scalar::StopToken(s + 1)]))).unwrap();
-                    }
-                },
-                Scalar::End => {
-                    let data = PCUData { data: vec![Scalar::End] };
+            match &cur_in {
+                ChannelMessage::Data(data, st_rank) => {
+                    // TODO: This might actually be worth double-checking with GINAs implementation that has concatinated stop tokens.
+                    let send = cur_in.with_updated_rank(st_rank + 1);
+
+                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), send)).unwrap_or_else(|e| panic!("Promote {id}: Failed to enqueue on output {output} because {e}."));    
+                }
+                ChannelMessage::Empty => panic!("Promote: Empty input received, but expected data."),
+                ChannelMessage::End => {
+                    let data = ChannelMessage::End;
                     self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                     return;
                 },
-                _ => panic!("Unexpected value in promote.")
             }
             self.time.incr_cycles(1);
         }
     }
 
-    pub fn scan(&mut self, id: usize, op: ALUOp, input: Vec<ALUInput>, output: usize, init: Option<ScalarVec>, rank: usize) {
+    pub fn scan(&mut self, id: usize, op: ALUOp, input: Vec<ALUInput>, output: usize, init: Option<ChannelMessage>, rank: usize) {
         assert_eq!(input.len(), 1, "Scan currently only supports one input.");
         let input = match input[0] {
             ALUInput::PREV(idx) => idx,
@@ -984,7 +827,7 @@ impl StageCompute {
                 return;
             }
             if let Scalar::End = cur_in.as_ref().unwrap().data.data[0] {
-                let data = PCUData { data: vec![Scalar::End] };
+                let data = PCUChannelMessage { data: vec![Scalar::End] };
                 self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                 return;
             }
@@ -1009,12 +852,12 @@ impl StageCompute {
                     r
                 } else { panic!("Internal error."); };
                 
-                self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![Scalar::StopToken(st_rank)] })).unwrap();
+                self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage { data: vec![Scalar::StopToken(st_rank)] })).unwrap();
                 if st_rank >= rank {
                     acc = init.clone().and_then(|x| Some(x.data[0]));
                 }
             } else if input_is_end {
-                let data = PCUData { data: vec![Scalar::End] };
+                let data = PCUChannelMessage { data: vec![Scalar::End] };
                 self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                 return;
             } else {
@@ -1054,7 +897,7 @@ mod tests {
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
 
-    use crate::hwsim::{hwlib::{pcu::{new_pcu, PCUData}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar};
+    use crate::hwsim::{hwlib::{pcu::{new_pcu, PCUChannelMessage}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar};
 
     use super::{HwConfig, RtConfig};
 
@@ -1093,18 +936,18 @@ mod tests {
         new_pcu(&mut parent, vec![i0, i1], vec![o0], hw_config, rt_config, 0);
 
         let snd0_gen = (0..10).map(|x| {
-            PCUData{data: vec![Scalar::I32(x)]}
-        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+            PCUChannelMessage{data: vec![Scalar::I32(x)]}
+        }).chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(0)]}));
 
         let snd1_gen = (0..10).map(|x| {
-            PCUData{data: vec![Scalar::I32(2*x)]}
-        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+            PCUChannelMessage{data: vec![Scalar::I32(2*x)]}
+        }).chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(0)]}));
 
         let rcv_gen = (0..10).map(|x| {
-            PCUData{data: vec![
+            PCUChannelMessage{data: vec![
                 Scalar::I32(3*x)
             ]}
-        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+        }).chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(0)]}));
 
         let gen0 = GeneratorContext::new(|| {snd0_gen}, snd0);
         let gen1 = GeneratorContext::new(|| {snd1_gen}, snd1);
@@ -1159,16 +1002,16 @@ mod tests {
         new_pcu(&mut parent, vec![i0], vec![o0], hw_config, rt_config, 0);
 
         let snd0_gen = (0..10).map(|x| {
-            PCUData{data: vec![Scalar::I32(x)]}
+            PCUChannelMessage{data: vec![Scalar::I32(x)]}
         })
-        .chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(1)]})
-        .chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(2)]})));
+        .chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(1)]})
+        .chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(2)]})));
 
         let rcv_gen = (45..46).map(|x| {
-            PCUData{data: vec![
+            PCUChannelMessage{data: vec![
                 Scalar::I32(x)
             ]}
-        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(1)]}));
+        }).chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(1)]}));
 
         let gen0 = GeneratorContext::new(|| {snd0_gen}, snd0);
         let rcv = CheckerContext::new(|| {rcv_gen}, rcv);
@@ -1228,25 +1071,25 @@ mod tests {
         new_pcu(&mut parent, vec![i0, i1], vec![o0], hw_config, rt_config, 0);
 
         let snd0_gen = (1..4).map(|x| {
-            PCUData { data: vec![Scalar::I32(x)] }
-        }).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }))
+            PCUChannelMessage { data: vec![Scalar::I32(x)] }
+        }).chain(std::iter::once(PCUChannelMessage { data: vec![Scalar::StopToken(1)] }))
         .chain((1..4).map(|x| {
-            PCUData { data: vec![Scalar::I32(x)] }
-        })).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }));
+            PCUChannelMessage { data: vec![Scalar::I32(x)] }
+        })).chain(std::iter::once(PCUChannelMessage { data: vec![Scalar::StopToken(1)] }));
 
         let snd1_gen = (4..7).into_iter().map(|x| {
-            PCUData { data: vec![Scalar::I32(x)] }
-        }).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }))
+            PCUChannelMessage { data: vec![Scalar::I32(x)] }
+        }).chain(std::iter::once(PCUChannelMessage { data: vec![Scalar::StopToken(1)] }))
         .chain((4..7).into_iter().map(|x| {
-            PCUData { data: vec![Scalar::I32(x)] }
-        })).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }));
+            PCUChannelMessage { data: vec![Scalar::I32(x)] }
+        })).chain(std::iter::once(PCUChannelMessage { data: vec![Scalar::StopToken(1)] }));
 
 
         let _rcv_gen = (32..33).into_iter().map(|x| {
-            PCUData { data: vec![Scalar::I32(x)] }
+            PCUChannelMessage { data: vec![Scalar::I32(x)] }
         })
         .chain((32..33).into_iter().map(|x| {
-            PCUData { data: vec![Scalar::I32(x)] }
+            PCUChannelMessage { data: vec![Scalar::I32(x)] }
         }));
 
         let gen0 = GeneratorContext::new(|| {snd0_gen}, snd0);
@@ -1256,11 +1099,11 @@ mod tests {
         parent.add_child(gen1);
         parent.add_child(PrinterContext::new(rcv));
         // let rcv_gen = (32..33).into_iter().map(|x| {
-        //     PCUData { data: vec![Scalar::I32(x)] }
-        // }).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }))
+        //     PCUChannelMessage { data: vec![Scalar::I32(x)] }
+        // }).chain(std::iter::once(PCUChannelMessage { data: vec![Scalar::StopToken(1)] }))
         // .chain((32..33).into_iter().map(|x| {
-        //     PCUData { data: vec![Scalar::I32(x)] }
-        // })).chain(std::iter::once(PCUData { data: vec![Scalar::StopToken(1)] }));
+        //     PCUChannelMessage { data: vec![Scalar::I32(x)] }
+        // })).chain(std::iter::once(PCUChannelMessage { data: vec![Scalar::StopToken(1)] }));
         // let rcv = CheckerContext::new(|| {rcv_gen}, rcv);
         // parent.add_child(rcv);
 
@@ -1305,18 +1148,18 @@ mod tests {
         new_pcu(&mut parent, vec![i0, i1], vec![o0], hw_config, rt_config, 0);
 
         let snd0_gen = (0..1).map(|x| {
-            PCUData{data: vec![Scalar::Ref(x)]}
-        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+            PCUChannelMessage{data: vec![Scalar::Ref(x)]}
+        }).chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(0)]}));
 
         let snd1_gen = (0..10).map(|x| {
-            PCUData{data: vec![Scalar::FP32(x as f32)]}
-        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+            PCUChannelMessage{data: vec![Scalar::FP32(x as f32)]}
+        }).chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(0)]}));
 
         let rcv_gen = (0..10).map(|x| {
-            PCUData{data: vec![
+            PCUChannelMessage{data: vec![
                 Scalar::Ref(0)
             ]}
-        }).chain(std::iter::once(PCUData{data: vec![Scalar::StopToken(0)]}));
+        }).chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(0)]}));
 
         let gen0 = GeneratorContext::new(|| {snd0_gen}, snd0);
         let gen1 = GeneratorContext::new(|| {snd1_gen}, snd1);

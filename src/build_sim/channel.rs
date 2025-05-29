@@ -10,11 +10,11 @@ use dam::{
 };
 use derive_more::Constructor;
 
-use crate::hwsim::types::ScalarVec;
+use crate::hwsim::types::Data;
 
 pub enum ChanType {
-    Receiver(Receiver<ScalarVec>),
-    Sender(Sender<ScalarVec>),
+    Receiver(Receiver<Data>),
+    Sender(Sender<Data>),
 }
 
 pub enum ChannelMapEntry {
@@ -78,7 +78,7 @@ impl<'a> ChannelMap<'a>
         id: u64,
         idx: Option<u64>,
         builder: &mut ProgramBuilder<'a>,
-    ) -> Receiver<ScalarVec> {
+    ) -> Receiver<Data> {
         match &mut self.map {
             Some(chan_map) => match idx {
                 Some(stream_idx) => match chan_map.get_mut(&id) {
@@ -86,7 +86,7 @@ impl<'a> ChannelMap<'a>
                     Some(ChannelMapEntry::Broadcast(x)) => match x.remove(&stream_idx) {
                         Some(ChanType::Receiver(rcv)) => rcv,
                         None => {
-                            let (snd, rcv) = builder.unbounded::<ScalarVec>();
+                            let (snd, rcv) = builder.unbounded::<Data>();
                             //inspect_sender(&snd, 24);
                             x.insert(stream_idx, ChanType::Sender(snd));
                             rcv
@@ -94,7 +94,7 @@ impl<'a> ChannelMap<'a>
                         _ => panic!("Check whether your id or ChannelMap is correct"),
                     },
                     None => {
-                        let (snd, rcv) = builder.unbounded::<ScalarVec>();
+                        let (snd, rcv) = builder.unbounded::<Data>();
                         let mut broadcast_map = HashMap::new();
                         //inspect_sender(&snd, 24);
                         broadcast_map.insert(stream_idx, ChanType::Sender(snd));
@@ -107,7 +107,7 @@ impl<'a> ChannelMap<'a>
                     // Single
                     Some(ChannelMapEntry::Single(ChanType::Receiver(x))) => x,
                     None => {
-                        let (snd, rcv) = builder.unbounded::<ScalarVec>();
+                        let (snd, rcv) = builder.unbounded::<Data>();
                         //inspect_sender(&snd, 24);
                         chan_map.insert(id, ChannelMapEntry::Single(ChanType::Sender(snd)));
                         rcv
@@ -127,7 +127,7 @@ impl<'a> ChannelMap<'a>
         id: u64,
         idx: Option<u64>,
         builder: &mut ProgramBuilder<'a>,
-    ) -> Sender<ScalarVec> {
+    ) -> Sender<Data> {
         match &mut self.map {
             Some(chan_map) => match idx {
                 Some(stream_idx) => match chan_map.get_mut(&id) {
@@ -135,14 +135,14 @@ impl<'a> ChannelMap<'a>
                     Some(ChannelMapEntry::Broadcast(x)) => match x.remove(&stream_idx) {
                         Some(ChanType::Sender(snd)) => snd,
                         None => {
-                            let (snd, rcv) = builder.unbounded::<ScalarVec>();
+                            let (snd, rcv) = builder.unbounded::<Data>();
                             x.insert(stream_idx, ChanType::Receiver(rcv));
                             snd
                         }
                         _ => panic!("Check whether your id or ChannelMap is correct"),
                     },
                     None => {
-                        let (snd, rcv) = builder.unbounded::<ScalarVec>();
+                        let (snd, rcv) = builder.unbounded::<Data>();
                         let mut broadcast_map = HashMap::new();
                         broadcast_map.insert(stream_idx, ChanType::Receiver(rcv));
                         chan_map.insert(id, ChannelMapEntry::Broadcast(broadcast_map));
@@ -154,7 +154,7 @@ impl<'a> ChannelMap<'a>
                     // Single
                     Some(ChannelMapEntry::Single(ChanType::Sender(x))) => x,
                     None => {
-                        let (snd, rcv) = builder.unbounded::<ScalarVec>();
+                        let (snd, rcv) = builder.unbounded::<Data>();
                         chan_map.insert(id, ChannelMapEntry::Single(ChanType::Receiver(rcv)));
                         snd
                     }

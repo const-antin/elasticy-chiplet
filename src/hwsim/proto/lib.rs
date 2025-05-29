@@ -1,7 +1,8 @@
-use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc, RepeatStaticFn}};
+use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar, types::{Data, Tile}}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc, RepeatStaticFn}};
 use std::{collections::HashMap, fs};
     // , fs, hash::Hash};
 
+use itertools::PeekingNext;
 use ndarray::{ArrayViewD, IntoDimension, IxDynImpl};
 use prost::Message;
 use pyo3::exceptions::PyTypeError;
@@ -857,7 +858,7 @@ fn build_reassemble(
     ) */
 }
 
-pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<Item = ScalarVec>> {
+pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<Item = Data>> {
     // 1) figure out how many real values there are
     let total = array.len();
     // 2) our two mutable counters
@@ -865,26 +866,52 @@ pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<I
     let mut next_pct = 1;
 
     // 3) exactly the same recursive logic you had, pulled into a nested fn
-    fn inner(a: ArrayViewD<f32>) -> Box<dyn Iterator<Item = ScalarVec>> {
+    fn inner(a: ArrayViewD<f32>) -> Box<dyn Iterator<Item = Data>> {
         let dim = a.ndim();
         if dim == 1 {
             return Box::new(
                 a.iter()
-                    .map(|&v| ScalarVec { data: vec![Scalar::FP32(v)] })
-                    .chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(1)] }))
+                    .enumerate()
+                    .map(|(i, &v)| {
+                        // If this is the last element, use a special marker
+                        if i == a.len() - 1 {
+                            Data::Tile(Tile::from_scalar_with_st(Scalar::FP32(v), 1))
+                        } else {
+                            Data::from_scalar(Scalar::FP32(v))
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .into_iter()
             );
         }
-        let mut it: Box<dyn Iterator<Item = ScalarVec>> = Box::new(std::iter::empty());
+        let mut it: Box<dyn Iterator<Item = Data>> = Box::new(std::iter::empty());
         for sub in a.axis_iter(ndarray::Axis(0)) {
             it = Box::new(it.chain(inner(sub)));
         }
-        Box::new(
-            it.chain(std::iter::once(ScalarVec { data: vec![Scalar::StopToken(
-                dim.try_into().unwrap(),
-            )] }))
-        )
+
+        let dim_end: usize = dim.try_into().unwrap();
+        let mut peekable = it.peekable();
+
+        Box::new(std::iter::from_fn(move || {
+            match peekable.next() {
+                Some(elem) if peekable.peek().is_none() => {
+                    // last element
+                    match elem {
+                        Data::Tile(tile) => {
+                            Some(Data::Tile(Tile::new(
+                                tile.data,
+                                Some(dim_end)
+                            )))
+                        }
+                        _ => Some(elem),
+                    }
+                }
+                Some(elem) => {
+                    Some(elem)
+                }
+                None => None,
+            }
+        })) as Box<dyn Iterator<Item = Data>>
     }
 
     // 4) build the raw iterator…
@@ -892,7 +919,7 @@ pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<I
     // 5) …then wrap it in a `.map` that prints progress whenever you cross each % point
     let with_progress = raw.map(move |item| {
         // detect a real data‐value (not a stop token)
-        if let [Scalar::FP32(_)] = &item.data[..] {
+        if let Data::Tile(tile) = &item {
             seen += 1;
             let pct = seen * 100 / total;
             if pct >= next_pct {
@@ -918,7 +945,7 @@ mod test {
     use prost::Message;
     use pyo3::{pyfunction, pymodule, types::{PyModule, PyModuleMethods}, wrap_pyfunction, Bound, PyResult, Python};
 
-    use crate::{hwsim::{passes::run_all_passes, proto::lib::tensor_to_step, scalar::Scalar, types::ScalarVec}, proto_driver::proto_headers::graph_proto::StepGraph};
+    use crate::{hwsim::{passes::run_all_passes, proto::lib::tensor_to_step, scalar::Scalar}, proto_driver::proto_headers::graph_proto::StepGraph};
 
     use super::{build_from_proto, ChannelMap, SimConfig};
 
@@ -1000,7 +1027,7 @@ mod test {
                         arr_vec
                         .into_iter()
                         .flat_map(|i| tensor_to_step(i.view(), format!("{}", input.clone())))
-                        .chain(std::iter::once(ScalarVec::new(vec![Scalar::StopToken(rank)])))
+                        .chain(std::iter::once(Data::new(vec![Scalar::StopToken(rank)])))
                     },
                     sender,
                 ));

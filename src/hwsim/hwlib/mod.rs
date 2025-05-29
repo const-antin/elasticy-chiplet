@@ -7,3 +7,4 @@ pub mod switch;
 pub mod ppmu;
 pub mod allocate_vpmus;
 pub mod pmu_testing;
+pub mod matmul;

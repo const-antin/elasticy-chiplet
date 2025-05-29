@@ -17,12 +17,12 @@ use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, Stag
 use crate::hwsim::scalar::Scalar;
 
 use super::super::hwlib::ppmu::VPMU;
-use super::super::types::ScalarVec;
+use super::super::types::Data;
 
 pub struct Lowered<'a> {
     program_builder: Option<ProgramBuilder<'a>>,
-    senders: HashMap<EdgeID, Sender<ScalarVec>>, // Maps from Graph EdgeID to Sender
-    receivers: HashMap<EdgeID, Receiver<ScalarVec>>,  // Maps from Graph EdgeID to Receiver
+    senders: HashMap<EdgeID, Sender<Data>>, // Maps from Graph EdgeID to Sender
+    receivers: HashMap<EdgeID, Receiver<Data>>,  // Maps from Graph EdgeID to Receiver
     simd_map: HashMap<EdgeID, usize>, // Desired SIMD width for each channel
     
     pub pcus: Vec<pcu::PCU>,
@@ -540,11 +540,6 @@ impl<'a> NodeVisitor for Lowered<'a> {
             num_vector_outputs: 1,
         };
 
-        let elem: Option<ScalarVec> = node.elem.iter().map(|e|
-            ScalarVec { data: vec!(e.clone()) }
-            
-        ).next();
-
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig {
                 op: StageRtOp::RESHAPE {
@@ -552,7 +547,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
                     output: 0,
                     split_dims: node.split_dims.clone(),
                     chunk_sizes: node.chunk_sizes.clone(),
-                    elem,
+                    elem: node.elem,
                 },
             }],
             dequeue_from_inputs: HashSet::from([0]),
@@ -649,8 +644,8 @@ impl<'a> Lowered<'a> {
         simd_map: &HashMap<EdgeID, usize>) -> 
         (   
             ProgramBuilder<'a>,
-            HashMap<EdgeID, Sender<ScalarVec>>, 
-            HashMap<EdgeID, Receiver<ScalarVec>>,
+            HashMap<EdgeID, Sender<Data>>, 
+            HashMap<EdgeID, Receiver<Data>>,
             HashMap<EdgeID, ChannelID>
         ) {
         
@@ -687,8 +682,8 @@ impl<'a> Lowered<'a> {
     fn init_channels(
         nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (
             HashMap<EdgeID, ChannelID>,
-            HashMap<EdgeID, Sender<ScalarVec>>, HashMap<EdgeID, Receiver<ScalarVec>>,
-            HashMap<EdgeID, Receiver<ScalarVec>>, HashMap<EdgeID, Sender<ScalarVec>>
+            HashMap<EdgeID, Sender<Data>>, HashMap<EdgeID, Receiver<Data>>,
+            HashMap<EdgeID, Receiver<Data>>, HashMap<EdgeID, Sender<Data>>
         ) {
         let mut channels = HashSet::new();
         let mut senders = HashMap::new();
