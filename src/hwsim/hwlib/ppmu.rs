@@ -538,7 +538,7 @@ impl VPMU {
         }
 
         self.ppmu.rt_data.space_request_in_flight = true;
-        self.time.incr_cycles(1);
+        // self.time.incr_cycles(1);
     }
 
     fn store_scalar_off_chip(&mut self, val: Scalar, idx: usize) {
@@ -578,7 +578,7 @@ impl VPMU {
             self.ppmu.rt_data.data_to_off_chip_filled = 0;
             
             // Simulate latency once per batch
-            self.time.incr_cycles(1);
+            // self.time.incr_cycles(1);
         }
 
         // self.ppmu.rt_data.data_to_off_chip[self.ppmu.rt_data.data_to_off_chip_filled] = val;
@@ -671,15 +671,15 @@ impl VPMU {
             self.ppmu.rt_data.data_out.iter()
                 .chunks(PMU_TO_PCU_BW).into_iter().enumerate().for_each(|(j, d)| {
                     let collected = d.cloned().collect::<Vec<_>>();
-                    if self.ppmu.ppmu_id == Some(0) {
-                        println!("Sending data {:?} pmu {:?}", collected, self.ppmu.ppmu_id);
-                    }
+                    // if self.ppmu.ppmu_id == Some(0) {
+                    println!("Sending data {:?} pmu {:?}", collected, self.ppmu.ppmu_id);
+                    // }
                     route_message!(self, ScalarVec {data: collected}, 
                                    self.rt_data.data_output_to_pcu[self.ppmu.rt_data.output_channel], 
                                    j + 1, false);
                 });
                 
-            self.time.incr_cycles(1);
+            // self.time.incr_cycles(1);
             self.ppmu.rt_data.data_out.clear();
         }
         ret

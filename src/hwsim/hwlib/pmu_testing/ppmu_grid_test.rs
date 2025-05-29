@@ -16,7 +16,7 @@ mod tests {
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
     use dam::channel::{Receiver, Sender};
     use dam::simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions};
-    use dam::utility_contexts::{ConsumerContext, GeneratorContext, PrinterContext};
+    use dam::utility_contexts::{CheckerContext, ConsumerContext, GeneratorContext, PrinterContext};
     use ndarray::{IntoDimension, IxDynImpl};
 
     fn default_hw_config() -> PPMUHwConfig {
@@ -687,9 +687,14 @@ mod tests {
             }
         }
 
-        data_out_rcv.into_iter().for_each(|rcv| {
-            pgb.add_child(ConsumerContext::new(rcv))
-        });
+        for (i, rcv) in data_out_rcv.into_iter().enumerate() {
+            if i == 45 {
+                let array_clone = array.clone().reversed_axes();
+                pgb.add_child(CheckerContext::new(move || tensor_to_step(array_clone.clone().into_owned().view(), format!("1")), rcv));
+            } else {
+                pgb.add_child(ConsumerContext::new(rcv));
+            }
+        }
 
         let _executed = pgb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -699,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transpose_small() {
+    fn small_test_t() {
         // Create a small synthetic 64x32 array instead of loading from file
         let rows = 64;
         let cols = 32;
@@ -783,9 +788,14 @@ mod tests {
             }
         }
 
-        data_out_rcv.into_iter().for_each(|rcv| {
-            pgb.add_child(ConsumerContext::new(rcv))
-        });
+        for (i, rcv) in data_out_rcv.into_iter().enumerate() {
+            if i == 45 {
+                let array_clone = array.clone().reversed_axes();
+                pgb.add_child(CheckerContext::new(move || tensor_to_step(array_clone.clone().into_owned().view(), format!("1")), rcv));
+            } else {
+                pgb.add_child(ConsumerContext::new(rcv));
+            }
+        }
 
         let _executed = pgb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
