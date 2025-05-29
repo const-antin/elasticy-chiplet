@@ -8,7 +8,7 @@ mod tests {
     use crate::hwsim::hwlib::stage::{StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
     use crate::hwsim::proto::lib::tensor_to_step;
     use crate::hwsim::scalar::Scalar;
-    use crate::hwsim::types::{Data, Tile};
+    use crate::hwsim::types::{ChannelMessage, Data, Tile};
     use crate::hwsim::hwlib::pmu_utils::config::MEMORY_SIZE;
     use crate::hwsim::hwlib::ppmu::{VPMU, PPMUHwConfig, VPMURtConfig};
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
@@ -29,7 +29,7 @@ mod tests {
     fn build_vpmu_grid_test(
         grid_size: usize,
         per_pmu_config: impl Fn(usize, &mut VPMU),
-        gen_check_data: impl Fn(usize) -> (Vec<Data>, Vec<Data>)
+        gen_check_data: impl Fn(usize) -> (Vec<ChannelMessage>, Vec<ChannelMessage>)
     ) {
         let mut pgb = ProgramBuilder::default();
 
@@ -89,12 +89,13 @@ mod tests {
             },
             |idx| {
                 let base = idx as i32 * 10;
-                let data: Vec<Data> = (0..14)
-                    .map(|x| Data::from_scalar(Scalar::I32(base + x)))
-                    .chain([
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(base + 14)]], Some(1))),
-                        Data::End
-                    ])
+                let data: Vec<ChannelMessage> = (0..14)
+                    .map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(base + x)), 0))
+                    .chain(std::iter::once(ChannelMessage::Data(
+                        Data::Tile(Tile::new(vec![vec![Scalar::I32(base + 14)]])),
+                        1,
+                    )))
+                    .chain(std::iter::once(ChannelMessage::End))
                     .collect();
                 (data.clone(), data)
             }
@@ -116,11 +117,11 @@ mod tests {
                     count = 4 * 8 - 1;
                 }
 
-                let data: Vec<Data> = (0..count-1)
-                    .map(|x| Data::from_scalar(Scalar::I32(base + x)))
+                let data: Vec<ChannelMessage> = (0..count-1)
+                    .map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(base + x)), 0))
                     .chain([
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]], Some(1))),
-                        Data::End
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]])), 1),
+                        ChannelMessage::End
                     ])
                     .collect();
 
@@ -148,24 +149,24 @@ mod tests {
                     count = 4 * 8 - 1;
                 }
 
-                let original: Vec<Data> = (0..count-1).map(|x| Data::from_scalar(Scalar::I32(base + x))).chain(
-                    [Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]], Some(1)))]
+                let original: Vec<ChannelMessage> = (0..count-1).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(base + x)), 0)).chain(
+                    [ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]])), 1)]
                 ).collect();
 
                 let expected = if idx == 6 || idx == 9 || idx == 15 {
                     original.clone()
                         .into_iter()
-                        .chain(original.clone())
-                        .chain(std::iter::once(Data::End))
-                        .collect()
+                        .chain(original.clone().into_iter())
+                        .chain(std::iter::once(ChannelMessage::End))
+                        .collect::<Vec<ChannelMessage>>()
                 } else {
                     original.clone()
                         .into_iter()
-                        .chain(std::iter::once(Data::End))
+                        .chain(std::iter::once(ChannelMessage::End))
                         .collect()
                 };
 
-                (original.into_iter().chain(std::iter::once(Data::End)).collect(), expected)
+                (original.into_iter().chain(std::iter::once(ChannelMessage::End)).collect::<Vec<ChannelMessage>>(), expected)
             }
         );
     }
@@ -181,46 +182,46 @@ mod tests {
                 }
             },
             |idx| {
-                let data: Vec<Data> = 
-                    (1..3).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None)))
-                    .chain([Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]], Some(1)))])
+                let data: Vec<ChannelMessage> = 
+                    (1..3).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0))
+                    .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 1)])
 
-                    .chain((4..6).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None))))
-                    .chain([Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]], Some(2)))])
+                    .chain((4..6).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)))
+                    .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]])), 2)])
 
-                    .chain((7..9).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None))))
-                    .chain([Data::Tile(Tile::new(vec![vec![Scalar::I32(9)]], Some(1)))])
+                    .chain((7..9).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)))
+                    .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(9)]])), 1)])
 
-                    .chain((10..12).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None))))
-                    .chain([Data::Tile(Tile::new(vec![vec![Scalar::I32(12)]], Some(3)))])
+                    .chain((10..12).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)))
+                    .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(12)]])), 3)])
 
                     .collect();
 
-                let expected: Vec<Data> = if idx == 7 {
+                let expected: Vec<ChannelMessage> = if idx == 7 {
                     vec![
-                        Data::Tile(Tile::from_scalar(Scalar::I32(1))),
-                        Data::Tile(Tile::from_scalar_with_st(Scalar::I32(4), 1)),
-                        Data::Tile(Tile::from_scalar(Scalar::I32(7))),
-                        Data::Tile(Tile::from_scalar_with_st(Scalar::I32(10), 2)),
-                        Data::Tile(Tile::from_scalar(Scalar::I32(2))),
-                        Data::Tile(Tile::from_scalar_with_st(Scalar::I32(5), 1)),
-                        Data::Tile(Tile::from_scalar(Scalar::I32(8))),
-                        Data::Tile(Tile::from_scalar_with_st(Scalar::I32(11), 2)),
-                        Data::Tile(Tile::from_scalar(Scalar::I32(3))),
-                        Data::Tile(Tile::from_scalar_with_st(Scalar::I32(6), 1)),
-                        Data::Tile(Tile::from_scalar(Scalar::I32(9))),
-                        Data::Tile(Tile::from_scalar_with_st(Scalar::I32(12), 3)),
-                        Data::End,
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(1))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(4))), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(7))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(10))), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(2))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(5))), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(8))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(11))), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(3))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(6))), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(9))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(12))), 3),
+                        ChannelMessage::End,
                     ]
                 } else {
-                    (1..4).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], Some(1))))
-                        .chain((4..6).map(|x| Data::from_scalar(Scalar::I32(x))))
-                        .chain([Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]], Some(2)))])
-                        .chain((7..9).map(|x| Data::from_scalar(Scalar::I32(x))))
-                        .chain([Data::Tile(Tile::new(vec![vec![Scalar::I32(9)]], Some(1)))])
-                        .chain((10..12).map(|x| Data::from_scalar(Scalar::I32(x))))
-                        .chain([Data::Tile(Tile::new(vec![vec![Scalar::I32(12)]], Some(3)))])
-                        .chain(std::iter::once(Data::End))
+                    (1..4).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 1))
+                        .chain((4..6).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0)))
+                        .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]])), 2)])
+                        .chain((7..9).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0)))
+                        .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(9)]])), 1)])
+                        .chain((10..12).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0)))
+                        .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(12)]])), 3)])
+                        .chain(std::iter::once(ChannelMessage::End))
                         .collect()
                 };
 
@@ -241,34 +242,34 @@ mod tests {
             },
             |idx| {
                 let data = vec![
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]], Some(1))), // before StopToken(1)
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]], Some(2))), // before StopToken(1)
-                        Data::End
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 1), // before StopToken(1)
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]])), 2), // before StopToken(1)
+                        ChannelMessage::End
                     ];
 
-                let expected: Vec<Data> = if idx == 7 {
+                let expected: Vec<ChannelMessage> = if idx == 7 {
                     vec![
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]], Some(2))),
-                        Data::End
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]])), 2),
+                        ChannelMessage::End
                     ]
                 } else {
                     vec![
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]], None)),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(6)],], Some(2))),
-                        Data::End
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)],])), 2),
+                        ChannelMessage::End
                     ]
                 };
 
@@ -294,54 +295,54 @@ mod tests {
 
                     // Add first block (0..10) + StopToken(1)
                     data.extend((00..10).map(|x| 
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], 
-                        if x == 9 { Some(1) } else { None }
-                    ))));
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])),
+                        if x == 9 { 1 } else { 0 } 
+                    )));
 
                     // Add second block (10..20) + StopToken(1), then StopToken(2)
                     data.extend((10..20).map(|x| 
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], 
-                        if x == 19 { Some(2) } else { None }
-                    ))));
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 
+                        if x == 19 { 2 } else { 0 }
+                    )));
                     // Add third block (20..30) + StopToken(1)
                     data.extend((20..30).map(|x| 
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], 
-                        if x == 29 { Some(1) } else { None }
-                    ))));
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 
+                        if x == 29 { 1 } else { 0 }
+                    )));
 
                     // Add fourth block (30..40) + StopToken(1), then StopToken(2), StopToken(3)
                     data.extend((30..40).map(|x| 
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], 
-                        if x == 39 { Some(3) } else { None }
-                    ))));
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 
+                        if x == 39 { 3 } else { 0 }
+                    )));
                     
-                    data.push(Data::End);
+                    data.push(ChannelMessage::End);
 
                     expected = vec![
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(0), Scalar::I32(10)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(20), Scalar::I32(30)]], Some(2))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(1), Scalar::I32(11)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(21), Scalar::I32(31)]], Some(2))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(2), Scalar::I32(12)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(22), Scalar::I32(32)]], Some(2))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(3), Scalar::I32(13)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(23), Scalar::I32(33)]], Some(2))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(4), Scalar::I32(14)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(24), Scalar::I32(34)]], Some(2))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(5), Scalar::I32(15)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(25), Scalar::I32(35)]], Some(2))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(6), Scalar::I32(16)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(26), Scalar::I32(36)]], Some(2))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(7), Scalar::I32(17)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(27), Scalar::I32(37)]], Some(2))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(8), Scalar::I32(18)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(28), Scalar::I32(38)]], Some(2))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(9), Scalar::I32(19)]], Some(1))),
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(29), Scalar::I32(39)]], Some(3))),
-                        Data::End,
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(0), Scalar::I32(10)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(20), Scalar::I32(30)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1), Scalar::I32(11)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(21), Scalar::I32(31)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2), Scalar::I32(12)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(22), Scalar::I32(32)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3), Scalar::I32(13)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(23), Scalar::I32(33)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4), Scalar::I32(14)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(24), Scalar::I32(34)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5), Scalar::I32(15)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(25), Scalar::I32(35)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6), Scalar::I32(16)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(26), Scalar::I32(36)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(7), Scalar::I32(17)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(27), Scalar::I32(37)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(8), Scalar::I32(18)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(28), Scalar::I32(38)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(9), Scalar::I32(19)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(29), Scalar::I32(39)]])), 3),
+                        ChannelMessage::End,
                     ];
                 } else {
-                    data = vec![Data::End];
+                    data = vec![ChannelMessage::End];
                     expected = data.clone();
                 }
                 (data, expected)
@@ -370,21 +371,21 @@ mod tests {
                                     let flat_idx = (((a * 2 + b) * 4 + c) * 2 + d) as i32;
                                     
                                     let st_rank = match (a, b, c, d) {
-                                        (1, 1, 3, 1) => Some(4),
-                                        (0, 1, 3, 1) => Some(3),
-                                        (_, _, 3, 1) => Some(2),
-                                        (_, _, _, 1) => Some(1),
-                                        _ => None,
+                                        (1, 1, 3, 1) => 4,
+                                        (0, 1, 3, 1) => 3,
+                                        (_, _, 3, 1) => 2,
+                                        (_, _, _, 1) => 1,
+                                        _ => 0,
                                     };
 
-                                    values.push(Data::Tile(Tile::new(vec![vec![Scalar::I32(100 + flat_idx)]], st_rank)));
+                                    values.push(ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(100 + flat_idx)]])), st_rank));
                                 }
                             }
                         }
                     }
-                    values.push(Data::End);
+                    values.push(ChannelMessage::End);
                 } else {
-                    values.push(Data::End);
+                    values.push(ChannelMessage::End);
                 }
 
                 // Expected shape is permuted [4,2,2,2] which reorders dimension nesting
@@ -402,19 +403,14 @@ mod tests {
                                         (_, _, _, 1) => 1,
                                         _ => 0,
                                     };
-                                    let st_rank = if st_rank > 0 {
-                                        Some(st_rank)
-                                    } else {
-                                        None
-                                    };
-                                    expected.push(Data::Tile(Tile::new(vec![vec![Scalar::I32(100 + flat_idx)]], st_rank)));
+                                    expected.push(ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(100 + flat_idx)]])), st_rank));
                                 }
                             }
                         }
                     }
-                    expected.push(Data::End);
+                    expected.push(ChannelMessage::End);
                 } else {
-                    expected.push(Data::End);
+                    expected.push(ChannelMessage::End);
                 }
 
                 (values, expected)
@@ -432,11 +428,11 @@ mod tests {
             |idx| {
                 let base = idx as i32 * 10;
                 let count = if idx == 7 || idx == 9 { MEMORY_SIZE * 30 } else { 0 };
-                let data: Vec<Data> = (0..count-1)
-                    .map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(base + x as i32)]], None)))
+                let data: Vec<ChannelMessage> = (0..count-1)
+                    .map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(base + x as i32)]])), 0))
                     .chain([
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]], Some(1))),
-                        Data::End
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]])), 1),
+                        ChannelMessage::End
                     ])
                     .collect();
                 (data.clone(), data)
@@ -444,7 +440,7 @@ mod tests {
         );
     }
 
-    fn array_to_data_with_stop_tokens<S, D>(array: &ndarray::ArrayBase<S, D>) -> Vec<Data>
+    fn array_to_data_with_stop_tokens<S, D>(array: &ndarray::ArrayBase<S, D>) -> Vec<ChannelMessage>
     where
         S: ndarray::Data<Elem = f32>,
         D: ndarray::Dimension,
@@ -458,12 +454,12 @@ mod tests {
             for x in 0..cols {
                 let val = array.get([y, x]).copied().unwrap();
                 let stop_token = if x == cols - 1 { 
-                    if y == rows - 1 { Some(2) } else { Some(1) }
-                 } else { None };
-                result.push(Data::Tile(Tile::new(vec![vec![Scalar::FP32(val)]], stop_token)));
+                    if y == rows - 1 { 2 } else { 1 }
+                 } else { 0 };
+                result.push(ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::FP32(val)]])), stop_token));
             }
         }
-        result.push(Data::End);
+        result.push(ChannelMessage::End);
         result
     }
 
@@ -550,7 +546,7 @@ mod tests {
             } else {
                 // All others get just an End token
                 pgb.add_child(GeneratorContext::new(
-                    || std::iter::once(Data::End),
+                    || std::iter::once(ChannelMessage::End),
                     snd,
                 ));
             }
@@ -560,7 +556,7 @@ mod tests {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::REPEAT_STATIC]),
             }],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,

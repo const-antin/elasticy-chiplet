@@ -1,4 +1,4 @@
-use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar, types::{Data, Tile}}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc, RepeatStaticFn}};
+use crate::{hwsim::{graph::{self, function::{BaseOp, Operation, TypelessFunction, Value, ValueType}, nodes::{Accum, Broadcast, Bufferize, Concatenate, Enumerate, Flatten, Map, Node, Parallelize, Partition, Promote, RepeatRef, RepeatStatic, Reshape, Scan, Streamify, Unzip, Zip}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}}, proto_driver::proto_headers::graph_proto::{elemto_elem_func::ElemElemFn, AccumFunc, Concat, ElemtoElemFunc, RepeatStaticFn}};
 use std::{collections::HashMap, fs};
     // , fs, hash::Hash};
 
@@ -16,7 +16,7 @@ use crate::proto_driver::proto_headers::graph_proto::{
 
 
 use dam::{
-    channel::ChannelID, simulation::ProgramBuilder
+    channel::{ChannelElement, ChannelID}, simulation::ProgramBuilder
 };
 
 // Define a Rust struct matching the Python SimConfig
@@ -858,7 +858,7 @@ fn build_reassemble(
     ) */
 }
 
-pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<Item = Data>> {
+pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<Item = ChannelMessage>> {
     // 1) figure out how many real values there are
     let total = array.len();
     // 2) our two mutable counters
@@ -866,7 +866,7 @@ pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<I
     let mut next_pct = 1;
 
     // 3) exactly the same recursive logic you had, pulled into a nested fn
-    fn inner(a: ArrayViewD<f32>) -> Box<dyn Iterator<Item = Data>> {
+    fn inner(a: ArrayViewD<f32>) -> Box<dyn Iterator<Item = ChannelMessage>> {
         let dim = a.ndim();
         if dim == 1 {
             return Box::new(
@@ -875,9 +875,9 @@ pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<I
                     .map(|(i, &v)| {
                         // If this is the last element, use a special marker
                         if i == a.len() - 1 {
-                            Data::Tile(Tile::from_scalar_with_st(Scalar::FP32(v), 1))
+                            ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::FP32(v))), 1)
                         } else {
-                            Data::from_scalar(Scalar::FP32(v))
+                            ChannelMessage::Data(Data::from_scalar(Scalar::FP32(v)), 0)
                         }
                     })
                     .collect::<Vec<_>>()
@@ -898,20 +898,19 @@ pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<I
                     // last element
                     match elem {
                         Data::Tile(tile) => {
-                            Some(Data::Tile(Tile::new(
-                                tile.data,
-                                Some(dim_end)
-                            )))
+                            Some(ChannelMessage::Data(Data::Tile(Tile::new(
+                                tile.data
+                            )), dim_end))
                         }
-                        _ => Some(elem),
+                        _ => Some(ChannelMessage::Data(elem, 0)),
                     }
                 }
                 Some(elem) => {
-                    Some(elem)
+                    Some(ChannelMessage::Data(elem, 0))
                 }
                 None => None,
             }
-        })) as Box<dyn Iterator<Item = Data>>
+        })) as Box<dyn Iterator<Item = ChannelMessage>>
     }
 
     // 4) build the raw iterator…
@@ -919,7 +918,7 @@ pub fn tensor_to_step(array: ArrayViewD<f32>, idx: String) -> Box<dyn Iterator<I
     // 5) …then wrap it in a `.map` that prints progress whenever you cross each % point
     let with_progress = raw.map(move |item| {
         // detect a real data‐value (not a stop token)
-        if let Data::Tile(tile) = &item {
+        if let ChannelMessage::Data(data, _) = &item {
             seen += 1;
             let pct = seen * 100 / total;
             if pct >= next_pct {

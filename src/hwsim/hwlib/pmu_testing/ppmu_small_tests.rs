@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests {
     use crate::hwsim::scalar::Scalar;
-    use crate::hwsim::types::{Data, Tile};
+    use crate::hwsim::types::{ChannelMessage, Data, Tile};
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
     use crate::hwsim::hwlib::ppmu::{VPMU, PPMUHwConfig, VPMURtConfig};
     use dam::simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions};
@@ -25,47 +25,54 @@ mod tests {
             // Generators
             let (gen_tx_a, gen_rx_a) = pgb.unbounded();
             let gen_a = create_generator(|| {
-                (0..10).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x * 10)]],
-                    if x == 9 {Some(2)} else {None}
+                (0..10).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x * 10)]])),
+                    if x == 9 {2} else { 0 }
+                ))
+                .chain((0..10).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(
+                    vec![vec![Scalar::I32(x * 10)]])),
+                    if x == 9 { 3 } else { 0 }
                 )))
-                .chain((0..10).map(|x| Data::Tile(Tile::new( vec![vec![Scalar::I32(x * 10)]], 
-                    if x == 9 {Some(3)} else {None}
-                ))))
-                .chain(std::iter::once(Data::End))
+                .chain(std::iter::once(ChannelMessage::End))
             }, gen_tx_a);
 
             let (gen_tx_b, gen_rx_b) = pgb.unbounded();
             let gen_b = create_generator(|| {
-                (0..=16).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x * 10)]],
-                    if x == 16 {Some(2)} else {None}
+                (0..=16).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(
+                    vec![vec![Scalar::I32(x * 10)]])),
+                    if x == 16 { 2 } else { 0 }
+                ))
+                .chain((0..=16).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(
+                    vec![vec![Scalar::I32(x * 10)]])),
+                    if x == 16 { 3 } else { 0 }
                 )))
-                .chain((0..=16).map(|x| Data::Tile(Tile::new( vec![vec![Scalar::I32(x * 10)]], 
-                    if x == 16 {Some(3)} else {None}
-                ))))
-                .chain(std::iter::once(Data::End))
+                .chain(std::iter::once(ChannelMessage::End))
             }, gen_tx_b);
 
             // Checkers
             let (chk_tx_a, chk_rx_a) = pgb.unbounded();
             let chk_a = create_checker(|| {
-                (0..10).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x * 10)]],
-                    if x == 9 {Some(2)} else {None}
+                (0..10).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(
+                    vec![vec![Scalar::I32(x * 10)]])),
+                    if x == 9 { 2 } else { 0 }
+                ))
+                .chain((0..10).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(
+                    vec![vec![Scalar::I32(x * 10)]])),
+                    if x == 9 { 3 } else { 0 }
                 )))
-                .chain((0..10).map(|x| Data::Tile(Tile::new( vec![vec![Scalar::I32(x * 10)]], 
-                    if x == 9 {Some(3)} else {None}
-                ))))
-                .chain(std::iter::once(Data::End))
+                .chain(std::iter::once(ChannelMessage::End))
             }, chk_rx_a);
 
             let (chk_tx_b, chk_rx_b) = pgb.unbounded();
             let chk_b = create_checker(|| {
-                (0..=16).map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x * 10)]],
-                    if x == 16 {Some(2)} else {None}
+                (0..=16).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(
+                    vec![vec![Scalar::I32(x * 10)]])),
+                    if x == 16 { 2 } else { 0 }
+                ))
+                .chain((0..=16).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(
+                    vec![vec![Scalar::I32(x * 10)]])),
+                    if x == 19 { 3 } else { 0 }
                 )))
-                .chain((0..=16).map(|x| Data::Tile(Tile::new( vec![vec![Scalar::I32(x * 10)]], 
-                    if x == 19 {Some(3)} else {None}
-                ))))
-                .chain(std::iter::once(Data::End))
+                .chain(std::iter::once(ChannelMessage::End))
             }, chk_rx_b);
 
             // Token routing

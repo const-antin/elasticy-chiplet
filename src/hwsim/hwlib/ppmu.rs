@@ -22,7 +22,7 @@ use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::{AtomicUsize,
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TOKEN_INPUT_PORTS, PMU_TO_DRAM_BW, PMU_TO_PCU_BW};
-use crate::hwsim::{hwlib::pmu_utils::config::USE_RAMULATOR, scalar::Scalar, types::Data};
+use crate::hwsim::{hwlib::pmu_utils::config::USE_RAMULATOR, scalar::Scalar, types::{ChannelMessage, Data}};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
@@ -42,26 +42,26 @@ static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
 pub struct PPMURtData {
     pub frame_storage: FrameStorage,
 
-    pub send_data_to_pmu_to_store: Vec<Sender<Data>>,
-    pub receive_data_from_pmu_to_store: Vec<Receiver<Data>>,
+    pub send_data_to_pmu_to_store: Vec<Sender<ChannelMessage>>,
+    pub receive_data_from_pmu_to_store: Vec<Receiver<ChannelMessage>>,
 
-    pub send_data_to_pmu_to_load: Vec<Sender<Data>>,
-    pub receive_data_from_pmu_to_load: Vec<Receiver<Data>>,
+    pub send_data_to_pmu_to_load: Vec<Sender<ChannelMessage>>,
+    pub receive_data_from_pmu_to_load: Vec<Receiver<ChannelMessage>>,
 
-    pub send_data_request_to_pmu: Vec<Sender<Data>>,
-    pub receive_data_request_from_pmu: Vec<Receiver<Data>>,
+    pub send_data_request_to_pmu: Vec<Sender<ChannelMessage>>,
+    pub receive_data_request_from_pmu: Vec<Receiver<ChannelMessage>>,
 
-    pub receive_free_space_request: Vec<Receiver<Data>>,  
-    pub send_free_space_request: Vec<Sender<Data>>,  
-    pub receive_free_space_response: Vec<Receiver<Data>>,
-    pub send_free_space_response: Vec<Sender<Data>>, 
+    pub receive_free_space_request: Vec<Receiver<ChannelMessage>>,  
+    pub send_free_space_request: Vec<Sender<ChannelMessage>>,  
+    pub receive_free_space_response: Vec<Receiver<ChannelMessage>>,
+    pub send_free_space_response: Vec<Sender<ChannelMessage>>, 
     
     // storing what requests have already been seen
     // (request x, request y) -> time stamp
     pub already_seen: [[usize; PMU_N]; PMU_N],
 
-    pub send_deallocation_request: Vec<Sender<Data>>,
-    pub receive_deallocation_request: Vec<Receiver<Data>>,
+    pub send_deallocation_request: Vec<Sender<ChannelMessage>>,
+    pub receive_deallocation_request: Vec<Receiver<ChannelMessage>>,
 
     // queue of data to be loaded for asynch handling
     pub load_queue: VecDeque<(usize, usize, i32)>, // (x, y, frame)
@@ -104,10 +104,10 @@ pub struct PPMU {
 
 pub struct VPMURtData {
     pub data: HashMap<usize, Vec<(usize, usize, i32)>>, // index of input/output channel, Vec<(x, y, frame)>
-    pub data_input_from_pcu: Vec<Receiver<Data>>,
-    pub token_output: Vec<Option<Sender<Data>>>, 
-    pub token_input: Vec<Receiver<Data>>, 
-    pub data_output_to_pcu: Vec<Sender<Data>>,
+    pub data_input_from_pcu: Vec<Receiver<ChannelMessage>>,
+    pub token_output: Vec<Option<Sender<ChannelMessage>>>, 
+    pub token_input: Vec<Receiver<ChannelMessage>>, 
+    pub data_output_to_pcu: Vec<Sender<ChannelMessage>>,
     pub storage_locations: Vec<Vec<(usize, usize, i32)>>, // live as they are being loaded in, not necessary but convenient
     pub loc_in_frame: usize,
     pub current_permute_index: usize, 
@@ -163,30 +163,30 @@ impl VPMU {
         // ppmu initialization stuff
         hw_config: PPMUHwConfig, 
 
-        send_data_to_pmu_to_store: Vec<Sender<Data>>,
-        receive_data_from_pmu_to_store: Vec<Receiver<Data>>,
+        send_data_to_pmu_to_store: Vec<Sender<ChannelMessage>>,
+        receive_data_from_pmu_to_store: Vec<Receiver<ChannelMessage>>,
 
-        send_data_to_pmu_to_load: Vec<Sender<Data>>,
-        receive_data_from_pmu_to_load: Vec<Receiver<Data>>,
+        send_data_to_pmu_to_load: Vec<Sender<ChannelMessage>>,
+        receive_data_from_pmu_to_load: Vec<Receiver<ChannelMessage>>,
 
-        send_data_request_to_pmu: Vec<Sender<Data>>,
-        receive_data_request_from_pmu: Vec<Receiver<Data>>,
+        send_data_request_to_pmu: Vec<Sender<ChannelMessage>>,
+        receive_data_request_from_pmu: Vec<Receiver<ChannelMessage>>,
 
-        receive_free_space_request: Vec<Receiver<Data>>,
-        send_free_space_response: Vec<Sender<Data>>,
-        send_free_space_request: Vec<Sender<Data>>,
-        receive_free_space_response: Vec<Receiver<Data>>,
+        receive_free_space_request: Vec<Receiver<ChannelMessage>>,
+        send_free_space_response: Vec<Sender<ChannelMessage>>,
+        send_free_space_request: Vec<Sender<ChannelMessage>>,
+        receive_free_space_response: Vec<Receiver<ChannelMessage>>,
 
-        receive_deallocation_request: Vec<Receiver<Data>>,
-        send_deallocation_request: Vec<Sender<Data>>,
+        receive_deallocation_request: Vec<Receiver<ChannelMessage>>,
+        send_deallocation_request: Vec<Sender<ChannelMessage>>,
         
         x_id: usize, y_id: usize, n: usize, m: usize,
     
         // vpmu initialization stuff
-        data_input_from_pcu: Vec<Receiver<Data>>, 
-        token_output: Vec<Sender<Data>>, 
-        token_input: Vec<Receiver<Data>>, 
-        data_output_to_pcu: Vec<Sender<Data>>,
+        data_input_from_pcu: Vec<Receiver<ChannelMessage>>, 
+        token_output: Vec<Sender<ChannelMessage>>, 
+        token_input: Vec<Receiver<ChannelMessage>>, 
+        data_output_to_pcu: Vec<Sender<ChannelMessage>>,
         rt_config: VPMURtConfig
     
         ) -> VPMU {
