@@ -822,35 +822,33 @@ impl StageCompute {
             let mut cur_input = cur_input[0];
             let mut idx = 0;
 
-            loop {
-                match cur_input {
-                    Scalar::I32(_) | Scalar::FP32(_) | Scalar::Ref(_) | Scalar::Bit(_) => {
-                        let data = PCUData { data: vec![cur_input.clone()] };
-                        self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                        cur_input = self.data_in.get(&input).unwrap().dequeue(&self.time).unwrap().data.data[0].clone();  
-                    },
-                    Scalar::StopToken(r) => {
-                        if r < rank {
-                            self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
-                        } else if r == rank {
-                            self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
-                            idx = (idx + 1) % self.data_out.len();
-                        } else {
-                            self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
-                            idx = 0;
-                        }
-                    },
-                    Scalar::End => {
-                        let data = PCUData { data: vec![Scalar::End] };
-                        outputs.iter().for_each(|i| {
-                            self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data.clone())).unwrap();
-                        });
-                        return;
+            match cur_input {
+                Scalar::I32(_) | Scalar::FP32(_) | Scalar::Ref(_) | Scalar::Bit(_) => {
+                    let data = PCUData { data: vec![cur_input.clone()] };
+                    self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                    cur_input = self.data_in.get(&input).unwrap().dequeue(&self.time).unwrap().data.data[0].clone();  
+                },
+                Scalar::StopToken(r) => {
+                    if r < rank {
+                        self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
+                    } else if r == rank {
+                        self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
+                        idx = (idx + 1) % self.data_out.len();
+                    } else {
+                        self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ScalarVec { data: vec![cur_input.clone()] })).unwrap();
+                        idx = 0;
                     }
-                    _ => panic!("Unexpected value partition.")
+                },
+                Scalar::End => {
+                    let data = PCUData { data: vec![Scalar::End] };
+                    outputs.iter().for_each(|i| {
+                        self.data_out.get(&idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data.clone())).unwrap();
+                    });
+                    return;
                 }
-                self.time.incr_cycles(1);
+                _ => panic!("Unexpected value partition.")
             }
+            self.time.incr_cycles(1);
         }
     }
 
