@@ -9,7 +9,7 @@ use crate::hwsim::hwlib::{pcu::PCU, pmu_utils::config::{FRAME_COUNT, FRAME_SIZE,
 
 #[allow(dead_code)]
 pub(crate) fn estimate_pcu_area(pcu: &PCU) -> f64 {
-    pcu.hw_config.num_simd_lanes as f64 * 
+    pcu.hw_config.tile_size as f64 * 
         pcu.hw_config.stage_configs.iter()
         .map(|stage| 
             estimate_stage_area(stage)

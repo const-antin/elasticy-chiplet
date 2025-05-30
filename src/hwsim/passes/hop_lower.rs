@@ -15,7 +15,7 @@ use crate::hwsim::hwlib::pmu_utils::config::PMU_N;
 use crate::hwsim::hwlib::{pcu, stage};
 use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
-use crate::hwsim::types::ChannelMessage;
+use crate::hwsim::types::{ChannelMessage, Tile};
 
 use super::super::hwlib::ppmu::VPMU;
 
@@ -547,7 +547,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
                     output: 0,
                     split_dims: node.split_dims.clone(),
                     chunk_sizes: node.chunk_sizes.clone(),
-                    elem: node.elem,
+                    elem: node.elem.and_then(|x| Some(Tile::from_scalar(x))),
                 },
             }],
             dequeue_from_inputs: HashSet::from([0]),

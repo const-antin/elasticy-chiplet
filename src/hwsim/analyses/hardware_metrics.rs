@@ -1,6 +1,3 @@
-/// Contains passes over PCUs and PMUs to calculate hardware metrics like Peak Flop Rate and Peak Bandwidth
-
-use std::collections::HashSet;
 
 use crate::hwsim::hwlib::{pcu, ppmu, stage::StageHwOp};
 // use crate::hwsim::hwlib::primitive_pmu;
@@ -11,9 +8,9 @@ pub fn get_max_flops_per_cycle (pcus: &[pcu::PCU]) -> usize {
             stage_config.supported_ops.iter().map(|op| 
                 match op {
                     StageHwOp::MAP(_aluop) =>  
-                        pcu.hw_config.num_simd_lanes,
+                        pcu.hw_config.tile_size,
                     StageHwOp::ACCUMULATE(_aluop) => 
-                        pcu.hw_config.num_simd_lanes,
+                        pcu.hw_config.tile_size,
                     _ => 0
                 }
             ).sum::<usize>() // We assume that ops share the ALU
