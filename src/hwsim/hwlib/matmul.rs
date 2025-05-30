@@ -10,7 +10,7 @@ struct MMUHwConfig {
 }
 
 #[context_macro]
-struct MMU {
+pub struct MMU {
     config: MMUHwConfig,
     input_a: Receiver<ChannelMessage>,
     input_b: Receiver<ChannelMessage>,
