@@ -5,7 +5,8 @@ use super::scalar::Scalar;
 #[derive(PartialEq, Debug, Clone)]
 pub enum Data {
     Tile(Tile),
-    Ref(usize)
+    Ref(usize),
+    Scalar(Scalar),
 }
 
 #[derive(PartialEq, Debug, Clone)]

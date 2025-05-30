@@ -101,7 +101,7 @@ pub enum StageRtOp {
         output: usize,
         split_dims: Vec<usize>,
         chunk_sizes: Vec<usize>,
-        elem: Option<Scalar>,
+        elem: Option<Tile>,
     },
     REASSEMBLE {
         inputs: Vec<usize>,
@@ -116,6 +116,7 @@ pub enum StageRtOp {
     PARTITION {
         input: usize,
         sel: usize,
+        rank: usize,
         outputs: Vec<usize>,
     },
     PROMOTE {
