@@ -1,5 +1,5 @@
 use dam::{channel::Receiver, context::Context, dam_macros::context_macro};
-use crate::hwsim::{scalar::Scalar, types::ChannelMessage};
+use crate::hwsim::types::ChannelMessage;
 
 /// An exact validation context for checking a channel against an iterator.
 #[context_macro]

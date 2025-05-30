@@ -58,6 +58,14 @@ impl Data {
     pub fn from_scalar_with_st(scalar: Scalar, _token_value: usize) -> Self {
         Data::Tile(Tile::from_scalar(scalar))
     }
+
+    pub fn from_scalar_vec(scalar: Vec<Vec<Scalar>>) -> Self {
+        Data::Tile(Tile::new(scalar))
+    }
+
+    pub fn from_scalar_vec_with_st(scalar: Vec<Vec<Scalar>>, _token_value: usize) -> Self {
+        Data::Tile(Tile::new(scalar))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

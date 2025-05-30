@@ -9,7 +9,7 @@ mod tests {
     // use crate::hwsim::proto::lib::tensor_to_step;
     use crate::hwsim::scalar::Scalar;
     use crate::hwsim::types::{ChannelMessage, Data, Tile};
-    use crate::hwsim::hwlib::pmu_utils::config::MEMORY_SIZE;
+    use crate::hwsim::hwlib::pmu_utils::config::{MEMORY_SIZE, TILE_N};
     use crate::hwsim::hwlib::ppmu::{VPMU, VPMURtConfig};
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
@@ -75,6 +75,16 @@ mod tests {
             .run(RunOptions::default());
     }
 
+    fn build_random_tile() -> Tile {
+        let mut data = vec![];
+        for _ in 0..TILE_N {
+            let row: Vec<Scalar> = (0..TILE_N).map(|_| Scalar::I32(rand::random::<i32>() % 100)).collect();
+            data.push(row);
+        }
+        println!("Generated random tile: {:?}", data);
+        Tile::new(data)
+    }
+
     #[test]
     fn test_4x4_no_spill() {
         build_vpmu_grid_test(4,
@@ -82,14 +92,10 @@ mod tests {
                 vpmu.total_num_read_channels = 16;
                 vpmu.rt_config = default_rt_config(1);
             },
-            |idx| {
-                let base = idx as i32 * 10;
-                let data: Vec<ChannelMessage> = (0..14)
-                    .map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(base + x)), 0))
-                    .chain(std::iter::once(ChannelMessage::Data(
-                        Data::Tile(Tile::new(vec![vec![Scalar::I32(base + 14)]])),
-                        1,
-                    )))
+            |_idx| {
+                let data: Vec<ChannelMessage> = (0..63)
+                    .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
+                    .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
                     .chain(std::iter::once(ChannelMessage::End))
                     .collect();
                 println!("From test: {:?}", data);
