@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use dam::simulation::ProgramBuilder;
 use super::ppmu::{PPMUHwConfig, VPMURtConfig, VPMU};
 use crate::hwsim::hwlib::pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS};

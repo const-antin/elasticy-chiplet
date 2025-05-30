@@ -1,4 +1,4 @@
-use crate::hwsim::scalar::Scalar;
+use crate::hwsim::types::Storage;
 
 use super::{bitmap::Bitmap, config::{FRAME_COUNT, FRAME_SIZE}};
 
@@ -12,39 +12,39 @@ pub enum FrameError {
 #[derive(Debug)]
 pub struct Frame {
     pub id: usize,
-    pub data: [Scalar; FRAME_SIZE],
-    pub bits_in_frame: usize,
+    pub data: [Storage; FRAME_SIZE],
+    pub num_stored: usize,
 }
 
 impl Frame {
     pub fn new(id: usize) -> Self {
         Frame {
             id,
-            data: [Scalar::I32(0); FRAME_SIZE],
-            bits_in_frame: 0,
+            data: std::array::from_fn(|_| Storage::default()),
+            num_stored: 0,
         }
     }
     
     pub fn clear(&mut self) {
-        self.data = [Scalar::I32(0); FRAME_SIZE];
-        self.bits_in_frame = 0;
+        self.data = std::array::from_fn(|_| Storage::default());
+        self.num_stored = 0;
     }
     
-    pub fn store(&mut self, value: Scalar) -> Result<(), FrameError> {
-        if self.bits_in_frame >= FRAME_SIZE {
+    pub fn store(&mut self, values: Storage) -> Result<(), FrameError> {
+        if self.num_stored >= FRAME_SIZE {
             return Err(FrameError::FrameFull);
         }
         
-        self.data[self.bits_in_frame] = value;
-        self.bits_in_frame += 1;
+        self.data[self.num_stored] = values;
+        self.num_stored += 1;
         Ok(())
     }
     
-    pub fn retrieve_all(&self) -> &[Scalar] {
-        &self.data[0..self.bits_in_frame]
+    pub fn retrieve_all(&self) -> &[Storage] {
+        &self.data[0..self.num_stored]
     }
 
-    pub fn retrieve(&self, loc:usize) -> &Scalar {
+    pub fn retrieve(&self, loc:usize) -> &Storage {
         &self.data[loc]
     }
 }
@@ -96,7 +96,7 @@ impl FrameStorage {
         Ok(&mut self.frames[frame_id])
     }
     
-    pub fn store_data(&mut self, frame_id: usize, value: Scalar) -> Result<(), FrameError> {
+    pub fn store_data(&mut self, frame_id: usize, value: Storage) -> Result<(), FrameError> {
         let frame = self.get_frame_mut(frame_id)?;
         frame.store(value)
     }

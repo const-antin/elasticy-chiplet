@@ -3,20 +3,19 @@
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
-    use std::iter;
 
     use crate::hwsim::hwlib::pcu::{new_pcu, HwConfig, RtConfig};
     use crate::hwsim::hwlib::stage::{StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
     use crate::hwsim::proto::lib::tensor_to_step;
     use crate::hwsim::scalar::Scalar;
-    use crate::hwsim::types::ScalarVec;
+    use crate::hwsim::types::{ChannelMessage, Data, Tile};
     use crate::hwsim::hwlib::pmu_utils::config::MEMORY_SIZE;
     use crate::hwsim::hwlib::ppmu::{VPMU, PPMUHwConfig, VPMURtConfig};
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
-    use dam::channel::{Receiver, Sender};
+    
     use dam::simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions};
-    use dam::utility_contexts::{CheckerContext, ConsumerContext, GeneratorContext, PrinterContext};
+    use dam::utility_contexts::{ConsumerContext, GeneratorContext, PrinterContext};
     use ndarray::{IntoDimension, IxDynImpl};
 
     fn default_hw_config() -> PPMUHwConfig {
@@ -30,7 +29,7 @@ mod tests {
     fn build_vpmu_grid_test(
         grid_size: usize,
         per_pmu_config: impl Fn(usize, &mut VPMU),
-        gen_check_data: impl Fn(usize) -> (Vec<ScalarVec>, Vec<ScalarVec>)
+        gen_check_data: impl Fn(usize) -> (Vec<ChannelMessage>, Vec<ChannelMessage>)
     ) {
         let mut pgb = ProgramBuilder::default();
 
@@ -90,11 +89,14 @@ mod tests {
             },
             |idx| {
                 let base = idx as i32 * 10;
-                let data: Vec<ScalarVec> = (0..15)
-                    .map(|x| ScalarVec { data: vec![Scalar::I32(base + x)] })
-                    .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }, ScalarVec { data: vec![Scalar::End] }])
+                let data: Vec<ChannelMessage> = (0..14)
+                    .map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(base + x)), 0))
+                    .chain(std::iter::once(ChannelMessage::Data(
+                        Data::Tile(Tile::new(vec![vec![Scalar::I32(base + 14)]])),
+                        1,
+                    )))
+                    .chain(std::iter::once(ChannelMessage::End))
                     .collect();
-
                 (data.clone(), data)
             }
         );
@@ -115,9 +117,12 @@ mod tests {
                     count = 4 * 8 - 1;
                 }
 
-                let data: Vec<ScalarVec> = (0..count)
-                    .map(|x| ScalarVec { data: vec![Scalar::I32(base + x)] })
-                    .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }, ScalarVec { data: vec![Scalar::End] }])
+                let data: Vec<ChannelMessage> = (0..count-1)
+                    .map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(base + x)), 0))
+                    .chain([
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]])), 1),
+                        ChannelMessage::End
+                    ])
                     .collect();
 
                 (data.clone(), data)
@@ -144,27 +149,24 @@ mod tests {
                     count = 4 * 8 - 1;
                 }
 
-                let original: Vec<ScalarVec> = (0..count).map(|x| ScalarVec { data: vec![Scalar::I32(base + x)] }).collect();
-                let end = vec![
-                    ScalarVec { data: vec![Scalar::StopToken(1)] },
-                    ScalarVec { data: vec![Scalar::End] }
-                ];
+                let original: Vec<ChannelMessage> = (0..count-1).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(base + x)), 0)).chain(
+                    [ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]])), 1)]
+                ).collect();
 
                 let expected = if idx == 6 || idx == 9 || idx == 15 {
                     original.clone()
                         .into_iter()
-                        .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }])
-                        .chain(original.clone())
-                        .chain(end.clone())
-                        .collect()
+                        .chain(original.clone().into_iter())
+                        .chain(std::iter::once(ChannelMessage::End))
+                        .collect::<Vec<ChannelMessage>>()
                 } else {
                     original.clone()
                         .into_iter()
-                        .chain(end.clone())
+                        .chain(std::iter::once(ChannelMessage::End))
                         .collect()
                 };
 
-                (original.into_iter().chain(end.clone()).collect(), expected)
+                (original.into_iter().chain(std::iter::once(ChannelMessage::End)).collect::<Vec<ChannelMessage>>(), expected)
             }
         );
     }
@@ -180,30 +182,46 @@ mod tests {
                 }
             },
             |idx| {
-                let data: Vec<ScalarVec> = (1..4).map(|x| ScalarVec { data: vec![Scalar::I32(x)] })
-                        .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }])
-                        .chain((4..7).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }))
-                        .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }, ScalarVec { data: vec![Scalar::StopToken(2)] }])
-                        .chain((7..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }))
-                        .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }])
-                        .chain((10..13).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }))
-                        .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }, ScalarVec { data: vec![Scalar::StopToken(2)] }, ScalarVec { data: vec![Scalar::StopToken(3)] }, ScalarVec { data: vec![Scalar::End] }])
-                        .collect();
+                let data: Vec<ChannelMessage> = 
+                    (1..3).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0))
+                    .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 1)])
 
-                let expected: Vec<ScalarVec> = if idx == 7 {
-                    (0..1).map(|_| ScalarVec { data: vec![Scalar::I32(1), Scalar::I32(4), Scalar::StopToken(1), Scalar::I32(7), Scalar::I32(10), Scalar::StopToken(1), Scalar::StopToken(2),
-                                        Scalar::I32(2), Scalar::I32(5), Scalar::StopToken(1), Scalar::I32(8), Scalar::I32(11), Scalar::StopToken(1), Scalar::StopToken(2), 
-                                        Scalar::I32(3), Scalar::I32(6), Scalar::StopToken(1), Scalar::I32(9), Scalar::I32(12), Scalar::StopToken(1), Scalar::StopToken(2), Scalar::StopToken(3)] } )
-                                        .chain(std::iter::once(ScalarVec{ data: vec![Scalar::End]})).collect()
+                    .chain((4..6).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)))
+                    .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]])), 2)])
+
+                    .chain((7..9).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)))
+                    .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(9)]])), 1)])
+
+                    .chain((10..12).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)))
+                    .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(12)]])), 3)])
+
+                    .collect();
+
+                let expected: Vec<ChannelMessage> = if idx == 7 {
+                    vec![
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(1))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(4))), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(7))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(10))), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(2))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(5))), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(8))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(11))), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(3))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(6))), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(9))), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(12))), 3),
+                        ChannelMessage::End,
+                    ]
                 } else {
-                    (1..4).map(|x| ScalarVec { data: vec![Scalar::I32(x)] })
-                        .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }])
-                        .chain((4..7).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }))
-                        .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }, ScalarVec { data: vec![Scalar::StopToken(2)] }])
-                        .chain((7..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }))
-                        .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }])
-                        .chain((10..13).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }))
-                        .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }, ScalarVec { data: vec![Scalar::StopToken(2)] }, ScalarVec { data: vec![Scalar::StopToken(3)] }, ScalarVec { data: vec![Scalar::End] }])
+                    (1..4).map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 1))
+                        .chain((4..6).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0)))
+                        .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]])), 2)])
+                        .chain((7..9).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0)))
+                        .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(9)]])), 1)])
+                        .chain((10..12).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0)))
+                        .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(12)]])), 3)])
+                        .chain(std::iter::once(ChannelMessage::End))
                         .collect()
                 };
 
@@ -224,44 +242,34 @@ mod tests {
             },
             |idx| {
                 let data = vec![
-                        ScalarVec { data: vec![Scalar::I32(1)] },
-                        ScalarVec { data: vec![Scalar::I32(2)] },
-                        ScalarVec { data: vec![Scalar::I32(3)] },
-                        ScalarVec { data: vec![Scalar::StopToken(1)] },
-                        ScalarVec { data: vec![Scalar::I32(4)] },
-                        ScalarVec { data: vec![Scalar::I32(5)] },
-                        ScalarVec { data: vec![Scalar::I32(6)] },
-                        ScalarVec { data: vec![Scalar::StopToken(1)] },
-                        ScalarVec { data: vec![Scalar::StopToken(2)] },
-                        ScalarVec { data: vec![Scalar::End] }
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 1), // before StopToken(1)
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]])), 2), // before StopToken(1)
+                        ChannelMessage::End
                     ];
 
-                let expected: Vec<ScalarVec> = if idx == 7 {
+                let expected: Vec<ChannelMessage> = if idx == 7 {
                     vec![
-                        ScalarVec { data: vec![Scalar::I32(1)] },
-                        ScalarVec { data: vec![Scalar::I32(4)] },
-                        ScalarVec { data: vec![Scalar::StopToken(1)] },
-                        ScalarVec { data: vec![Scalar::I32(2)] },
-                        ScalarVec { data: vec![Scalar::I32(5)] },
-                        ScalarVec { data: vec![Scalar::StopToken(1)] },
-                        ScalarVec { data: vec![Scalar::I32(3)] },
-                        ScalarVec { data: vec![Scalar::I32(6)] },
-                        ScalarVec { data: vec![Scalar::StopToken(1)] },
-                        ScalarVec { data: vec![Scalar::StopToken(2)] },
-                        ScalarVec { data: vec![Scalar::End] }
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]])), 2),
+                        ChannelMessage::End
                     ]
                 } else {
                     vec![
-                        ScalarVec { data: vec![Scalar::I32(1)] },
-                        ScalarVec { data: vec![Scalar::I32(2)] },
-                        ScalarVec { data: vec![Scalar::I32(3)] },
-                        ScalarVec { data: vec![Scalar::StopToken(1)] },
-                        ScalarVec { data: vec![Scalar::I32(4)] },
-                        ScalarVec { data: vec![Scalar::I32(5)] },
-                        ScalarVec { data: vec![Scalar::I32(6)] },
-                        ScalarVec { data: vec![Scalar::StopToken(1)] },
-                        ScalarVec { data: vec![Scalar::StopToken(2)] },
-                        ScalarVec { data: vec![Scalar::End] }
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]])), 0),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)],])), 2),
+                        ChannelMessage::End
                     ]
                 };
 
@@ -286,61 +294,55 @@ mod tests {
                 if idx == 7 {
 
                     // Add first block (0..10) + StopToken(1)
-                    data.extend((0..10).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }));
-                    data.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
+                    data.extend((00..10).map(|x| 
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])),
+                        if x == 9 { 1 } else { 0 } 
+                    )));
 
                     // Add second block (10..20) + StopToken(1), then StopToken(2)
-                    data.extend((10..20).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }));
-                    data.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
-                    data.push(ScalarVec { data: vec![Scalar::StopToken(2)] });
-
+                    data.extend((10..20).map(|x| 
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 
+                        if x == 19 { 2 } else { 0 }
+                    )));
                     // Add third block (20..30) + StopToken(1)
-                    data.extend((20..30).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }));
-                    data.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
+                    data.extend((20..30).map(|x| 
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 
+                        if x == 29 { 1 } else { 0 }
+                    )));
 
                     // Add fourth block (30..40) + StopToken(1), then StopToken(2), StopToken(3)
-                    data.extend((30..40).map(|x| ScalarVec { data: vec![Scalar::I32(x)] }));
-                    data.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
-                    data.push(ScalarVec { data: vec![Scalar::StopToken(2)] });
-                    data.push(ScalarVec { data: vec![Scalar::StopToken(3)] });
-                    data.push(ScalarVec { data: vec![Scalar::End] });
+                    data.extend((30..40).map(|x| 
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 
+                        if x == 39 { 3 } else { 0 }
+                    )));
+                    
+                    data.push(ChannelMessage::End);
 
-                    expected = vec![ScalarVec{ data: vec![
-                        Scalar::I32(0),  Scalar::I32(10), Scalar::StopToken(1),
-                        Scalar::I32(20), Scalar::I32(30), Scalar::StopToken(1),
-                        Scalar::StopToken(2),
-                        Scalar::I32(1),  Scalar::I32(11), Scalar::StopToken(1),
-                        Scalar::I32(21), Scalar::I32(31), Scalar::StopToken(1),
-                        Scalar::StopToken(2),
-                        Scalar::I32(2),  Scalar::I32(12), Scalar::StopToken(1),
-                        Scalar::I32(22), Scalar::I32(32), Scalar::StopToken(1),
-                        Scalar::StopToken(2),
-                        Scalar::I32(3),  Scalar::I32(13), Scalar::StopToken(1),
-                        Scalar::I32(23), Scalar::I32(33), Scalar::StopToken(1),
-                        Scalar::StopToken(2),
-                        Scalar::I32(4),  Scalar::I32(14), Scalar::StopToken(1),
-                        Scalar::I32(24), Scalar::I32(34), Scalar::StopToken(1),
-                        Scalar::StopToken(2),
-                        Scalar::I32(5),  Scalar::I32(15), Scalar::StopToken(1),
-                        Scalar::I32(25), Scalar::I32(35), Scalar::StopToken(1),
-                        Scalar::StopToken(2),
-                        Scalar::I32(6),  Scalar::I32(16), Scalar::StopToken(1),
-                        Scalar::I32(26), Scalar::I32(36), Scalar::StopToken(1),
-                        Scalar::StopToken(2),
-                        Scalar::I32(7),  Scalar::I32(17), Scalar::StopToken(1),
-                        Scalar::I32(27), Scalar::I32(37), Scalar::StopToken(1),
-                        Scalar::StopToken(2),
-                        Scalar::I32(8),  Scalar::I32(18), Scalar::StopToken(1),
-                        Scalar::I32(28), Scalar::I32(38), Scalar::StopToken(1),
-                        Scalar::StopToken(2),
-                        Scalar::I32(9),  Scalar::I32(19), Scalar::StopToken(1),
-                        Scalar::I32(29), Scalar::I32(39), Scalar::StopToken(1),
-                        Scalar::StopToken(2),
-                        Scalar::StopToken(3),   
-                        Scalar::End,
-                    ]}];
+                    expected = vec![
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(0), Scalar::I32(10)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(20), Scalar::I32(30)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1), Scalar::I32(11)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(21), Scalar::I32(31)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2), Scalar::I32(12)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(22), Scalar::I32(32)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3), Scalar::I32(13)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(23), Scalar::I32(33)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4), Scalar::I32(14)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(24), Scalar::I32(34)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5), Scalar::I32(15)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(25), Scalar::I32(35)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6), Scalar::I32(16)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(26), Scalar::I32(36)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(7), Scalar::I32(17)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(27), Scalar::I32(37)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(8), Scalar::I32(18)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(28), Scalar::I32(38)]])), 2),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(9), Scalar::I32(19)]])), 1),
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(29), Scalar::I32(39)]])), 3),
+                        ChannelMessage::End,
+                    ];
                 } else {
-                    data = vec![ScalarVec { data: vec![Scalar::End] }];
+                    data = vec![ChannelMessage::End];
                     expected = data.clone();
                 }
                 (data, expected)
@@ -359,7 +361,6 @@ mod tests {
                 }
             },
             |idx| {
-                let mut data = vec![];
                 let mut values = vec![];
                 if idx == 7 {
                     // Original shape [2,2,4,2] -> total 32 values
@@ -368,30 +369,23 @@ mod tests {
                             for c in 0..4 {
                                 for d in 0..2 {
                                     let flat_idx = (((a * 2 + b) * 4 + c) * 2 + d) as i32;
-                                    values.push(Scalar::I32(100 + flat_idx));
+                                    
+                                    let st_rank = match (a, b, c, d) {
+                                        (1, 1, 3, 1) => 4,
+                                        (0, 1, 3, 1) => 3,
+                                        (_, _, 3, 1) => 2,
+                                        (_, _, _, 1) => 1,
+                                        _ => 0,
+                                    };
 
-                                    if d == 1 {
-                                        values.push(Scalar::StopToken(1));
-                                    }
-                                    if c == 3 && d == 1 {
-                                        values.push(Scalar::StopToken(2));
-                                    }
-                                    if b == 1 && c == 3 && d == 1 {
-                                        values.push(Scalar::StopToken(3));
-                                    }
-                                    if a == 1 && b == 1 && c == 3 && d == 1 {
-                                        values.push(Scalar::StopToken(4));
-                                    }
+                                    values.push(ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(100 + flat_idx)]])), st_rank));
                                 }
                             }
                         }
                     }
-                    values.push(Scalar::End);
+                    values.push(ChannelMessage::End);
                 } else {
-                    values.push(Scalar::End);
-                }
-                for val in values.chunks(1) {
-                    data.push(ScalarVec { data: val.to_vec() });
+                    values.push(ChannelMessage::End);
                 }
 
                 // Expected shape is permuted [4,2,2,2] which reorders dimension nesting
@@ -402,27 +396,24 @@ mod tests {
                             for b in 0..2 {
                                 for a in 0..2 {
                                     let flat_idx = (((a * 2 + b) * 4 + c) * 2 + d) as i32;
-                                    expected.push(ScalarVec { data: vec![Scalar::I32(100 + flat_idx)] });
-                                    if a == 1 {  // innermost dimension completes
-                                        expected.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
-                                    }
+                                    let st_rank = match (a, b, c, d) {
+                                        (1, 1, 3, 1) => 4,
+                                        (0, 1, 3, 1) => 3,
+                                        (_, _, 3, 1) => 2,
+                                        (_, _, _, 1) => 1,
+                                        _ => 0,
+                                    };
+                                    expected.push(ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(100 + flat_idx)]])), st_rank));
                                 }
-                                if b == 1 {  // second dimension completes
-                                    expected.push(ScalarVec { data: vec![Scalar::StopToken(2)] });
-                                }
-                            }
-                            if d == 1 {  // third dimension completes
-                                expected.push(ScalarVec { data: vec![Scalar::StopToken(3)] });
                             }
                         }
                     }
-                    expected.push(ScalarVec { data: vec![Scalar::StopToken(4)] });
-                    expected.push(ScalarVec { data: vec![Scalar::End] });
+                    expected.push(ChannelMessage::End);
                 } else {
-                    expected.push(ScalarVec { data: vec![Scalar::End] });
+                    expected.push(ChannelMessage::End);
                 }
 
-                (data, expected)
+                (values, expected)
             }
         );
     }
@@ -437,17 +428,19 @@ mod tests {
             |idx| {
                 let base = idx as i32 * 10;
                 let count = if idx == 7 || idx == 9 { MEMORY_SIZE * 30 } else { 0 };
-                let data: Vec<ScalarVec> = (0..count)
-                    .map(|x| ScalarVec { data: vec![Scalar::I32(base + x as i32)] })
-                    .chain([ScalarVec { data: vec![Scalar::StopToken(1)] }, ScalarVec { data: vec![Scalar::End] }])
+                let data: Vec<ChannelMessage> = (0..count-1)
+                    .map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(base + x as i32)]])), 0))
+                    .chain([
+                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]])), 1),
+                        ChannelMessage::End
+                    ])
                     .collect();
-
                 (data.clone(), data)
             }
         );
     }
 
-    fn array_to_scalarvec_with_stoptokens<S, D>(array: &ndarray::ArrayBase<S, D>) -> Vec<ScalarVec>
+    fn array_to_data_with_stop_tokens<S, D>(array: &ndarray::ArrayBase<S, D>) -> Vec<ChannelMessage>
     where
         S: ndarray::Data<Elem = f32>,
         D: ndarray::Dimension,
@@ -460,13 +453,13 @@ mod tests {
         for y in 0..rows {
             for x in 0..cols {
                 let val = array.get([y, x]).copied().unwrap();
-                result.push(ScalarVec { data: vec![Scalar::FP32(val)] });
+                let stop_token = if x == cols - 1 { 
+                    if y == rows - 1 { 2 } else { 1 }
+                 } else { 0 };
+                result.push(ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::FP32(val)]])), stop_token));
             }
-            result.push(ScalarVec { data: vec![Scalar::StopToken(1)] });
         }
-        result.push(ScalarVec { data: vec![Scalar::StopToken(2)] });
-
-        result.push(ScalarVec { data: vec![Scalar::End] });
+        result.push(ChannelMessage::End);
         result
     }
 
@@ -493,6 +486,8 @@ mod tests {
         let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
         println!("Array: {:?}", array);
         println!("Array shape: {:?}", array.shape());
+
+        let data = array_to_data_with_stop_tokens(&array);
         
         let mut pgb = ProgramBuilder::default();
 
@@ -552,7 +547,7 @@ mod tests {
             } else {
                 // All others get just an End token
                 pgb.add_child(GeneratorContext::new(
-                    || std::iter::once(ScalarVec { data: vec![Scalar::End] }),
+                    || std::iter::once(ChannelMessage::End),
                     snd,
                 ));
             }
@@ -562,19 +557,19 @@ mod tests {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::REPEAT_STATIC]),
             }],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
         };
         let rt_config = RtConfig {
             stage_configs: vec![StageRtConfig {
-                op: StageRtOp::REPEAT_STATIC { input: 0, output: 0, count: 2 }
+                op: StageRtOp::REPEAT_STATIC { input: 0, output: 0, count: 1 }
             }],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
         };
-        new_pcu(&mut pgb, vec![token_out_rcv.remove(9)], vec![token_in_snd.remove(9)], hw_config, rt_config, 0);
+        new_pcu(&mut pgb, vec![token_out_rcv.remove(0)], vec![token_in_snd.remove(0)], hw_config, rt_config, 0);
 
         token_in_snd.into_iter().for_each(|snd| {
             pgb.add_child(GeneratorContext::new(|| std::iter::empty(), snd))
@@ -584,7 +579,7 @@ mod tests {
         });
 
         data_out_rcv.into_iter().for_each(|rcv| {
-            pgb.add_child(ConsumerContext::new(rcv))
+            pgb.add_child(PrinterContext::new(rcv))
         });
 
         let _executed = pgb
@@ -594,7 +589,7 @@ mod tests {
 
     }
     
-    #[test]
+      #[test]
     fn test_transpose() {
         let file_path = format!("res/gpt_2_testsuite/Input_1.npy");
 
@@ -612,16 +607,12 @@ mod tests {
             .collect::<Vec<usize>>();
         let shape: ndarray::Dim<IxDynImpl> = shape_vec.into_dimension();
 
-        println!("Shape: {:?}", shape);
-
         let vec_data: Vec<f32> = file_data.into_vec().unwrap();
         let array = ndarray::ArcArray::from_shape_vec(shape, vec_data).unwrap();
-        println!("Array: {:?}", array);
-        println!("Array shape: {:?}", array.shape());
         
         let mut pgb = ProgramBuilder::default();
 
-        let mut vpmu_grid = create_vpmu_grid(20, &mut pgb);
+        let mut vpmu_grid = create_vpmu_grid(20 &mut pgb);
 
         let mut data_in_snd = vec![];
         let mut data_out_rcv = vec![];
@@ -656,7 +647,7 @@ mod tests {
                     // Custom configuration per VPMU
                     vpmu.total_num_read_channels = 400;
                     vpmu.ppmu.hw_config = default_hw_config();
-                    // vpmu.rt_config = default_rt_config(1);
+                    vpmu.rt_config = default_rt_config(1);
 
                     vpmu.ppmu.ppmu_id = Some(idx);
                     idx += 1;
@@ -666,12 +657,6 @@ mod tests {
                 }
             }
         }
-
-        // let gen0 = GeneratorContext::new(, data_in_snd.remove(0));
-        // pgb.add_child(gen0);
-        // data_in_snd.into_iter().for_each(|snd| {
-        //     pgb.add_child(GeneratorContext::new(|| std::iter::empty(), snd))
-        // });
 
         for (i, snd) in data_in_snd.into_iter().enumerate() {
             if i == 45 {

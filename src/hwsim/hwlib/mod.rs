@@ -1,5 +1,5 @@
 pub mod interconnect;
-pub mod pcu;
+// pub mod pcu;
 pub mod pmu_utils;
 pub mod primitive_pmu;
 pub mod stage;
