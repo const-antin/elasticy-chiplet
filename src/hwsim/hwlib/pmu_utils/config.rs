@@ -40,7 +40,7 @@ pub const TILE_SIZE: usize = TILE_N * TILE_N; // Number of scalars in a tile
 // pub const PMU_TO_PMU_BW: usize = FRAME_SIZE; // Technically not used, this is assumed to be FRAME_SIZE implicitly
 // pub const PMU_TO_PCU_BW: usize = 1; // Should be a multiple of FRAME_SIZE
 
-pub const PMU_TO_DRAM_BW: usize = FRAME_SIZE * 4; // should be a multiple of FRAME_SIZE and TILE SIZE
+pub const PMU_TO_DRAM_BW: usize = TILE_SIZE * 4; // should be a multiple of FRAME_SIZE and TILE SIZE
 
 
 

@@ -11,16 +11,12 @@
 // TODO: Permute and dimensions of everything definitely doesn't work with tiles
 
 // CONSIDERATIONS: 
-// - number of messages that can be sent to different channels at once. Currently if I send a message on a channel, I always increment the time
 // - route through message passing always prioritizes up over sideways
-// - tiling will naturally chunk input data, which is the only remaining thing to be chunked
 // - switching current chunking to tiling should be easy
 // - formal bound on size of most recent hash maps? 
 // - formal bound on size of vpmu data mapping
     // - above two are only unbounded size things, but the way they're implemented neither should get too large
-// - is there a difference between expand and repeat?
 // permute might want to work on a per input basis rather than per pmu
-// repeat static not just expand
 
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::{AtomicUsize, Ordering}};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
@@ -84,7 +80,6 @@ pub struct PPMURtData {
     pub receive_free_space_response: Vec<Receiver<MessageType>>,
     pub send_free_space_response: Vec<Sender<MessageType>>, 
     
-    // storing what requests have already been seen
     // (request x, request y) -> time stamp
     pub already_seen: [[usize; PMU_N]; PMU_N],
 
@@ -93,7 +88,7 @@ pub struct PPMURtData {
 
     // queue of data to be loaded for asynch handling
     pub load_queue: VecDeque<(usize, usize, i32)>, // (x, y, frame)
-    pub data_out: Vec<Storage>, // data to be sent out while loading, TODO: Maybe shouldn't be Storage but should be Data or Tile
+    pub data_out: Vec<Storage>, // data to be sent out while loading
     pub output_channel: usize, // index of the channel to send data out on
     pub data_requested_in_flight: bool, // if data is currently requested
 
@@ -182,7 +177,6 @@ macro_rules! route_message {
 impl VPMU {
     pub fn new(
         // ppmu initialization stuff
-
         send_data_to_pmu_to_store: Vec<Sender<MessageType>>,
         receive_data_from_pmu_to_store: Vec<Receiver<MessageType>>,
 
@@ -342,14 +336,9 @@ impl VPMU {
     fn stop_encountered(&mut self, rank: usize, index: usize) {
         if rank < self.rt_config.stop_token {return}
 
-        // if rank > self.rt_config.stop_token {
-        //     route_message!(self, ChannelMessage { data: vec![Scalar::StopToken(rank - self.rt_config.stop_token)]}, self.rt_data.token_output[index].as_ref().unwrap(), 1, true);
-        //     return;
-        // }
-
+        // send out a token if the stop token >= pmu rank
         println!("Emitting reference token at pmu {} {}", self.x, self.y);
         let storage_id: usize = PMU_REFERENCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        // send out a token in the stop token = pmu rank
         route_message!(self, ChannelMessage::Data(Data::Ref(storage_id), rank - self.rt_config.stop_token), self.rt_data.token_output[index].as_ref().unwrap(), 1, true);
         self.rt_data.data.insert(storage_id, self.rt_data.storage_locations[index].clone()); 
         self.rt_data.storage_locations[index] = Vec::new();
@@ -426,15 +415,6 @@ impl VPMU {
                 }
                 route_message!(self, ChannelMessage::End, self.rt_data.data_output_to_pcu[i], 1, true);
             }
-
-            // Scalar::Ref(idx) => {
-            //     self.ppmu.rt_data.load_queue = self.rt_data.data.get(&idx).unwrap().clone().into(); 
-            //     self.ppmu.rt_data.data_requested_in_flight = false;
-            // }
-            // Scalar::StopToken(val) => {
-            //     self.ppmu.rt_data.load_queue = VecDeque::from(vec![(self.n + 1, 0, (val + self.rt_config.stop_token) as i32)]);
-            // }
-            // _ => panic!("Invalid token type {:?}", token),
         }
     }
 
@@ -447,7 +427,7 @@ impl VPMU {
                         // Add RAMULATOR-specific deallocation logic here
                         panic!("Deallocate ramulator");
                     } else { // simulating loading from off chip   
-                        self.ppmu.rt_data.off_chip_data = Vec::new();
+                        self.ppmu.rt_data.off_chip_data.clear();
                     }
                 } else if *x == self.x && *y == self.y { // deallocate from on chip at this pmu
                     let _ = self.ppmu.rt_data.frame_storage.deallocate(*frame as usize);
@@ -506,6 +486,7 @@ impl VPMU {
             
             // Reset buffer
             self.ppmu.rt_data.data_to_off_chip_filled = 0;
+            self.ppmu.rt_data.data_to_off_chip = std::array::from_fn(|_| Storage::default());
         }
     }
 
@@ -575,24 +556,17 @@ impl VPMU {
         // ACTUALLY SEND DATA TO PCU
         let mut ret = false;
         
-        // Modified condition to handle when PMU_TO_PCU_BW < FRAME_SIZE
         if !self.ppmu.rt_data.data_requested_in_flight && 
            !self.ppmu.rt_data.data_out.is_empty() {
-            // if self.ppmu.ppmu_id == Some(9) {
-            //     println!("Sending data to pcu from pmu {:?} {:?}", self.ppmu.ppmu_id, self.ppmu.rt_data.data_out);
-            // }
             ret = true;
             
             // Send data in chunks of PMU_TO_PCU_BW
             for stored_data in self.ppmu.rt_data.data_out.iter() {
-                    // if self.ppmu.ppmu_id == Some(0) {
                     println!("Sending data {:?} pmu {:?} {}", stored_data, self.x, self.y);
-                    // }
                     route_message!(self, ChannelMessage::Data(stored_data.data.clone(), stored_data.stop_token), 
                                    self.rt_data.data_output_to_pcu[self.ppmu.rt_data.output_channel], 1, false);
                 }
                 
-            // self.time.incr_cycles(1);
             self.ppmu.rt_data.data_out.clear();
         }
         ret
@@ -607,17 +581,6 @@ impl VPMU {
             if self.permute.len() == 0 {
                 let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
                 if frame == -1 {    
-                    // let batch_start = tar_x; // This should be the batch_start value you stored
-                    // let offset_in_batch = self.rt_data.loc_in_frame % PMU_TO_DRAM_BW;
-                    // let actual_index = batch_start + offset_in_batch;
-                    
-                    // self.ppmu.rt_data.data_out[self.ppmu.rt_data.data_out_filled] = 
-                    //     self.ppmu.rt_data.off_chip_data[actual_index];
-                    
-                    // // Apply latency once per batch rather than per value
-                    // if offset_in_batch == 0 {
-                    //     self.time.incr_cycles(1); // TODO: This is cap
-                    // }
                     if USE_RAMULATOR {
                         panic!("Load ramulator");
                     } else { // simulating loading from off chip   
@@ -757,7 +720,6 @@ impl VPMU {
                         MessageType::Store(tar_x, tar_y, f, data) => {
                             // if the store request is for this pmu
                             if tar_x == self.x && tar_y == self.y {
-                                // TODO: could do more error checking here
                                 let _ = self.ppmu.rt_data.frame_storage.store_data(f,  data);
                             } else { // pass the store request onwards
                                 route_message!(self, tar_x, tar_y, MessageType::Store(tar_x, tar_y, f, data), self.ppmu.rt_data.send_data_to_pmu_to_store, 1, true);
@@ -919,7 +881,6 @@ impl VPMU {
                         println!("Received word {} from PCU at pmu {:?} at cycle {}", self.ppmu.rt_data.input_element_counter, self.ppmu.ppmu_id, self.time.tick().time());
                     }
                     let d_in = d_in.data;
-                    // println!("Received data {:?} at pmu {}, {}", d_in, self.x, self.y);
                     match d_in {
                         ChannelMessage::Data(d, stop) => {
                             self.ppmu.rt_data.read_in_data = Storage { data: d, stop_token: stop };
@@ -1003,6 +964,7 @@ impl VPMU {
         }
     }
 
+    // TODO: THIS ISNT CORRECT YET
     fn try_store_queued(&mut self) -> bool {
         // HAVE DATA WAITING TO BE STORED
         let mut ret = false;
@@ -1022,6 +984,7 @@ impl VPMU {
                             self.ppmu.rt_data.data_idling_to_store = false;
                         }
                     } else {
+                        self.store_tile(self.ppmu.rt_data.read_in_data.clone(), idx);
                         self.ppmu.rt_data.data_idling_to_store = false;
                         self.record_stop_dimension(stop, idx);
                         self.stop_encountered(stop, idx);
