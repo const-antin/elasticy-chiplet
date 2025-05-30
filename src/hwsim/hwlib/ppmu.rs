@@ -388,7 +388,7 @@ impl VPMU {
     }
 
     fn queue_token_for_output(&mut self, token: ChannelMessage, i: usize) {
-        println!("Saw token {:?} at pmu {} {}", token, self.x, self.y);
+        // println!("Saw token {:?} at pmu {} {}", token, self.x, self.y);
         self.ppmu.rt_data.output_channel = i;
         match token {
 
@@ -409,7 +409,7 @@ impl VPMU {
             ChannelMessage::End => {
                 self.token_input_end[i] = true;
                 if self.token_input_end.iter().all(|x| *x) {
-                    self.deallocate_all();   
+                    // self.deallocate_all();   
                     println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
                     NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
                     self.store_to_dram = false;
@@ -512,6 +512,7 @@ impl VPMU {
         let y = self.prev_y[idx];
         let frame = self.prev_frame[idx];
         route_message!(self, x, y, MessageType::Store(x, y, frame, val), self.ppmu.rt_data.send_data_to_pmu_to_store, 1, true);
+        println!("Sending data to pmu {} {} from pmu {} {}", x, y, self.x, self.y);
     }
 
     fn try_receive_data_to_load_from_pmu(&mut self) -> bool {
@@ -563,7 +564,7 @@ impl VPMU {
             
             // Send data in chunks of PMU_TO_PCU_BW
             for stored_data in self.ppmu.rt_data.data_out.iter() {
-                    println!("Sending data {:?} pmu {:?} {}", stored_data, self.x, self.y);
+                    // println!("Sending data {:?} pmu {:?} {}", stored_data, self.x, self.y);
                     route_message!(self, ChannelMessage::Data(stored_data.data.clone(), stored_data.stop_token), 
                                    self.rt_data.data_output_to_pcu[self.ppmu.rt_data.output_channel], 1, false);
                 }
@@ -835,8 +836,9 @@ impl VPMU {
 
                     match d_in {
                         MessageType::FreeSpaceRequest(orig_x, orig_y, time, bfs_depth) => {
+                            println!("Sending free space request from pmu {} {} at time {}, bfs_depth {}", orig_x, orig_y, time, bfs_depth);
                             // If the request has already been seen here
-                            if (orig_x == self.x && orig_y == self.y) || self.ppmu.rt_data.already_seen[orig_x][orig_y] == time {
+                            if (orig_x == self.x && orig_y == self.y) || self.ppmu.rt_data.already_seen[orig_x][orig_y] == time || bfs_depth > BFS_DEPTH {
                                 route_message!(self, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), self.ppmu.rt_data.send_free_space_response[i], 1, false);
                                 continue;
                             }
@@ -852,6 +854,7 @@ impl VPMU {
                                 // Out of space and at depth limit
                                 if bfs_depth >= BFS_DEPTH {
                                     route_message!(self, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), self.ppmu.rt_data.send_free_space_response[i], 1, false);
+                                    continue;
                                 }
 
                                 // Send out other free space requests
@@ -921,10 +924,6 @@ impl VPMU {
     //     }
     // }
 
-    fn should_store_stop(&self, rank: usize) -> bool {
-        self.permute.is_empty() && (rank <= self.rt_config.stop_token)
-    }
-
     fn complete_frame(&mut self, rank: usize, idx: usize) {
         if rank >= self.rt_config.stop_token && self.permute.is_empty() {
             self.prev_frame_valid[idx] = false;
@@ -932,7 +931,7 @@ impl VPMU {
     }
 
     fn store_tile(&mut self, val: Storage, idx: usize) -> bool {
-        println!("Storing {:?} at pmu {}, {}", val, self.x, self.y);
+        // println!("Storing {:?} at pmu {}, {}", val, self.x, self.y);
         if self.store_to_dram {
             self.store_tile_off_chip(val, idx);
             true
@@ -977,18 +976,11 @@ impl VPMU {
             match data.clone() {
                 Data::Tile(_tile) => {
                     self.update_highest_stoptoken(stop, idx);
-                    if self.should_store_stop(stop) {
-                        if self.store_tile(self.ppmu.rt_data.read_in_data.clone(), idx) {
-                            self.record_stop_dimension(stop, idx);
-                            self.complete_frame(stop, idx);
-                            self.stop_encountered(stop, idx);
-                            self.ppmu.rt_data.data_idling_to_store = false;
-                        }
-                    } else {
-                        self.store_tile(self.ppmu.rt_data.read_in_data.clone(), idx);
-                        self.ppmu.rt_data.data_idling_to_store = false;
+                    if self.store_tile(self.ppmu.rt_data.read_in_data.clone(), idx) {
                         self.record_stop_dimension(stop, idx);
+                        self.complete_frame(stop, idx);
                         self.stop_encountered(stop, idx);
+                        self.ppmu.rt_data.data_idling_to_store = false;
                     }
                     // Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
                     //     if self.store_scalar(val.clone(), idx) {

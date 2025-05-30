@@ -9,7 +9,7 @@ mod tests {
     // use crate::hwsim::proto::lib::tensor_to_step;
     use crate::hwsim::scalar::Scalar;
     use crate::hwsim::types::{ChannelMessage, Data, Tile};
-    use crate::hwsim::hwlib::pmu_utils::config::{MEMORY_SIZE, TILE_N};
+    use crate::hwsim::hwlib::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE, MEMORY_SIZE, TILE_N};
     use crate::hwsim::hwlib::ppmu::{VPMU, VPMURtConfig};
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
@@ -69,10 +69,12 @@ mod tests {
             }
         }
 
-        let _executed = pgb
+        let executed = pgb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
             .unwrap()
             .run(RunOptions::default());
+
+        executed.dump_failures();
     }
 
     fn build_random_tile() -> Tile {
@@ -81,49 +83,47 @@ mod tests {
             let row: Vec<Scalar> = (0..TILE_N).map(|_| Scalar::I32(rand::random::<i32>() % 100)).collect();
             data.push(row);
         }
-        println!("Generated random tile: {:?}", data);
+        // println!("Generated random tile: {:?}", data);
         Tile::new(data)
     }
 
     #[test]
     fn test_4x4_no_spill() {
-        build_vpmu_grid_test(4,
+        let grid_size = 4;
+        build_vpmu_grid_test(grid_size,
             |_idx, vpmu| {
-                vpmu.total_num_read_channels = 16;
+                vpmu.total_num_read_channels = grid_size * grid_size;
                 vpmu.rt_config = default_rt_config(1);
             },
             |_idx| {
-                let data: Vec<ChannelMessage> = (0..63)
-                    .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
-                    .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
-                    .chain(std::iter::once(ChannelMessage::End))
-                    .collect();
-                println!("From test: {:?}", data);
+                let data: Vec<ChannelMessage> = (0..FRAME_COUNT - 1)
+                .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
+                .chain(std::iter::once(ChannelMessage::End))
+                .collect();
                 (data.clone(), data)
             }
         );
     }
 
     #[test]
-    fn test_4x4_with_spill() {
-        build_vpmu_grid_test(4,
+    fn test_4x4_with_few_spills() {
+        let grid_size = 4;
+        build_vpmu_grid_test(grid_size,
             |_idx, vpmu| {
-                vpmu.total_num_read_channels = 16;
+                vpmu.total_num_read_channels = grid_size * grid_size;
                 vpmu.rt_config = default_rt_config(1);
             },
             |idx| {
-                let base = idx as i32 * 10;
-                let mut count = 7;
+                let mut count = FRAME_COUNT * FRAME_SIZE;
                 if idx == 6 || idx == 9 || idx == 15 {
-                    count = 4 * 8 - 1;
+                    count = FRAME_COUNT * FRAME_SIZE - 1;
                 }
 
-                let data: Vec<ChannelMessage> = (0..count-1)
-                    .map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(base + x)), 0))
-                    .chain([
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]])), 1),
-                        ChannelMessage::End
-                    ])
+                let data: Vec<ChannelMessage> = (0..count)
+                    .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
+                    .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
+                    .chain(std::iter::once(ChannelMessage::End))
                     .collect();
 
                 (data.clone(), data)
