@@ -1,5 +1,5 @@
 use dam::simulation::ProgramBuilder;
-use super::ppmu::{PPMUHwConfig, VPMURtConfig, VPMU};
+use super::ppmu::{VPMURtConfig, VPMU};
 use crate::hwsim::hwlib::pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS};
 
 // A 2D grid to store channels by position
@@ -224,9 +224,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
             }
             
             // Create the VPMU with all the connections
-            let hw_config = PPMUHwConfig {
-                repeat_count: 1, 
-            };
             let rt_config = VPMURtConfig { stop_token: 1 };
             
             // Initialize vectors for PMU ports
@@ -237,7 +234,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                         
             let vpmu = VPMU::new(
                 // PPMU stuff
-                hw_config,
                 store_senders,
                 store_receivers,
                 load_senders,

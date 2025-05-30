@@ -10,17 +10,13 @@ mod tests {
     use crate::hwsim::scalar::Scalar;
     use crate::hwsim::types::{ChannelMessage, Data, Tile};
     use crate::hwsim::hwlib::pmu_utils::config::MEMORY_SIZE;
-    use crate::hwsim::hwlib::ppmu::{VPMU, PPMUHwConfig, VPMURtConfig};
+    use crate::hwsim::hwlib::ppmu::{VPMU, VPMURtConfig};
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
     
     use dam::simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions};
     use dam::utility_contexts::{ConsumerContext, GeneratorContext, PrinterContext};
     use ndarray::{IntoDimension, IxDynImpl};
-
-    fn default_hw_config() -> PPMUHwConfig {
-        PPMUHwConfig { repeat_count: 1 }
-    }
 
     fn default_rt_config(stop_token: usize) -> VPMURtConfig {
         VPMURtConfig { stop_token }
@@ -84,7 +80,6 @@ mod tests {
         build_vpmu_grid_test(4,
             |_idx, vpmu| {
                 vpmu.total_num_read_channels = 16;
-                vpmu.ppmu.hw_config = default_hw_config();
                 vpmu.rt_config = default_rt_config(1);
             },
             |idx| {
@@ -97,6 +92,7 @@ mod tests {
                     )))
                     .chain(std::iter::once(ChannelMessage::End))
                     .collect();
+                println!("From test: {:?}", data);
                 (data.clone(), data)
             }
         );
@@ -107,7 +103,6 @@ mod tests {
         build_vpmu_grid_test(4,
             |_idx, vpmu| {
                 vpmu.total_num_read_channels = 16;
-                vpmu.ppmu.hw_config = default_hw_config();
                 vpmu.rt_config = default_rt_config(1);
             },
             |idx| {
@@ -135,11 +130,6 @@ mod tests {
         build_vpmu_grid_test(4,
             |idx, vpmu| {
                 vpmu.total_num_read_channels = 16;
-                vpmu.ppmu.hw_config = if idx == 6 || idx == 9 || idx == 15 {
-                    PPMUHwConfig { repeat_count: 2 }
-                } else {
-                    default_hw_config()
-                };
                 vpmu.rt_config = default_rt_config(1);
             },
             |idx| {
