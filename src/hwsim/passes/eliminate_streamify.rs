@@ -161,7 +161,6 @@ impl EliminateStreamify {
                     streamify_input_to_data_output.get(x).unwrap().clone()
                 ).collect::<Vec<_>>();
 
-            let expand = bufferizes.get(0).unwrap().expand;
             let permute = bufferizes.remove(0).permute;
 
             // Create a new bufferize node with the token outputs and data outputs
@@ -172,7 +171,6 @@ impl EliminateStreamify {
                 data_outputs, 
                 ranks[0],
                 permute, 
-                expand,
                 None,
                 id
             );

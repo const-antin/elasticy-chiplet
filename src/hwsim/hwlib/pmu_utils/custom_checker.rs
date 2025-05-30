@@ -1,6 +1,5 @@
 use dam::{channel::Receiver, context::Context, dam_macros::context_macro};
-
-use crate::hwsim::types::ChannelMessage;
+use crate::hwsim::{scalar::Scalar, types::ChannelMessage};
 
 /// An exact validation context for checking a channel against an iterator.
 #[context_macro]
@@ -22,34 +21,35 @@ where
     
     fn run(&mut self) {
         if let Some(iter_fn) = self.iterator.take() {
-            let expected_scalars = iter_fn().flat_map(|data| match data {
-                ChannelMessage::Data(data, st) => match data {
-                    crate::hwsim::types::Data::Tile(tile) => tile.data.iter().cloned().collect::<Vec<_>>().into_iter(),
-                    _ => panic!("Expected Data::Tile but found {:?}", data),
-                },
-                _ => panic!("Expected ChannelMessage::Tile but found {:?}", data),
-            }).flatten().collect::<Vec<_>>();
-            let mut expected_iter = expected_scalars.iter();
+            let expected_messages: Vec<ChannelMessage> = iter_fn().collect();
+            let mut expected_iter = expected_messages.iter();
             
             while let Ok(dequeued) = self.input.dequeue(&self.time) {
-                // Cast dequeued as a tile, flatten, and iterate through its elements
-                let tile = match dequeued.data {
-                    ChannelMessage::Data(data, st) => match data {
-                        crate::hwsim::types::Data::Tile(tile) => tile,
-                        _ => panic!("Expected Data::Tile but found {:?}", data),
-                    },
-                    _ => panic!("Expected ChannelMessage::Tile but found {:?}", dequeued.data),
-                };
-                for v in tile.data.iter().flatten() {
-                    match expected_iter.next() {
-                        Some(expected) => {
-                            if v != expected {
-                                panic!("Mismatch on custom checker: Expected {:?} but found {:?}", expected, v)
+                match expected_iter.next() {
+                    Some(expected) => {
+                        // First check if the message types match
+                        match (&dequeued.data, expected) {
+                            (ChannelMessage::Data(_, _), ChannelMessage::Data(_, _)) => {
+                                // Both are Data messages, compare scalar values
+                                if let (Ok(received_tile), Ok(expected_tile)) = (dequeued.data.to_tile(), expected.to_tile()) {
+                                    // Flatten both tiles and compare scalar by scalar
+                                    if received_tile != expected_tile {
+                                        panic!("Mismatch on custom checker: Expected {:?} but found {:?}", expected_tile, received_tile);
+                                    }
+                                }
+                            },
+                            (ChannelMessage::End, ChannelMessage::End) => {
+                                // Both are End, this is correct
+                                // println!("Found correct End message");
+                            },
+                            _ => {
+                                // Message types don't match
+                                panic!("Message type mismatch: Expected {:?} but found {:?}", expected, dequeued);
                             }
-                        },
-                        None => {
-                            panic!("Ran out of expected values but received {:?}", v)
                         }
+                    },
+                    None => {
+                        panic!("Ran out of expected values but received {:?}", dequeued);
                     }
                 }
             }

@@ -151,7 +151,6 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         pmu.rt_config.stop_token = node.rank;
         pmu.permute = node.permute.clone();
-        pmu.ppmu.hw_config.repeat_count = node.expand;
         pmu.ppmu.ppmu_id = Some(node.id);
     }
 

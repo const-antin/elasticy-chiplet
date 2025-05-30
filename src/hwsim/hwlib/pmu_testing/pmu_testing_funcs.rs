@@ -1,6 +1,6 @@
 use dam::utility_contexts::GeneratorContext;
 
-use crate::hwsim::{hwlib::pmu_utils::custom_checker::CustomCheckerContext, types::{ChannelMessage}};
+use crate::hwsim::{hwlib::pmu_utils::custom_checker::CustomCheckerContext, types::ChannelMessage};
 
 pub fn create_generator<I, F>(
     generator_fn: F,

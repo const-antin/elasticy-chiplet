@@ -26,11 +26,10 @@ pub fn run_all_passes<'a>(
     mut nodes: Vec<Box<dyn Node>>, 
     program_builder: ProgramBuilder<'a>, 
     simd_map: &mut HashMap<ChannelID, usize>,    dot_path: Option<&str>) -> (ProgramBuilder<'a>, HashMap<EdgeID, Sender<ChannelMessage>>, HashMap<EdgeID, Receiver<ChannelMessage>>, HashMap<EdgeID, ChannelID>) {
-    
+ 
     if let Some(path) = dot_path {
         graph_dot::DotGenerator::write_dot_graph(&nodes, None, &format!("{}/pass_{}.dot", path, 0), false);
     }
-
     // Run throughput isles pass
     let throughput_isles = ThroughputIsles::run(&nodes);
     // Invert the simd_map to create a map<usize, Vec<ChannelID>>
@@ -38,9 +37,8 @@ pub fn run_all_passes<'a>(
     for (channel_id, simd_value) in throughput_isles.iter() {
         inverted_simd_map.entry(*simd_value).or_default().push(*channel_id);
     }
-
     // println!("Throughput Isles: {:?}", throughput_isles);
-    
+ 
     // Optimization passes
     let passes = [
         EliminateZips::run,
@@ -50,20 +48,17 @@ pub fn run_all_passes<'a>(
         RewriteFlatmap::run,
         EliminatePromoteFlatMap::run];
     for (i, pass) in passes.into_iter().enumerate() {
-        
+     
         nodes = pass(nodes);
-
         let edge_annotations = nodes.iter().flat_map(|node| {
             node.get_inputs().iter().enumerate().map(|(port, channelid)| {
                 let text = format!("{:?} (Input Port {})", channelid, port);
                 (channelid.clone(), text)
             }).collect::<Vec<_>>()
         }).collect::<HashMap<_, _>>();
-
         if let Some(path) = dot_path {
             graph_dot::DotGenerator::write_dot_graph(&nodes, Some(&edge_annotations), &format!("{}/pass_{}.dot", path, i+1), false);
         }
     }
-
     Lowered::new(&nodes, program_builder, simd_map)
 }

@@ -97,7 +97,6 @@ pub struct EliminateViews {
         for mut node in nodes {
             if let Some(bufferize) = node.as_any_mut().downcast_mut::<Bufferize>() {
                 let inputs = bufferize.get_inputs();
-                bufferize.expand = 0;
                 bufferize.permute = Vec::new();
 
                 for input in inputs {
@@ -109,7 +108,7 @@ pub struct EliminateViews {
                         for view in view_ops {
                             match view {
                                 Operation::RepeatStatic(expand_axes) => {
-                                    bufferize.expand = expand_axes.expand_size;
+                                    panic!("RepeatStatic should have already been eliminated while parsing the graph in lib.rs");
                                 }
                                 Operation::Permute(_baseop, permute_axes) => {
                                     bufferize.permute = permute_axes;

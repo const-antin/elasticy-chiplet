@@ -82,3 +82,18 @@ impl DAMType for Tile {
         std::mem::size_of_val(&self.data)
     }
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Storage {
+    pub data: Data,
+    pub stop_token: usize,
+}
+
+impl Default for Storage {
+    fn default() -> Self {
+        Storage {
+            data: Data::Tile(Tile::new(vec![])), // or Tile::default()
+            stop_token: 0,
+        }
+    }
+}
