@@ -26,7 +26,7 @@
 
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::{AtomicUsize, Ordering}};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
-use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TOKEN_INPUT_PORTS, PMU_TO_DRAM_BW, PMU_TO_PCU_BW, TILE_SIZE};
+use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TO_DRAM_BW, PMU_TO_PCU_BW, TILE_SIZE};
 use crate::hwsim::{hwlib::pmu_utils::config::USE_RAMULATOR, types::{ChannelMessage, Data, Storage}};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
@@ -165,9 +165,7 @@ pub struct VPMU {
     prev_y: Vec<usize>,
     prev_frame_num_stores: Vec<usize>,
     store_to_dram: bool,
-    num_repeats_for_repeat_static: Vec<usize>,
     expand_rank: usize,
-    prev_token: Vec<ChannelMessage>,
     token_input_end: Vec<bool>,
 }
 
@@ -319,8 +317,6 @@ impl VPMU {
 
             store_to_dram: false,
 
-            num_repeats_for_repeat_static: vec![0; PMU_TOKEN_INPUT_PORTS],
-            prev_token: vec![ChannelMessage::Empty; PMU_TOKEN_INPUT_PORTS],
             token_input_end: vec![false; 0],
             expand_rank: 0,
         };
@@ -417,9 +413,6 @@ impl VPMU {
         println!("Saw token {:?} at pmu {} {}", token, self.x, self.y);
         self.ppmu.rt_data.output_channel = i;
         match token {
-            ChannelMessage::Empty => {
-                panic!("Received empty message in VPMU::try_load");
-            }
 
             ChannelMessage::Data(ref data, _stop_token) => {
                 self.ppmu.rt_data.output_channel = i;
@@ -428,12 +421,6 @@ impl VPMU {
                         panic!("Received tile in VPMU::try_load, this should not happen, tiles should be sent to store");                                 
                     }
                     Data::Ref(reference) => {
-                        self.prev_token[i] = token.clone();
-                        self.num_repeats_for_repeat_static[i] = 1;
-                        if self.num_repeats_for_repeat_static[i] == self.ppmu.hw_config.repeat_count {
-                            self.prev_token[i] = ChannelMessage::Empty;
-                            self.num_repeats_for_repeat_static[i] = 0;
-                        }
                         self.ppmu.rt_data.load_queue = self.rt_data.data.get(reference).unwrap().clone().into();
                         self.ppmu.rt_data.data_requested_in_flight = false;
                     }
@@ -449,8 +436,6 @@ impl VPMU {
                     self.store_to_dram = false;
                 }
                 route_message!(self, ChannelMessage::End, self.rt_data.data_output_to_pcu[i], 1, true);
-                self.prev_token[i] = ChannelMessage::Empty;
-                self.num_repeats_for_repeat_static[i] = 0;
             }
 
             // Scalar::Ref(idx) => {
@@ -961,9 +946,6 @@ impl VPMU {
                             route_message!(self, ChannelMessage::End, self.rt_data.token_output[i].as_ref().unwrap(), 1, true);
                             self.ppmu.rt_data.data_idling_to_store = false;
                         },
-                        ChannelMessage::Empty => {
-                            panic!("Shouldn't receive empty message from pcu");
-                        },
                     }
                 }
             }
@@ -1080,14 +1062,11 @@ impl VPMU {
         let mut r = false;
         for i in 0..self.rt_data.token_input.len() {
             if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out.len() == 0 && self.ppmu.rt_data.data_requested_in_flight == false {
-                if self.num_repeats_for_repeat_static[i] < self.ppmu.hw_config.repeat_count && self.prev_token[i] != ChannelMessage::Empty {
-                    self.queue_token_for_output(self.prev_token[i].clone(), i);
-                    self.num_repeats_for_repeat_static[i] += 1;
-                } else if self.data_available(&self.rt_data.token_input[i]).is_ok_and(|x| x) {
+                if self.data_available(&self.rt_data.token_input[i]).is_ok_and(|x| x) {
                     let request = self.rt_data.token_input[i].dequeue(&self.time).unwrap().data;
                     self.queue_token_for_output(request, i);
+                    r = true;
                 } 
-                r = true;
             }
         }
         r

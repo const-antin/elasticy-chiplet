@@ -11,7 +11,6 @@ pub enum Data {
 #[derive(PartialEq, Debug, Clone)]
 pub enum ChannelMessage {
     Data(Data, usize), // Latter is the stop token. Its zero when no dimension ends.
-    Empty,
     End
 }
 
@@ -33,7 +32,6 @@ impl ChannelMessage {
     pub fn with_updated_rank(&self, new_rank: usize) -> Self {
         match self {
             ChannelMessage::Data(data, _) => ChannelMessage::Data(data.clone(), new_rank),
-            ChannelMessage::Empty => ChannelMessage::Empty,
             ChannelMessage::End => ChannelMessage::End
         }
     }
@@ -47,7 +45,7 @@ impl DAMType for ChannelMessage {
 
 impl Default for ChannelMessage {
     fn default() -> Self {
-        ChannelMessage::Empty
+        ChannelMessage::End
     }
 }
 
