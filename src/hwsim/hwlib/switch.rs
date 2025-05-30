@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use dam::{channel::{ChannelElement, PeekResult, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::{ContextInfo, Time}};
 
-use crate::hwsim::types::Data;
+use crate::hwsim::types::ChannelMessage;
 
 pub enum SwitchMode {
     SingleEnqueueSingleDequeue, // 1. Dequeue and enqueue exactly one element per clock cycle.
@@ -27,8 +27,8 @@ pub struct RtConfig {
 }
 
 pub struct RtData {
-    receivers: Vec<Receiver<Data>>,
-    senders: Vec<Sender<Data>>
+    receivers: Vec<Receiver<ChannelMessage>>,
+    senders: Vec<Sender<ChannelMessage>>
 }
 
 #[context_macro]
@@ -40,7 +40,7 @@ pub struct Switch {
 
 // Cycle-accurate, has backpressure
 impl Switch {
-    pub fn new(hw_config: HwConfig, rt_config: RtConfig, receivers: Vec<Receiver<Data>>, senders: Vec<Sender<Data>>) -> Switch {
+    pub fn new(hw_config: HwConfig, rt_config: RtConfig, receivers: Vec<Receiver<ChannelMessage>>, senders: Vec<Sender<ChannelMessage>>) -> Switch {
 
         assert_eq!(hw_config.num_inputs, receivers.len());
         assert_eq!(hw_config.num_outputs, senders.len());
@@ -175,7 +175,7 @@ mod tests {
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
 
-    use crate::hwsim::{hwlib::switch::{Switch, SwitchMode}, scalar::Scalar, types::{Data, Tile}};
+    use crate::hwsim::{hwlib::switch::{Switch, SwitchMode}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
     use super::{HwConfig, RtConfig};
 
@@ -209,9 +209,9 @@ mod tests {
         );
         
         let gen = GeneratorContext::new(
-            || {0..10}.map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None))), snd);
+            || {0..10}.map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)), snd);
         let rcv = CheckerContext::new(
-             || {0..10}.map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None))), rcv);
+             || {0..10}.map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)), rcv);
 
         parent.add_child(gen);
         parent.add_child(rcv);
@@ -255,11 +255,11 @@ mod tests {
         );
         
         let gen0 = GeneratorContext::new(
-            || {0..10}.map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None))), inputs_snd0);
+            || {0..10}.map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)), inputs_snd0);
         let gen1 = GeneratorContext::new(|| std::iter::empty(), inputs_snd1);
         let rcv0 = CheckerContext::new(|| std::iter::empty(), outputs_rcv0);
         let rcv1 = CheckerContext::new(
-            || {0..10}.map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None))), outputs_rcv1);
+            || {0..10}.map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)), outputs_rcv1);
 
         parent.add_child(gen0);
         parent.add_child(gen1);
@@ -308,12 +308,12 @@ mod tests {
         let gen = GeneratorContext::new( 
             // TODO: There is something weird happening here: After _some_ runs, the Generator just does not generate. 
             // Seemingly, it never is scheduled or something? peek() always just returns time(0).
-            || {0..NUM_ELEMENTS}.map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None))), snd);
+            || {0..NUM_ELEMENTS}.map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)), snd);
 
         let rcv0 = CheckerContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None))), rcv0);
+            || {0..NUM_ELEMENTS}.map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)), rcv0);
         let rcv1 = CheckerContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]], None))), rcv1);
+            || {0..NUM_ELEMENTS}.map(|x| ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(x)]])), 0)), rcv1);
 
         parent.add_child(gen);
         parent.add_child(rcv0);

@@ -15,14 +15,14 @@ use crate::hwsim::hwlib::pmu_utils::config::PMU_N;
 use crate::hwsim::hwlib::{pcu, stage};
 use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
+use crate::hwsim::types::ChannelMessage;
 
 use super::super::hwlib::ppmu::VPMU;
-use super::super::types::Data;
 
 pub struct Lowered<'a> {
     program_builder: Option<ProgramBuilder<'a>>,
-    senders: HashMap<EdgeID, Sender<Data>>, // Maps from Graph EdgeID to Sender
-    receivers: HashMap<EdgeID, Receiver<Data>>,  // Maps from Graph EdgeID to Receiver
+    senders: HashMap<EdgeID, Sender<ChannelMessage>>, // Maps from Graph EdgeID to Sender
+    receivers: HashMap<EdgeID, Receiver<ChannelMessage>>,  // Maps from Graph EdgeID to Receiver
     simd_map: HashMap<EdgeID, usize>, // Desired SIMD width for each channel
     
     pub pcus: Vec<pcu::PCU>,
@@ -77,7 +77,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
                 stage::StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::ACCUMULATE(fold_op)])
                 }],
-            num_simd_lanes: self.simd_map.get(&accum.inputs[0]).unwrap_or(&1).clone(),
+            tile_size: self.simd_map.get(&accum.inputs[0]).unwrap_or(&1).clone(),
             num_register_sets: function.n_inputs,
             num_vector_input_ports: function.n_inputs - 1,
             num_vector_outputs: 1,
@@ -160,7 +160,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::CONCAT])
             }],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_register_sets: 2,
             num_vector_input_ports: 2,
             num_vector_outputs: 1,
@@ -190,7 +190,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
                 StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::ENUMERATE])
                 }],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_register_sets: 2,
             num_vector_input_ports: 2,
             num_vector_outputs: 2,
@@ -217,7 +217,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::FLATMAP])
             }],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
@@ -242,7 +242,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::FLATTEN])
             }],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
@@ -355,7 +355,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let hw_config = pcu::HwConfig {
             stage_configs: aluops.iter().map(|(op, _, _)| StageHwConfig{ supported_ops: HashSet::from([StageHwOp::MAP(*op)])}).collect(),
-            num_simd_lanes: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
+            tile_size: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
             num_register_sets,
             num_vector_input_ports: node.inputs.len(),
             num_vector_outputs: 1,
@@ -397,7 +397,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::PARALLELIZE])
             }],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_register_sets: node.par_factor,
             num_vector_input_ports: 1,
             num_vector_outputs: node.par_factor,
@@ -427,7 +427,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::PROMOTE])
             }],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
@@ -457,7 +457,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::REPEAT_N])
             }],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_register_sets: 2,
             num_vector_input_ports: 2,
             num_vector_outputs: 1,
@@ -485,7 +485,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_REF]) }],
-            num_simd_lanes: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
+            tile_size: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
             num_register_sets: 2,
             num_vector_input_ports: 2,
             num_vector_outputs: 1,
@@ -509,7 +509,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
     fn visit_repeat_static(&mut self, node: &RepeatStatic) {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_STATIC]) }],
-            num_simd_lanes: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            tile_size: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
@@ -534,7 +534,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::RESHAPE]),
             }],
-            num_simd_lanes: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            tile_size: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
@@ -572,7 +572,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
                 stage::StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::SCAN(fold_op)])
                 }],
-            num_simd_lanes: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            tile_size: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
@@ -614,7 +614,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig{ supported_ops: HashSet::from([StageHwOp::BROADCAST])}],
-            num_simd_lanes: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            tile_size: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
             num_register_sets: node.outputs.len(),
             num_vector_input_ports: 1,
             num_vector_outputs: node.outputs.len(),
@@ -644,8 +644,8 @@ impl<'a> Lowered<'a> {
         simd_map: &HashMap<EdgeID, usize>) -> 
         (   
             ProgramBuilder<'a>,
-            HashMap<EdgeID, Sender<Data>>, 
-            HashMap<EdgeID, Receiver<Data>>,
+            HashMap<EdgeID, Sender<ChannelMessage>>, 
+            HashMap<EdgeID, Receiver<ChannelMessage>>,
             HashMap<EdgeID, ChannelID>
         ) {
         
@@ -682,8 +682,8 @@ impl<'a> Lowered<'a> {
     fn init_channels(
         nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (
             HashMap<EdgeID, ChannelID>,
-            HashMap<EdgeID, Sender<Data>>, HashMap<EdgeID, Receiver<Data>>,
-            HashMap<EdgeID, Receiver<Data>>, HashMap<EdgeID, Sender<Data>>
+            HashMap<EdgeID, Sender<ChannelMessage>>, HashMap<EdgeID, Receiver<ChannelMessage>>,
+            HashMap<EdgeID, Receiver<ChannelMessage>>, HashMap<EdgeID, Sender<ChannelMessage>>
         ) {
         let mut channels = HashSet::new();
         let mut senders = HashMap::new();

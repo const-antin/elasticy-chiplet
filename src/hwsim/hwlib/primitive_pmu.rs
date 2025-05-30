@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use itertools::Itertools;
-use crate::hwsim::{scalar::Scalar, types::Data};
+use crate::hwsim::{scalar::Scalar, types::{ChannelMessage, Data}};
 
 use super::pcu;
 
@@ -62,10 +62,10 @@ impl PrimitivePMU {
     pub fn new(
         hw_config: PrimitivePMUHwConfig, 
         rt_config: PrimitivePMURtConfig,
-        input_data: Vec<Receiver<Data>>,
-        token_outputs: Vec<Sender<Data>>,
-        data_request: Vec<Receiver<Data>>,
-        data_send: Vec<Sender<Data>>, 
+        input_data: Vec<Receiver<ChannelMessage>>,
+        token_outputs: Vec<Sender<ChannelMessage>>,
+        data_request: Vec<Receiver<ChannelMessage>>,
+        data_send: Vec<Sender<ChannelMessage>>, 
         pmu_id: usize) -> PrimitivePMU {
         assert!(data_send.len() <= hw_config.num_outputs);
 
@@ -262,7 +262,7 @@ impl Context for PrimitivePMU {
 mod tests {
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
 
-    use crate::hwsim::types::Tile;
+    use crate::hwsim::types::{ChannelMessage, Tile};
 
     use super::*;
 
@@ -276,18 +276,18 @@ mod tests {
 
         let gen = GeneratorContext::new(
             || 
-                (0..10).map(|x| Data::from_scalar(Scalar::I32(x)))
-                .chain(std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(9), 1))))
-                .chain((0..10).map(|x| Data::from_scalar(Scalar::I32(x))))
-                .chain(std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(9), 1)))),
+                (0..10).map(|x| (ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0)))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(9))), 1)))
+                .chain((0..10).map(|x| (ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0))))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(9))), 1))),
                 input_data_send);
 
         let check = CheckerContext::new(
             || 
-            (0..10).map(|x| Data::from_scalar(Scalar::I32(x)))
-            .chain(std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(9), 1))))
-            .chain((0..10).map(|x| Data::from_scalar(Scalar::I32(x))))
-            .chain(std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(9), 1)))),
+            (0..10).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0))
+            .chain(std::iter::once(ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(9))), 1)))
+            .chain((0..10).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0)))
+            .chain(std::iter::once(ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(9))), 1))),
             checker_input);
 
         let hw_config = PrimitivePMUHwConfig {
@@ -338,7 +338,7 @@ mod tests {
         let (data_send_to_pcu2, checker_input2) = pgb.unbounded();
 
         let gen = GeneratorContext::new(
-                || std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(0), 1))), input_data_send);
+                || std::iter::once(ChannelMessage::Data(Data::Tile(Tile::from_scalar(Scalar::I32(0))), 1)), input_data_send);
 
         let check = CheckerContext::new(
             || std::iter::once(Data::Tile(Tile::from_scalar_with_st(Scalar::I32(0), 1))), checker_input);

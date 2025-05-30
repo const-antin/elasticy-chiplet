@@ -2,7 +2,7 @@ use std::{collections::HashSet, hash::Hash};
 
 use num::pow::Pow;
 
-use crate::hwsim::scalar::Scalar;
+use crate::hwsim::{scalar::Scalar, types::Tile};
 
 // This should maybe be moved to pcu.rs or to pipeline_stage.rs.
 // TODO: Change the names instead of supressing the warnings.
@@ -127,7 +127,7 @@ pub enum StageRtOp {
         op: ALUOp,
         inputs: Vec<ALUInput>,
         output: usize,
-        init: Option<Scalar>,
+        init: Option<Tile>,
         rank: usize,
     },
 }

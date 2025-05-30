@@ -2,9 +2,8 @@ use std::{collections::{HashMap, HashSet}, vec};
 
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, simulation::ProgramBuilder, structures::ContextInfo};
 use itertools::Itertools;
-use petgraph::data;
 
-use crate::hwsim::{scalar::Scalar, types};
+use crate::hwsim::{scalar::Scalar, types::{self, Data, Tile}};
 
 use types::ChannelMessage;
 
@@ -93,7 +92,7 @@ pub fn new_pcu(
         let data_in: HashMap<_, _> = stage.op.get_reads().iter().map(|&i| (i, inputs[i].remove(0))).collect();
         let data_out: HashMap<_, _> = stage.op.get_writes().iter().map(|&i| (i, outputs[i].remove(0))).collect();
 
-        let compute = StageCompute::new(pcu_id, data_in, data_out, stage.clone());
+        let compute = StageCompute::new(pcu_id, data_in, data_out, hw_config.tile_size, stage.clone());
         pgm.add_child(compute);
     }
 
@@ -115,9 +114,10 @@ impl StageCompute {
         pcu_id: usize,
         data_in: HashMap<usize, Receiver<ChannelMessage>>,
         data_out: HashMap<usize, Sender<ChannelMessage>>,
+        tile_size: usize,
         rt_config: StageRtConfig,
     ) -> Self {
-        let unit = Self { pcu_id, data_in, data_out, rt_config, context_info: ContextInfo::default() };
+        let unit = Self { pcu_id, data_in, data_out, rt_config, tile_size, context_info: ContextInfo::default() };
         unit.data_in.iter().for_each(|(_, c)| c.attach_receiver(&unit));
         unit.data_out.iter().for_each(|(_, c)| c.attach_sender(&unit));
         unit.data_in.iter().for_each(|(_, c)| 
@@ -191,7 +191,6 @@ impl StageCompute {
 
             match cur {
                 ChannelMessage::Data(data, st_rank) => {
-                    let st;
                     if st_rank == rank {
                         if let State::Right = state {
                         }
@@ -446,123 +445,60 @@ impl StageCompute {
                 println!("Repeat_ref {id}: No input. In: {:?}", cur_in);
                 return;
             }
-            let in_elem = cur_in.as_ref().unwrap().data.data.clone();
+            let in_elem = &cur_in.as_ref().unwrap().data;
             println!("Repeat_ref {id}: In data: {:?}", in_elem);
 
-            // We expect exactly one payload element at a time
-            assert!(in_elem.len() == 1);
-
-            match in_elem[0] {
-                // --- Normal payload -----------------------------------------
-                Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) | Scalar::Ref(_) => {
-                    // Read from ref_input until we hit its stop token
-                    loop {
-                        let ref_deq = self.data_in.get(&ref_input).unwrap().dequeue(&self.time);
-                        println!("Repeat_ref {id}: Ref data: {:?}", ref_deq);
-                        if ref_deq.is_err() {
-                            println!("Repeat_ref {id}: Ref Input drained for PCU.");
-                            return;
-                        }
-                        let ref_elem = ref_deq.unwrap().data.data[0].clone();
-
-                        match ref_elem {
-                            // ref is still payload ⇒ re‐enqueue the original payload
-                            e @ Scalar::I32(_) | e @ Scalar::FP32(_) | e @ Scalar::Bit(_) | e @ Scalar::Ref(_) => {
-                                // you probably never have this, but just in case:
-                                let data = PCUChannelMessage { data: vec![in_elem[0].clone()] };
-                                self.data_out.get(&output).unwrap()
-                                    .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
-                                    .unwrap();
-                                println!("RepeatRef {id}: Enqueued data {:?}", in_elem[0]);
-                                self.time.incr_cycles(1);
-                            }
-                            // ref stop token ⇒ forward it and check rank
-                            Scalar::StopToken(st_rank) => {
-                                // enqueue the ref’s stop token so downstream sees it
-                                let data = PCUChannelMessage { data: vec![Scalar::StopToken(st_rank)] };
-                                self.data_out.get(&output).unwrap()
-                                    .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
-                                    .unwrap();
-                                println!("RepeatRef {id}: Enqueued StopToken {st_rank}.");
-                                self.time.incr_cycles(1);
-
-                                // once we’ve repeated rank times (i.e. seen ref stop ≥ rank),
-                                // break back to pulling the next input element
-                                if (st_rank as usize) >= rank {
-                                    break;
-                                }
-                            }
-                            // ref End ⇒ terminate everything
-                            Scalar::End => {
-                                // consume the matching End on the input side
-                                let _ = self.data_in.get(&input).unwrap().dequeue(&self.time).unwrap();
-                                let data = PCUChannelMessage { data: vec![Scalar::End] };
-                                self.data_out.get(&output).unwrap()
-                                    .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
-                                    .unwrap();
-                                println!("RepeatRef {id}: Enqueued End.");
-                                return;
-                            }
-                            _ => {
-                                panic!(
-                                    "RepeatRef {id}: Expected payload or StopToken on ref stream but got {:?}",
-                                    ref_elem
-                                );
-                            }
-                        }
-                    }
-                }
-
-                // --- Input stop token --------------------------------------
-                Scalar::StopToken(st_in) => {
-                    // Grab the matching stop from the ref stream:
-                    let ref_deq = self.data_in.get(&ref_input).unwrap().dequeue(&self.time);
-                    if ref_deq.is_err() {
-                        println!("RepeatRef {id}: Ref Input drained for PCU.");
-                        return;
-                    }
-                    let ref_elem = ref_deq.unwrap().data.data[0].clone();
-
-                    if let Scalar::StopToken(st_ref) = ref_elem {
-                        // only forward the stop when st_in + rank == st_ref
-                        if (st_in as usize) + rank == (st_ref as usize) {
-                            let data = PCUChannelMessage { data: vec![Scalar::StopToken(st_ref)] };
-                            println!("RepeatRef {id}: Enqueuing StopToken {st_ref}.");
-                            self.data_out.get(&output).unwrap()
-                                .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
-                                .unwrap();
-                        } else {
-                            panic!(
-                                "RepeatRef {id}: Stop-token rank mismatch (in={} ref={} rank={})",
-                                st_in, st_ref, rank
-                            );
-                        }
-                    } else {
-                        panic!(
-                            "RepeatRef {id}: Expected StopToken on ref stream but got {:?}",
-                            ref_elem
-                        );
-                    }
-                }
-                Scalar::End => {
-                    let ref_end = self.data_in.get(&ref_input).unwrap().dequeue(&self.time).unwrap();
-                    assert!(
-                        ref_end.data.data[0] == Scalar::End,
-                        "RepeatRef {id}: Expected End on ref_input"
-                    );
-                    let data = PCUChannelMessage { data: vec![Scalar::End] };
-                    println!("RepeatRef {id}: Enqueued End.");
-                    self.data_out.get(&output).unwrap()
-                        .enqueue(&self.time, ChannelElement::new(self.time.tick(), data))
-                        .unwrap();
+            loop {
+                let ref_deq = self.data_in.get(&ref_input).unwrap().dequeue(&self.time);
+                let ref_elem = if ref_deq.is_err() {
+                    println!("Repeat_ref {id}: Ref Input drained for PCU.");
                     return;
+                } else {
+                    ref_deq.unwrap().data
+                };
+
+                match ref_elem {
+                    ChannelMessage::Data(_ref_data, ref_rank) => {
+                        // If the ref stream has data, we need to repeat the input
+                        let in_rank = match in_elem {
+                            ChannelMessage::Data(_, in_rank) => in_rank,
+                            _ => panic!("RepeatRef {id}: Expected StopToken on input stream but got {:?}", in_elem),
+                        };
+
+                        if *in_rank > 0 {
+                            assert!(in_rank + rank == ref_rank, "RepeatRef {id}: Expected in_rank + rank == ref_rank but got in_rank: {in_rank}, rank: {rank}, ref_rank: {ref_rank}");
+                            self.data_out.get(&output).unwrap()
+                                .enqueue(&self.time, ChannelElement::new(self.time.tick(), in_elem.clone()))
+                                .unwrap();
+                            break;
+                        }
+
+                        self.data_out.get(&output).unwrap()
+                            .enqueue(&self.time, ChannelElement::new(self.time.tick(), in_elem.with_updated_rank(ref_rank)))
+                            .unwrap();
+
+                        if ref_rank >= rank {
+                            break;
+                        }
+
+                        self.time.incr_cycles(1);
+                        break; // break out of the ref loop to continue with the next input element
+                    },
+                    ChannelMessage::End => {
+                        assert!(
+                            *in_elem == ChannelMessage::End,
+                            "RepeatRef {id}: Expected End on input stream but got {:?}",
+                            in_elem
+                        );
+                        self.data_out.get(&output).unwrap()
+                            .enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End))
+                            .unwrap();
+                        println!("RepeatRef {id}: Enqueued End.");
+                        self.time.incr_cycles(1);
+                        return;
+                    },
                 }
-
-                _ => panic!("RepeatRef {id}: Unexpected scalar {:?}", in_elem[0]),
             }
-
-            // advance time before looping to next input
-            self.time.incr_cycles(1);
         }
     }
 
@@ -592,9 +528,6 @@ impl StageCompute {
                         self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(d, new_stop))).unwrap();
                         self.time.incr_cycles(1);
                     }
-                }
-                ChannelMessage::Empty => {
-                    panic!("Repeat {id}: Empty input received, but expected data.");
                 }
             }
             self.time.incr_cycles(1);
@@ -673,6 +606,7 @@ impl StageCompute {
 
     }
     pub fn parallelize(&mut self, id: usize, input: usize, outputs: Vec<usize>, rank: usize) {
+        let mut idx = 0;
         loop {
             let cur_input = self.data_in.get(&input).unwrap().dequeue(&self.time);
             
@@ -683,8 +617,6 @@ impl StageCompute {
             let cur_input = cur_input.unwrap().data;
 
             println!("Partition {id}: cur_input: {:?}", cur_input);
-
-            let mut idx = 0;
 
             match &cur_input {
                 ChannelMessage::Data(_, r) => {
@@ -697,7 +629,6 @@ impl StageCompute {
                         idx = 0;
                     }
                 },
-                ChannelMessage::Empty => panic!("Partition {id}: Empty input received, but expected data."),
                 ChannelMessage::End => {
                     let data = ChannelMessage::End;
                     outputs.iter().for_each(|i| {
@@ -798,7 +729,6 @@ impl StageCompute {
 
                     self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), send)).unwrap_or_else(|e| panic!("Promote {id}: Failed to enqueue on output {output} because {e}."));    
                 }
-                ChannelMessage::Empty => panic!("Promote: Empty input received, but expected data."),
                 ChannelMessage::End => {
                     let data = ChannelMessage::End;
                     self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
@@ -809,7 +739,7 @@ impl StageCompute {
         }
     }
 
-    pub fn scan(&mut self, id: usize, op: ALUOp, input: Vec<ALUInput>, output: usize, init: Option<ChannelMessage>, rank: usize) {
+    pub fn scan(&mut self, id: usize, op: ALUOp, input: Vec<ALUInput>, output: usize, init: Option<Tile>, rank: usize) {
         assert_eq!(input.len(), 1, "Scan currently only supports one input.");
         let input = match input[0] {
             ALUInput::PREV(idx) => idx,
@@ -818,50 +748,51 @@ impl StageCompute {
 
         let input = &self.data_in.remove(&input).unwrap();
         
-        let mut acc = init.clone().and_then(|x| Some(x.data[0]));
+        let mut acc: Option<Vec<Vec<Scalar>>> = None;
 
         loop {
             let cur_in = input.dequeue(&self.time);
-            if cur_in.is_err() {
-                println!("Scan {id}: No input.");
-                return;
-            }
-            if let Scalar::End = cur_in.as_ref().unwrap().data.data[0] {
-                let data = PCUChannelMessage { data: vec![Scalar::End] };
-                self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                return;
-            }
+            let cur_in = match cur_in {
+                Ok(el) => el.data,
+                Err(_e) => {
+                    println!("Scan {id}: No input.");
+                    return;
+                },
+            };
 
-            let cur_in = cur_in.unwrap().data.data;
+            match cur_in {
+                ChannelMessage::Data(data, st_rank) => {
+                    let data = match data {
+                        types::Data::Tile(tile) => tile,
+                        types::Data::Ref(_) => panic!("Scan {id}: Ref data is not supported in scan."),
+                    };
 
-            let input_is_number = cur_in.iter().map(|x| matches!(x, Scalar::I32(_) | Scalar::FP32(_))).all(|x| x);
-            let input_is_st = cur_in.iter().map(|x| matches!(x, Scalar::StopToken(_))).all(|x| x);
-            let input_is_end = cur_in.iter().map(|x| matches!(x, Scalar::End)).all(|x| x);
-
-            if input_is_number {
-                cur_in.iter().for_each(|x| {
-                    if acc.is_none() {
-                        acc = Some(x.clone());
-                        todo!("This implementation still seems wrong to me.")
-                    } else {
-                        acc = Some(op.apply(&[&acc.unwrap(), x]).unwrap());
+                    if init.is_some() { // scan_exclusive
+                        if acc.is_none() {
+                            acc = Some(init.as_ref().unwrap().data.clone());
+                        }
+                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(Tile::new(acc.as_ref().unwrap().clone())), st_rank))).unwrap_or_else(|e| panic!("Scan {id}: Failed to enqueue on output {output} because {e}."));
+                        acc = Some(op.apply_tiled(
+                            vec![data.data, acc.unwrap()]
+                        ).unwrap());
+                    } else { // scan_inclusive
+                        if acc.is_none(){
+                            acc = Some(data.data);
+                        } else {
+                            acc = Some(op.apply_tiled(
+                            vec![data.data, acc.unwrap()]
+                        ).unwrap());
+                        }
+                        self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(Tile::new(acc.as_ref().unwrap().clone())), st_rank))).unwrap_or_else(|e| panic!("Scan {id}: Failed to enqueue on output {output} because {e}."));
                     }
-                });
-            } else if input_is_st {
-                let st_rank = if let Scalar::StopToken(r) = cur_in[0] {
-                    r
-                } else { panic!("Internal error."); };
-                
-                self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage { data: vec![Scalar::StopToken(st_rank)] })).unwrap();
-                if st_rank >= rank {
-                    acc = init.clone().and_then(|x| Some(x.data[0]));
-                }
-            } else if input_is_end {
-                let data = PCUChannelMessage { data: vec![Scalar::End] };
-                self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                return;
-            } else {
-                panic!("Invalid input!");
+
+                    if st_rank > rank {
+                        acc = None;
+                    }
+                },
+                ChannelMessage::End => {
+                    self.data_out.get(&output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
+                },
             }
             self.time.incr_cycles(1);
         }
@@ -897,7 +828,7 @@ mod tests {
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
 
-    use crate::hwsim::{hwlib::{pcu::{new_pcu, PCUChannelMessage}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar};
+    use crate::hwsim::{hwlib::{pcu::{new_pcu, PCUChannelMessage}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
     use super::{HwConfig, RtConfig};
 
@@ -1126,7 +1057,7 @@ mod tests {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::REPEAT_REF])
             };1],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_vector_input_ports: 2,
             num_register_sets: 2,
             num_vector_outputs: 1,
@@ -1147,19 +1078,21 @@ mod tests {
 
         new_pcu(&mut parent, vec![i0, i1], vec![o0], hw_config, rt_config, 0);
 
-        let snd0_gen = (0..1).map(|x| {
-            PCUChannelMessage{data: vec![Scalar::Ref(x)]}
-        }).chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(0)]}));
+        let snd0_gen = std::iter::once(ChannelMessage::Data(
+            Data::Ref(0), 1
+        ));
 
         let snd1_gen = (0..10).map(|x| {
-            PCUChannelMessage{data: vec![Scalar::FP32(x as f32)]}
-        }).chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(0)]}));
+            ChannelMessage::Data(
+                Data::Tile(Tile::new(vec![vec![Scalar::FP32(x as f32)]])), if x == 9 {1} else {0}
+            )
+        });
 
         let rcv_gen = (0..10).map(|x| {
-            PCUChannelMessage{data: vec![
-                Scalar::Ref(0)
-            ]}
-        }).chain(std::iter::once(PCUChannelMessage{data: vec![Scalar::StopToken(0)]}));
+            ChannelMessage::Data(
+                Data::Ref(0), if x == 9 {1} else {0}
+            )
+        });
 
         let gen0 = GeneratorContext::new(|| {snd0_gen}, snd0);
         let gen1 = GeneratorContext::new(|| {snd1_gen}, snd1);

@@ -3,7 +3,7 @@
 
 use dam::{channel::{Receiver, Sender}, context::Context, dam_macros::context_macro, structures::ContextInfo};
 
-use crate::hwsim::{scalar::Scalar, types::Data};
+use crate::hwsim::{scalar::Scalar, types::{ChannelMessage, Data}};
 
 struct MMUHwConfig {
     n: usize
@@ -12,13 +12,13 @@ struct MMUHwConfig {
 #[context_macro]
 struct MMU {
     config: MMUHwConfig,
-    input_a: Receiver<Data>,
-    input_b: Receiver<Data>,
-    output: Sender<Data>,
+    input_a: Receiver<ChannelMessage>,
+    input_b: Receiver<ChannelMessage>,
+    output: Sender<ChannelMessage>,
 }
 
 impl MMU {
-    pub fn new(n: usize, input_a: Receiver<Data>, input_b: Receiver<Data>, output: Sender<Data>) -> Self {
+    pub fn new(n: usize, input_a: Receiver<ChannelMessage>, input_b: Receiver<ChannelMessage>, output: Sender<ChannelMessage>) -> Self {
         let mmu = Self {
             config: MMUHwConfig { n },
             input_a,
@@ -49,11 +49,11 @@ impl Context for MMU {
             }
 
             match (a.unwrap().data, b.unwrap().data) {
-                (Data::Tile(tile_a), Data::Tile(tile_b)) => {
+                (ChannelMessage::Data(Data::Tile(tile_a), token_a), ChannelMessage::Data(Data::Tile(tile_b), token_b)) => {
                     assert!(tile_a.data.iter().flatten().cloned().collect::<Vec<_>>().len() == self.config.n * self.config.n);
                     assert!(tile_b.data.iter().flatten().cloned().collect::<Vec<_>>().len() == self.config.n * self.config.n);
                     
-                    assert!(tile_a.token == tile_b.token, "Tokens of input tiles do not match: {:?} != {:?}", tile_a.token, tile_b.token);
+                    assert!(token_a == token_b, "Tokens of input tiles do not match: {:?} != {:?}", token_a, token_b);
 
                     let default = match tile_a.data[0][0] {
                         Scalar::U32(_) => Scalar::U32(0),
@@ -85,20 +85,20 @@ impl Context for MMU {
                         }
                     }
 
-                    let result_tile = crate::hwsim::types::Tile { data: result, token: tile_a.token.clone() };
+                    let result_tile = crate::hwsim::types::Tile { data: result };
                     self.output.enqueue(
                         &self.time,
                         dam::channel::ChannelElement {
                             time: self.time.tick() + self.config.n as u64,
-                            data: Data::Tile(result_tile),
+                            data: ChannelMessage::Data(Data::Tile(result_tile), token_a),
                         },
                     ).unwrap();
                     self.input_a.dequeue(&self.time).unwrap();
                     self.input_b.dequeue(&self.time).unwrap();
                 },
-                (Data::End, Data::End) => {
+                (ChannelMessage::End, ChannelMessage::End) => {
                     // Both inputs are done, we can finish
-                    self.output.enqueue(&self.time, dam::channel::ChannelElement { time: self.time.tick(), data: Data::End }).unwrap();
+                    self.output.enqueue(&self.time, dam::channel::ChannelElement { time: self.time.tick(), data: ChannelMessage::End }).unwrap();
                     self.input_a.dequeue(&self.time).unwrap();
                     self.input_b.dequeue(&self.time).unwrap();
                     break;
