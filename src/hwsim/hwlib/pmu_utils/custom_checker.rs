@@ -54,11 +54,11 @@ where
 
 impl<IType, FType> CustomCheckerContext<IType, FType>
 where
-    IType: Iterator<Item = ScalarVec>,
+    IType: Iterator<Item = ChannelMessage>,
     FType: FnOnce() -> IType + Send + Sync,
 {
     /// Constructs a new CustomChecker that validates the input channel against the provided iterator
-    pub fn new(iterator: FType, input: Receiver<ScalarVec>) -> CustomCheckerContext<IType, FType> {
+    pub fn new(iterator: FType, input: Receiver<ChannelMessage>) -> CustomCheckerContext<IType, FType> {
         let gc = CustomCheckerContext {
             iterator: Some(iterator),
             input,
