@@ -115,12 +115,12 @@ mod tests {
                 vpmu.rt_config = default_rt_config(1);
             },
             |idx| {
-                let mut count = FRAME_COUNT * FRAME_SIZE;
+                let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE;
                 if idx == 6 || idx == 9 || idx == 15 {
-                    count = FRAME_COUNT * FRAME_SIZE - 1;
+                    count = FRAME_COUNT * FRAME_SIZE + 1;
                 }
 
-                let data: Vec<ChannelMessage> = (0..count)
+                let data: Vec<ChannelMessage> = (0..count - 1)
                     .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
                     .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
                     .chain(std::iter::once(ChannelMessage::End))

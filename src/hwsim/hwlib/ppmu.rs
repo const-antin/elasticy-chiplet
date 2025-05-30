@@ -836,7 +836,6 @@ impl VPMU {
 
                     match d_in {
                         MessageType::FreeSpaceRequest(orig_x, orig_y, time, bfs_depth) => {
-                            println!("Sending free space request from pmu {} {} at time {}, bfs_depth {}", orig_x, orig_y, time, bfs_depth);
                             // If the request has already been seen here
                             if (orig_x == self.x && orig_y == self.y) || self.ppmu.rt_data.already_seen[orig_x][orig_y] == time || bfs_depth > BFS_DEPTH {
                                 route_message!(self, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), self.ppmu.rt_data.send_free_space_response[i], 1, false);
