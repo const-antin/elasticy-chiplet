@@ -35,7 +35,12 @@ where
                                     // Flatten both tiles and compare scalar by scalar
                                     if received_tile != expected_tile {
                                         panic!("Mismatch on custom checker: Expected {:?} but found {:?}", expected_tile, received_tile);
-                                    }
+                                    } 
+                                    // else {
+                                    //     for (received_scalar, expected_scalar) in received_tile.data.iter().flatten().zip(expected_tile.data.iter().flatten()) {
+                                    //         println!("Received scalar: {:?}, Expected scalar: {:?}", received_scalar, expected_scalar);
+                                    //     }
+                                    // }
                                 }
                             },
                             (ChannelMessage::End, ChannelMessage::End) => {

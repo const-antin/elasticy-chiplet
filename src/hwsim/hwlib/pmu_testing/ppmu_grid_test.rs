@@ -132,37 +132,41 @@ mod tests {
     }
 
     #[test]
-    fn test_4x4_spill_and_repeat() {
-        build_vpmu_grid_test(4,
+    fn permute_4x4_transpose_one_tile() {
+        let grid_size = 4;
+        build_vpmu_grid_test(grid_size,
             |idx, vpmu| {
-                vpmu.total_num_read_channels = 16;
-                vpmu.rt_config = default_rt_config(1);
+                vpmu.total_num_read_channels = grid_size * grid_size;
+                vpmu.rt_config = VPMURtConfig { stop_token: 1 };
+                if idx == 7 {
+                    vpmu.transpose = true;
+                }
             },
             |idx| {
-                let base = idx as i32 * 10;
-                let mut count = 7;
-                if idx == 6 || idx == 9 || idx == 15 {
-                    count = 4 * 8 - 1;
-                }
+                let tile = build_random_tile();
+                let data: Vec<ChannelMessage> = (0..1)
+                                    .map(|_x| ChannelMessage::Data(Data::Tile(tile.clone()), 1)) //Scalar::I32(base + x)), 0))
+                                    .chain(std::iter::once(ChannelMessage::End))
+                                    .collect();
 
-                let original: Vec<ChannelMessage> = (0..count-1).map(|x| ChannelMessage::Data(Data::from_scalar(Scalar::I32(base + x)), 0)).chain(
-                    [ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(base + count as i32)]])), 1)]
-                ).collect();
-
-                let expected = if idx == 6 || idx == 9 || idx == 15 {
-                    original.clone()
-                        .into_iter()
-                        .chain(original.clone().into_iter())
-                        .chain(std::iter::once(ChannelMessage::End))
-                        .collect::<Vec<ChannelMessage>>()
+                let expected: Vec<ChannelMessage> = if idx == 7 {
+                    (0..1)
+                    .map(|_x| ChannelMessage::Data(Data::Tile(tile.transpose().clone()), 1)) //Scalar::I32(base + x)), 0))
+                    .chain(std::iter::once(ChannelMessage::End))
+                    .collect()
                 } else {
-                    original.clone()
-                        .into_iter()
-                        .chain(std::iter::once(ChannelMessage::End))
-                        .collect()
+                    (0..1)
+                    .map(|_x| ChannelMessage::Data(Data::Tile(tile.clone()), 1)) //Scalar::I32(base + x)), 0))
+                    .chain(std::iter::once(ChannelMessage::End))
+                    .collect()
                 };
 
-                (original.into_iter().chain(std::iter::once(ChannelMessage::End)).collect::<Vec<ChannelMessage>>(), expected)
+                // if idx == 7 {
+                //     println!("Data: {:?}", data);
+                //     println!("Expected: {:?}", expected);
+                // }
+
+                (data.clone(), expected)
             }
         );
     }
@@ -219,54 +223,6 @@ mod tests {
                         .chain([ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(12)]])), 3)])
                         .chain(std::iter::once(ChannelMessage::End))
                         .collect()
-                };
-
-                (data.clone(), expected)
-            }
-        );
-    }
-
-    #[test]
-    fn permute_4x4_transpose() {
-        build_vpmu_grid_test(4,
-            |idx, vpmu| {
-                vpmu.total_num_read_channels = 16;
-                vpmu.rt_config = VPMURtConfig { stop_token: 2 };
-                if idx == 7 {
-                    vpmu.permute = vec![1, 0];
-                }
-            },
-            |idx| {
-                let data = vec![
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 1), // before StopToken(1)
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]])), 2), // before StopToken(1)
-                        ChannelMessage::End
-                    ];
-
-                let expected: Vec<ChannelMessage> = if idx == 7 {
-                    vec![
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]])), 1),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]])), 1),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)]])), 2),
-                        ChannelMessage::End
-                    ]
-                } else {
-                    vec![
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(1)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(2)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(3)]])), 1),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(4)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(5)]])), 0),
-                        ChannelMessage::Data(Data::Tile(Tile::new(vec![vec![Scalar::I32(6)],])), 2),
-                        ChannelMessage::End
-                    ]
                 };
 
                 (data.clone(), expected)

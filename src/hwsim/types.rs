@@ -83,6 +83,13 @@ impl Tile {
             data: vec![vec![scalar]]
         }
     }
+
+    pub fn transpose(&self) -> Tile {
+        let transposed_data: Vec<Vec<Scalar>> = (0..self.data[0].len())
+            .map(|i| self.data.iter().map(|row| row[i].clone()).collect())
+            .collect();
+        Tile::new(transposed_data)
+    }
 }
 
 impl DAMType for Tile {

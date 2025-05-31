@@ -8,7 +8,8 @@
 
 // TODO: Tiling
 // TODO: Store references instead of just Tiles
-// TODO: Permute and dimensions of everything definitely doesn't work with tiles
+// TODO: Permute tiles
+// TODO: Tranpose more than just individual tiles
 
 // CONSIDERATIONS: 
 // - route through message passing always prioritizes up over sideways
@@ -144,6 +145,7 @@ pub struct VPMU {
     num_neighbors: usize,
     pub orig_dims: Vec<Vec<usize>>,
     pub permute: Vec<usize>,
+    pub transpose: bool,
     highest_stoptoken: Vec<usize>,
     pub total_num_read_channels: usize,
 
@@ -290,6 +292,7 @@ impl VPMU {
             num_neighbors,
             orig_dims: vec![vec![0]; PMU_DATA_INPUT_PORTS],
             permute: Vec::new(),
+            transpose: false,
             highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
             total_num_read_channels: 27,
 
@@ -601,6 +604,7 @@ impl VPMU {
                     route_message!(self, tar_x, tar_y, MessageType::RequestData(tar_x, tar_y, frame, self.x, self.y), self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
                 }
             } else { // When we have to permute the data, the order it's loaded matters
+                panic!("Permute not yet implemented with tiles");
                 // 0) the *true* tensor shape
                 let channel_dims = &self.orig_dims[self.ppmu.rt_data.output_channel][0..self.orig_dims[self.ppmu.rt_data.output_channel].len() - 1];
                 let total_elems  = channel_dims.iter().product::<usize>();
@@ -924,21 +928,30 @@ impl VPMU {
     // }
 
     fn complete_frame(&mut self, rank: usize, idx: usize) {
-        if rank >= self.rt_config.stop_token && self.permute.is_empty() {
+        if rank >= self.rt_config.stop_token && self.permute.is_empty() && !self.transpose {
             self.prev_frame_valid[idx] = false;
         }
     }
 
     fn store_tile(&mut self, val: Storage, idx: usize) -> bool {
         // println!("Storing {:?} at pmu {}, {}", val, self.x, self.y);
+        let mut store: Storage = val.clone();
+        if self.transpose {
+            match store.data {
+                Data::Tile(tile) => {
+                    store.data = Data::Tile(tile.transpose());
+                }
+                _ => panic!("Tried to transpose non-tile data in VPMU::store_tile"),
+            }
+        }
         if self.store_to_dram {
-            self.store_tile_off_chip(val, idx);
+            self.store_tile_off_chip(store, idx);
             true
         } else if self.prev_frame_valid[idx] && self.prev_frame_num_stores[idx] < FRAME_SIZE {
-            self.store_to_current_frame(val, idx);
+            self.store_to_current_frame(store, idx);
             true
         } else {
-            self.try_allocate_and_store(val, idx)
+            self.try_allocate_and_store(store, idx)
         }
     }
 
@@ -1021,6 +1034,7 @@ impl Context for VPMU {
     fn init(&mut self) {}
 
     fn run(&mut self) {
+        assert!(!(self.permute.len() > 0 && self.transpose));
         // setup variables
 
         self.token_input_end = vec![false; self.rt_data.token_input.len()];
