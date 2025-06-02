@@ -97,7 +97,7 @@ impl DotGenerator {
     pub fn add_hardware(&mut self, pcus: &[pcu::PCU], pmus: &[VPMU]) {
         // Visit each node to add it and its connections to the DOT graph
         for node in pcus {
-            let cur_node_id = self.add_node(&format!("PCU {} {:?}", node.pcu_id, node.rt_config.stage_configs.iter().map(|x| x.op.clone()).collect::<Vec<_>>()));
+            let cur_node_id = self.add_node(&format!("PCU {:?}", node.pcu_id));
 
             /*
             node.rt_data.input.iter().map(|i| i.id()).for_each(|input|{

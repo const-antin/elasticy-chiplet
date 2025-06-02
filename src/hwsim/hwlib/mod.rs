@@ -8,3 +8,7 @@ pub mod ppmu;
 pub mod allocate_vpmus;
 pub mod pmu_testing;
 pub mod matmul;
+pub mod ppmu_test;
+pub mod instruction_table;
+pub mod reconfig_pcu;
+pub mod reconfig_interconnect;

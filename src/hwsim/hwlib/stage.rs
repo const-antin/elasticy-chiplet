@@ -1,5 +1,6 @@
 use std::{collections::HashSet, hash::Hash};
 
+use dam::types::DAMType;
 use num::pow::Pow;
 
 use crate::hwsim::{scalar::Scalar, types::Tile};
@@ -7,7 +8,7 @@ use crate::hwsim::{scalar::Scalar, types::Tile};
 // This should maybe be moved to pcu.rs or to pipeline_stage.rs.
 // TODO: Change the names instead of supressing the warnings.
 #[allow(non_camel_case_types)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ALUInput {
     PREV(usize), PREV_BELOW(usize), NEXT(usize), CONSTANT(Scalar) // The usize is the index of the vector input to use. 
 }
@@ -41,7 +42,7 @@ pub enum StageHwOp {
     SCAN(ALUOp),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[allow(non_camel_case_types)]
 pub enum StageRtOp {
     MAP {
@@ -192,10 +193,20 @@ impl StageRtOp {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct StageRtConfig {
-    pub op: StageRtOp
+impl DAMType for StageRtOp {
+    fn dam_size(&self) -> usize {
+        std::mem::size_of::<StageRtOp>()
+    }
 }
+
+impl Default for StageRtOp {
+    fn default() -> Self {
+        panic!("This is just a placeholder. Use the specific variant instead.")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StageRtConfig(pub StageRtOp);
 
 #[derive(Clone, Debug)]
 pub struct StageHwConfig {

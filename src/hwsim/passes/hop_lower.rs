@@ -3,15 +3,16 @@
 use core::panic;
 use std::collections::{HashMap, HashSet};
 
-use dam::channel::{ChannelID, Receiver, Sender};
+use dam::channel::ChannelID;
 use dam::simulation::ProgramBuilder;
 use crate::hwsim::graph::function::{BaseOp, Operation, Value, ValueType};
 use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
 
 use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
-use crate::hwsim::hwlib::pcu::new_pcu;
+use crate::hwsim::hwlib::instruction_table::{ComponentTarget, InstructionIdx, InstructionTable, PortIdx};
 use crate::hwsim::hwlib::pmu_utils::config::PMU_N;
+use crate::hwsim::hwlib::reconfig_pcu::build_reconfig_pcu;
 use crate::hwsim::hwlib::{pcu, stage};
 use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
@@ -19,13 +20,27 @@ use crate::hwsim::types::{ChannelMessage, Tile};
 
 use super::super::hwlib::ppmu::VPMU;
 
-pub struct Lowered<'a> {
-    program_builder: Option<ProgramBuilder<'a>>,
-    senders: HashMap<EdgeID, Sender<ChannelMessage>>, // Maps from Graph EdgeID to Sender
-    receivers: HashMap<EdgeID, Receiver<ChannelMessage>>,  // Maps from Graph EdgeID to Receiver
-    simd_map: HashMap<EdgeID, usize>, // Desired SIMD width for each channel
-    
-    pub pcus: Vec<pcu::PCU>,
+pub struct Instruction {
+    pub hw_pcu: pcu::HwConfig,
+    pub rt_pcu: pcu::RtConfig,
+    pub input_channels: Vec<ChannelID>,
+    pub output_channels: Vec<ChannelID>
+}
+
+impl Instruction {
+    pub fn new(hw_pcu: pcu::HwConfig, rt_pcu: pcu::RtConfig, input_channels: Vec<ChannelID>, output_channels: Vec<ChannelID>) -> Self {
+        Self {
+            hw_pcu,
+            rt_pcu,
+            input_channels,
+            output_channels
+        }
+    }
+}
+
+pub struct Lowered {
+    pub instructions: Vec<Instruction>,
+    pub tile_size: usize,
     pub pmus: Vec<VPMU>,
     pub buf_ctr: usize
 }
@@ -57,7 +72,7 @@ fn get_fold_op(
     }
 }
 
-impl<'a> NodeVisitor for Lowered<'a> {
+impl NodeVisitor for Lowered {
     fn visit_accum(&mut self, accum: &Accum) {
         // Either just use Map and some filter that only triggers on a stop token
         // Or modify the PCU so that it can hold output until a stop token arrives
@@ -68,7 +83,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let function = &accum.fold;
         
         assert!(function.operations.len() == 1, "We only support single operation accumulators for now.");
-        assert_eq!(*self.simd_map.get(&accum.output).unwrap_or(&1usize), 1, "Accumulator output only supports SIMD 1");
+        assert_eq!(self.tile_size, 1, "Accumulator output only supports SIMD 1");
 
         let fold_op = get_fold_op(function.operations[0].0.clone());
 
@@ -77,7 +92,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
                 stage::StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::ACCUMULATE(fold_op)])
                 }],
-            tile_size: self.simd_map.get(&accum.inputs[0]).unwrap_or(&1).clone(),
+            tile_size: self.tile_size,
             num_register_sets: function.n_inputs,
             num_vector_input_ports: function.n_inputs - 1,
             num_vector_outputs: 1,
@@ -115,22 +130,26 @@ impl<'a> NodeVisitor for Lowered<'a> {
         }).collect::<HashSet<usize>>();
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig {
-                    op: StageRtOp::ACCUMULATE {
-                        op: fold_op,
-                        inputs: aluops,
-                        output: 0,
-                        rank: accum.rank,
-                    },
-                }],
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::ACCUMULATE {
+                    op: fold_op,
+                    inputs: aluops,
+                    output: 0,
+                    rank: accum.rank,
+                },
+            )],
             dequeue_from_inputs: dequeue_from_inputs,
             enqueue_to_outputs: HashSet::from([0]),
         };
     
-        let inputs = accum.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
-        println!("Accum: Input length: {}", inputs.len());
-        let outputs = accum.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, accum.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                accum.inputs.clone(),
+                vec![accum.output]
+            )
+        )
     }
         
     fn visit_bufferize(&mut self, node: &Bufferize) {
@@ -138,20 +157,16 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let pmu = &mut self.pmus[self.buf_ctr];
         self.buf_ctr += 1;
 
-        pmu.rt_data.data_input_from_pcu = node.data_inputs.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
-        pmu.rt_data.data_output_to_pcu = node.data_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-        pmu.rt_data.token_input = node.token_requests.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
-        pmu.rt_data.token_output = node.token_outputs.iter().map(|o| Some(self.senders.remove(o).unwrap())).collect::<Vec<_>>();
-
-        pmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(pmu));
-        pmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(pmu));
-        pmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(pmu));
-        pmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
-            for_each(|sender| sender.attach_sender(pmu));
-
-        pmu.rt_config.stop_token = node.rank;
-        pmu.permute = node.permute.clone();
-        pmu.ppmu.ppmu_id = Some(node.id);
+        // pmu.rt_data.data_input_from_pcu = node.data_inputs.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
+        // pmu.rt_data.data_output_to_pcu = node.data_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
+        // pmu.rt_data.token_input = node.token_requests.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
+        // pmu.rt_data.token_output = node.token_outputs.iter().map(|o| Some(self.senders.remove(o).unwrap())).collect::<Vec<_>>();
+// 
+        // pmu.rt_data.data_input_from_pcu.iter().for_each(|receiver| receiver.attach_receiver(pmu));
+        // pmu.rt_data.data_output_to_pcu.iter().for_each(|sender| sender.attach_sender(pmu));
+        // pmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(pmu));
+        // pmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
+        //     for_each(|sender| sender.attach_sender(pmu));
     }
 
     fn visit_concatenate(&mut self, node: &Concatenate) {
@@ -166,23 +181,26 @@ impl<'a> NodeVisitor for Lowered<'a> {
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig {
-                op: StageRtOp::CONCAT { input1: 0, input2: 1, output: 0, rank: node.rank },
-            }],
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::CONCAT { input1: 0, input2: 1, output: 0, rank: node.rank}
+            )],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        let input_0 = self.receivers.remove(&node.inputs[0]).unwrap();
-        let input_1 = self.receivers.remove(&node.inputs[1]).unwrap();
-        let output = self.senders.remove(&node.output).unwrap();
-
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input_0, input_1], vec![output], hw_config, rt_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                node.inputs.clone(),
+                vec![node.output]
+            )
+        );
     }
     
     fn visit_enumerate(&mut self, node: &Enumerate) {
-        assert!(node.inputs.len() == 1, "Enumerate node should only have one input.");
-        assert!(self.simd_map.get(&node.inputs[0]).unwrap_or(&1) == &1, "Enumerate input must have SIMD 1 for now");
+        assert_eq!(node.inputs.len(), 1, "Enumerate node should only have one input.");
+        assert_eq!(self.tile_size, 1, "Enumerate input must have SIMD 1 for now");
 
         let hw_config = pcu::HwConfig {
             stage_configs: vec![
@@ -197,17 +215,21 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![
-                StageRtConfig { 
-                    op: StageRtOp::ENUMERATE { input: 0, outputs: vec![0, 1], rank: node.rank }
-                }],
+                StageRtConfig (
+                    StageRtOp::ENUMERATE { input: 0, outputs: vec![0, 1], rank: node.rank }
+                )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0, 1])
         };
 
-        let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
-        let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-
-        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.inputs[0]],
+                node.outputs.clone()
+            )
+        );
     }
     
     fn visit_flatmap(&mut self, node: &FlatMap) {
@@ -223,17 +245,21 @@ impl<'a> NodeVisitor for Lowered<'a> {
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig {
-                op: StageRtOp::FLATMAP { input: 0, output: 0, rank: node.rank }
-            }],
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::FLATMAP { input: 0, output: 0, rank: node.rank }
+            )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        let input = self.receivers.remove(&node.fn_rcv).unwrap();
-        let output = self.senders.remove(&node.out_stream).unwrap();
-
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.fn_rcv],
+                vec![node.out_stream]
+            )
+        );
     }
     
     fn visit_flatten(&mut self, node: &Flatten) {
@@ -248,21 +274,25 @@ impl<'a> NodeVisitor for Lowered<'a> {
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig {
-                op: StageRtOp::FLATTEN { 
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::FLATTEN { 
                     input: 0, 
                     output: 0, 
                     ranks: node.ranks.clone() 
                 }
-            }],
+            )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        let input = self.receivers.remove(&node.input).unwrap();
-        let output = self.senders.remove(&node.output).unwrap();
-
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.input],
+                vec![node.output]
+            )
+        );
     }
     
     fn visit_fnblock(&mut self, _node: &FnBlock) {
@@ -270,10 +300,6 @@ impl<'a> NodeVisitor for Lowered<'a> {
     }
     
     fn visit_map(&mut self, node: &Map) {
-        node.inputs.iter().for_each(|i| {
-            assert!(self.simd_map.get(i).unwrap_or(&1) == self.simd_map.get(&node.output).unwrap_or(&1), "Map step input and output must have same SIMD");
-        });
-
         // Destination of the Map node
         let function = node.func.clone();
 
@@ -354,7 +380,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
 
         let hw_config = pcu::HwConfig {
             stage_configs: aluops.iter().map(|(op, _, _)| StageHwConfig{ supported_ops: HashSet::from([StageHwOp::MAP(*op)])}).collect(),
-            tile_size: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
+            tile_size: self.tile_size,
             num_register_sets,
             num_vector_input_ports: node.inputs.len(),
             num_vector_outputs: 1,
@@ -363,17 +389,17 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let rt_config = pcu::RtConfig {
             stage_configs: aluops.into_iter().flat_map(|(op, inputs, target)| 
                 if target.len() == 1 {
-                    vec![StageRtConfig {
-                        op: StageRtOp::MAP { op, inputs, output: target[0] }
-                    }]
+                    vec![StageRtConfig(
+                        StageRtOp::MAP { op, inputs, output: target[0] }
+                    )]
                 } else {
                     vec![
-                        StageRtConfig {
-                            op: StageRtOp::MAP { op, inputs, output: target[0] }
-                        }, 
-                        StageRtConfig {
-                            op: StageRtOp::BROADCAST { input: target[0], outputs: target.clone() }
-                        }
+                        StageRtConfig (
+                            StageRtOp::MAP { op, inputs, output: target[0] }
+                        ), 
+                        StageRtConfig (
+                            StageRtOp::BROADCAST { input: target[0], outputs: target.clone() }
+                        )
                     ]
                 }
             ).collect(),
@@ -381,10 +407,14 @@ impl<'a> NodeVisitor for Lowered<'a> {
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
-        let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-
-        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                node.inputs.clone(),
+                vec![node.output]
+            )
+        );
     }
     
     fn visit_partition(&mut self, _node: &Partition) {
@@ -404,21 +434,25 @@ impl<'a> NodeVisitor for Lowered<'a> {
         
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig {
-                op: StageRtOp::PARALLELIZE {
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::PARALLELIZE {
                     input: 0,
                     outputs: (0..node.par_factor).collect::<Vec<_>>(),
                     rank: node.parallelized_dim,
                 }
-            }],
+            )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: (0..node.par_factor).collect::<HashSet<_>>(),
         };
 
-        let input = self.receivers.remove(&node.input).unwrap();
-        let outputs = node.outputs.iter().map(|o| self.senders.remove(&o).unwrap()).collect::<Vec<_>>();
-
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], outputs, hw_config, rt_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.input],
+                node.outputs.clone()
+            )
+        );
     }
 
     fn visit_promote(&mut self, node: &Promote) {
@@ -433,17 +467,21 @@ impl<'a> NodeVisitor for Lowered<'a> {
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig {
-                op: StageRtOp::PROMOTE { input: 0, output: 0, rank: node.rank }
-            }],
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::PROMOTE { input: 0, output: 0, rank: node.rank }
+            )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        let input = self.receivers.remove(&node.input).unwrap();
-        let output = self.senders.remove(&node.output).unwrap();
-
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.input],
+                vec![node.output]
+            )
+        );
     }
     
     fn visit_reassemble(&mut self, _node: &Reassemble) {
@@ -463,69 +501,75 @@ impl<'a> NodeVisitor for Lowered<'a> {
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig {
-                op: StageRtOp::REPEAT_N { input: 0, count: 1, output: 0 },
-        }],
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::REPEAT_N { input: 0, count: 1, output: 0 },
+        )],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        let input_data = self.receivers.remove(&node.input).unwrap();
-        let input_count = self.receivers.remove(&node.count).unwrap();
-        let output_data = self.senders.remove(&node.output).unwrap();
-        
-
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input_data, input_count], vec![output_data], hw_config, rt_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.input, node.count],
+                vec![node.output]
+            )
+        );
     }
 
     fn visit_repeat_ref(&mut self, node: &RepeatRef) {
-        assert!(self.simd_map.get(&node.count).unwrap_or(&1) == self.simd_map.get(&node.output).unwrap_or(&1), "RepeatRef count and output must have same SIMD");
-        assert_eq!(*self.simd_map.get(&node.input).unwrap_or(&1), 1, "RepeatRef input must have SIMD 1");
-
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_REF]) }],
-            tile_size: self.simd_map.get(&node.output).unwrap_or(&1).clone(),
+            tile_size: self.tile_size,
             num_register_sets: 2,
             num_vector_input_ports: 2,
             num_vector_outputs: 1,
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig { 
-                op: StageRtOp::REPEAT_REF { input: 0, reference: 1, output: 0, rank: node.rank } 
-            }],
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::REPEAT_REF { input: 0, reference: 1, output: 0, rank: node.rank } 
+            )],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect()
         };
 
-        let input = self.receivers.remove(&node.input).unwrap();
-        let ref_input = self.receivers.remove(&node.count).unwrap();
-        let output = self.senders.remove(&node.output).unwrap();
-
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input, ref_input], vec![output], hw_config, rt_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.input, node.count],
+                vec![node.output]
+            )
+        )
     }
 
     fn visit_repeat_static(&mut self, node: &RepeatStatic) {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_STATIC]) }],
-            tile_size: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            tile_size: self.tile_size,
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
         };
 
-        let input = self.receivers.remove(&node.input).unwrap();
-        let output = self.senders.remove(&node.output).unwrap();
-
-        let repeat_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig { 
-                op: StageRtOp::REPEAT_STATIC { input: 0, output: 0, count: node.count } 
-            }],
+        let rt_config = pcu::RtConfig {
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::REPEAT_STATIC { input: 0, output: 0, count: node.count } 
+            )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, repeat_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.input],
+                vec![node.output]
+            )
+        )
     }
 
     fn visit_reshape(&mut self, node: &Reshape) {
@@ -533,31 +577,34 @@ impl<'a> NodeVisitor for Lowered<'a> {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::RESHAPE]),
             }],
-            tile_size: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            tile_size: self.tile_size,
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig {
-                op: StageRtOp::RESHAPE {
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::RESHAPE {
                     input: 0,
                     output: 0,
                     split_dims: node.split_dims.clone(),
                     chunk_sizes: node.chunk_sizes.clone(),
                     elem: node.elem.and_then(|x| Some(Tile::from_scalar(x))),
                 },
-            }],
+            )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        let input = self.receivers.remove(&node.input).unwrap();
-        let output = self.senders.remove(&node.output).unwrap();
-
-        new_pcu(self.program_builder.as_mut().unwrap(), vec![input], vec![output], hw_config, rt_config, node.get_id());
-
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.input],
+                vec![node.output]
+            )
+        )
     }
     
     fn visit_scan(&mut self, node: &Scan) {
@@ -571,7 +618,7 @@ impl<'a> NodeVisitor for Lowered<'a> {
                 stage::StageHwConfig {
                     supported_ops: HashSet::from([StageHwOp::SCAN(fold_op)])
                 }],
-            tile_size: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            tile_size: self.tile_size,
             num_register_sets: 1,
             num_vector_input_ports: 1,
             num_vector_outputs: 1,
@@ -581,8 +628,8 @@ impl<'a> NodeVisitor for Lowered<'a> {
         let init = None;
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig {
-                    op: StageRtOp::SCAN {
+            stage_configs: vec![StageRtConfig (
+                    StageRtOp::SCAN {
                         op: fold_op,
                         inputs: vec![stage::ALUInput::PREV(0)],
                         output: 0,
@@ -590,16 +637,19 @@ impl<'a> NodeVisitor for Lowered<'a> {
                         rank: node.rank,
                     },
                     
-                }],
+            )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
-        let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, node.get_id());
-
-
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.input],
+                vec![node.output]
+            )
+        )
     }
     
     fn visit_streamify(&mut self, _: &Streamify) { panic!("Streamify nodes should not be present in the graph. The pass eliminate_streamify should have removed them.");}
@@ -607,118 +657,155 @@ impl<'a> NodeVisitor for Lowered<'a> {
     fn visit_zip(&mut self, _: &Zip)             { panic!(      "Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
     
     fn visit_broadcast(&mut self, node: &Broadcast) {
-        node.outputs.iter().for_each(|o| {
-            assert!(self.simd_map.get(&node.input).unwrap_or(&1) == self.simd_map.get(&o).unwrap_or(&1), "Broadcast input and output must have same SIMD");
-        });
-        
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig{ supported_ops: HashSet::from([StageHwOp::BROADCAST])}],
-            tile_size: self.simd_map.get(&node.input).unwrap_or(&1).clone(),
+            tile_size: self.tile_size,
             num_register_sets: node.outputs.len(),
             num_vector_input_ports: 1,
             num_vector_outputs: node.outputs.len(),
         };
 
         let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig { 
-                op: StageRtOp::BROADCAST { 
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::BROADCAST { 
                     input: 0, 
                     outputs: (0..node.outputs.len()).collect() 
                 } 
-            }],
+            )],
             dequeue_from_inputs: vec![0].into_iter().collect(),
             enqueue_to_outputs: (0..node.outputs.len()).collect(),
         };
 
-        let inputs = node.get_inputs().iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
-        let outputs = node.get_outputs().iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
-
-        new_pcu(self.program_builder.as_mut().unwrap(), inputs, outputs, hw_config, rt_config, node.get_id());
+        self.instructions.push(
+            Instruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.input],
+                node.outputs.clone()
+            )
+        );
     }
 }
 
-impl<'a> Lowered<'a> {
-    pub fn new(nodes: &Vec<Box<dyn Node>>, 
-        mut pgm: ProgramBuilder<'a>, 
-        simd_map: &HashMap<EdgeID, usize>) -> 
-        (   
-            ProgramBuilder<'a>,
-            HashMap<EdgeID, Sender<ChannelMessage>>, 
-            HashMap<EdgeID, Receiver<ChannelMessage>>,
-            HashMap<EdgeID, ChannelID>
-        ) {
-        
+// Input: Set of PCU configs
+// Output: A PCU that can support all of them
+fn get_generic_pcu_config(
+    configs: Vec<&pcu::HwConfig>,
+) -> pcu::HwConfig {
+    let tile_size = configs.iter().map(|c| c.tile_size).max().unwrap();
+    let num_register_sets = configs.iter().map(|c| c.num_register_sets).max().unwrap();
+    let num_vector_input_ports = configs.iter().map(|c| c.num_vector_input_ports).max().unwrap();
+    let num_vector_outputs = configs.iter().map(|c| c.num_vector_outputs).max().unwrap();
+    let pcu_depth = configs.iter().map(|c| c.stage_configs.len()).max().unwrap();
+
+    let stage_configs = (0..pcu_depth).map(|i| {
+        let mut supported_ops = HashSet::new();
+        configs.iter().for_each(|c| {
+            if i < c.stage_configs.len() {
+                supported_ops.extend(c.stage_configs[i].supported_ops.clone());
+            }
+        });
+        StageHwConfig { supported_ops }
+    }).collect::<Vec<_>>();
+
+    return pcu::HwConfig {
+        stage_configs,
+        num_register_sets,
+        num_vector_input_ports,
+        num_vector_outputs,
+        tile_size,
+    }
+}
+
+impl Lowered {
+    pub fn new(
+        nodes: &Vec<Box<dyn Node>>, 
+        mut pgm: ProgramBuilder, 
+        tile_size: usize) -> 
+        (InstructionTable, HashMap<EdgeID, (InstructionIdx, PortIdx)>, HashMap<PortIdx, EdgeID>) {
+        let all_inputs = nodes.iter().flat_map(|n| n.get_inputs()).collect::<Vec<_>>();
+        let all_outputs = nodes.iter().flat_map(|n| n.get_outputs()).collect::<Vec<_>>();
+
+        let actual_inputs: Vec<EdgeID> = all_inputs.iter().cloned().filter(|i| !all_outputs.contains(i)).collect::<Vec<_>>();
+        let actual_outputs: Vec<EdgeID> = all_outputs.into_iter().filter(|o| !all_inputs.contains(o)).collect::<Vec<_>>();
+
         // Construct all channels.
         let vpmu_grid = create_vpmu_grid(PMU_N, &mut pgm); 
         let pmus = vpmu_grid.into_iter().flatten().flatten().collect::<Vec<_>>();
 
-        let (
-            edge_ids_to_channel_ids,
-            external_inputs, 
-            internal_inputs, 
-            external_outputs, 
-            internal_outputs) = Lowered::init_channels(&nodes, &mut pgm);
-        
         // Use internal channels to instantiate the nodes
         let mut lowered = Lowered {
-            pcus: Vec::new(), pmus: pmus, senders: internal_outputs, receivers: internal_inputs, simd_map: simd_map.clone(), buf_ctr: 0,
-            program_builder: Some(pgm),
+            pmus, tile_size, buf_ctr: 0, instructions: Vec::new()
         };
-
+        
         nodes.iter().for_each(|n| {
-            n.accept(&mut lowered)
+            n.accept(&mut lowered);
         });
 
-        lowered.pmus.into_iter().for_each(|pmu| {
-            lowered.program_builder.as_mut().unwrap().add_child(pmu);
-        });
+        let pcu_config = get_generic_pcu_config(lowered.instructions.iter().map(|i| &i.hw_pcu).collect::<Vec<_>>());
+        let instruction_table_and_io = lowered.build_instruction_table_and_io(actual_inputs, actual_outputs);
+        
+        let no_pcus = lowered.instructions.len();
+        let no_pmus = lowered.pmus.len();
 
+        let pcus = lowered.instructions.iter().map(|i| {
+            let pcu = build_reconfig_pcu(&mut pgm, &pcu_config, data_inputs, data_outputs, config_request_snd, config_response_rcv, done_snd);
+            
+            pcu
+        }).collect::<Vec<_>>();
+
+        // We still need to take care of the actual inputs and how to prefix those with instructions
         // Pass external channels to the caller
-        (lowered.program_builder.take().unwrap(), external_inputs, external_outputs, edge_ids_to_channel_ids)
+        instruction_table_and_io
     }
 
-    // Returns input channels and output channels.
-    fn init_channels(
-        nodes: &Vec<Box<dyn Node>>, pgm: &mut ProgramBuilder) -> (
-            HashMap<EdgeID, ChannelID>,
-            HashMap<EdgeID, Sender<ChannelMessage>>, HashMap<EdgeID, Receiver<ChannelMessage>>,
-            HashMap<EdgeID, Receiver<ChannelMessage>>, HashMap<EdgeID, Sender<ChannelMessage>>
-        ) {
-        let mut channels = HashSet::new();
-        let mut senders = HashMap::new();
-        let mut receivers = HashMap::new();
+    fn build_instruction_table_and_io(&self, actual_inputs: Vec<EdgeID>, actual_outputs: Vec<EdgeID>) -> (InstructionTable, HashMap<EdgeID, (InstructionIdx, PortIdx)>, HashMap<PortIdx, EdgeID>) {
+        let mut instruction_table = InstructionTable::new(self.instructions.len());
 
-        for n in nodes {
-            let inputs = n.get_inputs();
-            let outputs = n.get_outputs();
-            
-            inputs.iter().chain(outputs.iter()).for_each(|c| {                
-                channels.insert(*c);
+        let mut input_to_instruction = HashMap::new();
+        let mut output_to_instruction = HashMap::new();
+
+        let _instruction_idx_to_instruction = self.instructions.iter().map(|inst| {
+            let instruction_idx = instruction_table.add_instruction(inst.rt_pcu.clone());
+            inst.input_channels.iter().enumerate().for_each(|(idx, channel)| {
+                input_to_instruction.insert(channel, (instruction_idx, idx));
             });
-        }
+            inst.output_channels.iter().enumerate().for_each(|(idx, channel)| {
+                output_to_instruction.insert(channel, (instruction_idx, idx));
+            });
+            (instruction_idx, inst)
+        }).collect::<HashMap<_, _>>();
 
-        channels.iter().for_each(|c| {
-            let (sender, receiver) = pgm.unbounded();
-            println!("Hop Lower: Created channel {:?} for ChannelID {:?}", sender.id(), c);
-
-            senders.insert(*c, sender);
-            receivers.insert(*c, receiver);
+        output_to_instruction.iter().for_each(|(channel, (source_instruction_idx, out_port_idx))| {
+            let (next_instruction, next_port) = input_to_instruction.get(channel)
+                .unwrap_or(&(0, 0)/* TODO: This might become a problem once we have multiple outputs */);
+            
+            instruction_table.add_instruction_output(
+                *source_instruction_idx, 
+                *out_port_idx as PortIdx,
+                (*next_instruction, *next_port as PortIdx)
+            );
         });
 
-        let edge_ids_to_channel_ids: HashMap<EdgeID, ChannelID> = senders.iter().map(|(k, v)| (*k, v.id())).collect();
+        let mut input_channel_to_input_instruction: HashMap<EdgeID, (InstructionIdx, PortIdx)> = HashMap::new(); // This is the new hard part. Our generators will need to be prefixed with the instruction.
+        let mut output_port_to_output_channel: HashMap<PortIdx, EdgeID> = HashMap::new(); // So we can attach the checkers correctly.
 
-        let all_input_ids: HashSet<_> = nodes.iter().flat_map(|n| n.get_inputs()).collect(); // All channels that are not in the output of any node
-        let all_output_ids: HashSet<_> = nodes.iter().flat_map(|n| n.get_outputs()).collect(); // All channels that are not in the input of any node
-        
-        let external_input_ids: HashSet<_> = all_input_ids.iter().filter_map(|c| if !all_output_ids.contains(c) { Some(*c) } else { None }).collect();
-        let external_output_ids: HashSet<_> = all_output_ids.iter().filter_map(|c| if !all_input_ids.contains(c) { Some(*c) } else { None }).collect();
+        actual_inputs.iter().for_each(|i| {
+            if let Some((instruction_idx, in_port_idx)) = input_to_instruction.get(i) {
+                input_channel_to_input_instruction.insert(*i, (*instruction_idx, *in_port_idx as PortIdx));
+            } else {
+                panic!("Input channel {} not found in instruction table", i);
+            }
+        });
 
-        let external_inputs: HashMap<_, _> = external_input_ids.iter().map(|c| (c.clone(), senders.remove(c).unwrap())).collect();
-        let external_outputs: HashMap<_, _> = external_output_ids.iter().map(|c| (c.clone(), receivers.remove(c).unwrap())).collect();
+        actual_outputs.iter().for_each(|o| {
+            if let Some((instruction_idx, out_port_idx)) = output_to_instruction.get(o) {
+                output_port_to_output_channel.insert(*out_port_idx as PortIdx, *o);
+            } else {
+                panic!("Output channel {} not found in instruction table", o);
+            }
+        });
 
-        let internal_inputs = receivers;
-        let internal_outputs = senders;
-
-        (edge_ids_to_channel_ids, external_inputs, internal_inputs, external_outputs, internal_outputs)
+        (instruction_table, input_channel_to_input_instruction, output_port_to_output_channel)
     }
 }

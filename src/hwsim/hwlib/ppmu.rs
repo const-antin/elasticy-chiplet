@@ -391,31 +391,31 @@ impl VPMU {
         println!("Saw token {:?} at pmu {} {}", token, self.x, self.y);
         self.ppmu.rt_data.output_channel = i;
         match token {
-
             ChannelMessage::Data(ref data, _stop_token) => {
-                self.ppmu.rt_data.output_channel = i;
-                match data {
-                    Data::Tile(_tile) => {
-                        panic!("Received tile in VPMU::try_load, this should not happen, tiles should be sent to store");                                 
+                        self.ppmu.rt_data.output_channel = i;
+                        match data {
+                            Data::Tile(_tile) => {
+                                panic!("Received tile in VPMU::try_load, this should not happen, tiles should be sent to store");                                 
+                            }
+                            Data::Ref(reference) => {
+                                self.ppmu.rt_data.load_queue = self.rt_data.data.get(reference).unwrap().clone().into();
+                                self.ppmu.rt_data.data_requested_in_flight = false;
+                            }
+                            Data::Scalar(_) => panic!("Received scalar in VPMU::try_load, VPMU does not support scalars."),
+                        }
                     }
-                    Data::Ref(reference) => {
-                        self.ppmu.rt_data.load_queue = self.rt_data.data.get(reference).unwrap().clone().into();
-                        self.ppmu.rt_data.data_requested_in_flight = false;
-                    }
-                    Data::Scalar(_) => panic!("Received scalar in VPMU::try_load, VPMU does not support scalars."),
-                }
-            }
-
             ChannelMessage::End => {
-                self.token_input_end[i] = true;
-                if self.token_input_end.iter().all(|x| *x) {
-                    self.deallocate_all();   
-                    println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
-                    NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
-                    self.store_to_dram = false;
-                }
-                route_message!(self, ChannelMessage::End, self.rt_data.data_output_to_pcu[i], 1, true);
-            }
+                        self.token_input_end[i] = true;
+                        if self.token_input_end.iter().all(|x| *x) {
+                            self.deallocate_all();   
+                            println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
+                            NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
+                            self.store_to_dram = false;
+                        }
+                        route_message!(self, ChannelMessage::End, self.rt_data.data_output_to_pcu[i], 1, true);
+                    }
+            
+            ChannelMessage::Instruction(_) => todo!("Implement reconfigurability on a PMU basis."),
         }
     }
 
@@ -884,14 +884,15 @@ impl VPMU {
                     let d_in = d_in.data;
                     match d_in {
                         ChannelMessage::Data(d, stop) => {
-                            self.ppmu.rt_data.read_in_data = Storage { data: d, stop_token: stop };
-                            self.ppmu.rt_data.read_in_data_from_pcu_index = i;
-                            self.ppmu.rt_data.data_idling_to_store = true;
-                        }, 
+                                                self.ppmu.rt_data.read_in_data = Storage { data: d, stop_token: stop };
+                                                self.ppmu.rt_data.read_in_data_from_pcu_index = i;
+                                                self.ppmu.rt_data.data_idling_to_store = true;
+                                            },
                         ChannelMessage::End => {
-                            route_message!(self, ChannelMessage::End, self.rt_data.token_output[i].as_ref().unwrap(), 1, true);
-                            self.ppmu.rt_data.data_idling_to_store = false;
-                        },
+                                                route_message!(self, ChannelMessage::End, self.rt_data.token_output[i].as_ref().unwrap(), 1, true);
+                                                self.ppmu.rt_data.data_idling_to_store = false;
+                                            },
+                        ChannelMessage::Instruction(_) => todo!("Implement reconfigurability on a PMU basis."),
                     }
                 }
             }

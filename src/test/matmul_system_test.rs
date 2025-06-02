@@ -2,7 +2,7 @@
 pub mod test {
     use std::{collections::HashSet, vec};
     use dam::{simulation::ProgramBuilder, utility_contexts::{CheckerContext, GeneratorContext}};
-    use crate::hwsim::{hwlib::{allocate_vpmus::create_vpmu_grid, pcu::{self, new_pcu}, ppmu::VPMURtConfig, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
+    use crate::hwsim::{hwlib::{allocate_vpmus::create_vpmu_grid, pcu, ppmu::VPMURtConfig, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
     // ax+b, but bufferize and streamify a before sending it.
     #[test]
@@ -110,7 +110,7 @@ pub mod test {
 
         let b_rt_cfg = pcu::RtConfig {
             stage_configs: vec![
-                StageRtConfig { op: StageRtOp::MAP { op: ALUOp::ADD_I32, inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)], output: 0 } }
+                StageRtConfig ( StageRtOp::MAP { op: ALUOp::ADD_I32, inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)], output: 0 } )
             ],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]),

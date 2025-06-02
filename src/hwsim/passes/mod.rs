@@ -24,8 +24,9 @@ use super::types::ChannelMessage;
 
 pub fn run_all_passes<'a>(
     mut nodes: Vec<Box<dyn Node>>, 
-    program_builder: ProgramBuilder<'a>, 
-    simd_map: &mut HashMap<ChannelID, usize>,    dot_path: Option<&str>) -> (ProgramBuilder<'a>, HashMap<EdgeID, Sender<ChannelMessage>>, HashMap<EdgeID, Receiver<ChannelMessage>>, HashMap<EdgeID, ChannelID>) {
+    program_builder: ProgramBuilder<'a>,
+    tile_size: usize,
+    dot_path: Option<&str>) -> (ProgramBuilder<'a>, HashMap<EdgeID, Sender<ChannelMessage>>, HashMap<EdgeID, Receiver<ChannelMessage>>, HashMap<EdgeID, ChannelID>) {
  
     if let Some(path) = dot_path {
         graph_dot::DotGenerator::write_dot_graph(&nodes, None, &format!("{}/pass_{}.dot", path, 0), false);
@@ -60,5 +61,5 @@ pub fn run_all_passes<'a>(
             graph_dot::DotGenerator::write_dot_graph(&nodes, Some(&edge_annotations), &format!("{}/pass_{}.dot", path, i+1), false);
         }
     }
-    Lowered::new(&nodes, program_builder, simd_map)
+    Lowered::new(&nodes, program_builder, tile_size)
 }

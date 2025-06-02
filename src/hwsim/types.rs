@@ -12,6 +12,7 @@ pub enum Data {
 #[derive(PartialEq, Debug, Clone)]
 pub enum ChannelMessage {
     Data(Data, usize), // Latter is the stop token. Its zero when no dimension ends.
+    Instruction((u16, u8)), // (instruction idx, port)
     End
 }
 
@@ -33,8 +34,13 @@ impl ChannelMessage {
     pub fn with_updated_rank(&self, new_rank: usize) -> Self {
         match self {
             ChannelMessage::Data(data, _) => ChannelMessage::Data(data.clone(), new_rank),
-            ChannelMessage::End => ChannelMessage::End
+            ChannelMessage::End => ChannelMessage::End,
+            ChannelMessage::Instruction(i) => self.clone(),
         }
+    }
+
+    pub fn from_scalar(scalar: Scalar, st_rank: usize) -> Self {
+        ChannelMessage::Data(Data::from_scalar(scalar), st_rank)
     }
 }
 

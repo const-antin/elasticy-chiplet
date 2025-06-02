@@ -90,15 +90,14 @@ impl Context for ToNumpy
 #[cfg(test)]
 mod tests {
     use dam::{simulation::ProgramBuilder, utility_contexts::*};
-    use ndarray::prelude::*;
 
     use super::ToNumpy;
 
     #[test]
     fn bufferize_rank_3() {
         let mut ctx = ProgramBuilder::default();
-        let arr = ArcArray::from_shape_fn((3, 3, 3), |(i, j, k)| (i + j + k) as u32).into_dyn();
-        println!("{:?}", arr);
+        // let arr = ArcArray::from_shape_fn((3, 3, 3), |(i, j, k)| (i + j + k) as u32).into_dyn();
+        // println!("{:?}", arr);
 
         todo!()
         /*
