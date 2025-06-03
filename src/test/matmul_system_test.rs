@@ -1,8 +1,8 @@
 #[cfg(test)]
 pub mod test {
     use std::{collections::{HashMap, HashSet}, vec};
-    use dam::{simulation::ProgramBuilder, utility_contexts::{CheckerContext, ConsumerContext, GeneratorContext}};
-    use crate::hwsim::{hwlib::{allocate_vpmus::create_vpmu_grid, instruction_table::{ComponentTarget, PCUAndTargetConfig}, pcu, ppmu::VPMURtConfig, reconfig_pcu::build_reconfig_pcu, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
+    use dam::{simulation::ProgramBuilder, utility_contexts::{CheckerContext, ConsumerContext, GeneratorContext, PrinterContext}};
+    use crate::hwsim::{hwlib::{allocate_vpmus::create_vpmu_grid, instruction_table::{ComponentTarget, PCUAndTargetConfig, PMUAndTargetConfig}, pcu::{self, RtConfig}, pmu, ppmu::VPMURtConfig, reconfig_pcu::build_reconfig_pcu, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
     // ax+b, but bufferize and streamify a before sending it.
     #[test]
@@ -57,10 +57,51 @@ pub mod test {
 
         let (intermediate_snd, intermediate_rcv) = pgm.unbounded();
 
+        let (head_data_snd, pmu_data_rcv) = pgm.unbounded();
+        let (pmu_config_request_snd, pmu_config_request_rcv) = pgm.unbounded();
+        let (pmu_config_response_snd, pmu_config_response_rcv) = pgm.unbounded();
+        let (tail_config_snd, tail_config_rcv) = pgm.unbounded();
+        let (body_config_snd, body_config_rcv) = pgm.unbounded();
+        let (pmu_data_snd, pmu_tail_data_rcv) = pgm.unbounded();
+        let (pmu_done_snd, pmu_done_rcv) = pgm.unbounded();
+
+        pgm.add_child(ConsumerContext::new(pmu_config_request_rcv));
+        pgm.add_child(ConsumerContext::new(body_config_rcv));
+        pgm.add_child(ConsumerContext::new(pmu_done_rcv));
+        pgm.add_child(GeneratorContext::new(
+            || std::iter::once(PMUAndTargetConfig(
+                pmu::RtConfig {
+                    rank: 1,
+                    transpose: false,
+                    permute: vec![],
+                },
+                ComponentTarget(HashMap::from([
+                    (0, (0, 0)), // PCU 0, Target 0
+                ])),
+            )),
+            pmu_config_response_snd
+        ));
+
+        pgm.add_child(pmu::PmuHead::new(
+            buf_rcv,
+            head_data_snd,
+            pmu_config_request_snd,
+            pmu_config_response_rcv,
+            tail_config_snd,
+            body_config_snd,
+        ));
+
         vpmu.rt_data.token_input = vec![tok_rcv];
-        vpmu.rt_data.data_input_from_pcu = vec![buf_rcv];
-        vpmu.rt_data.data_output_to_pcu = vec![intermediate_snd];
+        vpmu.rt_data.data_input_from_pcu = vec![pmu_data_rcv];
+        vpmu.rt_data.data_output_to_pcu = vec![pmu_data_snd];
         vpmu.rt_data.token_output = vec![Some(tok_snd)];
+
+        pgm.add_child(pmu::OutputUnit::new(
+            pmu_tail_data_rcv,
+            intermediate_snd,
+            tail_config_rcv, 
+            pmu_done_snd
+        ));
 
         vpmu.rt_data.data_input_from_pcu.iter().for_each(|rcv| rcv.attach_receiver(vpmu));
         vpmu.rt_data.data_output_to_pcu.iter().for_each(|snd| snd.attach_sender(vpmu));
@@ -76,19 +117,22 @@ pub mod test {
 
 
         let generator_a = GeneratorContext::new(move || {
-            std::iter::once(ChannelMessage::Data(Data::Tile(Tile::new(tile_a)), 1))
+            std::iter::once(ChannelMessage::Instruction((0, 0))).chain(
+            std::iter::once(ChannelMessage::Data(Data::Tile(Tile::new(tile_a)), 1)))
             .chain(std::iter::once(ChannelMessage::End))
         }, input_a_snd);
         pgm.add_child(generator_a);
 
         let generator_x = GeneratorContext::new(move || {
-            std::iter::once(ChannelMessage::Data(Data::Tile(Tile::new(tile_x)), 1))
+            std::iter::once(ChannelMessage::Instruction((0, 0))).chain(
+            std::iter::once(ChannelMessage::Data(Data::Tile(Tile::new(tile_x)), 1)))
             .chain(std::iter::once(ChannelMessage::End))
         }, input_x_snd);
         pgm.add_child(generator_x);
 
         let generator_b = GeneratorContext::new(move || {
-            std::iter::once(ChannelMessage::Data(Data::Tile(Tile::new(tile_b)), 1))
+            std::iter::once(ChannelMessage::Instruction((0, 0))).chain(
+            std::iter::once(ChannelMessage::Data(Data::Tile(Tile::new(tile_b)), 1)))
             .chain(std::iter::once(ChannelMessage::End))
         }, input_b_snd);
         pgm.add_child(generator_b);
@@ -102,7 +146,7 @@ pub mod test {
             tile_size: tile_size,
             num_register_sets: 2,
             num_vector_input_ports: 2,
-            num_vector_outputs: 1,
+            num_vector_outputs: 2,
         };
 
         let ax_rt_config = pcu::RtConfig {
@@ -133,10 +177,13 @@ pub mod test {
             ax_config_response_snd
         ));
 
+        let (tmp_dump_snd, tmp_dump_rcv) = pgm.unbounded();
+        pgm.add_child(ConsumerContext::new(tmp_dump_rcv));
+
         build_reconfig_pcu(
             &mut pgm, 
             &ax_hw_config, 
-            vec![input_a_rcv, input_x_rcv], vec![buf_snd], ax_config_request_snd, ax_config_response_rcv, ax_done_snd
+            vec![input_a_rcv, input_x_rcv], vec![buf_snd, tmp_dump_snd], ax_config_request_snd, ax_config_response_rcv, ax_done_snd
         );
 
         let b_hw_cfg = pcu::HwConfig {
@@ -174,16 +221,20 @@ pub mod test {
             config_resp_snd
         ));
 
+        let (tmp_dump_snd, tmp_dump_rcv) = pgm.unbounded();
+        pgm.add_child(ConsumerContext::new(tmp_dump_rcv));
+
         build_reconfig_pcu(
             &mut pgm,
             &b_hw_cfg,
             vec![intermediate_rcv, input_b_rcv],
-            vec![output_snd],
+            vec![output_snd, tmp_dump_snd],
             config_req_snd,
             config_resp_rcv,
             done_snd,
         );
 
+        
         let checker = CheckerContext::new(
             || std::iter::once(ChannelMessage::Data(Data::Tile(expected), 1)).chain(std::iter::once(ChannelMessage::End)),
             output_rcv
@@ -193,5 +244,7 @@ pub mod test {
         let initialized = pgm.initialize(Default::default()).unwrap();
         let executed = initialized.run(Default::default());
         executed.dump_failures();
+
+        println!("Execution finished with {:?} cycles", executed.elapsed_cycles());
     }
 }

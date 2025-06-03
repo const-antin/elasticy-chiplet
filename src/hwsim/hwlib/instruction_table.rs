@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
 use dam::{channel::{ChannelElement, PeekResult, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
+use itertools::Either;
 
 use crate::{hwsim::analyses::logger::Logger, log};
 
-use super::pcu::RtConfig;
+use super::{pcu, pmu};
 
 pub type InstructionIdx = u16;
 
@@ -28,7 +29,7 @@ pub const INPUT_INSTRUCTION: u16 = 0;
 pub struct ComponentTarget(pub HashMap<PortIdx, (InstructionIdx, PortIdx)>);
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct PCUAndTargetConfig(pub RtConfig, pub ComponentTarget);
+pub struct PCUAndTargetConfig(pub pcu::RtConfig, pub ComponentTarget);
 
 impl DAMType for PCUAndTargetConfig {
     fn dam_size(&self) -> usize {
@@ -36,28 +37,64 @@ impl DAMType for PCUAndTargetConfig {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PMUAndTargetConfig(pub pmu::RtConfig, pub ComponentTarget);
+
+impl DAMType for PMUAndTargetConfig {
+    fn dam_size(&self) -> usize {
+        std::mem::size_of::<PMUAndTargetConfig>()
+    }
+}
+
 pub struct InstructionTable {
-    pub instruction_table: Vec<RtConfig>,
+    pub instruction_table: Vec<Either<pcu::RtConfig, pmu::RtConfig>>,
     pub next_instruction: HashMap<InstructionIdx, HashMap<PortIdx, (InstructionIdx, PortIdx)>>,
 
-    pub allocation: HashMap<InstructionIdx, ComponentIdx>,
+    pub pcu_allocation: HashMap<InstructionIdx, ComponentIdx>,
+    pub pmu_allocation: HashMap<InstructionIdx, ComponentIdx>,
 
     pub total_pcus: usize,
+    pub total_pmus: usize,
+}
+
+macro_rules! free_component_fn {
+    ($name:ident, $alloc_map:ident, $component_type:expr) => {
+        pub fn $name(&mut self, instruction: InstructionIdx) {
+            if instruction == 0 {
+                panic!(
+                    "Instruction 0 is reserved for input/output streams. Deallocation should never be requested for it."
+                );
+            }
+
+            if let Some(_comp) = self.$alloc_map.remove(&instruction) {
+                // Successfully removed
+            } else {
+                panic!(
+                    "Failed to free {} behind instruction {}. It's not allocated! Allocated are {:?}",
+                    $component_type,
+                    instruction,
+                    self.$alloc_map.keys().collect::<Vec<_>>()
+                );
+            }
+        }
+    };
 }
 
 impl InstructionTable {
-    pub fn new(total_pcus: usize) -> Self {
+    pub fn new(total_pcus: usize, total_pmus: usize) -> Self {
         Self {
             instruction_table: Vec::new(),
             next_instruction: HashMap::new(),
-            allocation: HashMap::new(),
-            total_pcus
+            pcu_allocation: HashMap::new(),
+            pmu_allocation: HashMap::new(),
+            total_pcus,
+            total_pmus,
         }
     }
 
-    pub fn add_instruction(&mut self, instruction: RtConfig) -> InstructionIdx {
+    pub fn add_pcu_instruction(&mut self, instruction: pcu::RtConfig) -> InstructionIdx {
         let idx = self.instruction_table.len() as u16 + 1;
-        self.instruction_table.push(instruction);
+        self.instruction_table.push(Either::Left(instruction));
         idx
     }
 
@@ -75,58 +112,95 @@ impl InstructionTable {
         }
 
         PCUAndTargetConfig(
-            self.instruction_table.get(instruction as usize - 1).unwrap().clone(), 
+            self.instruction_table.get(instruction as usize - 1).unwrap().as_ref().left().cloned().unwrap(), 
+            ComponentTarget(self.next_instruction.get(&instruction).cloned().unwrap()))
+    }
+
+    pub fn get_pmu_config(&self, instruction: InstructionIdx) -> PMUAndTargetConfig {
+        if instruction == 0 {
+            panic!("Instruction 0 is reserved for input/output streams. Config should never be requested for it.");
+        }
+
+        PMUAndTargetConfig(
+            self.instruction_table.get(instruction as usize - 1).unwrap().as_ref().right().cloned().unwrap(), 
             ComponentTarget(self.next_instruction.get(&instruction).cloned().unwrap()))
     }
 
     pub fn get_alloc_component(&mut self, instruction: InstructionIdx) -> Option<ComponentIdx> {
-        if instruction == 0 { // Input or Output stream
+        if instruction == 0 {
             return Some(0);
         }
 
-        // Either the component is already allocated.. (return it)
-        let allocated_idx = self.allocation.get(&instruction);
-        if allocated_idx.is_some() {
-            return allocated_idx.cloned()
+        let instruction_type = self.instruction_table.get(instruction as usize - 1);
+        match instruction_type {
+            Some(Either::Left(_pcu_config)) => {
+                self.pcu_allocation.get(&instruction).cloned().or_else(|| {
+                let free = (1..=self.total_pcus).find(|i| !self.pcu_allocation.values().any(|&v| v == *i));
+                if let Some(i) = free {
+                self.pcu_allocation.insert(instruction, i);
+                Some(i)
+            } else {
+                None
+            }
+            })
+            }
+            Some(Either::Right(_pmu_config)) => {
+                self.pmu_allocation.get(&instruction).cloned().or_else(|| {
+                let free = (1..=self.total_pmus).find(|i| !self.pmu_allocation.values().any(|&v| v == *i));
+                if let Some(i) = free {
+                    self.pmu_allocation.insert(instruction, i);
+                    Some(i)
+                } else {
+                    None
+                }
+            })    
+            }
+            None => {
+                panic!("Instruction {} not found in the table", instruction);
+            }
         }
 
-        // Or we can find a free PCU (allocate & return it)
-        if let Some(i) = (1..=self.total_pcus).find(|i| {
-            !self.allocation.values().any(|&v| (v as usize) == *i)
-        }) {
-            self.allocation.insert(instruction, i);
-            return Some(i);
-        }
-
-        // Or we've run out of PCUs
-        None
+        
+        
     }
 
-    pub fn free_component(&mut self, instruction: InstructionIdx) {
+    pub fn get_alloc_pmu_component(&mut self, instruction: InstructionIdx) -> Option<ComponentIdx> {
         if instruction == 0 {
-            panic!("Instruction 0 is reserved for input/output streams. Deallocation should never be requested for it.");
+            return Some(0);
         }
-
-        if let Some(_comp) = self.allocation.remove(&instruction) {
-            
-        } else {
-            panic!("Failed to free Component behind instruction: {}. It's not allocated! Allocated are {:?}", instruction, self.allocation.keys().collect::<Vec<_>>());
-        }
+        self.pmu_allocation.get(&instruction).cloned().or_else(|| {
+            let free = (1..=self.total_pcus).find(|i| !self.pmu_allocation.values().any(|&v| v == *i));
+            if let Some(i) = free {
+                self.pmu_allocation.insert(instruction, i);
+                Some(i)
+            } else {
+                None
+            }
+        })
     }
+
+    free_component_fn!(free_pcu, pcu_allocation, "PCU");
+    free_component_fn!(free_pmu, pmu_allocation, "PMU");
 }
 
 pub type ConfigRequestReceiver = Receiver<InstructionIdx>;
-pub type ConfigResponseSender = Sender<PCUAndTargetConfig>;
+pub type PCUConfigResponseSender = Sender<PCUAndTargetConfig>;
+pub type PMUConfigResponseSender = Sender<PMUAndTargetConfig>;
 pub type DoneReceiver = Receiver<()>;
 
 #[context_macro]
 pub struct InstructionContext {
     table: InstructionTable,
-    config_requests: Vec<ConfigRequestReceiver>,
-    config_response: Vec<ConfigResponseSender>,
+    pcu_config_requests: Vec<ConfigRequestReceiver>,
+    pcu_config_response: Vec<PCUConfigResponseSender>,
+    deallocate_pcu: Vec<DoneReceiver>,
+    deallocate_pmu: Vec<DoneReceiver>,
+
+    pmu_config_requests: Vec<ConfigRequestReceiver>,
+    pmu_config_response: Vec<PMUConfigResponseSender>,
+
     address_request: Vec<Receiver<InstructionIdx>>,
     address_response: Vec<Sender<ComponentIdx>>,
-    deallocate: Vec<DoneReceiver>,
     inputs_finished: Receiver<()>,
     all_done: Sender<()>,
 }
@@ -134,31 +208,37 @@ pub struct InstructionContext {
 impl InstructionContext {
     pub fn new(
         table: InstructionTable, 
-        config_requests: Vec<Receiver<InstructionIdx>>, 
-        config_response: Vec<Sender<PCUAndTargetConfig>>, 
+        pcu_config_requests: Vec<ConfigRequestReceiver>, 
+        pcu_config_response: Vec<PCUConfigResponseSender>, 
+        pmu_config_requests: Vec<ConfigRequestReceiver>,
+        pmu_config_response: Vec<PMUConfigResponseSender>,
         address_request: Vec<Receiver<InstructionIdx>>, 
         address_response: Vec<Sender<ComponentIdx>>, 
-        deallocate: Vec<Receiver<()>>,
+        deallocate_pcu: Vec<DoneReceiver>,
+        deallocate_pmu: Vec<DoneReceiver>,
         inputs_finished: Receiver<()>,
         all_done: Sender<()>,
     ) -> Self {
         let i_ctx = InstructionContext {
             table,
-            config_requests,
-            config_response,
+            pcu_config_requests,
+            pcu_config_response,
+            deallocate_pcu,
+            deallocate_pmu,
+            pmu_config_requests,
+            pmu_config_response,
             address_request,
             address_response,
-            deallocate,
             inputs_finished,
             all_done,
             context_info: Default::default(),
         };
 
-        i_ctx.config_requests.iter().for_each(|input| {
+        i_ctx.pcu_config_requests.iter().for_each(|input| {
             input.attach_receiver(&i_ctx);
         });
 
-        i_ctx.config_response.iter().for_each(|output| {
+        i_ctx.pcu_config_response.iter().for_each(|output| {
             output.attach_sender(&i_ctx);
         });
 
@@ -170,9 +250,18 @@ impl InstructionContext {
             output.attach_sender(&i_ctx);
         });
 
-        i_ctx.deallocate.iter().for_each(|input| {
+        i_ctx.deallocate_pcu.iter().for_each(|input| {
             input.attach_receiver(&i_ctx);
         });
+
+        i_ctx.pmu_config_requests.iter().for_each(|input| {
+            input.attach_receiver(&i_ctx);
+        });
+
+        i_ctx.pmu_config_response.iter().for_each(|output| {
+            output.attach_sender(&i_ctx);
+        });
+
         i_ctx.inputs_finished.attach_receiver(&i_ctx);
         i_ctx.all_done.attach_sender(&i_ctx);
 
@@ -184,36 +273,57 @@ impl Context for InstructionContext {
     fn run(&mut self) {
         let mut logger = Logger::new("InstructionContext.log");
         // log!(logger, "Instruction Context started");
-        let mut closed_config_requests = HashSet::new();
+        let mut closed_pcu_config_requests = HashSet::new();
+        let mut closed_pmu_config_requests = HashSet::new();
         let mut closed_address_requests = HashSet::new();
-        let mut closed_deallocate = HashSet::new();
+        let mut closed_pcu_deallocate = HashSet::new();
+        let mut closed_pmu_deallocate = HashSet::new();
 
         let mut inputs_finished = false; // Are the external inputs into our program finished?
 
         loop {
-            // if all input channels are closed... 
-            for (config_request, config_response) in self.config_requests.iter().zip(self.config_response.iter()) {
-                match config_request.peek() {
-                    PeekResult::Nothing(_) => {}
-                    PeekResult::Closed => {
-                        // log!(logger, "Config request {:?}, closed at: {:?}", config_request.id(), self.time.tick());
-                        closed_config_requests.insert(config_request.id());
-                    }
-                    PeekResult::Something(channel_element) => {
-                        // log!(logger, "Config request {:?} on Channel {:?}", config_request.peek(), config_request.id());
-                        if channel_element.time <= self.time.tick() {
-                            let instruction = channel_element.data;
-                            let response_data = self.table.get_pcu_config(instruction);
-                            config_response.enqueue(&self.time, ChannelElement::new(self.time.tick(), response_data)).unwrap();
-                            config_request.dequeue(&self.time).unwrap();
+            macro_rules! handle_config_requests {
+                ($requests:ident, $responses:ident, $get_config:ident, $closed_set:ident, $log_msg:expr) => {
+                    for (config_request, config_response) in self.$requests.iter().zip(self.$responses.iter()) {
+                        match config_request.peek() {
+                            PeekResult::Nothing(_) => {}
+                            PeekResult::Closed => {
+                                $closed_set.insert(config_request.id());
+                            }
+                            PeekResult::Something(channel_element) => {
+                                if channel_element.time <= self.time.tick() {
+                                    let instruction = channel_element.data;
+                                    let response_data = self.table.$get_config(instruction);
+                                    config_response.enqueue(&self.time, ChannelElement::new(self.time.tick(), response_data)).unwrap();
+                                    config_request.dequeue(&self.time).unwrap();
+                                }
+                            }
                         }
                     }
-                }
+                    if $closed_set.len() == self.$requests.len() && self.$requests.len() > 0 {
+                        log!(logger, $log_msg, self.time.tick());
+                        self.$requests.clear();
+                    }
+                };
             }
-            if closed_config_requests.len() == self.config_requests.len() && self.config_requests.len() > 0 {
-                log!(logger, "All config requests closed at: {:?}", self.time.tick());
-                self.config_requests.clear();
-            }
+
+            // Handle PCU config requests
+            handle_config_requests!(
+                pcu_config_requests,
+                pcu_config_response,
+                get_pcu_config,
+                closed_pcu_config_requests,
+                "All PCU config requests closed at: {:?}"
+            );
+
+            // Handle PMU config requests
+            handle_config_requests!(
+                pmu_config_requests,
+                pmu_config_response,
+                get_pmu_config,
+                closed_pmu_config_requests,
+                "All PMU config requests closed at: {:?}"
+            );
 
             for (address_request, address_response) in self.address_request.iter().zip(self.address_response.iter()) {
                 match address_request.peek() {
@@ -241,32 +351,43 @@ impl Context for InstructionContext {
                 self.address_request.clear();
             }
 
-            for (idx, recv) in self.deallocate.iter().enumerate() {
-                match recv.peek() {
-                    PeekResult::Nothing(_) => {
-                        // log!(logger, "Deallocate: Nothing {:?} at {:?}", recv.peek(), self.time.tick());
-                    }
-                    PeekResult::Closed => {
-                        closed_deallocate.insert(recv.id());
-                    }
-                    PeekResult::Something(channel_element) => {
-                        if channel_element.time <= self.time.tick() {
-                            log!(logger, "Deallocate: {:?}", idx as u16 + 1);
-                            self.table.free_component(idx as u16 + 1);
-                            log!(logger, "Allocated PCUs: {:?}", self.table.allocation);
-                            recv.dequeue(&self.time).unwrap();
+            macro_rules! handle_deallocate {
+                ($deallocate_vec:ident, $free_fn:ident, $alloc_map:ident, $log_alloc:expr, $log_all_closed:expr, $dealloc_closed:expr) => {
+                    for (idx, recv) in self.$deallocate_vec.iter().enumerate() {
+                        match recv.peek() {
+                            PeekResult::Nothing(_) => {
+                                // log!(logger, concat!("Deallocate ", $log_alloc, ": Nothing {:?} at {:?}"), recv.peek(), self.time.tick());
+                            }
+                            PeekResult::Closed => {
+                                $dealloc_closed.insert(recv.id());
+                            }
+                            PeekResult::Something(channel_element) => {
+                                if channel_element.time <= self.time.tick() {
+                                    log!(logger, concat!("Deallocate ", $log_alloc, ": {:?}"), idx as u16 + 1);
+                                    self.table.$free_fn(idx as u16 + 1);
+                                    log!(logger, concat!("Allocated ", $log_alloc, "s: {:?}"), self.table.$alloc_map);
+                                    recv.dequeue(&self.time).unwrap();
+                                }
+                            }
                         }
                     }
-                }
-            }
-            if closed_deallocate.len() == self.deallocate.len() && closed_deallocate.len() > 0 {
-                log!(logger, "All deallocate requests closed at: {:?}", self.time.tick());
-                self.deallocate.clear();
+                    if $dealloc_closed.len() == self.$deallocate_vec.len() && $dealloc_closed.len() > 0 {
+                        log!(logger, concat!("All deallocate ", $log_all_closed, " requests closed at: {:?}"), self.time.tick());
+                        self.$deallocate_vec.clear();
+                    }
+                };
             }
 
-            if self.config_requests.is_empty() && self.address_request.is_empty() && self.deallocate.is_empty() {
-                if !self.table.allocation.is_empty() {
-                    log!(logger, "Warning: Instruction Context finished but not all PCUs are deallocated: {:?}", self.table.allocation);
+            handle_deallocate!(deallocate_pcu, free_pcu, pcu_allocation, "PCU", "PCU", closed_pcu_deallocate);
+            handle_deallocate!(deallocate_pmu, free_pmu, pmu_allocation, "PMU", "PMU", closed_pmu_deallocate);
+
+            if self.pcu_config_requests.is_empty() &&
+                self.pmu_config_requests.is_empty() && 
+                self.address_request.is_empty() &&
+                 self.deallocate_pcu.is_empty() && 
+                 self.deallocate_pmu.is_empty() {
+                if !self.table.pcu_allocation.is_empty() || !self.table.pmu_allocation.is_empty() {
+                    log!(logger, "Warning: Instruction Context finished but not all PEs are deallocated: {:?}, {:?}", self.table.pcu_allocation, self.table.pmu_allocation);
                 }
                 return;
             } else {
@@ -283,7 +404,7 @@ impl Context for InstructionContext {
                 }
             }
 
-            if inputs_finished && self.table.allocation.is_empty() {
+            if inputs_finished && self.table.pcu_allocation.is_empty() && self.table.pmu_allocation.is_empty() {
                 log!(logger, "All PCUs deallocated at: {:?}", self.time.tick());
                 self.all_done.enqueue(&self.time, ChannelElement::new(self.time.tick(), ())).unwrap();
                 return;
@@ -296,7 +417,7 @@ impl Context for InstructionContext {
 
 #[cfg(test)] 
 mod test {
-    use std::collections::{HashMap, HashSet};
+    use std::{collections::{HashMap, HashSet}, vec};
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, ConsumerContext, GeneratorContext, PrinterContext}};
 
@@ -315,10 +436,10 @@ mod test {
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        let mut instruction_table = InstructionTable::new(2);
-        let instruction_1 = instruction_table.add_instruction(rt_cfg_1.clone());
+        let mut instruction_table = InstructionTable::new(2, 0);
+        let instruction_1 = instruction_table.add_pcu_instruction(rt_cfg_1.clone());
         instruction_table.add_instruction_output(instruction_1, 0, (0, 0));
-        let instruction_2 = instruction_table.add_instruction(rt_cfg_2.clone());
+        let instruction_2 = instruction_table.add_pcu_instruction(rt_cfg_2.clone());
         instruction_table.add_instruction_output(instruction_2, 0, (1, 0));
 
         let mut pgm = ProgramBuilder::default();
@@ -336,9 +457,12 @@ mod test {
             instruction_table,
             vec![config_request_recv],
             vec![config_response_send],
+            vec![],
+            vec![],
             vec![address_request_recv],
             vec![address_response_send],
             vec![deallocate_recv],
+            vec![],
             inputs_finished_recv,
             all_done_send,
         );

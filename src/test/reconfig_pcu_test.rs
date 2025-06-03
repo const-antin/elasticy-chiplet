@@ -113,9 +113,12 @@ fn generate_reconfig_fabric(
         instructions,
         pcu_config_request_receivers,
         pcu_config_response_senders,
+        vec![],
+        vec![],
         vec![address_request_rcv],
         vec![address_response_snd],
         deallocate_receivers,
+        vec![],
         inputs_closed_rcv,
         simulation_done_snd,
     );
@@ -164,11 +167,11 @@ mod test {
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        let mut instruction_table = InstructionTable::new(total_pcus);
+        let mut instruction_table = InstructionTable::new(total_pcus, 0);
 
-        let add_idx_1: InstructionIdx = instruction_table.add_instruction(add_rt_cfg.clone());
-        let add_idx_2: InstructionIdx = instruction_table.add_instruction(add_rt_cfg.clone());
-        let mul_idx: InstructionIdx = instruction_table.add_instruction(mul_rt_cfg);
+        let add_idx_1: InstructionIdx = instruction_table.add_pcu_instruction(add_rt_cfg.clone());
+        let add_idx_2: InstructionIdx = instruction_table.add_pcu_instruction(add_rt_cfg.clone());
+        let mul_idx: InstructionIdx = instruction_table.add_pcu_instruction(mul_rt_cfg);
 
         instruction_table.add_instruction_output(add_idx_1, 0, (mul_idx, 0)); // We don't really need this here, so I just include a stupid value
         instruction_table.add_instruction_output(add_idx_2, 0, (mul_idx, 1)); // same here.
@@ -254,9 +257,9 @@ mod test {
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        let mut instruction_table = InstructionTable::new(total_pcus);
+        let mut instruction_table = InstructionTable::new(total_pcus, 0);
 
-        let add_idx_1: InstructionIdx = instruction_table.add_instruction(add_rt_cfg.clone());
+        let add_idx_1: InstructionIdx = instruction_table.add_pcu_instruction(add_rt_cfg.clone());
         instruction_table.add_instruction_output(add_idx_1, 0, (instruction_table::OUTPUT_INSTRUCTION, 0)); // same here.
 
         generate_reconfig_fabric(&mut pgm, total_pcus, 1, vec![input_a_rcv, input_b_rcv], vec![output_snd], instruction_table);

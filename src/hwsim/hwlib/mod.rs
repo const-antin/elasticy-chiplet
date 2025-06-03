@@ -11,3 +11,4 @@ pub mod ppmu_test;
 pub mod instruction_table;
 pub mod reconfig_pcu;
 pub mod reconfig_interconnect;
+pub mod pmu;
