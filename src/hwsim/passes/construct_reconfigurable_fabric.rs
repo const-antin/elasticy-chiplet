@@ -120,9 +120,12 @@ pub fn construct_reconfigurable_fabric(
         instructions,
         config_request_rcv,
         config_response_snd,
+        vec![],
+        vec![],
         vec![address_request_rcv],
         vec![address_response_snd],
         done_rcv,
+        vec![],
         inputs_finished_rcv,
         all_done_snd
     ));

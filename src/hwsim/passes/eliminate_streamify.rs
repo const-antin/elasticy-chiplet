@@ -301,12 +301,12 @@ mod tests {
     fn test_simple_annotation() {
         let cids = (0..3).map(|_| EdgeID::new()).collect::<Vec<EdgeID>>();
         let nodes: Vec<Box<dyn Node>> = vec![
-            Box::new(Bufferize::new(cids[0].clone(), cids[1].clone(), 0)),
+            Box::new(Bufferize::new(cids[0].clone(), cids[1].clone(), 1)),
             Box::new(Streamify::new(cids[1].clone(), cids[2].clone())),
         ];
 
         let annotated_nodes = EliminateStreamify::run(nodes);
-        assert!(annotated_nodes.len() == 1);
+        assert!(annotated_nodes.len() == 1, "Expected 1 node, got {} {:?}", annotated_nodes.len(), annotated_nodes);
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[0] == cids[2]);
         assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[0] == cids[1]);
     }
@@ -322,8 +322,14 @@ mod tests {
 
         let annotated_nodes = EliminateStreamify::run(nodes);
         assert!(annotated_nodes.len() == 2);
-        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[0] == cids[3]);
-        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[0] == cids[2]);
+
+        let node = annotated_nodes.iter().find(|n| 
+            n.as_any().downcast_ref::<Bufferize>().is_some())
+            .and_then(|n| n.as_any().downcast_ref::<Bufferize>())
+            .unwrap();
+
+        assert!(node.data_outputs[0] == cids[3]);
+        assert!(node.token_requests[0] == cids[2]);
     }
 
     #[test]
@@ -339,11 +345,16 @@ mod tests {
         let annotated_nodes = EliminateStreamify::run(nodes);
         assert!(annotated_nodes.len() == 2);
         
-        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[0] == cids[5]);
-        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().data_outputs[1] == cids[4]);
+        let node = annotated_nodes.iter().find(|n| 
+            n.as_any().downcast_ref::<Bufferize>().is_some())
+            .and_then(|n| n.as_any().downcast_ref::<Bufferize>())
+            .unwrap();
+
+        assert!(node.data_outputs[0] == cids[5]);
+        assert!(node.data_outputs[1] == cids[4]);
         
-        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[0] == cids[3]);
-        assert!(annotated_nodes[0].as_any().downcast_ref::<Bufferize>().unwrap().token_requests[1] == cids[2]);
+        assert!(node.token_requests[0] == cids[3]);
+        assert!(node.token_requests[1] == cids[2]);
     }
 
     #[test]

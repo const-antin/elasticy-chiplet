@@ -748,13 +748,13 @@ impl<'a> Lowered {
     }
 
     fn build_instruction_table_and_io(&self, actual_inputs: Vec<EdgeID>, actual_outputs: Vec<EdgeID>) -> (InstructionTable, HashMap<EdgeID, (InstructionIdx, PortIdx)>, HashMap<PortIdx, EdgeID>) {
-        let mut instruction_table = InstructionTable::new(self.instructions.len());
+        let mut instruction_table = InstructionTable::new(self.instructions.len(), self.instructions.len());
 
         let mut input_to_instruction = HashMap::new();
         let mut output_to_instruction = HashMap::new();
 
         let _instruction_idx_to_instruction = self.instructions.iter().map(|inst| {
-            let instruction_idx = instruction_table.add_instruction(inst.rt_pcu.clone());
+            let instruction_idx = instruction_table.add_pcu_instruction(inst.rt_pcu.clone());
             inst.input_channels.iter().enumerate().for_each(|(idx, channel)| {
                 input_to_instruction.insert(channel, (instruction_idx, idx));
             });
