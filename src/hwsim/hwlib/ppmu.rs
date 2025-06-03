@@ -293,7 +293,7 @@ impl VPMU {
             rt_data: vpmu_rt_data,
             rt_config,
             num_neighbors,
-            orig_dims: vec![vec![0]; PMU_DATA_INPUT_PORTS],
+            orig_dims: vec![Vec::new(); PMU_DATA_INPUT_PORTS],
             permute: Vec::new(),
             transpose: false,
             highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
@@ -915,20 +915,14 @@ impl VPMU {
     }
 
     fn record_stop_dimension(&mut self, rank: usize, idx: usize) {
-        if rank == self.highest_stoptoken[idx] {
-            let dim_len = &mut self.orig_dims[idx];
-            if dim_len.len() <= rank {
-                dim_len.resize(rank + 1, 0);
-            }
-            dim_len[rank] += 1;
+        let dim_len = &mut self.orig_dims[idx];
+        if dim_len.len() < rank {
+            dim_len.resize(rank, 0);
+        }
+        for i in 0..rank {
+            dim_len[i] += 1;
         }
     }
-
-    // fn track_shape(&mut self, idx: usize) {
-    //     if self.highest_stoptoken[idx] == 0 {
-    //         self.orig_dims[idx][0] += 1;
-    //     }
-    // }
 
     fn complete_frame(&mut self, rank: usize, idx: usize) {
         if rank >= self.rt_config.stop_token && self.permute.is_empty() && !self.transpose {
@@ -997,11 +991,7 @@ impl VPMU {
                         self.stop_encountered(stop, idx);
                         self.ppmu.rt_data.data_idling_to_store = false;
                     }
-                    // Scalar::I32(_) | Scalar::FP32(_) | Scalar::Bit(_) => {
-                    //     if self.store_scalar(val.clone(), idx) {
-                    //         self.track_shape(idx); // ← only track if stored
-                    //     }
-                    // }
+                    println!("Stop dimension: {}, total_dims: {:?}", self.highest_stoptoken[idx], self.orig_dims[idx]);
                 }
 
                 Data::Ref(_reference) => {

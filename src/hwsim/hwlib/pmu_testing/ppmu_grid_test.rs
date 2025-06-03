@@ -172,6 +172,50 @@ mod tests {
     }
 
     #[test]
+    fn permute_4x4_transpose_multiple_tiles() {
+        let grid_size = 4;
+        build_vpmu_grid_test(grid_size,
+            |idx, vpmu| {
+                vpmu.total_num_read_channels = grid_size * grid_size;
+                vpmu.rt_config = VPMURtConfig { stop_token: 2 };
+                // if idx == 7 {
+                //     vpmu.transpose = true;
+                // }
+            },
+            |idx| {
+                let count = 5;
+                // let tile = build_random_tile();
+                let data: Vec<ChannelMessage> = (0..count)
+                    .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 2)) //Scalar::I32(base + x)), 0))
+                    .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 3)))
+                    // .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
+                    // .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 2)))
+                    .chain(std::iter::once(ChannelMessage::End))
+                    .collect();
+
+                // let expected: Vec<ChannelMessage> = if idx == 77 {
+                //     (0..1)
+                //     .map(|_x| ChannelMessage::Data(Data::Tile(tile.transpose().clone()), 1)) //Scalar::I32(base + x)), 0))
+                //     .chain(std::iter::once(ChannelMessage::End))
+                //     .collect()
+                // } else {
+                //     (0..1)
+                //     .map(|_x| ChannelMessage::Data(Data::Tile(tile.clone()), 1)) //Scalar::I32(base + x)), 0))
+                //     .chain(std::iter::once(ChannelMessage::End))
+                //     .collect()
+                // };
+
+                // if idx == 7 {
+                //     println!("Data: {:?}", data);
+                //     println!("Expected: {:?}", expected);
+                // }
+
+                (data.clone(), data.clone())
+            }
+        );
+    }
+
+    #[test]
     fn permute_4x4_simple() {
         build_vpmu_grid_test(4,
             |idx, vpmu| {
