@@ -11,6 +11,9 @@
 // TODO: Permute tiles
 // TODO: Tranpose more than just individual tiles
 
+// TODO: Prefetching from main memory: this is done in plasticine
+// TODO: Write through fifo memory: done in plasticine
+
 // CONSIDERATIONS: 
 // - route through message passing always prioritizes up over sideways
 // - switching current chunking to tiling should be easy
