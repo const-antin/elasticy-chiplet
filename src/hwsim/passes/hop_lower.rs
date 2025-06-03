@@ -10,13 +10,12 @@ use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
 
 use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
-use crate::hwsim::hwlib::instruction_table::{ComponentTarget, InstructionIdx, InstructionTable, PortIdx};
+use crate::hwsim::hwlib::instruction_table::{InstructionIdx, InstructionTable, PortIdx};
 use crate::hwsim::hwlib::pmu_utils::config::PMU_N;
-use crate::hwsim::hwlib::reconfig_pcu::build_reconfig_pcu;
 use crate::hwsim::hwlib::{pcu, stage};
 use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
-use crate::hwsim::types::{ChannelMessage, Tile};
+use crate::hwsim::types::Tile;
 
 use super::super::hwlib::ppmu::VPMU;
 
@@ -99,21 +98,21 @@ impl NodeVisitor for Lowered {
         };
 
         let formal_inputs = match function.operations[0].0.clone() {
-            Operation::Add(base_op, base_op1) => vec![base_op],
-            Operation::Sub(base_op, base_op1) => vec![base_op],
-            Operation::Mul(base_op, base_op1) => vec![base_op],
-            Operation::Div(base_op, base_op1) => vec![base_op],
-            Operation::Max(base_op, base_op1) => vec![base_op],
-            Operation::Min(base_op, base_op1) => vec![base_op],
-            Operation::Lt(base_op, base_op1) => vec![base_op],
-            Operation::Leq(base_op, base_op1) => vec![base_op],
-            Operation::ScaleAdd(base_op, base_op1, base_op2) => vec![base_op, base_op1],
+            Operation::Add(base_op, _base_op1) => vec![base_op],
+            Operation::Sub(base_op, _base_op1) => vec![base_op],
+            Operation::Mul(base_op, _base_op1) => vec![base_op],
+            Operation::Div(base_op, _base_op1) => vec![base_op],
+            Operation::Max(base_op, _base_op1) => vec![base_op],
+            Operation::Min(base_op, _base_op1) => vec![base_op],
+            Operation::Lt(base_op, _base_op1) => vec![base_op],
+            Operation::Leq(base_op, _base_op1) => vec![base_op],
+            Operation::ScaleAdd(base_op, base_op1, _base_op2) => vec![base_op, base_op1],
             _ => panic!("Operation not supported in accumulator"),
         };
 
         let aluops: Vec<_> = formal_inputs.clone().iter().map(|i| {
             match i {
-                BaseOp::Variable(i, value_type) => ALUInput::PREV(*i),
+                BaseOp::Variable(i, _value_type) => ALUInput::PREV(*i),
                 BaseOp::Constant(value) => match value {
                     Value::Int(x) => ALUInput::CONSTANT(Scalar::I32(*x)),
                     Value::Float(x) => ALUInput::CONSTANT(Scalar::FP32(*x)),
@@ -124,8 +123,8 @@ impl NodeVisitor for Lowered {
 
         let dequeue_from_inputs = formal_inputs.iter().map(|i| {
             match i {
-                BaseOp::Variable(i, value_type) => *i,
-                BaseOp::Constant(value) => todo!(),
+                BaseOp::Variable(i, _value_type) => *i,
+                BaseOp::Constant(_value) => todo!(),
             }
         }).collect::<HashSet<usize>>();
 
@@ -152,9 +151,9 @@ impl NodeVisitor for Lowered {
         )
     }
         
-    fn visit_bufferize(&mut self, node: &Bufferize) {
+    fn visit_bufferize(&mut self, _node: &Bufferize) {
         // TODO: This is sub-optimal
-        let pmu = &mut self.pmus[self.buf_ctr];
+        let _pmu = &mut self.pmus[self.buf_ctr];
         self.buf_ctr += 1;
 
         // pmu.rt_data.data_input_from_pcu = node.data_inputs.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
@@ -689,7 +688,7 @@ impl NodeVisitor for Lowered {
 
 // Input: Set of PCU configs
 // Output: A PCU that can support all of them
-fn get_generic_pcu_config(
+pub fn get_generic_pcu_config(
     configs: Vec<&pcu::HwConfig>,
 ) -> pcu::HwConfig {
     let tile_size = configs.iter().map(|c| c.tile_size).max().unwrap();
@@ -717,12 +716,12 @@ fn get_generic_pcu_config(
     }
 }
 
-impl Lowered {
+impl<'a> Lowered {
     pub fn new(
         nodes: &Vec<Box<dyn Node>>, 
-        mut pgm: ProgramBuilder, 
+        mut pgm: ProgramBuilder<'a>, 
         tile_size: usize) -> 
-        (InstructionTable, HashMap<EdgeID, (InstructionIdx, PortIdx)>, HashMap<PortIdx, EdgeID>) {
+        (ProgramBuilder<'a>, pcu::HwConfig, InstructionTable, HashMap<EdgeID, (InstructionIdx, PortIdx)>, HashMap<PortIdx, EdgeID>) {
         let all_inputs = nodes.iter().flat_map(|n| n.get_inputs()).collect::<Vec<_>>();
         let all_outputs = nodes.iter().flat_map(|n| n.get_outputs()).collect::<Vec<_>>();
 
@@ -742,21 +741,10 @@ impl Lowered {
             n.accept(&mut lowered);
         });
 
-        let pcu_config = get_generic_pcu_config(lowered.instructions.iter().map(|i| &i.hw_pcu).collect::<Vec<_>>());
         let instruction_table_and_io = lowered.build_instruction_table_and_io(actual_inputs, actual_outputs);
-        
-        let no_pcus = lowered.instructions.len();
-        let no_pmus = lowered.pmus.len();
+        let pcu_config = get_generic_pcu_config(lowered.instructions.iter().map(|i| &i.hw_pcu).collect::<Vec<_>>());
 
-        let pcus = lowered.instructions.iter().map(|i| {
-            let pcu = build_reconfig_pcu(&mut pgm, &pcu_config, data_inputs, data_outputs, config_request_snd, config_response_rcv, done_snd);
-            
-            pcu
-        }).collect::<Vec<_>>();
-
-        // We still need to take care of the actual inputs and how to prefix those with instructions
-        // Pass external channels to the caller
-        instruction_table_and_io
+        (pgm, pcu_config, instruction_table_and_io.0, instruction_table_and_io.1, instruction_table_and_io.2)
     }
 
     fn build_instruction_table_and_io(&self, actual_inputs: Vec<EdgeID>, actual_outputs: Vec<EdgeID>) -> (InstructionTable, HashMap<EdgeID, (InstructionIdx, PortIdx)>, HashMap<PortIdx, EdgeID>) {
@@ -799,7 +787,7 @@ impl Lowered {
         });
 
         actual_outputs.iter().for_each(|o| {
-            if let Some((instruction_idx, out_port_idx)) = output_to_instruction.get(o) {
+            if let Some((_instruction_idx, out_port_idx)) = output_to_instruction.get(o) {
                 output_port_to_output_channel.insert(*out_port_idx as PortIdx, *o);
             } else {
                 panic!("Output channel {} not found in instruction table", o);

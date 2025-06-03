@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use dam::simulation::ProgramBuilder;
-use crate::hwsim::{hwlib::{instruction_table::{InstructionContext, InstructionTable}, pcu, reconfig_interconnect::{ReconfigurableInterconnect, ReconfigurableInterconnectHwConfig}, reconfig_pcu::build_reconfig_pcu, stage::{ALUOp, StageHwConfig, StageHwOp}}, types::ChannelMessage};
+use crate::hwsim::{hwlib::{instruction_table::{InstructionContext, InstructionTable}, pcu, reconfig_interconnect::{self, ReconfigurableInterconnect}, reconfig_pcu::build_reconfig_pcu, stage::{ALUOp, StageHwConfig, StageHwOp}}, types::ChannelMessage};
 
 macro_rules! build_channels {
     ($pgm:ident, $dim:expr) => {
@@ -42,7 +42,7 @@ macro_rules! build_channels_2D {
 fn generate_reconfig_fabric(
     pgm: &mut ProgramBuilder,
     no_pcus: usize,
-    no_pcu_stages: usize,
+    _no_pcu_stages: usize,
     external_inputs: Vec<dam::channel::Receiver<ChannelMessage>>,
     external_outputs: Vec<dam::channel::Sender<ChannelMessage>>,
     instructions: InstructionTable,
@@ -96,7 +96,7 @@ fn generate_reconfig_fabric(
     let (inputs_closed_snd, inputs_closed_rcv) = pgm.unbounded();
 
     let interconnect = ReconfigurableInterconnect::new(
-        ReconfigurableInterconnectHwConfig {
+        reconfig_interconnect::HwConfig {
             n_inputs: no_pcus * hw_config.num_vector_input_ports + num_external_inputs,
             n_outputs: no_pcus * hw_config.num_vector_outputs + num_external_outputs,
         },

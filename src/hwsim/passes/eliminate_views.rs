@@ -107,7 +107,7 @@ pub struct EliminateViews {
                         // view_ops: Vec<Operation>
                         for view in view_ops {
                             match view {
-                                Operation::RepeatStatic(expand_axes) => {
+                                Operation::RepeatStatic(_) => {
                                     panic!("RepeatStatic should have already been eliminated while parsing the graph in lib.rs");
                                 }
                                 Operation::Permute(_baseop, permute_axes) => {

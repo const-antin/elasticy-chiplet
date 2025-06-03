@@ -6,6 +6,7 @@ pub mod eliminate_promote_flatmap;
 pub mod throughput_ilses;
 pub mod eliminate_views;
 pub mod push_concat;
+pub mod construct_reconfigurable_fabric;
 
 use std::collections::HashMap;
 
@@ -20,13 +21,13 @@ use rewrite_flatmap::RewriteFlatmap;
 use throughput_ilses::ThroughputIsles;
 use crate::hwsim::{dot::graph_dot, graph::nodes::{EdgeID, Node}};
 
-use super::types::ChannelMessage;
+use super::{hwlib::pmu_utils, types::ChannelMessage};
 
 pub fn run_all_passes<'a>(
     mut nodes: Vec<Box<dyn Node>>, 
     program_builder: ProgramBuilder<'a>,
     tile_size: usize,
-    dot_path: Option<&str>) -> (ProgramBuilder<'a>, HashMap<EdgeID, Sender<ChannelMessage>>, HashMap<EdgeID, Receiver<ChannelMessage>>, HashMap<EdgeID, ChannelID>) {
+    dot_path: Option<&str>) -> (ProgramBuilder<'a>, HashMap<EdgeID, Sender<ChannelMessage>>, HashMap<EdgeID, Receiver<ChannelMessage>>) {
  
     if let Some(path) = dot_path {
         graph_dot::DotGenerator::write_dot_graph(&nodes, None, &format!("{}/pass_{}.dot", path, 0), false);
@@ -61,5 +62,34 @@ pub fn run_all_passes<'a>(
             graph_dot::DotGenerator::write_dot_graph(&nodes, Some(&edge_annotations), &format!("{}/pass_{}.dot", path, i+1), false);
         }
     }
-    Lowered::new(&nodes, program_builder, tile_size)
+    let (mut program_builder, hw_config, instruction_table, input_stream_map, output_stream_map) = Lowered::new(&nodes, program_builder, tile_size);
+
+    let num_pcus = 10; // TODO
+    let num_pmus = 10; // TODO
+
+    let pmu_config = pmu_utils::config::HwConfig { // Also TODO
+        num_input_ports: 2,
+        num_output_ports: 2,
+        num_token_input_ports: 2,
+        num_token_output_ports: 2,
+    };
+
+    let (senders, receivers) = construct_reconfigurable_fabric::construct_reconfigurable_fabric(
+        &mut program_builder,
+        input_stream_map.len(),
+        output_stream_map.len(),
+        instruction_table,
+        num_pcus,
+        hw_config.clone(),
+        num_pmus,
+        pmu_config,  
+    );
+
+    let mut sender_map = senders.into_iter().enumerate().map(|(i, sender)| {(i, sender) }).collect::<HashMap<_, _>>();
+    let mut receiver_map = receivers.into_iter().enumerate().map(|(i, receiver)| {(i, receiver) }).collect::<HashMap<_, _>>();
+
+    (program_builder, 
+        input_stream_map.into_iter().map(|(id, snd)| (id, receiver_map.remove(&(snd.1 as usize)).unwrap())).collect::<HashMap<_, _>>(),
+        output_stream_map.into_iter().map(|(id, rcv)| (rcv, sender_map.remove(&(id as usize)).unwrap())).collect::<HashMap<_, _>>()
+    )
 }

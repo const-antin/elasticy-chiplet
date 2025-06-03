@@ -1,3 +1,10 @@
+pub struct HwConfig {
+    pub num_input_ports: usize,
+    pub num_output_ports: usize,
+    pub num_token_input_ports: usize,
+    pub num_token_output_ports: usize,
+}
+
 // PMU Sizing
 pub const PMU_N: usize = 20;
 pub const PMU_DATA_INPUT_PORTS: usize = 3;

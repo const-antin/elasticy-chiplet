@@ -1,8 +1,8 @@
 #[cfg(test)]
 pub mod test {
-    use std::{collections::HashSet, vec};
-    use dam::{simulation::ProgramBuilder, utility_contexts::{CheckerContext, GeneratorContext}};
-    use crate::hwsim::{hwlib::{allocate_vpmus::create_vpmu_grid, pcu, ppmu::VPMURtConfig, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
+    use std::{collections::{HashMap, HashSet}, vec};
+    use dam::{simulation::ProgramBuilder, utility_contexts::{CheckerContext, ConsumerContext, GeneratorContext}};
+    use crate::hwsim::{hwlib::{allocate_vpmus::create_vpmu_grid, instruction_table::{ComponentTarget, PCUAndTargetConfig}, pcu, ppmu::VPMURtConfig, reconfig_pcu::build_reconfig_pcu, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
     // ax+b, but bufferize and streamify a before sending it.
     #[test]
@@ -93,8 +93,51 @@ pub mod test {
         }, input_b_snd);
         pgm.add_child(generator_b);
 
-        let ax = crate::hwsim::hwlib::matmul::MMU::new(tile_size, input_a_rcv, input_x_rcv, buf_snd);
-        pgm.add_child(ax);
+        let ax_hw_config = pcu::HwConfig {
+            stage_configs: vec![
+                StageHwConfig {
+                    supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::MATMUL_I32)]),
+                },
+            ],
+            tile_size: tile_size,
+            num_register_sets: 2,
+            num_vector_input_ports: 2,
+            num_vector_outputs: 1,
+        };
+
+        let ax_rt_config = pcu::RtConfig {
+            stage_configs: vec![
+                StageRtConfig(StageRtOp::MAP {
+                    op: ALUOp::MATMUL_I32,
+                    inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)],
+                    output: 0,
+                }),
+            ],
+            dequeue_from_inputs: HashSet::from([0, 1]),
+            enqueue_to_outputs: HashSet::from([0]),
+        };
+
+        let (ax_config_request_snd, ax_config_request_rcv) = pgm.unbounded();
+        let (ax_config_response_snd, ax_config_response_rcv) = pgm.unbounded();
+        let (ax_done_snd, ax_done_rcv) = pgm.unbounded();
+
+        pgm.add_child(ConsumerContext::new(ax_done_rcv));
+        pgm.add_child(ConsumerContext::new(ax_config_request_rcv));
+        pgm.add_child(GeneratorContext::new(
+            || std::iter::once(PCUAndTargetConfig(
+                ax_rt_config, 
+                ComponentTarget(HashMap::from([
+                    (0, (0, 0)), // PCU 0, Target 0
+                ])),
+            )),
+            ax_config_response_snd
+        ));
+
+        build_reconfig_pcu(
+            &mut pgm, 
+            &ax_hw_config, 
+            vec![input_a_rcv, input_x_rcv], vec![buf_snd], ax_config_request_snd, ax_config_response_rcv, ax_done_snd
+        );
 
         let b_hw_cfg = pcu::HwConfig {
             stage_configs: vec![
@@ -116,13 +159,29 @@ pub mod test {
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        new_pcu(
-            &mut pgm, 
+        let (config_req_snd, config_req_rcv) = pgm.unbounded();
+        let (config_resp_snd, config_resp_rcv) = pgm.unbounded();
+        let (done_snd, done_rcv) = pgm.unbounded();
+        
+        pgm.add_child(ConsumerContext::new(done_rcv));
+        pgm.add_child(ConsumerContext::new(config_req_rcv));
+        pgm.add_child(GeneratorContext::new(
+            || std::iter::once(PCUAndTargetConfig(
+                b_rt_cfg, ComponentTarget(HashMap::from([
+                    (0, (0, 0)), // PCU 0, Target 0
+                ]),
+            ))),
+            config_resp_snd
+        ));
+
+        build_reconfig_pcu(
+            &mut pgm,
+            &b_hw_cfg,
             vec![intermediate_rcv, input_b_rcv],
             vec![output_snd],
-            b_hw_cfg,
-            b_rt_cfg,
-            0
+            config_req_snd,
+            config_resp_rcv,
+            done_snd,
         );
 
         let checker = CheckerContext::new(

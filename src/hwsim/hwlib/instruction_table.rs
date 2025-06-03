@@ -115,9 +115,9 @@ impl InstructionTable {
     }
 }
 
-type ConfigRequestReceiver = Receiver<InstructionIdx>;
-type ConfigResponseSender = Sender<PCUAndTargetConfig>;
-type DoneReceiver = Receiver<()>;
+pub type ConfigRequestReceiver = Receiver<InstructionIdx>;
+pub type ConfigResponseSender = Sender<PCUAndTargetConfig>;
+pub type DoneReceiver = Receiver<()>;
 
 #[context_macro]
 pub struct InstructionContext {

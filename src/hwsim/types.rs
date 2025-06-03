@@ -35,7 +35,7 @@ impl ChannelMessage {
         match self {
             ChannelMessage::Data(data, _) => ChannelMessage::Data(data.clone(), new_rank),
             ChannelMessage::End => ChannelMessage::End,
-            ChannelMessage::Instruction(i) => self.clone(),
+            ChannelMessage::Instruction(_) => self.clone(),
         }
     }
 

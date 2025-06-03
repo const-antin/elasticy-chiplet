@@ -17,7 +17,7 @@ use super::instruction_table::{InstructionIdx, ComponentIdx, PortIdx};
  */
 
 
-pub struct ReconfigurableInterconnectHwConfig {
+pub struct HwConfig {
     pub n_inputs: usize,
     pub n_outputs: usize,
 }
@@ -33,13 +33,13 @@ struct ReconfigurableInterconnectRuntimeData {
 
 #[context_macro]
 pub struct ReconfigurableInterconnect {
-    hw_config: ReconfigurableInterconnectHwConfig,
+    hw_config: HwConfig,
     rt_data: ReconfigurableInterconnectRuntimeData
 }
 
 impl ReconfigurableInterconnect {
     pub fn new(
-        hw_config: ReconfigurableInterconnectHwConfig,
+        hw_config: HwConfig,
         data_inputs: Vec<Vec<Receiver<ChannelMessage>>>,
         data_outputs: Vec<Vec<Sender<ChannelMessage>>>,
         address_request: Sender<InstructionIdx>,
@@ -155,7 +155,7 @@ mod test {
 
     use crate::hwsim::{scalar::Scalar, types::ChannelMessage};
 
-    use super::{ReconfigurableInterconnect, ReconfigurableInterconnectHwConfig};
+    use super::{ReconfigurableInterconnect, HwConfig};
 
     
     #[test]
@@ -169,7 +169,7 @@ mod test {
         let (address_request_snd, address_request_rcv) = pgm.unbounded();
         let (address_response_snd, address_response_rcv) = pgm.unbounded();
 
-        let hw_cfg = ReconfigurableInterconnectHwConfig {
+        let hw_cfg = HwConfig {
             n_inputs: 1,
             n_outputs: 2,
         };

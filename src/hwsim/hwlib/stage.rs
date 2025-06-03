@@ -18,7 +18,8 @@ pub enum ALUInput {
 pub enum ALUOp {
     ADD_I32, SUB_I32, MUL_I32, DIV_I32, LT_I32, EXP_I32, MAX_I32, MIN_I32, POW_I32, COS_I32, SIN_I32, LEQ_I32, MODULO_I32, NEGATE_I32,
     ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, LT_FP32, EXP_FP32, MAX_FP32, MIN_FP32, POW_FP32, COS_FP32, SIN_FP32, LEQ_FP32, MODULO_FP32, NEGATE_FP32,
-    ID, SQUARE_FP32, SQUARE_I32, TANH_FP32, TANH_I32, SCALE_ADD_I32, SCALE_ADD_FP32
+    ID, SQUARE_FP32, SQUARE_I32, TANH_FP32, TANH_I32, SCALE_ADD_I32, SCALE_ADD_FP32, 
+    MATMUL_I32, MATMUL_FP32
 }
 
 #[allow(non_camel_case_types)]
@@ -249,6 +250,8 @@ impl ALUOp {
             Self::SQUARE_I32 => 2,
             Self::TANH_FP32 => 6,
             Self::TANH_I32 => 5,
+            Self::MATMUL_I32 => 10,
+            Self::MATMUL_FP32 => 10,
             Self::SCALE_ADD_I32 => todo!(),
             Self::SCALE_ADD_FP32 => todo!(),
         }
@@ -258,13 +261,43 @@ impl ALUOp {
     /// `values` is a Vec of input tensors, each shaped as [rows][cols].
     /// All input tensors must have the same shape.
     pub fn apply_tiled(&self, values: Vec<Vec<Vec<Scalar>>>) -> Result<Vec<Vec<Scalar>>, ()> {
-        // Check that all input tensors have the same shape
         let rows = values[0].len();
         let cols = if rows > 0 { values[0][0].len() } else { 0 };
         assert!(
             values.iter().all(|v| v.len() == rows && v.iter().all(|row| row.len() == cols)),
             "All input tiles must have the same shape (got {values:?})"
         );
+
+        // Special case: matmul
+        match self {
+            ALUOp::MATMUL_FP32 | ALUOp::MATMUL_I32 => {
+                let n = values[0].len();
+                let mut result = vec![vec![if *self == ALUOp::MATMUL_FP32 {Scalar::FP32(0.0)} else {Scalar::I32(0)}; n]; n];
+
+                    for i in 0..n {
+                        for j in 0..n {
+                            for k in 0..n {
+                                match (result[i][j], values[0][i][k], values[1][k][j]) {
+                                    (Scalar::U32(r), Scalar::U32(a), Scalar::U32(b)) => {
+                                        result[i][j] = Scalar::U32(r + a * b);
+                                    },
+                                    (Scalar::I32(r), Scalar::I32(a), Scalar::I32(b)) => {
+                                        result[i][j] = Scalar::I32(r + a * b);
+                                    },
+                                    (Scalar::FP32(r), Scalar::FP32(a), Scalar::FP32(b)) => {
+                                        result[i][j] = Scalar::FP32(r + a * b);
+                                    },
+                                    _ => {
+                                        panic!("Unsupported scalar types in multiplication: {:?}, {:?}, {:?}", result[i][j], values[0][i][k], values[1][k][j]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                return Ok(result);
+            },
+            _ => {}
+        }
 
         let mut result = Vec::with_capacity(rows);
         for r in 0..rows {
