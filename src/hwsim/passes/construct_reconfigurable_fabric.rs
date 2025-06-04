@@ -153,6 +153,7 @@ pub fn construct_reconfigurable_fabric(
             }
         );
 
+        // TODO: We assume just one data and token input and output for each PMU here.
         pmu_body_din_rcv.attach_receiver(&pmus[0]);
         pmus[0].rt_data.data_input_from_pcu = vec![pmu_body_din_rcv];
         pmu_body_dout_snd.attach_sender(&pmus[0]);
@@ -162,7 +163,6 @@ pub fn construct_reconfigurable_fabric(
         pmu_tok_out_snd.attach_sender(&pmus[0]);
         pmus[0].rt_data.token_output = vec![Some(pmu_tok_out_snd)];
         pgm.add_child(pmus.remove(0));
-        // TODO: change this here:
         pgm.add_child(ConsumerContext::new(body_config_rcv));
 
         pgm.add_child(pmu::DataOutputUnit::new(

@@ -252,8 +252,8 @@ impl ALUOp {
             Self::TANH_I32 => 5,
             Self::MATMUL_I32 => 10,
             Self::MATMUL_FP32 => 10,
-            Self::SCALE_ADD_I32 => todo!(),
-            Self::SCALE_ADD_FP32 => todo!(),
+            Self::SCALE_ADD_I32 => 5,
+            Self::SCALE_ADD_FP32 => 5,
         }
     }
 

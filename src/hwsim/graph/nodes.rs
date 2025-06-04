@@ -84,10 +84,10 @@ pub trait Node: Any + Debug {
     fn get_inputs(&self) -> Vec<EdgeID>;
     fn get_outputs(&self) -> Vec<EdgeID>;
     fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) -> bool{
-        todo!("Node {:?} does not support source rewrite", self);
+        panic!("Node {:?} does not support source rewrite", self);
     }
     fn rewrite_target(&mut self, _old_target: EdgeID, _new_targets: Vec<EdgeID>) -> bool {
-        todo!("Node {:?} does not support target rewrite", self);
+        panic!("Node {:?} does not support target rewrite", self);
     }
     fn get_id(&self) -> usize;
 }

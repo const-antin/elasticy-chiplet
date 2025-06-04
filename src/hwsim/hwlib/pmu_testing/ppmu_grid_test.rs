@@ -1,22 +1,12 @@
-// vpmu_grid_tests.rs
-
 #[cfg(test)]
 mod tests {
-    
-
-    // use crate::hwsim::hwlib::pcu::{new_pcu, HwConfig, RtConfig};
-    // use crate::hwsim::hwlib::stage::{StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
-    // use crate::hwsim::proto::lib::tensor_to_step;
     use crate::hwsim::scalar::Scalar;
     use crate::hwsim::types::{ChannelMessage, Data, Tile};
     use crate::hwsim::hwlib::pmu_utils::config::{MEMORY_SIZE, TILE_N};
     use crate::hwsim::hwlib::ppmu::{VPMU, VPMURtConfig};
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
-    
     use dam::simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions};
-    use dam::utility_contexts::{ConsumerContext, GeneratorContext, PrinterContext};
-    use ndarray::{IntoDimension, IxDynImpl};
 
     fn default_rt_config(stop_token: usize) -> VPMURtConfig {
         VPMURtConfig { stop_token }
@@ -134,7 +124,7 @@ mod tests {
     #[test]
     fn test_4x4_spill_and_repeat() {
         build_vpmu_grid_test(4,
-            |idx, vpmu| {
+            |_idx, vpmu| {
                 vpmu.total_num_read_channels = 16;
                 vpmu.rt_config = default_rt_config(1);
             },
