@@ -163,6 +163,7 @@ impl NodeVisitor for Lowered {
             )],
             dequeue_from_inputs: dequeue_from_inputs,
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: accum.get_id(),
         };
     
         self.pcu_instructions.push(
@@ -187,6 +188,7 @@ impl NodeVisitor for Lowered {
                 rank: node.rank,
                 transpose: false, // TODO
                 permute: Vec::new(), // TODO
+                debug_id: node.get_id(),
             }, 
             data_input_channels: node.data_inputs.clone(),
             data_output_channels: node.data_outputs.clone(),
@@ -226,7 +228,8 @@ impl NodeVisitor for Lowered {
                 StageRtOp::CONCAT { input1: 0, input2: 1, output: 0, rank: node.rank}
             )],
             dequeue_from_inputs: HashSet::from([0, 1]),
-            enqueue_to_outputs: HashSet::from([0])
+            enqueue_to_outputs: HashSet::from([0]),
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -260,7 +263,8 @@ impl NodeVisitor for Lowered {
                     StageRtOp::ENUMERATE { input: 0, outputs: vec![0, 1], rank: node.rank }
                 )],
             dequeue_from_inputs: HashSet::from([0]),
-            enqueue_to_outputs: HashSet::from([0, 1])
+            enqueue_to_outputs: HashSet::from([0, 1]),
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -290,7 +294,8 @@ impl NodeVisitor for Lowered {
                 StageRtOp::FLATMAP { input: 0, output: 0, rank: node.rank }
             )],
             dequeue_from_inputs: HashSet::from([0]),
-            enqueue_to_outputs: HashSet::from([0])
+            enqueue_to_outputs: HashSet::from([0]),
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -323,7 +328,8 @@ impl NodeVisitor for Lowered {
                 }
             )],
             dequeue_from_inputs: HashSet::from([0]),
-            enqueue_to_outputs: HashSet::from([0])
+            enqueue_to_outputs: HashSet::from([0]), 
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -445,7 +451,8 @@ impl NodeVisitor for Lowered {
                 }
             ).collect(),
             dequeue_from_inputs: (0..node.inputs.len()).collect(),
-            enqueue_to_outputs: HashSet::from([0])
+            enqueue_to_outputs: HashSet::from([0]),
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -484,6 +491,7 @@ impl NodeVisitor for Lowered {
             )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: (0..node.par_factor).collect::<HashSet<_>>(),
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -512,7 +520,8 @@ impl NodeVisitor for Lowered {
                 StageRtOp::PROMOTE { input: 0, output: 0, rank: node.rank }
             )],
             dequeue_from_inputs: HashSet::from([0]),
-            enqueue_to_outputs: HashSet::from([0])
+            enqueue_to_outputs: HashSet::from([0]), 
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -546,7 +555,8 @@ impl NodeVisitor for Lowered {
                 StageRtOp::REPEAT_N { input: 0, count: 1, output: 0 },
         )],
             dequeue_from_inputs: HashSet::from([0, 1]),
-            enqueue_to_outputs: HashSet::from([0])
+            enqueue_to_outputs: HashSet::from([0]), 
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -573,7 +583,8 @@ impl NodeVisitor for Lowered {
                 StageRtOp::REPEAT_REF { input: 0, reference: 1, output: 0, rank: node.rank } 
             )],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
-            enqueue_to_outputs: vec![0].into_iter().collect()
+            enqueue_to_outputs: vec![0].into_iter().collect(), 
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -601,6 +612,7 @@ impl NodeVisitor for Lowered {
             )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -636,6 +648,7 @@ impl NodeVisitor for Lowered {
             )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -681,6 +694,7 @@ impl NodeVisitor for Lowered {
             )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -715,6 +729,7 @@ impl NodeVisitor for Lowered {
             )],
             dequeue_from_inputs: vec![0].into_iter().collect(),
             enqueue_to_outputs: (0..node.outputs.len()).collect(),
+            debug_id: node.get_id(),
         };
 
         self.pcu_instructions.push(
@@ -802,18 +817,21 @@ impl<'a> Lowered {
         }).collect::<HashMap<_, _>>();
 
         let _instruction_idx_to_instruction_pmu = self.pmu_instructions.iter().map(|inst| {
+            let num_data_inputs = 1; // todo! This should be num_pmu_data_outputs
+            let num_data_outputs = 1; // todo! This should be num_pmu_data_inputs
+
             let instruction_idx = instruction_table.add_pmu_instruction(inst.rt_pmu.clone());
             inst.data_input_channels.iter().enumerate().for_each(|(idx, channel)| {
                 input_to_instruction.insert(channel, (instruction_idx, idx));
             });
             inst.token_input_channels.iter().enumerate().for_each(|(idx, channel)| {
-                input_to_instruction.insert(channel, (instruction_idx, idx));
+                input_to_instruction.insert(channel, (instruction_idx, idx + num_data_inputs));
             });
             inst.data_output_channels.iter().enumerate().for_each(|(idx, channel)| {
                 output_to_instruction.insert(channel, (instruction_idx, idx));
             });
             inst.token_output_channels.iter().enumerate().for_each(|(idx, channel)| {
-                output_to_instruction.insert(channel, (instruction_idx, idx));
+                output_to_instruction.insert(channel, (instruction_idx, idx + num_data_outputs));
             });
             (instruction_idx, inst)
         }).collect::<HashMap<_, _>>();

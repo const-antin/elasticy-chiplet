@@ -503,6 +503,9 @@ impl StageCompute {
     }
 
     fn map(&mut self,  op: ALUOp, input_select: Vec<ALUInput>, output: usize) {
+
+        println!("Map with op: {:?}, input_select: {:?}, output: {}", op, input_select, output);
+
         // PREV(3), PREV(4) would translate to cur_in[0], cur_in[1]
         let prev_to_signal_input = input_select.iter().filter_map(|x| match x {
             ALUInput::PREV(idx) => Some(*idx),
@@ -527,13 +530,13 @@ impl StageCompute {
                 cur_in.push(el_in.unwrap().data);
             }
 
+            println!("Map: cur_in: {:?}", cur_in);
+
             // Assert that all elements in cur_in have the same enum variant
             let first_variant = std::mem::discriminant(&cur_in[0]);
             cur_in.iter().for_each(|x| {
                 assert_eq!(std::mem::discriminant(x), first_variant, "Map: ChannelMessage types in Map are not the same {cur_in:?}");
             });
-
-            println!("Map: cur_in: {:?}", cur_in);
 
             match &cur_in[0] {
                 ChannelMessage::Data(data_0, st) => {
@@ -1329,6 +1332,7 @@ mod tests {
             })],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: 0
         };
 
         let (config_request_snd, config_request_rcv) = pgm.unbounded();

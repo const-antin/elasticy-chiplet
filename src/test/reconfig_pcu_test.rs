@@ -1,138 +1,135 @@
-use std::collections::HashSet;
-use dam::simulation::ProgramBuilder;
-use crate::hwsim::{hwlib::{instruction_table::{InstructionContext, InstructionTable}, pcu, reconfig_interconnect::{self, ReconfigurableInterconnect}, reconfig_pcu::build_reconfig_pcu, stage::{ALUOp, StageHwConfig, StageHwOp}}, types::ChannelMessage};
-
-macro_rules! build_channels {
-    ($pgm:ident, $dim:expr) => {
-        {
-            let mut senders = Vec::new();
-            let mut receivers = Vec::new();
-    
-            for _ in 0..$dim {
-                let (send, recv) = $pgm.unbounded();
-                senders.push(send);
-                receivers.push(recv);
-            }
-            (senders, receivers)
-        }
-    }
-}
-
-macro_rules! build_channels_2D {
-    ($pgm:ident, $outer_dim:expr, $inner_dim:expr) => {
-        {
-            let mut senders = Vec::new();
-            let mut receivers = Vec::new();
-    
-            for _ in 0..$outer_dim {
-                senders.push(Vec::new());
-                receivers.push(Vec::new());
-
-                for _ in 0..$inner_dim {
-                    let (send, recv) = $pgm.unbounded();
-                    senders.last_mut().unwrap().push(send);
-                    receivers.last_mut().unwrap().push(recv);
-                }
-            }
-            (senders, receivers)
-        }
-    }
-}
-
-fn generate_reconfig_fabric(
-    pgm: &mut ProgramBuilder,
-    no_pcus: usize,
-    _no_pcu_stages: usize,
-    external_inputs: Vec<dam::channel::Receiver<ChannelMessage>>,
-    external_outputs: Vec<dam::channel::Sender<ChannelMessage>>,
-    instructions: InstructionTable,
-) {
-    let hw_config = pcu::HwConfig {
-        stage_configs: vec![StageHwConfig { 
-            supported_ops: HashSet::from([
-                StageHwOp::MAP(ALUOp::ADD_I32),
-                StageHwOp::MAP(ALUOp::MUL_I32),
-            ])}], // I'll just leave this empty for now, since it's never checked.
-        tile_size: 1,
-        num_register_sets: 3,
-        num_vector_input_ports: 3,
-        num_vector_outputs: 3
-    };
-
-    let (pcu_din_senders, mut pcu_din_receivers) = build_channels_2D!(pgm, no_pcus, hw_config.num_vector_input_ports);
-    let (mut pcu_dout_senders, pcu_dout_receivers) = build_channels_2D!(pgm, no_pcus, hw_config.num_vector_outputs);
-    let (mut pcu_config_request_senders, pcu_config_request_receivers) = build_channels!(pgm, no_pcus);
-    let (pcu_config_response_senders, mut pcu_config_response_receivers) = build_channels!(pgm, no_pcus);
-    let (mut deallocate_senders, deallocate_receivers) = build_channels!(pgm, no_pcus);
-
-    (0..no_pcus)
-        .for_each(|_| {
-            build_reconfig_pcu(
-                pgm, 
-                &hw_config, 
-                pcu_din_receivers.remove(0),
-                pcu_dout_senders.remove(0),
-                pcu_config_request_senders.remove(0),
-                pcu_config_response_receivers.remove(0),
-                deallocate_senders.remove(0)
-            )
-    });
-
-    let (address_request_snd, address_request_rcv) = pgm.unbounded();
-    let (address_response_snd, address_response_rcv) = pgm.unbounded();
-
-    let num_external_inputs = external_inputs.len();
-    let num_external_outputs = external_outputs.len();
-
-    let interconnect_inputs = std::iter::once(external_inputs)
-        .chain(pcu_dout_receivers.into_iter())
-        .collect::<Vec<_>>();
-
-    let interconnect_outputs = std::iter::once(external_outputs)
-        .chain(pcu_din_senders.into_iter())
-        .collect::<Vec<_>>();
-
-    let (simulation_done_snd, simulation_done_rcv) = pgm.unbounded();
-    let (inputs_closed_snd, inputs_closed_rcv) = pgm.unbounded();
-
-    let interconnect = ReconfigurableInterconnect::new(
-        reconfig_interconnect::HwConfig {
-            n_inputs: no_pcus * hw_config.num_vector_input_ports + num_external_inputs,
-            n_outputs: no_pcus * hw_config.num_vector_outputs + num_external_outputs,
-        },
-        interconnect_inputs,
-        interconnect_outputs,
-        address_request_snd,
-        address_response_rcv,
-        inputs_closed_snd,
-        simulation_done_rcv
-    );
-    pgm.add_child(interconnect);
-
-    let configurator = InstructionContext::new(
-        instructions,
-        pcu_config_request_receivers,
-        pcu_config_response_senders,
-        vec![],
-        vec![],
-        vec![address_request_rcv],
-        vec![address_response_snd],
-        deallocate_receivers,
-        vec![],
-        inputs_closed_rcv,
-        simulation_done_snd,
-    );
-    pgm.add_child(configurator);
-}
-
 #[cfg(test)]
 mod test {
     use std::collections::HashSet;
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{GeneratorContext, PrinterContext}};
 
-    use crate::{hwsim::{hwlib::{instruction_table::{self, InstructionIdx, InstructionTable}, pcu, stage::{ALUInput, ALUOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::{ChannelMessage}}, test::reconfig_pcu_test::generate_reconfig_fabric};
+    use crate::{hwsim::{hwlib::{instruction_table::{self, InstructionContext, InstructionIdx, InstructionTable}, pcu, reconfig_interconnect::{self, ReconfigurableInterconnect}, reconfig_pcu::build_reconfig_pcu, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::ChannelMessage}};
 
+    macro_rules! build_channels {
+        ($pgm:ident, $dim:expr) => {
+            {
+                let mut senders = Vec::new();
+                let mut receivers = Vec::new();
+        
+                for _ in 0..$dim {
+                    let (send, recv) = $pgm.unbounded();
+                    senders.push(send);
+                    receivers.push(recv);
+                }
+                (senders, receivers)
+            }
+        }
+    }
+
+    macro_rules! build_channels_2D {
+        ($pgm:ident, $outer_dim:expr, $inner_dim:expr) => {
+            {
+                let mut senders = Vec::new();
+                let mut receivers = Vec::new();
+        
+                for _ in 0..$outer_dim {
+                    senders.push(Vec::new());
+                    receivers.push(Vec::new());
+
+                    for _ in 0..$inner_dim {
+                        let (send, recv) = $pgm.unbounded();
+                        senders.last_mut().unwrap().push(send);
+                        receivers.last_mut().unwrap().push(recv);
+                    }
+                }
+                (senders, receivers)
+            }
+        }
+    }
+
+    fn generate_reconfig_fabric(
+        pgm: &mut ProgramBuilder,
+        no_pcus: usize,
+        _no_pcu_stages: usize,
+        external_inputs: Vec<dam::channel::Receiver<ChannelMessage>>,
+        external_outputs: Vec<dam::channel::Sender<ChannelMessage>>,
+        instructions: InstructionTable,
+    ) {
+        let hw_config = pcu::HwConfig {
+            stage_configs: vec![StageHwConfig { 
+                supported_ops: HashSet::from([
+                    StageHwOp::MAP(ALUOp::ADD_I32),
+                    StageHwOp::MAP(ALUOp::MUL_I32),
+                ])}], // I'll just leave this empty for now, since it's never checked.
+            tile_size: 1,
+            num_register_sets: 3,
+            num_vector_input_ports: 3,
+            num_vector_outputs: 3
+        };
+
+        let (pcu_din_senders, mut pcu_din_receivers) = build_channels_2D!(pgm, no_pcus, hw_config.num_vector_input_ports);
+        let (mut pcu_dout_senders, pcu_dout_receivers) = build_channels_2D!(pgm, no_pcus, hw_config.num_vector_outputs);
+        let (mut pcu_config_request_senders, pcu_config_request_receivers) = build_channels!(pgm, no_pcus);
+        let (pcu_config_response_senders, mut pcu_config_response_receivers) = build_channels!(pgm, no_pcus);
+        let (mut deallocate_senders, deallocate_receivers) = build_channels!(pgm, no_pcus);
+
+        (0..no_pcus)
+            .for_each(|_| {
+                build_reconfig_pcu(
+                    pgm, 
+                    &hw_config, 
+                    pcu_din_receivers.remove(0),
+                    pcu_dout_senders.remove(0),
+                    pcu_config_request_senders.remove(0),
+                    pcu_config_response_receivers.remove(0),
+                    deallocate_senders.remove(0)
+                )
+        });
+
+        let (address_request_snd, address_request_rcv) = pgm.unbounded();
+        let (address_response_snd, address_response_rcv) = pgm.unbounded();
+
+        let num_external_inputs = external_inputs.len();
+        let num_external_outputs = external_outputs.len();
+
+        let interconnect_inputs = std::iter::once(external_inputs)
+            .chain(pcu_dout_receivers.into_iter())
+            .collect::<Vec<_>>();
+
+        let interconnect_outputs = std::iter::once(external_outputs)
+            .chain(pcu_din_senders.into_iter())
+            .collect::<Vec<_>>();
+
+        let (simulation_done_snd, simulation_done_rcv) = pgm.unbounded();
+        let (inputs_closed_snd, inputs_closed_rcv) = pgm.unbounded();
+
+        let interconnect = ReconfigurableInterconnect::new(
+            reconfig_interconnect::HwConfig {
+                n_inputs: no_pcus * hw_config.num_vector_input_ports + num_external_inputs,
+                n_outputs: no_pcus * hw_config.num_vector_outputs + num_external_outputs,
+            },
+            interconnect_inputs,
+            interconnect_outputs,
+            address_request_snd,
+            address_response_rcv,
+            inputs_closed_snd,
+            simulation_done_rcv
+        );
+        pgm.add_child(interconnect);
+
+        let configurator = InstructionContext::new(
+            instructions,
+            pcu_config_request_receivers,
+            pcu_config_response_senders,
+            vec![],
+            vec![],
+            vec![address_request_rcv],
+            vec![address_response_snd],
+            deallocate_receivers,
+            vec![],
+            inputs_closed_rcv,
+            simulation_done_snd,
+            no_pcus,
+            0
+        );
+        pgm.add_child(configurator);
+    }
 
     #[test]
     fn reconfig_system_test() {
@@ -155,6 +152,7 @@ mod test {
             ],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: 0,
         };
 
         let mul_rt_cfg = pcu::RtConfig {
@@ -165,6 +163,7 @@ mod test {
             ],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: 1,
         };
 
         let mut instruction_table = InstructionTable::new(total_pcus, 0);
@@ -255,6 +254,7 @@ mod test {
             ],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: 2,
         };
 
         let mut instruction_table = InstructionTable::new(total_pcus, 0);

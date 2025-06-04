@@ -92,7 +92,9 @@ impl Context for ReconfigurableInterconnect {
 
                         match data_in.data {
                             ChannelMessage::Data(_, _) => {
-                                let assignment: &(usize, u8) = channel_assignment.get(&c.id()).unwrap();
+                                let assignment: &(usize, u8) = channel_assignment.get(&c.id()).unwrap_or_else(
+                                    || panic!("No assignment found for channel with id: {}. Was the stream not prefixed by an instruction? (Got {:?})", c.id(), data_in.data)
+                                );
                                 log!(logger, "Routing data_in: {:?} to Output[{}][{}]", data_in, assignment.0, assignment.1);
                                 self.rt_data.data_outputs[assignment.0][assignment.1 as usize].enqueue(&self.time, data_in).unwrap();
                             },

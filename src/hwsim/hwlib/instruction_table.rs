@@ -46,6 +46,14 @@ impl DAMType for PMUAndTargetConfig {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum ComputeType {
+    Output,
+    PCU,
+    PMU,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct InstructionTable {
     pub instruction_table: Vec<Either<pcu::RtConfig, pmu::RtConfig>>,
     pub next_instruction: HashMap<InstructionIdx, HashMap<PortIdx, (InstructionIdx, PortIdx)>>,
@@ -138,32 +146,32 @@ impl InstructionTable {
         )
     }
 
-    pub fn get_alloc_component(&mut self, instruction: InstructionIdx) -> Option<ComponentIdx> {
+    fn get_alloc_component(&mut self, instruction: InstructionIdx) -> Option<(ComputeType, ComponentIdx)> {
         if instruction == 0 {
-            return Some(0);
+            return Some((ComputeType::Output, 0));
         }
 
         let instruction_type = self.instruction_table.get(instruction as usize - 1);
         match instruction_type {
             Some(Either::Left(_pcu_config)) => {
-                let ret = self.pcu_allocation.get(&instruction).cloned().or_else(|| {
-                    let free = (1..=self.total_pcus).find(|i| !self.pcu_allocation.values().any(|&v| v == *i));
+                let ret: Option<(ComputeType, usize)> = self.pcu_allocation.get(&instruction).and_then(|i| Some((ComputeType::PCU, i.clone()))).or_else(|| {
+                    let free = (0..self.total_pcus).find(|i| !self.pcu_allocation.values().any(|&v| v == *i));
                     if let Some(i) = free {
-                    self.pcu_allocation.insert(instruction, i);
-                    Some(i)
-                } else {
-                    None
-                }
+                        self.pcu_allocation.insert(instruction, i);
+                        Some((ComputeType::PCU, i))
+                    } else {
+                        None
+                    }
                 });
                 println!("PCU allocation for instruction {}: {:?}", instruction, ret);
                 ret
             }
             Some(Either::Right(_pmu_config)) => {
-                let ret = self.pmu_allocation.get(&instruction).cloned().or_else(|| {
-                    let free = (1..=self.total_pmus).find(|i| !self.pmu_allocation.values().any(|&v| v == *i));
+                let ret = self.pmu_allocation.get(&instruction).and_then(|i| Some((ComputeType::PMU, i.clone()))).or_else(|| {
+                    let free = (0..self.total_pmus).find(|i| !self.pmu_allocation.values().any(|&v| v == *i));
                     if let Some(i) = free {
                         self.pmu_allocation.insert(instruction, i);
-                        Some(i)
+                        Some((ComputeType::PMU, i))
                     } else {
                         None
                     }
@@ -178,21 +186,6 @@ impl InstructionTable {
 
         
         
-    }
-
-    pub fn get_alloc_pmu_component(&mut self, instruction: InstructionIdx) -> Option<ComponentIdx> {
-        if instruction == 0 {
-            return Some(0);
-        }
-        self.pmu_allocation.get(&instruction).cloned().or_else(|| {
-            let free = (1..=self.total_pcus).find(|i| !self.pmu_allocation.values().any(|&v| v == *i));
-            if let Some(i) = free {
-                self.pmu_allocation.insert(instruction, i);
-                Some(i)
-            } else {
-                None
-            }
-        })
     }
 
     free_component_fn!(free_pcu, pcu_allocation, "PCU");
@@ -217,8 +210,12 @@ pub struct InstructionContext {
 
     address_request: Vec<Receiver<InstructionIdx>>,
     address_response: Vec<Sender<ComponentIdx>>,
+
     inputs_finished: Receiver<()>,
     all_done: Sender<()>,
+
+    num_pcus: usize,
+    num_pmus: usize,
 }
 
 impl InstructionContext {
@@ -234,6 +231,8 @@ impl InstructionContext {
         deallocate_pmu: Vec<DoneReceiver>,
         inputs_finished: Receiver<()>,
         all_done: Sender<()>,
+        num_pcus: usize, // Number of PCUs in the system
+        num_pmus: usize, // Number of PMUs in the system
     ) -> Self {
         let i_ctx = InstructionContext {
             table,
@@ -247,6 +246,8 @@ impl InstructionContext {
             address_response,
             inputs_finished,
             all_done,
+            num_pcus,
+            num_pmus,
             context_info: Default::default(),
         };
 
@@ -357,7 +358,22 @@ impl Context for InstructionContext {
                             let instruction = channel_element.data;
                             let cu = self.table.get_alloc_component(instruction);
                             if let Some(cu) = cu {
-                                address_response.enqueue(&self.time, ChannelElement::new(self.time.tick(), cu)).unwrap();
+                                let idx = match cu {
+                                    (ComputeType::PCU, idx) => {
+                                        if idx > self.num_pcus {
+                                            panic!("PCU index {} is out of bounds for total PCUs: {}", idx, self.num_pcus);
+                                        }
+                                        idx + 1 // Offset of 1 because the external outputs are index 0
+                                    }
+                                    (ComputeType::PMU, idx) => {
+                                        if idx > self.num_pmus {
+                                            panic!("PMU index {} is out of bounds for total PMUs: {}", idx, self.num_pmus);
+                                        }
+                                        idx + self.num_pcus + 1 // Offset of 1 + self.num_pcus because PMUs are indexed after PCUs
+                                    }
+                                    (ComputeType::Output, _) => 0,
+                                };
+                                address_response.enqueue(&self.time, ChannelElement::new(self.time.tick(), idx)).unwrap();
                             } else {
                                 panic!("No free PCU available for instruction: {}", instruction);
                             }
@@ -454,6 +470,7 @@ mod test {
             stage_configs: vec![StageRtConfig(StageRtOp::PROMOTE{ input: 0, output: 1, rank: 0 }); 2],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: 1, // Just for debugging purposes
         };
 
         let mut instruction_table = InstructionTable::new(2, 0);
@@ -485,6 +502,8 @@ mod test {
             vec![],
             inputs_finished_recv,
             all_done_send,
+            1,
+            0
         );
 
         pgm.add_child(GeneratorContext::new(

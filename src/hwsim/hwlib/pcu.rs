@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use dam::types::DAMType;
 
+use crate::hwsim::graph::nodes::NodeID;
+
 use super::stage::{StageHwConfig, StageRtConfig};
 
 
@@ -18,6 +20,7 @@ pub struct RtConfig {
     pub stage_configs: Vec<StageRtConfig>, // alu_configs[row][column]
     pub dequeue_from_inputs: HashSet<usize>, // The PCU only dequeues from input [register] when dequeue_from_inputs[register] == 1
     pub enqueue_to_outputs: HashSet<usize>, // The PCU only enqueues the result from self.data[simd_height][register] to output [register] when enqueue_to_outputs[register] == 1
+    pub debug_id: NodeID, // This is just for debugging purposes, to identify the PCU in logs
 }
 
 impl DAMType for RtConfig {

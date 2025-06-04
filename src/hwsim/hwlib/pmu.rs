@@ -1,6 +1,6 @@
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::ContextInfo, types::StaticallySized};
 
-use crate::hwsim::types::ChannelMessage;
+use crate::hwsim::{graph::nodes::NodeID, types::ChannelMessage};
 
 use super::instruction_table::{InstructionIdx, PMUAndTargetConfig, PortIdx};
 
@@ -8,7 +8,8 @@ use super::instruction_table::{InstructionIdx, PMUAndTargetConfig, PortIdx};
 pub struct RtConfig {
     pub rank: usize,
     pub transpose: bool,
-    pub permute: Vec<usize>
+    pub permute: Vec<usize>,
+    pub debug_id: NodeID, // This is just for debugging purposes, to identify the RT in logs
 }
 
 impl Default for RtConfig {
@@ -35,6 +36,7 @@ pub struct PmuHead {
     pub config_request: Sender<InstructionIdx>,
     pub config_response: Receiver<PMUAndTargetConfig>,
     pub tail_config: Sender<(InstructionIdx, PortIdx)>,
+    pub token_config: Sender<(InstructionIdx, PortIdx)>,
     pub body_config: Sender<RtConfig>,
 }
 
@@ -48,9 +50,11 @@ impl Context for PmuHead {
                             println!("PMU HeadUnit: Getting instruction for instruction_id {:?}", instruction.0);
                             self.config_request.enqueue(&self.time, ChannelElement::new(self.time.tick(), instruction.0)).unwrap_or_else(|e| panic!("Failed to send InstructionIdx to config_request channel: {}", e));
                             let mut response = self.config_response.dequeue(&self.time).unwrap_or_else(|e| panic!("Failed to receive PMUAndTargetConfig from config_response channel {}", e)).data;
-                            let output_config = response.1.0.remove(&0u8).unwrap();
-                            assert!(response.1.0.is_empty(), "PMUAndTargetConfig should not contain any other ports than 0");
-                            self.tail_config.enqueue(&self.time, ChannelElement::new(self.time.tick(), output_config)).unwrap_or_else(|e| panic!("Failed to send tail configuration: {}", e));
+                            let data_output_config = response.1.0.remove(&0u8).unwrap();
+                            let token_output_config = response.1.0.remove(&1u8).unwrap();
+                            assert!(response.1.0.is_empty(), "PMUAndTargetConfig should not contain any other ports than 0, 1 if it only has two data-ins");
+                            self.tail_config.enqueue(&self.time, ChannelElement::new(self.time.tick(), data_output_config)).unwrap_or_else(|e| panic!("Failed to send tail configuration: {}", e));
+                            self.token_config.enqueue(&self.time, ChannelElement::new(self.time.tick(), token_output_config)).unwrap_or_else(|e| panic!("Failed to send token configuration: {}", e));
                             self.body_config.enqueue(&self.time, ChannelElement::new(self.time.tick(), response.0)).unwrap_or_else(|e| panic!("Failed to send body configuration: {}", e));
                         }
                         ChannelMessage::End | ChannelMessage::Data(_, _) => {
@@ -74,6 +78,7 @@ impl PmuHead {
         config_request: Sender<InstructionIdx>, 
         config_response: Receiver<PMUAndTargetConfig>,
         tail_config: Sender<(InstructionIdx, PortIdx)>,
+        token_config: Sender<(InstructionIdx, PortIdx)>,
         body_config: Sender<RtConfig>
     ) -> Self {
         let ph = PmuHead {
@@ -82,6 +87,7 @@ impl PmuHead {
             config_request,
             config_response,
             tail_config,
+            token_config,
             body_config,
             context_info: ContextInfo::default(),
         };
@@ -90,20 +96,73 @@ impl PmuHead {
         ph.config_request.attach_sender(&ph);
         ph.config_response.attach_receiver(&ph);
         ph.tail_config.attach_sender(&ph);
+        ph.token_config.attach_sender(&ph);
         ph.body_config.attach_sender(&ph);
         ph
     }
 }
 
 #[context_macro]
-pub struct OutputUnit {
+pub struct TokenOutputUnit {
+    pub token_in: Receiver<ChannelMessage>,
+    pub token_out: Sender<ChannelMessage>,
+    pub config_in: Receiver<(InstructionIdx, PortIdx)>,
+}
+
+impl Context for TokenOutputUnit {
+    fn run(&mut self) {
+        loop {
+            match self.config_in.dequeue(&self.time) {
+                Ok(ChannelElement { time: _time, data }) => {
+                    let prefix = ChannelMessage::Instruction(data);
+                    self.token_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), prefix)).unwrap();
+                    self.time.incr_cycles(1);
+                    loop {
+                        let data =  self.token_in.dequeue(&self.time).unwrap().data;
+                        match data {
+                            ChannelMessage::End => {
+                                self.token_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                                break;
+                            },
+                            _ => {
+                                self.token_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    break;
+                }
+            }
+            self.time.incr_cycles(1);
+        }       
+    }
+}
+
+impl TokenOutputUnit {
+    pub fn new(token_in: Receiver<ChannelMessage>, token_out: Sender<ChannelMessage>, config_in: Receiver<(InstructionIdx, PortIdx)>) -> Self {
+        let tou = TokenOutputUnit {
+            token_in,
+            token_out,
+            config_in,
+            context_info: ContextInfo::default(),
+        };
+        tou.token_in.attach_receiver(&tou);
+        tou.token_out.attach_sender(&tou);
+        tou.config_in.attach_receiver(&tou);
+        tou
+    }
+}
+
+#[context_macro]
+pub struct DataOutputUnit {
     pub data_in: Receiver<ChannelMessage>,
     pub data_out: Sender<ChannelMessage>,
     pub config_in: Receiver<(InstructionIdx, PortIdx)>,
     pub done_out: Sender<()>,
 }
 
-impl Context for OutputUnit {
+impl Context for DataOutputUnit {
     fn run(&mut self) {
         loop {
             match self.config_in.dequeue(&self.time) {
@@ -134,13 +193,13 @@ impl Context for OutputUnit {
     }
 }
 
-impl OutputUnit {
+impl DataOutputUnit {
     pub fn new(
         data_in: Receiver<ChannelMessage>, 
         data_out: Sender<ChannelMessage>, 
         config_in: Receiver<(InstructionIdx, PortIdx)>, 
         done_out: Sender<()>) -> Self {
-        let ou = OutputUnit {
+        let ou = DataOutputUnit {
             data_in,
             data_out,
             config_in,

@@ -115,9 +115,10 @@ pub fn construct_reconfigurable_fabric(
 
         let (pmu_tok_in_snd, pmu_tok_in_rcv) = dbg_channel![pgm.unbounded()];
         let (pmu_tok_out_snd, pmu_tok_out_rcv) = dbg_channel![pgm.unbounded()];
+        let (pmu_token_tail_snd, pmu_token_tail_rcv) = dbg_channel![pgm.unbounded()];
 
         data_from_unit_snd.push(vec![data_in_snd]);
-        data_from_unit_rcv.push(vec![data_in_rcv, pmu_tok_out_rcv]);
+        data_from_unit_rcv.push(vec![data_in_rcv, pmu_token_tail_rcv]);
         data_to_unit_snd.push(vec![data_out_snd, pmu_tok_in_snd]);
         data_to_unit_rcv.push(vec![data_out_rcv]);
 
@@ -129,6 +130,7 @@ pub fn construct_reconfigurable_fabric(
         let (pmu_head_snd, pmu_body_din_rcv) = dbg_channel![pgm.unbounded()];
         let (tail_config_snd, tail_config_rcv) = dbg_channel![pgm.unbounded()];
         let (body_config_snd, body_config_rcv) = dbg_channel![pgm.unbounded()];
+        let (pmu_tok_cfg_snd, pmu_tok_cfg_rcv) = dbg_channel![pgm.unbounded()];
         let (pmu_body_dout_snd, pmu_body_dout_rcv) = dbg_channel![pgm.unbounded()];
 
         let (done_snd_, done_rcv_) = dbg_channel![pgm.unbounded()];
@@ -143,6 +145,7 @@ pub fn construct_reconfigurable_fabric(
                     config_req_snd,
                     config_resp_rcv,
                     tail_config_snd,
+                    pmu_tok_cfg_snd,
                     body_config_snd,
                 );
                 println!("head id {:?}", head.id());
@@ -162,11 +165,17 @@ pub fn construct_reconfigurable_fabric(
         // TODO: change this here:
         pgm.add_child(ConsumerContext::new(body_config_rcv));
 
-        pgm.add_child(pmu::OutputUnit::new(
+        pgm.add_child(pmu::DataOutputUnit::new(
             pmu_body_dout_rcv,
             data_from_unit_snd.remove(1).remove(0), // Skip zero'th index which is for external inputs
             tail_config_rcv,
             done_snd_,
+        ));
+
+        pgm.add_child(pmu::TokenOutputUnit::new(
+            pmu_tok_out_rcv,
+            pmu_token_tail_snd,
+            pmu_tok_cfg_rcv
         ));
     });
 
@@ -187,7 +196,9 @@ pub fn construct_reconfigurable_fabric(
         pcu_done_rcv,
         pmu_done_rcv,
         inputs_finished_rcv,
-        all_done_snd
+        all_done_snd,
+        num_pcus,
+        num_pmus
     ));
 
     let ic_hw_config = reconfig_interconnect::HwConfig {

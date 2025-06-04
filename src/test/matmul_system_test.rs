@@ -1,8 +1,8 @@
 #[cfg(test)]
 pub mod test {
     use std::{collections::{HashMap, HashSet}, vec};
-    use dam::{simulation::ProgramBuilder, utility_contexts::{CheckerContext, ConsumerContext, GeneratorContext, PrinterContext}};
-    use crate::hwsim::{hwlib::{allocate_vpmus::create_vpmu_grid, instruction_table::{ComponentTarget, PCUAndTargetConfig, PMUAndTargetConfig}, pcu::{self, RtConfig}, pmu, ppmu::VPMURtConfig, reconfig_pcu::build_reconfig_pcu, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
+    use dam::{simulation::ProgramBuilder, utility_contexts::{CheckerContext, ConsumerContext, GeneratorContext}};
+    use crate::hwsim::{hwlib::{allocate_vpmus::create_vpmu_grid, instruction_table::{ComponentTarget, PCUAndTargetConfig, PMUAndTargetConfig}, pcu::{self}, pmu, ppmu::VPMURtConfig, reconfig_pcu::build_reconfig_pcu, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
     // ax+b, but bufferize and streamify a before sending it.
     #[test]
@@ -74,6 +74,7 @@ pub mod test {
                     rank: 1,
                     transpose: false,
                     permute: vec![],
+                    debug_id: 0, // PMU debug ID
                 },
                 ComponentTarget(HashMap::from([
                     (0, (0, 0)), // PCU 0, Target 0
@@ -159,6 +160,7 @@ pub mod test {
             ],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: 0,
         };
 
         let (ax_config_request_snd, ax_config_request_rcv) = pgm.unbounded();
@@ -204,6 +206,7 @@ pub mod test {
             ],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]),
+            debug_id: 1,
         };
 
         let (config_req_snd, config_req_rcv) = pgm.unbounded();

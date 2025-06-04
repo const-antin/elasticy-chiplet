@@ -25,7 +25,7 @@ use super::{hwlib::{instruction_table::{InstructionIdx, PortIdx}, pmu_utils}, ty
 
 // Return type:
 // (a) ProgramBuilder with the lowered program
-// (b) Map of input stream IDs to (InstructionIdx, PortIdx). The (InsturctionIdx, PortIdx) has to be prefixed to the inputs so they are routed correctly.
+// (b) Map of input stream IDs to (InstructionIdx, PortIdx). The (InstructionIdx, PortIdx) has to be prefixed to the inputs so they are routed correctly.
 // (c) Input Ports
 // (d) Map of output stream IDs to (Receiver<ChannelMessage>). These are the outputs. Keep in mind that the first output is
 //     a instruction, and then the golden data arrives afterwards. 
@@ -69,6 +69,8 @@ pub fn run_all_passes<'a>(
         }
     }
     let (hw_config, instruction_table, input_stream_map, output_stream_map) = Lowered::new(&nodes, tile_size);
+
+    println!("Instruction Table: {:#?}", instruction_table);
 
     let num_pcus = instruction_table.total_pcus;
     let num_pmus = instruction_table.total_pmus;

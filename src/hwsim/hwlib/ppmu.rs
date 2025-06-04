@@ -415,7 +415,7 @@ impl VPMU {
                         route_message!(self, ChannelMessage::End, self.rt_data.data_output_to_pcu[i], 1, true);
                     }
             
-            ChannelMessage::Instruction(_) => todo!("Implement reconfigurability on a PMU basis."),
+            ChannelMessage::Instruction(_) => {} // Just drop it
         }
     }
 
@@ -892,7 +892,7 @@ impl VPMU {
                                                 route_message!(self, ChannelMessage::End, self.rt_data.token_output[i].as_ref().unwrap(), 1, true);
                                                 self.ppmu.rt_data.data_idling_to_store = false;
                                             },
-                        ChannelMessage::Instruction(_) => todo!("Implement reconfigurability on a PMU basis."),
+                        ChannelMessage::Instruction(_) => {} // just drop it,
                     }
                 }
             }
@@ -933,7 +933,7 @@ impl VPMU {
     }
 
     fn store_tile(&mut self, val: Storage, idx: usize) -> bool {
-        println!("Storing {:?} at pmu {}, {}", val, self.x, self.y);
+        // println!("Storing {:?} at pmu {}, {}", val, self.x, self.y);
         if self.store_to_dram {
             self.store_tile_off_chip(val, idx);
             true
