@@ -59,6 +59,11 @@ impl Context for PmuHead {
                         }
                         ChannelMessage::End | ChannelMessage::Data(_, _) => {
                             self.data_output.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                        }, 
+                        ChannelMessage::StopSim => {
+                            self.data_output.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                            println!("PMU HeadUnit: Received StopSim, exiting.");
+                            return;
                         }
                     }
                 }
@@ -124,9 +129,14 @@ impl Context for TokenOutputUnit {
                                 self.token_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                                 break;
                             },
-                            _ => {
+                            ChannelMessage::Data(_, _) | ChannelMessage::Instruction(_) => {
                                 self.token_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                             }
+                            ChannelMessage::StopSim => {
+                                self.token_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                                println!("TokenOutputUnit: Received StopSim, exiting.");
+                                return;
+                            },
                         }
                     }
                 }
@@ -178,9 +188,14 @@ impl Context for DataOutputUnit {
                                 self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                                 break;
                             },
-                            _ => {
+                            ChannelMessage::Data(_, _) | ChannelMessage::Instruction(_) => {
                                 self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                             }
+                            ChannelMessage::StopSim => {
+                                self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
+                                println!("DataOutputUnit: Received StopSim, exiting.");
+                                return;
+                            },
                         }
                     }
                 }

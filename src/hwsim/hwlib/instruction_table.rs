@@ -74,14 +74,19 @@ macro_rules! free_component_fn {
                 );
             }
 
-            if let Some(_comp) = self.$alloc_map.remove(&instruction) {
+            // Remove the entry with the given value (component index) instead of the key (instruction)
+            let to_remove = self.$alloc_map.iter()
+                .find_map(|(k, &v)| if v == instruction as usize - 1 { Some(*k) } else { None });
+
+            if let Some(key) = to_remove {
+                self.$alloc_map.remove(&key);
                 // Successfully removed
             } else {
                 panic!(
                     "Failed to free {} behind instruction {}. It's not allocated! Allocated are {:?}",
                     $component_type,
                     instruction,
-                    self.$alloc_map.keys().collect::<Vec<_>>()
+                    self.$alloc_map.iter().collect::<Vec<(_, _)>>()
                 );
             }
         }
@@ -425,6 +430,7 @@ impl Context for InstructionContext {
                 if !self.table.pcu_allocation.is_empty() || !self.table.pmu_allocation.is_empty() {
                     log!(logger, "Warning: Instruction Context finished but not all PEs are deallocated: {:?}, {:?}", self.table.pcu_allocation, self.table.pmu_allocation);
                 }
+                log!(logger, "Instruction Context finished at: {:?}", self.time.tick());
                 return;
             } else {
                 // log!(logger, "{}, {}, {}", self.config_requests.len(), self.address_request.len(), self.deallocate.len());
@@ -441,11 +447,11 @@ impl Context for InstructionContext {
             }
 
             if inputs_finished && self.table.pcu_allocation.is_empty() && self.table.pmu_allocation.is_empty() {
-                log!(logger, "All PCUs deallocated at: {:?}", self.time.tick());
+                log!(logger, "All compute deallocated at: {:?}", self.time.tick());
                 self.all_done.enqueue(&self.time, ChannelElement::new(self.time.tick(), ())).unwrap();
                 return;
             }
-        
+            
             self.time.incr_cycles(1);
         }
     }

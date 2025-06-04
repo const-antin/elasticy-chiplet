@@ -112,6 +112,13 @@ impl Context for ReconfigurableInterconnect {
                                 log!(logger, "Routing data_in: {:?} to Output[{}][{}]", data_in, assignment.0, assignment.1);
                                 self.rt_data.data_outputs[assignment.0][assignment.1 as usize].enqueue(&self.time, data_in).unwrap();
                             },
+                            ChannelMessage::StopSim => {
+                                log!(logger, "Received StopSim signal, closing all channels.");
+                                self.rt_data.data_outputs.iter().flatten().for_each(|o| {
+                                    o.enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::StopSim)).unwrap();
+                                });
+                                return;
+                            },
                         }
                     },
                     dam::channel::PeekResult::Nothing(time) => {
@@ -138,6 +145,9 @@ impl Context for ReconfigurableInterconnect {
                 dam::channel::PeekResult::Something(t) => {
                     if t.time <= self.time.tick() {
                         self.rt_data.end_simulation_rcv.dequeue(&self.time).unwrap();
+                        self.rt_data.data_outputs.iter().flatten().for_each(|o| {
+                            o.enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::StopSim)).unwrap();
+                        });
                         log!(logger, "End simulation signal received.");
                         return;
                     }

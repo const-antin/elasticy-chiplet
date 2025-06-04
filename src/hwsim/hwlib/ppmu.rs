@@ -416,6 +416,10 @@ impl VPMU {
                     }
             
             ChannelMessage::Instruction(_) => {} // Just drop it
+            ChannelMessage::StopSim => {
+                        println!("Stopping simulation at pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());
+                        return;
+            }
         }
     }
 
@@ -869,7 +873,7 @@ impl VPMU {
         ret
     }
 
-    fn try_store_from_pcu(&mut self) -> bool {
+    fn try_store_from_pcu(&mut self) -> Result<bool, ()> {
         // INCOMING DATA FROM PCU
         let mut ret = false;
         for (i, r) in self.rt_data.data_input_from_pcu.iter().enumerate() { 
@@ -884,20 +888,21 @@ impl VPMU {
                     let d_in = d_in.data;
                     match d_in {
                         ChannelMessage::Data(d, stop) => {
-                                                self.ppmu.rt_data.read_in_data = Storage { data: d, stop_token: stop };
-                                                self.ppmu.rt_data.read_in_data_from_pcu_index = i;
-                                                self.ppmu.rt_data.data_idling_to_store = true;
-                                            },
+                            self.ppmu.rt_data.read_in_data = Storage { data: d, stop_token: stop };
+                            self.ppmu.rt_data.read_in_data_from_pcu_index = i;
+                            self.ppmu.rt_data.data_idling_to_store = true;
+                        },
                         ChannelMessage::End => {
-                                                route_message!(self, ChannelMessage::End, self.rt_data.token_output[i].as_ref().unwrap(), 1, true);
-                                                self.ppmu.rt_data.data_idling_to_store = false;
-                                            },
-                        ChannelMessage::Instruction(_) => {} // just drop it,
+                            route_message!(self, ChannelMessage::End, self.rt_data.token_output[i].as_ref().unwrap(), 1, true);
+                            self.ppmu.rt_data.data_idling_to_store = false;
+                        },
+                        ChannelMessage::Instruction(_) => {}, // just drop it,
+                        ChannelMessage::StopSim => {return Err(())}
                     }
                 }
             }
         }
-        ret
+        Ok(ret)
     }
 
     fn update_highest_stoptoken(&mut self, rank: usize, idx: usize) {
@@ -1050,7 +1055,13 @@ impl Context for VPMU {
             _did_work |= self.try_deallocate();
             _did_work |= self.try_free_space_response();
             _did_work |= self.try_free_space_request();
-            _did_work |= self.try_store_from_pcu();
+            let res_store = self.try_store_from_pcu();
+            if res_store.is_err() {
+                println!("Received StopSim in VPMU, exiting.");
+                return;
+            } else {
+                _did_work |= res_store.unwrap();
+            }
             _did_work |= self.try_store_queued();
             _did_work |= self.try_load();
             

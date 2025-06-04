@@ -462,6 +462,9 @@ impl StageCompute {
                 },
                 ChannelMessage::Instruction(_) => {
                     panic!("Flatten: Unexpected instruction in input channel.");
+                }, 
+                ChannelMessage::StopSim => {
+                    return;
                 }
             }
             self.time.incr_cycles(1);
@@ -496,6 +499,9 @@ impl StageCompute {
                 }
                 ChannelMessage::Instruction(_) => {
                     panic!("Flatmap: Unexpected instruction in input channel.");
+                }
+                ChannelMessage::StopSim => {
+                    return;
                 }
             }
             self.time.incr_cycles(1);
@@ -572,6 +578,9 @@ impl StageCompute {
                 },
                 ChannelMessage::Instruction(_) => {
                     panic!("Map: Unexpected instruction in input channel.");
+                }, 
+                ChannelMessage::StopSim => {
+                    return;
                 }
             }
             self.time.incr_cycles(1);
@@ -644,6 +653,9 @@ impl StageCompute {
                     },
                     ChannelMessage::Instruction(_) => {
                         panic!("RepeatRef : Unexpected instruction in ref stream.");
+                    }, 
+                    ChannelMessage::StopSim => {
+                        return;
                     }
                 }
             }
@@ -679,6 +691,9 @@ impl StageCompute {
                 }
                 ChannelMessage::Instruction(_) => {
                     panic!("Repeat: Unexpected instruction in input channel.");
+                }, 
+                ChannelMessage::StopSim => {
+                    return;
                 }
             }
             self.time.incr_cycles(1);
@@ -705,6 +720,9 @@ impl StageCompute {
                 },
                 ChannelMessage::Instruction(_) => {
                     panic!("Reshape: Unexpected instruction in input channel.");
+                }, 
+                ChannelMessage::StopSim => {
+                    return;
                 }
             }
             self.time.incr_cycles(1);
@@ -748,6 +766,9 @@ impl StageCompute {
                 },
                 ChannelMessage::Instruction(_) => {
                     panic!("Parallelize: Unexpected instruction in input channel.");
+                }, 
+                ChannelMessage::StopSim => {
+                    return;
                 }
             }
             self.time.incr_cycles(1);
@@ -779,6 +800,9 @@ impl StageCompute {
                 },
                 ChannelMessage::Instruction(_) => {
                     panic!("Partition: Unexpected instruction in select channel.");
+                }, 
+                ChannelMessage::StopSim => {
+                    return;
                 }
             }
             self.time.incr_cycles(1);
@@ -799,7 +823,6 @@ impl StageCompute {
                 ChannelMessage::Data(_, st_rank) => {
                     // TODO: This might actually be worth double-checking with GINAs implementation that has concatinated stop tokens.
                     let send = cur_in.with_updated_rank(st_rank + 1);
-
                     self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), send)).unwrap_or_else(|e| panic!("Promote: Failed to enqueue on output {output} because {e}."));    
                 }
                 ChannelMessage::End => {
@@ -809,6 +832,9 @@ impl StageCompute {
                 },
                 ChannelMessage::Instruction(_) => {
                     panic!("Promote: Unexpected instruction in input channel.");
+                }, 
+                ChannelMessage::StopSim => {
+                    return;
                 }
             }
             self.time.incr_cycles(1);
@@ -871,6 +897,9 @@ impl StageCompute {
                 },
                 ChannelMessage::Instruction(_) => {
                     panic!("Scan: Unexpected instruction in input channel.");
+                }, 
+                ChannelMessage::StopSim => {
+                    return;
                 }
             }
             self.time.incr_cycles(1);

@@ -13,7 +13,8 @@ pub enum Data {
 pub enum ChannelMessage {
     Data(Data, usize), // Latter is the stop token. Its zero when no dimension ends.
     Instruction((u16, u8)), // (instruction idx, port)
-    End
+    End,
+    StopSim, // Just a signal to stop the simulation. Not necessarily in actual hardware.
 }
 
 impl ChannelMessage {
@@ -36,6 +37,7 @@ impl ChannelMessage {
             ChannelMessage::Data(data, _) => ChannelMessage::Data(data.clone(), new_rank),
             ChannelMessage::End => ChannelMessage::End,
             ChannelMessage::Instruction(_) => self.clone(),
+            ChannelMessage::StopSim => ChannelMessage::StopSim,
         }
     }
 
