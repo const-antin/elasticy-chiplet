@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, simulation::ProgramBuilder, structures::ContextInfo, types::DAMType};
+use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, simulation::ProgramBuilder, structures::ContextInfo, types::DAMType, utility_contexts::ConsumerContext};
 use itertools::Itertools;
 
 use crate::hwsim::{scalar::Scalar, types::{self, ChannelMessage, Data, Tile}};
@@ -136,6 +136,7 @@ impl Context for HeadConfigUnit {
                     match data.data {
                         ChannelMessage::Instruction(i) => {
                             /* OBTAIN CONFIGURATION FROM INSTRUCTION */
+                            println!("PCU HeadConfigUnit: Getting instruction for instruction_id {:?}", i.0);
                             self.config_request.enqueue(&self.time, ChannelElement::new(self.time.tick(), i.0)).unwrap();
                             let response = self.config_response.dequeue(&self.time).unwrap();
                             let config = response.data;
@@ -1152,8 +1153,15 @@ pub fn build_reconfig_pcu<'a>(
     // address_request: Sender<InstructionIdx>,
     // address_response: Receiver<ComponentIdx>,
 ) -> () {
-    assert!(data_inputs.len() == hw_config.num_vector_input_ports);
-    assert!(data_outputs.len() == hw_config.num_vector_outputs);
+    println!(
+        "hw_config: {:?}, data_inputs.len(): {}, data_outputs.len(): {}",
+        hw_config,
+        data_inputs.len(),
+        data_outputs.len()
+    );
+
+    assert_eq!(data_inputs.len(), hw_config.num_vector_input_ports);
+    assert_eq!(data_outputs.len(), hw_config.num_vector_outputs);
     
     // let mut config_dequeue_from_head_snd: Vec<Sender<ChannelMessage>> = vec![];
     // let mut config_dequeue_from_head_rcv: Vec<Receiver<ChannelMessage>> = vec![];
@@ -1266,12 +1274,16 @@ pub fn build_reconfig_pcu<'a>(
     );
     pgm.add_child(done_collector);
 
+    // Since we can have more registers than outputs: 
+    stage_to_stage_rcv.into_iter().flatten().for_each(|rcv| {
+        pgm.add_child(ConsumerContext::new(rcv));
+    });
+    
     assert!(config_to_compute_rcv.is_empty());
     assert!(config_to_stage_inputs_rcv.iter().all(|v| v.is_empty()));
     assert!(config_to_stage_outputs_rcv.iter().all(|v| v.is_empty()));
     assert!(config_to_pcu_outputs_rcv.is_empty());
     assert!(stage_to_stage_snd.iter().all(|v| v.is_empty()));
-    assert!(stage_to_stage_rcv.iter().all(|v| v.is_empty()));
     assert!(stage_head_to_compute_snd.iter().all(|v| v.is_empty()));
     assert!(stage_head_to_compute_rcv.iter().all(|v| v.is_empty()));
     assert!(stage_compute_to_tail_snd.iter().all(|v| v.is_empty()));

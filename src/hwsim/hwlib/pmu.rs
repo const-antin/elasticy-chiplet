@@ -21,6 +21,13 @@ impl StaticallySized for RtConfig {
     const SIZE: usize = std::mem::size_of::<RtConfig>();
 }
 
+pub struct HwConfig {
+    pub num_data_inputs: usize,
+    pub num_data_outputs: usize,
+    pub num_token_inputs: usize,
+    pub num_token_outputs: usize,
+}
+
 #[context_macro]
 pub struct PmuHead {
     pub data_input: Receiver<ChannelMessage>,
@@ -38,6 +45,7 @@ impl Context for PmuHead {
                 Ok(ChannelElement { time: _time, data }) => {
                     match data {
                         ChannelMessage::Instruction(instruction) => {
+                            println!("PMU HeadUnit: Getting instruction for instruction_id {:?}", instruction.0);
                             self.config_request.enqueue(&self.time, ChannelElement::new(self.time.tick(), instruction.0)).unwrap_or_else(|e| panic!("Failed to send InstructionIdx to config_request channel: {}", e));
                             let mut response = self.config_response.dequeue(&self.time).unwrap_or_else(|e| panic!("Failed to receive PMUAndTargetConfig from config_response channel {}", e)).data;
                             let output_config = response.1.0.remove(&0u8).unwrap();

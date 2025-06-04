@@ -98,6 +98,12 @@ impl InstructionTable {
         idx
     }
 
+    pub fn add_pmu_instruction(&mut self, instruction: pmu::RtConfig) -> InstructionIdx {
+        let idx = self.instruction_table.len() as u16 + 1;
+        self.instruction_table.push(Either::Right(instruction));
+        idx
+    }
+
     pub fn add_instruction_output(&mut self, instruction: InstructionIdx, output_port_idx: PortIdx, output: (InstructionIdx, PortIdx)) {
         self.next_instruction
             .entry(instruction)
@@ -112,8 +118,11 @@ impl InstructionTable {
         }
 
         PCUAndTargetConfig(
-            self.instruction_table.get(instruction as usize - 1).unwrap().as_ref().left().cloned().unwrap(), 
-            ComponentTarget(self.next_instruction.get(&instruction).cloned().unwrap()))
+            self.instruction_table.get(instruction as usize - 1).unwrap_or_else(
+                || panic!("PCU Instruction {} not found in the table {:#?}", instruction, self.instruction_table)
+            ).as_ref().left().cloned().unwrap_or_else(|| panic!("Instruction {} {:?} is a PMU instruction but requested by PCU, Instruction Table: {:#?}", instruction, self.instruction_table[instruction as usize - 1], self.instruction_table)),
+            ComponentTarget(self.next_instruction.get(&instruction).cloned().unwrap())
+        )
     }
 
     pub fn get_pmu_config(&self, instruction: InstructionIdx) -> PMUAndTargetConfig {
@@ -122,8 +131,11 @@ impl InstructionTable {
         }
 
         PMUAndTargetConfig(
-            self.instruction_table.get(instruction as usize - 1).unwrap().as_ref().right().cloned().unwrap(), 
-            ComponentTarget(self.next_instruction.get(&instruction).cloned().unwrap()))
+            self.instruction_table.get(instruction as usize - 1).unwrap_or_else(
+                || panic!("PMU Instruction {} not found in the table {:#?}", instruction, self.instruction_table)
+            ).as_ref().right().cloned().unwrap_or_else(|| panic!("Instruction {} {:?} is a PCU instruction but requested by PMU, Instruction Table: {:#?}", instruction, self.instruction_table[instruction as usize - 1], self.instruction_table)),
+            ComponentTarget(self.next_instruction.get(&instruction).cloned().unwrap())
+        )
     }
 
     pub fn get_alloc_component(&mut self, instruction: InstructionIdx) -> Option<ComponentIdx> {
@@ -134,26 +146,30 @@ impl InstructionTable {
         let instruction_type = self.instruction_table.get(instruction as usize - 1);
         match instruction_type {
             Some(Either::Left(_pcu_config)) => {
-                self.pcu_allocation.get(&instruction).cloned().or_else(|| {
-                let free = (1..=self.total_pcus).find(|i| !self.pcu_allocation.values().any(|&v| v == *i));
-                if let Some(i) = free {
-                self.pcu_allocation.insert(instruction, i);
-                Some(i)
-            } else {
-                None
-            }
-            })
-            }
-            Some(Either::Right(_pmu_config)) => {
-                self.pmu_allocation.get(&instruction).cloned().or_else(|| {
-                let free = (1..=self.total_pmus).find(|i| !self.pmu_allocation.values().any(|&v| v == *i));
-                if let Some(i) = free {
-                    self.pmu_allocation.insert(instruction, i);
+                let ret = self.pcu_allocation.get(&instruction).cloned().or_else(|| {
+                    let free = (1..=self.total_pcus).find(|i| !self.pcu_allocation.values().any(|&v| v == *i));
+                    if let Some(i) = free {
+                    self.pcu_allocation.insert(instruction, i);
                     Some(i)
                 } else {
                     None
                 }
-            })    
+                });
+                println!("PCU allocation for instruction {}: {:?}", instruction, ret);
+                ret
+            }
+            Some(Either::Right(_pmu_config)) => {
+                let ret = self.pmu_allocation.get(&instruction).cloned().or_else(|| {
+                    let free = (1..=self.total_pmus).find(|i| !self.pmu_allocation.values().any(|&v| v == *i));
+                    if let Some(i) = free {
+                        self.pmu_allocation.insert(instruction, i);
+                        Some(i)
+                    } else {
+                        None
+                    }
+                });
+                println!("PMU allocation for instruction {}: {:?}", instruction, ret);
+                ret
             }
             None => {
                 panic!("Instruction {} not found in the table", instruction);
@@ -254,6 +270,10 @@ impl InstructionContext {
             input.attach_receiver(&i_ctx);
         });
 
+        i_ctx.deallocate_pmu.iter().for_each(|input| {
+            input.attach_receiver(&i_ctx);
+        });
+
         i_ctx.pmu_config_requests.iter().for_each(|input| {
             input.attach_receiver(&i_ctx);
         });
@@ -335,9 +355,9 @@ impl Context for InstructionContext {
                         // log!(logger, "Address request: {:?}", address_request.peek());
                         if channel_element.time <= self.time.tick() {
                             let instruction = channel_element.data;
-                            let pcu = self.table.get_alloc_component(instruction);
-                            if let Some(pcu) = pcu {
-                                address_response.enqueue(&self.time, ChannelElement::new(self.time.tick(), pcu)).unwrap();
+                            let cu = self.table.get_alloc_component(instruction);
+                            if let Some(cu) = cu {
+                                address_response.enqueue(&self.time, ChannelElement::new(self.time.tick(), cu)).unwrap();
                             } else {
                                 panic!("No free PCU available for instruction: {}", instruction);
                             }

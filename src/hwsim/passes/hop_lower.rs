@@ -4,29 +4,24 @@ use core::panic;
 use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
-use dam::simulation::ProgramBuilder;
 use crate::hwsim::graph::function::{BaseOp, Operation, Value, ValueType};
 use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
 
-use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
 use crate::hwsim::hwlib::instruction_table::{InstructionIdx, InstructionTable, PortIdx};
-use crate::hwsim::hwlib::pmu_utils::config::PMU_N;
-use crate::hwsim::hwlib::{pcu, stage};
+use crate::hwsim::hwlib::{pcu, pmu, stage};
 use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
 use crate::hwsim::types::Tile;
 
-use super::super::hwlib::ppmu::VPMU;
-
-pub struct Instruction {
+pub struct PCUInstruction {
     pub hw_pcu: pcu::HwConfig,
     pub rt_pcu: pcu::RtConfig,
     pub input_channels: Vec<ChannelID>,
     pub output_channels: Vec<ChannelID>
 }
 
-impl Instruction {
+impl PCUInstruction {
     pub fn new(hw_pcu: pcu::HwConfig, rt_pcu: pcu::RtConfig, input_channels: Vec<ChannelID>, output_channels: Vec<ChannelID>) -> Self {
         Self {
             hw_pcu,
@@ -37,10 +32,39 @@ impl Instruction {
     }
 }
 
+pub struct PMUInstruction {
+    pub hw_pmu: pmu::HwConfig,
+    pub rt_pmu: pmu::RtConfig,
+    pub data_input_channels: Vec<ChannelID>,
+    pub data_output_channels: Vec<ChannelID>,
+    pub token_input_channels: Vec<ChannelID>,
+    pub token_output_channels: Vec<ChannelID>
+}
+
+impl PMUInstruction {
+    pub fn new(
+        hw_pmu: pmu::HwConfig,
+        rt_pmu: pmu::RtConfig,
+        data_input_channels: Vec<ChannelID>,
+        data_output_channels: Vec<ChannelID>,
+        token_input_channels: Vec<ChannelID>,
+        token_output_channels: Vec<ChannelID>,
+    ) -> Self {
+        Self {
+            hw_pmu,
+            rt_pmu,
+            data_input_channels,
+            data_output_channels,
+            token_input_channels,
+            token_output_channels,
+        }
+    }
+}
+
 pub struct Lowered {
-    pub instructions: Vec<Instruction>,
+    pub pcu_instructions: Vec<PCUInstruction>,
+    pub pmu_instructions: Vec<PMUInstruction>,
     pub tile_size: usize,
-    pub pmus: Vec<VPMU>,
     pub buf_ctr: usize
 }
 
@@ -141,8 +165,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0]),
         };
     
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 accum.inputs.clone(),
@@ -151,10 +175,28 @@ impl NodeVisitor for Lowered {
         )
     }
         
-    fn visit_bufferize(&mut self, _node: &Bufferize) {
+    fn visit_bufferize(&mut self, node: &Bufferize) {
+        self.pmu_instructions.push(PMUInstruction { 
+            hw_pmu: pmu::HwConfig {
+                num_data_inputs: node.data_inputs.len(),
+                num_data_outputs: node.data_outputs.len(),
+                num_token_inputs: node.token_requests.len(),
+                num_token_outputs: node.token_outputs.len(),
+            }, 
+            rt_pmu: pmu::RtConfig {
+                rank: node.rank,
+                transpose: false, // TODO
+                permute: Vec::new(), // TODO
+            }, 
+            data_input_channels: node.data_inputs.clone(),
+            data_output_channels: node.data_outputs.clone(),
+            token_input_channels: node.token_requests.clone(),
+            token_output_channels: node.token_outputs.clone()
+            });
+        println!("Visit_bufferize worked!")
         // TODO: This is sub-optimal
-        let _pmu = &mut self.pmus[self.buf_ctr];
-        self.buf_ctr += 1;
+        // let _pmu = &mut self.pmus[self.buf_ctr];
+        // self.buf_ctr += 1;
 
         // pmu.rt_data.data_input_from_pcu = node.data_inputs.iter().map(|i| self.receivers.remove(i).unwrap()).collect::<Vec<_>>();
         // pmu.rt_data.data_output_to_pcu = node.data_outputs.iter().map(|o| self.senders.remove(o).unwrap()).collect::<Vec<_>>();
@@ -187,8 +229,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 node.inputs.clone(),
@@ -221,8 +263,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0, 1])
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.inputs[0]],
@@ -251,8 +293,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.fn_rcv],
@@ -284,8 +326,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.input],
@@ -366,11 +408,11 @@ impl NodeVisitor for Lowered {
                 Operation::Negate(base_op) => handle_op!([base_op], ALUOp::NEGATE_I32, ALUOp::NEGATE_FP32, target),
                 Operation::Sin(base_op) => handle_op!([base_op], ALUOp::SIN_I32, ALUOp::SIN_FP32, target),
                 Operation::Cos(base_op) => handle_op!([base_op], ALUOp::COS_I32, ALUOp::COS_FP32, target),
+                Operation::Matmul(base_op, base_op1) => handle_op!([base_op1, base_op], ALUOp::MATMUL_I32, ALUOp::MATMUL_FP32, target),
                 Operation::Modulo(base_op, base_op1) => handle_op!([base_op1, base_op], ALUOp::MODULO_I32, ALUOp::MODULO_FP32, target),
-
                 Operation::RepeatStatic(_) | Operation::ExpandStatic(_, _) | Operation::Permute(_, _) => {
-                    panic!("These nodes should not exist anymore at this point")
-                },
+                                panic!("These nodes should not exist anymore at this point")
+                            },
             }
         }).collect::<Vec<_>>();
 
@@ -406,8 +448,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 node.inputs.clone(),
@@ -444,8 +486,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: (0..node.par_factor).collect::<HashSet<_>>(),
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.input],
@@ -473,8 +515,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.input],
@@ -507,8 +549,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0])
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.input, node.count],
@@ -534,8 +576,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: vec![0].into_iter().collect()
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.input, node.count],
@@ -561,8 +603,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.input],
@@ -596,8 +638,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.input],
@@ -641,8 +683,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: HashSet::from([0]),
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.input],
@@ -675,8 +717,8 @@ impl NodeVisitor for Lowered {
             enqueue_to_outputs: (0..node.outputs.len()).collect(),
         };
 
-        self.instructions.push(
-            Instruction::new(
+        self.pcu_instructions.push(
+            PCUInstruction::new(
                 hw_config.clone(),
                 rt_config.clone(),
                 vec![node.input],
@@ -719,22 +761,17 @@ pub fn get_generic_pcu_config(
 impl<'a> Lowered {
     pub fn new(
         nodes: &Vec<Box<dyn Node>>, 
-        mut pgm: ProgramBuilder<'a>, 
         tile_size: usize) -> 
-        (ProgramBuilder<'a>, pcu::HwConfig, InstructionTable, HashMap<EdgeID, (InstructionIdx, PortIdx)>, HashMap<PortIdx, EdgeID>) {
+        (pcu::HwConfig, InstructionTable, HashMap<EdgeID, (InstructionIdx, PortIdx)>, HashMap<PortIdx, EdgeID>) {
         let all_inputs = nodes.iter().flat_map(|n| n.get_inputs()).collect::<Vec<_>>();
         let all_outputs = nodes.iter().flat_map(|n| n.get_outputs()).collect::<Vec<_>>();
 
         let actual_inputs: Vec<EdgeID> = all_inputs.iter().cloned().filter(|i| !all_outputs.contains(i)).collect::<Vec<_>>();
         let actual_outputs: Vec<EdgeID> = all_outputs.into_iter().filter(|o| !all_inputs.contains(o)).collect::<Vec<_>>();
 
-        // Construct all channels.
-        let vpmu_grid = create_vpmu_grid(PMU_N, &mut pgm); 
-        let pmus = vpmu_grid.into_iter().flatten().flatten().collect::<Vec<_>>();
-
         // Use internal channels to instantiate the nodes
         let mut lowered = Lowered {
-            pmus, tile_size, buf_ctr: 0, instructions: Vec::new()
+            tile_size, buf_ctr: 0, pcu_instructions: Vec::new(), pmu_instructions: Vec::new()
         };
         
         nodes.iter().for_each(|n| {
@@ -742,23 +779,40 @@ impl<'a> Lowered {
         });
 
         let instruction_table_and_io = lowered.build_instruction_table_and_io(actual_inputs, actual_outputs);
-        let pcu_config = get_generic_pcu_config(lowered.instructions.iter().map(|i| &i.hw_pcu).collect::<Vec<_>>());
+        let pcu_config = get_generic_pcu_config(lowered.pcu_instructions.iter().map(|i| &i.hw_pcu).collect::<Vec<_>>());
 
-        (pgm, pcu_config, instruction_table_and_io.0, instruction_table_and_io.1, instruction_table_and_io.2)
+        (pcu_config, instruction_table_and_io.0, instruction_table_and_io.1, instruction_table_and_io.2)
     }
 
     fn build_instruction_table_and_io(&self, actual_inputs: Vec<EdgeID>, actual_outputs: Vec<EdgeID>) -> (InstructionTable, HashMap<EdgeID, (InstructionIdx, PortIdx)>, HashMap<PortIdx, EdgeID>) {
-        let mut instruction_table = InstructionTable::new(self.instructions.len(), self.instructions.len());
+        let mut instruction_table = InstructionTable::new(self.pcu_instructions.len(), self.pmu_instructions.len());
 
         let mut input_to_instruction = HashMap::new();
         let mut output_to_instruction = HashMap::new();
 
-        let _instruction_idx_to_instruction = self.instructions.iter().map(|inst| {
+        let _instruction_idx_to_instruction_pcu = self.pcu_instructions.iter().map(|inst| {
             let instruction_idx = instruction_table.add_pcu_instruction(inst.rt_pcu.clone());
             inst.input_channels.iter().enumerate().for_each(|(idx, channel)| {
                 input_to_instruction.insert(channel, (instruction_idx, idx));
             });
             inst.output_channels.iter().enumerate().for_each(|(idx, channel)| {
+                output_to_instruction.insert(channel, (instruction_idx, idx));
+            });
+            (instruction_idx, inst)
+        }).collect::<HashMap<_, _>>();
+
+        let _instruction_idx_to_instruction_pmu = self.pmu_instructions.iter().map(|inst| {
+            let instruction_idx = instruction_table.add_pmu_instruction(inst.rt_pmu.clone());
+            inst.data_input_channels.iter().enumerate().for_each(|(idx, channel)| {
+                input_to_instruction.insert(channel, (instruction_idx, idx));
+            });
+            inst.token_input_channels.iter().enumerate().for_each(|(idx, channel)| {
+                input_to_instruction.insert(channel, (instruction_idx, idx));
+            });
+            inst.data_output_channels.iter().enumerate().for_each(|(idx, channel)| {
+                output_to_instruction.insert(channel, (instruction_idx, idx));
+            });
+            inst.token_output_channels.iter().enumerate().for_each(|(idx, channel)| {
                 output_to_instruction.insert(channel, (instruction_idx, idx));
             });
             (instruction_idx, inst)
