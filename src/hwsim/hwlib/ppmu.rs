@@ -3,6 +3,7 @@
 // TODO: Something about finding neighboring free space isn't working
 
 // TODO: Off chip memory with ramulator
+// TODO: Off chip needs to be working
 
 // TODO: Emit reference before instead of after if not permutting -> memory becomes a fifo
 
@@ -33,6 +34,19 @@ use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RtConfig {
+    pub rank: usize,
+    pub transpose: bool,
+    pub permute: Vec<usize>,
+}
+
+impl DAMType for RtConfig {
+    fn dam_size(&self) -> usize {
+        std::mem::size_of_val(&self.rank) + std::mem::size_of_val(&self.transpose) + std::mem::size_of_val(&self.permute)
+    }
+}
 
 #[derive(PartialEq, Debug, Clone)]
 pub enum MessageType {
@@ -134,6 +148,8 @@ pub struct VPMURtData {
     pub storage_locations: Vec<Vec<(usize, usize, i32)>>, // live as they are being loaded in, not necessary but convenient
     pub loc_in_frame: usize,
     pub current_permute_index: usize, 
+
+    pub receive_config: Option<Receiver<RtConfig>>,
 }
 
 #[context_macro]
@@ -206,7 +222,8 @@ impl VPMU {
         token_output: Vec<Sender<ChannelMessage>>, 
         token_input: Vec<Receiver<ChannelMessage>>, 
         data_output_to_pcu: Vec<Sender<ChannelMessage>>,
-        rt_config: VPMURtConfig
+        rt_config: VPMURtConfig,
+        receive_config: Option<Receiver<RtConfig>>,
     
         ) -> VPMU {
         assert!(data_output_to_pcu.len() <= PMU_DATA_OUTPUT_PORTS);
@@ -221,6 +238,7 @@ impl VPMU {
             data_output_to_pcu,
             loc_in_frame: 0,
             current_permute_index: 0,
+            receive_config,
         };
 
         let ppmu = PPMU {
@@ -411,7 +429,7 @@ impl VPMU {
             ChannelMessage::End => {
                 self.token_input_end[i] = true;
                 if self.token_input_end.iter().all(|x| *x) {
-                    // self.deallocate_all();   
+                    self.deallocate_all();   
                     println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
                     NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
                     self.store_to_dram = false;
@@ -517,7 +535,7 @@ impl VPMU {
                                     }
                                 } else {
                                     self.ppmu.rt_data.data_out.push(data[self.rt_data.loc_in_frame].clone());
-                                    let loaded = data[self.rt_data.loc_in_frame].clone();
+                                    // let loaded = data[self.rt_data.loc_in_frame].clone();
                                     self.rt_data.current_permute_index += 1;
                                 }   
                             } else {
@@ -1034,12 +1052,37 @@ impl VPMU {
         r
     }
 
+    fn try_receive_config(&mut self) -> bool {
+        // CONFIGURATION
+        let mut ret = false;
+        if let Some(ref recv) = self.rt_data.receive_config {
+            if self.data_available(recv).is_ok_and(|x| x) {
+                ret = true;
+                if let Ok(d_in) = recv.dequeue(&self.time) {
+                    let d_in_data = d_in.data;
+                    self.deallocate_all();
+
+                    self.rt_config.stop_token = d_in_data.rank;
+                    self.permute = d_in_data.permute.clone();
+                    self.transpose = d_in_data.transpose;
+                }
+            }
+        }
+        ret
+    }
+
 }
 
 impl Context for VPMU {
     fn init(&mut self) {}
 
     fn run(&mut self) {
+        // Move the receiver out, attach, then put it back to avoid double borrow
+        if let Some(recv) = self.rt_data.receive_config.take() {
+            recv.attach_receiver(self);
+            self.rt_data.receive_config = Some(recv);
+        }
+
         assert!(!(self.permute.len() > 0 && self.transpose));
         // setup variables
 
@@ -1052,6 +1095,8 @@ impl Context for VPMU {
             clean_up_loops -= 1;
 
             let mut _did_work = false;
+
+            _did_work |= self.try_receive_config();
 
             _did_work |= self.try_receive_data_to_load_from_pmu();
             _did_work |= self.try_send_to_pcu();
