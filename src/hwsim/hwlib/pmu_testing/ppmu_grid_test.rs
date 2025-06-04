@@ -137,7 +137,7 @@ mod tests {
         build_vpmu_grid_test(grid_size,
             |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
-                vpmu.rt_config = VPMURtConfig { stop_token: 1 };
+                vpmu.rt_config = VPMURtConfig { stop_token: 2 };
                 if idx == 7 {
                     vpmu.transpose = true;
                 }
@@ -145,18 +145,18 @@ mod tests {
             |idx| {
                 let tile = build_random_tile();
                 let data: Vec<ChannelMessage> = (0..1)
-                                    .map(|_x| ChannelMessage::Data(Data::Tile(tile.clone()), 1)) //Scalar::I32(base + x)), 0))
+                                    .map(|_x| ChannelMessage::Data(Data::Tile(tile.clone()), 2)) //Scalar::I32(base + x)), 0))
                                     .chain(std::iter::once(ChannelMessage::End))
                                     .collect();
 
                 let expected: Vec<ChannelMessage> = if idx == 7 {
                     (0..1)
-                    .map(|_x| ChannelMessage::Data(Data::Tile(tile.transpose().clone()), 1)) //Scalar::I32(base + x)), 0))
+                    .map(|_x| ChannelMessage::Data(Data::Tile(tile.transpose().clone()), 2)) //Scalar::I32(base + x)), 0))
                     .chain(std::iter::once(ChannelMessage::End))
                     .collect()
                 } else {
                     (0..1)
-                    .map(|_x| ChannelMessage::Data(Data::Tile(tile.clone()), 1)) //Scalar::I32(base + x)), 0))
+                    .map(|_x| ChannelMessage::Data(Data::Tile(tile.clone()), 2)) //Scalar::I32(base + x)), 0))
                     .chain(std::iter::once(ChannelMessage::End))
                     .collect()
                 };
@@ -172,45 +172,118 @@ mod tests {
     }
 
     #[test]
-    fn permute_4x4_transpose_multiple_tiles() {
+    fn permute_4x4_transpose_2d_tensor_3x3() {
+        test_2d_tensor_transpose(3, 3);
+    }
+    
+    #[test]
+    fn permute_4x4_transpose_2d_tensor_2x4() {
+        test_2d_tensor_transpose(2, 4);
+    }
+    
+    #[test]
+    fn permute_4x4_transpose_2d_tensor_4x2() {
+        test_2d_tensor_transpose(4, 2);
+    }
+    
+    fn test_2d_tensor_transpose(rows: usize, cols: usize) {
         let grid_size = 4;
-        build_vpmu_grid_test(grid_size,
+        build_vpmu_grid_test(
+            grid_size,
             |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
                 vpmu.rt_config = VPMURtConfig { stop_token: 2 };
-                // if idx == 7 {
-                //     vpmu.transpose = true;
-                // }
+                if idx == 7 {
+                    vpmu.transpose = true;
+                }
             },
             |idx| {
-                let count = 5;
-                // let tile = build_random_tile();
-                let data: Vec<ChannelMessage> = (0..count)
-                    .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 2)) //Scalar::I32(base + x)), 0))
-                    .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 3)))
-                    // .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
-                    // .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 2)))
-                    .chain(std::iter::once(ChannelMessage::End))
+                // Generate tiles for each position
+                let tiles: Vec<Vec<_>> = (0..rows)
+                    .map(|_| (0..cols).map(|_| build_random_tile()).collect())
                     .collect();
-
-                // let expected: Vec<ChannelMessage> = if idx == 77 {
-                //     (0..1)
-                //     .map(|_x| ChannelMessage::Data(Data::Tile(tile.transpose().clone()), 1)) //Scalar::I32(base + x)), 0))
-                //     .chain(std::iter::once(ChannelMessage::End))
-                //     .collect()
-                // } else {
-                //     (0..1)
-                //     .map(|_x| ChannelMessage::Data(Data::Tile(tile.clone()), 1)) //Scalar::I32(base + x)), 0))
-                //     .chain(std::iter::once(ChannelMessage::End))
-                //     .collect()
-                // };
-
-                // if idx == 7 {
-                //     println!("Data: {:?}", data);
-                //     println!("Expected: {:?}", expected);
-                // }
-
-                (data.clone(), data.clone())
+                
+                // Build original data: row-major order with stop tokens
+                let mut data: Vec<ChannelMessage> = Vec::new();
+                for row in 0..rows {
+                    for col in 0..cols {
+                        let token = if col == cols - 1 {
+                            if row == rows - 1 { 2 } else { 1 }  // Stop token 1 for end of row, 2 for end of tensor
+                        } else {
+                            0  // Continue token
+                        };
+                        data.push(ChannelMessage::Data(Data::Tile(tiles[row][col].clone()), token));
+                    }
+                }
+                data.push(ChannelMessage::End);
+                
+                let expected: Vec<ChannelMessage> = if idx == 7 {
+                    // Transpose: 
+                    // 1. Rearrange tiles from row-major to column-major
+                    // 2. Transpose each individual tile internally
+                    let mut transposed_data: Vec<ChannelMessage> = Vec::new();
+                    
+                    // After transposing, dimensions swap: rows×cols becomes cols×rows
+                    let new_rows = cols;
+                    let new_cols = rows;
+                    
+                    for new_row in 0..new_rows {
+                        for new_col in 0..new_cols {
+                            // Map new position back to original tile position
+                            let orig_row = new_col;
+                            let orig_col = new_row;
+                            
+                            let token = if new_col == new_cols - 1 {
+                                if new_row == new_rows - 1 { 2 } else { 1 }
+                            } else {
+                                0
+                            };
+                            
+                            // Get the original tile and transpose its internal content
+                            let transposed_tile = tiles[orig_row][orig_col].transpose();
+                            transposed_data.push(ChannelMessage::Data(Data::Tile(transposed_tile), token));
+                        }
+                    }
+                    transposed_data.push(ChannelMessage::End);
+                    transposed_data
+                } else {
+                    // No transpose, expected should be same as data
+                    data.clone()
+                };
+                
+                if idx == 7 {
+                    println!("Original {}×{} tensor (row-major):", rows, cols);
+                    for row in 0..rows {
+                        for col in 0..cols {
+                            let token = if col == cols - 1 {
+                                if row == rows - 1 { 2 } else { 1 }
+                            } else { 0 };
+                            print!("Tile({},{}) token:{} ", row, col, token);
+                        }
+                        println!();
+                    }
+                    
+                    println!("Transposed {}×{} tensor (column-major with internal tile transpose):", cols, rows);
+                    for new_row in 0..cols {
+                        for new_col in 0..rows {
+                            let orig_row = new_col;
+                            let orig_col = new_row;
+                            let token = if new_col == rows - 1 {
+                                if new_row == cols - 1 { 2 } else { 1 }
+                            } else { 0 };
+                            print!("Tile({},{}).T token:{} ", orig_row, orig_col, token);
+                        }
+                        println!();
+                    }
+                    
+                    println!("Data length: {}", data.len());
+                    println!("Expected length: {}", expected.len());
+                }
+                if idx == 7 {
+                    (data, expected)
+                } else {
+                    (data, expected)
+                }
             }
         );
     }

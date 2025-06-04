@@ -10,6 +10,8 @@
 // TODO: Store references instead of just Tiles
 // TODO: Permute tiles
 // TODO: Tranpose more than just individual tiles
+// TODO: Static vs dynamic dimension information can be given by Gina
+// TODO: move computations of dimensions and stuff out of the permute so it's not repeated every time
 
 // TODO: Prefetching from main memory: this is done in plasticine
 // TODO: Write through fifo memory: done in plasticine
@@ -22,7 +24,7 @@
     // - above two are only unbounded size things, but the way they're implemented neither should get too large
 // permute might want to work on a per input basis rather than per pmu
 
-use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::{AtomicUsize, Ordering}};
+use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::{AtomicUsize, Ordering}, vec};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N, PMU_TO_DRAM_BW, TILE_SIZE};
 use crate::hwsim::{hwlib::pmu_utils::config::USE_RAMULATOR, types::{ChannelMessage, Data, Storage}};
@@ -394,7 +396,7 @@ impl VPMU {
     }
 
     fn queue_token_for_output(&mut self, token: ChannelMessage, i: usize) {
-        // println!("Saw token {:?} at pmu {} {}", token, self.x, self.y);
+        println!("Saw token {:?} at pmu {} {}", token, self.x, self.y);
         self.ppmu.rt_data.output_channel = i;
         match token {
 
@@ -534,7 +536,7 @@ impl VPMU {
                         MessageType::SendData(tar_x, tar_y, data) => {
                             if tar_x == self.x && tar_y == self.y {
                                 self.ppmu.rt_data.data_requested_in_flight = false;
-                                if self.permute.len() == 0 {
+                                if self.permute.len() == 0 && !self.transpose {
                                     for d in data {
                                         self.ppmu.rt_data.data_out.push(d);
                                     }
@@ -586,7 +588,7 @@ impl VPMU {
         while !self.ppmu.rt_data.data_requested_in_flight && 
           !self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out.is_empty() {
             ret = true;
-            if self.permute.len() == 0 {
+            if self.permute.len() == 0 && !self.transpose {
                 let (tar_x, tar_y, frame) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
                 if frame == -1 {    
                     if USE_RAMULATOR {
@@ -607,42 +609,25 @@ impl VPMU {
                     route_message!(self, tar_x, tar_y, MessageType::RequestData(tar_x, tar_y, frame, self.x, self.y), self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
                 }
             } else { // When we have to permute the data, the order it's loaded matters
-                panic!("Permute not yet implemented with tiles");
-                // 0) the *true* tensor shape
+                // panic!("Permute not yet implemented with tiles");
                 let channel_dims = &self.orig_dims[self.ppmu.rt_data.output_channel][0..self.orig_dims[self.ppmu.rt_data.output_channel].len() - 1];
                 let total_elems  = channel_dims.iter().product::<usize>();
-                println!("Channel dims: {:?}, total_elems: {}, current_permute_index: {}", channel_dims, total_elems, self.rt_data.current_permute_index);
                 if self.rt_data.current_permute_index >= total_elems {
-                    // done → reset
-                    // for dim in 0..channel_dims.len() {
-                    //     self.ppmu.rt_data.data_out.push(Scalar::StopToken(dim + 1));
-                    // }
-                    self.ppmu.rt_data.data_out.push(Storage {data: Data::Ref(0), stop_token: channel_dims.len()});
-                    self.rt_data.current_permute_index = 0;
-                    self.ppmu.rt_data.load_queue.clear();
+                    // If we have already permuted all the data, we can stop
+                    self.ppmu.rt_data.load_queue.pop_front();
                     break;
                 }
+                println!("Channel dims: {:?}, total_elems: {}, current_permute_index: {}", channel_dims, total_elems, self.rt_data.current_permute_index);
 
+                if self.transpose {
+                    self.permute = vec![1, 0];
+                }
                 let perm = &self.permute;
                 
                 let reversed_dims: Vec<usize> = channel_dims.iter().rev().cloned().collect();
 
                 let perm_dims: Vec<usize> = perm.iter().map(|&d| reversed_dims[d]).collect();
-
-                let mut stride = total_elems;
-                for (e, dim) in perm_dims.iter().enumerate() {
-                    if e == perm_dims.len() - 1 || self.rt_data.current_permute_index == 0 {
-                        break;
-                    }
-                    stride /= dim;
-                    if self.rt_data.current_permute_index % stride == 0 {
-                        // for stop in 1..perm_dims.len() - e {
-                        //     self.ppmu.rt_data.data_out.push(Scalar::StopToken(stop));
-                        // }                
-                        self.ppmu.rt_data.data_out.push(Storage {data: Data::Ref(0), stop_token: perm_dims.len() - e});            
-                        break;
-                    }
-                }
+                println!("Perm dims: {:?}", perm_dims);
 
                 // fetch the next value
                 let out_flat = self.rt_data.current_permute_index;
@@ -652,7 +637,7 @@ impl VPMU {
 
                 println!("Before load queue access: {} {} {}", orig_flat, self.ppmu.rt_data.load_queue.len(), FRAME_SIZE);
                 let (tx, ty, frame_id) = self.ppmu.rt_data.load_queue[orig_flat / FRAME_SIZE];
-                let value = if frame_id == -1 {
+                let mut value = if frame_id == -1 {
                     if USE_RAMULATOR {
                         panic!("Hit using ramulator in permute");
                     } else { // simulating off chip very simply
@@ -665,7 +650,7 @@ impl VPMU {
                 } else if tx == self.x && ty == self.y {
                     let frame_ref = self.ppmu.rt_data.frame_storage.get_frame(frame_id as usize).unwrap();
                     let loaded = frame_ref.retrieve(self.rt_data.loc_in_frame).clone();
-                    println!("Loading {:?} from off chip at index: {}", loaded, tx + self.rt_data.loc_in_frame);
+                    // println!("Loading {:?} from on chip {} {} at index: {}", loaded, self.x, self.y, tx + self.rt_data.loc_in_frame);
                     loaded
                 } else {
                     // remote: fire off the request and return early
@@ -673,6 +658,22 @@ impl VPMU {
                     route_message!(self, tx, ty, MessageType::RequestData(tx, ty, frame_id, self.x, self.y), self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
                     break;
                 };
+
+                // Update the stop token of value to match the permutted or tranposed dimensions
+                let mut stop_token = self.highest_stoptoken[self.ppmu.rt_data.output_channel];
+                let curr_idx = self.rt_data.current_permute_index + 1;
+                for i in 0..channel_dims.len() {
+                    let prod: usize = perm_dims[i..perm_dims.len()].iter().product();
+                    if curr_idx % prod != 0 {
+                        stop_token -= 1; // stop tokens are 1-indexed
+                    } else {
+                        break;
+                    }
+                }
+
+                // let stop_token = self.get_stop_token(self.rt_data.current_permute_index, &perm_dims);
+                println!("Stop token is now: {}", stop_token);
+                value.stop_token = stop_token;
 
                 // emit the real data
                 self.ppmu.rt_data.data_out.push(value);
@@ -898,6 +899,7 @@ impl VPMU {
                             self.ppmu.rt_data.data_idling_to_store = true;
                         }, 
                         ChannelMessage::End => {
+                            println!("Saw inputted end from pcu at pmu {} {}", self.x, self.y);
                             route_message!(self, ChannelMessage::End, self.rt_data.token_output[i].as_ref().unwrap(), 1, true);
                             self.ppmu.rt_data.data_idling_to_store = false;
                         },
@@ -908,19 +910,25 @@ impl VPMU {
         ret
     }
 
-    fn update_highest_stoptoken(&mut self, rank: usize, idx: usize) {
+    fn record_stop_dimension(&mut self, rank: usize, idx: usize) {
+        let mut reset_highest_stoptoken = false;
+        let prev_highest_stoptoken = self.highest_stoptoken[idx];
         if rank > self.highest_stoptoken[idx] {
             self.highest_stoptoken[idx] = rank;
+            reset_highest_stoptoken = true;
         }
-    }
-
-    fn record_stop_dimension(&mut self, rank: usize, idx: usize) {
         let dim_len = &mut self.orig_dims[idx];
-        if dim_len.len() < rank {
-            dim_len.resize(rank, 0);
+        if dim_len.len() < rank + 1 {
+            dim_len.resize(rank + 1, 0);
         }
-        for i in 0..rank {
-            dim_len[i] += 1;
+        if rank == self.highest_stoptoken[idx] {
+            // If this is the highest stop token, increment the dimension length
+            dim_len[rank] += 1;
+        }
+        if reset_highest_stoptoken {
+            for i in prev_highest_stoptoken..rank {
+                dim_len[i] += 1;
+            }
         }
     }
 
@@ -984,14 +992,12 @@ impl VPMU {
             let stop = self.ppmu.rt_data.read_in_data.stop_token;
             match data.clone() {
                 Data::Tile(_tile) => {
-                    self.update_highest_stoptoken(stop, idx);
                     if self.store_tile(self.ppmu.rt_data.read_in_data.clone(), idx) {
                         self.record_stop_dimension(stop, idx);
                         self.complete_frame(stop, idx);
                         self.stop_encountered(stop, idx);
                         self.ppmu.rt_data.data_idling_to_store = false;
                     }
-                    println!("Stop dimension: {}, total_dims: {:?}", self.highest_stoptoken[idx], self.orig_dims[idx]);
                 }
 
                 Data::Ref(_reference) => {
