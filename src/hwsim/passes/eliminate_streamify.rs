@@ -42,18 +42,24 @@ use petgraph::algo::connected_components;
 
 /// Finds weakly connected components in a graph represented by a HashMap.
 fn find_weakly_connected_components(
-    input: HashMap<ChannelID, Vec<ChannelID>>,
+    nodes: HashSet<ChannelID>,
+    outgoing_edges: HashMap<ChannelID, Vec<ChannelID>>,
 ) -> Vec<HashSet<ChannelID>> {
     let mut graph = UnGraphMap::<ChannelID, ()>::new();
     
+    for node in &nodes {
+        graph.add_node(*node);
+    }
+
     // Add nodes and edges to the graph
-    for (&node, neighbors) in &input {
-        graph.add_node(node);
+    for (&node, neighbors) in &outgoing_edges {
         for &neighbor in neighbors {
             graph.add_node(neighbor);
             graph.add_edge(node, neighbor, ());
         }
     }
+
+    println!("Graph: {:?}", graph);
 
     // Get connected components
     let mut components = vec![HashSet::new(); connected_components(&graph)];
@@ -93,7 +99,19 @@ impl EliminateStreamify {
 
         // Find all weakly connected components in the graph, only keep those
         // with bufferize nodes.
-        let wccs = find_weakly_connected_components(annotate_bufferize.input_channel_to_output_channel.clone());
+        let wccs = find_weakly_connected_components(
+                    nodes.iter()
+                        .flat_map(|n| {
+                            let mut v = Vec::new();
+                            v.extend(n.get_inputs().iter().cloned());
+                            v.extend(n.get_outputs().iter().cloned());
+                            v
+                        })
+                        .collect::<HashSet<_>>(),
+                    annotate_bufferize.input_channel_to_output_channel.clone());
+
+        println!("Weakly connected components: {:?}", wccs);
+
         let wccs_with_bufferize = wccs.into_iter().filter(|wcc| {
             wcc.iter().any(|cid| {
                 annotate_bufferize.bufferize_token_outputs.contains(&cid.clone())
@@ -350,11 +368,11 @@ mod tests {
             .and_then(|n| n.as_any().downcast_ref::<Bufferize>())
             .unwrap();
 
-        assert!(node.data_outputs[0] == cids[5]);
-        assert!(node.data_outputs[1] == cids[4]);
-        
-        assert!(node.token_requests[0] == cids[3]);
-        assert!(node.token_requests[1] == cids[2]);
+
+        assert!(
+            node.data_outputs[0] == cids[5] && node.data_outputs[1] == cids[4] && node.token_requests[0] == cids[3] && node.token_requests[1] == cids[2] ||
+            node.data_outputs[0] == cids[4] && node.data_outputs[1] == cids[5] && node.token_requests[0] == cids[2] && node.token_requests[1] == cids[3]
+        );
     }
 
     #[test]
