@@ -132,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn test_4x4_with_off_chip() {
+    fn test_4x4_off_chip() {
         let grid_size = 4;
         build_vpmu_grid_test(grid_size,
             |_idx, vpmu| {
@@ -141,7 +141,7 @@ mod tests {
             },
             |idx| {
                 let mut count = FRAME_COUNT * FRAME_SIZE;
-                if idx == 6 {
+                if idx == 6 || idx == 10 {
                     count = FRAME_COUNT * FRAME_SIZE + 1;
                 }
 

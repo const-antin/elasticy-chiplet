@@ -124,6 +124,10 @@ pub struct PPMURtData {
 
     input_element_counter: usize, // number of elements seen
 
+    pub request_source_channel: HashMap<(usize, usize, usize), usize>, // (orig_x, orig_y, time) -> source_channel
+    
+    pub forwarded_request_count: HashMap<(usize, usize, usize), usize>, // (orig_x, orig_y, time) -> count of forwarded requests
+
 }
 
 pub struct VPMURtConfig {
@@ -280,6 +284,9 @@ impl VPMU {
 
                 off_chip_data: Vec::new(),
                 input_element_counter: 0,
+
+                request_source_channel: HashMap::new(),
+                forwarded_request_count: HashMap::new(),
                 
             },
             x_id, 
@@ -429,7 +436,7 @@ impl VPMU {
             ChannelMessage::End => {
                 self.token_input_end[i] = true;
                 if self.token_input_end.iter().all(|x| *x) {
-                    self.deallocate_all();   
+                    // self.deallocate_all();   
                     println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
                     NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
                     self.store_to_dram = false;
@@ -754,35 +761,6 @@ impl VPMU {
         ret
     }
 
-    fn get_neighbor_coords(&self, channel: usize) -> (usize, usize) {
-        let mut channel_idx = 0;
-        
-        // Left neighbor
-        if self.x > 0 {
-            if channel_idx == channel { return (self.x - 1, self.y); }
-            channel_idx += 1;
-        }
-        
-        // Right neighbor  
-        if self.x < self.n - 1 {
-            if channel_idx == channel { return (self.x + 1, self.y); }
-            channel_idx += 1;
-        }
-        
-        // Above neighbor
-        if self.y > 0 {
-            if channel_idx == channel { return (self.x, self.y - 1); }
-            channel_idx += 1;
-        }
-        
-        // Below neighbor
-        if self.y < self.m - 1 {
-            if channel_idx == channel { return (self.x, self.y + 1); }
-        }
-        
-        (999, 999) // Invalid
-    }
-
     fn try_free_space_response(&mut self) -> bool {
         // FREE SPACE RESPONSE
         let mut ret = false;
@@ -793,25 +771,17 @@ impl VPMU {
 
                 match r1 {
                     MessageType::FreeSpaceResponseNo(orig_x, orig_y, time) => {
+
                         self.ppmu.rt_data.most_recent_count_seen.entry((orig_x, orig_y, time as usize)).and_modify(|e| *e += 1).or_insert(1);
                         let count = *self.ppmu.rt_data.most_recent_count_seen.get(&(orig_x, orig_y, time as usize)).unwrap();
-    
-                        if count == self.num_neighbors &&
+
+                        if orig_x == self.x && orig_y == self.y && count == self.num_neighbors &&
                             !self.ppmu.rt_data.most_recent_time_seen.contains(&(orig_x, orig_y, time as usize)) {
-                            
-                            // At origin of request?
-                            if orig_x == self.x && orig_y == self.y {
-                                println!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH {BFS_DEPTH} AT PMU {}, {} **************", self.x, self.y);
-                                self.store_to_dram = true;     
-                                self.ppmu.rt_data.space_request_in_flight = false;                           
-                            } else { // otherwise pass on the message
-                                route_message!(self, orig_x, orig_y, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), self.ppmu.rt_data.send_free_space_response, 1, false);
-                            }
-                        } 
-                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(orig_x, orig_y, time as usize)).unwrap() == self.num_neighbors {
-                            self.ppmu.rt_data.most_recent_time_seen.remove(&(orig_x, orig_y, time as usize));
-                            self.ppmu.rt_data.most_recent_count_seen.remove(&(orig_x, orig_y, time as usize));
-                            // self.ppmu.rt_data.space_request_in_flight = false;
+                            println!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH {BFS_DEPTH} AT PMU {}, {} **************", self.x, self.y);
+                            self.store_to_dram = true;     
+                            self.ppmu.rt_data.space_request_in_flight = false;  
+                        } else if count == self.num_neighbors - 1 && !self.ppmu.rt_data.most_recent_time_seen.contains(&(orig_x, orig_y, time as usize)) {
+                            route_message!(self, orig_x, orig_y, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), self.ppmu.rt_data.send_free_space_response, 1, false);
                         }
                     }
                     MessageType::FreeSpaceResponseYes(orig_x, orig_y, time, free_x, free_y, free_frame) => {
@@ -862,8 +832,9 @@ impl VPMU {
 
                     match d_in {
                         MessageType::FreeSpaceRequest(orig_x, orig_y, time, bfs_depth) => {
+                            self.ppmu.rt_data.request_source_channel.insert((orig_x, orig_y, time), i);
+
                             // If the request has already been seen here
-                            // TODO: Inneficient that we send a message when the request originates from this pmu                    
                             // Check each condition that could cause a "No" response
                             if orig_x == self.x && orig_y == self.y || self.ppmu.rt_data.already_seen[orig_x][orig_y] == time || bfs_depth > BFS_DEPTH {
                                 route_message!(self, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), self.ppmu.rt_data.send_free_space_response[i], 1, false);
@@ -892,8 +863,11 @@ impl VPMU {
                                     } 
                                 }
                             
-                                // If we couldn't forward to anyone, send No response
-                                if forwarded_count == 0 {
+                                // store how many forwarded requests we made to know how many to expect responses from
+                                if forwarded_count > 0 {
+                                    self.ppmu.rt_data.forwarded_request_count.insert((orig_x, orig_y, time), forwarded_count);
+                                } else {
+                                    // Couldn't forward to anyone - send NO response
                                     route_message!(self, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), 
                                                 self.ppmu.rt_data.send_free_space_response[i], 1, false);
                                 }
@@ -919,6 +893,8 @@ impl VPMU {
                     if self.ppmu.rt_data.input_element_counter % 1000 == 0 {
                         println!("Received word {} from PCU at pmu {:?} at cycle {}", self.ppmu.rt_data.input_element_counter, self.ppmu.ppmu_id, self.time.tick().time());
                     }
+                    
+
                     let d_in = d_in.data;
                     match d_in {
                         ChannelMessage::Data(d, stop) => {
@@ -1002,6 +978,9 @@ impl VPMU {
             self.ppmu.rt_data.data_idling_to_store = false;
             true
         } else {
+            if self.x == 2 && self.y == 1 {
+                println!("Received word {} from PCU at pmu {} {} at cycle {}", self.ppmu.rt_data.input_element_counter, self.x, self.y, self.time.tick().time());
+            }
             self.request_free_space(idx);
             false
         }
