@@ -162,7 +162,7 @@ pub fn construct_reconfigurable_fabric(
         pmu_tok_out_snd.attach_sender(&pmus[0]);
         pmus[0].rt_data.token_output = vec![Some(pmu_tok_out_snd)];
         body_config_rcv.attach_receiver(&pmus[0]);
-        pmus[0].rt_data.config_in = vec![body_config_rcv];
+        pmus[0].rt_data.receive_config = Some(body_config_rcv);
         pgm.add_child(pmus.remove(0));
 
         pgm.add_child(pmu::DataOutputUnit::new(

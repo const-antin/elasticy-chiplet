@@ -35,7 +35,7 @@ pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT;
 
 // BFS depth set arbitrarily to 5
 // Should be tested with different values
-pub const BFS_DEPTH: usize = 5;
+pub const BFS_DEPTH: usize = 3;
 
 
 // TODO: figure out relationships between all of these bandwidths and sizes

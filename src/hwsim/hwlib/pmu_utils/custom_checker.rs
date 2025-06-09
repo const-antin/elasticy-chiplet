@@ -29,12 +29,21 @@ where
                     Some(expected) => {
                         // First check if the message types match
                         match (&dequeued.data, expected) {
-                            (ChannelMessage::Data(_, _), ChannelMessage::Data(_, _)) => {
-                                // Both are Data messages, compare scalar values
+                            (ChannelMessage::Data(received_data, received_token), ChannelMessage::Data(expected_data, expected_token)) => {
+                                // First check stop tokens match
+                                if received_token != expected_token {
+                                    panic!("Stop token mismatch: Expected token {} but found token {}", expected_token, received_token);
+                                }
+                                
+                                // Then check tile content
                                 if let (Ok(received_tile), Ok(expected_tile)) = (dequeued.data.to_tile(), expected.to_tile()) {
-                                    // Flatten both tiles and compare scalar by scalar
                                     if received_tile != expected_tile {
-                                        panic!("Mismatch on custom checker: Expected {:?} but found {:?}", expected_tile, received_tile);
+                                        panic!("Tile content mismatch: Expected {:?} but found {:?}", expected_tile, received_tile);
+                                    }
+                                } else {
+                                    // Handle non-tile data comparison
+                                    if received_data != expected_data {
+                                        panic!("Data content mismatch: Expected {:?} but found {:?}", expected_data, received_data);
                                     }
                                 }
                             },
