@@ -177,6 +177,7 @@ impl NodeVisitor for Lowered {
     }
         
     fn visit_bufferize(&mut self, node: &Bufferize) {
+        
         self.pmu_instructions.push(PMUInstruction { 
             hw_pmu: pmu::HwConfig {
                 num_data_inputs: node.data_inputs.len(),
@@ -747,12 +748,12 @@ impl NodeVisitor for Lowered {
 // Output: A PCU that can support all of them
 pub fn get_generic_pcu_config(
     configs: Vec<&pcu::HwConfig>,
+    tile_size: usize,
 ) -> pcu::HwConfig {
-    let tile_size = configs.iter().map(|c| c.tile_size).max().unwrap();
-    let num_register_sets = configs.iter().map(|c| c.num_register_sets).max().unwrap();
-    let num_vector_input_ports = configs.iter().map(|c| c.num_vector_input_ports).max().unwrap();
-    let num_vector_outputs = configs.iter().map(|c| c.num_vector_outputs).max().unwrap();
-    let pcu_depth = configs.iter().map(|c| c.stage_configs.len()).max().unwrap();
+    let num_register_sets = configs.iter().map(|c| c.num_register_sets).max().unwrap_or(1);
+    let num_vector_input_ports = configs.iter().map(|c| c.num_vector_input_ports).max().unwrap_or(1);
+    let num_vector_outputs = configs.iter().map(|c| c.num_vector_outputs).max().unwrap_or(1);
+    let pcu_depth = configs.iter().map(|c| c.stage_configs.len()).max().unwrap_or(1);
 
     let stage_configs = (0..pcu_depth).map(|i| {
         let mut supported_ops = HashSet::new();
@@ -794,7 +795,7 @@ impl<'a> Lowered {
         });
 
         let instruction_table_and_io = lowered.build_instruction_table_and_io(actual_inputs, actual_outputs);
-        let pcu_config = get_generic_pcu_config(lowered.pcu_instructions.iter().map(|i| &i.hw_pcu).collect::<Vec<_>>());
+        let pcu_config = get_generic_pcu_config(lowered.pcu_instructions.iter().map(|i| &i.hw_pcu).collect::<Vec<_>>(), tile_size);
 
         (pcu_config, instruction_table_and_io.0, instruction_table_and_io.1, instruction_table_and_io.2)
     }

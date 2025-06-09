@@ -146,7 +146,7 @@ impl Context for ReconfigurableInterconnect {
                     if t.time <= self.time.tick() {
                         self.rt_data.end_simulation_rcv.dequeue(&self.time).unwrap();
                         self.rt_data.data_outputs.iter().flatten().for_each(|o| {
-                            o.enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::StopSim)).unwrap();
+                            // o.enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::StopSim)).unwrap();
                         });
                         log!(logger, "End simulation signal received.");
                         return;

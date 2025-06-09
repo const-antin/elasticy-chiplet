@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::Write;
 
-pub(crate) const PRINT_LOG: bool = true;
+pub(crate) const PRINT_LOG: bool = false;
 
 pub struct Logger {
     pub name: String,

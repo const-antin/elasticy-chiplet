@@ -1,6 +1,6 @@
-use dam::{channel::{Receiver, Sender}, simulation::ProgramBuilder, structures::Identifiable, utility_contexts::ConsumerContext};
+use dam::{channel::{Receiver, Sender}, simulation::ProgramBuilder, structures::Identifiable};
 
-use crate::hwsim::{hwlib::{allocate_vpmus::create_vpmu_grid, instruction_table::{InstructionContext, InstructionIdx, InstructionTable, PCUAndTargetConfig}, pcu, pmu, pmu_utils, reconfig_interconnect::{self, ReconfigurableInterconnect}, reconfig_pcu}, types::ChannelMessage};
+use crate::hwsim::{hwlib::{allocate_vpmus::create_vpmu_grid, instruction_table::{InstructionContext, InstructionIdx, InstructionTable, PCUAndTargetConfig}, pcu, pmu, reconfig_interconnect::{self, ReconfigurableInterconnect}, reconfig_pcu}, types::ChannelMessage};
 
 macro_rules! dbg_channel {
     ($cs:expr) => {
@@ -24,8 +24,7 @@ pub fn construct_reconfigurable_fabric(
     instructions: InstructionTable,
     num_pcus: usize,
     pcu_config: pcu::HwConfig,
-    num_pmus: usize,
-    pmu_config: pmu_utils::config::HwConfig,
+    num_pmus: usize
 ) -> (Vec<Receiver<ChannelMessage>>, Vec<Sender<ChannelMessage>>) {
 
     let mut data_to_unit_snd: Vec<Vec<Sender<ChannelMessage>>> = Vec::new();
@@ -162,8 +161,9 @@ pub fn construct_reconfigurable_fabric(
         pmus[0].rt_data.token_input = vec![pmu_tok_in_rcv];
         pmu_tok_out_snd.attach_sender(&pmus[0]);
         pmus[0].rt_data.token_output = vec![Some(pmu_tok_out_snd)];
+        body_config_rcv.attach_receiver(&pmus[0]);
+        pmus[0].rt_data.config_in = vec![body_config_rcv];
         pgm.add_child(pmus.remove(0));
-        pgm.add_child(ConsumerContext::new(body_config_rcv));
 
         pgm.add_child(pmu::DataOutputUnit::new(
             pmu_body_dout_rcv,

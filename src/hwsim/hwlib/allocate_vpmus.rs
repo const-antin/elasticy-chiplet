@@ -1,5 +1,5 @@
 use dam::simulation::ProgramBuilder;
-use super::ppmu::{VPMURtConfig, VPMU};
+use super::ppmu::{VPMU};
 use crate::hwsim::hwlib::pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS};
 
 // A 2D grid to store channels by position
@@ -35,6 +35,10 @@ impl<T> ChannelGrid<T> {
 
 // <<(VPMU, send_data, receive_token, <send_token>, <receive_data>)>>
 pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VPMU>>> {
+    if n == 0 {
+        return Vec::new(); // Return an empty grid if n is 0
+    }
+
     // Create a grid structure to hold all the VPMUs
     let mut vpmu_grid: Vec<Vec<Option<VPMU>>> = Vec::with_capacity(n);
     
@@ -222,10 +226,7 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                 connect_channels!(free_space_resp_senders, free_space_resp_receivers, v_free_space_resp_tb_senders, v_free_space_resp_bt_receivers, row, col);
                 connect_channels!(dealloc_req_senders, dealloc_req_receivers, v_dealloc_req_bt_senders, v_dealloc_req_tb_receivers, row, col);
             }
-            
-            // Create the VPMU with all the connections
-            let rt_config = VPMURtConfig { stop_token: 1 };
-            
+                        
             // Initialize vectors for PMU ports
             let pmu_input_receivers = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
             let pmu_token_senders = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
@@ -255,7 +256,7 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                 pmu_token_senders,
                 pmu_token_receivers,
                 pmu_data_senders,
-                rt_config
+                vec![] // todo 
             );
             
             vpmu_row.push(Some(vpmu));

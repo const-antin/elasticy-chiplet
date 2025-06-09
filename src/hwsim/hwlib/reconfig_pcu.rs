@@ -344,7 +344,7 @@ impl StageCompute {
                 return;
             }
 
-            println!("Broadcast: cur_in: {:?}", cur_in);
+            // println!("Broadcast: cur_in: {:?}", cur_in);
 
             let cur_in = cur_in.unwrap().data;
 

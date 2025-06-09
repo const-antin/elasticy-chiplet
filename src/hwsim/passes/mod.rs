@@ -75,16 +75,6 @@ pub fn run_all_passes<'a>(
     let num_pcus = instruction_table.total_pcus;
     let num_pmus = instruction_table.total_pmus;
 
-    assert!(num_pcus > 0, "No PCUs found in the instruction table. Please check your program.");
-    assert!(num_pmus > 0, "No PMUs found in the instruction table. Please check your program.");
-
-    let pmu_config = pmu_utils::config::HwConfig { // Also TODO
-        num_input_ports: 2,
-        num_output_ports: 2,
-        num_token_input_ports: 2,
-        num_token_output_ports: 2,
-    };
-
     let (receivers, senders) = construct_reconfigurable_fabric::construct_reconfigurable_fabric(
         &mut program_builder,
         input_stream_map.len(),
@@ -93,7 +83,6 @@ pub fn run_all_passes<'a>(
         num_pcus,
         hw_config.clone(),
         num_pmus,
-        pmu_config,
     );
 
     let mut receiver_map = receivers.into_iter().enumerate().map(|(i, receiver)| {(i, receiver) }).collect::<HashMap<_, _>>();
