@@ -672,20 +672,24 @@ impl StageCompute {
             }
             
             let in_data = cur_in.unwrap().data.clone();
-            
+            println!("RepeatStatic: in_data: {:?}", in_data);
+
             match in_data {
                 ChannelMessage::End => {
                     self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
                     return;
                 },
-                ChannelMessage::Data(d, st) => {
+                ChannelMessage::Data(_, st) => {
                     for _ in 0..count-1 {
-                        self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(d.clone(), 0))).unwrap();
+                        let out = in_data.with_updated_rank(0);
+                        println!("Repeat: Enqueuing data {:?}", out);
+                        self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), out)).unwrap();
                         self.time.incr_cycles(1);
                     }
                     if count > 0 {
-                        let new_stop = st.max(1); // It's at least one, but if we had a higher dimension end anyways, use the even higher one.
-                        self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(d, new_stop))).unwrap();
+                        let out = in_data.with_updated_rank(st+1);
+                        println!("Repeat: Enqueuing data {:?}", out);
+                        self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), out)).unwrap();
                         self.time.incr_cycles(1);
                     }
                 }

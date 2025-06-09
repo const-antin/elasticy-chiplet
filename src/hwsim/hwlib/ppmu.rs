@@ -423,7 +423,7 @@ impl VPMU {
                         self.token_input_end[i] = true;
                         if self.token_input_end.iter().all(|x| *x) {
                             // self.deallocate_all();   
-                            println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
+                            // println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
                             NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
                             self.store_to_dram = false;
                         }
@@ -603,7 +603,7 @@ impl VPMU {
                     self.ppmu.rt_data.load_queue.pop_front();
                     break;
                 }
-                println!("Channel dims: {:?}, total_elems: {}, current_permute_index: {}", channel_dims, total_elems, self.rt_data.current_permute_index);
+                // println!("Channel dims: {:?}, total_elems: {}, current_permute_index: {}", channel_dims, total_elems, self.rt_data.current_permute_index);
 
                 if self.transpose {
                     self.permute = vec![1, 0];
@@ -613,15 +613,15 @@ impl VPMU {
                 let reversed_dims: Vec<usize> = channel_dims.iter().rev().cloned().collect();
 
                 let perm_dims: Vec<usize> = perm.iter().map(|&d| reversed_dims[d]).collect();
-                println!("Perm dims: {:?}", perm_dims);
+                // println!("Perm dims: {:?}", perm_dims);
 
                 // fetch the next value
                 let out_flat = self.rt_data.current_permute_index;
                 let orig_flat = permuted_to_original_flat_index(out_flat, &reversed_dims, perm);
-                println!("out_flat: {}, reversed_dims: {:?}, perm: {:?}", out_flat, reversed_dims, perm);
+                // println!("out_flat: {}, reversed_dims: {:?}, perm: {:?}", out_flat, reversed_dims, perm);
                 self.rt_data.loc_in_frame = orig_flat % FRAME_SIZE;
 
-                println!("Before load queue access: {} {} {}", orig_flat, self.ppmu.rt_data.load_queue.len(), FRAME_SIZE);
+                // println!("Before load queue access: {} {} {}", orig_flat, self.ppmu.rt_data.load_queue.len(), FRAME_SIZE);
                 let (tx, ty, frame_id) = self.ppmu.rt_data.load_queue[orig_flat / FRAME_SIZE];
                 let mut value = if frame_id == -1 {
                     if USE_RAMULATOR {
@@ -653,7 +653,7 @@ impl VPMU {
                     }
                 }
 
-                println!("Stop token is now: {}", stop_token);
+                // println!("Stop token is now: {}", stop_token);
                 value.stop_token = stop_token;
 
                 // emit the real data
@@ -869,7 +869,7 @@ impl VPMU {
         ret
     }
 
-    fn try_store_from_pcu(&mut self) -> bool {
+    fn try_store_from_pcu(&mut self) -> Result<bool, ()> {
         // INCOMING DATA FROM PCU
         let mut ret = false;
         for (i, r) in self.rt_data.data_input_from_pcu.iter().enumerate() { 
@@ -895,12 +895,12 @@ impl VPMU {
                                                 self.ppmu.rt_data.data_idling_to_store = false;
                                             },
                         ChannelMessage::Instruction(_) => {},
-                        ChannelMessage::StopSim => {},
+                        ChannelMessage::StopSim => {return Err(())},
                     }
                 }
             }
         }
-        ret
+        Ok(ret)
     }
 
     fn record_stop_dimension(&mut self, rank: usize, idx: usize) {
@@ -968,9 +968,6 @@ impl VPMU {
             self.ppmu.rt_data.data_idling_to_store = false;
             true
         } else {
-            if self.x == 2 && self.y == 1 {
-                println!("Received word {} from PCU at pmu {} {} at cycle {}", self.ppmu.rt_data.input_element_counter, self.x, self.y, self.time.tick().time());
-            }
             self.request_free_space(idx);
             false
         }
@@ -1069,7 +1066,13 @@ impl Context for VPMU {
             _did_work |= self.try_deallocate();
             _did_work |= self.try_free_space_response();
             _did_work |= self.try_free_space_request();
-            _did_work |= self.try_store_from_pcu();
+            _did_work |= match self.try_store_from_pcu() {
+                Ok(did_work) => did_work,
+                Err(_) => {
+                    println!("Received StopSim in VPMU at pmu {} {}, exiting.", self.x, self.y);
+                    return;
+                }
+            };
             _did_work |= self.try_store_queued();
             _did_work |= self.try_load();
             

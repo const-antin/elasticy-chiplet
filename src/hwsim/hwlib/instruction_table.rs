@@ -168,7 +168,6 @@ impl InstructionTable {
                         None
                     }
                 });
-                println!("PCU allocation for instruction {}: {:?}", instruction, ret);
                 ret
             }
             Some(Either::Right(_pmu_config)) => {
@@ -181,7 +180,6 @@ impl InstructionTable {
                         None
                     }
                 });
-                println!("PMU allocation for instruction {}: {:?}", instruction, ret);
                 ret
             }
             None => {
@@ -217,7 +215,7 @@ pub struct InstructionContext {
     address_response: Vec<Sender<ComponentIdx>>,
 
     inputs_finished: Receiver<()>,
-    all_done: Sender<()>,
+    end_simulation: Sender<()>,
 
     num_pcus: usize,
     num_pmus: usize,
@@ -235,7 +233,7 @@ impl InstructionContext {
         deallocate_pcu: Vec<DoneReceiver>,
         deallocate_pmu: Vec<DoneReceiver>,
         inputs_finished: Receiver<()>,
-        all_done: Sender<()>,
+        end_simulation: Sender<()>,
         num_pcus: usize, // Number of PCUs in the system
         num_pmus: usize, // Number of PMUs in the system
     ) -> Self {
@@ -250,7 +248,7 @@ impl InstructionContext {
             address_request,
             address_response,
             inputs_finished,
-            all_done,
+            end_simulation,
             num_pcus,
             num_pmus,
             context_info: Default::default(),
@@ -289,7 +287,7 @@ impl InstructionContext {
         });
 
         i_ctx.inputs_finished.attach_receiver(&i_ctx);
-        i_ctx.all_done.attach_sender(&i_ctx);
+        i_ctx.end_simulation.attach_sender(&i_ctx);
 
         i_ctx
     }
@@ -397,7 +395,7 @@ impl Context for InstructionContext {
                     for (idx, recv) in self.$deallocate_vec.iter().enumerate() {
                         match recv.peek() {
                             PeekResult::Nothing(_) => {
-                                // log!(logger, concat!("Deallocate ", $log_alloc, ": Nothing {:?} at {:?}"), recv.peek(), self.time.tick());
+                                log!(logger, concat!("Deallocate ", $log_alloc, ": Nothing {:?} at {:?}"), recv.peek(), self.time.tick());
                             }
                             PeekResult::Closed => {
                                 $dealloc_closed.insert(recv.id());
@@ -446,9 +444,9 @@ impl Context for InstructionContext {
                 }
             }
 
-            if inputs_finished && self.table.pcu_allocation.is_empty() && self.table.pmu_allocation.is_empty() {
+            if inputs_finished && self.table.pcu_allocation.is_empty() && self.table.pmu_allocation.is_empty() {    
                 log!(logger, "All compute deallocated at: {:?}", self.time.tick());
-                self.all_done.enqueue(&self.time, ChannelElement::new(self.time.tick(), ())).unwrap();
+                self.end_simulation.enqueue(&self.time, ChannelElement::new(self.time.tick(), ())).unwrap();
                 return;
             }
             
@@ -494,7 +492,7 @@ mod test {
         let (deallocate_send, deallocate_recv) = pgm.unbounded();
 
         let (inputs_finished_send, inputs_finished_recv) = pgm.unbounded();
-        let (all_done_send, all_done_recv) = pgm.unbounded();
+        let (end_simulation_send, end_simulation_recv) = pgm.unbounded();
 
         let instruction_ctx = InstructionContext::new(
             instruction_table,
@@ -507,7 +505,7 @@ mod test {
             vec![deallocate_recv],
             vec![],
             inputs_finished_recv,
-            all_done_send,
+            end_simulation_send,
             1,
             0
         );
@@ -517,7 +515,7 @@ mod test {
             inputs_finished_send,
         ));
 
-        pgm.add_child(ConsumerContext::new(all_done_recv));
+        pgm.add_child(ConsumerContext::new(end_simulation_recv));
 
         pgm.add_child(instruction_ctx);
 

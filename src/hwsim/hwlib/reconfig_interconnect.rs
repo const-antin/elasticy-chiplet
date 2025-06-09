@@ -92,6 +92,7 @@ impl Context for ReconfigurableInterconnect {
 
                         match data_in.data {
                             ChannelMessage::Data(_, _) => {
+                                log!(logger, "Received data_in: {:?}", data_in);
                                 let assignment: &(usize, u8) = channel_assignment.get(&c.id()).unwrap_or_else(
                                     || panic!("No assignment found for channel with id: {}. Was the stream not prefixed by an instruction? (Got {:?})", c.id(), data_in.data)
                                 );
@@ -141,18 +142,23 @@ impl Context for ReconfigurableInterconnect {
                 all_closed_sent = true;
             }
 
-            match self.rt_data.end_simulation_rcv.peek() {
-                dam::channel::PeekResult::Something(t) => {
-                    if t.time <= self.time.tick() {
+            if let dam::channel::PeekResult::Something(t) = self.rt_data.end_simulation_rcv.peek() {
+                if t.time <= self.time.tick() {
+                    let done = self.rt_data.data_inputs.iter().flatten().all(|c| match c.peek() {
+                        dam::channel::PeekResult::Something(_) => false,
+                        dam::channel::PeekResult::Nothing(time) if time.time() <= self.time.tick().time() => false,
+                        _ => true,
+                    });
+
+                    if done {
                         self.rt_data.end_simulation_rcv.dequeue(&self.time).unwrap();
-                        self.rt_data.data_outputs.iter().flatten().for_each(|o| {
-                            // o.enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::StopSim)).unwrap();
-                        });
+                        for o in self.rt_data.data_outputs.iter().flatten() {
+                            o.enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::StopSim)).unwrap();
+                        }
                         log!(logger, "End simulation signal received.");
                         return;
                     }
                 }
-                _ => {}
             }
 
             time_incr = *[time_incr, 1].iter().max().unwrap();
