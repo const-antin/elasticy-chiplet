@@ -594,7 +594,10 @@ impl VPMU {
                         for s in frame_ref.retrieve_all() {
                             self.ppmu.rt_data.data_out.push(s.clone());
                         }
-                        self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token = stop_token + self.rt_config.stop_token; // update the stop token of the last element
+                        
+                        if self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token == self.rt_config.stop_token {
+                            self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token = stop_token + self.rt_config.stop_token; // update the stop token of the last element
+                        }
                     }
                 } else { // data needs to be retreived from elsewhere
                     self.ppmu.rt_data.data_requested_in_flight = true;
@@ -689,7 +692,10 @@ impl VPMU {
                                 // if the frame is already loaded
                                 if let Ok(frame_ref) = self.ppmu.rt_data.frame_storage.get_frame(f as usize) {
                                     data_send.extend(frame_ref.retrieve_all().iter().cloned());
-                                    data_send.last_mut().unwrap().stop_token = stop_token + self.rt_config.stop_token; // update the stop token of the last element
+
+                                    if data_send.last_mut().unwrap().stop_token == self.rt_config.stop_token {
+                                        data_send.last_mut().unwrap().stop_token = stop_token + self.rt_config.stop_token; // update the stop token of the last element
+                                    }
                                 } else { // frame not loaded yet
                                     panic!("Frame failed to load in pmu: {:?}", self.ppmu.ppmu_id);
                                 }
