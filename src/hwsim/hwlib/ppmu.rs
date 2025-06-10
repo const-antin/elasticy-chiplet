@@ -595,7 +595,7 @@ impl VPMU {
                             self.ppmu.rt_data.data_out.push(s.clone());
                         }
                         
-                        if self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token == self.rt_config.stop_token {
+                        if self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token >= self.rt_config.stop_token {
                             self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token = stop_token + self.rt_config.stop_token; // update the stop token of the last element
                         }
                     }
@@ -693,7 +693,7 @@ impl VPMU {
                                 if let Ok(frame_ref) = self.ppmu.rt_data.frame_storage.get_frame(f as usize) {
                                     data_send.extend(frame_ref.retrieve_all().iter().cloned());
 
-                                    if data_send.last_mut().unwrap().stop_token == self.rt_config.stop_token {
+                                    if data_send.last_mut().unwrap().stop_token >= self.rt_config.stop_token {
                                         data_send.last_mut().unwrap().stop_token = stop_token + self.rt_config.stop_token; // update the stop token of the last element
                                     }
                                 } else { // frame not loaded yet
