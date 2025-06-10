@@ -837,14 +837,26 @@ impl<'a> Lowered {
             (instruction_idx, inst)
         }).collect::<HashMap<_, _>>();
 
+        let mut output_port_ctr = 0; 
+        let mut output_to_port = HashMap::new();
         output_to_instruction.iter().for_each(|(channel, (source_instruction_idx, out_port_idx))| {
             let (next_instruction, next_port) = input_to_instruction.get(channel)
-                .unwrap_or(&(0, 0)/* TODO: This might become a problem once we have multiple outputs */);
+                .cloned()
+                .unwrap_or_else(|| {
+                    let ret = (0, output_port_ctr);
+                    output_to_port.insert((source_instruction_idx, out_port_idx),ret.1);
+                    output_port_ctr += 1;
+                    println!("Output counter: {}", output_port_ctr);
+                    println!("Ret: {:?}", ret);
+                    ret
+                });
+
+            println!("Next instruction: {:?}, next port: {}", next_instruction, next_port);
             
             instruction_table.add_instruction_output(
                 *source_instruction_idx, 
                 *out_port_idx as PortIdx,
-                (*next_instruction, *next_port as PortIdx)
+                (next_instruction, next_port as PortIdx)
             );
         });
 
@@ -859,13 +871,22 @@ impl<'a> Lowered {
             }
         });
 
-        actual_outputs.iter().for_each(|o| {
-            if let Some((_instruction_idx, out_port_idx)) = output_to_instruction.get(o) {
-                output_port_to_output_channel.insert(*out_port_idx as PortIdx, *o);
+        println!("Output to instruction: {:?}", output_to_instruction);
+
+        actual_outputs.iter().enumerate().for_each(|(idx, o)| {
+            if let Some((instruction_idx, out_port_idx)) = output_to_instruction.get(o) {
+                let port = output_to_port[&(instruction_idx, out_port_idx)];
+                let updated = output_port_to_output_channel.insert(port as PortIdx, *o);
+                if updated.is_some() {
+                    panic!("Output port {} already mapped to another output channel", port);
+                }
             } else {
                 panic!("Output channel {} not found in instruction table", o);
             }
         });
+
+        println!("Actual outputs: {:?}", actual_outputs);
+        println!("Output port to output channel: {:?}", output_port_to_output_channel);
 
         (instruction_table, input_channel_to_input_instruction, output_port_to_output_channel)
     }

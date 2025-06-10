@@ -70,6 +70,8 @@ pub fn run_all_passes<'a>(
     }
     let (hw_config, instruction_table, input_stream_map, output_stream_map) = Lowered::new(&nodes, tile_size);
 
+    println!("Output Stream Map: {:#?}", output_stream_map);
+    
     println!("Instruction Table: {:#?}", instruction_table);
 
     let num_pcus = instruction_table.total_pcus;

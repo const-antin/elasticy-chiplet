@@ -1,6 +1,6 @@
 #[cfg(test)]
 pub mod test {
-    use dam::{channel::ChannelID, simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
+    use dam::{channel::ChannelID, simulation::ProgramBuilder, utility_contexts::{ConsumerContext, GeneratorContext, PrinterContext}};
     use crate::{hwsim::{passes::run_all_passes, types::ChannelMessage}, test::testbench_constructor::{gen_tiled_matrix, TestbenchConstructor}};
 
     #[test]
@@ -16,13 +16,16 @@ pub mod test {
             nodes: Vec::new(),
         };
 
-        // let a_broadcast = t.broadcast(in_b, 1)[0];
+        let a_buf = t.bufferize(in_a, 1);
+        let a_rpt = t.repeat_static(a_buf, n_tiles);
+        let a_str = t.streamify(a_rpt);
 
-        // let a_rpt = t.repeat_static(in_a, 1);
-
-        let b_buf = t.bufferize(in_b, 1);
+        let b_buf = t.bufferize(in_b, 2);
         let b_rpt = t.repeat_static(b_buf, n_tiles);
         let b_str = t.streamify(b_rpt);
+
+        // let mm = t.matmul(a_str, b_str);
+        // let acc = t.acc_add(mm, 1);
 
         // let b_row_rpt = t.repeat_static(b_buf, n_tiles);
         // let matmul = t.matmul(a_rpt, b_str);
@@ -36,16 +39,16 @@ pub mod test {
             t.nodes,
             pgm,
             tile_size,
-            None
+            Some(".")
         );
 
-        // let appendix_a = input_appendices.remove(&in_a).unwrap();
-        // pgm.add_child(GeneratorContext::new(
-        //     || 
-        //     std::iter::once(ChannelMessage::Instruction(appendix_a))
-        //     .chain(in_a_data).chain(std::iter::once(ChannelMessage::End)),
-        //     input_channels.remove(0)
-        // ));
+        let appendix_a = input_appendices.remove(&in_a).unwrap();
+        pgm.add_child(GeneratorContext::new(
+            || 
+            std::iter::once(ChannelMessage::Instruction(appendix_a))
+            .chain(in_a_data).chain(std::iter::once(ChannelMessage::End)),
+            input_channels.remove(0)
+        ));
 
         let appendix_b = input_appendices.remove(&in_b).unwrap();
         pgm.add_child(GeneratorContext::new(
@@ -55,13 +58,22 @@ pub mod test {
             input_channels.remove(0)
         ));
 
+        println!("Output channels: {:?}", output_channels.keys().collect::<Vec<_>>());
+
+        pgm.add_child(PrinterContext::new(
+            output_channels.remove(&a_str).unwrap(),
+        ));
+        pgm.add_child(PrinterContext::new(
+            output_channels.remove(&b_str).unwrap(),
+        ));
+
         // pgm.add_child(PrinterContext::new(
         //     output_channels.remove(&a_rpt).unwrap(),
         // ));
 
-        pgm.add_child(PrinterContext::new(
-            output_channels.remove(&b_str).unwrap(),
-        ));
+        // pgm.add_child(PrinterContext::new(
+        //     output_channels.remove(&mm).unwrap(),
+        // ));
 
         let initialized = pgm.initialize(Default::default()).unwrap();
         let executed = initialized.run(Default::default());

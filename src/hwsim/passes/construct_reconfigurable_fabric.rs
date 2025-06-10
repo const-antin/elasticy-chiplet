@@ -108,7 +108,7 @@ pub fn construct_reconfigurable_fabric(
     let mut pmu_config_resp_snds = Vec::new();
     let mut pmu_done_rcv = Vec::new();
     
-    (0..num_pmus).for_each(|_| {
+    (0..pmus.len()).for_each(|_| {
         let (data_in_snd, data_in_rcv) = dbg_channel![pgm.unbounded()];
         let (data_out_snd, data_out_rcv) = dbg_channel![pgm.unbounded()];
 
