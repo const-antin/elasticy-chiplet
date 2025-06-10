@@ -329,9 +329,72 @@ impl StageCompute {
         unit
     }
 
-    fn accumulate(&mut self, _op: ALUOp, _alu_input: Vec<ALUInput>, _output: usize, _rank: usize) {
-        panic!("Accumulate is not implemented yet.");
+    fn accumulate(&mut self, op: ALUOp, alu_input: Vec<ALUInput>, output: usize, rank: usize) {
+        let inputs = alu_input.iter().map(|i| {
+            match i {
+                ALUInput::PREV(idx) => &self.data_in[*idx],
+                ALUInput::CONSTANT(_) => panic!("Constant inputs not supported in accumulate."),
+                _ => panic!("Unexpected input type in accumulate.")
+            }
+        }).collect::<Vec<_>>();
+        
+        assert_eq!(alu_input.len(), 1, "Accumulate currently only supports one input.");
+
+        let input = inputs[0];
+        let mut acc = None;
+
+        loop {
+            let cur_in = input.dequeue(&self.time);
+            if cur_in.is_err() {
+                println!("Accumulate: No input.");
+                return;
+            }
+
+            let cur_in = cur_in.unwrap().data;
+
+            match cur_in {
+                ChannelMessage::Data(increment, st_rank) => {
+                    if let Some(aggregate) = acc {
+                        let increment = match increment {
+                            Data::Tile(tile) => {
+                                tile
+                            },
+                            _ => panic!("Accumulate: Expected Tile data type, found {:?}", increment)
+                        };
+
+                        match aggregate {
+                            Data::Tile(tile) => {
+                                let new_tile = op.apply_tiled(vec![increment.data, tile.data]).unwrap_or_else(|()| panic!("Accumulate: Failed to apply {op:?} on Tile data."));
+                                acc = Some(Data::Tile(Tile::new(new_tile)));
+                            },
+                            _ => {panic!("Accumulate: Expected Tile data type, found {:?}", aggregate);}
+                        }
+                    } else {
+                        acc = Some(increment);
+                    }
+
+                    if st_rank >= rank {
+                        if let Some(acc_val) = &acc {
+                            self.data_out[output].enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(acc_val.clone(), st_rank - rank))).unwrap();
+                            acc = None;
+                        }
+                    }
+                }
+                ChannelMessage::End => {
+                    self.data_out[output].enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.clone())).unwrap();
+                    return;
+                },
+                ChannelMessage::Instruction(_) => {
+                    panic!("Accumulate: Unexpected instruction in input channel.");
+                },
+                ChannelMessage::StopSim => {
+                    return
+                }
+            }
+            self.time.incr_cycles(1);
+        }
     }
+
 
     fn broadcast(&mut self, input: usize, outputs: Vec<usize>) {
         let input = &self.data_in[input];
@@ -536,7 +599,7 @@ impl StageCompute {
                 cur_in.push(el_in.unwrap().data);
             }
 
-            println!("Map: cur_in: {:?}", cur_in);
+            //println!("Map: cur_in: {:?}", cur_in);
 
             // Assert that all elements in cur_in have the same enum variant
             let first_variant = std::mem::discriminant(&cur_in[0]);
@@ -672,7 +735,6 @@ impl StageCompute {
             }
             
             let in_data = cur_in.unwrap().data.clone();
-            println!("RepeatStatic: in_data: {:?}", in_data);
 
             match in_data {
                 ChannelMessage::End => {
@@ -682,13 +744,11 @@ impl StageCompute {
                 ChannelMessage::Data(_, st) => {
                     for _ in 0..count-1 {
                         let out = in_data.with_updated_rank(0);
-                        println!("Repeat: Enqueuing data {:?}", out);
                         self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), out)).unwrap();
                         self.time.incr_cycles(1);
                     }
                     if count > 0 {
                         let out = in_data.with_updated_rank(st+1);
-                        println!("Repeat: Enqueuing data {:?}", out);
                         self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), out)).unwrap();
                         self.time.incr_cycles(1);
                     }

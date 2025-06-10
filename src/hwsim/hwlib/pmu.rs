@@ -47,7 +47,7 @@ impl Context for PmuHead {
                 Ok(ChannelElement { time: _time, data }) => {
                     match data {
                         ChannelMessage::Instruction(instruction) => {
-                            println!("PMU HeadUnit: Getting instruction for instruction_id {:?}", instruction.0);
+                            // println!("PMU HeadUnit: Getting instruction for instruction_id {:?}", instruction.0);
                             self.config_request.enqueue(&self.time, ChannelElement::new(self.time.tick(), instruction.0)).unwrap_or_else(|e| panic!("Failed to send InstructionIdx to config_request channel: {}", e));
                             let mut response = self.config_response.dequeue(&self.time).unwrap_or_else(|e| panic!("Failed to receive PMUAndTargetConfig from config_response channel {}", e)).data;
                             let data_output_config = response.1.0.remove(&0u8).unwrap();
@@ -62,7 +62,7 @@ impl Context for PmuHead {
                         }, 
                         ChannelMessage::StopSim => {
                             self.data_output.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                            println!("PMU HeadUnit: Received StopSim, exiting.");
+                            // println!("PMU HeadUnit: Received StopSim, exiting.");
                             return;
                         }
                     }
@@ -134,7 +134,7 @@ impl Context for TokenOutputUnit {
                             }
                             ChannelMessage::StopSim => {
                                 self.token_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                                println!("TokenOutputUnit: Received StopSim, exiting.");
+                                // println!("TokenOutputUnit: Received StopSim, exiting.");
                                 return;
                             },
                         }
@@ -193,7 +193,7 @@ impl Context for DataOutputUnit {
                             }
                             ChannelMessage::StopSim => {
                                 self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
-                                println!("DataOutputUnit: Received StopSim, exiting.");
+                                // println!("DataOutputUnit: Received StopSim, exiting.");
                                 return;
                             },
                         }

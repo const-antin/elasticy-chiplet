@@ -97,14 +97,13 @@ pub struct Accum {
     pub inputs: Vec<EdgeID>,
     pub output: EdgeID,
     pub fold: TypelessFunction,
-    pub init_accum: Vec<Value>,
     pub rank: usize,
     pub id: usize,
 }
 
 impl Accum {
-    pub fn new(inputs: Vec<EdgeID>, output: EdgeID, fold: TypelessFunction, init_accum: Vec<Value>, rank: usize) -> Self {
-        Self { inputs, output, fold, init_accum, rank, id: next_id() }
+    pub fn new(inputs: Vec<EdgeID>, output: EdgeID, fold: TypelessFunction, rank: usize) -> Self {
+        Self { inputs, output, fold, rank, id: next_id() }
     }
 }
 

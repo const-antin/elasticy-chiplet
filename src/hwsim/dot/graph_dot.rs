@@ -146,7 +146,7 @@ mod tests {
 
         // Assuming you have a vector of nodes
         let nodes: Vec<Box<dyn Node>> = vec![
-            Box::new(Accum::new(vec![in_id], intermed_id, TypelessFunction { operations: vec![], n_inputs: 1, n_outputs: 1 }, vec![], 0)),
+            Box::new(Accum::new(vec![in_id], intermed_id, TypelessFunction { operations: vec![], n_inputs: 1, n_outputs: 1 }, 0)),
             Box::new(Broadcast::new(intermed_id, vec![out_id_1, out_id_2])),
             // ... other nodes
         ];

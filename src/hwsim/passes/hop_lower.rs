@@ -106,7 +106,6 @@ impl NodeVisitor for Lowered {
         let function = &accum.fold;
         
         assert!(function.operations.len() == 1, "We only support single operation accumulators for now.");
-        assert_eq!(self.tile_size, 1, "Accumulator output only supports SIMD 1");
 
         let fold_op = get_fold_op(function.operations[0].0.clone());
 
@@ -121,7 +120,7 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        let formal_inputs = match function.operations[0].0.clone() {
+        let increment_inputs = match function.operations[0].0.clone() {
             Operation::Add(base_op, _base_op1) => vec![base_op],
             Operation::Sub(base_op, _base_op1) => vec![base_op],
             Operation::Mul(base_op, _base_op1) => vec![base_op],
@@ -134,7 +133,7 @@ impl NodeVisitor for Lowered {
             _ => panic!("Operation not supported in accumulator"),
         };
 
-        let aluops: Vec<_> = formal_inputs.clone().iter().map(|i| {
+        let aluops: Vec<_> = increment_inputs.clone().iter().map(|i| {
             match i {
                 BaseOp::Variable(i, _value_type) => ALUInput::PREV(*i),
                 BaseOp::Constant(value) => match value {
@@ -145,7 +144,7 @@ impl NodeVisitor for Lowered {
             }
         }).collect();
 
-        let dequeue_from_inputs = formal_inputs.iter().map(|i| {
+        let dequeue_from_inputs = increment_inputs.iter().map(|i| {
             match i {
                 BaseOp::Variable(i, _value_type) => *i,
                 BaseOp::Constant(_value) => todo!(),
@@ -157,7 +156,7 @@ impl NodeVisitor for Lowered {
                 StageRtOp::ACCUMULATE {
                     op: fold_op,
                     inputs: aluops,
-                    output: 0,
+                    output: 0, // this here also is the aggregated input
                     rank: accum.rank,
                 },
             )],
@@ -196,7 +195,6 @@ impl NodeVisitor for Lowered {
             token_input_channels: node.token_requests.clone(),
             token_output_channels: node.token_outputs.clone()
             });
-        println!("Visit_bufferize worked!")
         // TODO: This is sub-optimal
         // let _pmu = &mut self.pmus[self.buf_ctr];
         // self.buf_ctr += 1;
@@ -416,6 +414,7 @@ impl NodeVisitor for Lowered {
                 Operation::Sin(base_op) => handle_op!([base_op], ALUOp::SIN_I32, ALUOp::SIN_FP32, target),
                 Operation::Cos(base_op) => handle_op!([base_op], ALUOp::COS_I32, ALUOp::COS_FP32, target),
                 Operation::Matmul(base_op, base_op1) => handle_op!([base_op1, base_op], ALUOp::MATMUL_I32, ALUOp::MATMUL_FP32, target),
+                Operation::MatmulT(base_op, base_op1) => handle_op!([base_op1, base_op], ALUOp::MATMUL_T_I32, ALUOp::MATMUL_T_FP32, target),
                 Operation::Modulo(base_op, base_op1) => handle_op!([base_op1, base_op], ALUOp::MODULO_I32, ALUOp::MODULO_FP32, target),
                 Operation::RepeatStatic(_) | Operation::ExpandStatic(_, _) | Operation::Permute(_, _) => {
                                 panic!("These nodes should not exist anymore at this point")
@@ -846,12 +845,8 @@ impl<'a> Lowered {
                     let ret = (0, output_port_ctr);
                     output_to_port.insert((source_instruction_idx, out_port_idx),ret.1);
                     output_port_ctr += 1;
-                    println!("Output counter: {}", output_port_ctr);
-                    println!("Ret: {:?}", ret);
                     ret
                 });
-
-            println!("Next instruction: {:?}, next port: {}", next_instruction, next_port);
             
             instruction_table.add_instruction_output(
                 *source_instruction_idx, 
@@ -871,9 +866,7 @@ impl<'a> Lowered {
             }
         });
 
-        println!("Output to instruction: {:?}", output_to_instruction);
-
-        actual_outputs.iter().enumerate().for_each(|(idx, o)| {
+        actual_outputs.iter().enumerate().for_each(|(_idx, o)| {
             if let Some((instruction_idx, out_port_idx)) = output_to_instruction.get(o) {
                 let port = output_to_port[&(instruction_idx, out_port_idx)];
                 let updated = output_port_to_output_channel.insert(port as PortIdx, *o);
@@ -884,9 +877,6 @@ impl<'a> Lowered {
                 panic!("Output channel {} not found in instruction table", o);
             }
         });
-
-        println!("Actual outputs: {:?}", actual_outputs);
-        println!("Output port to output channel: {:?}", output_port_to_output_channel);
 
         (instruction_table, input_channel_to_input_instruction, output_port_to_output_channel)
     }

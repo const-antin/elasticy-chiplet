@@ -87,6 +87,7 @@ pub enum Operation {
     Identity(BaseOp),
     Modulo(BaseOp, BaseOp),
     Matmul(BaseOp, BaseOp),
+    MatmulT(BaseOp, BaseOp),
 
     // todo: We should maybe remove those later.
     RepeatStatic(RepeatStatic),

@@ -3,5 +3,4 @@
 pub mod reconfig_pcu_test;
 mod matmul_dynamic_config_test;
 mod tiled_matmul_test;
-mod testbench_constructor;
-mod tile_bug;
+mod testbench_utils;
