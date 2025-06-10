@@ -8,6 +8,39 @@ pub mod utils {
     }
 
     impl TestbenchConstructor {
+           /* Tiled ax^T + b implementation. a, x, b are all matrices.
+            *         n                      k 
+            *   |-----------|          |-----------|  --- Second matrix is fed in as transformed
+            *   |           |          |           |
+            * m |           |        n |           | 
+            *   |           |          |           |
+            *   |           |          |           |
+            *   |-----------|          |-----------|
+            */
+        pub fn kernel_axtpy(
+            &mut self,
+            in_a: ChannelID,
+            in_x: ChannelID,
+            in_b: ChannelID,
+            m: usize,
+            n: usize,
+            k: usize,
+        ) -> ChannelID {
+            let a_buf = self.bufferize(in_a, 1);
+            let a_rpt = self.repeat_static(a_buf, k);
+            let a_str = self.streamify(a_rpt);
+
+            let b_buf = self.bufferize(in_x, 2);
+            let b_rpt = self.repeat_static(b_buf, n);
+            let b_str = self.streamify(b_rpt);
+
+            let mm = self.matmul_t(a_str, b_str);
+            let acc = self.acc_add(mm, 1);
+            
+            let add = self.add(acc, in_b);
+            add
+        }
+
         pub fn acc_add(
             &mut self,
             in_channel: ChannelID,
@@ -149,6 +182,39 @@ pub mod utils {
             self.nodes.push(Box::new(t));
             s
         }
+
+        pub fn gemm(
+            &mut self,
+            a: ChannelID,
+            x: ChannelID,
+            n: ChannelID,
+            b: ChannelID,
+        ) -> ChannelID {
+            let a_buf = self.bufferize(a, 1);
+            let a_rpt = self.repeat_static(a_buf, 1);
+            todo!()
+        }
+
+        pub fn add(
+            &mut self,
+            a: ChannelID,
+            b: ChannelID,
+        ) -> ChannelID {
+            let o = ChannelID::new();
+            let n = Map::new(
+                vec![a, b],
+                o,
+                TypelessFunction {
+                    operations: vec![(
+                        Operation::Add(BaseOp::Variable(0, ValueType::Int), BaseOp::Variable(1, ValueType::Int)), vec![0]
+                    )],
+                    n_inputs: 2,
+                    n_outputs: 1,
+                }
+            );
+            self.nodes.push(Box::new(n));
+            o
+        }
     }
 
     pub fn gen_tiled_matrix(
@@ -259,6 +325,29 @@ pub mod utils {
     tile_elementwise_op!(tile_el_mul, *, "Expected matching Scalar types in tile multiplication, found {:?} and {:?}");
     tile_elementwise_op!(tile_el_sub, -, "Expected matching Scalar types in tile subtraction, found {:?} and {:?}");
     tile_elementwise_op!(tile_el_div, /, "Expected matching Scalar types in tile division, found {:?} and {:?}");
+
+    macro_rules! tiled_op {
+        ($fn_name:ident, $op:tt) => {
+            pub fn $fn_name(a: Vec<Vec<Tile>>, b: Vec<Vec<Tile>>) -> Vec<Vec<Tile>> {
+                let n = a.len();
+                let m = b[0].len();
+                let mut result = vec![vec![Tile::new(vec![vec![Scalar::I32(0); a[0][0].data.len()]; a[0][0].data.len()]); m]; n];
+
+                for i in 0..n {
+                    for j in 0..m {
+                        result[i][j] = $op(a[i][j].clone(), b[i][j].clone());
+                    }
+                }
+
+                result
+            }
+        };
+    }
+
+    tiled_op!(tiled_add, tile_el_add);
+    tiled_op!(tiled_sub, tile_el_sub);
+    tiled_op!(tiled_mul, tile_el_mul);
+    tiled_op!(tiled_div, tile_el_div);
 
     pub fn tiled_matmul(a: Vec<Vec<Tile>>, b: Vec<Vec<Tile>>) -> Vec<Vec<Tile>> {
         let n = a.len();          // number of tile rows in a
