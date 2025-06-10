@@ -189,6 +189,7 @@ impl EliminateStreamify {
                 data_outputs, 
                 ranks[0],
                 permute, 
+                false,
                 None,
                 id
             );

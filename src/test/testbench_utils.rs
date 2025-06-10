@@ -1,5 +1,5 @@
 #[cfg(test)]
-pub mod test {
+pub mod utils {
     use dam::channel::ChannelID;
     use crate::hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Accum, Broadcast, Bufferize, Map, Node, RepeatRef, Streamify, RepeatStatic}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
@@ -123,6 +123,32 @@ pub mod test {
             self.nodes.push(Box::new(n));
             o
         }
+
+        pub fn transpose(
+            &mut self,
+            in_channel: ChannelID,
+        ) -> ChannelID {
+            let b = self.bufferize(in_channel, 1);
+            let o = ChannelID::new();
+            let t = Map::new(
+                vec![b],
+                o,
+                TypelessFunction {
+                    operations: vec![
+                        (Operation::Permute { 
+                            op: BaseOp::Variable(0, ValueType::Int), 
+                            permute: vec![1, 0], 
+                            transpose: true 
+                        }, vec![0]),
+                    ],
+                    n_inputs: 1,
+                    n_outputs: 1,
+                }
+            );
+            let s = self.streamify(o);
+            self.nodes.push(Box::new(t));
+            s
+        }
     }
 
     pub fn gen_tiled_matrix(
@@ -183,6 +209,56 @@ pub mod test {
 
         Tile::new(result)
     }
+
+    #[macro_export]
+    macro_rules! generator_with_instruction {
+        ($pgm:ident, $instruction:expr, $body:expr, $channels:expr) => {
+            $pgm.add_child(GeneratorContext::new(
+                || 
+                std::iter::once(ChannelMessage::Instruction($instruction))
+                .chain($body).chain(std::iter::once(ChannelMessage::End)),
+                $channels.remove(0)
+            ));
+        };
+    }
+
+    #[macro_export]
+    macro_rules! run_sim {
+        ($pgm:ident) => {
+            let initialized = $pgm.initialize(Default::default()).unwrap();
+            let executed = initialized.run(Default::default());
+            executed.dump_failures();
+        };
+    }
+
+    macro_rules! tile_elementwise_op {
+        ($fn_name:ident, $op:tt, $err_msg:expr) => {
+            pub fn $fn_name(a: Tile, b: Tile) -> Tile {
+                let mut result_data = vec![vec![Scalar::I32(0); a.data[0].len()]; a.data.len()];
+
+                for i in 0..a.data.len() {
+                    for j in 0..a.data[0].len() {
+                        if let (Scalar::I32(ai), Scalar::I32(bj)) = (&a.data[i][j], &b.data[i][j]) {
+                            result_data[i][j] = Scalar::I32(ai $op bj);
+                        } else if let (Scalar::FP32(ai), Scalar::FP32(bj)) = (&a.data[i][j], &b.data[i][j]) {
+                            result_data[i][j] = Scalar::FP32(ai $op bj);
+                        } else if let (Scalar::U32(ai), Scalar::U32(bj)) = (&a.data[i][j], &b.data[i][j]) {
+                            result_data[i][j] = Scalar::U32(ai $op bj);
+                        } else {
+                            panic!($err_msg, a.data[i][j], b.data[i][j]);
+                        }
+                    }
+                }
+
+                Tile::new(result_data)
+            }
+        };
+    }
+
+    tile_elementwise_op!(tile_el_add, +, "Expected matching Scalar types in tile addition, found {:?} and {:?}");
+    tile_elementwise_op!(tile_el_mul, *, "Expected matching Scalar types in tile multiplication, found {:?} and {:?}");
+    tile_elementwise_op!(tile_el_sub, -, "Expected matching Scalar types in tile subtraction, found {:?} and {:?}");
+    tile_elementwise_op!(tile_el_div, /, "Expected matching Scalar types in tile division, found {:?} and {:?}");
 
     pub fn tiled_matmul(a: Vec<Vec<Tile>>, b: Vec<Vec<Tile>>) -> Vec<Vec<Tile>> {
         let n = a.len();          // number of tile rows in a

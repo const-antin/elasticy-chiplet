@@ -1,7 +1,7 @@
 #[cfg(test)]
 pub mod test {
     use dam::{channel::ChannelID, simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
-    use crate::{hwsim::{passes::run_all_passes, types::ChannelMessage}, test::testbench_utils::test::{collect_2d, gen_tiled_matrix, iterate_with_st, tiled_matmul, tiled_transpose, TestbenchConstructor}};
+    use crate::{generator_with_instruction, hwsim::{passes::run_all_passes, types::ChannelMessage}, run_sim, test::testbench_utils::utils::{collect_2d, gen_tiled_matrix, iterate_with_st, tiled_matmul, tiled_transpose, TestbenchConstructor}};
 
     #[test]
     fn tiled_matmul_test() {
@@ -42,28 +42,16 @@ pub mod test {
         );
 
         let appendix_a = input_appendices.remove(&in_a).unwrap();
-        pgm.add_child(GeneratorContext::new(
-            || 
-            std::iter::once(ChannelMessage::Instruction(appendix_a))
-            .chain(in_a_data).chain(std::iter::once(ChannelMessage::End)),
-            input_channels.remove(0)
-        ));
+        generator_with_instruction!(pgm, appendix_a, in_a_data, input_channels);
 
         let appendix_b = input_appendices.remove(&in_b).unwrap();
-        pgm.add_child(GeneratorContext::new(
-            || 
-            std::iter::once(ChannelMessage::Instruction(appendix_b))
-            .chain(in_b_data).chain(std::iter::once(ChannelMessage::End)),
-            input_channels.remove(0)
-        ));
+        generator_with_instruction!(pgm, appendix_b, in_b_data, input_channels);
 
         pgm.add_child(PrinterContext::new(
             output_channels.remove(&acc).unwrap(),
         ));
 
-        let initialized = pgm.initialize(Default::default()).unwrap();
-        let executed = initialized.run(Default::default());
-        executed.dump_failures();
+        run_sim!(pgm);
 
         println!("Golden result: {:?}", golden);
     }

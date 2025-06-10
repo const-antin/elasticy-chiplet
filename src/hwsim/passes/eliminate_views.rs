@@ -110,8 +110,9 @@ pub struct EliminateViews {
                                 Operation::RepeatStatic(_) => {
                                     panic!("RepeatStatic should have already been eliminated while parsing the graph in lib.rs");
                                 }
-                                Operation::Permute(_baseop, permute_axes) => {
-                                    bufferize.permute = permute_axes;
+                                Operation::Permute{op: _base_op, permute, transpose} => {
+                                    bufferize.permute = permute;
+                                    bufferize.transpose = transpose;
                                 }
                                 _ => {panic!("Not a valid operation for a view");}
                             }
@@ -184,7 +185,7 @@ impl NodeVisitor for EliminateViews {
         match &node.func.operations[0].0 {
             operation @ (crate::hwsim::graph::function::Operation::RepeatStatic(_) 
             | crate::hwsim::graph::function::Operation::ExpandStatic(_, _) 
-            | crate::hwsim::graph::function::Operation::Permute(_, _)) => {
+            | crate::hwsim::graph::function::Operation::Permute{ .. }) => {
                 println!("Found a view node: {:?}", node);
 
                 assert!(node.func.operations.len() == 1);

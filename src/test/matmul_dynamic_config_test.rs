@@ -2,7 +2,7 @@
 pub mod test {
     use std::vec;
     use dam::{channel::ChannelID, simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
-    use crate::hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Bufferize, Map, Node, Streamify}}, passes::run_all_passes, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
+    use crate::{hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Bufferize, Map, Node, Streamify}}, passes::run_all_passes, scalar::Scalar, types::{ChannelMessage, Data, Tile}}, run_sim};
 
     // ax+b, but bufferize and streamify a before sending it.
     #[test]
@@ -109,8 +109,6 @@ pub mod test {
         assert_eq!(input_channels.len(), 0);
         assert_eq!(output_to_channel.len(), 0);
 
-        let initialized = pgm.initialize(Default::default()).unwrap();
-        let executed = initialized.run(Default::default());
-        executed.dump_failures();
+        run_sim!(pgm);
     }
 }

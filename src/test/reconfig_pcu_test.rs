@@ -4,7 +4,7 @@ mod test {
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{GeneratorContext, PrinterContext}};
 
-    use crate::{hwsim::{hwlib::{instruction_table::{self, InstructionContext, InstructionIdx, InstructionTable}, pcu, reconfig_interconnect::{self, ReconfigurableInterconnect}, reconfig_pcu::build_reconfig_pcu, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::ChannelMessage}};
+    use crate::{hwsim::{hwlib::{instruction_table::{self, InstructionContext, InstructionIdx, InstructionTable}, pcu, reconfig_interconnect::{self, ReconfigurableInterconnect}, reconfig_pcu::build_reconfig_pcu, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::ChannelMessage}, run_sim};
 
     macro_rules! build_channels {
         ($pgm:ident, $dim:expr) => {
@@ -295,11 +295,6 @@ mod test {
 
         pgm.add_child(PrinterContext::new(output_rcv));
 
-        let executed = pgm
-        .initialize(InitializationOptionsBuilder::default().build().unwrap()).unwrap()
-        .run(RunOptions::default());
-        print!("Failures: "); executed.dump_failures();
-
-        executed.elapsed_cycles().unwrap();
+        run_sim!(pgm);
     }
 }

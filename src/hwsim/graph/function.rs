@@ -92,5 +92,9 @@ pub enum Operation {
     // todo: We should maybe remove those later.
     RepeatStatic(RepeatStatic),
     ExpandStatic(BaseOp, HashMap<usize, usize>),
-    Permute(BaseOp, Vec<usize>)
+    Permute {
+        op: BaseOp,
+        permute: Vec<usize>,
+        transpose: bool,
+    }
 }
