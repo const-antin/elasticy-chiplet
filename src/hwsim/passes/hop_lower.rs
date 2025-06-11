@@ -678,16 +678,13 @@ impl NodeVisitor for Lowered {
             num_vector_outputs: 1,
         };
 
-        assert!(node.init_fn.is_none(), "We currently do not support init functions for scans.");
-        let init = None;
-
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig (
                     StageRtOp::SCAN {
                         op: fold_op,
                         inputs: vec![stage::ALUInput::PREV(0)],
                         output: 0,
-                        init,
+                        init: node.init.clone(),
                         rank: node.rank,
                     },
                     

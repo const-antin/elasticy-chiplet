@@ -1,16 +1,22 @@
 #[cfg(test)]
 pub mod utils {
     use dam::channel::ChannelID;
-    use crate::hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Accum, Broadcast, Bufferize, Map, Node, RepeatRef, Streamify, RepeatStatic}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
+    use crate::hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Accum, Broadcast, Bufferize, Map, Node, RepeatRef, RepeatStatic, Scan, Streamify, Zip}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
     pub struct TestbenchConstructor {
         pub nodes: Vec<Box<dyn Node>>,
     }
 
     impl TestbenchConstructor {
+        pub fn new() -> Self {
+            TestbenchConstructor {
+                nodes: Vec::new(),
+            }
+        }
+
            /* Tiled ax^T + b implementation. a, x, b are all matrices.
             *         n                      k 
-            *   |-----------|          |-----------|  --- Second matrix is fed in as transformed
+            *   |-----------|          |-----------|  --- Second matrix is fed in as transposed
             *   |           |          |           |
             * m |           |        n |           | 
             *   |           |          |           |
@@ -54,6 +60,15 @@ pub mod utils {
             );
             self.nodes.push(Box::new(n));
             o
+        }
+
+        pub fn exclusive_scan_max(
+            &mut self, 
+            in_channel: ChannelID,
+            init: Scalar,
+            rank: usize,
+        ) -> ChannelID {
+            todo!()
         }
 
         pub fn matmul(
@@ -215,6 +230,130 @@ pub mod utils {
             self.nodes.push(Box::new(n));
             o
         }
+
+        pub fn scan_max(
+            &mut self,
+            in_chan: ChannelID,
+            rank: usize,
+        ) -> ChannelID {
+            let out = ChannelID::new();
+            let node = Scan::new(
+                in_chan,
+                out,
+                TypelessFunction { operations: vec![
+                    (Operation::Max(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])
+                ], n_inputs: 1, n_outputs: 1 },
+                None,
+                1
+            );
+            self.nodes.push(Box::new(node));
+            out
+        }
+
+        pub fn map_exp(
+            &mut self,
+            in_chan: ChannelID
+        ) -> ChannelID {
+            let out = ChannelID::new();
+            let node = Map::new(
+                vec![in_chan],
+                out,
+                TypelessFunction {
+                    operations: vec![
+                        (Operation::Exp(BaseOp::Variable(0, ValueType::Float)), vec![0]),
+                    ],
+                    n_inputs: 1,
+                    n_outputs: 1,
+                }
+            );
+            self.nodes.push(Box::new(node));
+            out
+        }
+
+        pub fn accum_scale_add(
+            &mut self,
+            in_a: ChannelID,
+            in_b: ChannelID,
+        ) -> ChannelID {
+            todo!()
+        }
+
+        pub fn zip(
+            &mut self,
+            in_a: ChannelID,
+            in_b: ChannelID,
+        ) -> ChannelID {
+            let o = ChannelID::new();
+            let n = Zip::new(
+                in_a, 
+                in_b,
+                vec![o]);
+            self.nodes.push(Box::new(n));
+            o
+        }
+
+        pub fn mul(
+            &mut self,
+            in_a: ChannelID,
+            in_b: ChannelID,
+        ) -> ChannelID {
+            let o = ChannelID::new();
+            let n = Map::new(
+                vec![in_a, in_b],
+                o,
+                TypelessFunction {
+                    operations: vec![
+                        (Operation::Mul(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0]),
+                    ],
+                    n_inputs: 2,
+                    n_outputs: 1,
+                }
+            );
+            self.nodes.push(Box::new(n));
+            o
+        }
+
+        pub fn div(
+            &mut self,
+            in_a: ChannelID,
+            in_b: ChannelID,
+        ) -> ChannelID {
+            let o = ChannelID::new();
+            let n = Map::new(
+                vec![in_a, in_b],
+                o,
+                TypelessFunction {
+                    operations: vec![
+                        (Operation::Div(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0]),
+                    ],
+                    n_inputs: 2,
+                    n_outputs: 1,
+                }
+            );
+            self.nodes.push(Box::new(n));
+            o
+        }
+
+        pub fn map_scale_add(
+            &mut self,
+            in_a: ChannelID,
+            in_b: ChannelID,
+        ) -> ChannelID {
+            let o = ChannelID::new();
+            let n = Map::new(
+                vec![in_a, in_b],
+                o,
+                TypelessFunction {
+                    operations: vec![
+                        (Operation::ScaleAdd(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float), BaseOp::Variable(2, ValueType::Float)), vec![0]),
+                    ],
+                    n_inputs: 2,
+                    n_outputs: 1,
+                }
+            );
+            self.nodes.push(Box::new(n));
+            o
+        }
     }
 
     pub fn gen_tiled_matrix(
@@ -279,7 +418,7 @@ pub mod utils {
     #[macro_export]
     macro_rules! generator_with_instruction {
         ($pgm:ident, $instruction:expr, $body:expr, $channels:expr) => {
-            $pgm.add_child(GeneratorContext::new(
+            $pgm.add_child(dam::utility_contexts::GeneratorContext::new(
                 || 
                 std::iter::once(ChannelMessage::Instruction($instruction))
                 .chain($body).chain(std::iter::once(ChannelMessage::End)),
@@ -294,6 +433,7 @@ pub mod utils {
             let initialized = $pgm.initialize(Default::default()).unwrap();
             let executed = initialized.run(Default::default());
             executed.dump_failures();
+            assert!(executed.passed());
         };
     }
 

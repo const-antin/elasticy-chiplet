@@ -2,7 +2,7 @@ use std::{any::Any, fmt::Debug};
 
 use dam::channel::ChannelID;
 
-use crate::hwsim::{graph::function::TypelessFunction, scalar::Scalar};
+use crate::hwsim::{graph::function::TypelessFunction, scalar::Scalar, types::Tile};
 
 use super::{function::Value, node_visitor::NodeVisitor};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -781,14 +781,14 @@ pub struct Scan {
     pub input: EdgeID,
     pub output: EdgeID,
     pub scan_fn: TypelessFunction,
-    pub init_fn: Option<TypelessFunction>,
+    pub init: Option<Tile>, // Scan with init_fn is exclusive, without it is inclusive
     pub rank: usize,
     pub id: usize,
 }
 
 impl Scan {
-    pub fn new(input: EdgeID, output: EdgeID, scan_fn: TypelessFunction, init_fn: Option<TypelessFunction>, rank: usize) -> Self {
-        Self { input, output, scan_fn, init_fn, rank, id: next_id() }
+    pub fn new(input: EdgeID, output: EdgeID, scan_fn: TypelessFunction, init: Option<Tile>, rank: usize) -> Self {
+        Self { input, output, scan_fn, init, rank, id: next_id() }
     }
 }
 
