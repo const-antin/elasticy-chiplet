@@ -10,6 +10,7 @@
 // TODO: Tiling
 // TODO: Store references instead of just Tiles
 // TODO: Permute tiles
+// TODO: Permute repeat upgrade last stop token
 // TODO: Tranpose more than just individual tiles
 // TODO: Static vs dynamic dimension information can be given by Gina
 // TODO: move computations of dimensions and stuff out of the permute so it's not repeated every time
@@ -641,7 +642,8 @@ impl VPMU {
                     }       
                 } else if tx == self.x && ty == self.y {
                     let frame_ref = self.ppmu.rt_data.frame_storage.get_frame(frame_id as usize).unwrap();
-                    let loaded = frame_ref.retrieve(self.rt_data.loc_in_frame).clone();
+                    let mut loaded = frame_ref.retrieve(self.rt_data.loc_in_frame).clone();
+                    loaded.stop_token = loaded.stop_token + stop_token;
                     loaded
                 } else {
                     // remote: fire off the request and return early
