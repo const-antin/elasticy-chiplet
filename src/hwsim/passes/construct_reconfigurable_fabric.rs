@@ -52,6 +52,9 @@ pub fn construct_reconfigurable_fabric(
 
     data_to_unit_snd.push(Vec::new());
     data_to_unit_rcv.push(Vec::new());
+
+    println!("num_external_outputs: {}", num_external_outputs);
+
     (0..num_external_outputs).for_each(|_| {
         let (data_snd, data_rcv) = dbg_channel![pgm.unbounded()];
         data_to_unit_snd.last_mut().unwrap().push(data_snd);

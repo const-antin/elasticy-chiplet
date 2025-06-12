@@ -749,6 +749,9 @@ pub fn get_generic_pcu_config(
     let num_register_sets = configs.iter().map(|c| c.num_register_sets).max().unwrap_or(1);
     let num_vector_input_ports = configs.iter().map(|c| c.num_vector_input_ports).max().unwrap_or(1);
     let num_vector_outputs = configs.iter().map(|c| c.num_vector_outputs).max().unwrap_or(1);
+
+    let num_register_sets = num_register_sets.max(num_vector_input_ports).max(num_vector_outputs); // I think this is a reasonable restriction.
+
     let pcu_depth = configs.iter().map(|c| c.stage_configs.len()).max().unwrap_or(1);
 
     let stage_configs = (0..pcu_depth).map(|i| {

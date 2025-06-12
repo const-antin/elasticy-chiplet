@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::{atomic::{AtomicUsize, Ordering}, OnceLock}};
 
-use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, simulation::ProgramBuilder, structures::ContextInfo, types::DAMType, utility_contexts::ConsumerContext};
+use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, simulation::ProgramBuilder, structures::ContextInfo, types::DAMType, utility_contexts::{ConsumerContext, GeneratorContext}};
 use itertools::Itertools;
 
 use crate::hwsim::{scalar::Scalar, types::{self, ChannelMessage, Data, Tile}};
@@ -12,6 +12,14 @@ pub type ConfigComputeType = StageRtOp;
 pub type ConfigStageOutputType = bool; // 1: Dequeue from compute unit, 0: dequeue from passthrough
 pub type ConfigPCUOutputType = PCUAndTargetConfig;
 pub type DoneType = ();
+
+
+static REPEAT_REF_ID: OnceLock<AtomicUsize> = OnceLock::new();
+
+fn get_repeat_ref_id() -> usize {
+    let counter = REPEAT_REF_ID.get_or_init(|| AtomicUsize::new(0));
+    counter.fetch_add(1, Ordering::Relaxed)
+}
 
 #[context_macro]
 struct HeadConfigUnit {
@@ -338,42 +346,43 @@ impl StageCompute {
             }
         }).collect::<Vec<_>>();
         
-        assert_eq!(alu_input.len(), 1, "Accumulate currently only supports one input.");
-
-        let input = inputs[0];
         let mut acc = None;
 
         loop {
-            let cur_in = input.dequeue(&self.time);
-            if cur_in.is_err() {
+            let cur_in = inputs.iter().map(|i| i.dequeue(&self.time)).collect::<Vec<_>>();
+            if cur_in.iter().any(|x| x.is_err()) {
                 println!("Accumulate: No input.");
                 return;
             }
 
-            let cur_in = cur_in.unwrap().data;
+            let cur_in = cur_in.into_iter().map(|i| i.unwrap().data).collect::<Vec<_>>();
 
-            match cur_in {
+            match &cur_in[0] {
                 ChannelMessage::Data(increment, st_rank) => {
                     if let Some(aggregate) = acc {
-                        let increment = match increment {
-                            Data::Tile(tile) => {
-                                tile
-                            },
-                            _ => panic!("Accumulate: Expected Tile data type, found {:?}", increment)
-                        };
+                        let increments = cur_in.iter().filter_map(|x| match x {
+                            ChannelMessage::Data(data, _) => Some(data),
+                            _ => None
+                        }).collect::<Vec<_>>();
+                        let mut increments = increments.iter().map(|x| match x {
+                            Data::Tile(tile) => tile.data.clone(),
+                            _ => panic!("Accumulate: Expected Tile data type, found {:?}", x)
+                        }).collect::<Vec<_>>();
 
                         match aggregate {
                             Data::Tile(tile) => {
-                                let new_tile = op.apply_tiled(vec![increment.data, tile.data]).unwrap_or_else(|()| panic!("Accumulate: Failed to apply {op:?} on Tile data."));
+                                increments.push(tile.data);
+                                let new_tile = op.apply_tiled(increments).unwrap_or_else(|()| panic!("Accumulate: Failed to apply {op:?} on Tile data."));
                                 acc = Some(Data::Tile(Tile::new(new_tile)));
                             },
                             _ => {panic!("Accumulate: Expected Tile data type, found {:?}", aggregate);}
                         }
                     } else {
-                        acc = Some(increment);
+                        assert!(cur_in.len() == 1, "Accumulate: Expected exactly one increment, found {:?}. You should provide a default value.", cur_in.len());
+                        acc = Some(increment.clone());
                     }
 
-                    if st_rank >= rank {
+                    if *st_rank >= rank {
                         if let Some(acc_val) = &acc {
                             self.data_out[output].enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(acc_val.clone(), st_rank - rank))).unwrap();
                             acc = None;
@@ -381,7 +390,7 @@ impl StageCompute {
                     }
                 }
                 ChannelMessage::End => {
-                    self.data_out[output].enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.clone())).unwrap();
+                    self.data_out[output].enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in[0].clone())).unwrap();
                     return;
                 },
                 ChannelMessage::Instruction(_) => {
@@ -407,24 +416,15 @@ impl StageCompute {
                 return;
             }
 
-            // println!("Broadcast: cur_in: {:?}", cur_in);
+            println!("Broadcast: cur_in: {:?}", cur_in);
 
             let cur_in = cur_in.unwrap().data;
 
-            match cur_in {
-                ChannelMessage::End => {
-                    let data = ChannelMessage::End;
-                    outputs.iter().for_each(|i| {
-                        i.enqueue(&self.time, ChannelElement::new(self.time.tick(), data.clone())).unwrap();
-                    });
-                    return;
-                }
-                _ => {
-                    outputs.iter().for_each(|i| {
-                        i.enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.clone())).unwrap_or_else(|e| panic!("Broadcast: Failed to enqueue on output {:?} because {e}.", i.id()));
-                    });
-                }
-            }
+            outputs.iter().for_each(|i| {
+                i.enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.clone())).unwrap_or_else(|e| panic!("Broadcast: Failed to enqueue on output {:?} because {e}.", i.id()));
+            });
+
+            if cur_in == ChannelMessage::End { return }
             self.time.incr_cycles(1);
         }
     }
@@ -607,12 +607,14 @@ impl StageCompute {
                 assert_eq!(std::mem::discriminant(x), first_variant, "Map: ChannelMessage types in Map are not the same {cur_in:?}");
             });
 
+            println!("Map {op:?}: cur_in: {cur_in:?}");
+
             match &cur_in[0] {
                 ChannelMessage::Data(data_0, st) => {
                     // Assert all stop tokens are the same
                     cur_in.iter().for_each(|x| {
                         if let ChannelMessage::Data(_, stop_token) = x {
-                            assert_eq!(stop_token, st, "Map: Stop tokens in Map are not the same: {:?} != {:?}", st, stop_token);
+                            assert_eq!(stop_token, st, "Map with op {op:?}: Stop tokens in Map are not the same: {:?} != {:?}", st, stop_token);
                         }
                     });
 
@@ -653,43 +655,49 @@ impl StageCompute {
     fn repeat_n(&mut self,  _input: usize, _count: usize, _output: usize) {
         panic!("This is a little harder since count is a scalar. How do we encode it?");
     }
-
+    
     fn repeat_ref(&mut self, input: usize, ref_input: usize, output: usize, rank: usize) {
+        let id = get_repeat_ref_id();
+
         loop {
             // 1) Dequeue one element from the data stream
             let cur_in = self.data_in.get(input).unwrap().dequeue(&self.time);
             if cur_in.is_err() {
-                println!("Repeat_ref: No input. In: {:?}", cur_in);
+                println!("Repeat_ref {id}: No input. In: {:?}", cur_in);
                 return;
             }
             let in_elem = &cur_in.as_ref().unwrap().data;
-            println!("Repeat_ref : In data: {:?}", in_elem);
+            println!("Repeat_ref {id}: In data: {:?}", in_elem);
 
             loop {
                 let ref_deq = self.data_in.get(ref_input).unwrap().dequeue(&self.time);
                 let ref_elem = if ref_deq.is_err() {
-                    println!("Repeat_ref : Ref Input drained for PCU.");
+                    println!("Repeat_ref {id}: Ref Input drained for PCU.");
                     return;
                 } else {
                     ref_deq.unwrap().data
                 };
+                println!("Repeat_Ref {id}: Ref data: {:?}", ref_elem);
 
                 match ref_elem {
                     ChannelMessage::Data(_ref_data, ref_rank) => {
                         // If the ref stream has data, we need to repeat the input
                         let in_rank = match in_elem {
                             ChannelMessage::Data(_, in_rank) => in_rank,
-                            _ => panic!("RepeatRef : Expected StopToken on input stream but got {:?}", in_elem),
+                            _ => panic!("RepeatRef {id}: Expected StopToken on input stream but got {:?}", in_elem),
                         };
 
                         if *in_rank > 0 {
-                            assert!(in_rank + rank == ref_rank, "RepeatRef : Expected in_rank + rank == ref_rank but got in_rank: {in_rank}, rank: {rank}, ref_rank: {ref_rank}");
+                            assert!(in_rank + rank == ref_rank, "RepeatRef {id}: Expected in_rank + rank == ref_rank but got in_rank: {in_rank}, rank: {rank}, ref_rank: {ref_rank}");
+                            println!("RepeatRef {id}: Enqueuing {in_elem:?}");
+                            
                             self.data_out.get(output).unwrap()
                                 .enqueue(&self.time, ChannelElement::new(self.time.tick(), in_elem.clone()))
                                 .unwrap();
                             break;
                         }
 
+                        println!("RepeatRef {id}: Enqueuing {:?}", in_elem.with_updated_rank(ref_rank));
                         self.data_out.get(output).unwrap()
                             .enqueue(&self.time, ChannelElement::new(self.time.tick(), in_elem.with_updated_rank(ref_rank)))
                             .unwrap();
@@ -704,18 +712,18 @@ impl StageCompute {
                     ChannelMessage::End => {
                         assert!(
                             *in_elem == ChannelMessage::End,
-                            "RepeatRef : Expected End on input stream but got {:?}",
+                            "RepeatRef {id}: Expected End on input stream but got {:?}",
                             in_elem
                         );
                         self.data_out.get(output).unwrap()
                             .enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End))
                             .unwrap();
-                        println!("RepeatRef : Enqueued End.");
+                        println!("RepeatRef {id}: Enqueued End.");
                         self.time.incr_cycles(1);
                         return;
                     },
                     ChannelMessage::Instruction(_) => {
-                        panic!("RepeatRef : Unexpected instruction in ref stream.");
+                        panic!("RepeatRef {id}: Unexpected instruction in ref stream.");
                     }, 
                     ChannelMessage::StopSim => {
                         return;
@@ -1323,6 +1331,9 @@ pub fn build_reconfig_pcu<'a>(
         );
         pgm.add_child(config_unit);
     }
+    while !stage_to_stage_snd[0].is_empty() {
+        pgm.add_child(GeneratorContext::new(std::iter::empty, stage_to_stage_snd[0].remove(0)));
+    }
 
     for i in 0..hw_config.stage_configs.len() {
         for _ in 0..hw_config.num_register_sets {
@@ -1379,7 +1390,11 @@ pub fn build_reconfig_pcu<'a>(
     assert!(config_to_stage_inputs_rcv.iter().all(|v| v.is_empty()));
     assert!(config_to_stage_outputs_rcv.iter().all(|v| v.is_empty()));
     assert!(config_to_pcu_outputs_rcv.is_empty());
-    assert!(stage_to_stage_snd.iter().all(|v| v.is_empty()));
+    assert!(
+        stage_to_stage_snd.iter().all(|v| v.is_empty()),
+        "Stage to stage senders should be empty, but found shapes: {:?}",
+        stage_to_stage_snd.iter().map(|v| v.len()).collect::<Vec<_>>()
+    );
     assert!(stage_head_to_compute_snd.iter().all(|v| v.is_empty()));
     assert!(stage_head_to_compute_rcv.iter().all(|v| v.is_empty()));
     assert!(stage_compute_to_tail_snd.iter().all(|v| v.is_empty()));
@@ -1398,6 +1413,8 @@ mod tests {
     use crate::hwsim::{hwlib::{instruction_table::{ComponentTarget, PCUAndTargetConfig}, pcu::{HwConfig, RtConfig}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::ChannelMessage};
 
     use super::build_reconfig_pcu;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 
     #[test]

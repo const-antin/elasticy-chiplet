@@ -62,13 +62,28 @@ pub mod utils {
             o
         }
 
-        pub fn exclusive_scan_max(
+        pub fn delay(
             &mut self, 
-            in_channel: ChannelID,
-            init: Scalar,
-            rank: usize,
+            in_channel: ChannelID, 
+            first: Tile,
         ) -> ChannelID {
-            todo!()
+
+            let o = ChannelID::new();
+            
+            let scan = Scan::new(
+                in_channel, o, 
+                TypelessFunction {
+                    operations: vec![
+                        (Operation::Identity(BaseOp::Variable(1, ValueType::Int)), vec![0])
+                    ],
+                    n_inputs: 2,
+                    n_outputs: 1,
+                }, 
+                Some(first), 
+                1);
+
+            self.nodes.push(Box::new(scan));
+            o
         }
 
         pub fn matmul(
@@ -275,7 +290,21 @@ pub mod utils {
             in_a: ChannelID,
             in_b: ChannelID,
         ) -> ChannelID {
-            todo!()
+            let o = ChannelID::new();
+            let n = Accum::new(
+                vec![in_a, in_b],
+                o,
+                TypelessFunction {
+                    operations: vec![
+                        (Operation::ScaleAdd(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float), BaseOp::Variable(2, ValueType::Float)), vec![0]),
+                    ],
+                    n_inputs: 3,
+                    n_outputs: 1,
+                },
+                1
+            );
+            self.nodes.push(Box::new(n));
+            o
         }
 
         pub fn zip(
@@ -288,6 +317,27 @@ pub mod utils {
                 in_a, 
                 in_b,
                 vec![o]);
+            self.nodes.push(Box::new(n));
+            o
+        }
+
+        pub fn sub(
+            &mut self, 
+            in_a: ChannelID,
+            in_b: ChannelID,
+        ) -> ChannelID {
+            let o = ChannelID::new();
+            let n = Map::new(
+                vec![in_a, in_b],
+                o,
+                TypelessFunction {
+                    operations: vec![
+                        (Operation::Add(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0]),
+                    ],
+                    n_inputs: 2,
+                    n_outputs: 1,
+                }
+            );
             self.nodes.push(Box::new(n));
             o
         }
@@ -420,8 +470,8 @@ pub mod utils {
         ($pgm:ident, $instruction:expr, $body:expr, $channels:expr) => {
             $pgm.add_child(dam::utility_contexts::GeneratorContext::new(
                 || 
-                std::iter::once(ChannelMessage::Instruction($instruction))
-                .chain($body).chain(std::iter::once(ChannelMessage::End)),
+                std::iter::once(crate::hwsim::types::ChannelMessage::Instruction($instruction))
+                .chain($body).chain(std::iter::once(crate::hwsim::types::ChannelMessage::End)),
                 $channels.remove(0)
             ));
         };
