@@ -42,9 +42,6 @@ def step_impl(
     step_graph: MultiDiGraph = MultiDiGraph()
     offchip_par_dispatch = 4
 
-    step_graph: MultiDiGraph = MultiDiGraph()
-    offchip_par_dispatch = 4
-
     # Stage 1: Load the parameters and input tensors
     up_loads = [
         OffChipLoad(
