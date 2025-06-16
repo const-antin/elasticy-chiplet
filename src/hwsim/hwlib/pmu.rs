@@ -9,6 +9,7 @@ pub struct RtConfig {
     pub rank: usize,
     pub transpose: bool,
     pub permute: Vec<usize>,
+    pub fifo: bool,
     pub debug_id: NodeID, // This is just for debugging purposes, to identify the RT in logs
 }
 

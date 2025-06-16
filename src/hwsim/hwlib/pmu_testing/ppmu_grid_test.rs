@@ -2,7 +2,7 @@
 mod tests {
     use crate::hwsim::scalar::Scalar;
     use crate::hwsim::types::{ChannelMessage, Data, Tile};
-    use crate::hwsim::hwlib::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE, MEMORY_SIZE, TILE_N};
+    use crate::hwsim::hwlib::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE, TILE_N};
     use crate::hwsim::hwlib::ppmu::{VPMU, VPMURtConfig};
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
@@ -86,7 +86,7 @@ mod tests {
                 vpmu.rt_config = default_rt_config(1);
             },
             |_idx| {
-                let data: Vec<ChannelMessage> = (0..FRAME_COUNT - 1)
+                let data: Vec<ChannelMessage> = (0..FRAME_COUNT * FRAME_SIZE - 1)
                 .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
                 .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
                 .chain(std::iter::once(ChannelMessage::End))
@@ -462,7 +462,7 @@ mod tests {
                         for b in 0..2 {
                             for c in 0..4 {
                                 for d in 0..2 {
-                                    let flat_idx = (((a * 2 + b) * 4 + c) * 2 + d);
+                                    let flat_idx = ((a * 2 + b) * 4 + c) * 2 + d;
                                     
                                     let st_rank = match (a, b, c, d) {
                                         (1, 1, 3, 1) => 4,
@@ -491,7 +491,7 @@ mod tests {
                         for d in 0..2 {
                             for b in 0..2 {
                                 for a in 0..2 {
-                                    let flat_idx = (((a * 2 + b) * 4 + c) * 2 + d);
+                                    let flat_idx = ((a * 2 + b) * 4 + c) * 2 + d;
                                     let st_rank = match (a, b, c, d) {
                                         (1, 1, 3, 1) => 4,
                                         (0, 1, 3, 1) => 3,

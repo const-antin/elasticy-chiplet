@@ -189,6 +189,7 @@ impl NodeVisitor for Lowered {
                 transpose: false, // TODO
                 permute: Vec::new(), // TODO
                 debug_id: node.get_id(),
+                fifo: false, // TODO
             }, 
             data_input_channels: node.data_inputs.clone(),
             data_output_channels: node.data_outputs.clone(),
