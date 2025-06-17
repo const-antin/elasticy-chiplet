@@ -29,7 +29,7 @@
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::{AtomicUsize, Ordering}, vec};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N};
-use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::config::USE_RAMULATOR}, types::{ChannelMessage, Data, Storage}};
+use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::{config::USE_RAMULATOR, enums::Direction}}, types::{ChannelMessage, Data, Storage}};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
@@ -38,14 +38,7 @@ use crate::hwsim::hwlib::pmu_utils::enums::{MessageType, StorageLocations};
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
 
-// Ordering of neighbors
-
-// TODO: Switch this to some up down left right enum, make the logic more readable
-
-// send_free_space_request (to): <(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)>
-// receive_free_space_request (from): <(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)>
-// send_free_space_response (to): <(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)>
-// receive_free_space_response (from): <(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)>
+// Ordering of neighbors is always left, right, up, down (skipping when at edge)
 pub struct PPMURtData {
     pub frame_storage: FrameStorage,
 
@@ -147,6 +140,8 @@ pub struct VPMU {
     token_input_end: Vec<bool>,
 }
 
+
+
 macro_rules! route_message {
     ($s:expr, $snd_data:expr, $channel:expr, $channel_time:expr, $incr_cycles:expr) => {
         $channel.enqueue(&$s.time, 
@@ -159,9 +154,10 @@ macro_rules! route_message {
             $s.time.incr_cycles(1);
         }           
     };
-    ($s:expr, $target_x:expr, $target_y:expr, $snd_data:expr, $channel:expr, $channel_time:expr, $incr_cycles:expr) => {
-        let index = $s.find_next_index_when_targetting_x_y($target_x, $target_y);
-        route_message!($s, $snd_data, $channel[index], $channel_time, $incr_cycles);
+    ($s:expr, $target_x:expr, $target_y:expr, $snd_data:expr, $channels:expr, $channel_time:expr, $incr_cycles:expr) => {
+        if let Some(index) = $s.get_routing_index($target_x, $target_y) {
+            route_message!($s, $snd_data, $channels[index], $channel_time, $incr_cycles);
+        }
     };
 }
 
@@ -328,6 +324,60 @@ impl VPMU {
         vpmu
     }
 
+    fn direction_to_target(&self, target_x: usize, target_y: usize) -> Option<Direction> {
+        // Priority: horizontal movement first, then vertical
+        if target_x < self.x && self.x > 0 {
+            Some(Direction::Left)
+        } else if target_x > self.x && self.x < self.n - 1 {
+            Some(Direction::Right)
+        } else if target_y < self.y && self.y > 0 {
+            Some(Direction::Up)
+        } else if target_y > self.y && self.y < self.m - 1 {
+            Some(Direction::Down)
+        } else {
+            None // Already at target or can't move in that direction
+        }
+    }
+
+    fn direction_to_index(&self, direction: Direction) -> Option<usize> {
+        let mut index;
+        
+        match direction {
+            Direction::Left => {
+                if self.x == 0 { return None; } // No left neighbor
+                return Some(0);
+            }
+            Direction::Right => {
+                if self.x == self.n - 1 { return None; } // No right neighbor
+                index = if self.x == 0 { 0 } else { 1 }; // Adjust for missing left channel
+                return Some(index);
+            }
+            Direction::Up => {
+                if self.y == 0 { return None; } // No up neighbor
+                index = 0;
+                if self.x > 0 { index += 1; }           // Account for left channel
+                if self.x < self.n - 1 { index += 1; }   // Account for right channel
+                return Some(index);
+            }
+            Direction::Down => {
+                if self.y == self.m - 1 { return None; } // No down neighbor
+                index = 0;
+                if self.x > 0 { index += 1; }           // Account for left channel
+                if self.x < self.n - 1 { index += 1; }   // Account for right channel
+                if self.y > 0 { index += 1; }           // Account for up channel
+                return Some(index);
+            }
+        }
+    }
+
+    fn get_routing_index(&self, target_x: usize, target_y: usize) -> Option<usize> {
+        if let Some(direction) = self.direction_to_target(target_x, target_y) {
+            self.direction_to_index(direction)
+        } else {
+            None
+        }
+    }
+
     // VPMU outputs appropriate tokens when stops of large enough rank are seen
     // it also stores the locations of data to it's own memory
     fn stop_encountered(&mut self, rank: usize, index: usize, new_location: bool) {
@@ -378,40 +428,6 @@ impl VPMU {
     fn append_storage_location(&mut self, index: usize, location: StorageLocations) {
         self.ensure_token_exists(index);
         self.rt_data.data.get_mut(&self.token_emitted[index].unwrap()).unwrap().push(location);
-    }
-
-    // find next index of ppmu given the x and y coordinates of the target
-    fn find_next_index_when_targetting_x_y(&self, x_tar: usize, y_tar: usize) -> usize {
-        let mut sub_factor = 0;
-        if self.x == 0 {
-            // missing index 0
-            sub_factor += 1;
-        }
-        if self.x == self.n - 1 {
-            // missing index 1
-            sub_factor += 1;
-        }
-
-        if self.x > x_tar {
-            return 0;
-        }
-        if self.x < x_tar && self.x == 0 {
-            return 0;
-        } else if self.x < x_tar && self.x > 0 {
-            return 1;
-        }
-
-        // if x is already on target
-        if self.y > y_tar {
-            return 2 - sub_factor;
-        }
-        if self.y < y_tar && self.y == 0 { // index 2 doesn't exist
-            return 2 - sub_factor;
-        } else if self.y < y_tar && self.y > 0 { // index 2 exists
-            return 3 - sub_factor;
-        }
-
-        return 0; // if I hit this the entire grid is 1x1 (i should never hit this)
     }
 
     fn queue_token_for_output(&mut self, token: ChannelMessage, i: usize) {
