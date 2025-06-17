@@ -127,17 +127,17 @@ mod tests {
         build_vpmu_grid_test(grid_size,
             |_idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
-                vpmu.rt_config = default_rt_config(1);
+                vpmu.rt_config = default_rt_config(1000000);
             },
             |idx| {
-                let mut count = FRAME_COUNT * FRAME_SIZE;
-                if idx == 6 || idx == 10 {
-                    count = FRAME_COUNT * FRAME_SIZE + 1;
+                let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE * 10;
+                if idx == 0 || idx == 10 {
+                    count = FRAME_COUNT * FRAME_SIZE + 1000;
                 }
 
                 let data: Vec<ChannelMessage> = (0..count - 1)
-                    .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
-                    .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
+                    .map(|x| ChannelMessage::Data(Data::Tile(build_random_tile()), x)) //Scalar::I32(base + x)), 0))
+                    .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1000000)))
                     .chain(std::iter::once(ChannelMessage::End))
                     .collect();
 
