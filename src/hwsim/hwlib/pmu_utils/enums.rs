@@ -9,7 +9,7 @@ pub enum MessageType {
     FreeSpaceResponseNo(usize, usize, usize), // (orig_x, orig_y, time)
     FreeSpaceResponseYes(usize, usize, usize, usize, usize, usize), // (orig_x, orig_y, time, free_x, free_y, free_frame)
     Store(usize, usize, usize, Storage), // (x, y, frame, data)
-    RequestData(usize, usize, i32, usize, usize, usize), // (tar_x, tar_y, frame, orig_x, orig_y, stop_token)
+    RequestData(usize, usize, i32, usize, usize, usize, usize), // (tar_x, tar_y, frame, orig_x, orig_y, stop_token, location_in_frame)
     SendData(usize, usize, Vec<Storage>), // (tar_x, tar_y, data)
     Empty,
 }
@@ -28,7 +28,7 @@ impl Default for MessageType {
 
 #[derive(PartialEq, Debug, Clone)]
 pub enum StorageLocations {
-    OnChip(usize, usize, i32), // (x, y, frame)
+    OnChip(usize, usize, i32, usize), // (x, y, frame, location in frame)
     OffChip(usize), // offset
     End, // so we know that we've seen all of the data up to the bufferize rank
 }
