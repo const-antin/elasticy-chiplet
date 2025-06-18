@@ -15,7 +15,7 @@ mod tests {
     fn build_vpmu_grid_test(
         grid_size: usize,
         per_pmu_config: impl Fn(usize, &mut VPMU),
-        gen_check_data: impl Fn(usize) -> (Vec<ChannelMessage>, Vec<ChannelMessage>)
+        gen_check_data: impl Fn(usize) -> (Vec<ChannelMessage>, Vec<ChannelMessage>, usize)
     ) {
         let mut pgb = ProgramBuilder::default();
 
@@ -46,9 +46,9 @@ mod tests {
                     per_pmu_config(idx, &mut vpmu);
 
                     // Generator and Checker
-                    let (gen_data, check_data) = gen_check_data(idx);
+                    let (gen_data, check_data, index) = gen_check_data(idx);
                     let gens = create_generator(|| gen_data.into_iter(), input_data_send);
-                    let check = create_checker(|| check_data.into_iter(), checker_input);
+                    let check = create_checker(|| check_data.into_iter(), checker_input, index);
 
                     pgb.add_child(vpmu);
                     pgb.add_child(gens);
@@ -85,13 +85,13 @@ mod tests {
                 vpmu.total_num_read_channels = grid_size * grid_size;
                 vpmu.rt_config = default_rt_config(1);
             },
-            |_idx| {
+            |idx| {
                 let data: Vec<ChannelMessage> = (0..FRAME_COUNT * FRAME_SIZE - 1)
                 .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
                 .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
                 .chain(std::iter::once(ChannelMessage::End))
                 .collect();
-                (data.clone(), data)
+                (data.clone(), data, idx)
             }
         );
     }
@@ -116,7 +116,7 @@ mod tests {
                     .chain(std::iter::once(ChannelMessage::End))
                     .collect();
 
-                (data.clone(), data)
+                (data.clone(), data, idx)
             }
         );
     }
@@ -131,7 +131,7 @@ mod tests {
             },
             |idx| {
                 let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE * 10;
-                if idx == 0 || idx == 10 {
+                if idx == 6 || idx == 9 {
                     count = FRAME_COUNT * FRAME_SIZE + 1000;
                 }
 
@@ -141,7 +141,7 @@ mod tests {
                     .chain(std::iter::once(ChannelMessage::End))
                     .collect();
 
-                (data.clone(), data)
+                (data.clone(), data, idx)
             }
         );
     }
@@ -176,7 +176,7 @@ mod tests {
                     .collect()
                 };
 
-                (data.clone(), expected)
+                (data.clone(), expected, idx)
             }
         );
     }
@@ -295,9 +295,9 @@ mod tests {
                     println!("Expected length: {}", expected.len());
                 }
                 if idx == 7 {
-                    (data, expected)
+                    (data, expected, idx)
                 } else {
-                    (data, expected)
+                    (data, expected, idx)
                 }
             }
         );
@@ -358,7 +358,7 @@ mod tests {
                     data.clone()
                 };
                 
-                (data, expected)
+                (data, expected, idx)
             }
         );
     }
@@ -435,7 +435,7 @@ mod tests {
                     vec![ChannelMessage::End]
                 };
                 
-                (data, expected)
+                (data, expected, idx)
             }
         );
     }
@@ -510,7 +510,7 @@ mod tests {
                     vec![ChannelMessage::End]
                 };
 
-                (data, expected)
+                (data, expected, idx)
             }
         );
     }

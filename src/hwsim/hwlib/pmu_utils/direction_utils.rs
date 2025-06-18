@@ -1,18 +1,30 @@
 use crate::hwsim::hwlib::pmu_utils::enums::Direction;
 
 pub fn direction_to_target(x: usize, y: usize, n: usize, m: usize, target_x: usize, target_y: usize) -> Option<Direction> {
-    // Priority: horizontal movement first, then vertical
+    // Collect all valid directions
+    let mut valid_directions = Vec::new();
+    
     if target_x < x && x > 0 {
-        Some(Direction::Left)
-    } else if target_x > x && x < n - 1 {
-        Some(Direction::Right)
-    } else if target_y < y && y > 0 {
-        Some(Direction::Up)
-    } else if target_y > y && y < m - 1 {
-        Some(Direction::Down)
-    } else {
-        None // Already at target or can't move in that direction
+        valid_directions.push(Direction::Left);
     }
+    if target_x > x && x < n - 1 {
+        valid_directions.push(Direction::Right);
+    }
+    if target_y < y && y > 0 {
+        valid_directions.push(Direction::Up);
+    }
+    if target_y > y && y < m - 1 {
+        valid_directions.push(Direction::Down);
+    }
+    
+    if valid_directions.is_empty() {
+        return None;
+    }
+    
+    let pseudo_random = (x.wrapping_mul(73) ^ y.wrapping_mul(37) ^ 
+                        target_x.wrapping_mul(17) ^ target_y.wrapping_mul(13) ^
+                        (std::ptr::addr_of!(x) as usize >> 3)) % valid_directions.len();
+    Some(valid_directions[pseudo_random])
 }
 
 pub fn direction_to_index(x: usize, y: usize, n: usize, m: usize, direction: Direction) -> Option<usize> {

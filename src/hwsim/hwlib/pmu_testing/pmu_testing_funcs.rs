@@ -13,10 +13,10 @@ where
     GeneratorContext::new(generator_fn, input_send)
 }
 
-pub fn create_checker<I, F>(expected: F, checker_input: dam::channel::Receiver<ChannelMessage>) -> CustomCheckerContext<I, F>
+pub fn create_checker<I, F>(expected: F, checker_input: dam::channel::Receiver<ChannelMessage>, index: usize) -> CustomCheckerContext<I, F>
 where
     I: Iterator<Item = ChannelMessage> + Send + 'static,
     F: FnOnce() -> I + Send + Sync + 'static,
 {
-    CustomCheckerContext::new(expected, checker_input)
+    CustomCheckerContext::new(expected, checker_input, index)
 }

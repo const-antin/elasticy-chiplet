@@ -10,6 +10,7 @@ where
 {
     iterator: Option<FType>,
     input: Receiver<ChannelMessage>,
+    index: usize,
 }
 
 impl<IType, FType> Context for CustomCheckerContext<IType, FType>
@@ -32,18 +33,18 @@ where
                             (ChannelMessage::Data(received_data, received_token), ChannelMessage::Data(expected_data, expected_token)) => {
                                 // First check stop tokens match
                                 if received_token != expected_token {
-                                    panic!("Stop token mismatch: Expected token {} but found token {}", expected_token, received_token);
+                                    panic!("Stop token mismatch at pmu {}: Expected token {} but found token {}", self.index, expected_token, received_token);
                                 }
                                 
                                 // Then check tile content
                                 if let (Ok(received_tile), Ok(expected_tile)) = (dequeued.data.to_tile(), expected.to_tile()) {
                                     if received_tile != expected_tile {
-                                        panic!("Tile content mismatch: Expected {:?} \nbut found {:?}", expected_tile, received_tile);
+                                        panic!("Tile content mismatch at pmu {}: Expected {:?} \nbut found {:?}", self.index, expected_tile, received_tile);
                                     }
                                 } else {
                                     // Handle non-tile data comparison
                                     if received_data != expected_data {
-                                        panic!("Data content mismatch: Expected {:?} but found {:?}", expected_data, received_data);
+                                        panic!("Data content mismatch at pmu {}: Expected {:?} but found {:?}", self.index, expected_data, received_data);
                                     }
                                 }
                             },
@@ -79,10 +80,11 @@ where
     FType: FnOnce() -> IType + Send + Sync,
 {
     /// Constructs a new CustomChecker that validates the input channel against the provided iterator
-    pub fn new(iterator: FType, input: Receiver<ChannelMessage>) -> CustomCheckerContext<IType, FType> {
+    pub fn new(iterator: FType, input: Receiver<ChannelMessage>, index: usize) -> CustomCheckerContext<IType, FType> {
         let gc = CustomCheckerContext {
             iterator: Some(iterator),
             input,
+            index,
             context_info: Default::default(),
         };
         gc.input.attach_receiver(&gc);
