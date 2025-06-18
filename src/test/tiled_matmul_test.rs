@@ -1,7 +1,7 @@
 #[cfg(test)]
 pub mod test {
-    use dam::{channel::ChannelID, simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
-    use crate::{generator_with_instruction, hwsim::{passes::run_all_passes, types::ChannelMessage}, run_sim, test::testbench_utils::utils::{collect_2d, gen_tiled_matrix, iterate_with_st, tiled_add, tiled_matmul, tiled_transpose, TestbenchConstructor}};
+    use dam::{channel::ChannelID, simulation::ProgramBuilder, utility_contexts::PrinterContext};
+    use crate::{generator_with_instruction, hwsim::passes::run_all_passes, run_sim, test::testbench_utils::utils::{collect_2d, gen_tiled_matrix, iterate_with_st, tiled_add, tiled_matmul, tiled_transpose, TestbenchConstructor}};
    
     #[test]
     fn tiled_matmul_test() {

@@ -40,3 +40,11 @@ pub enum Direction {
     Up,
     Down,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PMURepeatConfig {
+    Repeat(usize), // along bufferize rank - essentially repeats the token
+    RepeatN, // repeats token N times at bufferize rank - should handle 0s - grabs reference value from existing channel
+    RepeatRef(usize), // rank of the repeat - grabs reference value from existing channel
+    NoRepeat, // No repeat
+}

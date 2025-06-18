@@ -21,7 +21,7 @@ use rewrite_flatmap::RewriteFlatmap;
 use throughput_ilses::ThroughputIsles;
 use crate::hwsim::{dot::graph_dot, graph::nodes::{EdgeID, Node}};
 
-use super::{hwlib::{instruction_table::{InstructionIdx, PortIdx}, pmu_utils}, types::ChannelMessage};
+use super::{hwlib::instruction_table::{InstructionIdx, PortIdx}, types::ChannelMessage};
 
 // Return type:
 // (a) ProgramBuilder with the lowered program

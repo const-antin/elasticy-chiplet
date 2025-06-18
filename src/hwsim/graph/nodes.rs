@@ -4,7 +4,7 @@ use dam::channel::ChannelID;
 
 use crate::hwsim::{graph::function::TypelessFunction, scalar::Scalar, types::Tile};
 
-use super::{function::Value, node_visitor::NodeVisitor};
+use super::node_visitor::NodeVisitor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub type EdgeID = ChannelID;

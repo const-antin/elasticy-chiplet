@@ -26,7 +26,7 @@
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::{AtomicUsize, Ordering}, vec};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N};
-use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::{config::USE_RAMULATOR, direction_utils::{direction_to_index, direction_to_target}}}, types::{ChannelMessage, Data, Storage}};
+use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::{config::USE_RAMULATOR, direction_utils::{direction_to_index, direction_to_target}, enums::PMURepeatConfig}}, types::{ChannelMessage, Data, Storage}};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
@@ -122,6 +122,7 @@ pub struct VPMU {
     pub permute: Vec<usize>,
     pub transpose: bool,
     pub fifo: bool,
+    pub repeat_config: PMURepeatConfig,
     pub fifo_load_token: Option<(Data, usize)>,
     highest_stoptoken: Vec<usize>,
     pub total_num_read_channels: usize,
@@ -293,6 +294,7 @@ impl VPMU {
             token_emitted: vec![None; PMU_DATA_INPUT_PORTS],
             total_elems: 0,
             reversed_dims: Vec::new(),
+            repeat_config: PMURepeatConfig::NoRepeat,
         };
 
         // attach senders and receivers of PPMU
@@ -1135,6 +1137,7 @@ impl VPMU {
                     self.permute = d_in_data.permute.clone();
                     self.transpose = d_in_data.transpose;
                     self.fifo = d_in_data.fifo;
+                    self.repeat_config = d_in_data.repeat;
                 }
             }
         }
