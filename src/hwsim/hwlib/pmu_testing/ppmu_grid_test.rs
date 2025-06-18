@@ -131,7 +131,7 @@ mod tests {
             },
             |idx| {
                 let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE * 10;
-                if idx == 0 || idx == 9 {
+                if idx == 0 || idx == 9 || idx == 3 || idx == 4 || idx == 6 {
                     count = FRAME_COUNT * FRAME_SIZE + 1000;
                 }
 

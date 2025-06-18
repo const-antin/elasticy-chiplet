@@ -1,13 +1,11 @@
 // CRITICAL TODOS: 
-    // - get fifo to work read once / read with repeat and deallocate
+    // - repeat
+    // - fifo with repeat
     // - permute and transpose to work with off chip
 
 // TODO: Timing and pipelining of timing -> Double check when I increment self.time
 
 // TODO: Off chip memory with ramulator
-
-// TODO: Fifo memory - (deallocate after read)
-    // - re implement repeat, make it work with fifo
 
 // TODO: intentionally back pressure on user determined level
 
@@ -281,7 +279,7 @@ impl VPMU {
             orig_dims: vec![Vec::new(); PMU_DATA_INPUT_PORTS],
             permute: Vec::new(),
             transpose: false,
-            fifo: true,
+            fifo: false,
             fifo_load_token: None,
             highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
             total_num_read_channels: 27,
@@ -390,7 +388,7 @@ impl VPMU {
                 self.token_input_end[i] = true;
                 if self.token_input_end.iter().all(|x| *x) {
                     // self.deallocate_all();   
-                    // println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
+                    // println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                  
                     NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
                     self.store_to_dram = false;
                 }
@@ -540,8 +538,10 @@ impl VPMU {
                             if let Ok(frame_ref) = self.ppmu.rt_data.frame_storage.get_frame(frame as usize) {
                                 if self.fifo {
                                     self.ppmu.rt_data.data_out.push(frame_ref.retrieve(loc_in_frame).clone());
-                                    // TODO: with repeats id need to deallocate here if this was the last read
-                                    // frame_ref.deallocate(loc_in_frame); // This doesn't exist because I always store in order in a frame
+                                    // Less than perfect deallocation, but it works for now
+                                    if loc_in_frame == frame_ref.num_stored - 1 {
+                                        self.ppmu.rt_data.frame_storage.deallocate(frame as usize).unwrap();
+                                    }
                                 } else {
                                     for s in frame_ref.retrieve_all() {
                                         self.ppmu.rt_data.data_out.push(s.clone());
@@ -672,9 +672,12 @@ impl VPMU {
                             if x_in == self.x && y_in == self.y {
                                 // if the frame is already loaded
                                 if let Ok(frame_ref) = self.ppmu.rt_data.frame_storage.get_frame(f as usize) {
-
                                     if self.fifo {
                                         data_send.push(frame_ref.retrieve(location_in_frame).clone());
+                                        if location_in_frame == frame_ref.num_stored - 1 {
+                                            // Less than perfect deallocation, but it works for now
+                                            self.ppmu.rt_data.frame_storage.deallocate(f as usize).unwrap();
+                                        }
                                     } else {
                                         data_send.extend(frame_ref.retrieve_all().iter().cloned());
                                     }
