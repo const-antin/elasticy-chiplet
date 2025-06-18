@@ -29,7 +29,7 @@
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::{AtomicUsize, Ordering}, vec};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N};
-use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::{config::USE_RAMULATOR, enums::Direction}}, types::{ChannelMessage, Data, Storage}};
+use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::{config::USE_RAMULATOR, direction_utils::{direction_to_index, direction_to_target}}}, types::{ChannelMessage, Data, Storage}};
 use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
@@ -138,9 +138,11 @@ pub struct VPMU {
     prev_frame_num_stores: Vec<usize>,
     store_to_dram: bool,
     token_input_end: Vec<bool>,
+
+    // permute stuff
+    total_elems: usize, 
+    reversed_dims: Vec<usize>,
 }
-
-
 
 macro_rules! route_message {
     ($s:expr, $snd_data:expr, $channel:expr, $channel_time:expr, $incr_cycles:expr) => {
@@ -284,18 +286,16 @@ impl VPMU {
             fifo_load_token: None,
             highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
             total_num_read_channels: 27,
-
             prev_frame_valid: vec![false; PMU_DATA_INPUT_PORTS],
             prev_frame: vec![0; PMU_DATA_INPUT_PORTS],
             prev_x: vec![x_id; PMU_DATA_INPUT_PORTS],
             prev_y: vec![y_id; PMU_DATA_INPUT_PORTS],
             prev_frame_num_stores: vec![0; PMU_DATA_INPUT_PORTS],
-
             store_to_dram: false,
-
             token_input_end: vec![false; 0],
-
             token_emitted: vec![None; PMU_DATA_INPUT_PORTS],
+            total_elems: 0,
+            reversed_dims: Vec::new(),
         };
 
         // attach senders and receivers of PPMU
@@ -324,55 +324,9 @@ impl VPMU {
         vpmu
     }
 
-    fn direction_to_target(&self, target_x: usize, target_y: usize) -> Option<Direction> {
-        // Priority: horizontal movement first, then vertical
-        if target_x < self.x && self.x > 0 {
-            Some(Direction::Left)
-        } else if target_x > self.x && self.x < self.n - 1 {
-            Some(Direction::Right)
-        } else if target_y < self.y && self.y > 0 {
-            Some(Direction::Up)
-        } else if target_y > self.y && self.y < self.m - 1 {
-            Some(Direction::Down)
-        } else {
-            None // Already at target or can't move in that direction
-        }
-    }
-
-    fn direction_to_index(&self, direction: Direction) -> Option<usize> {
-        let mut index;
-        
-        match direction {
-            Direction::Left => {
-                if self.x == 0 { return None; } // No left neighbor
-                return Some(0);
-            }
-            Direction::Right => {
-                if self.x == self.n - 1 { return None; } // No right neighbor
-                index = if self.x == 0 { 0 } else { 1 }; // Adjust for missing left channel
-                return Some(index);
-            }
-            Direction::Up => {
-                if self.y == 0 { return None; } // No up neighbor
-                index = 0;
-                if self.x > 0 { index += 1; }           // Account for left channel
-                if self.x < self.n - 1 { index += 1; }   // Account for right channel
-                return Some(index);
-            }
-            Direction::Down => {
-                if self.y == self.m - 1 { return None; } // No down neighbor
-                index = 0;
-                if self.x > 0 { index += 1; }           // Account for left channel
-                if self.x < self.n - 1 { index += 1; }   // Account for right channel
-                if self.y > 0 { index += 1; }           // Account for up channel
-                return Some(index);
-            }
-        }
-    }
-
     fn get_routing_index(&self, target_x: usize, target_y: usize) -> Option<usize> {
-        if let Some(direction) = self.direction_to_target(target_x, target_y) {
-            self.direction_to_index(direction)
+        if let Some(direction) = direction_to_target(self.x, self.y, self.n, self.m, target_x, target_y) {
+            direction_to_index(self.x, self.y, self.n, self.m, direction)
         } else {
             None
         }
@@ -646,28 +600,22 @@ impl VPMU {
                     }
                 }
             } else { // When we have to permute the data, the order it's loaded matters
-                let channel_dims = &self.orig_dims[self.ppmu.rt_data.output_channel][0..self.orig_dims[self.ppmu.rt_data.output_channel].len() - 1];
-                let total_elems  = channel_dims.iter().product::<usize>();
-                if self.rt_data.current_permute_index >= total_elems {
+                if self.rt_data.current_permute_index >= self.total_elems {
                     // If we have already permuted all the data, we can stop
                     self.ppmu.rt_data.load_queue.pop_front();
+                    self.orig_dims = vec![Vec::new(); PMU_DATA_INPUT_PORTS];
+                    self.total_elems = 0;
+                    self.reversed_dims = Vec::new();
                     break;
-                }
-                // println!("Channel dims: {:?}, total_elems: {}, current_permute_index: {}", channel_dims, total_elems, self.rt_data.current_permute_index);
-
-                if self.transpose {
-                    self.permute = vec![1, 0];
-                }
+                }                
                 let perm = &self.permute;
                 
-                let reversed_dims: Vec<usize> = channel_dims.iter().rev().cloned().collect();
-
-                let perm_dims: Vec<usize> = perm.iter().map(|&d| reversed_dims[d]).collect();
+                let perm_dims: Vec<usize> = perm.iter().map(|&d| self.reversed_dims[d]).collect();
                 // println!("Perm dims: {:?}", perm_dims);
 
                 // fetch the next value
                 let out_flat = self.rt_data.current_permute_index;
-                let orig_flat = permuted_to_original_flat_index(out_flat, &reversed_dims, perm);
+                let orig_flat = permuted_to_original_flat_index(out_flat, &self.reversed_dims, perm);
                 // println!("out_flat: {}, reversed_dims: {:?}, perm: {:?}", out_flat, reversed_dims, perm);
                 self.rt_data.loc_in_frame = orig_flat % FRAME_SIZE;
 
@@ -704,7 +652,7 @@ impl VPMU {
                 // Update the stop token of value to match the permutted or tranposed dimensions
                 let mut stop_token = self.highest_stoptoken[self.ppmu.rt_data.output_channel];
                 let curr_idx = self.rt_data.current_permute_index + 1;
-                for i in 0..channel_dims.len() {
+                for i in 0..self.reversed_dims.len() {
                     let prod: usize = perm_dims[i..perm_dims.len()].iter().product();
                     if curr_idx % prod != 0 {
                         stop_token -= 1; // stop tokens are 1-indexed
@@ -992,6 +940,16 @@ impl VPMU {
     fn complete_frame(&mut self, rank: usize, idx: usize) {
         if rank >= self.rt_config.stop_token && self.permute.is_empty() && !self.transpose {
             self.prev_frame_valid[idx] = false;
+        }
+        if rank >= self.rt_config.stop_token && (self.permute.len() > 0 || self.transpose) {
+            if self.permute.len() > 0 || self.transpose {
+                if self.transpose {
+                    self.permute = vec![1, 0];
+                }
+                let channel_dims = &self.orig_dims[self.ppmu.rt_data.output_channel][0..self.orig_dims[self.ppmu.rt_data.output_channel].len() - 1];
+                self.reversed_dims = channel_dims.iter().rev().cloned().collect();
+                self.total_elems = self.reversed_dims.iter().product::<usize>();
+            }
         }
     }
 
