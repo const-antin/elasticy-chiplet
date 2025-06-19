@@ -1,6 +1,6 @@
 use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::frame::FrameStorage}, types::{ChannelMessage, Data, Storage}};
 use dam::{channel::{Receiver, Sender}, types::DAMType};
-use std::{collections::{HashMap, HashSet, VecDeque}, fmt, sync::atomic::Ordering};
+use std::{collections::{HashMap, HashSet, VecDeque}, fmt};
 
 #[derive(PartialEq, Debug, Clone)]
 pub enum MessageType {
@@ -133,7 +133,6 @@ impl fmt::Display for Coordinates {
     }
 }
 
-/// Clean replacement for your (usize, usize, usize) HashMap keys
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Request {
     pub origin: Coordinates,
@@ -170,8 +169,8 @@ impl StorageLocations {
 // COMMUNICATION CHANNELS - Group all channel communication
 // ===============================================================================
 pub struct PMUChannels {
-    // TODO: Combine the two send data channels into one, use an enum. 
-    // This will make it less efficient probably, but saves area and is probably realistically required
+    // TODO: Combine the two send data channels into one, using another enum. 
+    // This will make pmus less efficient, but saves area and is realistically required
 
     // Data movement channels
     pub send_data_to_store: Vec<Sender<MessageType>>,
@@ -270,7 +269,7 @@ impl RequestTracker {
 // ===============================================================================
 
 #[derive(Debug)]
-pub struct LoadStoreQueue {
+pub struct LoadStoreBuffers {
     pub load_queue: VecDeque<(StorageLocations, usize)>,
     pub data_out: Vec<Storage>,
     pub output_channel: usize,
@@ -278,7 +277,7 @@ pub struct LoadStoreQueue {
     pub space_request_in_flight: bool,
 }
 
-impl LoadStoreQueue {
+impl LoadStoreBuffers {
     pub fn new() -> Self {
         Self {
             load_queue: VecDeque::new(),
@@ -361,11 +360,13 @@ pub struct TransformConfig {
     pub permute: Vec<usize>,
     pub transpose: bool,
     pub fifo: bool,
+    pub fifo_load_token: Option<(Data, usize)>, // (data, token_value)
     pub repeat_config: PMURepeatConfig,
     pub highest_stoptoken: Vec<usize>,
     pub total_elems: usize,
     pub reversed_dims: Vec<usize>,
     pub current_permute_index: usize,
+    pub loc_in_frame: usize,
 }
 
 impl TransformConfig {
@@ -375,49 +376,13 @@ impl TransformConfig {
             permute: Vec::new(),
             transpose: false,
             fifo: false,
+            fifo_load_token: None,
             repeat_config: PMURepeatConfig::NoRepeat,
             highest_stoptoken: vec![0; num_channels],
             total_elems: 0,
             reversed_dims: Vec::new(),
             current_permute_index: 0,
+            loc_in_frame: 0,
         }
     }
 }
-
-// ===============================================================================
-// TOKEN MANAGEMENT
-// ===============================================================================
-
-// #[derive(Debug)]
-// pub struct TokenManager {
-//     pub data: HashMap<usize, Vec<StorageLocations>>,
-//     pub token_emitted: Vec<Option<usize>>,
-//     pub token_input_end: Vec<bool>,
-//     pub fifo_load_token: Option<(Data, usize)>,
-//     pub loc_in_frame: usize,
-//     pub current_permute_index: usize,
-// }
-
-// impl TokenManager {
-//     pub fn new(num_channels: usize) -> Self {
-//         Self {
-//             data: HashMap::new(),
-//             token_emitted: vec![None; num_channels],
-//             token_input_end: vec![false; num_channels],
-//             fifo_load_token: None,
-//             loc_in_frame: 0,
-//             current_permute_index: 0,
-//         }
-//     }
-    
-//     pub fn ensure_token_exists(&mut self, index: usize) -> usize {
-//         if self.token_emitted[index].is_none() {
-//             let token = PMU_REFERENCE_COUNTER.fetch_add(1, Ordering::SeqCst);
-//             self.token_emitted[index] = Some(token);
-//             self.data.insert(token, Vec::new());
-//             token
-//         } else {
-//             self.token_emitted[index].unwrap()
-//         }
-//     }
-// }
