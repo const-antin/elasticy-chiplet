@@ -3,14 +3,10 @@ mod tests {
     use crate::hwsim::scalar::Scalar;
     use crate::hwsim::types::{ChannelMessage, Data, Tile};
     use crate::hwsim::hwlib::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE, TILE_N};
-    use crate::hwsim::hwlib::ppmu::{VPMU, VPMURtConfig};
+    use crate::hwsim::hwlib::ppmu::VPMU;
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
     use dam::simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions};
-
-    fn default_rt_config(stop_token: usize) -> VPMURtConfig {
-        VPMURtConfig { stop_token }
-    }
 
     fn build_vpmu_grid_test(
         grid_size: usize,
@@ -31,16 +27,16 @@ mod tests {
                     let (data_send_to_pcu, checker_input) = pgb.unbounded();
 
                     // Set runtime I/O
-                    vpmu.rt_data.data_input_from_pcu = vec![input_data_from_pcu];
-                    vpmu.rt_data.data_output_to_pcu = vec![data_send_to_pcu];
-                    vpmu.rt_data.token_input = vec![token_input];
-                    vpmu.rt_data.token_output = vec![Some(token_output)];
+                    vpmu.v_channels.data_input_from_pcu = vec![input_data_from_pcu];
+                    vpmu.v_channels.data_output_to_pcu = vec![data_send_to_pcu];
+                    vpmu.v_channels.token_input = vec![token_input];
+                    vpmu.v_channels.token_output = vec![Some(token_output)];
 
                     // Attach VPMU to I/O
-                    vpmu.rt_data.data_input_from_pcu.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
-                    vpmu.rt_data.data_output_to_pcu.iter().for_each(|snd| snd.attach_sender(&vpmu));
-                    vpmu.rt_data.token_input.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
-                    vpmu.rt_data.token_output.iter().filter_map(|s| s.as_ref()).for_each(|s| s.attach_sender(&vpmu));
+                    vpmu.v_channels.data_input_from_pcu.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
+                    vpmu.v_channels.data_output_to_pcu.iter().for_each(|snd| snd.attach_sender(&vpmu));
+                    vpmu.v_channels.token_input.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
+                    vpmu.v_channels.token_output.iter().filter_map(|s| s.as_ref()).for_each(|s| s.attach_sender(&vpmu));
 
                     // Custom configuration per VPMU
                     per_pmu_config(idx, &mut vpmu);
@@ -83,7 +79,7 @@ mod tests {
         build_vpmu_grid_test(grid_size,
             |_idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
-                vpmu.rt_config = default_rt_config(1);
+                vpmu.ppmu.stop_token = 1;
             },
             |idx| {
                 let data: Vec<ChannelMessage> = (0..FRAME_COUNT * FRAME_SIZE - 1)
@@ -102,7 +98,7 @@ mod tests {
         build_vpmu_grid_test(grid_size,
             |_idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
-                vpmu.rt_config = default_rt_config(1);
+                vpmu.ppmu.stop_token = 1;
             },
             |idx| {
                 let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE;
@@ -127,7 +123,7 @@ mod tests {
         build_vpmu_grid_test(grid_size,
             |_idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
-                vpmu.rt_config = default_rt_config(1000000);
+                vpmu.ppmu.stop_token = 1000000;
             },
             |idx| {
                 let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE * 10;
@@ -152,9 +148,9 @@ mod tests {
         build_vpmu_grid_test(grid_size,
             |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
-                vpmu.rt_config = VPMURtConfig { stop_token: 2 };
+                vpmu.ppmu.stop_token = 2;
                 if idx == 7 {
-                    vpmu.transpose = true;
+                    vpmu.ppmu.transforms.transpose = true;
                 }
             },
             |idx| {
@@ -207,9 +203,9 @@ mod tests {
             grid_size,
             |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
-                vpmu.rt_config = VPMURtConfig { stop_token: 2 };
+                vpmu.ppmu.stop_token = 2;
                 if idx == 77 {
-                    vpmu.transpose = true;
+                    vpmu.ppmu.transforms.transpose = true;
                 }
             },
             |idx| {
@@ -309,9 +305,9 @@ mod tests {
         build_vpmu_grid_test(grid_size,
             |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
-                vpmu.rt_config = VPMURtConfig { stop_token: 3 };
+                vpmu.ppmu.stop_token = 3;
                 if idx == 7 {
-                    vpmu.permute = vec![2, 0, 1];
+                    vpmu.ppmu.transforms.permute = vec![2, 0, 1];
                 }
             },
             |idx| {
@@ -369,9 +365,9 @@ mod tests {
         build_vpmu_grid_test(grid_size,
             |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
-                vpmu.rt_config = VPMURtConfig { stop_token: 3 };
+                vpmu.ppmu.stop_token = 3;
                 if idx == 7 {
-                    vpmu.permute = vec![2, 0, 1];
+                    vpmu.ppmu.transforms.permute = vec![2, 0, 1];
                 }
             },
             |idx| {
@@ -446,9 +442,9 @@ mod tests {
         build_vpmu_grid_test(grid_size,
             |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
-                vpmu.rt_config = VPMURtConfig { stop_token: 4 };
+                vpmu.ppmu.stop_token = 4;
                 if idx == 7 {
-                    vpmu.permute = vec![2, 3, 1, 0];
+                    vpmu.ppmu.transforms.permute = vec![2, 3, 1, 0];
                 }
             },
             |idx| {

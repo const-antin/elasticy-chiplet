@@ -1,6 +1,6 @@
-use crate::hwsim::types::Storage;
-use dam::types::DAMType;
-use std::fmt;
+use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::frame::FrameStorage}, types::{ChannelMessage, Data, Storage}};
+use dam::{channel::{Receiver, Sender}, types::DAMType};
+use std::{collections::{HashMap, HashSet, VecDeque}, fmt, sync::atomic::Ordering};
 
 #[derive(PartialEq, Debug, Clone)]
 pub enum MessageType {
@@ -165,3 +165,259 @@ impl StorageLocations {
         }
     }
 }
+
+// ===============================================================================
+// COMMUNICATION CHANNELS - Group all channel communication
+// ===============================================================================
+pub struct PMUChannels {
+    // TODO: Combine the two send data channels into one, use an enum. 
+    // This will make it less efficient probably, but saves area and is probably realistically required
+
+    // Data movement channels
+    pub send_data_to_store: Vec<Sender<MessageType>>,
+    pub receive_data_to_store: Vec<Receiver<MessageType>>,
+    pub send_data_to_load: Vec<Sender<MessageType>>,
+    pub receive_data_to_load: Vec<Receiver<MessageType>>,
+    
+    // Request channels
+    pub send_data_request: Vec<Sender<MessageType>>,
+    pub receive_data_request: Vec<Receiver<MessageType>>,
+    
+    // Space management channels
+    pub send_free_space_request: Vec<Sender<MessageType>>,
+    pub receive_free_space_request: Vec<Receiver<MessageType>>,
+    pub send_free_space_response: Vec<Sender<MessageType>>,
+    pub receive_free_space_response: Vec<Receiver<MessageType>>,
+    
+    // Deallocation channels
+    pub send_deallocation_request: Vec<Sender<MessageType>>,
+    pub receive_deallocation_request: Vec<Receiver<MessageType>>,
+}
+
+pub struct VPMUChannels {
+    pub data_input_from_pcu: Vec<Receiver<ChannelMessage>>,
+    pub token_output: Vec<Option<Sender<ChannelMessage>>>,
+    pub token_input: Vec<Receiver<ChannelMessage>>,
+    pub data_output_to_pcu: Vec<Sender<ChannelMessage>>,
+    pub receive_config: Option<Receiver<RtConfig>>,
+}
+
+// ===============================================================================
+// MEMORY MANAGEMENT - Handle storage and allocation
+// ===============================================================================
+
+pub struct MemoryManager {
+    pub frame_storage: FrameStorage,
+    pub off_chip_data: Vec<Storage>,
+    pub store_to_dram: bool,
+}
+
+impl MemoryManager {
+    pub fn new() -> Self {
+        Self {
+            frame_storage: FrameStorage::new(),
+            off_chip_data: Vec::new(),
+            store_to_dram: false,
+        }
+    }
+    
+    pub fn allocate_frame(&mut self) -> Option<usize> {
+        self.frame_storage.allocate()
+    }
+    
+    pub fn store_off_chip(&mut self, data: Storage) {
+        if self.off_chip_data.capacity() == 0 {
+            self.off_chip_data = Vec::with_capacity(1_000_000);
+        }
+        self.off_chip_data.push(data);
+    }
+}
+
+// ===============================================================================
+// REQUEST TRACKING - Handle request state and deduplication
+// ===============================================================================
+
+#[derive(Debug)]
+pub struct RequestTracker {
+    pub already_seen: HashMap<Coordinates, usize>,
+    pub most_recent_time_seen: HashSet<Request>,
+    pub most_recent_count_seen: HashMap<Request, usize>,
+    pub request_source_channel: HashMap<Request, usize>,
+    pub forwarded_request_count: HashMap<Request, usize>,
+}
+
+impl RequestTracker {
+    pub fn new(grid_width: usize, grid_height: usize) -> Self {
+        let mut already_seen = HashMap::new();
+        for x in 0..grid_width {
+            for y in 0..grid_height {
+                already_seen.insert(Coordinates::new(x, y), 0);
+            }
+        }
+        
+        Self {
+            already_seen,
+            most_recent_time_seen: HashSet::new(),
+            most_recent_count_seen: HashMap::new(),
+            request_source_channel: HashMap::new(),
+            forwarded_request_count: HashMap::new(),
+        }
+    }
+}
+
+// ===============================================================================
+// LOAD/STORE QUEUE MANAGEMENT
+// ===============================================================================
+
+#[derive(Debug)]
+pub struct LoadStoreQueue {
+    pub load_queue: VecDeque<(StorageLocations, usize)>,
+    pub data_out: Vec<Storage>,
+    pub output_channel: usize,
+    pub data_requested_in_flight: bool,
+    pub space_request_in_flight: bool,
+}
+
+impl LoadStoreQueue {
+    pub fn new() -> Self {
+        Self {
+            load_queue: VecDeque::new(),
+            data_out: Vec::new(),
+            output_channel: 0,
+            data_requested_in_flight: false,
+            space_request_in_flight: false,
+        }
+    }
+}
+
+// ===============================================================================
+// FRAME STATE TRACKING
+// ===============================================================================
+
+#[derive(Debug, Clone)]
+pub struct FrameState {
+    pub valid: bool,
+    pub frame_id: usize,
+    pub coords: Coordinates,
+    pub num_stores: usize,
+}
+
+impl FrameState {
+    pub fn new(coords: Coordinates) -> Self {
+        Self {
+            valid: false,
+            frame_id: 0,
+            coords,
+            num_stores: 0,
+        }
+    }
+    
+    pub fn reset(&mut self, coords: Coordinates) {
+        self.valid = false;
+        self.num_stores = 0;
+        self.coords = coords;
+    }
+
+    pub fn set(&mut self, coords: Coordinates, valid: bool, frame_id: usize, num_stores: usize) {
+        self.valid = valid;
+        self.frame_id = frame_id;
+        self.coords = coords;
+        self.num_stores = num_stores;
+    }
+}
+
+// ===============================================================================
+// STORE OPERATION STATE
+// ===============================================================================
+
+#[derive(Debug)]
+pub struct StoreState {
+    pub read_in_data: Storage,
+    pub read_in_data_from_pcu_index: usize,
+    pub data_idling_to_store: bool,
+    pub input_element_counter: usize,
+    pub prev_frames: Vec<FrameState>,
+}
+
+impl StoreState {
+    pub fn new(num_channels: usize, coords: Coordinates) -> Self {
+        Self {
+            read_in_data: Storage::default(),
+            read_in_data_from_pcu_index: 0,
+            data_idling_to_store: false,
+            input_element_counter: 0,
+            prev_frames: vec![FrameState::new(coords); num_channels],
+        }
+    }
+}
+
+// ===============================================================================
+// PERMUTATION AND TRANSFORMATION CONFIG
+// ===============================================================================
+
+#[derive(Debug, Clone)]
+pub struct TransformConfig {
+    pub orig_dims: Vec<Vec<usize>>,
+    pub permute: Vec<usize>,
+    pub transpose: bool,
+    pub fifo: bool,
+    pub repeat_config: PMURepeatConfig,
+    pub highest_stoptoken: Vec<usize>,
+    pub total_elems: usize,
+    pub reversed_dims: Vec<usize>,
+    pub current_permute_index: usize,
+}
+
+impl TransformConfig {
+    pub fn new(num_channels: usize) -> Self {
+        Self {
+            orig_dims: vec![Vec::new(); num_channels],
+            permute: Vec::new(),
+            transpose: false,
+            fifo: false,
+            repeat_config: PMURepeatConfig::NoRepeat,
+            highest_stoptoken: vec![0; num_channels],
+            total_elems: 0,
+            reversed_dims: Vec::new(),
+            current_permute_index: 0,
+        }
+    }
+}
+
+// ===============================================================================
+// TOKEN MANAGEMENT
+// ===============================================================================
+
+// #[derive(Debug)]
+// pub struct TokenManager {
+//     pub data: HashMap<usize, Vec<StorageLocations>>,
+//     pub token_emitted: Vec<Option<usize>>,
+//     pub token_input_end: Vec<bool>,
+//     pub fifo_load_token: Option<(Data, usize)>,
+//     pub loc_in_frame: usize,
+//     pub current_permute_index: usize,
+// }
+
+// impl TokenManager {
+//     pub fn new(num_channels: usize) -> Self {
+//         Self {
+//             data: HashMap::new(),
+//             token_emitted: vec![None; num_channels],
+//             token_input_end: vec![false; num_channels],
+//             fifo_load_token: None,
+//             loc_in_frame: 0,
+//             current_permute_index: 0,
+//         }
+//     }
+    
+//     pub fn ensure_token_exists(&mut self, index: usize) -> usize {
+//         if self.token_emitted[index].is_none() {
+//             let token = PMU_REFERENCE_COUNTER.fetch_add(1, Ordering::SeqCst);
+//             self.token_emitted[index] = Some(token);
+//             self.data.insert(token, Vec::new());
+//             token
+//         } else {
+//             self.token_emitted[index].unwrap()
+//         }
+//     }
+// }

@@ -1,6 +1,6 @@
 use dam::simulation::ProgramBuilder;
 use super::ppmu::{VPMU};
-use crate::hwsim::hwlib::{pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS}, ppmu::VPMURtConfig};
+use crate::hwsim::hwlib::pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS};
 
 // A 2D grid to store channels by position
 struct ChannelGrid<T> {
@@ -257,7 +257,7 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                 pmu_token_senders,
                 pmu_token_receivers,
                 pmu_data_senders,
-                VPMURtConfig::default(),
+                1,
                 pmu_receive_config,
             );
             
