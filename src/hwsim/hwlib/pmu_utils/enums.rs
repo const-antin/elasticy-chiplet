@@ -146,20 +146,6 @@ impl Request {
     }
 }
 
-/// For space requests that include depth
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SpaceRequest {
-    pub origin: Coordinates,
-    pub timestamp: usize,
-    pub depth: usize,
-}
-
-impl SpaceRequest {
-    pub fn new(origin: Coordinates, timestamp: usize, depth: usize) -> Self {
-        Self { origin, timestamp, depth }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum StorageLocations {
     OnChip(Coordinates, i32, usize), // (coordinates, frame, position)
