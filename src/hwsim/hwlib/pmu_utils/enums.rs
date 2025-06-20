@@ -367,6 +367,7 @@ pub struct TransformConfig {
     pub transpose: bool,
     pub fifo: bool,
     pub fifo_load_token: Option<(Data, usize)>, // (data, token_value)
+    pub fifo_repeat_data_snapshots: HashMap<usize, Vec<StorageLocations>>, // for repeats with fifo
     pub repeat_config: PMURepeatConfig,
     pub highest_stoptoken: Vec<usize>,
     pub total_elems: usize,
@@ -381,8 +382,9 @@ impl TransformConfig {
             orig_dims: vec![Vec::new(); num_channels],
             permute: Vec::new(),
             transpose: false,
-            fifo: false,
+            fifo: true,
             fifo_load_token: None,
+            fifo_repeat_data_snapshots: HashMap::new(),
             repeat_config: PMURepeatConfig::NoRepeat,
             highest_stoptoken: vec![0; num_channels],
             total_elems: 0,

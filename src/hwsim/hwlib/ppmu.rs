@@ -1,6 +1,6 @@
 // CRITICAL TODOS: 
-    // - repeat
-    // - fifo with repeat
+    // - various types of repeat
+    // - fifo works with repeats
     // - permute and transpose to work with off chip
 
 // TODO: Timing and pipelining of timing -> Double check when I increment self.time
@@ -8,7 +8,7 @@
 
 // TODO: Something doesn't work with non fifo mode and 16x64 tiles - hangs somewhere??
 
-// TODO: Off chip memory with ramulator
+// TODO: Off chip memory with ramulator - make off chip more realistic
 
 // TODO: intentionally back pressure on user determined level
 
@@ -206,6 +206,9 @@ impl VPMU {
         if self.ppmu.transforms.fifo {
             let storage_list = self.data.get_mut(&self.token_emitted[index].unwrap()).unwrap();
             storage_list.push(StorageLocations::End);
+            // if self.coords.x == 0 && self.coords.y == 0 {
+            //     println!("PUSHED END");
+            // }
         }
 
         self.token_emitted[index] = None;       
@@ -380,6 +383,9 @@ impl VPMU {
                         stored_data.stop_token = self.ppmu.stop_token
                     }
                 }
+                // if self.coords.x == 0 && self.coords.y == 0 {
+                //     println!("Emitting data with stop token {}", stored_data.stop_token);
+                // }
                 route_message!(self, ChannelMessage::Data(stored_data.data, stored_data.stop_token), self.v_channels.data_output_to_pcu[self.ppmu.buffers.output_channel], 1, false);
             }                
         }
@@ -402,7 +408,11 @@ impl VPMU {
                                     self.ppmu.buffers.data_out.push(frame_ref.retrieve(loc_in_frame).clone());
                                     // Less than perfect deallocation, but it works for now
                                     if loc_in_frame == frame_ref.num_stored - 1 {
-                                        self.ppmu.memory.frame_storage.deallocate(frame as usize).unwrap();
+                                        if self.ppmu.transforms.repeat_config == PMURepeatConfig::NoRepeat {
+                                            self.ppmu.memory.frame_storage.deallocate(frame as usize).unwrap();
+                                        } else if self.store_state.repeat_count[self.ppmu.buffers.output_channel] == self.store_state.repeat_target {
+                                            self.ppmu.memory.frame_storage.deallocate(frame as usize).unwrap();
+                                        }
                                     }
                                 } else {
                                     for s in frame_ref.retrieve_all() {
@@ -410,7 +420,7 @@ impl VPMU {
                                     }
                                 }
                                 
-                                if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
+                                if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token && !self.ppmu.transforms.fifo {
                                     let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
                                     if stop_token != diff {
                                         self.ppmu.buffers.data_out.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token; // update the stop token of the last element
@@ -426,7 +436,11 @@ impl VPMU {
                         if USE_RAMULATOR {
                             panic!("Load ramulator");
                         } else { // simulating loading from off chip   
-                            self.ppmu.buffers.data_out.push(self.ppmu.memory.off_chip_data[offset].clone()); // loading from off chip
+                            self.ppmu.buffers.data_out.push(self.ppmu.memory.off_chip_data[offset].clone());
+                            if self.ppmu.transforms.fifo {
+                                // No way to deallocate off chip because it's just an incrementing vector - todo someday
+                            } 
+                            
                             if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
                                 let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
                                 if stop_token != diff {
@@ -538,7 +552,11 @@ impl VPMU {
                                         data_send.push(frame_ref.retrieve(location_in_frame).clone());
                                         if location_in_frame == frame_ref.num_stored - 1 {
                                             // Less than perfect deallocation, but it works for now
-                                            self.ppmu.memory.frame_storage.deallocate(f as usize).unwrap();
+                                            if self.ppmu.transforms.repeat_config == PMURepeatConfig::NoRepeat {
+                                                self.ppmu.memory.frame_storage.deallocate(f as usize).unwrap();
+                                            } else if self.store_state.repeat_count[self.ppmu.buffers.output_channel] == self.store_state.repeat_target {
+                                                self.ppmu.memory.frame_storage.deallocate(f as usize).unwrap();
+                                            }
                                         }
                                     } else {
                                         data_send.extend(frame_ref.retrieve_all().iter().cloned());
@@ -958,7 +976,7 @@ impl VPMU {
                     PMURepeatConfig::NoRepeat => {
                         r = self.dequeue_token_for_load(i);
                     }
-                    PMURepeatConfig::Repeat(x ) => { // TODO: Stop tokens need to be incremented on the very last element of the last repeat, FIFO needs stop tokens and to not deallocate the data too early
+                    PMURepeatConfig::Repeat(x ) => {
                         self.store_state.repeat_target = x;
                         if self.store_state.repeat_count[i] == x || self.store_state.repeat_count[i] == 0 {
                             self.store_state.repeat_count[i] = 0;
@@ -980,32 +998,75 @@ impl VPMU {
         r
     }
 
+    fn process_fifo_data(&mut self, data: Option<Vec<StorageLocations>>, stop: usize) {
+        if let Some(data_vec) = data {
+            for d in data_vec {
+                match d {
+                    StorageLocations::End => {
+                        self.ppmu.transforms.fifo_load_token = None;
+                        break;
+                    }, 
+                    _ => {
+                        self.ppmu.buffers.load_queue.push_back((d, stop));
+                    }
+                }
+            }
+        }
+    }
+
     fn try_fifo_load(&mut self) -> bool {
         let mut r = false;
-        if self.ppmu.transforms.fifo && self.ppmu.transforms.fifo_load_token.is_some() && self.ppmu.buffers.data_requested_in_flight == false {
+        if self.ppmu.transforms.fifo && self.ppmu.transforms.fifo_load_token.is_some() && self.ppmu.buffers.data_requested_in_flight == false && self.ppmu.buffers.load_queue.is_empty() {
             let (token, stop) = self.ppmu.transforms.fifo_load_token.clone().unwrap();
             match token {
-                Data::Tile(_tile) => {
-                    panic!("Received tile in try_fifo_load, when it should be a reference");
-                }
                 Data::Ref(reference) => {
                     r = true;
-                    let data = self.data.remove(&reference);
-                    // TODO: clearing data is problematic with repeats
-                    self.data.insert(reference, Vec::new()); // Clear the data to prevent double loading
-                    if let Some(data_vec) = data {
-                        for d in data_vec {
-                            match d {
-                                StorageLocations::End => {
-                                    self.ppmu.transforms.fifo_load_token = None;
-                                    break;
-                                }, 
-                                _ => {
-                                    self.ppmu.buffers.load_queue.push_back((d, stop));
+                    match self.ppmu.transforms.repeat_config {
+                        PMURepeatConfig::NoRepeat => {
+                            // Normal FIFO behavior - consume data
+                            let data = self.data.remove(&reference);
+                            self.data.insert(reference, Vec::new());
+                            self.process_fifo_data(data, stop);
+                        },
+                        PMURepeatConfig::Repeat(_) => {
+                            let current_repeat = self.store_state.repeat_count[self.ppmu.buffers.output_channel];
+                            
+                            if current_repeat == 1 {
+                                // First repeat - save snapshot and consume original
+                                let data = self.data.remove(&reference);
+                                if self.coords.x == 0 && self.coords.y == 0 {
+                                    println!("Data is {:?}", data);
                                 }
+                                self.data.insert(reference, Vec::new());
+                                if let Some(data_vec) = data.clone() {
+                                    // Append new data to our accumulated snapshot
+                                    if let Some(accumulated_data) = self.ppmu.transforms.fifo_repeat_data_snapshots.get_mut(&reference) {
+                                        accumulated_data.extend(data_vec);
+                                    } else {
+                                        self.ppmu.transforms.fifo_repeat_data_snapshots.insert(reference, data_vec);
+                                    }
+                                }
+                                self.process_fifo_data(data, stop);
+                            } else if current_repeat <= self.store_state.repeat_target {
+                                // Subsequent repeats - restore from snapshot
+                                let data = self.ppmu.transforms.fifo_repeat_data_snapshots.get(&reference).cloned();
+                                self.process_fifo_data(data, stop);
                             }
+                            
+                            // Clean up after final repeat
+                            if current_repeat >= self.store_state.repeat_target {
+                                self.ppmu.transforms.fifo_repeat_data_snapshots.remove(&reference);
+                            }
+                        },
+                        _ => {
+                            // TODO: Handle other repeat types
+                            let data = self.data.remove(&reference);
+                            self.process_fifo_data(data, stop);
                         }
-                    } 
+                    }
+                }
+                Data::Tile(_tile) => {
+                    panic!("Received tile in try_fifo_load, when it should be a reference");
                 }
                 Data::Scalar(_) => {
                     panic!("Received scalar in VPMU::try_fifo_load, VPMU does not support scalars.");

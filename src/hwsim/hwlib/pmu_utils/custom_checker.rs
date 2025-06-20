@@ -66,7 +66,7 @@ where
             
             // Check if we still have expected values that weren't received
             if let Some(next_expected) = expected_iter.next() {
-                panic!("Expected more values starting with {:?}, but input channel is empty", next_expected);
+                panic!("Expected more values at pmu {} starting with {:?}, but input channel is empty", self.index, next_expected);
             }
         } else {
             panic!("Cannot run a CustomChecker twice!");
