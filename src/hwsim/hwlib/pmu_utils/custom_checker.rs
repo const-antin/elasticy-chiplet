@@ -50,7 +50,7 @@ where
                             },
                             (ChannelMessage::End, ChannelMessage::End) => {
                                 // Both are End, this is correct
-                                // println!("Found correct End message");
+                                // println!("Custom checker context found correct End message");
                             },
                             _ => {
                                 // Message types don't match
@@ -59,7 +59,7 @@ where
                         }
                     },
                     None => {
-                        panic!("Ran out of expected values but received {:?}", dequeued);
+                        panic!("Ran out of expected values at pmu {} but received {:?}", self.index, dequeued);
                     }
                 }
             }

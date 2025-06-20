@@ -4,6 +4,9 @@
     // - permute and transpose to work with off chip
 
 // TODO: Timing and pipelining of timing -> Double check when I increment self.time
+    // - this gets really complicated with thinking about sim speed vs real speed and bandwidths: should only send one tile per cycle anywhere, but often I'm sending whole frames (8 tiles)
+
+// TODO: Something doesn't work with non fifo mode and 16x64 tiles - hangs somewhere??
 
 // TODO: Off chip memory with ramulator
 
@@ -19,7 +22,7 @@
 // TODO: Prefetching from main memory: this is done in plasticine
 
 // CONSIDERATIONS: 
-// - Factor out or formal bound on size of hash maps? Hardware has to be able to store metadata
+// - Factor out or formal bound on size of hash maps and vectors? Hardware has to be able to store metadata
 // - I think data_requested_in_flight is more restrictive than necessary but if it's relaxed we have to be careful about order in which data arrives
 
 use std::{collections::{HashMap, VecDeque}, sync::atomic::{AtomicUsize, Ordering}, vec};
@@ -34,11 +37,11 @@ static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
 
 pub struct PPMU {
-    pub memory: MemoryManager,
-    pub request_tracker: RequestTracker,
+    memory: MemoryManager,
+    request_tracker: RequestTracker,
     pub transforms: TransformConfig,
     pub stop_token: usize, 
-    pub buffers: LoadStoreBuffers, 
+    buffers: LoadStoreBuffers, 
 }
 
 #[context_macro]
@@ -47,10 +50,10 @@ pub struct VPMU {
     grid_width: usize, 
     grid_height: usize,
     coords: Coordinates,
-    pub p_channels: PMUChannels,
+    p_channels: PMUChannels,
     pub v_channels: VPMUChannels,
     pub ppmu: PPMU, 
-    pub data: HashMap<usize, Vec<StorageLocations>>,
+    data: HashMap<usize, Vec<StorageLocations>>,
     num_neighbors: usize, // Ordering of neighbors is always left, right, up, down (skipping when at edge)
     pub total_num_read_channels: usize,
     token_emitted: Vec<Option<usize>>, // records whether a token has been emitted for each input channel (and what it is)
@@ -80,14 +83,6 @@ macro_rules! route_message {
 impl VPMU {
     fn get_routing_index(&self, target: Coordinates) -> Option<usize> {
         self.coords.routing_index_to(target, self.grid_width, self.grid_height)
-    }
-
-    pub fn coords(&self) -> Coordinates {
-        self.coords
-    }
-
-    pub fn is_local(&self, coords: Coordinates) -> bool {
-        coords == self.coords
     }
 
     pub fn new(
@@ -232,6 +227,18 @@ impl VPMU {
         }
     }
 
+    fn saw_end_in_token_input(&mut self, i: usize) {
+        self.token_input_end[i] = true;
+        if self.token_input_end.iter().all(|x| *x) {
+            self.deallocate_all();   
+            println!("All tokens sent by pmu {} at cycle: {}", self.coords, self.time.tick().time());                  
+            NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
+            self.ppmu.memory.store_to_dram = false;
+        }
+        self.store_state.repeat_count[i] = 0; // don't want to repeat the end tokens
+        route_message!(self, ChannelMessage::End, self.v_channels.data_output_to_pcu[i], 1, true);
+    }
+
     fn queue_token_for_output(&mut self, token: ChannelMessage, i: usize) {
         self.ppmu.buffers.output_channel = i;
         match token {
@@ -252,16 +259,7 @@ impl VPMU {
                     Data::Scalar(_) => panic!("Received scalar in VPMU::try_load, VPMU does not support scalars."),
                 }
             }
-            ChannelMessage::End => {
-                self.token_input_end[i] = true;
-                if self.token_input_end.iter().all(|x| *x) {
-                    // self.deallocate_all();   
-                    // println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                  
-                    NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
-                    self.ppmu.memory.store_to_dram = false;
-                }
-                route_message!(self, ChannelMessage::End, self.v_channels.data_output_to_pcu[i], 1, true);
-            }
+            ChannelMessage::End => {self.saw_end_in_token_input(i);}
             ChannelMessage::Instruction(_) => {},
             ChannelMessage::StopSim => {},
         }
@@ -372,13 +370,18 @@ impl VPMU {
            !self.ppmu.buffers.data_out.is_empty() {
             ret = true;
             
-            // Send data in chunks of PMU_TO_PCU_BW
-            for stored_data in self.ppmu.buffers.data_out.iter() {
-                route_message!(self, ChannelMessage::Data(stored_data.data.clone(), stored_data.stop_token), 
-                                self.v_channels.data_output_to_pcu[self.ppmu.buffers.output_channel], 1, true);
-            }
-                
-            self.ppmu.buffers.data_out.clear();
+            // Send only the front element of data_out and remove it
+            if !self.ppmu.buffers.data_out.is_empty() {
+                let mut stored_data = self.ppmu.buffers.data_out.remove(0);
+                if stored_data.stop_token >= self.ppmu.stop_token && self.ppmu.transforms.repeat_config != PMURepeatConfig::NoRepeat {
+                    if self.store_state.repeat_count[self.ppmu.buffers.output_channel] == self.store_state.repeat_target {
+                        stored_data.stop_token += 1;
+                    } else {
+                        stored_data.stop_token = self.ppmu.stop_token
+                    }
+                }
+                route_message!(self, ChannelMessage::Data(stored_data.data, stored_data.stop_token), self.v_channels.data_output_to_pcu[self.ppmu.buffers.output_channel], 1, false);
+            }                
         }
         ret
     }
@@ -387,7 +390,7 @@ impl VPMU {
         // ACCUMULATE DATA TO SEND TO PCU
         let mut ret = false;
         while !self.ppmu.buffers.data_requested_in_flight && 
-          !self.ppmu.buffers.load_queue.is_empty() { // && self.ppmu.rt_data.data_out.is_empty() // Not sure if this is needed, I think it was wrong
+          !self.ppmu.buffers.load_queue.is_empty() && self.ppmu.buffers.data_out.is_empty() {
             ret = true;
             if self.ppmu.transforms.permute.len() == 0 && !self.ppmu.transforms.transpose {
                 let (storage_locations, stop_token) = self.ppmu.buffers.load_queue.pop_front().unwrap();
@@ -742,7 +745,7 @@ impl VPMU {
 
                     self.store_state.input_element_counter += 1;
                     if self.store_state.input_element_counter % 1000 == 0 {
-                        println!("Received word {} from PCU at pmu {:?} at cycle {}", self.store_state.input_element_counter, self.pmu_id, self.time.tick().time());
+                        println!("Received word {} from PCU at pmu {:?} at cycle {}", self.store_state.input_element_counter, self.coords, self.time.tick().time());
                     }
                     
 
@@ -907,30 +910,40 @@ impl VPMU {
         ret
     }
 
+    fn use_token_for_load(&mut self, i: usize, request: ChannelMessage) {
+        self.store_state.repeat_count[i] += 1;
+        if !self.ppmu.transforms.fifo {
+            self.queue_token_for_output(request, i);
+        } else {
+            match request {
+                ChannelMessage::Data(d, stop) => {
+                    self.ppmu.transforms.fifo_load_token = Some((d, stop));
+                }
+                ChannelMessage::End => {self.saw_end_in_token_input(i);}
+                ChannelMessage::Instruction(_) => {},
+                ChannelMessage::StopSim => {},
+            }
+        }
+    }
+
     fn dequeue_token_for_load(&mut self, i: usize) -> bool {
         if self.data_available(&self.v_channels.token_input[i]).is_ok_and(|x| x) {
             let request = self.v_channels.token_input[i].dequeue(&self.time).unwrap().data;
-            if !self.ppmu.transforms.fifo {
-                self.queue_token_for_output(request, i);
-            } else {
-                match request {
-                    ChannelMessage::Data(d, stop) => {
-                        self.ppmu.transforms.fifo_load_token = Some((d, stop));
-                    }
-                    ChannelMessage::End => {
-                        self.token_input_end[i] = true;
-                        if self.token_input_end.iter().all(|x| *x) {
-                            self.deallocate_all();   
-                            println!("All tokens sent by pmu {} at cycle: {}", self.coords, self.time.tick().time());                 
-                            NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
-                            self.ppmu.memory.store_to_dram = false;
-                        }
-                        route_message!(self, ChannelMessage::End, self.v_channels.data_output_to_pcu[i], 1, true);
-                    }
-                    ChannelMessage::Instruction(_) => {},
-                    ChannelMessage::StopSim => {},
+            if self.ppmu.transforms.repeat_config == PMURepeatConfig::NoRepeat {
+                self.use_token_for_load(i, request.clone());
+            } else if self.store_state.repeat_count[i] < self.store_state.repeat_target {
+                self.store_state.repeat_value[i] = request.clone();
+                self.use_token_for_load(i, request.clone());
+                if request == ChannelMessage::End {
+                    self.store_state.repeat_count[i] = 0;
+                    return false;
                 }
             }
+
+            if self.ppmu.transforms.repeat_config != PMURepeatConfig::NoRepeat && self.store_state.repeat_target == 0 && request == ChannelMessage::End {
+                self.saw_end_in_token_input(i);
+            }
+
             return true;
         } 
         false
@@ -945,13 +958,20 @@ impl VPMU {
                     PMURepeatConfig::NoRepeat => {
                         r = self.dequeue_token_for_load(i);
                     }
-                    PMURepeatConfig::Repeat(x ) => {
-                        
+                    PMURepeatConfig::Repeat(x ) => { // TODO: Stop tokens need to be incremented on the very last element of the last repeat, FIFO needs stop tokens and to not deallocate the data too early
+                        self.store_state.repeat_target = x;
+                        if self.store_state.repeat_count[i] == x || self.store_state.repeat_count[i] == 0 {
+                            self.store_state.repeat_count[i] = 0;
+                            r = self.dequeue_token_for_load(i);
+                            return r;
+                        } else {
+                            self.use_token_for_load(i, self.store_state.repeat_value[i].clone());
+                        }
                     }
-                    PMURepeatConfig::RepeatN => {
-                        
+                    PMURepeatConfig::RepeatN => { // TODO: Should be almost the same as repeat - just update x value, and here override it with passed in value
+                        // TODO: make repeat handle 0 case, that way this just works
                     }
-                    PMURepeatConfig::RepeatRef(_) => {
+                    PMURepeatConfig::RepeatRef(_x) => { // TODO: 
                         
                     }
                 }
@@ -971,7 +991,7 @@ impl VPMU {
                 Data::Ref(reference) => {
                     r = true;
                     let data = self.data.remove(&reference);
-                    // TODO: Fifo mode would be inserted here, but we don't support it yet
+                    // TODO: clearing data is problematic with repeats
                     self.data.insert(reference, Vec::new()); // Clear the data to prevent double loading
                     if let Some(data_vec) = data {
                         for d in data_vec {
@@ -1010,6 +1030,11 @@ impl VPMU {
                     self.ppmu.transforms.transpose = d_in_data.transpose;
                     self.ppmu.transforms.fifo = d_in_data.fifo;
                     self.ppmu.transforms.repeat_config = d_in_data.repeat;
+                    if let PMURepeatConfig::Repeat(x) = self.ppmu.transforms.repeat_config {
+                        self.store_state.repeat_target = x;
+                    } else if self.ppmu.transforms.repeat_config != PMURepeatConfig::NoRepeat {
+                        // TODO: set self.store_state.repeat_target to the value on the (as of yet non-existing) input channel.
+                    }
                 }
             }
         }

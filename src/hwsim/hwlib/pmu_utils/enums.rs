@@ -336,6 +336,9 @@ pub struct StoreState {
     pub data_idling_to_store: bool,
     pub input_element_counter: usize,
     pub prev_frames: Vec<FrameState>,
+    pub repeat_count: Vec<usize>, // number of times that the token has been repeated
+    pub repeat_value: Vec<ChannelMessage>, // repeated token
+    pub repeat_target: usize, 
 }
 
 impl StoreState {
@@ -346,6 +349,9 @@ impl StoreState {
             data_idling_to_store: false,
             input_element_counter: 0,
             prev_frames: vec![FrameState::new(coords); num_channels],
+            repeat_count: vec![0, num_channels],
+            repeat_value: vec![ChannelMessage::End; num_channels],
+            repeat_target: 0,
         }
     }
 }
