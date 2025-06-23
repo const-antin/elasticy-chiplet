@@ -233,6 +233,7 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
             let pmu_token_receivers = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
             let pmu_data_senders = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
             let pmu_receive_config = None;
+            let repeat_input = None;
                         
             let vpmu = VPMU::new(
                 // PPMU stuff
@@ -259,6 +260,7 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                 pmu_data_senders,
                 1,
                 pmu_receive_config,
+                repeat_input,
             );
             
             vpmu_row.push(Some(vpmu));

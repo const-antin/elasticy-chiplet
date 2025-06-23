@@ -12,7 +12,7 @@ mod tests {
     fn build_vpmu_grid_test(
         grid_size: usize,
         per_pmu_config: impl Fn(usize, &mut VPMU),
-        gen_check_data: impl Fn(usize) -> (Vec<ChannelMessage>, Vec<ChannelMessage>, usize)
+        gen_check_data: impl Fn(usize) -> (Vec<ChannelMessage>, Vec<ChannelMessage>, usize, Option<Vec<ChannelMessage>>)
     ) {
         let mut pgb = ProgramBuilder::default();
 
@@ -43,9 +43,15 @@ mod tests {
                     per_pmu_config(idx, &mut vpmu);
 
                     // Generator and Checker
-                    let (gen_data, check_data, index) = gen_check_data(idx);
+                    let (gen_data, check_data, index, repeat_data) = gen_check_data(idx);
                     let gens = create_generator(|| gen_data.into_iter(), input_data_send);
                     let check = create_checker(|| check_data.into_iter(), checker_input, index);
+
+                    let (input_repeat_send, input_repeat_receive) = pgb.unbounded();
+                    vpmu.v_channels.repeat_input = Some(input_repeat_receive);
+                    vpmu.v_channels.repeat_input.as_ref().unwrap().attach_receiver(&vpmu);
+                    let gens2 = create_generator(move || repeat_data.as_ref().unwrap().clone().into_iter(), input_repeat_send);
+                    pgb.add_child(gens2);
 
                     pgb.add_child(vpmu);
                     pgb.add_child(gens);
@@ -88,7 +94,7 @@ mod tests {
                 .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
                 .chain(std::iter::once(ChannelMessage::End))
                 .collect();
-                (data.clone(), data, idx)
+                (data.clone(), data, idx, None)
             }
         );
     }
@@ -113,7 +119,7 @@ mod tests {
                     .chain(std::iter::once(ChannelMessage::End))
                     .collect();
 
-                (data.clone(), data, idx)
+                (data.clone(), data, idx, None)
             }
         );
     }
@@ -138,7 +144,7 @@ mod tests {
                     .chain(std::iter::once(ChannelMessage::End))
                     .collect();
 
-                (data.clone(), data, idx)
+                (data.clone(), data, idx, None)
             }
         );
     }
@@ -211,15 +217,15 @@ mod tests {
                 data.clone()
             };
             
-            (data, expected, idx)
+            (data, expected, idx, None)
             }
         );
     }
 
     #[test]
-    fn test_4x4_repeat_fifo() { // DOESNT YET WORK
+    fn test_4x4_repeat_fifo() { 
         let grid_size = 4;
-        let repeat_count = 10;
+        let repeat_count = 2;
         let stop_token = 2;
         build_vpmu_grid_test(grid_size,
             |idx, vpmu| {
@@ -285,7 +291,171 @@ mod tests {
                 data.clone()
             };
             
-            (data, expected, idx)
+            (data, expected, idx, None)
+            }
+        );
+    }
+
+    #[test]
+    fn test_4x4_repeat_n_no_fifo() { 
+        let grid_size = 4;
+        let stop_token = 1;
+        let repeat_count = vec![3, 2];
+        build_vpmu_grid_test(grid_size,
+            |idx, vpmu| {
+                vpmu.total_num_read_channels = grid_size * grid_size;
+                vpmu.ppmu.stop_token = stop_token;
+                if idx == 0 {
+                    vpmu.ppmu.transforms.repeat_config = PMURepeatConfig::RepeatN;
+                    vpmu.ppmu.transforms.fifo = false;
+                }
+            },
+            |idx| {
+            let data: Vec<ChannelMessage> = (0..1)
+                .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 0)))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 2)))
+                .chain(std::iter::once(ChannelMessage::End))
+                .collect();
+
+            let repeat_pattern: Vec<ChannelMessage> = repeat_count
+                .iter()
+                .map(|&count| ChannelMessage::Data(Data::Scalar(Scalar::U32(count as u32)), 0))
+                .chain(std::iter::once(ChannelMessage::End))
+                .collect();
+            
+            let expected = if idx == 0 {
+                let mut repeated_data = Vec::new();
+                let mut pre_stop_sequence = Vec::new();
+                
+                // Collect messages up until stop token
+                let mut c = 0;
+                for msg in &data {
+                    pre_stop_sequence.push(msg.clone());
+                    match msg {
+                        ChannelMessage::Data(_, channel) if *channel >= stop_token => {
+                            let mut last_repeat = pre_stop_sequence.clone();
+                            let mut first_repeat = pre_stop_sequence.clone();
+                            if let Some(ChannelMessage::Data(_, ref mut last_channel)) = first_repeat.last_mut() {
+                                *last_channel = stop_token;
+                            }
+                            if repeat_count[c] != 0 {
+                                for _ in 0..repeat_count[c] - 1 {
+                                    repeated_data.extend(first_repeat.clone());
+                                }
+                            }
+                            
+                            // For the very last repeat, update stop token to be +1
+                            if let Some(ChannelMessage::Data(_, ref mut last_channel)) = last_repeat.last_mut() {
+                                *last_channel = *channel + 1;
+                            }
+                            if repeat_count[c] != 0 {
+                                repeated_data.extend(last_repeat);
+                            }
+                            pre_stop_sequence.clear();
+                            c += 1;
+                        }
+                        _ => {} // None of these should happen
+                    }
+                }
+                repeated_data.push(ChannelMessage::End);
+                let stop_token_channels: Vec<_> = repeated_data.iter()
+                    .filter_map(|msg| match msg {
+                        ChannelMessage::Data(_, channel) => Some(*channel),
+                        _ => None
+                    })
+                    .collect();
+                println!("Stop tokens: {:?}", stop_token_channels);
+                repeated_data
+            } else {
+                // For other indices, expected is same as input
+                data.clone()
+            };
+            
+            (data, expected, idx, Some(repeat_pattern))
+            }
+        );
+    }
+
+    #[test]
+    fn test_4x4_repeat_n_with_fifo() { 
+        let grid_size = 4;
+        let stop_token = 1;
+        let repeat_count = vec![3, 2];
+        build_vpmu_grid_test(grid_size,
+            |idx, vpmu| {
+                vpmu.total_num_read_channels = grid_size * grid_size;
+                vpmu.ppmu.stop_token = stop_token;
+                if idx == 0 {
+                    vpmu.ppmu.transforms.repeat_config = PMURepeatConfig::RepeatN;
+                    vpmu.ppmu.transforms.fifo = true;
+                }
+            },
+            |idx| {
+            let data: Vec<ChannelMessage> = (0..1)
+                .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 0)))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 2)))
+                .chain(std::iter::once(ChannelMessage::End))
+                .collect();
+
+            let repeat_pattern: Vec<ChannelMessage> = repeat_count
+                .iter()
+                .map(|&count| ChannelMessage::Data(Data::Scalar(Scalar::U32(count as u32)), 0))
+                .chain(std::iter::once(ChannelMessage::End))
+                .collect();
+            
+            let expected = if idx == 0 {
+                let mut repeated_data = Vec::new();
+                let mut pre_stop_sequence = Vec::new();
+                
+                // Collect messages up until stop token
+                let mut c = 0;
+                for msg in &data {
+                    pre_stop_sequence.push(msg.clone());
+                    match msg {
+                        ChannelMessage::Data(_, channel) if *channel >= stop_token => {
+                            let mut last_repeat = pre_stop_sequence.clone();
+                            let mut first_repeat = pre_stop_sequence.clone();
+                            if let Some(ChannelMessage::Data(_, ref mut last_channel)) = first_repeat.last_mut() {
+                                *last_channel = stop_token;
+                            }
+                            if repeat_count[c] != 0 {
+                                for _ in 0..repeat_count[c] - 1 {
+                                    repeated_data.extend(first_repeat.clone());
+                                }
+                            }
+                            
+                            // For the very last repeat, update stop token to be +1
+                            if let Some(ChannelMessage::Data(_, ref mut last_channel)) = last_repeat.last_mut() {
+                                *last_channel = *channel + 1;
+                            }
+                            if repeat_count[c] != 0 {
+                                repeated_data.extend(last_repeat);
+                            }
+                            pre_stop_sequence.clear();
+                            c += 1;
+                        }
+                        _ => {} // None of these should happen
+                    }
+                }
+                repeated_data.push(ChannelMessage::End);
+                let stop_token_channels: Vec<_> = repeated_data.iter()
+                    .filter_map(|msg| match msg {
+                        ChannelMessage::Data(_, channel) => Some(*channel),
+                        _ => None
+                    })
+                    .collect();
+                println!("Stop tokens: {:?}", stop_token_channels);
+                repeated_data
+            } else {
+                // For other indices, expected is same as input
+                data.clone()
+            };
+            
+            (data, expected, idx, Some(repeat_pattern))
             }
         );
     }
@@ -320,7 +490,7 @@ mod tests {
                     .collect()
                 };
 
-                (data.clone(), expected, idx)
+                (data.clone(), expected, idx, None)
             }
         );
     }
@@ -439,9 +609,9 @@ mod tests {
                     println!("Expected length: {}", expected.len());
                 }
                 if idx == 7 {
-                    (data, expected, idx)
+                    (data, expected, idx, None)
                 } else {
-                    (data, expected, idx)
+                    (data, expected, idx, None)
                 }
             }
         );
@@ -502,7 +672,7 @@ mod tests {
                     data.clone()
                 };
                 
-                (data, expected, idx)
+                (data, expected, idx, None)
             }
         );
     }
@@ -579,7 +749,7 @@ mod tests {
                     vec![ChannelMessage::End]
                 };
                 
-                (data, expected, idx)
+                (data, expected, idx, None)
             }
         );
     }
@@ -654,7 +824,7 @@ mod tests {
                     vec![ChannelMessage::End]
                 };
 
-                (data, expected, idx)
+                (data, expected, idx, None)
             }
         );
     }

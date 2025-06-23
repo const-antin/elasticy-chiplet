@@ -199,6 +199,7 @@ pub struct VPMUChannels {
     pub token_input: Vec<Receiver<ChannelMessage>>,
     pub data_output_to_pcu: Vec<Sender<ChannelMessage>>,
     pub receive_config: Option<Receiver<RtConfig>>,
+    pub repeat_input: Option<Receiver<ChannelMessage>>,
 }
 
 // ===============================================================================
@@ -382,7 +383,7 @@ impl TransformConfig {
             orig_dims: vec![Vec::new(); num_channels],
             permute: Vec::new(),
             transpose: false,
-            fifo: true,
+            fifo: false,
             fifo_load_token: None,
             fifo_repeat_data_snapshots: HashMap::new(),
             repeat_config: PMURepeatConfig::NoRepeat,

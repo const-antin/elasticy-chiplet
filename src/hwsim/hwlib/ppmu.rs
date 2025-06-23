@@ -28,7 +28,7 @@
 use std::{collections::{HashMap, VecDeque}, sync::atomic::{AtomicUsize, Ordering}, vec};
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS};
-use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::{config::USE_RAMULATOR, enums::{Coordinates, LoadStoreBuffers, MemoryManager, PMUChannels, PMURepeatConfig, Request, RequestTracker, StoreState, TransformConfig, VPMUChannels}}}, types::{ChannelMessage, Data, Storage}};
+use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::{config::USE_RAMULATOR, enums::{Coordinates, LoadStoreBuffers, MemoryManager, PMUChannels, PMURepeatConfig, Request, RequestTracker, StoreState, TransformConfig, VPMUChannels}}}, scalar::Scalar, types::{ChannelMessage, Data, Storage}};
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
 use crate::hwsim::hwlib::pmu_utils::enums::{MessageType, StorageLocations};
@@ -109,6 +109,7 @@ impl VPMU {
         data_output_to_pcu: Vec<Sender<ChannelMessage>>,
         stop_token: usize,
         receive_config: Option<Receiver<RtConfig>>,
+        repeat_input: Option<Receiver<ChannelMessage>>,
     
         ) -> VPMU {
         assert!(data_output_to_pcu.len() <= PMU_DATA_OUTPUT_PORTS);
@@ -135,7 +136,8 @@ impl VPMU {
             token_output: token_output.into_iter().map(Some).collect(),
             token_input,
             data_output_to_pcu,
-            receive_config
+            receive_config, 
+            repeat_input,
         };
 
         let ppmu = PPMU {
@@ -188,6 +190,7 @@ impl VPMU {
         vpmu.v_channels.token_input.iter().for_each(|r| r.attach_receiver(&vpmu));
         vpmu.v_channels.data_output_to_pcu.iter().for_each(|s| s.attach_sender(&vpmu));
         vpmu.v_channels.receive_config.as_ref().map(|r| r.attach_receiver(&vpmu));
+        vpmu.v_channels.repeat_input.as_ref().map(|r| r.attach_receiver(&vpmu));
 
         vpmu
     }
@@ -986,8 +989,36 @@ impl VPMU {
                             self.use_token_for_load(i, self.store_state.repeat_value[i].clone());
                         }
                     }
-                    PMURepeatConfig::RepeatN => { // TODO: Should be almost the same as repeat - just update x value, and here override it with passed in value
-                        // TODO: make repeat handle 0 case, that way this just works
+                    PMURepeatConfig::RepeatN => { 
+                        if self.store_state.repeat_count[i] == self.store_state.repeat_target || self.store_state.repeat_count[i] == 0 {
+                            self.store_state.repeat_count[i] = 0;
+                            if self.data_available(&self.v_channels.repeat_input.as_ref().unwrap()).is_ok_and(|x| x) && self.data_available(&self.v_channels.token_input[i]).is_ok_and(|x| x) {
+                                if let Ok(d_in) = self.v_channels.repeat_input.as_ref().unwrap().dequeue(&self.time) {
+                                    let d_in_data = d_in.data;
+                                    if let ChannelMessage::Data(repeat_count, _) = d_in_data {
+                                        if let Data::Scalar(rep) = repeat_count {
+                                            match rep {
+                                                Scalar::U32(x) => {
+                                                    self.store_state.repeat_target = x as usize;
+                                                }
+                                                _ => panic!("Expected unsigned scalar for repeat count, got {:?}", repeat_count),
+                                            }
+                                            self.store_state.repeat_count[i] = 0;
+                                        } else {
+                                            panic!("Expected scalar for repeat count, got {:?}", repeat_count);
+                                        }
+                                    } else if let ChannelMessage::End = d_in_data {
+                                        self.store_state.repeat_target = 0;
+                                        self.store_state.repeat_count[i] = 0;
+                                    } else {
+                                        panic!("Expected data or end message for repeat input, got {:?}", d_in_data);
+                                    }
+                                }
+                                r = self.dequeue_token_for_load(i);
+                            }
+                        } else {
+                            self.use_token_for_load(i, self.store_state.repeat_value[i].clone());
+                        }
                     }
                     PMURepeatConfig::RepeatRef(_x) => { // TODO: 
                         
@@ -1028,15 +1059,12 @@ impl VPMU {
                             self.data.insert(reference, Vec::new());
                             self.process_fifo_data(data, stop);
                         },
-                        PMURepeatConfig::Repeat(_) => {
+                        PMURepeatConfig::Repeat(_) | PMURepeatConfig::RepeatN => {
                             let current_repeat = self.store_state.repeat_count[self.ppmu.buffers.output_channel];
                             
                             if current_repeat == 1 {
                                 // First repeat - save snapshot and consume original
                                 let data = self.data.remove(&reference);
-                                if self.coords.x == 0 && self.coords.y == 0 {
-                                    println!("Data is {:?}", data);
-                                }
                                 self.data.insert(reference, Vec::new());
                                 if let Some(data_vec) = data.clone() {
                                     // Append new data to our accumulated snapshot
@@ -1058,7 +1086,7 @@ impl VPMU {
                                 self.ppmu.transforms.fifo_repeat_data_snapshots.remove(&reference);
                             }
                         },
-                        _ => {
+                        PMURepeatConfig::RepeatRef(_x) => {
                             // TODO: Handle other repeat types
                             let data = self.data.remove(&reference);
                             self.process_fifo_data(data, stop);
