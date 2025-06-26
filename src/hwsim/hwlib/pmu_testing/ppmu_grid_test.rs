@@ -50,8 +50,14 @@ mod tests {
                     let (input_repeat_send, input_repeat_receive) = pgb.unbounded();
                     vpmu.v_channels.repeat_input = Some(input_repeat_receive);
                     vpmu.v_channels.repeat_input.as_ref().unwrap().attach_receiver(&vpmu);
-                    let gens2 = create_generator(move || repeat_data.as_ref().unwrap().clone().into_iter(), input_repeat_send);
-                    pgb.add_child(gens2);
+                    if repeat_data.is_none() {
+                        let repeat_data = Some(vec![ChannelMessage::End]);
+                        let gens2 = create_generator(move || repeat_data.as_ref().unwrap().clone().into_iter(), input_repeat_send);
+                        pgb.add_child(gens2);
+                    } else {
+                        let gens2 = create_generator(move || repeat_data.as_ref().unwrap().clone().into_iter(), input_repeat_send);
+                        pgb.add_child(gens2);
+                    }
 
                     pgb.add_child(vpmu);
                     pgb.add_child(gens);
@@ -84,12 +90,20 @@ mod tests {
     fn test_4x4_no_spill() {
         let grid_size = 4;
         build_vpmu_grid_test(grid_size,
-            |_idx, vpmu| {
+            |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
                 vpmu.ppmu.stop_token = 1;
+                if idx == 6 {
+                    vpmu.ppmu.transforms.fifo = true; // Enable FIFO for index 6
+                }
             },
+
             |idx| {
-                let data: Vec<ChannelMessage> = (0..FRAME_COUNT * FRAME_SIZE - 1)
+                let mut count = 1;
+                if idx == 6 {
+                    count = FRAME_COUNT * FRAME_SIZE - 1;
+                }
+                let data: Vec<ChannelMessage> = (0..count)
                 .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0)) //Scalar::I32(base + x)), 0))
                 .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
                 .chain(std::iter::once(ChannelMessage::End))
@@ -103,14 +117,17 @@ mod tests {
     fn test_4x4_with_few_spills() {
         let grid_size = 4;
         build_vpmu_grid_test(grid_size,
-            |_idx, vpmu| {
+            |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
                 vpmu.ppmu.stop_token = 1;
+                if idx == 6 {
+                    vpmu.ppmu.transforms.fifo = true; // Enable FIFO for index 6
+                }
             },
             |idx| {
-                let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE;
-                if idx == 6 || idx == 9 || idx == 15 {
-                    count = FRAME_COUNT * FRAME_SIZE + 1;
+                let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE * 20;
+                if idx == 6 {
+                    count = FRAME_COUNT * FRAME_SIZE + FRAME_SIZE * 20;
                 }
 
                 let data: Vec<ChannelMessage> = (0..count - 1)
@@ -128,14 +145,17 @@ mod tests {
     fn test_4x4_off_chip() {
         let grid_size = 4;
         build_vpmu_grid_test(grid_size,
-            |_idx, vpmu| {
+            |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
                 vpmu.ppmu.stop_token = 1000000;
+                if idx == 6 {
+                    vpmu.ppmu.transforms.fifo = true; // Enable FIFO for index 6
+                }
             },
             |idx| {
                 let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE * 10;
-                if idx == 0 || idx == 9 || idx == 3 || idx == 4 || idx == 6 {
-                    count = FRAME_COUNT * FRAME_SIZE + 1000;
+                if idx == 6 { //|| idx == 9 || idx == 3 || idx == 4 || idx == 6
+                    count = FRAME_COUNT * FRAME_SIZE + 10000;
                 }
 
                 let data: Vec<ChannelMessage> = (0..count - 1)

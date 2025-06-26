@@ -369,6 +369,7 @@ pub struct TransformConfig {
     pub fifo: bool,
     pub fifo_load_token: Option<(Data, usize)>, // (data, token_value)
     pub fifo_repeat_data_snapshots: HashMap<usize, Vec<StorageLocations>>, // for repeats with fifo
+    pub repeatref_rank: usize, 
     pub repeat_config: PMURepeatConfig,
     pub highest_stoptoken: Vec<usize>,
     pub total_elems: usize,
@@ -386,6 +387,7 @@ impl TransformConfig {
             fifo: false,
             fifo_load_token: None,
             fifo_repeat_data_snapshots: HashMap::new(),
+            repeatref_rank: 0,
             repeat_config: PMURepeatConfig::NoRepeat,
             highest_stoptoken: vec![0; num_channels],
             total_elems: 0,

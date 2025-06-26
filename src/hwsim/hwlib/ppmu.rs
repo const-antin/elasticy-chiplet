@@ -1,7 +1,13 @@
 // CRITICAL TODOS: 
-    // - various types of repeat
-    // - fifo works with repeats
+    // - repeat ref
+    // - fifo works with repeats (just need repeat ref working)
     // - permute and transpose to work with off chip
+    // - expand off chip capabilites / accuracy 
+    // - include prefetching with off chip
+    // - combine data sending channels from 2 to 1 for accuracy and area
+
+// Expand ref instead of repeat ref??
+// No longer need transpose / permute ?? Just do this all off chip??
 
 // TODO: Timing and pipelining of timing -> Double check when I increment self.time
     // - this gets really complicated with thinking about sim speed vs real speed and bandwidths: should only send one tile per cycle anywhere, but often I'm sending whole frames (8 tiles)
@@ -19,7 +25,7 @@
 //  - TODO: Permute and transpose functional?
 //  - TODO: Static vs dynamic dimension information can be given by Gina
 
-// TODO: Prefetching from main memory: this is done in plasticine
+// TODO: Prefetching from main memory: this is done in plasticine, pandas, clearly area for huge performance boost
 
 // CONSIDERATIONS: 
 // - Factor out or formal bound on size of hash maps and vectors? Hardware has to be able to store metadata
@@ -379,16 +385,13 @@ impl VPMU {
             // Send only the front element of data_out and remove it
             if !self.ppmu.buffers.data_out.is_empty() {
                 let mut stored_data = self.ppmu.buffers.data_out.remove(0);
-                if stored_data.stop_token >= self.ppmu.stop_token && self.ppmu.transforms.repeat_config != PMURepeatConfig::NoRepeat {
+                if stored_data.stop_token >= self.ppmu.stop_token && self.ppmu.transforms.repeat_config != PMURepeatConfig::NoRepeat { //  && self.ppmu.transforms.repeat_config != PMURepeatConfig::RepeatRef(_)
                     if self.store_state.repeat_count[self.ppmu.buffers.output_channel] == self.store_state.repeat_target {
                         stored_data.stop_token += 1;
                     } else {
                         stored_data.stop_token = self.ppmu.stop_token
                     }
                 }
-                // if self.coords.x == 0 && self.coords.y == 0 {
-                //     println!("Emitting data with stop token {}", stored_data.stop_token);
-                // }
                 route_message!(self, ChannelMessage::Data(stored_data.data, stored_data.stop_token), self.v_channels.data_output_to_pcu[self.ppmu.buffers.output_channel], 1, false);
             }                
         }
@@ -1020,8 +1023,41 @@ impl VPMU {
                             self.use_token_for_load(i, self.store_state.repeat_value[i].clone());
                         }
                     }
-                    PMURepeatConfig::RepeatRef(_x) => { // TODO: 
-                        
+                    PMURepeatConfig::RepeatRef(_rank) => {
+                        // if self.store_state.repeat_value[i] == ChannelMessage::End && self.data_available(&self.v_channels.repeat_input.as_ref().unwrap()).is_ok_and(|x| x) && self.data_available(&self.v_channels.token_input[i]).is_ok_and(|x| x) {
+                        //     let ref_elem = self.v_channels.repeat_input.as_ref().unwrap().dequeue(&self.time).unwrap().data;
+                        //     let in_elem = self.v_channels.token_input[i].dequeue(&self.time).unwrap().data;
+                        //     match ref_elem {
+                        //         ChannelMessage::Data(_ref_data, ref_rank) => {
+                        //             let in_rank = match in_elem {
+                        //                 ChannelMessage::Data(_, in_rank) => in_rank,
+                        //                 _ => panic!("RepeatRef: Expected StopToken on input stream but got {:?}", in_elem),
+                        //             };
+                        //             let new_request = self.store_state.repeat_value[i].clone();
+                        //             new_request.with_updated_rank(ref_rank);
+                        //             self.use_token_for_load(i, new_request);
+                        //         }, 
+                        //         ChannelMessage::End => {
+                        //             self.saw_end_in_token_input(i);
+                        //             self.store_state.repeat_value[i] = ChannelMessage::End;
+                        //         }, 
+                        //         _ => {panic!("RepeatRef: Inavlid reference input")}
+                        //     }
+                        // } else if self.store_state.repeat_value[i] != ChannelMessage::End && self.data_available(&self.v_channels.repeat_input.as_ref().unwrap()).is_ok_and(|x| x) {
+                        //     let ref_elem = self.v_channels.repeat_input.as_ref().unwrap().dequeue(&self.time).unwrap().data;
+                        //     match ref_elem {
+                        //         ChannelMessage::Data(_ref_data, ref_rank) => {
+                        //             let new_request = self.store_state.repeat_value[i].clone();
+                        //             new_request.with_updated_rank(???);
+                        //             self.use_token_for_load(i, new_request);
+                        //         }, 
+                        //         ChannelMessage::End => {
+                        //             self.saw_end_in_token_input(i);
+                        //             self.store_state.repeat_value[i] = ChannelMessage::End;
+                        //         }, 
+                        //         _ => {panic!("RepeatRef: Inavlid reference input")}
+                        //     }
+                        // }
                     }
                 }
             }
@@ -1059,7 +1095,7 @@ impl VPMU {
                             self.data.insert(reference, Vec::new());
                             self.process_fifo_data(data, stop);
                         },
-                        PMURepeatConfig::Repeat(_) | PMURepeatConfig::RepeatN => {
+                        PMURepeatConfig::Repeat(_) | PMURepeatConfig::RepeatN | PMURepeatConfig::RepeatRef(_) => {
                             let current_repeat = self.store_state.repeat_count[self.ppmu.buffers.output_channel];
                             
                             if current_repeat == 1 {
@@ -1085,11 +1121,6 @@ impl VPMU {
                             if current_repeat >= self.store_state.repeat_target {
                                 self.ppmu.transforms.fifo_repeat_data_snapshots.remove(&reference);
                             }
-                        },
-                        PMURepeatConfig::RepeatRef(_x) => {
-                            // TODO: Handle other repeat types
-                            let data = self.data.remove(&reference);
-                            self.process_fifo_data(data, stop);
                         }
                     }
                 }
@@ -1121,8 +1152,8 @@ impl VPMU {
                     self.ppmu.transforms.repeat_config = d_in_data.repeat;
                     if let PMURepeatConfig::Repeat(x) = self.ppmu.transforms.repeat_config {
                         self.store_state.repeat_target = x;
-                    } else if self.ppmu.transforms.repeat_config != PMURepeatConfig::NoRepeat {
-                        // TODO: set self.store_state.repeat_target to the value on the (as of yet non-existing) input channel.
+                    } else if let PMURepeatConfig::RepeatRef(x) = self.ppmu.transforms.repeat_config {
+                        self.ppmu.transforms.repeatref_rank = x;
                     }
                 }
             }
