@@ -1,18 +1,14 @@
 // CRITICAL TODOS: 
     // - repeat ref
     // - fifo works with repeats (just need repeat ref working)
-    // - permute and transpose to work with off chip
     // - expand off chip capabilites / accuracy 
     // - include prefetching with off chip
     // - combine data sending channels from 2 to 1 for accuracy and area
 
 // Expand ref instead of repeat ref??
-// No longer need transpose / permute ?? Just do this all off chip??
 
 // TODO: Timing and pipelining of timing -> Double check when I increment self.time
     // - this gets really complicated with thinking about sim speed vs real speed and bandwidths: should only send one tile per cycle anywhere, but often I'm sending whole frames (8 tiles)
-
-// TODO: Something doesn't work with non fifo mode and 16x64 tiles - hangs somewhere??
 
 // TODO: Off chip memory with ramulator - make off chip more realistic
 
@@ -22,7 +18,6 @@
 
 // TODO: Tiling
 //  - TODO: Store references instead of just Tiles
-//  - TODO: Permute and transpose functional?
 //  - TODO: Static vs dynamic dimension information can be given by Gina
 
 // TODO: Prefetching from main memory: this is done in plasticine, pandas, clearly area for huge performance boost
