@@ -173,10 +173,8 @@ pub struct PMUChannels {
     // This will make pmus less efficient, but saves area and is realistically required
 
     // Data movement channels
-    pub send_data_to_store: Vec<Sender<MessageType>>,
-    pub receive_data_to_store: Vec<Receiver<MessageType>>,
-    pub send_data_to_load: Vec<Sender<MessageType>>,
-    pub receive_data_to_load: Vec<Receiver<MessageType>>,
+    pub send_data: Vec<Sender<MessageType>>,
+    pub receive_data: Vec<Receiver<MessageType>>,
     
     // Request channels
     pub send_data_request: Vec<Sender<MessageType>>,
@@ -384,7 +382,7 @@ impl TransformConfig {
             orig_dims: vec![Vec::new(); num_channels],
             permute: Vec::new(),
             transpose: false,
-            fifo: false,
+            fifo: true,
             fifo_load_token: None,
             fifo_repeat_data_snapshots: HashMap::new(),
             repeatref_rank: 0,

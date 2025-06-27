@@ -600,34 +600,34 @@ mod tests {
                     data.clone()
                 };
                 
-                if idx == 7 {
-                    println!("Original {}×{} tensor (row-major):", rows, cols);
-                    for row in 0..rows {
-                        for col in 0..cols {
-                            let token = if col == cols - 1 {
-                                if row == rows - 1 { 2 } else { 1 }
-                            } else { 0 };
-                            print!("Tile({},{}) token:{} ", row, col, token);
-                        }
-                        println!();
-                    }
+                // if idx == 7 {
+                //     println!("Original {}×{} tensor (row-major):", rows, cols);
+                //     for row in 0..rows {
+                //         for col in 0..cols {
+                //             let token = if col == cols - 1 {
+                //                 if row == rows - 1 { 2 } else { 1 }
+                //             } else { 0 };
+                //             print!("Tile({},{}) token:{} ", row, col, token);
+                //         }
+                //         println!();
+                //     }
                     
-                    println!("Transposed {}×{} tensor (column-major with internal tile transpose):", cols, rows);
-                    for new_row in 0..cols {
-                        for new_col in 0..rows {
-                            let orig_row = new_col;
-                            let orig_col = new_row;
-                            let token = if new_col == rows - 1 {
-                                if new_row == cols - 1 { 2 } else { 1 }
-                            } else { 0 };
-                            print!("Tile({},{}).T token:{} ", orig_row, orig_col, token);
-                        }
-                        println!();
-                    }
+                //     println!("Transposed {}×{} tensor (column-major with internal tile transpose):", cols, rows);
+                //     for new_row in 0..cols {
+                //         for new_col in 0..rows {
+                //             let orig_row = new_col;
+                //             let orig_col = new_row;
+                //             let token = if new_col == rows - 1 {
+                //                 if new_row == cols - 1 { 2 } else { 1 }
+                //             } else { 0 };
+                //             print!("Tile({},{}).T token:{} ", orig_row, orig_col, token);
+                //         }
+                //         println!();
+                //     }
                     
-                    println!("Data length: {}", data.len());
-                    println!("Expected length: {}", expected.len());
-                }
+                //     println!("Data length: {}", data.len());
+                //     println!("Expected length: {}", expected.len());
+                // }
                 if idx == 7 {
                     (data, expected, idx, None)
                 } else {
