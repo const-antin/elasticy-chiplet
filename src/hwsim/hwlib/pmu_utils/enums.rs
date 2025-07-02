@@ -382,7 +382,7 @@ impl TransformConfig {
             orig_dims: vec![Vec::new(); num_channels],
             permute: Vec::new(),
             transpose: false,
-            fifo: true,
+            fifo: false,
             fifo_load_token: None,
             fifo_repeat_data_snapshots: HashMap::new(),
             repeatref_rank: 0,
