@@ -13,7 +13,6 @@ mod test {
         tile_size: usize,
         builder: &mut TestbenchConstructor,
     ) -> ChannelID  {
-            
         let mut in_q = builder.broadcast(in_q, 2);
         let (in_q_1, in_q_2) = (in_q.remove(0), in_q.remove(0));
         let k_buf = builder.bufferize(in_k, 1);
@@ -32,16 +31,16 @@ mod test {
         let diff2_exp = builder.map_exp(diff2);
         let mut diff1_exp = builder.broadcast(diff1_exp, 2);
         let mut diff2_exp = builder.broadcast(diff2_exp, 2);
-        let accum1_rcv = builder.accum_scale_add(diff1_exp.remove(0), diff2_exp.remove(0)); // |(x, y), acc| acc * x + y, || ValType::default(), 1,
+        let accum1_rcv = builder.accum_scale_add(diff1_exp.remove(0), diff2_exp.remove(0), Scalar::FP32(0.0)); // |(x, y), acc| acc * x + y, || ValType::default(), 1,
         let diff1_exp_buf = builder.bufferize(diff1_exp.remove(0), 1);
-        let diff2_exp_buf = builder.bufferize(diff2_exp.remove(0), 1);
+        // let diff2_exp_buf = builder.bufferize(diff2_exp.remove(0), 1);
         let mut diff1_exp_buf = builder.broadcast(diff1_exp_buf, 2);
         let v_buf = builder.bufferize(in_v, 1);
         let v_buf_rpt = builder.repeat_ref(v_buf, diff1_exp_buf.remove(0), 1);
         let v_rpt = builder.streamify(v_buf_rpt);
-        let xv = builder.mul(v_rpt, diff2_exp_buf);
+        let xv = builder.mul(v_rpt, diff2_exp.remove(0));
         let diff1_exp_2_rpt = builder.streamify(diff1_exp_buf.remove(0));
-        let scale_add = builder.accum_scale_add(diff1_exp_2_rpt /* s */, xv /*xv*/); // |acc, s, xv| -> acc * s + xv
+        let scale_add = builder.accum_scale_add(diff1_exp_2_rpt /* s */, xv /*xv*/, Scalar::FP32(0.0)); // |acc, s, xv| -> acc * s + xv
         let out = builder.div(scale_add, accum1_rcv); // Map(f: x, y -> x/y)
 
         out
@@ -68,6 +67,7 @@ mod test {
             builder.nodes,
             pgm,
             tile_size,
+            1,
             Some(".")
         );
 

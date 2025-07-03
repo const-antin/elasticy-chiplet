@@ -28,6 +28,13 @@ impl ChannelMessage {
         }
     }
 
+    pub fn to_st(&self) -> Result<usize, ()> {
+        match self {
+            ChannelMessage::Data(_, st) => Ok(*st),
+            _ => Err(())
+        }
+    }
+
     pub fn new_tile(tile_data: Vec<Vec<Scalar>>, st_rank: usize) -> Self {
         ChannelMessage::Data(Data::Tile(Tile::new(tile_data)), st_rank)
     }
@@ -97,6 +104,74 @@ impl Tile {
             .map(|i| self.data.iter().map(|row| row[i].clone()).collect())
             .collect();
         Tile::new(transposed_data)
+    }
+
+    pub fn try_add(&self, other: &Tile) -> Result<Tile, ()> {
+        if self.data.len() != other.data.len() || self.data[0].len() != other.data[0].len() {
+            return Err(());
+        }
+
+        let mut result = Tile::new(vec![vec![Scalar::default(); self.data[0].len()]; self.data.len()]);
+        for i in 0..self.data.len() {
+            for j in 0..self.data[0].len() {
+                result.data[i][j] = self.data[i][j].try_add(&other.data[i][j])?;
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn try_mul(&self, other: &Tile) -> Result<Tile, ()> {
+        if self.data.len() != other.data.len() || self.data[0].len() != other.data[0].len() {
+            return Err(());
+        }
+ 
+        let mut result = Tile::new(vec![vec![Scalar::default(); self.data[0].len()]; self.data.len()]);
+        for i in 0..self.data.len() {
+            for j in 0..self.data[0].len() {
+                result.data[i][j] = self.data[i][j].try_mul(&other.data[i][j])?;
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn try_matmul(&self, other: &Tile) -> Result<Tile, ()> {
+        if self.data[0].len() != other.data.len() {
+            return Err(());
+        }
+
+        let mut result = Tile::new(vec![vec![Scalar::default(); other.data[0].len()]; self.data.len()]);
+        for i in 0..self.data.len() {
+            for j in 0..other.data[0].len() {
+                for k in 0..self.data[0].len() {
+                    result.data[i][j] = result.data[i][j].try_add(&self.data[i][k].try_mul(&other.data[k][j])?)?;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn try_matmul_t(&self, other: &Tile) -> Result<Tile, ()> {
+        if self.data.len() != other.data[0].len() {
+            println!("Tile sizes are not compatible: {:?} and {:?}", self.data, other.data);
+            return Err(());
+        }
+
+        let mut result: Vec<Vec<Option<Scalar>>> = vec![vec![None; other.data.len()]; self.data[0].len()];
+        for i in 0..self.data[0].len() {
+            for j in 0..other.data.len() {
+                for k in 0..self.data.len() {
+                    match result[i][j] {
+                        Some(scalar) => {
+                            result[i][j] = Some(scalar.try_add(&self.data[k][i].try_mul(&other.data[j][k])?)?);
+                        }
+                        None => {
+                            result[i][j] = Some(self.data[k][i].try_mul(&other.data[j][k])?);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Tile::new(result.iter().map(|row| row.iter().map(|x| x.unwrap()).collect()).collect()))
     }
 }
 

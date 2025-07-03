@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::{atomic::{AtomicUsize, Ordering}, OnceLock}};
+use std::collections::HashMap;
 
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, simulation::ProgramBuilder, structures::ContextInfo, types::DAMType, utility_contexts::{ConsumerContext, GeneratorContext}};
 use itertools::Itertools;
@@ -12,14 +12,6 @@ pub type ConfigComputeType = StageRtOp;
 pub type ConfigStageOutputType = bool; // 1: Dequeue from compute unit, 0: dequeue from passthrough
 pub type ConfigPCUOutputType = PCUAndTargetConfig;
 pub type DoneType = ();
-
-
-static REPEAT_REF_ID: OnceLock<AtomicUsize> = OnceLock::new();
-
-fn get_repeat_ref_id() -> usize {
-    let counter = REPEAT_REF_ID.get_or_init(|| AtomicUsize::new(0));
-    counter.fetch_add(1, Ordering::Relaxed)
-}
 
 #[context_macro]
 struct HeadConfigUnit {
@@ -144,7 +136,7 @@ impl Context for HeadConfigUnit {
                     match data.data {
                         ChannelMessage::Instruction(i) => {
                             /* OBTAIN CONFIGURATION FROM INSTRUCTION */
-                            println!("PCU HeadConfigUnit: Getting instruction for instruction_id {:?}", i.0);
+                            // println!("PCU HeadConfigUnit: Getting instruction for instruction_id {:?}", i.0);
                             self.config_request.enqueue(&self.time, ChannelElement::new(self.time.tick(), i.0)).unwrap();
                             let response = self.config_response.dequeue(&self.time).unwrap();
                             let config = response.data;
@@ -153,6 +145,7 @@ impl Context for HeadConfigUnit {
                             /* PCU INPUT AND OUTPUT CONFIGURATION */
                             let output_map = config.1.0;
                             output_map.iter().for_each(|(o, d)| {
+                                // println!("PCU HeadConfigUnit: Enqueuing output {:?} -> {:?}", *o, *d);
                                 self.config_to_pcu_outputs[*o as usize].enqueue(&self.time, ChannelElement::new(self.time.tick(), *d)).unwrap();
                             });
                             
@@ -210,6 +203,10 @@ impl Context for ConfigUnit {
                     match data.data {
                         ChannelMessage::Instruction(_) => {
                             // just swallow this token
+                        },
+                        ChannelMessage::StopSim => {
+                            self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data.data.clone())).unwrap_or_else(|e| {});
+                            // println!("Failed to enqueue StopSim on output channel. I assume its already closed.");
                         },
                         _ => {
                             self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data.data.clone())).unwrap();
@@ -337,7 +334,7 @@ impl StageCompute {
         unit
     }
 
-    fn accumulate(&mut self, op: ALUOp, alu_input: Vec<ALUInput>, output: usize, rank: usize) {
+    fn accumulate(&mut self, id: usize, op: ALUOp, alu_input: Vec<ALUInput>, output: usize, rank: usize, init: Scalar) {
         let inputs = alu_input.iter().map(|i| {
             match i {
                 ALUInput::PREV(idx) => &self.data_in[*idx],
@@ -351,7 +348,7 @@ impl StageCompute {
         loop {
             let cur_in = inputs.iter().map(|i| i.dequeue(&self.time)).collect::<Vec<_>>();
             if cur_in.iter().any(|x| x.is_err()) {
-                println!("Accumulate: No input.");
+                println!("Accumulate{id}: No input.");
                 return;
             }
 
@@ -359,34 +356,26 @@ impl StageCompute {
 
             match &cur_in[0] {
                 ChannelMessage::Data(increment, st_rank) => {
-                    if let Some(aggregate) = acc {
-                        let increments = cur_in.iter().filter_map(|x| match x {
-                            ChannelMessage::Data(data, _) => Some(data),
-                            _ => None
-                        }).collect::<Vec<_>>();
-                        let mut increments = increments.iter().map(|x| match x {
-                            Data::Tile(tile) => tile.data.clone(),
-                            _ => panic!("Accumulate: Expected Tile data type, found {:?}", x)
-                        }).collect::<Vec<_>>();
 
-                        match aggregate {
-                            Data::Tile(tile) => {
-                                increments.push(tile.data);
-                                let new_tile = op.apply_tiled(increments).unwrap_or_else(|()| panic!("Accumulate: Failed to apply {op:?} on Tile data."));
-                                acc = Some(Data::Tile(Tile::new(new_tile)));
-                            },
-                            _ => {panic!("Accumulate: Expected Tile data type, found {:?}", aggregate);}
-                        }
-                    } else {
-                        assert!(cur_in.len() == 1, "Accumulate: Expected exactly one increment, found {:?}. You should provide a default value.", cur_in.len());
-                        acc = Some(increment.clone());
-                    }
+                    let increments = cur_in.iter().filter_map(|x| match x {
+                        ChannelMessage::Data(data, _) => Some(data),
+                        _ => None
+                    }).collect::<Vec<_>>();
+                    let mut increments = increments.iter().map(|x| match x {
+                        Data::Tile(tile) => tile.data.clone(),
+                        _ => panic!("Accumulate{id}: Expected Tile data type, found {:?}", x)
+                    }).collect::<Vec<_>>();
+
+                    increments.push(acc.unwrap_or_else(|| {
+                        vec![vec![init; increments[0][0].len()]; increments[0].len()]
+                    }));
+                    println!("Accumulate{id}: increments: {increments:?}");
+                    let new_tile = op.apply_tiled(increments).unwrap_or_else(|()| panic!("Accumulate{id}: Failed to apply {op:?} on Tile data."));
+                    acc = Some(new_tile);
 
                     if *st_rank >= rank {
-                        if let Some(acc_val) = &acc {
-                            self.data_out[output].enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(acc_val.clone(), st_rank - rank))).unwrap();
-                            acc = None;
-                        }
+                        self.data_out[output].enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(Tile::new(acc.as_ref().unwrap().clone())), st_rank - rank))).unwrap();
+                        acc = Some(vec![vec![init.clone(); acc.as_ref().unwrap().len()]; acc.as_ref().unwrap()[0].len()]); // reset accumulator
                     }
                 }
                 ChannelMessage::End => {
@@ -394,7 +383,7 @@ impl StageCompute {
                     return;
                 },
                 ChannelMessage::Instruction(_) => {
-                    panic!("Accumulate: Unexpected instruction in input channel.");
+                    panic!("Accumulate{id}: Unexpected instruction in input channel.");
                 },
                 ChannelMessage::StopSim => {
                     return
@@ -405,23 +394,23 @@ impl StageCompute {
     }
 
 
-    fn broadcast(&mut self, input: usize, outputs: Vec<usize>) {
+    fn broadcast(&mut self, id: usize, input: usize, outputs: Vec<usize>) {
         let input = &self.data_in[input];
         let outputs = outputs.iter().map(|i| &self.data_out[*i]).collect::<Vec<_>>();
 
         loop {
             let cur_in = input.dequeue(&self.time);
             if cur_in.is_err() {
-                println!("Broadcast: No input.");
+                println!("Broadcast {id}: No input.");
                 return;
             }
 
-            println!("Broadcast: cur_in: {:?}", cur_in);
+            println!("Broadcast {id}: cur_in {id}: {:?}", cur_in);
 
             let cur_in = cur_in.unwrap().data;
 
             outputs.iter().for_each(|i| {
-                i.enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.clone())).unwrap_or_else(|e| panic!("Broadcast: Failed to enqueue on output {:?} because {e}.", i.id()));
+                i.enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.clone())).unwrap_or_else(|e| panic!("Broadcast {id}: Failed to enqueue on output {:?} because {e}.", i.id()));
             });
 
             if cur_in == ChannelMessage::End { return }
@@ -429,7 +418,7 @@ impl StageCompute {
         }
     }
 
-    fn concat(&mut self, input_a: usize, input_b: usize, output: usize, rank: usize) {
+    fn concat(&mut self, id: usize, input_a: usize, input_b: usize, output: usize, rank: usize) {
         enum State { Left, Right }
         impl State {
             fn next(&self) -> State {
@@ -449,7 +438,7 @@ impl StageCompute {
             };
             let cur = cur_input.dequeue(&self.time);
             if cur.is_err() {
-                println!("Concat: No input.");
+                println!("Concat {id}: No input.");
                 return;
             }
             let cur = cur.unwrap().data;
@@ -473,28 +462,65 @@ impl StageCompute {
                         self.data_in.get(input_a).unwrap().dequeue(&self.time).unwrap().data
                     };
 
-                    assert!(other == ChannelMessage::End, "Concat: End token not found in other input.");
+                    assert!(other == ChannelMessage::End, "Concat {id}: End token not found in other input.");
                     return;
                 }
                 _ => {
-                    panic!("Concat: Unexpected data type in input. Expected Data or End, found {:?}", cur);
+                    panic!("Concat {id}: Unexpected data type in input. Expected Data or End, found {:?}", cur);
                 }
             }
             self.time.incr_cycles(1);
         }
     }
 
-    fn enumerate(&mut self, _input: usize, _outputs: Vec<usize>, _rank: usize) {
-        todo!("Enumerate does not work in purely tiled architecture. We'd need a scalar output");
+    fn enumerate(&mut self, id: usize, input: usize, outputs: Vec<usize>, rank: usize) {
+        println!("Enumerate {id}: from {input} to {outputs:?}");
+        println!("Outputs: {:?}", self.data_out.iter().map(|o| o.id()).collect::<Vec<_>>());
+
+        let mut ctr = 0;
+
+        loop {
+            let cur = self.data_in.get(input).unwrap().dequeue(&self.time);
+            if cur.is_err() {
+                println!("Enumerate {id}: No input.");
+                return;
+            }
+
+            let cur = cur.unwrap().data;
+            match cur {
+                ChannelMessage::Data(_, st_rank) => {
+                    self.data_out.get(outputs[0]).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Scalar(Scalar::I32(ctr)), 0))).unwrap();
+                    self.data_out.get(outputs[1]).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), cur)).unwrap();
+                    if st_rank == rank {
+                        ctr = 0;
+                    } else {
+                        ctr += 1;
+                    }
+                }, 
+                ChannelMessage::Instruction(_) => {
+                    panic!("Enumerate {id}: Unexpected instruction in input channel.");
+                },
+                ChannelMessage::End => {
+                    outputs.iter().for_each(|o| {
+                        self.data_out.get(*o).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
+                    });
+                    return;
+                },
+                ChannelMessage::StopSim => {
+                    return;
+                }
+            }
+            self.time.incr_cycles(1);
+        }
     }
 
-    fn flatten(&mut self, input: usize, output: usize, ranks: Vec<usize>) {
+    fn flatten(&mut self, id: usize, input: usize, output: usize, ranks: Vec<usize>) {
         assert!(ranks.len() == 1, "Flatten currently only supports one dimension.");
         let flatten_rank = ranks[0];
         loop {
             let cur = self.data_in.get(input).unwrap().dequeue(&self.time);
             if cur.is_err() {
-                println!("Flatten: No input.");
+                println!("Flatten {id}: No input.");
                 return;
             }
 
@@ -524,7 +550,7 @@ impl StageCompute {
                     return;
                 },
                 ChannelMessage::Instruction(_) => {
-                    panic!("Flatten: Unexpected instruction in input channel.");
+                    panic!("Flatten {id}: Unexpected instruction in input channel.");
                 }, 
                 ChannelMessage::StopSim => {
                     return;
@@ -534,11 +560,11 @@ impl StageCompute {
         }
     }
 
-    fn flatmap(&mut self, input: usize, output: usize, rank: usize) {
+    fn flatmap(&mut self, id: usize, input: usize, output: usize, rank: usize) {
         loop {
             let cur_fn = self.data_in.get(input).unwrap().dequeue(&self.time);
             if cur_fn.is_err() {
-                println!("Flatmap: No input.");
+                println!("Flatmap {id}: No input.");
                 return;
             }
 
@@ -554,14 +580,14 @@ impl StageCompute {
                         // we just pass through the data
                         cur_fn
                     };
-                    self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap_or_else(|e| panic!("Flatmap: Failed to enqueue on output {output} because {e}."));
+                    self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap_or_else(|e| panic!("Flatmap {id}: Failed to enqueue on output {output} because {e}."));
                 },
                 ChannelMessage::End => {
-                    self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap_or_else(|e| panic!("Flatmap: Failed to enqueue on output {output} because {e}."));
+                    self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap_or_else(|e| panic!("Flatmap {id}: Failed to enqueue on output {output} because {e}."));
                     return;
                 }
                 ChannelMessage::Instruction(_) => {
-                    panic!("Flatmap: Unexpected instruction in input channel.");
+                    panic!("Flatmap {id}: Unexpected instruction in input channel.");
                 }
                 ChannelMessage::StopSim => {
                     return;
@@ -571,9 +597,8 @@ impl StageCompute {
         }
     }
 
-    fn map(&mut self,  op: ALUOp, input_select: Vec<ALUInput>, output: usize) {
-
-        println!("Map with op: {:?}, input_select: {:?}, output: {}", op, input_select, output);
+    fn map(&mut self, id: usize, op: ALUOp, input_select: Vec<ALUInput>, output: usize) {
+        println!("Map {id} with op: {:?}, input_select: {:?}, output: {}", op, input_select, output);
 
         // PREV(3), PREV(4) would translate to cur_in[0], cur_in[1]
         let prev_to_signal_input = input_select.iter().filter_map(|x| match x {
@@ -593,7 +618,7 @@ impl StageCompute {
             for i in input.iter() {
                 let el_in = i.dequeue(&self.time);
                 if el_in.is_err() {
-                    println!("Map: No input.");
+                    println!("Map {id}: No input.");
                     return;
                 }
                 cur_in.push(el_in.unwrap().data);
@@ -604,28 +629,28 @@ impl StageCompute {
             // Assert that all elements in cur_in have the same enum variant
             let first_variant = std::mem::discriminant(&cur_in[0]);
             cur_in.iter().for_each(|x| {
-                assert_eq!(std::mem::discriminant(x), first_variant, "Map: ChannelMessage types in Map are not the same {cur_in:?}");
+                assert_eq!(std::mem::discriminant(x), first_variant, "Map {id}: ChannelMessage types in Map are not the same {cur_in:?}");
             });
 
-            println!("Map {op:?}: cur_in: {cur_in:?}");
+            println!("Map {id} {op:?}: cur_in: {cur_in:?}");
 
             match &cur_in[0] {
                 ChannelMessage::Data(data_0, st) => {
                     // Assert all stop tokens are the same
                     cur_in.iter().for_each(|x| {
                         if let ChannelMessage::Data(_, stop_token) = x {
-                            assert_eq!(stop_token, st, "Map with op {op:?}: Stop tokens in Map are not the same: {:?} != {:?}", st, stop_token);
+                            assert_eq!(stop_token, st, "Map {id} with op {op:?}: Stop tokens in Map are not the same: {:?} != {:?}", st, stop_token);
                         }
                     });
 
                     let tile_size = match data_0 {
                         Data::Tile(tile) => tile.data.len(),
-                        _ => panic!("Map: Expected Tile data type, found {:?}", data_0)
+                        _ => panic!("Map {id}: Expected Tile data type, found {:?}", data_0)
                     };
 
                     let alu_input = input_select.iter().map(|x| match x {
                         ALUInput::PREV(x) => {
-                            let t = cur_in[prev_to_signal_input[x]].to_tile().unwrap_or_else(|_| panic!("Map: Expected tile: {cur_in:?}")).data;
+                            let t = cur_in[prev_to_signal_input[x]].to_tile().unwrap_or_else(|_| panic!("Map {id}: Expected tile: {cur_in:?}")).data;
                             t
                         },
                         ALUInput::CONSTANT(scalar) => vec![vec![scalar.clone(); tile_size]; tile_size],
@@ -633,32 +658,178 @@ impl StageCompute {
                     }).collect::<Vec<_>>();
     
                     let debug_info = format!("{:#?}", cur_in);
-                    let return_val = op.apply_tiled(alu_input).unwrap_or_else(|()| panic!("Map: Failed to apply {:#?} on {}, config is {input_select:?}", op, debug_info));
+                    let return_val = op.apply_tiled(alu_input).unwrap_or_else(|()| panic!("Map {id}: Failed to apply {:#?} on {}, config is {input_select:?}", op, debug_info));
                     let data = ChannelMessage::new_tile(return_val, *st);
-                    self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap_or_else(|e| panic!("Map: Failed to enqueue on output {output} because {e}."));
+                    self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap_or_else(|e| panic!("Map {id}: Failed to enqueue on output {output} because {e}."));
                 },
                 ChannelMessage::End => {
                     self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
                     return;
                 },
                 ChannelMessage::Instruction(_) => {
-                    panic!("Map: Unexpected instruction in input channel.");
+                    panic!("Map {id}: Unexpected instruction in input channel.");
                 }, 
                 ChannelMessage::StopSim => {
                     return;
                 }
             }
+            println!("Map {id} {op:?} done with a cycle");
             self.time.incr_cycles(1);
         }
     }
 
-    fn repeat_n(&mut self,  _input: usize, _count: usize, _output: usize) {
+    fn spatial_matmul_t(&mut self, 
+        id: usize, 
+        a_in: usize, a_out: Option<usize>,
+        psum_in: Option<usize>, psum_out: usize, 
+        b_in: usize, b_out: Option<usize>, 
+        row_position: usize, num_rows: usize, bottom_right: bool) {
+        
+        println!("SpatialMatmul {id}: row_position: {row_position}, num_rows: {num_rows}, bottom_right: {bottom_right}");
+        println!("SpatialMatmul {id}: a_in: {:?}, a_out: {:?}, psum_in: {:?}, psum_out: {:?}, b_in: {:?}, b_out: {:?}", a_in, a_out, psum_in, psum_out, b_in, b_out);
+
+        loop {
+            // 1. Preload weights     
+            if row_position > 0 {
+                for _ in 0..row_position {
+                    let passthrough_weight = self.data_in.get(b_in).unwrap().dequeue(&self.time);
+                    println!("matmul {id}: got weight {:?}", passthrough_weight);
+                    match passthrough_weight {
+                        Ok(x) => {
+                            match x.data {
+                                ChannelMessage::Data(_, _) => {
+                                    println!("Sending weight {:?} into channel with index {:?}", x.data, self.data_out.get(b_out.unwrap()).unwrap().id());
+                                    self.data_out.get(b_out.unwrap()).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), x.data)).unwrap();
+                                    println!("SpatialMatmul {id}: Enqueued weight");
+                                    self.time.incr_cycles(1);
+                                },
+                                ChannelMessage::Instruction(_) => {
+                                    panic!("SpatialMatmul {id}: Unexpected instruction in passthrough weight stream.");
+                                },
+                                ChannelMessage::End => {
+                                    self.data_out.get(b_out.unwrap()).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), x.data)).unwrap();
+                                },
+                                ChannelMessage::StopSim => {
+                                    assert_eq!(self.data_in.get(a_in).unwrap().dequeue(&self.time).unwrap().data, ChannelMessage::StopSim, "SpatialMatmul {id}: Expected stop token in a_in stream.");
+                                    assert_eq!(self.data_in.get(psum_in.unwrap()).unwrap().dequeue(&self.time).unwrap().data, ChannelMessage::StopSim, "SpatialMatmul {id}: Expected stop token in psum_in stream.");
+                                    self.data_out.get(b_out.unwrap()).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::StopSim)).unwrap();
+                                    self.data_out.get(psum_out).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::StopSim)).unwrap();
+                                    if let Some(a_out) = a_out {
+                                        self.data_out.get(a_out).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::StopSim)).unwrap();
+                                    }
+                                    return;
+                                },
+                            }
+                        }
+                        Err(_) => {
+                            return;
+                        }
+                    }
+                }
+                println!("SpatialMatmul {id}: Done with passthrough. Loading my own weight now.");
+            }
+
+            println!("Obtaining weight from channel {:?}", self.data_in.get(b_in).unwrap().id());
+            let cur_b_in = self.data_in.get(b_in).unwrap().dequeue(&self.time);
+            println!("SpatialMatmul {id}: got my own weight {:?}", cur_b_in);
+
+            let cur_b_in = if let Ok(cur_b_in) = cur_b_in {
+                match cur_b_in.data {
+                    ChannelMessage::Data(_, _) => {
+                        cur_b_in.data.to_tile().unwrap()
+                    },
+                    ChannelMessage::Instruction(_) => panic!("SpatialMatmul {id}: Unexpected instruction in b_in stream."),
+                    ChannelMessage::End => {
+                        // TODO: We probably want to send an end token to all other outputs.
+                        assert_eq!(self.data_in.get(a_in).unwrap().dequeue(&self.time).unwrap().data, ChannelMessage::End, "SpatialMatmul {id}: Expected end token in a_in stream.");
+                        psum_in.map(|psum| {
+                            assert_eq!(self.data_in.get(psum).unwrap().dequeue(&self.time).unwrap().data, ChannelMessage::End, "SpatialMatmul {id}: Expected end token in psum_in stream.");
+                        });
+
+                        self.data_out.get(psum_out).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
+                        if let Some(a_out) = a_out {
+                            self.data_out.get(a_out).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
+                        }
+                        return;
+                    },
+                    ChannelMessage::StopSim => return,
+                }
+            } else {
+                return;
+            };
+
+            for _ in 0..num_rows {
+                let psum_in = psum_in.map(|x| self.data_in.get(x).unwrap().dequeue(&self.time));
+                let input_in = self.data_in.get(a_in).unwrap().dequeue(&self.time);
+
+                if psum_in.as_ref().is_some_and(|x| x.is_err()) {
+                    return;
+                }
+
+                let partial_product;
+                if let Some(psum_in) = psum_in {
+                    match psum_in.as_ref().unwrap().data {
+                        ChannelMessage::Data(_, _) => {
+                            partial_product = Some((psum_in.as_ref().unwrap().data.to_tile().unwrap(), psum_in.as_ref().unwrap().data.to_st().unwrap()));
+                        },
+                        ChannelMessage::Instruction(_) => panic!("SpatialMatmul {id}: Unexpected instruction in psum stream."),
+                        ChannelMessage::End => {
+                            self.data_out.get(psum_out).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
+                            return;
+                        },
+                        ChannelMessage::StopSim => return,
+                    }
+                } else {
+                    partial_product = None;
+                }
+                
+                let input_in: (Tile, usize) = if let Ok(input_in) = input_in {
+                    match input_in.data {
+                        ChannelMessage::Data(_, _) => {
+                            (input_in.data.to_tile().unwrap(), input_in.data.to_st().unwrap())
+                        },
+                        ChannelMessage::Instruction(_) => panic!("SpatialMatmul {id}: Unexpected instruction in input stream."),
+                        ChannelMessage::End => panic!("SpatialMatmul {id}: Unexpected end in input stream."),
+                        ChannelMessage::StopSim => return,
+                    }
+                } else {    
+                    return;
+                };
+
+                let st = if bottom_right {input_in.1} else {0}; // Only the bottom right ever emits a stop token, and its dependent on the input.
+
+                let product = match partial_product {
+                    Some((psum, _)) => {
+                        let data: Tile = 
+                            psum
+                            .try_add(&input_in.0.try_matmul_t(&cur_b_in)
+                            .unwrap_or_else(|_| panic!("SpatialMatmul {id}: Failed to multiply input_in and cur_weight"))    
+                        ).unwrap_or_else(|_| panic!("SpatialMatmul {id}: Failed to add psum and partial product"));
+                        (data, st)
+                    },
+                    None => {
+                        let data = input_in.0.try_matmul_t(&cur_b_in)
+                            .unwrap_or_else(|_| panic!("SpatialMatmul {id}: Failed to multiply input_in and cur_weight"));
+                        (data, st)
+                    },
+                };
+
+                self.data_out.get(psum_out).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(product.0), product.1))).unwrap();
+                if let Some(a_out) = a_out {
+                    self.data_out.get(a_out).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(input_in.0), input_in.1))).unwrap();
+                }
+                self.time.incr_cycles(1);
+            }
+        }
+    }
+
+    fn repeat_n(&mut self, id: usize, _input: usize, _count: usize, _output: usize) {
         panic!("This is a little harder since count is a scalar. How do we encode it?");
     }
     
-    fn repeat_ref(&mut self, input: usize, ref_input: usize, output: usize, rank: usize) {
-        let id = get_repeat_ref_id();
-
+    fn repeat_ref(&mut self, id: usize, input: usize, ref_input: usize, output: usize, my_rank: usize) {
+        println!("Repeat_ref {id}: my_rank: {my_rank}");
+        
         loop {
             // 1) Dequeue one element from the data stream
             let cur_in = self.data_in.get(input).unwrap().dequeue(&self.time);
@@ -688,11 +859,14 @@ impl StageCompute {
                         };
 
                         if *in_rank > 0 {
-                            assert!(in_rank + rank == ref_rank, "RepeatRef {id}: Expected in_rank + rank == ref_rank but got in_rank: {in_rank}, rank: {rank}, ref_rank: {ref_rank}");
+                            assert!(in_rank + my_rank == ref_rank, "RepeatRef {id}: Expected in_rank + rank == ref_rank but got in_rank: {in_rank}, rank: {my_rank}, ref_rank: {ref_rank}");
                             println!("RepeatRef {id}: Enqueuing {in_elem:?}");
                             
                             self.data_out.get(output).unwrap()
-                                .enqueue(&self.time, ChannelElement::new(self.time.tick(), in_elem.clone()))
+                                .enqueue(    
+                                    &self.time, 
+                                    ChannelElement::new(self.time.tick(), in_elem.with_updated_rank(ref_rank))
+                                )
                                 .unwrap();
                             break;
                         }
@@ -702,7 +876,7 @@ impl StageCompute {
                             .enqueue(&self.time, ChannelElement::new(self.time.tick(), in_elem.with_updated_rank(ref_rank)))
                             .unwrap();
 
-                        if ref_rank >= rank {
+                        if ref_rank >= my_rank {
                             break;
                         }
 
@@ -733,12 +907,12 @@ impl StageCompute {
         }
     }
 
-    fn repeat_static(&mut self, input: usize, output: usize, count: usize) {
+    fn repeat_static(&mut self, id: usize, input: usize, output: usize, count: usize) {
         loop {
             let cur_in = self.data_in.get(input).unwrap().dequeue(&self.time);
 
             if cur_in.is_err() {
-                println!("Repeat: No input.");
+                println!("Repeat {id}: No input.");
                 return;
             }
             
@@ -762,7 +936,7 @@ impl StageCompute {
                     }
                 }
                 ChannelMessage::Instruction(_) => {
-                    panic!("Repeat: Unexpected instruction in input channel.");
+                    panic!("Repeat {id}: Unexpected instruction in input channel.");
                 }, 
                 ChannelMessage::StopSim => {
                     return;
@@ -772,11 +946,11 @@ impl StageCompute {
         }
     }
 
-    fn reshape(&mut self, input: usize, output: usize, _split_dims: Vec<usize>, _chunk_sizes: Vec<usize>, _pad_val: Option<Tile>) {
+    fn reshape(&mut self, id: usize, input: usize, output: usize, _split_dims: Vec<usize>, _chunk_sizes: Vec<usize>, _pad_val: Option<Tile>) {
         loop {
             let cur_in = self.data_in.get(input).unwrap().dequeue(&self.time);
             if cur_in.is_err() {
-                println!("Reshape: No input.");
+                println!("Reshape {id}: No input.");
                 return;
             }
 
@@ -791,7 +965,7 @@ impl StageCompute {
                     return;
                 },
                 ChannelMessage::Instruction(_) => {
-                    panic!("Reshape: Unexpected instruction in input channel.");
+                    panic!("Reshape {id}: Unexpected instruction in input channel.");
                 }, 
                 ChannelMessage::StopSim => {
                     return;
@@ -801,22 +975,66 @@ impl StageCompute {
         }
     }
 
-    fn reassemble(&mut self, _input: Vec<usize>, _output: usize, _rank: usize) {
+    fn reassemble(&mut self, id: usize, _input: Vec<usize>, _output: usize, _rank: usize) {
         todo! ("How would be properly reassemble a vector? (Node )");
 
     }
-    fn parallelize(&mut self, input: usize, outputs: Vec<usize>, rank: usize) {
+
+    fn rotate(&mut self, id: usize, input: usize, outputs: Vec<usize>, reset_rank: usize) {
+        println!("Rotate {id}: reset_rank: {reset_rank}");
+
+        let mut idx = 0;
+        loop {
+            let cur_input = self.data_in.get(input).unwrap().dequeue(&self.time);
+            if cur_input.is_err() {
+                println!("Rotate {id}: No input.");
+                return;
+            }
+
+            let cur_input = cur_input.unwrap().data;
+
+            println!("Rotate {id}: cur_input: {:?}", cur_input);
+
+            match cur_input {
+                ChannelMessage::Data(_, r) => {
+                    self.data_out.get(idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_input.clone())).unwrap();
+                    println!("Rotate {id}: Enqueuing on output {idx} with rank {r}");
+                    if r < reset_rank {
+                        idx = (idx + 1) % self.data_out.len();
+                    } else {
+                        idx = 0;
+                    }
+                }
+                ChannelMessage::End => {
+                    let data = ChannelMessage::End;
+                    outputs.iter().for_each(|_| {
+                        self.data_out.get(idx).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), data.clone())).unwrap();
+                    });
+                    return;
+                },
+                ChannelMessage::Instruction(_) => {
+                    panic!("Rotate {id}: Unexpected instruction in input channel.");
+                },
+                ChannelMessage::StopSim => {
+                    return;
+                }
+            }
+            self.time.incr_cycles(1);
+        }
+    }
+
+    fn parallelize(&mut self, id: usize, input: usize, outputs: Vec<usize>, rank: usize) {
         let mut idx = 0;
         loop {
             let cur_input = self.data_in.get(input).unwrap().dequeue(&self.time);
             
             if cur_input.is_err() {
-                println!("Partition: No input.");
+                println!("Parallelize {id}: No input.");
                 return;
             }
             let cur_input = cur_input.unwrap().data;
 
-            println!("Partition: cur_input: {:?}", cur_input);
+            println!("Parallelize {id}: cur_input: {:?}", cur_input);
 
             match &cur_input {
                 ChannelMessage::Data(_, r) => {
@@ -825,6 +1043,7 @@ impl StageCompute {
                         // Nothing
                     } else if *r == rank {
                         idx = (idx + 1) % self.data_out.len();
+                        println!("Parallelize {id}: new idx: {idx}");
                     } else /* r > rank */ {
                         idx = 0;
                     }
@@ -837,7 +1056,7 @@ impl StageCompute {
                     return;
                 },
                 ChannelMessage::Instruction(_) => {
-                    panic!("Parallelize: Unexpected instruction in input channel.");
+                    panic!("Parallelize {id}: Unexpected instruction in input channel.");
                 }, 
                 ChannelMessage::StopSim => {
                     return;
@@ -847,13 +1066,13 @@ impl StageCompute {
         }
     }
 
-    fn partition(&mut self, input: usize, sel: usize, outputs: Vec<usize>, _rank: usize) {
+    fn partition(&mut self, id: usize, input: usize, sel: usize, outputs: Vec<usize>, _rank: usize) {
         loop {
             let cur_input = self.data_in.get(input).unwrap().dequeue(&self.time);
             let cur_select = self.data_in.get(sel).unwrap().dequeue(&self.time);
 
             if cur_input.is_err() || cur_select.is_err() {
-                println!("Partition: No input.");
+                println!("Partition {id}: No input.");
                 return;
             }
 
@@ -865,13 +1084,13 @@ impl StageCompute {
                     todo!()
                 },
                 ChannelMessage::End => {
-                    assert!(cur_input == ChannelMessage::End, "Partition: End token not found in input.");
+                    assert!(cur_input == ChannelMessage::End, "Partition {id}: End token not found in input.");
                     outputs.iter().for_each(|i| {
                         self.data_out.get(*i).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
                     });
                 },
                 ChannelMessage::Instruction(_) => {
-                    panic!("Partition: Unexpected instruction in select channel.");
+                    panic!("Partition {id}: Unexpected instruction in select channel.");
                 }, 
                 ChannelMessage::StopSim => {
                     return;
@@ -881,12 +1100,12 @@ impl StageCompute {
         }
     }
 
-    fn promote(&mut self, input: usize, output: usize, _rank: usize) {
+    fn promote(&mut self, id: usize, input: usize, output: usize, _rank: usize) {
         loop {
             let cur_in = self.data_in.get(input).unwrap().dequeue(&self.time);
             
             if cur_in.is_err() {
-                println!("Promote: End");
+                println!("Promote {id}: End");
                 return;
             }
             let cur_in = cur_in.unwrap().data;
@@ -895,7 +1114,7 @@ impl StageCompute {
                 ChannelMessage::Data(_, st_rank) => {
                     // TODO: This might actually be worth double-checking with GINAs implementation that has concatinated stop tokens.
                     let send = cur_in.with_updated_rank(st_rank + 1);
-                    self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), send)).unwrap_or_else(|e| panic!("Promote: Failed to enqueue on output {output} because {e}."));    
+                    self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), send)).unwrap_or_else(|e| panic!("Promote {id}: Failed to enqueue on output {output} because {e}."));    
                 }
                 ChannelMessage::End => {
                     let data = ChannelMessage::End;
@@ -903,7 +1122,7 @@ impl StageCompute {
                     return;
                 },
                 ChannelMessage::Instruction(_) => {
-                    panic!("Promote: Unexpected instruction in input channel.");
+                    panic!("Promote {id}: Unexpected instruction in input channel.");
                 }, 
                 ChannelMessage::StopSim => {
                     return;
@@ -913,7 +1132,7 @@ impl StageCompute {
         }
     }
 
-    fn scan(&mut self, op: ALUOp, input: Vec<ALUInput>, output: usize, init: Option<Tile>, rank: usize) {
+    fn scan(&mut self, id: usize, op: ALUOp, input: Vec<ALUInput>, output: usize, init: Option<Tile>, rank: usize) {
         assert_eq!(input.len(), 1, "Scan currently only supports one input.");
         let input = match input[0] {
             ALUInput::PREV(idx) => idx,
@@ -929,7 +1148,7 @@ impl StageCompute {
             let cur_in = match cur_in {
                 Ok(el) => el.data,
                 Err(_e) => {
-                    println!("Scan: No input.");
+                    println!("Scan {id}: No input.");
                     return;
                 },
             };
@@ -938,14 +1157,16 @@ impl StageCompute {
                 ChannelMessage::Data(data, st_rank) => {
                     let data = match data {
                         types::Data::Tile(tile) => tile,
-                        types::Data::Ref(_) | types::Data::Scalar(_) => panic!("Scan: Ref data is not supported in scan."),
+                        types::Data::Ref(_) | types::Data::Scalar(_) => panic!("Scan {id}: Ref data is not supported in scan."),
                     };
 
                     if init.is_some() { // scan_exclusive
                         if acc.is_none() {
                             acc = Some(init.as_ref().unwrap().data.clone());
                         }
-                        self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(Tile::new(acc.as_ref().unwrap().clone())), st_rank))).unwrap_or_else(|e| panic!("Scan: Failed to enqueue on output {output} because {e}."));
+                        let el = ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(Tile::new(acc.as_ref().unwrap().clone())), st_rank));
+                        println!("Scan {id}: Enqueuing on output {output} with rank {st_rank} and acc: {:?}", acc);
+                        self.data_out.get(output).unwrap().enqueue(&self.time, el).unwrap_or_else(|e| panic!("Scan {id}: Failed to enqueue on output {output} because {e}."));
                         acc = Some(op.apply_tiled(
                             vec![data.data, acc.unwrap()]
                         ).unwrap());
@@ -957,7 +1178,9 @@ impl StageCompute {
                             vec![data.data, acc.unwrap()]
                         ).unwrap());
                         }
-                        self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(Tile::new(acc.as_ref().unwrap().clone())), st_rank))).unwrap_or_else(|e| panic!("Scan: Failed to enqueue on output {output} because {e}."));
+                        let el = ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(Tile::new(acc.as_ref().unwrap().clone())), st_rank));
+                        println!("Scan {id}: Enqueuing on output {output} with rank {st_rank} and acc: {:?}", acc);
+                        self.data_out.get(output).unwrap().enqueue(&self.time, el).unwrap_or_else(|e| panic!("Scan {id}: Failed to enqueue on output {output} because {e}."));
                     }
 
                     if st_rank > rank {
@@ -965,10 +1188,11 @@ impl StageCompute {
                     }
                 },
                 ChannelMessage::End => {
+                    println!("Scan {id}: End");
                     self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
                 },
                 ChannelMessage::Instruction(_) => {
-                    panic!("Scan: Unexpected instruction in input channel.");
+                    panic!("Scan {id}: Unexpected instruction in input channel.");
                 }, 
                 ChannelMessage::StopSim => {
                     return;
@@ -985,22 +1209,32 @@ impl Context for StageCompute {
             match self.config_in.dequeue(&self.time) {
                 Ok(ChannelElement { time: _, data }) => {
                     match data {
-                        StageRtOp::ACCUMULATE { op, inputs: select, output, rank } => self.accumulate(op, select, output, rank),
-                        StageRtOp::BROADCAST { input, outputs } => self.broadcast(input, outputs),
-                        StageRtOp::CONCAT { input1, input2, output, rank } => self.concat(input1, input2, output, rank),
-                        StageRtOp::ENUMERATE { input, outputs, rank } => self.enumerate(input, outputs, rank),
-                        StageRtOp::FLATTEN { input, output, ranks} => self.flatten(input, output, ranks),
-                        StageRtOp::FLATMAP { input, output, rank } => self.flatmap(input, output, rank),
-                        StageRtOp::MAP { op, inputs, output } => self.map(op, inputs, output),
-                        StageRtOp::REPEAT_N { input, count, output} => self.repeat_n(input, count, output),
-                        StageRtOp::REPEAT_REF { input, reference, output, rank } => self.repeat_ref(input, reference, output, rank),
-                        StageRtOp::REPEAT_STATIC { input, output, count } => self.repeat_static(input, output, count),
-                        StageRtOp::RESHAPE { input, output, split_dims, chunk_sizes, elem } => self.reshape(input, output, split_dims, chunk_sizes, elem),
-                        StageRtOp::REASSEMBLE { inputs, output, rank } => self.reassemble(inputs, output, rank),
-                        StageRtOp::PARALLELIZE { input, outputs, rank } => self.parallelize(input, outputs, rank),
-                        StageRtOp::PARTITION { input, sel, rank, outputs } => self.partition(input, sel, outputs, rank),
-                        StageRtOp::PROMOTE { input, output, rank } => self.promote(input, output, rank),
-                        StageRtOp::SCAN { op, inputs, output, init, rank } => self.scan(op, inputs, output, init, rank),
+                        StageRtOp::ACCUMULATE { op, inputs: select, output, rank, id, init } => self.accumulate(id, op, select, output, rank, init),
+                        StageRtOp::BROADCAST { input, outputs, id} => self.broadcast(id, input, outputs),
+                        StageRtOp::CONCAT { input1, input2, output, rank, id } => self.concat(id, input1, input2, output, rank),
+                        StageRtOp::ENUMERATE { input, outputs, rank, id } => self.enumerate(id, input, outputs, rank),
+                        StageRtOp::FLATTEN { input, output, ranks, id} => self.flatten(id, input, output, ranks),
+                        StageRtOp::FLATMAP { input, output, rank, id } => self.flatmap(id, input, output, rank),
+                        StageRtOp::MAP { op, inputs, output, id } => self.map(id, op, inputs, output),
+                        StageRtOp::REPEAT_N { input, count, output, id} => self.repeat_n(id, input, count, output),
+                        StageRtOp::REPEAT_REF { input, reference, output, rank, id } => self.repeat_ref(id, input, reference, output, rank),
+                        StageRtOp::REPEAT_STATIC { input, output, count, id } => self.repeat_static(id, input, output, count),
+                        StageRtOp::RESHAPE { input, output, split_dims, chunk_sizes, elem, id } => self.reshape(id, input, output, split_dims, chunk_sizes, elem),
+                        StageRtOp::REASSEMBLE { inputs, output, rank, id } => self.reassemble(id, inputs, output, rank),
+                        StageRtOp::ROTATE { input, outputs, reset_rank, id } => self.rotate(id, input, outputs, reset_rank),
+                        StageRtOp::PARALLELIZE { input, outputs, rank, id } => self.parallelize(id, input, outputs, rank),
+                        StageRtOp::PARTITION { input, sel, rank, outputs, id } => self.partition(id, input, sel, outputs, rank),
+                        StageRtOp::PROMOTE { input, output, rank, id } => self.promote(id, input, output, rank),
+                        StageRtOp::SCAN { op, inputs, output, init, rank, id } => self.scan(id, op, inputs, output, init, rank),
+                        StageRtOp::SPATIAL_MATMUL_T { 
+                            id, 
+                            a_in, a_out, 
+                            psum_in, psum_out, 
+                            b_in, b_out, 
+                            row_position, num_rows, 
+                            bottom_right} => 
+                            
+                            self.spatial_matmul_t(id, a_in, a_out, psum_in, psum_out, b_in, b_out, row_position, num_rows, bottom_right),
                     }
                 },
                 Err(_) => {
@@ -1017,6 +1251,7 @@ pub struct StageOutput {
     passthrough_in: Receiver<ChannelMessage>,
     data_out: Sender<ChannelMessage>,
     config_in: Receiver<ConfigStageOutputType>,
+    idx: usize,
 }
 
 impl StageOutput {
@@ -1025,12 +1260,14 @@ impl StageOutput {
         passthrough_in: Receiver<ChannelMessage>,
         data_out: Sender<ChannelMessage>,
         config_in: Receiver<ConfigStageOutputType>,
+        idx: usize,
     ) -> Self {
         let unit = Self {
             data_in,
             passthrough_in,
             data_out,
             config_in,
+            idx,
             context_info: ContextInfo::default()
         };
         unit.data_in.attach_receiver(&unit);
@@ -1057,6 +1294,7 @@ impl Context for StageOutput {
                                                 break;
                                             },
                                             _ => {
+                                                // println!("StageOutput {}: Enqueuing data {:?} (that came into channel {:?})", self.idx, data.data, self.data_in.id());
                                                 self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data.data.clone())).unwrap();
                                             }
                                         }
@@ -1106,6 +1344,7 @@ struct OutputUnit {
     data_out: Sender<ChannelMessage>,
     config_in: Receiver<(InstructionIdx, PortIdx)>,
     done_out: Sender<DoneType>,
+    idx: usize,
 }
 
 impl OutputUnit {
@@ -1114,12 +1353,14 @@ impl OutputUnit {
         data_out: Sender<ChannelMessage>,
         config_in: Receiver<(InstructionIdx, PortIdx)>,
         done_out: Sender<DoneType>,
+        idx: usize,
     ) -> Self {
         let unit = Self {
             data_in,
             data_out,
             config_in,
             done_out,
+            idx,
             context_info: ContextInfo::default()
         };
         unit.data_in.attach_receiver(&unit);
@@ -1136,17 +1377,30 @@ impl Context for OutputUnit {
         loop {
             match self.config_in.dequeue(&self.time) {
                 Ok(ChannelElement { time: _time, data }) => {
+                    // println!("OutputUnit {}: Enqueuing instruction {:?}", self.idx, data);
                     let prefix = ChannelMessage::Instruction(data);
                     self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), prefix)).unwrap();
                     self.time.incr_cycles(1);
                     loop {
-                        let data =  self.data_in.dequeue(&self.time).unwrap().data;
+                        let data =  self.data_in.dequeue(&self.time);
+                        let data = match data {
+                            Ok(data) => {
+                                data.data
+                            }
+                            Err(_) => {
+                                break;
+                            }
+                        };
+                        // println!("OutputUnit {}: Received data (that i will enqueue) {:?}", self.idx, data);
                         match data {
                             ChannelMessage::End => {
                                 self.done_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), ())).unwrap();
                                 self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                                 break;
                             },
+                            ChannelMessage::StopSim => {
+                                return;
+                            }
                             _ => {
                                 self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data)).unwrap();
                             }
@@ -1336,7 +1590,7 @@ pub fn build_reconfig_pcu<'a>(
     }
 
     for i in 0..hw_config.stage_configs.len() {
-        for _ in 0..hw_config.num_register_sets {
+        for j in 0..hw_config.num_register_sets {
             let stage_input = StageInput::new(
                 stage_to_stage_rcv[i].remove(0),
                 stage_head_to_compute_snd[i].remove(0),
@@ -1350,6 +1604,7 @@ pub fn build_reconfig_pcu<'a>(
                 stage_head_to_stage_tail_rcv[i].remove(0),
                 stage_to_stage_snd[i+1].remove(0),
                 config_to_stage_outputs_rcv[i].remove(0),
+                j,
             );
             pgm.add_child(stage_output);
         }
@@ -1362,6 +1617,7 @@ pub fn build_reconfig_pcu<'a>(
         pgm.add_child(stage_compute);
     }
 
+    let mut i = 0;
     while data_outputs.len() > 0 {
         let last = stage_to_stage_snd.len()-1;
 
@@ -1370,8 +1626,10 @@ pub fn build_reconfig_pcu<'a>(
             data_outputs.remove(0),
             config_to_pcu_outputs_rcv.remove(0),
             individual_done_snd.remove(0),
+            i,
         );
         pgm.add_child(output_unit);
+        i += 1;
     }
 
     let done_collector = DoneCollector::new(
@@ -1410,12 +1668,9 @@ mod tests {
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
 
-    use crate::hwsim::{hwlib::{instruction_table::{ComponentTarget, PCUAndTargetConfig}, pcu::{HwConfig, RtConfig}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::ChannelMessage};
+    use crate::{hwsim::{hwlib::{instruction_table::{ComponentTarget, PCUAndTargetConfig}, pcu::{HwConfig, RtConfig}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::ChannelMessage}, test::testbench_utils::utils::TestbenchConstructor};
 
     use super::build_reconfig_pcu;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
-
 
     #[test]
     fn simple_reconfig_pcu_test() {
@@ -1439,6 +1694,7 @@ use std::sync::OnceLock;
                 op: ALUOp::ADD_I32,
                 inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)],
                 output: 0,
+                id: 0
             })],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]),

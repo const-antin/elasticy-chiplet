@@ -395,7 +395,7 @@ impl Context for InstructionContext {
                     for (idx, recv) in self.$deallocate_vec.iter().enumerate() {
                         match recv.peek() {
                             PeekResult::Nothing(_) => {
-                                log!(logger, concat!("Deallocate ", $log_alloc, ": Nothing {:?} at {:?}"), recv.peek(), self.time.tick());
+                                // log!(logger, concat!("Deallocate ", $log_alloc, ": Nothing {:?} at {:?}"), recv.peek(), self.time.tick());
                             }
                             PeekResult::Closed => {
                                 $dealloc_closed.insert(recv.id());
@@ -471,7 +471,7 @@ mod test {
 
         let rt_cfg_1 = RtConfig::default();
         let rt_cfg_2 = RtConfig {
-            stage_configs: vec![StageRtConfig(StageRtOp::PROMOTE{ input: 0, output: 1, rank: 0 }); 2],
+            stage_configs: vec![StageRtConfig(StageRtOp::PROMOTE{ input: 0, output: 1, rank: 0, id: 0 }); 2],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
             debug_id: 1, // Just for debugging purposes

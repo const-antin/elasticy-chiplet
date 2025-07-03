@@ -78,7 +78,7 @@ impl Context for ReconfigurableInterconnect {
         loop {
             time_incr = u64::MAX;
 
-            self.rt_data.data_inputs.iter().flatten().for_each(|c| {
+            self.rt_data.data_inputs.iter().enumerate().for_each(|(i, c)| c.iter().enumerate().for_each(|(j, c)| {
                 match c.peek() {
                     dam::channel::PeekResult::Something(el) => {
                         let this_time_incr = if self.time.tick().time() > el.time.time() {
@@ -92,7 +92,7 @@ impl Context for ReconfigurableInterconnect {
 
                         match data_in.data {
                             ChannelMessage::Data(_, _) => {
-                                log!(logger, "Received data_in: {:?}", data_in);
+                                log!(logger, "Received data_in: {:?} on input [{i}][{j}]", data_in);
                                 let assignment: &(usize, u8) = channel_assignment.get(&c.id()).unwrap_or_else(
                                     || panic!("No assignment found for channel with id: {}. Was the stream not prefixed by an instruction? (Got {:?})", c.id(), data_in.data)
                                 );
@@ -129,7 +129,7 @@ impl Context for ReconfigurableInterconnect {
                         closed_channels.insert(c.id());
                     },
                 }
-            });
+            }));
 
             if closed_channels.len() == self.rt_data.data_inputs.iter().map(|v| v.len()).sum::<usize>() {
                 log!(logger, "Interconnect closed.");

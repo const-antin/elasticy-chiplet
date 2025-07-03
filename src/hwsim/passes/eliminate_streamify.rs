@@ -204,110 +204,130 @@ impl EliminateStreamify {
 
 impl NodeVisitor for EliminateStreamify{
     // Default behavior: If input stream is a reference, output stream is a reference.
-    fn default(&mut self, node: &dyn Node) {
+    fn default(&mut self, node: &dyn Node) -> Box<dyn std::any::Any> {
         let inputs = node.get_inputs();
         assert!(inputs.len() == 1, "default() only implements single input nodes.");
         node.get_inputs().iter().for_each(|input| {
             self.input_channel_to_output_channel.insert(input.clone(), node.get_outputs());
         });
+        return Box::new(());
     }
 
-    fn visit_accum(&mut self, _node: &crate::hwsim::graph::nodes::Accum) {
-        return;
+    fn visit_accum(&mut self, _node: &crate::hwsim::graph::nodes::Accum) -> Box<dyn std::any::Any> {
+        return Box::new(());
     }
-    
-    fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) {
+
+    fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) -> Box<dyn std::any::Any> {
         assert!(node.token_outputs.len() == 1, "Bufferize node should only have one token output.");
         self.bufferize_token_outputs.insert(node.token_outputs[0].clone());
-        self.token_output_to_bufferize_id.insert(node.token_outputs[0].clone(), node.id.clone());
+        node.token_outputs.iter().for_each(|output| {
+            self.token_output_to_bufferize_id.insert(output.clone(), node.id);
+        });
+        return Box::new(());
     }
 
-    fn visit_concatenate(&mut self, node: &crate::hwsim::graph::nodes::Concatenate) {
+    fn visit_concatenate(&mut self, node: &crate::hwsim::graph::nodes::Concatenate) -> Box<dyn std::any::Any> {
         // Reference streams are only allowed in Data input.
         for input in &node.inputs {
             self.input_channel_to_output_channel.insert(input.clone(), vec![node.output.clone()]);
         }
+        return Box::new(());
     }
 
-    fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
+    fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) -> Box<dyn std::any::Any> {
         // Reference stream only propagates to first output.
         assert!(node.inputs.len() == 1, "Enumerate node should only have one input.");
         self.input_channel_to_output_channel.insert(node.inputs[0].clone(), vec![node.outputs[0].clone()]);
+        return Box::new(());
     }
 
-    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) {
+    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) -> Box<dyn std::any::Any> {
         // Special case: Two reference streams can propagate differently.
-        self.input_channel_to_output_channel.insert(node.in_stream.unwrap().clone(), vec![node.fn_send.unwrap().clone()]);
-        self.input_channel_to_output_channel.insert(node.fn_rcv.clone(), vec![node.out_stream.clone()]);
+        if node.in_stream.is_some() {
+            self.input_channel_to_output_channel.insert(node.in_stream.unwrap().clone(), vec![node.fn_send.unwrap().clone()]);
+            self.input_channel_to_output_channel.insert(node.fn_rcv.clone(), vec![node.out_stream.clone()]);
+        }
+        return Box::new(());
     }
 
-    fn visit_map(&mut self, node: &crate::hwsim::graph::nodes::Map) {
-        // TODO: We could make this here more precise. For instance, 
+    fn visit_map(&mut self, node: &crate::hwsim::graph::nodes::Map) -> Box<dyn std::any::Any> {
+        // TODO: We could make this here more precise. For instance,
         // the ID_A function only propagates the reference stream from the first input
         for input in node.inputs.iter() {
             self.input_channel_to_output_channel.insert(*input, vec![node.output.clone()]);
         }
+        return Box::new(());
     }
 
-    fn visit_partition(&mut self, node: &crate::hwsim::graph::nodes::Partition) {
+    fn visit_partition(&mut self, node: &crate::hwsim::graph::nodes::Partition) -> Box<dyn std::any::Any> {
         // Reference streams are only allowed in Data input.
         self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+        return Box::new(());
     }
 
-    fn visit_reassemble(&mut self, node: &crate::hwsim::graph::nodes::Reassemble) {
+    fn visit_reassemble(&mut self, node: &crate::hwsim::graph::nodes::Reassemble) -> Box<dyn std::any::Any> {
         // Reference streams are only allowed in Data input.
         for input in node.inputs.iter() {
             self.input_channel_to_output_channel.insert(input.clone(), vec![node.output.clone()]);
         }
+        return Box::new(());
     }
 
-    fn visit_repeat(&mut self, node: &crate::hwsim::graph::nodes::Repeat) {
+    fn visit_repeat(&mut self, node: &crate::hwsim::graph::nodes::Repeat) -> Box<dyn std::any::Any> {
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+        return Box::new(());
     }
 
-    fn visit_repeat_ref(&mut self, node: &crate::hwsim::graph::nodes::RepeatRef) {
+    fn visit_repeat_ref(&mut self, node: &crate::hwsim::graph::nodes::RepeatRef) -> Box<dyn std::any::Any> {
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]); 
         self.input_channel_to_output_channel.insert(node.count.clone(), vec![]); // There is no streamify here, kill.
+        return Box::new(());
     }
 
-    fn visit_scan(&mut self, _node: &crate::hwsim::graph::nodes::Scan) {
-        return;
+    fn visit_scan(&mut self, _node: &crate::hwsim::graph::nodes::Scan) -> Box<dyn std::any::Any> {
+        return Box::new(());
     }
 
-    fn visit_streamify(&mut self, _node: &crate::hwsim::graph::nodes::Streamify) {
-        return; // Don't map anything here, since output is not a reference stream.
+    fn visit_streamify(&mut self, _node: &crate::hwsim::graph::nodes::Streamify)  -> Box<dyn std::any::Any> {
+        return Box::new(()); // Don't map anything here, since output is not a reference stream.
     }
 
-    fn visit_unzip(&mut self, _node: &crate::hwsim::graph::nodes::Unzip) {
+    fn visit_unzip(&mut self, _node: &crate::hwsim::graph::nodes::Unzip) -> Box<dyn std::any::Any> {
         panic!("Pass should run after Eliminate pass. No Unzip nodes should be present.")
     }
 
-    fn visit_zip(&mut self, _node: &crate::hwsim::graph::nodes::Zip) {
+    fn visit_zip(&mut self, _node: &crate::hwsim::graph::nodes::Zip) -> Box<dyn std::any::Any> {
         panic!("Pass should run after Eliminate pass. No Zip nodes should be present.")
     }
 
-    fn visit_broadcast(&mut self, node: &crate::hwsim::graph::nodes::Broadcast) {
+    fn visit_broadcast(&mut self, node: &crate::hwsim::graph::nodes::Broadcast) -> Box<dyn std::any::Any> {
         self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+        return Box::new(());
     }
 
-    fn visit_flatten(&mut self, node: &crate::hwsim::graph::nodes::Flatten) {
+    fn visit_flatten(&mut self, node: &crate::hwsim::graph::nodes::Flatten) -> Box<dyn std::any::Any> {
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+        return Box::new(());
     }
 
-    fn visit_parallelize(&mut self, node: &crate::hwsim::graph::nodes::Parallelize) {
+    fn visit_parallelize(&mut self, node: &crate::hwsim::graph::nodes::Parallelize) -> Box<dyn std::any::Any> {
         self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+        return Box::new(());
     }
 
-    fn visit_promote(&mut self, node: &crate::hwsim::graph::nodes::Promote) {
+    fn visit_promote(&mut self, node: &crate::hwsim::graph::nodes::Promote) -> Box<dyn std::any::Any> {
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+        return Box::new(());
     }
 
-    fn visit_reshape(&mut self, node: &crate::hwsim::graph::nodes::Reshape) {
+    fn visit_reshape(&mut self, node: &crate::hwsim::graph::nodes::Reshape) -> Box<dyn std::any::Any> {
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+        return Box::new(());
     }
 
-    fn visit_repeat_static(&mut self, node: &crate::hwsim::graph::nodes::RepeatStatic) {
+    fn visit_repeat_static(&mut self, node: &crate::hwsim::graph::nodes::RepeatStatic) -> Box<dyn std::any::Any> {
         self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+        return Box::new(());
     }
 }
 

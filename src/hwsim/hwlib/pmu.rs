@@ -50,8 +50,12 @@ impl Context for PmuHead {
                             // println!("PMU HeadUnit: Getting instruction for instruction_id {:?}", instruction.0);
                             self.config_request.enqueue(&self.time, ChannelElement::new(self.time.tick(), instruction.0)).unwrap_or_else(|e| panic!("Failed to send InstructionIdx to config_request channel: {}", e));
                             let mut response = self.config_response.dequeue(&self.time).unwrap_or_else(|e| panic!("Failed to receive PMUAndTargetConfig from config_response channel {}", e)).data;
-                            let data_output_config = response.1.0.remove(&0u8).unwrap();
-                            let token_output_config = response.1.0.remove(&1u8).unwrap();
+                            let data_output_config = response.1.0.remove(&0u8).unwrap_or_else(|| 
+                                panic!("PMUAndTargetConfig (Instruction {instruction:?}) should contain a data output port (0) but it was not found in the response: {:?}", response.1.0)
+                            );
+                            let token_output_config = response.1.0.remove(&1u8).unwrap_or_else(|| 
+                                panic!("PMUAndTargetConfig (Instruction {instruction:?}) should contain a token output port (1) but it was not found in the response: {:?}", response.1.0)
+                            );
                             assert!(response.1.0.is_empty(), "PMUAndTargetConfig should not contain any other ports than 0, 1 if it only has two data-ins");
                             self.tail_config.enqueue(&self.time, ChannelElement::new(self.time.tick(), data_output_config)).unwrap_or_else(|e| panic!("Failed to send tail configuration: {}", e));
                             self.token_config.enqueue(&self.time, ChannelElement::new(self.time.tick(), token_output_config)).unwrap_or_else(|e| panic!("Failed to send token configuration: {}", e));

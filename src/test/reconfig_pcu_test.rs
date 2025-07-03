@@ -147,7 +147,7 @@ mod test {
         let add_rt_cfg = pcu::RtConfig {
             stage_configs: vec![
                 StageRtConfig (
-                    StageRtOp::MAP{op: ALUOp::ADD_I32, inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)], output: 0}
+                    StageRtOp::MAP{op: ALUOp::ADD_I32, inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)], output: 0, id: 0}
                 )
             ],
             dequeue_from_inputs: HashSet::from([0, 1]),
@@ -158,7 +158,7 @@ mod test {
         let mul_rt_cfg = pcu::RtConfig {
             stage_configs: vec![
                 StageRtConfig (
-                    StageRtOp::MAP{op: ALUOp::MUL_I32, inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)], output: 0}
+                    StageRtOp::MAP{op: ALUOp::MUL_I32, inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)], output: 0, id: 1}
                 )
             ],
             dequeue_from_inputs: HashSet::from([0, 1]),
@@ -249,7 +249,7 @@ mod test {
         let add_rt_cfg = pcu::RtConfig {
             stage_configs: vec![
                 StageRtConfig (
-                    StageRtOp::MAP{op: ALUOp::ADD_I32, inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)], output: 0}
+                    StageRtOp::MAP{op: ALUOp::ADD_I32, inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)], output: 0, id: 0}
                 )
             ],
             dequeue_from_inputs: HashSet::from([0, 1]),

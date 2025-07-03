@@ -82,13 +82,16 @@ impl RewriteFlatmap {
 }
 
 impl NodeVisitor for RewriteFlatmap {
-    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) {
+    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) -> Box<dyn std::any::Any> {
         // We remove the header portion of flatmap and connect its input
         // directly to the body part.
-        let in_stream = node.in_stream.unwrap();
-        let fn_send = node.fn_send.unwrap();
+        if node.in_stream.is_some() {
+            let in_stream = node.in_stream.unwrap();
+            let fn_send = node.fn_send.unwrap();
 
-        // Connect the input stream to the body of the flatmap.
-        self.id_map.insert(in_stream, vec![fn_send]);
+            // Connect the input stream to the body of the flatmap.
+            self.id_map.insert(in_stream, vec![fn_send]);
+        }
+        return Box::new(());
     }
 }

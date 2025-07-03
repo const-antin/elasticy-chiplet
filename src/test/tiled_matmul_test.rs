@@ -1,7 +1,7 @@
 #[cfg(test)]
 pub mod test {
-    use dam::{channel::ChannelID, simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
-    use crate::{generator_with_instruction, hwsim::{passes::run_all_passes, types::ChannelMessage}, run_sim, test::testbench_utils::utils::{collect_2d, gen_tiled_matrix, iterate_with_st, tiled_add, tiled_matmul, tiled_transpose, TestbenchConstructor}};
+    use dam::{channel::ChannelID, simulation::ProgramBuilder, utility_contexts::PrinterContext};
+    use crate::{generator_with_instruction, hwsim::{graph::function::ValueType, passes::run_all_passes, scalar::Scalar}, run_sim, test::testbench_utils::utils::{collect_2d, gen_tiled_matrix, iterate_with_st, tiled_add, tiled_matmul, tiled_transpose, TestbenchConstructor}};
    
     #[test]
     fn tiled_matmul_test() {
@@ -19,7 +19,7 @@ pub mod test {
             nodes: Vec::new(),
         };
 
-        let res = t.kernel_axtpy(in_a, in_x, in_b, m, n, k);
+        let res = t.kernel_axtpy(in_a, in_x, in_b, m, n, k, Scalar::I32(0), ValueType::Int);
 
         // Test
         let in_a_data = gen_tiled_matrix(tile_size, 0, n, m).collect::<Vec<_>>();
@@ -37,7 +37,8 @@ pub mod test {
             t.nodes,
             pgm,
             tile_size,
-            None
+            1,
+            Some(".")
         );
 
         let appendix_a = input_appendices.remove(&in_a).unwrap();

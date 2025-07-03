@@ -118,24 +118,31 @@ impl EliminateZips {
 }
 
 impl NodeVisitor for EliminateZips {
-    fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) {
+    fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) -> Box<dyn std::any::Any> {
         // We currently only support enumerating a singular Value.
         // No hierarchical constructs like Zip(Enumerate(xy)) are supported yet.
+
+        if node.outputs.len() > 1 { // Properly constructed enumerate.
+            return Box::new(());
+        }
+
         let old_output = node.outputs[0];
         let new_ids = vec![ChannelID::new(), ChannelID::new()];
 
         self.id_map.insert(old_output, new_ids);
+        Box::new(())
     }
 
-    fn visit_unzip(&mut self, _node: &crate::hwsim::graph::nodes::Unzip) {
+    fn visit_unzip(&mut self, _node: &crate::hwsim::graph::nodes::Unzip) -> Box<dyn std::any::Any> {
         todo!("I never saw an unzip appear in a graph. Thus I postponed the implementation.");
     }
 
-    fn visit_zip(&mut self, node: &crate::hwsim::graph::nodes::Zip) {
+    fn visit_zip(&mut self, node: &crate::hwsim::graph::nodes::Zip) -> Box<dyn std::any::Any> {
         // We currently only support zipping two channels.
         // No hierarchical zipping.
         let old_output = node.output[0];
         let new_ids = vec![node.input1, node.input2];
         self.id_map.insert(old_output, new_ids);
+        Box::new(())
     }
 }

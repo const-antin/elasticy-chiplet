@@ -39,7 +39,7 @@ mod test {
                 let pgm = ProgramBuilder::default();
                 
                 let (mut pgm, mut input_appendices, mut input_channels, mut output_channels) = 
-                    run_all_passes(vec![Box::new(scan)], pgm, tile_size, None);
+                    run_all_passes(vec![Box::new(scan)], pgm, tile_size, 1, None);
 
                 // Input Stimulus and golden output
                 let input_data = vec![

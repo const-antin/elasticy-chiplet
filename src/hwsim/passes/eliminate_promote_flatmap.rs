@@ -29,7 +29,7 @@ impl EliminatePromoteFlatMap {
         // Collect hashmap with map[output] = input for promote nodes
         // Collect hashmap with map[input] = output for flatmap nodes
         nodes.iter().for_each(|node| {
-            node.accept(&mut visitor)
+            node.accept(&mut visitor);
         });
 
         // Find promote->flatmap connections
@@ -71,15 +71,17 @@ impl EliminatePromoteFlatMap {
 }
 
 impl NodeVisitor for EliminatePromoteFlatMap {
-    fn visit_promote(&mut self, node: &crate::hwsim::graph::nodes::Promote) {
+    fn visit_promote(&mut self, node: &crate::hwsim::graph::nodes::Promote) -> Box<dyn std::any::Any> {
         if node.rank == 1 {
             self.marked_promotes.insert(node.output, node.input);
         }
+        return Box::new(());
     }
 
-    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) {
+    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) -> Box<dyn std::any::Any> {
         if node.rank == 2 {
             self.marked_flatmaps.insert(node.fn_rcv, node.out_stream);
         }
+        return Box::new(());
     }
 }

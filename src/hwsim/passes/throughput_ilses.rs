@@ -54,7 +54,7 @@ impl ThroughputIsles {
         };
         
         // Build up arcs that represent relationships between channels
-        nodes.iter().for_each(|n| n.accept(&mut isle_pass));
+        nodes.iter().for_each(|n| {n.accept(&mut isle_pass);});
 
         // Build Isles 
         let colors = isle_pass.build_colors(nodes);
@@ -147,60 +147,77 @@ impl ThroughputIsles {
 }
 
 impl NodeVisitor for ThroughputIsles {
-    fn visit_broadcast(&mut self, node: &Broadcast) { 
+    fn visit_broadcast(&mut self, node: &Broadcast) -> Box<dyn std::any::Any> { 
         node.outputs.iter().for_each(|o| self.equal_throughput_arcs.push((node.input, *o)));
+        return Box::new(());
     }
-    fn visit_enumerate(&mut self, node: &Enumerate) { 
+    fn visit_enumerate(&mut self, node: &Enumerate) -> Box<dyn std::any::Any> { 
         assert!(node.inputs.len() == 1, "Enumerate only supports one input stream.");
         node.outputs.iter().for_each(|o| self.equal_throughput_arcs.push((node.inputs[0], *o))); // TODO: I def have to refactor this into two discrete outputs
+        return Box::new(());
     }
-    fn visit_flatmap(&mut self, node: &FlatMap) { 
+    fn visit_flatmap(&mut self, node: &FlatMap) -> Box<dyn std::any::Any> {
         node.in_stream.iter().for_each(|i| self.equal_throughput_arcs.push((*i, node.fn_send.unwrap())));
         self.equal_throughput_arcs.push((node.fn_rcv, node.out_stream));
+        return Box::new(());
     }
-    fn visit_flatten(&mut self, node: &Flatten) { 
+    fn visit_flatten(&mut self, node: &Flatten) -> Box<dyn std::any::Any> {
         self.equal_throughput_arcs.push((node.input, node.output));
+        return Box::new(());
     }
-    fn visit_map(&mut self, node: &Map) {
+    fn visit_map(&mut self, node: &Map) -> Box<dyn std::any::Any> {
         node.inputs.iter().for_each(|i| self.equal_throughput_arcs.push((*i, node.output)));
+        return Box::new(());
     }
-    fn visit_promote(&mut self, node: &Promote) {
+    fn visit_promote(&mut self, node: &Promote) -> Box<dyn std::any::Any> {
         self.equal_throughput_arcs.push((node.input, node.output));
+        return Box::new(());
     }
-    fn visit_repeat_ref(&mut self, node: &RepeatRef) { 
+    fn visit_repeat_ref(&mut self, node: &RepeatRef) -> Box<dyn std::any::Any> {
         self.equal_throughput_arcs.push((node.count, node.output));
+        return Box::new(());
     }
-    fn visit_unzip(&mut self, node: &Unzip) {
+    fn visit_unzip(&mut self, node: &Unzip) -> Box<dyn std::any::Any> {
         self.equal_throughput_arcs.push((node.input[0], node.output1));
         self.equal_throughput_arcs.push((node.input[1], node.output2));
+        return Box::new(());
     }
-    fn visit_zip(&mut self, node: &Zip) { 
+    fn visit_zip(&mut self, node: &Zip) -> Box<dyn std::any::Any> {
         self.equal_throughput_arcs.push((node.input1, node.output[0]));
-        self.equal_throughput_arcs.push((node.input2, node.output[0]));
+        return Box::new(());
     }
 
-    fn default(&mut self, _node: &dyn Node) { return; }
-    
-    fn visit_accum(&mut self, node: &crate::hwsim::graph::nodes::Accum) {
-        node.inputs.iter().for_each(|i| self.less_throughput_arcs.push((node.output, *i)));
+    fn default(&mut self, _node: &dyn Node) -> Box<dyn std::any::Any> {
+        return Box::new(());
     }
-    
-    fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) { 
+
+    fn visit_accum(&mut self, node: &crate::hwsim::graph::nodes::Accum) -> Box<dyn std::any::Any> {
+        node.inputs.iter().for_each(|i| self.less_throughput_arcs.push((node.output, *i)));
+        return Box::new(());
+    }
+
+    fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) -> Box<dyn std::any::Any> {
         node.token_requests.iter().zip(node.data_outputs.iter()).for_each(|(r, d)| self.less_throughput_arcs.push((*r, *d)));
         node.token_outputs.iter().zip(node.data_inputs.iter()).for_each(|(o, i)| self.less_throughput_arcs.push((*o, *i)));
-    }
-    
-    fn visit_fnblock(&mut self, _node: &crate::hwsim::graph::nodes::FnBlock) { todo!() }
-    
-    fn visit_reshape(&mut self, node: &crate::hwsim::graph::nodes::Reshape) { 
-        self.equal_throughput_arcs.push((node.input, node.output));
-    }
-    
-    fn visit_scan(&mut self, node: &crate::hwsim::graph::nodes::Scan) { 
-        self.equal_throughput_arcs.push((node.input, node.output));
+        return Box::new(());
     }
 
-    fn visit_parallelize(&mut self, node: &crate::hwsim::graph::nodes::Parallelize) {
+    fn visit_fnblock(&mut self, _node: &crate::hwsim::graph::nodes::FnBlock) -> Box<dyn std::any::Any> {
+        todo!()
+    }
+
+    fn visit_reshape(&mut self, node: &crate::hwsim::graph::nodes::Reshape) -> Box<dyn std::any::Any> {
+        self.equal_throughput_arcs.push((node.input, node.output));
+        return Box::new(());
+    }
+
+    fn visit_scan(&mut self, node: &crate::hwsim::graph::nodes::Scan) -> Box<dyn std::any::Any> {
+        self.equal_throughput_arcs.push((node.input, node.output));
+        return Box::new(());
+    }
+
+    fn visit_parallelize(&mut self, node: &crate::hwsim::graph::nodes::Parallelize) -> Box<dyn std::any::Any> {
         node.outputs.iter().for_each(|o| self.equal_throughput_arcs.push((node.input, *o)));
+        return Box::new(());
     }
 }

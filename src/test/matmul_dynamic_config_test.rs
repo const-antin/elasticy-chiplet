@@ -70,7 +70,7 @@ pub mod test {
         let nodes: Vec<Box<dyn Node>> = vec![Box::new(n0), Box::new(b), Box::new(s), Box::new(n1)];
         let program_builder = ProgramBuilder::default();
 
-        let (mut pgm, mut input_appendices, mut input_channels, mut output_to_channel) = run_all_passes(nodes, program_builder, tile_size, Some("."));
+        let (mut pgm, mut input_appendices, mut input_channels, mut output_to_channel) = run_all_passes(nodes, program_builder, tile_size, 1, Some("."));
 
         let i0_appendix = input_appendices.remove(&i0);
         pgm.add_child(GeneratorContext::new(

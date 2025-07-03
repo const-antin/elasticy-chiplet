@@ -1,8 +1,8 @@
 #[cfg(test)]
 pub mod utils {
     use dam::channel::ChannelID;
-    use crate::hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Accum, Broadcast, Bufferize, Map, Node, RepeatRef, RepeatStatic, Scan, Streamify, Zip}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
-
+    use ndarray::{ArrayD, ArrayViewD};
+    use crate::hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{next_id, Accum, AddressReader, AddressWriter, Broadcast, Bufferize, Enumerate, FlatMap, Map, Node, RepeatRef, RepeatStatic, Scan, Streamify, Zip}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
     pub struct TestbenchConstructor {
         pub nodes: Vec<Box<dyn Node>>,
     }
@@ -12,6 +12,52 @@ pub mod utils {
             TestbenchConstructor {
                 nodes: Vec::new(),
             }
+        }
+
+        pub fn new_input(&mut self) -> ChannelID {
+            let i = ChannelID::new();
+            let o = ChannelID::new();
+            let n = AddressReader::new(i, vec![o]);
+            self.nodes.push(Box::new(n));
+            o
+        }
+
+        pub fn new_input_from_tensor(&mut self, data: ArrayD<Scalar>) -> ChannelID {
+            let i = ChannelID::new();
+            let o = ChannelID::new();
+            let n = AddressReader::new_with_data(i, vec![o], data);
+            self.nodes.push(Box::new(n));
+            o
+        }
+
+        pub fn new_input_from_tensor_fp32(&mut self, data: ArrayD<f32>) -> ChannelID {
+            let i = ChannelID::new();
+            let o = ChannelID::new();
+            let n = AddressReader::new_with_data(i, vec![o], data.mapv(|x| Scalar::FP32(x)));
+            self.nodes.push(Box::new(n));
+            o
+        }
+
+        pub fn new_input_from_tensor_i32(&mut self, data: ArrayD<i32>) -> ChannelID {
+            let i = ChannelID::new();
+            let o = ChannelID::new();
+            let n = AddressReader::new_with_data(i, vec![o], data.mapv(|x| Scalar::I32(x)));
+            self.nodes.push(Box::new(n));
+            o
+        }
+
+        pub fn new_output(&mut self, gets: ChannelID) -> ChannelID {
+            let o = ChannelID::new();
+            let n = AddressWriter::new(vec![gets], o);
+            self.nodes.push(Box::new(n));
+            o
+        }
+
+        pub fn new_output_from_tensor(&mut self, data: ArrayD<f32>) -> ChannelID {
+            let o = ChannelID::new();
+            let n = AddressWriter::new_with_data(vec![o], o, data);
+            self.nodes.push(Box::new(n));
+            o
         }
 
            /* Tiled ax^T + b implementation. a, x, b are all matrices.
@@ -27,10 +73,12 @@ pub mod utils {
             &mut self,
             in_a: ChannelID,
             in_x: ChannelID,
-            in_b: ChannelID,
+            in_y: ChannelID,
             m: usize,
             n: usize,
             k: usize,
+            acc_init: Scalar,
+            type_: ValueType,
         ) -> ChannelID {
             let a_buf = self.bufferize(in_a, 1);
             let a_rpt = self.repeat_static(a_buf, k);
@@ -40,23 +88,36 @@ pub mod utils {
             let b_rpt = self.repeat_static(b_buf, n);
             let b_str = self.streamify(b_rpt);
 
-            let mm = self.matmul_t(a_str, b_str);
-            let acc = self.acc_add(mm, 1);
+            let mm = self.matmul_t(a_str, b_str, type_);
+            let acc = self.acc_add(mm, 1, acc_init); // TODO: This could be flipped right here.
             
-            let add = self.add(acc, in_b);
+            let add = self.add(acc, in_y);
             add
+        }
+
+        pub fn flat_map(
+            &mut self,
+            in_channel: ChannelID,
+            rank: usize,
+        ) -> ChannelID {
+            let o = ChannelID::new();
+            let n = FlatMap::new_no_send(in_channel, o, rank);
+            self.nodes.push(Box::new(n));
+            o
         }
 
         pub fn acc_add(
             &mut self,
             in_channel: ChannelID,
             rank: usize,
+            init: Scalar,
         ) -> ChannelID {
             let o = ChannelID::new();
             let n = Accum::new(vec![in_channel], o, 
             TypelessFunction { operations: vec![
                 (Operation::Add(BaseOp::Variable(0, ValueType::Int), BaseOp::Variable(1, ValueType::Int)), vec![0])], n_inputs: 2, n_outputs: 1 }, 
-            rank
+            rank,
+            init
             );
             self.nodes.push(Box::new(n));
             o
@@ -86,6 +147,24 @@ pub mod utils {
             o
         }
 
+        pub fn enumerate(
+            &mut self, 
+            in_channel: ChannelID,
+            rank: usize,
+        ) -> (ChannelID, ChannelID) {
+            let idx = ChannelID::new();
+            let el = ChannelID::new();
+            let n = Enumerate {
+                inputs: vec![in_channel],
+                outputs: vec![idx, el],
+                rank,
+                id: next_id(),
+            };
+            self.nodes.push(Box::new(n));
+            println!("idx: {:?}, el: {:?}", idx, el);
+            (idx, el)
+        }
+
         pub fn matmul(
             &mut self,
             in_a: ChannelID,
@@ -111,6 +190,7 @@ pub mod utils {
             &mut self,
             in_a: ChannelID,
             in_b: ChannelID,
+            type_: ValueType,
         ) -> ChannelID {
             let o = ChannelID::new();
             let n0 = Map::new(
@@ -118,7 +198,7 @@ pub mod utils {
                 o,
                 TypelessFunction {
                     operations: vec![(
-                        Operation::MatmulT(BaseOp::Variable(0, ValueType::Int), BaseOp::Variable(1, ValueType::Int)), vec![0]
+                        Operation::MatmulT(BaseOp::Variable(0, type_), BaseOp::Variable(1, type_)), vec![0]
                     )],
                     n_inputs: 2,
                     n_outputs: 1,
@@ -289,6 +369,7 @@ pub mod utils {
             &mut self,
             in_a: ChannelID,
             in_b: ChannelID,
+            init: Scalar,
         ) -> ChannelID {
             let o = ChannelID::new();
             let n = Accum::new(
@@ -301,7 +382,8 @@ pub mod utils {
                     n_inputs: 3,
                     n_outputs: 1,
                 },
-                1
+                1,
+                init
             );
             self.nodes.push(Box::new(n));
             o
@@ -480,10 +562,15 @@ pub mod utils {
     #[macro_export]
     macro_rules! run_sim {
         ($pgm:ident) => {
-            let initialized = $pgm.initialize(Default::default()).unwrap();
-            let executed = initialized.run(Default::default());
-            executed.dump_failures();
-            assert!(executed.passed());
+            {
+                use dam::simulation::DotConvertible;
+
+                let initialized = $pgm.initialize(Default::default()).unwrap();
+                let executed = initialized.run(Default::default());
+                executed.dump_failures();
+                assert!(executed.passed());
+                executed.to_dot_string()
+            }
         };
     }
 

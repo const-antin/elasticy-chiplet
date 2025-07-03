@@ -37,10 +37,12 @@ pub enum StageHwOp {
     REPEAT_STATIC,
     RESHAPE, 
     REASSEMBLE,
+    ROTATE,
     PARALLELIZE,
     PARTITION,
     PROMOTE,
     SCAN(ALUOp),
+    SPATIAL_MATMUL_T,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,53 +52,64 @@ pub enum StageRtOp {
         op: ALUOp,
         inputs: Vec<ALUInput>,
         output: usize,
+        id: usize
     },
     ACCUMULATE {
         op: ALUOp,
         inputs: Vec<ALUInput>,
         output: usize,
         rank: usize,
+        init: Scalar,
+        id: usize
     },
     BROADCAST {
         input: usize,
         outputs: Vec<usize>,
+        id: usize
     },
     CONCAT {
         input1: usize,
         input2: usize,
         output: usize,
         rank: usize,
+        id: usize
     },
     ENUMERATE {
         input: usize,
         outputs: Vec<usize>,
         rank: usize,
+        id: usize
     },
     FLATTEN {
         input: usize,
         output: usize,
         ranks: Vec<usize>,
+        id: usize
     },
     FLATMAP {
         input: usize,
         output: usize,
         rank: usize,
+        id: usize
     },
     REPEAT_N {
         input: usize,
         count: usize,
         output: usize,
+        id: usize
     },
     REPEAT_REF {
         input: usize,
         reference: usize,
         output: usize,
         rank: usize,
+        id: usize
     },
     REPEAT_STATIC {
         input: usize,
         output: usize,
         count: usize,
+        id: usize
     },
     RESHAPE {
         input: usize,
@@ -104,27 +117,38 @@ pub enum StageRtOp {
         split_dims: Vec<usize>,
         chunk_sizes: Vec<usize>,
         elem: Option<Tile>,
+        id: usize
     },
     REASSEMBLE {
         inputs: Vec<usize>,
         output: usize,
         rank: usize,
+        id: usize
+    },
+    ROTATE {
+        input: usize,
+        outputs: Vec<usize>,
+        reset_rank: usize,
+        id: usize
     },
     PARALLELIZE {
         input: usize,
         outputs: Vec<usize>,
         rank: usize,
+        id: usize
     },
     PARTITION {
         input: usize,
         sel: usize,
         rank: usize,
         outputs: Vec<usize>,
+        id: usize
     },
     PROMOTE {
         input: usize,
         output: usize,
         rank: usize,
+        id: usize
     },
     SCAN {
         op: ALUOp,
@@ -132,24 +156,37 @@ pub enum StageRtOp {
         output: usize,
         init: Option<Tile>,
         rank: usize,
+        id: usize
     },
+    SPATIAL_MATMUL_T {
+        a_in: usize,
+        a_out: Option<usize>,
+        psum_in: Option<usize>,
+        psum_out: usize,
+        b_in: usize,
+        b_out: Option<usize>,
+        row_position: usize,
+        num_rows: usize,
+        bottom_right: bool,
+        id: usize
+    }
 }
 
 impl StageRtOp {
     pub fn get_reads(&self) -> Vec<usize> {
         match self {
             StageRtOp::MAP { inputs, .. } => inputs.iter().filter_map(|input| match input {
-                ALUInput::PREV(idx) => Some(*idx),
-                ALUInput::PREV_BELOW(idx) => Some(*idx),
-                ALUInput::NEXT(idx) => Some(*idx),
-                ALUInput::CONSTANT(_) => None,
-            }).collect(),
+                        ALUInput::PREV(idx) => Some(*idx),
+                        ALUInput::PREV_BELOW(idx) => Some(*idx),
+                        ALUInput::NEXT(idx) => Some(*idx),
+                        ALUInput::CONSTANT(_) => None,
+                    }).collect(),
             StageRtOp::ACCUMULATE { inputs, .. } => inputs.iter().filter_map(|input| match input {
-                ALUInput::PREV(idx) => Some(*idx),
-                ALUInput::PREV_BELOW(idx) => Some(*idx),
-                ALUInput::NEXT(idx) => Some(*idx),
-                ALUInput::CONSTANT(_) => None,
-            }).collect(),
+                        ALUInput::PREV(idx) => Some(*idx),
+                        ALUInput::PREV_BELOW(idx) => Some(*idx),
+                        ALUInput::NEXT(idx) => Some(*idx),
+                        ALUInput::CONSTANT(_) => None,
+                    }).collect(),
             StageRtOp::BROADCAST { input, .. } => vec![*input],
             StageRtOp::CONCAT { input1, input2, .. } => vec![*input1, *input2],
             StageRtOp::ENUMERATE { input, .. } => vec![*input],
@@ -160,15 +197,22 @@ impl StageRtOp {
             StageRtOp::REPEAT_STATIC { input, .. } => vec![*input],
             StageRtOp::RESHAPE { input, .. } => vec![*input],
             StageRtOp::REASSEMBLE { inputs, .. } => inputs.clone(),
+            StageRtOp::ROTATE { input, .. } => vec![*input],
             StageRtOp::PARALLELIZE { input, .. } => vec![*input],
             StageRtOp::PARTITION { input, .. } => vec![*input],
             StageRtOp::PROMOTE { input, .. } => vec![*input],
             StageRtOp::SCAN { inputs, .. } => inputs.iter().filter_map(|input| match input {
-                ALUInput::PREV(idx) => Some(*idx),
-                ALUInput::PREV_BELOW(idx) => Some(*idx),
-                ALUInput::NEXT(idx) => Some(*idx),
-                ALUInput::CONSTANT(_) => None,
-            }).collect(),
+                        ALUInput::PREV(idx) => Some(*idx),
+                        ALUInput::PREV_BELOW(idx) => Some(*idx),
+                        ALUInput::NEXT(idx) => Some(*idx),
+                        ALUInput::CONSTANT(_) => None,
+                    }).collect(),
+            StageRtOp::SPATIAL_MATMUL_T { a_in, psum_in, b_in, .. } => {
+                vec![*a_in, *b_in]
+                    .into_iter()
+                    .chain(psum_in.iter().copied())
+                    .collect()
+            },
         }   
     }
 
@@ -186,10 +230,18 @@ impl StageRtOp {
             StageRtOp::REPEAT_STATIC { output, .. } => vec![*output],
             StageRtOp::RESHAPE { output, .. } => vec![*output],
             StageRtOp::REASSEMBLE { output, .. } => vec![*output],
+            StageRtOp::ROTATE { outputs, .. } => outputs.clone(),
             StageRtOp::PARALLELIZE { outputs, .. } => outputs.clone(),
             StageRtOp::PARTITION { outputs, .. } => outputs.clone(),
             StageRtOp::PROMOTE { output, .. } => vec![*output],
             StageRtOp::SCAN { output, .. } => vec![*output],
+            StageRtOp::SPATIAL_MATMUL_T { a_out, b_out, psum_out, .. } => {
+                vec![*psum_out]
+                    .into_iter()
+                    .chain(a_out.iter().copied())
+                    .chain(b_out.iter().copied())
+                    .collect()
+            },
         }
     }
 }
@@ -273,56 +325,16 @@ impl ALUOp {
         // Special case: matmul
         match self {
             ALUOp::MATMUL_FP32 | ALUOp::MATMUL_I32 => {
-                let n = values[0].len();
-                let mut result = vec![vec![if *self == ALUOp::MATMUL_FP32 {Scalar::FP32(0.0)} else {Scalar::I32(0)}; n]; n];
-
-                    for i in 0..n {
-                        for j in 0..n {
-                            for k in 0..n {
-                                match (result[i][j], values[0][i][k], values[1][k][j]) {
-                                    (Scalar::U32(r), Scalar::U32(a), Scalar::U32(b)) => {
-                                        result[i][j] = Scalar::U32(r + a * b);
-                                    },
-                                    (Scalar::I32(r), Scalar::I32(a), Scalar::I32(b)) => {
-                                        result[i][j] = Scalar::I32(r + a * b);
-                                    },
-                                    (Scalar::FP32(r), Scalar::FP32(a), Scalar::FP32(b)) => {
-                                        result[i][j] = Scalar::FP32(r + a * b);
-                                    },
-                                    _ => {
-                                        panic!("Unsupported scalar types in multiplication: {:?}, {:?}, {:?}", result[i][j], values[0][i][k], values[1][k][j]);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                return Ok(result);
+                match Tile::new(values[0].clone()).try_matmul(&Tile::new(values[1].clone())) {
+                    Ok(result) => return Ok(result.data),
+                    Err(_) => panic!("Unsupported scalar types in multiplication"),
+                }
             },
             ALUOp::MATMUL_T_FP32 | ALUOp::MATMUL_T_I32 => {
-                let n = values[0].len();
-                let mut result = vec![vec![if *self == ALUOp::MATMUL_T_FP32 {Scalar::FP32(0.0)} else {Scalar::I32(0)}; n]; n];
-
-                for i in 0..n {
-                    for j in 0..n {
-                        for k in 0..n {
-                            match (result[i][j], values[0][i][k], values[1][j][k]) {
-                                (Scalar::U32(r), Scalar::U32(a), Scalar::U32(b)) => {
-                                    result[i][j] = Scalar::U32(r + a * b);
-                                },
-                                (Scalar::I32(r), Scalar::I32(a), Scalar::I32(b)) => {
-                                    result[i][j] = Scalar::I32(r + a * b);
-                                },
-                                (Scalar::FP32(r), Scalar::FP32(a), Scalar::FP32(b)) => {
-                                    result[i][j] = Scalar::FP32(r + a * b);
-                                },
-                                _ => {
-                                    panic!("Unsupported scalar types in multiplication: {:?}, {:?}, {:?}", result[i][j], values[0][i][k], values[1][j][k]);
-                                }
-                            }
-                        }
-                    }
+                match Tile::new(values[0].clone()).try_matmul_t(&Tile::new(values[1].clone())) {
+                    Ok(result) => return Ok(result.data),
+                    Err(_) => panic!("Unsupported scalar types in multiplication"),
                 }
-                return Ok(result);
             },
             _ => {}
         }
@@ -372,6 +384,8 @@ impl ALUOp {
             (Self::SQUARE_I32, &[Scalar::I32(x)]) => Scalar::I32(x * x),
             (Self::TANH_FP32, &[Scalar::FP32(x)]) => Scalar::FP32(x.tanh()),
             (Self::TANH_I32, &[Scalar::I32(x)]) => Scalar::FP32((*x as f32).tanh()),
+            (Self::SCALE_ADD_FP32, &[Scalar::FP32(scale), Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(scale * x + y),
+            (Self::SCALE_ADD_I32, &[Scalar::I32(scale), Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(scale * x + y),
             _ => {
                 return Err(());
             }

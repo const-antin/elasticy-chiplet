@@ -7,10 +7,11 @@ pub mod throughput_ilses;
 pub mod eliminate_views;
 pub mod push_concat;
 pub mod construct_reconfigurable_fabric;
+pub mod retiler;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, hash::Hash};
 
-use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder};
+use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
 use eliminate_promote_flatmap::EliminatePromoteFlatMap;
 use eliminate_streamify::EliminateStreamify;
 use eliminate_views::EliminateViews;
@@ -19,9 +20,9 @@ use push_concat::PushConcat;
 use hop_lower::Lowered;
 use rewrite_flatmap::RewriteFlatmap;
 use throughput_ilses::ThroughputIsles;
-use crate::hwsim::{dot::graph_dot, graph::nodes::{EdgeID, Node}};
+use crate::{hwsim::{dot::graph_dot, graph::nodes::{AddressReader, AddressWriter, EdgeID, Node}}, test::tensor_to_step::tensor_to_step};
 
-use super::{hwlib::{instruction_table::{InstructionIdx, PortIdx}, pmu_utils}, types::ChannelMessage};
+use super::{hwlib::instruction_table::{InstructionIdx, PortIdx}, types::ChannelMessage};
 
 // Return type:
 // (a) ProgramBuilder with the lowered program
@@ -33,6 +34,7 @@ pub fn run_all_passes<'a>(
     mut nodes: Vec<Box<dyn Node>>, 
     mut program_builder: ProgramBuilder<'a>,
     tile_size: usize,
+    par_factor: usize,
     dot_path: Option<&str>) -> (ProgramBuilder<'a>, HashMap<EdgeID, (InstructionIdx, PortIdx)>, Vec<Sender<ChannelMessage>>, HashMap<EdgeID, Receiver<ChannelMessage>>) {
  
     if let Some(path) = dot_path {
@@ -54,30 +56,79 @@ pub fn run_all_passes<'a>(
         EliminateViews::run,
         PushConcat::run,
         RewriteFlatmap::run,
-        EliminatePromoteFlatMap::run];
+        EliminatePromoteFlatMap::run,
+        ];
     for (i, pass) in passes.into_iter().enumerate() {
      
         nodes = pass(nodes);
         let edge_annotations = nodes.iter().flat_map(|node| {
-            node.get_inputs().iter().enumerate().map(|(port, channelid)| {
-                let text = format!("{:?} (Input Port {})", channelid, port);
-                (channelid.clone(), text)
-            }).collect::<Vec<_>>()
+            let mut edge_annotations = HashMap::new();
+            
+            // // Add input port annotations
+            // node.get_inputs().iter().enumerate().for_each(|(port, channelid)| {
+            //     let text = format!("{:?} (Input Port {})", channelid, port);
+            //     edge_annotations.entry(channelid.clone()).or_insert_with(Vec::new).push(text);
+            // });
+            
+            // Add output port annotations
+            node.get_outputs().iter().enumerate().for_each(|(port, channelid)| {
+                let text = format!("{:?} (Output Port {})", channelid, port);
+                edge_annotations.entry(channelid.clone()).or_insert_with(Vec::new).push(text);
+            });
+            
+            edge_annotations
         }).collect::<HashMap<_, _>>();
+        
+        // Combine multiple annotations for the same channel
+        let edge_annotations = edge_annotations.into_iter().map(|(k, v)| (k, v.join("\n"))).collect::<HashMap<_, _>>();
         if let Some(path) = dot_path {
             graph_dot::DotGenerator::write_dot_graph(&nodes, Some(&edge_annotations), &format!("{}/pass_{}.dot", path, i+1), false);
         }
     }
-    let (hw_config, instruction_table, input_stream_map, output_stream_map) = Lowered::new(&nodes, tile_size);
+
+    println!("Par_factor: {}", par_factor);
+    // Retile the graph
+    nodes = retiler::retile(nodes, par_factor);
+    let edge_annotations = nodes.iter().flat_map(|node| {
+        let mut edge_annotations = HashMap::new();
+            
+        // // Add input port annotations
+        // node.get_inputs().iter().enumerate().for_each(|(port, channelid)| {
+        //     let text = format!("{:?} (Input Port {})", channelid, port);
+        //     edge_annotations.entry(channelid.clone()).or_insert_with(Vec::new).push(text);
+        // });
+        
+        // Add output port annotations
+        node.get_outputs().iter().enumerate().for_each(|(port, channelid)| {
+            let text = format!("{:?} (Output Port {})", channelid, port);
+            edge_annotations.entry(channelid.clone()).or_insert_with(Vec::new).push(text);
+        });
+        
+        edge_annotations
+    }).collect::<HashMap<_, _>>();
+
+    let edge_annotations = edge_annotations.into_iter().map(|(k, v)| (k, v.join("\n"))).collect::<HashMap<_, _>>();
+
+    if let Some(path) = dot_path {
+        graph_dot::DotGenerator::write_dot_graph(&nodes, Some(&edge_annotations), &format!("{}/pass_{}.dot", path, passes.len() + 1), false);
+    }
+
+
+    // Export I/O elements 
+    let (address_readers, nodes): (Vec<Box<dyn Node>>, Vec<Box<dyn Node>>) = nodes.into_iter().partition(|n| n.as_any().downcast_ref::<AddressReader>().is_some());
+    let address_readers = address_readers.into_iter().map(|n| n.as_any().downcast_ref::<AddressReader>().unwrap().clone()).collect::<Vec<_>>();
+    let (address_writers, nodes): (Vec<Box<dyn Node>>, Vec<Box<dyn Node>>) = nodes.into_iter().partition(|n| n.as_any().downcast_ref::<AddressWriter>().is_some());
+    let address_writers = address_writers.into_iter().map(|n| n.as_any().downcast_ref::<AddressWriter>().unwrap().clone()).collect::<Vec<_>>();
+    
+    let (hw_config, instruction_table, mut input_stream_map, output_stream_map) = Lowered::new(&nodes, tile_size);
 
     println!("Output Stream Map: {:#?}", output_stream_map);
-    
     println!("Instruction Table: {:#?}", instruction_table);
 
-    let num_pcus = instruction_table.total_pcus;
+    let num_pcus = instruction_table.total_pcus + 1;
     let num_pmus = instruction_table.total_pmus;
 
-    let (receivers, senders) = construct_reconfigurable_fabric::construct_reconfigurable_fabric(
+    let (receivers, mut senders) = construct_reconfigurable_fabric::construct_reconfigurable_fabric(
         &mut program_builder,
         input_stream_map.len(),
         output_stream_map.len(),
@@ -88,8 +139,50 @@ pub fn run_all_passes<'a>(
     );
 
     let mut receiver_map = receivers.into_iter().enumerate().map(|(i, receiver)| {(i, receiver) }).collect::<HashMap<_, _>>();
-    let outputs = output_stream_map.into_iter().map(|(id, rcv)| (rcv, receiver_map.remove(&(id as usize)).unwrap())).collect::<HashMap<_, _>>();
+    let mut outputs = output_stream_map.into_iter().map(|(id, rcv)| (rcv, receiver_map.remove(&(id as usize)).unwrap())).collect::<HashMap<_, _>>();
     assert!(receiver_map.is_empty(), "Not all receivers were consumed: {:?} are left", receiver_map.len());
+
+    println!("Address Readers: {:#?}", address_readers);
+    println!("Input Stream Map: {:#?}", input_stream_map);
+
+    for address_reader in address_readers.iter().filter(|n| n.data.is_some()) { 
+        for (port_idx, port) in address_reader.get_outputs().iter().enumerate() {
+            let instruction_idx = input_stream_map.remove(port).unwrap();
+
+            let inner_data = tensor_to_step(
+                address_reader.data.as_ref().unwrap().view(), 
+                format!("address_reader_{:?}", instruction_idx)
+            ).into_iter().enumerate().filter_map(|(idx, msg)| {
+                if idx % address_reader.get_outputs().len() == port_idx {
+                    Some(msg)
+                } else {
+                    None
+                }
+            }).collect::<Vec<_>>();
+
+            let tail = ChannelMessage::End;
+
+            let data: Vec<ChannelMessage> = std::iter::once(ChannelMessage::Instruction(instruction_idx))
+                .chain(inner_data)
+                .chain(std::iter::once(tail))
+                .collect();
+
+            println!("Address Reader Port {:?} will send {:?}", port, data);
+            program_builder.add_child(GeneratorContext::new(
+                move || Box::new(data.into_iter()) as Box<dyn Iterator<Item = ChannelMessage> + Send + Sync>,
+                senders.remove(0),
+            ));
+            println!("Added generator for address reader port {:?}", port);
+        }
+    }
+
+    for address_writer in address_writers.iter().filter(|n| n.data.is_none()) {
+        for port in address_writer.get_inputs() {
+            program_builder.add_child(PrinterContext::new(
+                outputs.remove(&port).unwrap(),
+            ));
+        }
+    }
 
     (program_builder, 
         input_stream_map,

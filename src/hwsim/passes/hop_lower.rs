@@ -1,9 +1,11 @@
 /// This pass goes through the graph and lowers the nodes to PCU and PMU nodes.
 
 use core::panic;
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
-use dam::channel::ChannelID;
+use dam::channel::{ChannelElement, ChannelID};
 use crate::hwsim::graph::function::{BaseOp, Operation, Value, ValueType};
 use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
@@ -14,6 +16,7 @@ use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, Stag
 use crate::hwsim::scalar::Scalar;
 use crate::hwsim::types::Tile;
 
+#[derive(Debug)]
 pub struct PCUInstruction {
     pub hw_pcu: pcu::HwConfig,
     pub rt_pcu: pcu::RtConfig,
@@ -96,7 +99,7 @@ fn get_fold_op(
 }
 
 impl NodeVisitor for Lowered {
-    fn visit_accum(&mut self, accum: &Accum) {
+    fn visit_accum(&mut self, accum: &Accum) -> Box<dyn Any> {
         // Either just use Map and some filter that only triggers on a stop token
         // Or modify the PCU so that it can hold output until a stop token arrives
 
@@ -158,6 +161,8 @@ impl NodeVisitor for Lowered {
                     inputs: aluops,
                     output: 0, // this here also is the aggregated input
                     rank: accum.rank,
+                    id: accum.get_id(),
+                    init: accum.init,
                 },
             )],
             dequeue_from_inputs: dequeue_from_inputs,
@@ -172,10 +177,11 @@ impl NodeVisitor for Lowered {
                 accum.inputs.clone(),
                 vec![accum.output]
             )
-        )
+        );
+        Box::new(())
     }
         
-    fn visit_bufferize(&mut self, node: &Bufferize) {
+    fn visit_bufferize(&mut self, node: &Bufferize) -> Box<dyn Any> {
         
         self.pmu_instructions.push(PMUInstruction { 
             hw_pmu: pmu::HwConfig {
@@ -209,9 +215,10 @@ impl NodeVisitor for Lowered {
         // pmu.rt_data.token_input.iter().for_each(|receiver| receiver.attach_receiver(pmu));
         // pmu.rt_data.token_output.iter().filter_map(|sender| sender.as_ref()).
         //     for_each(|sender| sender.attach_sender(pmu));
+        Box::new(())
     }
 
-    fn visit_concatenate(&mut self, node: &Concatenate) {
+    fn visit_concatenate(&mut self, node: &Concatenate) -> Box<dyn Any> {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::CONCAT])
@@ -224,7 +231,7 @@ impl NodeVisitor for Lowered {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig (
-                StageRtOp::CONCAT { input1: 0, input2: 1, output: 0, rank: node.rank}
+                StageRtOp::CONCAT { input1: 0, input2: 1, output: 0, rank: node.rank, id: node.get_id()}
             )],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]),
@@ -239,9 +246,10 @@ impl NodeVisitor for Lowered {
                 vec![node.output]
             )
         );
+        Box::new(())
     }
-    
-    fn visit_enumerate(&mut self, node: &Enumerate) {
+
+    fn visit_enumerate(&mut self, node: &Enumerate) -> Box<dyn Any> {
         assert_eq!(node.inputs.len(), 1, "Enumerate node should only have one input.");
         assert_eq!(self.tile_size, 1, "Enumerate input must have SIMD 1 for now");
 
@@ -259,12 +267,14 @@ impl NodeVisitor for Lowered {
         let rt_config = pcu::RtConfig {
             stage_configs: vec![
                 StageRtConfig (
-                    StageRtOp::ENUMERATE { input: 0, outputs: vec![0, 1], rank: node.rank }
+                    StageRtOp::ENUMERATE { input: 0, outputs: vec![0, 1], rank: node.rank, id: node.get_id() }
                 )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0, 1]),
             debug_id: node.get_id(),
         };
+
+        println!("Outputs: {:?}", node.outputs);
 
         self.pcu_instructions.push(
             PCUInstruction::new(
@@ -274,9 +284,10 @@ impl NodeVisitor for Lowered {
                 node.outputs.clone()
             )
         );
+        Box::new(())
     }
-    
-    fn visit_flatmap(&mut self, node: &FlatMap) {
+
+    fn visit_flatmap(&mut self, node: &FlatMap) -> Box<dyn Any> {
         // Just connect the flatmap input to the function output. 
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
@@ -290,7 +301,7 @@ impl NodeVisitor for Lowered {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig (
-                StageRtOp::FLATMAP { input: 0, output: 0, rank: node.rank }
+                StageRtOp::FLATMAP { input: 0, output: 0, rank: node.rank, id: node.get_id() }
             )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
@@ -305,9 +316,10 @@ impl NodeVisitor for Lowered {
                 vec![node.out_stream]
             )
         );
+        Box::new(())
     }
-    
-    fn visit_flatten(&mut self, node: &Flatten) {
+
+    fn visit_flatten(&mut self, node: &Flatten) -> Box<dyn Any> {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::FLATTEN])
@@ -323,7 +335,8 @@ impl NodeVisitor for Lowered {
                 StageRtOp::FLATTEN { 
                     input: 0, 
                     output: 0, 
-                    ranks: node.ranks.clone() 
+                    ranks: node.ranks.clone(),
+                    id: node.get_id()
                 }
             )],
             dequeue_from_inputs: HashSet::from([0]),
@@ -339,13 +352,14 @@ impl NodeVisitor for Lowered {
                 vec![node.output]
             )
         );
+        Box::new(())
     }
-    
-    fn visit_fnblock(&mut self, _node: &FnBlock) {
+
+    fn visit_fnblock(&mut self, _node: &FnBlock) -> Box<dyn Any> {
         todo!("We need to implement this. This is a very important node.")
     }
-    
-    fn visit_map(&mut self, node: &Map) {
+
+    fn visit_map(&mut self, node: &Map) -> Box<dyn Any> {
         // Destination of the Map node
         let function = node.func.clone();
 
@@ -437,15 +451,15 @@ impl NodeVisitor for Lowered {
             stage_configs: aluops.into_iter().flat_map(|(op, inputs, target)| 
                 if target.len() == 1 {
                     vec![StageRtConfig(
-                        StageRtOp::MAP { op, inputs, output: target[0] }
+                        StageRtOp::MAP { op, inputs, output: target[0], id: node.get_id() }
                     )]
                 } else {
                     vec![
                         StageRtConfig (
-                            StageRtOp::MAP { op, inputs, output: target[0] }
+                            StageRtOp::MAP { op, inputs, output: target[0], id: node.get_id() }
                         ), 
                         StageRtConfig (
-                            StageRtOp::BROADCAST { input: target[0], outputs: target.clone() }
+                            StageRtOp::BROADCAST { input: target[0], outputs: target.clone(), id: node.get_id() }
                         )
                     ]
                 }
@@ -463,13 +477,62 @@ impl NodeVisitor for Lowered {
                 vec![node.output]
             )
         );
+        Box::new(())
     }
-    
-    fn visit_partition(&mut self, _node: &Partition) {
+
+    fn visit_matmul_t(&mut self, node: &MatmulT) -> Box<dyn Any> {
+        let hw_config = pcu::HwConfig {
+            stage_configs: vec![StageHwConfig {
+                supported_ops: HashSet::from([StageHwOp::SPATIAL_MATMUL_T])
+            }],
+            tile_size: self.tile_size,
+            num_register_sets: 1,
+            num_vector_input_ports: 3,
+            num_vector_outputs: 3,
+        };
+
+        let inputs = std::iter::once(&node.a_in).chain(std::iter::once(&node.b_in)).chain(node.psum_in.iter()).collect::<Vec<_>>();
+        let outputs = node.a_out.iter().chain(node.b_out.iter()).chain(std::iter::once(&node.psum_out)).collect::<Vec<_>>();
+
+        let cid_to_input = inputs.iter().enumerate().map(|(i, cid)| (*cid, i)).collect::<HashMap<_, _>>();
+        let cid_to_output = outputs.iter().enumerate().map(|(i, cid)| (*cid, i)).collect::<HashMap<_, _>>();
+
+        let rt_config = pcu::RtConfig {
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::SPATIAL_MATMUL_T { 
+                    a_in: cid_to_input[&node.a_in], 
+                    a_out: node.a_out.and_then(|x| Some(cid_to_output[&x])), 
+                    psum_in: node.psum_in.and_then(|x| Some(cid_to_input[&x])), 
+                    psum_out: cid_to_output[&node.psum_out], 
+                    b_in: cid_to_input[&node.b_in], 
+                    b_out: node.b_out.and_then(|x| Some(cid_to_output[&x])), 
+                    row_position: node.row_position, 
+                    num_rows: node.num_rows, 
+                    bottom_right: node.bottom_right, 
+                    id: node.get_id() 
+                }
+            )],
+            dequeue_from_inputs: cid_to_input.values().cloned().collect::<HashSet<_>>(),
+            enqueue_to_outputs: cid_to_output.values().cloned().collect::<HashSet<_>>(),
+            debug_id: node.get_id(),
+        };
+
+        self.pcu_instructions.push(
+            PCUInstruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                node.get_inputs(),
+                node.get_outputs()
+            )
+        );
+        Box::new(())
+    }
+
+    fn visit_partition(&mut self, _node: &Partition) -> Box<dyn Any> {
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
-    
-    fn visit_parallelize(&mut self, node: &Parallelize) {
+
+    fn visit_parallelize(&mut self, node: &Parallelize) -> Box<dyn Any> {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::PARALLELIZE])
@@ -487,6 +550,7 @@ impl NodeVisitor for Lowered {
                     input: 0,
                     outputs: (0..node.par_factor).collect::<Vec<_>>(),
                     rank: node.parallelized_dim,
+                    id: node.get_id()
                 }
             )],
             dequeue_from_inputs: HashSet::from([0]),
@@ -502,9 +566,10 @@ impl NodeVisitor for Lowered {
                 node.outputs.clone()
             )
         );
+        Box::new(())
     }
 
-    fn visit_promote(&mut self, node: &Promote) {
+    fn visit_promote(&mut self, node: &Promote) -> Box<dyn Any> {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::PROMOTE])
@@ -517,7 +582,7 @@ impl NodeVisitor for Lowered {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig (
-                StageRtOp::PROMOTE { input: 0, output: 0, rank: node.rank }
+                StageRtOp::PROMOTE { input: 0, output: 0, rank: node.rank, id: node.get_id() }
             )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]), 
@@ -532,14 +597,15 @@ impl NodeVisitor for Lowered {
                 vec![node.output]
             )
         );
+        Box::new(())
     }
-    
-    fn visit_reassemble(&mut self, _node: &Reassemble) {
-        
+
+    fn visit_reassemble(&mut self, _node: &Reassemble) -> Box<dyn Any> {
+
         todo!("Need to do this eventually. Naive attention does not require this, though.")
     }
-    
-    fn visit_repeat(&mut self, node: &Repeat) {
+
+    fn visit_repeat(&mut self, node: &Repeat) -> Box<dyn Any> {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::REPEAT_N])
@@ -552,7 +618,7 @@ impl NodeVisitor for Lowered {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig (
-                StageRtOp::REPEAT_N { input: 0, count: 1, output: 0 },
+                StageRtOp::REPEAT_N { input: 0, count: 1, output: 0, id: node.get_id() },
         )],
             dequeue_from_inputs: HashSet::from([0, 1]),
             enqueue_to_outputs: HashSet::from([0]), 
@@ -567,9 +633,10 @@ impl NodeVisitor for Lowered {
                 vec![node.output]
             )
         );
+        Box::new(())
     }
 
-    fn visit_repeat_ref(&mut self, node: &RepeatRef) {
+    fn visit_repeat_ref(&mut self, node: &RepeatRef) -> Box<dyn Any> {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_REF]) }],
             tile_size: self.tile_size,
@@ -580,7 +647,7 @@ impl NodeVisitor for Lowered {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig (
-                StageRtOp::REPEAT_REF { input: 0, reference: 1, output: 0, rank: node.rank } 
+                StageRtOp::REPEAT_REF { input: 0, reference: 1, output: 0, rank: node.rank, id: node.get_id() } 
             )],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
             enqueue_to_outputs: vec![0].into_iter().collect(), 
@@ -594,10 +661,11 @@ impl NodeVisitor for Lowered {
                 vec![node.input, node.count],
                 vec![node.output]
             )
-        )
+        );
+        Box::new(())
     }
 
-    fn visit_repeat_static(&mut self, node: &RepeatStatic) {
+    fn visit_repeat_static(&mut self, node: &RepeatStatic) -> Box<dyn Any> {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::REPEAT_STATIC]) }],
             tile_size: self.tile_size,
@@ -608,7 +676,7 @@ impl NodeVisitor for Lowered {
 
         let rt_config = pcu::RtConfig {
             stage_configs: vec![StageRtConfig (
-                StageRtOp::REPEAT_STATIC { input: 0, output: 0, count: node.count } 
+                StageRtOp::REPEAT_STATIC { input: 0, output: 0, count: node.count, id: node.get_id() } 
             )],
             dequeue_from_inputs: HashSet::from([0]),
             enqueue_to_outputs: HashSet::from([0]),
@@ -622,10 +690,11 @@ impl NodeVisitor for Lowered {
                 vec![node.input],
                 vec![node.output]
             )
-        )
+        );
+        Box::new(())
     }
 
-    fn visit_reshape(&mut self, node: &Reshape) {
+    fn visit_reshape(&mut self, node: &Reshape) -> Box<dyn Any> {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
                 supported_ops: HashSet::from([StageHwOp::RESHAPE]),
@@ -644,6 +713,7 @@ impl NodeVisitor for Lowered {
                     split_dims: node.split_dims.clone(),
                     chunk_sizes: node.chunk_sizes.clone(),
                     elem: node.elem.and_then(|x| Some(Tile::from_scalar(x))),
+                    id: node.get_id(),
                 },
             )],
             dequeue_from_inputs: HashSet::from([0]),
@@ -658,10 +728,40 @@ impl NodeVisitor for Lowered {
                 vec![node.input],
                 vec![node.output]
             )
-        )
+        );
+        Box::new(())
     }
-    
-    fn visit_scan(&mut self, node: &Scan) {
+
+    fn visit_rotate(&mut self, node: &Rotate) -> Box<dyn Any> {
+        let hw_config = pcu::HwConfig {
+            stage_configs: vec![StageHwConfig { supported_ops: HashSet::from([StageHwOp::ROTATE]) }],
+            tile_size: self.tile_size,
+            num_register_sets: 1,
+            num_vector_input_ports: 1,
+            num_vector_outputs: node.outputs.len(),
+        };
+
+        let rt_config = pcu::RtConfig {
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::ROTATE { input: 0, outputs: (0..node.outputs.len()).collect::<Vec<_>>(), reset_rank: node.reset_rank, id: node.get_id() }
+            )],
+            dequeue_from_inputs: HashSet::from([0]),
+            enqueue_to_outputs: (0..node.outputs.len()).collect::<HashSet<_>>(),
+            debug_id: node.get_id(),
+        };
+
+        self.pcu_instructions.push(
+            PCUInstruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                vec![node.input],
+                node.outputs.clone()
+            )
+        );
+        Box::new(())
+    }
+
+    fn visit_scan(&mut self, node: &Scan) -> Box<dyn Any> {
         let function = node.scan_fn.clone();
 
         assert!(function.operations.len() == 1, "We only support single operation scans for now because of II issues.");
@@ -686,6 +786,7 @@ impl NodeVisitor for Lowered {
                         output: 0,
                         init: node.init.clone(),
                         rank: node.rank,
+                        id: node.get_id()
                     },
                     
             )],
@@ -701,14 +802,15 @@ impl NodeVisitor for Lowered {
                 vec![node.input],
                 vec![node.output]
             )
-        )
+        );
+        Box::new(())
     }
-    
-    fn visit_streamify(&mut self, _: &Streamify) { panic!("Streamify nodes should not be present in the graph. The pass eliminate_streamify should have removed them.");}
-    fn visit_unzip(&mut self, _: &Unzip)         { panic!(    "Unzip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
-    fn visit_zip(&mut self, _: &Zip)             { panic!(      "Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
-    
-    fn visit_broadcast(&mut self, node: &Broadcast) {
+
+    fn visit_streamify(&mut self, _: &Streamify) -> Box<dyn Any> { panic!("Streamify nodes should not be present in the graph. The pass eliminate_streamify should have removed them.");}
+    fn visit_unzip(&mut self, _: &Unzip) -> Box<dyn Any> { panic!(    "Unzip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
+    fn visit_zip(&mut self, _: &Zip) -> Box<dyn Any> { panic!(      "Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
+
+    fn visit_broadcast(&mut self, node: &Broadcast) -> Box<dyn Any> {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig{ supported_ops: HashSet::from([StageHwOp::BROADCAST])}],
             tile_size: self.tile_size,
@@ -721,7 +823,8 @@ impl NodeVisitor for Lowered {
             stage_configs: vec![StageRtConfig (
                 StageRtOp::BROADCAST { 
                     input: 0, 
-                    outputs: (0..node.outputs.len()).collect() 
+                    outputs: (0..node.outputs.len()).collect(),
+                    id: node.get_id()
                 } 
             )],
             dequeue_from_inputs: vec![0].into_iter().collect(),
@@ -737,6 +840,11 @@ impl NodeVisitor for Lowered {
                 node.outputs.clone()
             )
         );
+        Box::new(())
+    }
+
+    fn default(&mut self, node: &dyn Node) -> Box<dyn Any> {
+        panic!("Unimplemented node: {:?}", node);
     }
 }
 
@@ -806,8 +914,11 @@ impl<'a> Lowered {
         let mut output_to_instruction = HashMap::new();
 
         let _instruction_idx_to_instruction_pcu = self.pcu_instructions.iter().map(|inst| {
+            println!("Adding instruction {:?}", inst);
+
             let instruction_idx = instruction_table.add_pcu_instruction(inst.rt_pcu.clone());
             inst.input_channels.iter().enumerate().for_each(|(idx, channel)| {
+                println!("Adding input_to_instruction {:?} -> {:?}", channel, (instruction_idx, idx));
                 input_to_instruction.insert(channel, (instruction_idx, idx));
             });
             inst.output_channels.iter().enumerate().for_each(|(idx, channel)| {
@@ -822,9 +933,11 @@ impl<'a> Lowered {
 
             let instruction_idx = instruction_table.add_pmu_instruction(inst.rt_pmu.clone());
             inst.data_input_channels.iter().enumerate().for_each(|(idx, channel)| {
+                println!("Adding data_input_to_instruction {:?} -> {:?}", channel, (instruction_idx, idx));
                 input_to_instruction.insert(channel, (instruction_idx, idx));
             });
             inst.token_input_channels.iter().enumerate().for_each(|(idx, channel)| {
+                println!("Adding token_input_to_instruction {:?} -> {:?}", channel, (instruction_idx, idx + num_data_inputs));
                 input_to_instruction.insert(channel, (instruction_idx, idx + num_data_inputs));
             });
             inst.data_output_channels.iter().enumerate().for_each(|(idx, channel)| {
@@ -847,6 +960,8 @@ impl<'a> Lowered {
                     output_port_ctr += 1;
                     ret
                 });
+
+            println!("Adding instruction {:?}'s output: {:?} -> {:?}, (this was channel {:?})", source_instruction_idx, out_port_idx, (next_instruction, next_port), channel);
             
             instruction_table.add_instruction_output(
                 *source_instruction_idx, 

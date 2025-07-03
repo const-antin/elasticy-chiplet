@@ -130,7 +130,7 @@ impl DotGenerator {
 #[cfg(test)]
 mod tests {
     use dam::channel::ChannelID;
-    use crate::hwsim::{graph::function::TypelessFunction, graph::nodes::{Accum, Broadcast}};
+    use crate::hwsim::{graph::{function::TypelessFunction, nodes::{Accum, Broadcast}}, scalar::Scalar, types::Tile};
     use crate::hwsim::graph::nodes::Node;
 
     use super::*;
@@ -146,7 +146,7 @@ mod tests {
 
         // Assuming you have a vector of nodes
         let nodes: Vec<Box<dyn Node>> = vec![
-            Box::new(Accum::new(vec![in_id], intermed_id, TypelessFunction { operations: vec![], n_inputs: 1, n_outputs: 1 }, 0)),
+            Box::new(Accum::new(vec![in_id], intermed_id, TypelessFunction { operations: vec![], n_inputs: 1, n_outputs: 1 }, 0, Scalar::I32(0))),
             Box::new(Broadcast::new(intermed_id, vec![out_id_1, out_id_2])),
             // ... other nodes
         ];

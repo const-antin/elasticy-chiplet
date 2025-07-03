@@ -1,10 +1,12 @@
 use std::{any::Any, fmt::Debug};
 
 use dam::channel::ChannelID;
+use ndarray::{ArrayD, ArrayViewD};
+use num::Num;
 
 use crate::hwsim::{graph::function::TypelessFunction, scalar::Scalar, types::Tile};
 
-use super::{function::Value, node_visitor::NodeVisitor};
+use super::node_visitor::NodeVisitor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub type EdgeID = ChannelID;
@@ -13,8 +15,8 @@ pub type NodeID = usize;
 // Each node has its ID, ID's of cloned nodes are equal.
 macro_rules! impl_default_functions {
     ($visit_method:ident) => {
-        fn accept(&self, visitor: &mut dyn NodeVisitor) {
-            visitor.$visit_method(self);
+        fn accept(&self, visitor: &mut dyn NodeVisitor) -> Box<dyn Any> {
+            visitor.$visit_method(self)
         }
 
         fn as_any(&self) -> &dyn Any {
@@ -51,7 +53,7 @@ macro_rules! rewrite_port {
         {
             let success = ($target == $old_source);
             if success {
-                assert!($new_sources.len() == 1, "Expected exactly one new source, found sources {:?} (len {})", $new_sources, $new_sources.len());
+                assert!($new_sources.len() == 1, "Expected exactly one new port, found ports {:?} (len {})", $new_sources, $new_sources.len());
                 $target = $new_sources[0];
             }
             success
@@ -78,7 +80,7 @@ pub fn next_id() -> NodeID {
 }
 
 pub trait Node: Any + Debug {
-    fn accept(&self, visitor: &mut dyn NodeVisitor);
+    fn accept(&self, visitor: &mut dyn NodeVisitor) -> Box<dyn Any>;
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn get_inputs(&self) -> Vec<EdgeID>;
@@ -93,17 +95,86 @@ pub trait Node: Any + Debug {
 }
 
 #[derive(Debug, Clone)]
+pub struct AddressReader {
+    pub input: EdgeID,
+    pub outputs: Vec<EdgeID>,
+    pub id: usize,
+    pub data: Option<ArrayD<Scalar>>,
+}
+
+impl AddressReader {
+    pub fn new(input: EdgeID, outputs: Vec<EdgeID>) -> Self {
+        Self { input, outputs, id: next_id(), data: None }
+    }
+
+    pub fn new_with_data(input: EdgeID, outputs: Vec<EdgeID>, data: ArrayD<Scalar>) -> Self {
+        Self { input, outputs, id: next_id(), data: Some(data) }
+    }
+}
+
+impl Node for AddressReader {
+    impl_default_functions!(visit_address_reader);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+    
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        self.outputs.clone()
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.outputs, old_target, new_targets)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AddressWriter {
+    pub inputs: Vec<EdgeID>,
+    pub output: EdgeID,
+    pub id: usize,
+    pub data: Option<ArrayD<f32>>,
+}
+
+impl AddressWriter {
+    pub fn new(inputs: Vec<EdgeID>, output: EdgeID) -> Self {
+        Self { inputs, output, id: next_id(), data: None }
+    }
+
+    pub fn new_with_data(inputs: Vec<EdgeID>, output: EdgeID, data: ArrayD<f32>) -> Self {
+        Self { inputs, output, id: next_id(), data: Some(data) }
+    }
+}
+
+impl Node for AddressWriter {
+    impl_default_functions!(visit_address_writer);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.inputs.clone()
+    }
+    
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Accum {
     pub inputs: Vec<EdgeID>,
     pub output: EdgeID,
     pub fold: TypelessFunction,
     pub rank: usize,
+    pub init: Scalar,
     pub id: usize,
 }
 
 impl Accum {
-    pub fn new(inputs: Vec<EdgeID>, output: EdgeID, fold: TypelessFunction, rank: usize) -> Self {
-        Self { inputs, output, fold, rank, id: next_id() }
+    pub fn new(inputs: Vec<EdgeID>, output: EdgeID, fold: TypelessFunction, rank: usize, init: Scalar) -> Self {
+        Self { inputs, output, fold, rank, init, id: next_id() }
     }
 }
 
@@ -491,6 +562,59 @@ impl Node for Map {
 }
 
 #[derive(Debug, Clone)]
+pub struct MatmulT {
+    pub a_in: EdgeID,
+    pub a_out: Option<EdgeID>,
+    pub psum_in: Option<EdgeID>,
+    pub psum_out: EdgeID,
+    pub b_in: EdgeID,
+    pub b_out: Option<EdgeID>,
+    pub row_position: usize,
+    pub num_rows: usize,
+    pub bottom_right: bool,
+    pub id: usize,
+}
+
+impl MatmulT {
+    pub fn new(a_in: EdgeID, a_out: Option<EdgeID>, psum_in: Option<EdgeID>, psum_out: EdgeID, b_in: EdgeID, b_out: Option<EdgeID>, row_position: usize, num_rows: usize, bottom_right: bool) -> Self {
+        Self { a_in, a_out, psum_in, psum_out, b_in, b_out, row_position, num_rows, bottom_right, id: next_id() }
+    }
+}
+
+impl Node for MatmulT {
+    impl_default_functions!(visit_matmul_t);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.a_in, self.b_in]
+            .into_iter()
+            .chain(self.psum_in.iter().copied())
+            .collect()
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![].into_iter()
+            .chain(self.a_out.iter().copied())
+            .chain(self.b_out.iter().copied())
+            .chain(std::iter::once(self.psum_out))
+            .collect()
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.a_in, old_source, new_sources) ||
+        rewrite_port!(self.b_in, old_source, new_sources) ||
+        rewrite_optional_port!(self.psum_in, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_optional_port!(self.a_out, old_target, new_targets) ||
+        rewrite_optional_port!(self.b_out, old_target, new_targets) || 
+        rewrite_port!(self.psum_out, old_target, new_targets)
+    }
+}
+
+
+
+#[derive(Debug, Clone)]
 pub struct Parallelize {
     pub input: EdgeID,
     pub outputs: Vec<EdgeID>,
@@ -703,6 +827,36 @@ impl Node for RepeatRef {
         rewrite_port!(self.output, old_target, new_targets)
     }
 
+}
+
+#[derive(Debug, Clone)]
+pub struct Rotate {
+    pub input: EdgeID,
+    pub outputs: Vec<EdgeID>,
+    pub reset_rank: usize,
+    pub id: usize,
+}
+
+impl Rotate {
+    pub fn new(input: EdgeID, outputs: Vec<EdgeID>, reset_rank: usize) -> Self {
+        Self { input, outputs, reset_rank, id: next_id() }
+    }
+}
+
+impl Node for Rotate {
+    impl_default_functions!(visit_rotate);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        self.outputs.clone()
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
 }
 
 #[derive(Debug, Clone)]
