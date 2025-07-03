@@ -1,3 +1,5 @@
+use std::sync::atomic::AtomicUsize;
+
 pub struct HwConfig {
     pub num_input_ports: usize,
     pub num_output_ports: usize,
@@ -52,3 +54,5 @@ pub const PMU_TO_DRAM_BW: usize = TILE_SIZE * 4; // should be a multiple of FRAM
 
 
 pub const USE_RAMULATOR: bool = false;
+
+pub static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);

@@ -170,10 +170,10 @@ mod tests {
     }
 
     #[test]
-    fn test_4x4_repeat() {
+    fn test_4x4_repeat_no_fifo() {
         let grid_size = 4;
         let repeat_count = 3;
-        let stop_token = 1;
+        let stop_token = 2;
         build_vpmu_grid_test(grid_size,
             |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
@@ -246,7 +246,7 @@ mod tests {
     fn test_4x4_repeat_fifo() { 
         let grid_size = 4;
         let repeat_count = 2;
-        let stop_token = 2;
+        let stop_token = 1;
         build_vpmu_grid_test(grid_size,
             |idx, vpmu| {
                 vpmu.total_num_read_channels = grid_size * grid_size;
@@ -259,9 +259,9 @@ mod tests {
             |idx| {
             let data: Vec<ChannelMessage> = (0..1)
                 .map(|_x| ChannelMessage::Data(Data::Tile(build_random_tile()), 0))
-                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1)))
-                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 0)))
                 .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 2)))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 0)))
+                .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 3)))
                 .chain(std::iter::once(ChannelMessage::End))
                 .collect();
             
@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn test_4x4_repeat_n_no_fifo() { 
         let grid_size = 4;
-        let stop_token = 1;
+        let stop_token = 2;
         let repeat_count = vec![3, 2];
         build_vpmu_grid_test(grid_size,
             |idx, vpmu| {
@@ -327,7 +327,6 @@ mod tests {
                 vpmu.ppmu.stop_token = stop_token;
                 if idx == 0 {
                     vpmu.ppmu.transforms.repeat_config = PMURepeatConfig::RepeatN;
-                    vpmu.ppmu.transforms.fifo = false;
                 }
             },
             |idx| {

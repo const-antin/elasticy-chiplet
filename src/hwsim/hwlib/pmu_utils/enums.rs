@@ -10,7 +10,7 @@ pub enum MessageType {
     FreeSpaceResponseNo(Coordinates, usize), // (orig_x, orig_y, time)
     FreeSpaceResponseYes(Coordinates, usize, Coordinates, usize), // (orig_x, orig_y, time, free_x, free_y, free_frame)
     Store(Coordinates, usize, Storage), // (x, y, frame, data)
-    RequestData(Coordinates, i32, Coordinates, usize, usize), // (tar_x, tar_y, frame, orig_x, orig_y, stop_token, location_in_frame)
+    RequestData(Coordinates, i32, Coordinates, usize, usize, bool), // (tar_x, tar_y, frame, orig_x, orig_y, stop_token, location_in_frame, deallocate)
     SendData(Coordinates, Vec<Storage>), // (tar_x, tar_y, data)
     Empty,
 }
@@ -169,8 +169,6 @@ impl StorageLocations {
 // COMMUNICATION CHANNELS - Group all channel communication
 // ===============================================================================
 pub struct PMUChannels {
-    // TODO: Combine the two send data channels into one, using another enum. 
-    // This will make pmus less efficient, but saves area and is realistically required
 
     // Data movement channels
     pub send_data: Vec<Sender<MessageType>>,
@@ -269,7 +267,7 @@ impl RequestTracker {
 
 #[derive(Debug)]
 pub struct LoadStoreBuffers {
-    pub load_queue: VecDeque<(StorageLocations, usize)>,
+    pub load_queue: VecDeque<(StorageLocations, usize, bool)>, // (location, stop_token, deallocate after load)
     pub data_out: Vec<Storage>,
     pub output_channel: usize,
     pub data_requested_in_flight: bool,
@@ -335,7 +333,7 @@ pub struct StoreState {
     pub data_idling_to_store: bool,
     pub input_element_counter: usize,
     pub prev_frames: Vec<FrameState>,
-    pub repeat_count: Vec<usize>, // number of times that the token has been repeated
+    pub repeat_count: Vec<Option<usize>>, // number of times that the token has been repeated
     pub repeat_value: Vec<ChannelMessage>, // repeated token
     pub repeat_target: usize, 
 }
@@ -348,7 +346,7 @@ impl StoreState {
             data_idling_to_store: false,
             input_element_counter: 0,
             prev_frames: vec![FrameState::new(coords); num_channels],
-            repeat_count: vec![0, num_channels],
+            repeat_count: vec![None; num_channels],
             repeat_value: vec![ChannelMessage::End; num_channels],
             repeat_target: 0,
         }
@@ -366,7 +364,7 @@ pub struct TransformConfig {
     pub transpose: bool,
     pub fifo: bool,
     pub fifo_load_token: Option<(Data, usize)>, // (data, token_value)
-    pub fifo_repeat_data_snapshots: HashMap<usize, Vec<StorageLocations>>, // for repeats with fifo
+    pub fifo_repeat_index: usize, // for repeats with fifo
     pub repeatref_rank: usize, 
     pub repeat_config: PMURepeatConfig,
     pub highest_stoptoken: Vec<usize>,
@@ -384,7 +382,7 @@ impl TransformConfig {
             transpose: false,
             fifo: false,
             fifo_load_token: None,
-            fifo_repeat_data_snapshots: HashMap::new(),
+            fifo_repeat_index: 0,
             repeatref_rank: 0,
             repeat_config: PMURepeatConfig::NoRepeat,
             highest_stoptoken: vec![0; num_channels],

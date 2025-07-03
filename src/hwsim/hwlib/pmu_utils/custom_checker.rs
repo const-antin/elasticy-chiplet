@@ -39,7 +39,7 @@ where
                                 // Then check tile content
                                 if let (Ok(received_tile), Ok(expected_tile)) = (dequeued.data.to_tile(), expected.to_tile()) {
                                     if received_tile != expected_tile {
-                                        panic!("Tile content mismatch at pmu {}: Expected {:?} \nbut found {:?}", self.index, expected_tile, received_tile);
+                                        panic!("Tile content mismatch at pmu {}: Expected {:?} \n\n Found {:?}", self.index, expected_tile, received_tile);
                                     }
                                 } else {
                                     // Handle non-tile data comparison
