@@ -1,6 +1,5 @@
 use dam::simulation::ProgramBuilder;
 use super::ppmu::{VPMU};
-use crate::hwsim::hwlib::pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS};
 
 // A 2D grid to store channels by position
 struct ChannelGrid<T> {

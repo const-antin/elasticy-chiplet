@@ -9,10 +9,6 @@ pub struct HwConfig {
 
 // PMU Sizing
 pub const PMU_N: usize = 20;
-pub const PMU_DATA_INPUT_PORTS: usize = 3;
-pub const PMU_TOKEN_OUTPUT_PORTS: usize = 3;
-pub const PMU_TOKEN_INPUT_PORTS: usize = 3;
-pub const PMU_DATA_OUTPUT_PORTS: usize = 3;
 
 // Contains memory configuration values
 
