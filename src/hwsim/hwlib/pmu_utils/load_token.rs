@@ -13,7 +13,7 @@ impl VPMU {
             self.ppmu.memory.store_to_dram = false;
         }
         self.store_state.repeat_count = None; // don't want to repeat the end tokens
-        route_message!(self, ChannelMessage::End, self.v_channels.data_output_to_pcu.as_ref().unwrap(), 1, true);
+        route_message!(self, ChannelMessage::End, self.v_channels.data_output_to_pcu.as_ref().unwrap(), 1);
     }
 
     fn token_available(&self) -> bool {

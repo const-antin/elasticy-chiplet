@@ -11,8 +11,14 @@ pub enum MessageType {
     FreeSpaceResponseYes(Coordinates, usize, Coordinates, usize), // (orig_x, orig_y, time, free_x, free_y, free_frame)
     Store(Coordinates, usize, Storage), // (x, y, frame, data)
     RequestData(Coordinates, i32, Coordinates, usize, usize, bool), // (tar_x, tar_y, frame, orig_x, orig_y, stop_token, location_in_frame, deallocate)
-    SendData(Coordinates, Vec<Storage>), // (tar_x, tar_y, data)
+    SendData(Coordinates, DataMessage), // (tar_x, tar_y, data)
     Empty,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DataMessage {
+    Storage(Storage), // (data, stop_token)
+    End,
 }
 
 impl DAMType for MessageType {
@@ -284,7 +290,9 @@ pub struct LoadStoreBuffers {
     pub data_out: Vec<Storage>,
     pub output_channel: usize,
     pub data_requested_in_flight: bool,
+    pub data_collected_count: usize,
     pub space_request_in_flight: bool,
+    pub requested_data: Vec<MessageType>,
 }
 
 impl LoadStoreBuffers {
@@ -294,7 +302,9 @@ impl LoadStoreBuffers {
             data_out: Vec::new(),
             output_channel: 0,
             data_requested_in_flight: false,
+            data_collected_count: 0,
             space_request_in_flight: false,
+            requested_data: Vec::new(),
         }
     }
 }
