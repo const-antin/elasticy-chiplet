@@ -13,8 +13,6 @@
 
 // TODO: intentionally back pressure on user determined level?
 
-// TODO: Get rid of multiple input and output channels? We might not be using this, complexity is high
-
 // Make a simple version without dynamism, compare results
 
 // TODO: Tiling
