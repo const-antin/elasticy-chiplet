@@ -215,13 +215,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                 connect_channels!(dealloc_req_senders, dealloc_req_receivers, v_dealloc_req_bt_senders, v_dealloc_req_tb_receivers, row, col);
             }
                         
-            // Initialize vectors for PMU ports
-            let pmu_input_receivers = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
-            let pmu_token_senders = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
-            let pmu_token_receivers = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
-            let pmu_data_senders = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
-            let pmu_receive_config = None;
-            let repeat_input = None;
                         
             let vpmu = VPMU::new(
                 // PPMU stuff
@@ -240,13 +233,9 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                 n,
                 n,
                 // VPMU stuff
-                pmu_input_receivers,
-                pmu_token_senders,
-                pmu_token_receivers,
-                pmu_data_senders,
                 1,
-                pmu_receive_config,
-                repeat_input,
+                None,
+                None,
             );
             
             vpmu_row.push(Some(vpmu));

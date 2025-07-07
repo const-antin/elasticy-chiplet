@@ -28,16 +28,16 @@ mod tests {
                     let (data_send_to_pcu, checker_input) = pgb.unbounded();
 
                     // Set runtime I/O
-                    vpmu.v_channels.data_input_from_pcu = vec![input_data_from_pcu];
-                    vpmu.v_channels.data_output_to_pcu = vec![data_send_to_pcu];
-                    vpmu.v_channels.token_input = vec![token_input];
-                    vpmu.v_channels.token_output = vec![Some(token_output)];
+                    vpmu.v_channels.data_input_from_pcu = Some(input_data_from_pcu);
+                    vpmu.v_channels.data_output_to_pcu = Some(data_send_to_pcu);
+                    vpmu.v_channels.token_input = Some(token_input);
+                    vpmu.v_channels.token_output = Some(token_output);
 
                     // Attach VPMU to I/O
-                    vpmu.v_channels.data_input_from_pcu.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
-                    vpmu.v_channels.data_output_to_pcu.iter().for_each(|snd| snd.attach_sender(&vpmu));
-                    vpmu.v_channels.token_input.iter().for_each(|rcv| rcv.attach_receiver(&vpmu));
-                    vpmu.v_channels.token_output.iter().filter_map(|s| s.as_ref()).for_each(|s| s.attach_sender(&vpmu));
+                    vpmu.v_channels.data_input_from_pcu.as_ref().unwrap().attach_receiver(&vpmu);
+                    vpmu.v_channels.data_output_to_pcu.as_ref().unwrap().attach_sender(&vpmu);
+                    vpmu.v_channels.token_input.as_ref().unwrap().attach_receiver(&vpmu);
+                    vpmu.v_channels.token_output.as_ref().unwrap().attach_sender(&vpmu);
 
                     // Custom configuration per VPMU
                     per_pmu_config(idx, &mut vpmu);

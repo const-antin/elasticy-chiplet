@@ -190,12 +190,25 @@ pub struct PMUChannels {
 }
 
 pub struct VPMUChannels {
-    pub data_input_from_pcu: Vec<Receiver<ChannelMessage>>,
-    pub token_output: Vec<Option<Sender<ChannelMessage>>>,
-    pub token_input: Vec<Receiver<ChannelMessage>>,
-    pub data_output_to_pcu: Vec<Sender<ChannelMessage>>,
+    pub data_input_from_pcu: Option<Receiver<ChannelMessage>>,
+    pub token_output: Option<Sender<ChannelMessage>>,
+    pub token_input: Option<Receiver<ChannelMessage>>,
+    pub data_output_to_pcu: Option<Sender<ChannelMessage>>, 
     pub receive_config: Option<Receiver<RtConfig>>,
     pub repeat_input: Option<Receiver<ChannelMessage>>,
+}
+
+impl Default for VPMUChannels {
+    fn default() -> Self {
+        Self {
+            data_input_from_pcu: None,
+            token_output: None,
+            token_input: None,
+            data_output_to_pcu: None,
+            receive_config: None,
+            repeat_input: None,
+        }
+    }
 }
 
 // ===============================================================================
@@ -329,25 +342,23 @@ impl FrameState {
 #[derive(Debug)]
 pub struct StoreState {
     pub read_in_data: Storage,
-    pub read_in_data_from_pcu_index: usize,
     pub data_idling_to_store: bool,
     pub input_element_counter: usize,
-    pub prev_frames: Vec<FrameState>,
-    pub repeat_count: Vec<Option<usize>>, // number of times that the token has been repeated
-    pub repeat_value: Vec<ChannelMessage>, // repeated token
+    pub prev_frames: FrameState,
+    pub repeat_count: Option<usize>, // number of times that the token has been repeated
+    pub repeat_value: ChannelMessage, // repeated token
     pub repeat_target: usize, 
 }
 
 impl StoreState {
-    pub fn new(num_channels: usize, coords: Coordinates) -> Self {
+    pub fn new(coords: Coordinates) -> Self {
         Self {
             read_in_data: Storage::default(),
-            read_in_data_from_pcu_index: 0,
             data_idling_to_store: false,
             input_element_counter: 0,
-            prev_frames: vec![FrameState::new(coords); num_channels],
-            repeat_count: vec![None; num_channels],
-            repeat_value: vec![ChannelMessage::End; num_channels],
+            prev_frames: FrameState::new(coords),
+            repeat_count: None,
+            repeat_value: ChannelMessage::End,
             repeat_target: 0,
         }
     }
@@ -359,7 +370,7 @@ impl StoreState {
 
 #[derive(Debug, Clone)]
 pub struct TransformConfig {
-    pub orig_dims: Vec<Vec<usize>>,
+    pub orig_dims: Vec<usize>,
     pub permute: Vec<usize>,
     pub transpose: bool,
     pub fifo: bool,
@@ -367,7 +378,7 @@ pub struct TransformConfig {
     pub fifo_repeat_index: usize, // for repeats with fifo
     pub repeatref_rank: usize, 
     pub repeat_config: PMURepeatConfig,
-    pub highest_stoptoken: Vec<usize>,
+    pub highest_stoptoken: usize,
     pub total_elems: usize,
     pub reversed_dims: Vec<usize>,
     pub current_permute_index: usize,
@@ -375,9 +386,9 @@ pub struct TransformConfig {
 }
 
 impl TransformConfig {
-    pub fn new(num_channels: usize) -> Self {
+    pub fn new() -> Self {
         Self {
-            orig_dims: vec![Vec::new(); num_channels],
+            orig_dims: Vec::new(),
             permute: Vec::new(),
             transpose: false,
             fifo: false,
@@ -385,7 +396,7 @@ impl TransformConfig {
             fifo_repeat_index: 0,
             repeatref_rank: 0,
             repeat_config: PMURepeatConfig::NoRepeat,
-            highest_stoptoken: vec![0; num_channels],
+            highest_stoptoken: 0,
             total_elems: 0,
             reversed_dims: Vec::new(),
             current_permute_index: 0,

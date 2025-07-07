@@ -157,13 +157,13 @@ pub fn construct_reconfigurable_fabric(
 
         // TODO: We assume just one data and token input and output for each PMU here.
         pmu_body_din_rcv.attach_receiver(&pmus[0]);
-        pmus[0].v_channels.data_input_from_pcu = vec![pmu_body_din_rcv];
+        pmus[0].v_channels.data_input_from_pcu = Some(pmu_body_din_rcv);
         pmu_body_dout_snd.attach_sender(&pmus[0]);
-        pmus[0].v_channels.data_output_to_pcu = vec![pmu_body_dout_snd];
+        pmus[0].v_channels.data_output_to_pcu = Some(pmu_body_dout_snd);
         pmu_tok_in_rcv.attach_receiver(&pmus[0]);
-        pmus[0].v_channels.token_input = vec![pmu_tok_in_rcv];
+        pmus[0].v_channels.token_input = Some(pmu_tok_in_rcv);
         pmu_tok_out_snd.attach_sender(&pmus[0]);
-        pmus[0].v_channels.token_output = vec![Some(pmu_tok_out_snd)];
+        pmus[0].v_channels.token_output = Some(pmu_tok_out_snd);
         body_config_rcv.attach_receiver(&pmus[0]);
         pmus[0].v_channels.receive_config = Some(body_config_rcv);
         pgm.add_child(pmus.remove(0));

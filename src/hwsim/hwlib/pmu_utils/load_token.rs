@@ -4,27 +4,26 @@ use crate::{hwsim::{hwlib::{pmu_utils::{config::NUM_INPUTS, enums::{PMURepeatCon
 
 impl VPMU {
 
-    fn saw_end_in_token_input(&mut self, i: usize) {
-        self.token_input_end[i] = true;
-        if self.token_input_end.iter().all(|x| *x) {
+    fn saw_end_in_token_input(&mut self) {
+        self.token_input_end = true;
+        if self.token_input_end {
             self.deallocate_all();   
             println!("All tokens sent by pmu {} at cycle: {}", self.coords, self.time.tick().time());                  
-            NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
+            NUM_INPUTS.fetch_add(1, Ordering::SeqCst);
             self.ppmu.memory.store_to_dram = false;
         }
-        self.store_state.repeat_count[i] = None; // don't want to repeat the end tokens
-        route_message!(self, ChannelMessage::End, self.v_channels.data_output_to_pcu[i], 1, true);
+        self.store_state.repeat_count = None; // don't want to repeat the end tokens
+        route_message!(self, ChannelMessage::End, self.v_channels.data_output_to_pcu.as_ref().unwrap(), 1, true);
     }
 
-    fn token_available(&self, i: usize) -> bool {
-        if self.data_available(&self.v_channels.token_input[i]).is_ok_and(|x| x) {
+    fn token_available(&self) -> bool {
+        if self.data_available(&self.v_channels.token_input.as_ref().unwrap()).is_ok_and(|x| x) {
             return true;
         }
         false
     }
 
-    fn queue_token_for_output(&mut self, token: ChannelMessage, i: usize, deallocate_after_load: bool) {
-        self.ppmu.buffers.output_channel = i;
+    fn queue_token_for_output(&mut self, token: ChannelMessage, deallocate_after_load: bool) {
         match token {
             ChannelMessage::Data(ref data, stop_token) => {
                 match data {
@@ -43,21 +42,20 @@ impl VPMU {
                     Data::Scalar(_) => panic!("Received scalar in VPMU::try_load, VPMU does not support scalars."),
                 }
             }
-            ChannelMessage::End => {self.saw_end_in_token_input(i);}
+            ChannelMessage::End => {self.saw_end_in_token_input();}
             ChannelMessage::Instruction(_) => {},
             ChannelMessage::StopSim => {},
         }
     }
-    fn look_for_end(&mut self, token: ChannelMessage, i: usize) {
-        self.ppmu.buffers.output_channel = i;
+    fn look_for_end(&mut self, token: ChannelMessage) {
         match token {
-            ChannelMessage::End => {self.saw_end_in_token_input(i);}
+            ChannelMessage::End => {self.saw_end_in_token_input();}
             _ => {},
         }
     }
 
-    fn handle_standard(&mut self, token: ChannelMessage, channel_idx: usize, deallocate_after_load: bool) {
-        self.queue_token_for_output(token, channel_idx, deallocate_after_load);
+    fn handle_standard(&mut self, token: ChannelMessage, deallocate_after_load: bool) {
+        self.queue_token_for_output(token, deallocate_after_load);
     }
 
     fn handle_fifo(&mut self, prev_token: Data, prev_stop: usize, deallocate_after_load: bool) {
@@ -73,33 +71,33 @@ impl VPMU {
         self.process_fifo_data(remaining_data.clone(), prev_stop, deallocate_after_load);
     }
 
-    fn repeat_given_token(&mut self, channel_idx: usize, x: usize, deallocate_after_load: bool) {
-        if let Some(mut repeated) = self.store_state.repeat_count[channel_idx] {
-            let token = self.store_state.repeat_value[channel_idx].clone();
+    fn repeat_given_token(&mut self, x: usize, deallocate_after_load: bool) {
+        if let Some(mut repeated) = self.store_state.repeat_count {
+            let token = self.store_state.repeat_value.clone();
             repeated += 1;
             if repeated == x {
-                self.store_state.repeat_count[channel_idx] = None;
+                self.store_state.repeat_count = None;
             } else {
-                self.store_state.repeat_count[channel_idx] = Some(repeated);
+                self.store_state.repeat_count = Some(repeated);
             }
-            self.handle_standard(token, channel_idx, deallocate_after_load);
+            self.handle_standard(token, deallocate_after_load);
         }
     }
 
-    fn first_token(&mut self, channel_idx: usize, x: usize) {
-        let token = self.v_channels.token_input[channel_idx].dequeue(&self.time).unwrap().data;
-        self.store_state.repeat_value[channel_idx] = token.clone();
+    fn first_token(&mut self, x: usize) {
+        let token = self.v_channels.token_input.as_ref().unwrap().dequeue(&self.time).unwrap().data;
+        self.store_state.repeat_value = token.clone();
         if x == 0 {
-            self.store_state.repeat_count[channel_idx] = None;
-            self.look_for_end(token.clone(), channel_idx); // consume token
+            self.store_state.repeat_count = None;
+            self.look_for_end(token.clone()); // consume token
         } else if x == 1 {
-            self.store_state.repeat_count[channel_idx] = None;
+            self.store_state.repeat_count = None;
         } else {
-            self.store_state.repeat_count[channel_idx] = Some(1);
+            self.store_state.repeat_count = Some(1);
         }
         self.store_state.repeat_target = x;
         if x != 0 {
-            self.handle_standard(token.clone(), channel_idx, false);
+            self.handle_standard(token.clone(), false);
         }
     }
 
@@ -121,146 +119,144 @@ impl VPMU {
     }
 
     pub fn token_helper(&mut self) -> bool {
-        for channel_idx in 0..self.v_channels.token_input.len() {
-            if self.ppmu.buffers.load_queue.is_empty() && self.ppmu.buffers.data_out.len() == 0 && self.ppmu.buffers.data_requested_in_flight == false {
-                let token_available = self.token_available(channel_idx);
+        if self.ppmu.buffers.load_queue.is_empty() && self.ppmu.buffers.data_out.len() == 0 && self.ppmu.buffers.data_requested_in_flight == false {
+            let token_available = self.token_available();
 
-                if self.ppmu.transforms.fifo {
-                    match self.ppmu.transforms.repeat_config {
-                        PMURepeatConfig::NoRepeat => {
-                            if let Some((prev_token, prev_stop)) = &self.ppmu.transforms.fifo_load_token {
+            if self.ppmu.transforms.fifo {
+                match self.ppmu.transforms.repeat_config {
+                    PMURepeatConfig::NoRepeat => {
+                        if let Some((prev_token, prev_stop)) = &self.ppmu.transforms.fifo_load_token {
+                            self.handle_fifo(prev_token.clone(), *prev_stop, true);
+                        } else {
+                            if token_available {
+                                let token = self.v_channels.token_input.as_ref().unwrap().dequeue(&self.time).unwrap().data;
+                                match token {
+                                    ChannelMessage::Data(data, stop) => {
+                                        self.ppmu.transforms.fifo_load_token = Some((data.clone(), stop));
+                                        // self.handle_fifo(data.clone(), stop, true); // TODO: I think this should exist but it crashes when it does
+                                    }, 
+                                    ChannelMessage::End => {
+                                        self.saw_end_in_token_input();
+                                    },
+                                    _ => {panic!("Invalid data type in fifo repeat");}
+                                }
+                            } 
+                            return false;
+                        }
+                    }
+                    PMURepeatConfig::Repeat(x) => {
+                        // return self.handle_fifo_repeat(x, channel_idx, token_available);
+                        if let Some((prev_token, prev_stop)) = &self.ppmu.transforms.fifo_load_token {   
+                            if x == 1 {
                                 self.handle_fifo(prev_token.clone(), *prev_stop, true);
                             } else {
-                                if token_available {
-                                    let token = self.v_channels.token_input[channel_idx].dequeue(&self.time).unwrap().data;
-                                    match token {
-                                        ChannelMessage::Data(data, stop) => {
-                                            self.ppmu.transforms.fifo_load_token = Some((data.clone(), stop));
-                                            // self.handle_fifo(data.clone(), stop, true); // TODO: I think this should exist but it crashes when it does
-                                        }, 
-                                        ChannelMessage::End => {
-                                            self.saw_end_in_token_input(channel_idx);
-                                        },
-                                        _ => {panic!("Invalid data type in fifo repeat");}
-                                    }
-                                } 
-                                return false;
+                                self.handle_fifo(prev_token.clone(), *prev_stop, false);
                             }
-                        }
-                        PMURepeatConfig::Repeat(x) => {
-                            // return self.handle_fifo_repeat(x, channel_idx, token_available);
-                            if let Some((prev_token, prev_stop)) = &self.ppmu.transforms.fifo_load_token {   
-                                if x == 1 {
-                                    self.handle_fifo(prev_token.clone(), *prev_stop, true);
-                                } else {
-                                    self.handle_fifo(prev_token.clone(), *prev_stop, false);
-                                }
-                            } else if self.store_state.repeat_count[channel_idx].is_some() {
-                                let deallocate_after_load = self.store_state.repeat_count[channel_idx] == Some(x - 1);
-                                self.repeat_given_token(channel_idx, x, deallocate_after_load);
-                            } else if token_available {
-                                let token = self.v_channels.token_input[channel_idx].dequeue(&self.time).unwrap().data;
-                                self.store_state.repeat_value[channel_idx] = token.clone();
-                                if x == 0 {
-                                    self.store_state.repeat_count[channel_idx] = None;
-                                    self.look_for_end(token.clone(), channel_idx); // consume token
-                                } else if x == 1 {
-                                    self.store_state.repeat_count[channel_idx] = None;
-                                } else {
-                                    self.store_state.repeat_count[channel_idx] = Some(1);
-                                }
-                                self.store_state.repeat_target = x;
-                                if x != 0 {
-                                    match token {
-                                        ChannelMessage::Data(data, stop) => {
-                                            self.ppmu.transforms.fifo_load_token = Some((data.clone(), stop));
-                                            // self.handle_fifo(data.clone(), stop, deallocate_after_load); // TODO: I think this should be here but it crashes when it does
-                                        }, 
-                                        ChannelMessage::End => {
-                                            self.saw_end_in_token_input(channel_idx);
-                                        },
-                                        _ => {panic!("Invalid data type in fifo repeat");}
-                                    }
-                                }
+                        } else if self.store_state.repeat_count.is_some() {
+                            let deallocate_after_load = self.store_state.repeat_count == Some(x - 1);
+                            self.repeat_given_token(x, deallocate_after_load);
+                        } else if token_available {
+                            let token = self.v_channels.token_input.as_ref().unwrap().dequeue(&self.time).unwrap().data;
+                            self.store_state.repeat_value = token.clone();
+                            if x == 0 {
+                                self.store_state.repeat_count = None;
+                                self.look_for_end(token.clone()); // consume token
+                            } else if x == 1 {
+                                self.store_state.repeat_count = None;
                             } else {
-                                return false;
+                                self.store_state.repeat_count = Some(1);
                             }
-                        }
-                        PMURepeatConfig::RepeatN => {
-                            if let Some((prev_token, prev_stop)) = &self.ppmu.transforms.fifo_load_token {   
-                                if self.store_state.repeat_target == 1 {
-                                    self.handle_fifo(prev_token.clone(), *prev_stop, true);
-                                } else {
-                                    self.handle_fifo(prev_token.clone(), *prev_stop, false);
+                            self.store_state.repeat_target = x;
+                            if x != 0 {
+                                match token {
+                                    ChannelMessage::Data(data, stop) => {
+                                        self.ppmu.transforms.fifo_load_token = Some((data.clone(), stop));
+                                        // self.handle_fifo(data.clone(), stop, deallocate_after_load); // TODO: I think this should be here but it crashes when it does
+                                    }, 
+                                    ChannelMessage::End => {
+                                        self.saw_end_in_token_input();
+                                    },
+                                    _ => {panic!("Invalid data type in fifo repeat");}
                                 }
-                            } else if self.store_state.repeat_count[channel_idx].is_some() {
-                                let deallocate_after_load = self.store_state.repeat_count[channel_idx] == Some(self.store_state.repeat_target - 1);
-                                self.repeat_given_token(channel_idx, self.store_state.repeat_target, deallocate_after_load);
-                            } else if token_available && self.data_available(&self.v_channels.repeat_input.as_ref().unwrap()).is_ok_and(|x| x) {
-                                let x = self.unwrap_repeat_input(channel_idx);
-                                let token = self.v_channels.token_input[channel_idx].dequeue(&self.time).unwrap().data;                                
-                                self.store_state.repeat_value[channel_idx] = token.clone();
-                                if x == 0 {
-                                    self.store_state.repeat_count[channel_idx] = None;
-                                    self.look_for_end(token.clone(), channel_idx); // consume token
-                                } else if x == 1 {
-                                    self.store_state.repeat_count[channel_idx] = None;
-                                } else {
-                                    self.store_state.repeat_count[channel_idx] = Some(1);
-                                }
-                                self.store_state.repeat_target = x;
-                                if x != 0 {
-                                    match token {
-                                        ChannelMessage::Data(data, stop) => {
-                                            self.ppmu.transforms.fifo_load_token = Some((data.clone(), stop));
-                                            // self.handle_fifo(data.clone(), stop, deallocate_after_load); // TODO: I think this should be here but it crashes when it does
-                                        }, 
-                                        ChannelMessage::End => {
-                                            self.saw_end_in_token_input(channel_idx);
-                                        },
-                                        _ => {panic!("Invalid data type in fifo repeat");}
-                                    }
-                                }
-                            } else {
-                                return false;
                             }
+                        } else {
+                            return false;
                         }
-                        PMURepeatConfig::RepeatRef(_rank) => {}
                     }
-                } else {
-                    match self.ppmu.transforms.repeat_config {
-                        PMURepeatConfig::NoRepeat => {
-                            if token_available {
-                                let token = self.v_channels.token_input[channel_idx].dequeue(&self.time).unwrap().data;
-                                self.handle_standard(token, channel_idx, false);
+                    PMURepeatConfig::RepeatN => {
+                        if let Some((prev_token, prev_stop)) = &self.ppmu.transforms.fifo_load_token {   
+                            if self.store_state.repeat_target == 1 {
+                                self.handle_fifo(prev_token.clone(), *prev_stop, true);
                             } else {
-                                return false;
+                                self.handle_fifo(prev_token.clone(), *prev_stop, false);
                             }
-                        }
-                        PMURepeatConfig::Repeat(x) => {
-                            if self.store_state.repeat_count[channel_idx].is_some() {
-                                self.repeat_given_token(channel_idx, x, false);
-                            } else if token_available {
-                                self.first_token(channel_idx, x);
+                        } else if self.store_state.repeat_count.is_some() {
+                            let deallocate_after_load = self.store_state.repeat_count == Some(self.store_state.repeat_target - 1);
+                            self.repeat_given_token(self.store_state.repeat_target, deallocate_after_load);
+                        } else if token_available && self.data_available(&self.v_channels.repeat_input.as_ref().unwrap()).is_ok_and(|x| x) {
+                            let x = self.unwrap_repeat_input();
+                            let token = self.v_channels.token_input.as_ref().unwrap().dequeue(&self.time).unwrap().data;                                
+                            self.store_state.repeat_value = token.clone();
+                            if x == 0 {
+                                self.store_state.repeat_count = None;
+                                self.look_for_end(token.clone()); // consume token
+                            } else if x == 1 {
+                                self.store_state.repeat_count = None;
                             } else {
-                                return false;
+                                self.store_state.repeat_count = Some(1);
                             }
-                        }
-                        PMURepeatConfig::RepeatN => {
-                            if self.store_state.repeat_count[channel_idx].is_some() {
-                                self.repeat_given_token(channel_idx,  self.store_state.repeat_target, false);
-                            } else if token_available && self.data_available(&self.v_channels.repeat_input.as_ref().unwrap()).is_ok_and(|x| x) {
-                                let x = self.unwrap_repeat_input(channel_idx);   
-                                self.first_token(channel_idx, x);
-                            } else {
-                                return false;
+                            self.store_state.repeat_target = x;
+                            if x != 0 {
+                                match token {
+                                    ChannelMessage::Data(data, stop) => {
+                                        self.ppmu.transforms.fifo_load_token = Some((data.clone(), stop));
+                                        // self.handle_fifo(data.clone(), stop, deallocate_after_load); // TODO: I think this should be here but it crashes when it does
+                                    }, 
+                                    ChannelMessage::End => {
+                                        self.saw_end_in_token_input();
+                                    },
+                                    _ => {panic!("Invalid data type in fifo repeat");}
+                                }
                             }
+                        } else {
+                            return false;
                         }
-                        PMURepeatConfig::RepeatRef(_rank) => {}
                     }
+                    PMURepeatConfig::RepeatRef(_rank) => {}
                 }
-                return true;
+            } else {
+                match self.ppmu.transforms.repeat_config {
+                    PMURepeatConfig::NoRepeat => {
+                        if token_available {
+                            let token = self.v_channels.token_input.as_ref().unwrap().dequeue(&self.time).unwrap().data;
+                            self.handle_standard(token, false);
+                        } else {
+                            return false;
+                        }
+                    }
+                    PMURepeatConfig::Repeat(x) => {
+                        if self.store_state.repeat_count.is_some() {
+                            self.repeat_given_token(x, false);
+                        } else if token_available {
+                            self.first_token(x);
+                        } else {
+                            return false;
+                        }
+                    }
+                    PMURepeatConfig::RepeatN => {
+                        if self.store_state.repeat_count.is_some() {
+                            self.repeat_given_token(self.store_state.repeat_target, false);
+                        } else if token_available && self.data_available(&self.v_channels.repeat_input.as_ref().unwrap()).is_ok_and(|x| x) {
+                            let x = self.unwrap_repeat_input();   
+                            self.first_token(x);
+                        } else {
+                            return false;
+                        }
+                    }
+                    PMURepeatConfig::RepeatRef(_rank) => {}
+                }
             }
+            return true;
         }
         return false;
     }
@@ -272,7 +268,7 @@ impl VPMU {
         }
     }
 
-    fn unwrap_repeat_input(&mut self, channel_idx: usize) -> usize {
+    fn unwrap_repeat_input(&mut self) -> usize {
         let d_in_data = self.v_channels.repeat_input.as_ref().unwrap().dequeue(&self.time).unwrap().data;
         match d_in_data {
             ChannelMessage::Data(repeat_target, _) => {
@@ -291,7 +287,7 @@ impl VPMU {
             }
             ChannelMessage::End => {
                 self.store_state.repeat_target = 0;
-                self.store_state.repeat_count[channel_idx] = None;
+                self.store_state.repeat_count = None;
                 0
             }
             _ => panic!("Expected data or end message for repeat input, got {:?}", d_in_data),
