@@ -31,6 +31,7 @@ use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
 use crate::hwsim::hwlib::pmu_utils::enums::{MessageType, StorageLocations};
 use crate::route_message;
+use crate::route_message;
 
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 use crate::hwsim::hwlib::pmu_utils::config::NUM_INPUTS;
@@ -41,6 +42,12 @@ pub struct PPMU {
     request_tracker: RequestTracker,
     pub transforms: TransformConfig,
     pub stop_token: usize, 
+    pub buffers: LoadStoreBuffers,
+    // Ramulator channels
+    pub ramulator_store_sender: Option<Sender<Coordinates>>,
+    pub ramulator_store_addr_receiver: Option<Receiver<usize>>,
+    pub ramulator_load_sender: Option<Sender<usize>>,
+    pub ramulator_load_time_receiver: Option<Receiver<usize>>,
     pub buffers: LoadStoreBuffers,
     // Ramulator channels
     pub ramulator_store_sender: Option<Sender<Coordinates>>,
@@ -111,6 +118,10 @@ impl VPMU {
         ramulator_store_addr_receiver: Option<Receiver<usize>>,
         ramulator_load_sender: Option<Sender<usize>>,
         ramulator_load_time_receiver: Option<Receiver<usize>>,
+        ramulator_store_sender: Option<Sender<Coordinates>>,
+        ramulator_store_addr_receiver: Option<Receiver<usize>>,
+        ramulator_load_sender: Option<Sender<usize>>,
+        ramulator_load_time_receiver: Option<Receiver<usize>>,
     
         ) -> VPMU {
         let coords = Coordinates::new(x_id, y_id);
@@ -143,6 +154,10 @@ impl VPMU {
             transforms: TransformConfig::new(),
             stop_token,
             buffers: LoadStoreBuffers::new(),
+            ramulator_store_sender,
+            ramulator_store_addr_receiver,
+            ramulator_load_sender,
+            ramulator_load_time_receiver,
             ramulator_store_sender,
             ramulator_store_addr_receiver,
             ramulator_load_sender,
@@ -186,6 +201,21 @@ impl VPMU {
         // attach senders and receivers of VPMU
         vpmu.v_channels.receive_config.as_ref().map(|r| r.attach_receiver(&vpmu));
         vpmu.v_channels.repeat_input.as_ref().map(|r| r.attach_receiver(&vpmu));
+
+        // Attach Ramulator channels if present
+        if let Some(r) = &vpmu.ppmu.ramulator_store_addr_receiver {
+            r.attach_receiver(&vpmu);
+        }
+        if let Some(r) = &vpmu.ppmu.ramulator_load_time_receiver {
+            r.attach_receiver(&vpmu);
+        }
+        if let Some(s) = &vpmu.ppmu.ramulator_store_sender {
+            s.attach_sender(&vpmu);
+        }
+        if let Some(s) = &vpmu.ppmu.ramulator_load_sender {
+            s.attach_sender(&vpmu);
+        }
+
 
         // Attach Ramulator channels if present
         if let Some(r) = &vpmu.ppmu.ramulator_store_addr_receiver {
@@ -289,7 +319,9 @@ impl VPMU {
                 }
             }
         } else {
-            self.ppmu.memory.store_off_chip(vals, 0);
+            // Use the length of off_chip_data as the next address
+            let addr = self.ppmu.memory.off_chip_data.len();
+            self.ppmu.memory.store_off_chip(vals, addr);
         }
         self.store_state.data_idling_to_store = false;
     }
@@ -425,6 +457,32 @@ impl VPMU {
                     },
                     StorageLocations::OffChip(offset) => {
                         if USE_RAMULATOR {
+                            if let Some(sender) = &self.ppmu.ramulator_load_sender {
+                                // Send load request to Ramulator
+                                route_message!(self, self.ppmu.memory.off_chip_addresses[offset], sender, 1);
+                                
+                                // Wait for timing response from Ramulator -> this is currently blocking, eventually needs to be non-blocking
+                                if let Some(receiver) = &self.ppmu.ramulator_load_time_receiver {
+                                    if self.data_available(receiver).is_ok_and(|x| x) {
+                                        if let Ok(_timing) = receiver.dequeue(&self.time) {
+                                            // Get data and adjust timing
+                                            // self.time.incr_cycles(timing.data as u64);
+                                            // Don't actually need to do anything here, the time is already incremented by the ramulator
+                                        }
+                                    }
+                                }
+                            } 
+                        } 
+                        // Existing non-Ramulator path
+                        self.ppmu.buffers.data_out.push(self.ppmu.memory.off_chip_data[offset].clone());
+                        if self.ppmu.transforms.fifo {
+                            // No way to deallocate off chip because it's just an incrementing vector - todo someday
+                        } 
+                        
+                        if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
+                            let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
+                            if stop_token != diff {
+                                self.ppmu.buffers.data_out.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token;
                             if let Some(sender) = &self.ppmu.ramulator_load_sender {
                                 // Send load request to Ramulator
                                 route_message!(self, self.ppmu.memory.off_chip_addresses[offset], sender, 1);
@@ -648,7 +706,7 @@ impl VPMU {
                         self.ppmu.request_tracker.most_recent_count_seen.entry(req).and_modify(|e| *e += 1).or_insert(1);
                         let count = *self.ppmu.request_tracker.most_recent_count_seen.get(&req).unwrap();
 
-                        if orig_coords == self.coords && count == self.num_neighbors &&
+                        if orig_coords == self.coords && count >= self.num_neighbors - 1 &&
                             !self.ppmu.request_tracker.most_recent_time_seen.contains(&req) {
                             println!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH {BFS_DEPTH} AT PMU {} **************", self.coords);
                             self.ppmu.memory.store_to_dram = true;     
@@ -722,7 +780,6 @@ impl VPMU {
                                     route_message!(self, MessageType::FreeSpaceResponseNo(orig_coords, time), self.p_channels.send_free_space_response[i], 1);
                                     continue;
                                 }
-
                                 // Send out other free space requests
                                 let mut forwarded_count = 0;
                                 for (j, r2) in self.p_channels.send_free_space_request.iter().enumerate() {

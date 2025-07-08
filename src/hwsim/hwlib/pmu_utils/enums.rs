@@ -151,6 +151,18 @@ impl fmt::Display for Coordinates {
     }
 }
 
+impl Default for Coordinates {
+    fn default() -> Self {
+        Self { x: 0, y: 0 }
+    }
+}
+
+impl DAMType for Coordinates {
+    fn dam_size(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Request {
     pub origin: Coordinates,
@@ -237,6 +249,7 @@ pub struct MemoryManager {
     pub frame_storage: FrameStorage,
     pub off_chip_data: Vec<Storage>,
     pub off_chip_addresses: Vec<usize>,
+    pub off_chip_addresses: Vec<usize>,
     pub store_to_dram: bool,
 }
 
@@ -245,6 +258,7 @@ impl MemoryManager {
         Self {
             frame_storage: FrameStorage::new(),
             off_chip_data: Vec::new(),
+            off_chip_addresses: Vec::new(),
             off_chip_addresses: Vec::new(),
             store_to_dram: false,
         }
@@ -257,6 +271,7 @@ impl MemoryManager {
     pub fn store_off_chip(&mut self, data: Storage, address: usize) {
         if self.off_chip_data.capacity() == 0 {
             self.off_chip_data = Vec::with_capacity(1_000_000);
+            self.off_chip_addresses = Vec::with_capacity(1_000_000);
             self.off_chip_addresses = Vec::with_capacity(1_000_000);
         }
         self.off_chip_data.push(data);
