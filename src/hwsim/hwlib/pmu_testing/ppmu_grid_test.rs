@@ -3,10 +3,11 @@ mod tests {
     use crate::hwsim::hwlib::pmu_utils::enums::PMURepeatConfig;
     use crate::hwsim::scalar::Scalar;
     use crate::hwsim::types::{ChannelMessage, Data, Tile};
-    use crate::hwsim::hwlib::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE, TILE_N};
+    use crate::hwsim::hwlib::pmu_utils::config::{FRAME_COUNT, FRAME_SIZE, TILE_N, USE_RAMULATOR};
     use crate::hwsim::hwlib::ppmu::VPMU;
     use crate::hwsim::hwlib::allocate_vpmus::create_vpmu_grid;
     use crate::hwsim::hwlib::pmu_testing::pmu_testing_funcs::{create_generator, create_checker}; 
+    use crate::hwsim::hwlib::ramulator::Ramulator;
     use dam::simulation::{ProgramBuilder, InitializationOptionsBuilder, RunOptions};
 
     fn build_vpmu_grid_test(
@@ -19,6 +20,13 @@ mod tests {
         let mut vpmu_grid = create_vpmu_grid(grid_size, &mut pgb);
         let mut idx = 0;
 
+        // Create channels for Ramulator only if enabled
+        let mut ramulator_store_receivers = Vec::new();
+        let mut ramulator_store_addr_senders = Vec::new();
+        let mut ramulator_load_receivers = Vec::new();
+        let mut ramulator_load_time_senders = Vec::new();
+
+        // First pass: Create all channels and VPMUs
         for row in 0..grid_size {
             let row_components = std::mem::take(&mut vpmu_grid[row]);
             for elem in row_components {
@@ -38,6 +46,30 @@ mod tests {
                     vpmu.v_channels.data_output_to_pcu.as_ref().unwrap().attach_sender(&vpmu);
                     vpmu.v_channels.token_input.as_ref().unwrap().attach_receiver(&vpmu);
                     vpmu.v_channels.token_output.as_ref().unwrap().attach_sender(&vpmu);
+
+                    // Only create Ramulator channels if enabled
+                    if USE_RAMULATOR {
+                        let (ramulator_store_sender, ramulator_store_receiver) = pgb.unbounded();
+                        let (ramulator_store_addr_sender, ramulator_store_addr_receiver) = pgb.unbounded();
+                        let (ramulator_load_sender, ramulator_load_receiver) = pgb.unbounded();
+                        let (ramulator_load_time_sender, ramulator_load_time_receiver) = pgb.unbounded();
+
+                        // Store Ramulator channels for later connection
+                        ramulator_store_receivers.push(ramulator_store_receiver);
+                        ramulator_store_addr_senders.push(ramulator_store_addr_sender);
+                        ramulator_load_receivers.push(ramulator_load_receiver);
+                        ramulator_load_time_senders.push(ramulator_load_time_sender);
+
+                        // Connect Ramulator channels to VPMU
+                        vpmu.ppmu.ramulator_store_sender = Some(ramulator_store_sender);
+                        vpmu.ppmu.ramulator_store_addr_receiver = Some(ramulator_store_addr_receiver);
+                        vpmu.ppmu.ramulator_load_sender = Some(ramulator_load_sender);
+                        vpmu.ppmu.ramulator_load_time_receiver = Some(ramulator_load_time_receiver); 
+                        vpmu.ppmu.ramulator_store_sender.as_ref().unwrap().attach_sender(&vpmu);
+                        vpmu.ppmu.ramulator_store_addr_receiver.as_ref().unwrap().attach_receiver(&vpmu);
+                        vpmu.ppmu.ramulator_load_sender.as_ref().unwrap().attach_sender(&vpmu);
+                        vpmu.ppmu.ramulator_load_time_receiver.as_ref().unwrap().attach_receiver(&vpmu);
+                    }
 
                     // Custom configuration per VPMU
                     per_pmu_config(idx, &mut vpmu);
@@ -66,6 +98,17 @@ mod tests {
                     idx += 1;
                 }
             }
+        }
+
+        // Create and add Ramulator instance only if enabled
+        if USE_RAMULATOR {
+            let ramulator = Ramulator::new(
+                ramulator_store_receivers,
+                ramulator_store_addr_senders,
+                ramulator_load_receivers,
+                ramulator_load_time_senders,
+            );
+            pgb.add_child(ramulator);
         }
 
         let executed = pgb
@@ -151,6 +194,32 @@ mod tests {
                 if idx == 6 {
                     vpmu.ppmu.transforms.fifo = true; // Enable FIFO for index 6
                 }
+            },
+            |idx| {
+                let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE * 10;
+                if idx == 6 { //|| idx == 9 || idx == 3 || idx == 4 || idx == 6
+                    count = FRAME_COUNT * FRAME_SIZE + 10000;
+                }
+
+                let data: Vec<ChannelMessage> = (0..count - 1)
+                    .map(|x| ChannelMessage::Data(Data::Tile(build_random_tile()), x)) //Scalar::I32(base + x)), 0))
+                    .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1000000)))
+                    .chain(std::iter::once(ChannelMessage::End))
+                    .collect();
+
+                (data.clone(), data, idx, None)
+            }
+        );
+    }
+
+    #[test]
+    fn test_4x4_ramulator_off_chip() {
+        let grid_size = 4;
+        build_vpmu_grid_test(grid_size,
+            |_idx, vpmu| {
+                vpmu.total_num_read_channels = grid_size * grid_size;
+                vpmu.ppmu.stop_token = 1000000;
+                vpmu.ppmu.transforms.fifo = true;
             },
             |idx| {
                 let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE * 10;
