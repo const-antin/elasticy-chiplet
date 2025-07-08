@@ -533,7 +533,7 @@ impl VPMU {
     // This is so that we don't send entire pages at once, but we instead abide by bandwidth limits
     fn try_accumulate_for_neighbor(&mut self) -> bool {
         if !self.ppmu.buffers.requested_data.is_empty() {
-            let req = self.ppmu.buffers.requested_data.remove(0);
+            let req = self.ppmu.buffers.requested_data.get(0).unwrap().clone();
             match req {
                 MessageType::RequestData(_in_coords, f, orig_coords, stop_token, location_in_frame, deallocate) => {
                     if let Ok(frame_ref) = self.ppmu.memory.frame_storage.get_frame(f as usize) {
@@ -543,6 +543,7 @@ impl VPMU {
                             if location_in_frame == frame_ref.num_stored - 1 && deallocate {
                                 // Less than perfect deallocation, but it works for now
                                 self.ppmu.memory.frame_storage.deallocate(f as usize).unwrap();
+                                self.ppmu.buffers.requested_data.remove(0);
                             }
                             route_message!(self, orig_coords, MessageType::SendData(orig_coords, data_send), self.p_channels.send_data, 1);
                             data_send = DataMessage::End;
@@ -563,6 +564,7 @@ impl VPMU {
                             if self.ppmu.buffers.data_collected_count == num_in_frame {
                                 data_send = DataMessage::End;
                                 self.ppmu.buffers.data_collected_count = 0;
+                                self.ppmu.buffers.requested_data.remove(0);
                                 route_message!(self, orig_coords, MessageType::SendData(orig_coords, data_send), self.p_channels.send_data, 1);
                             }
                         }
