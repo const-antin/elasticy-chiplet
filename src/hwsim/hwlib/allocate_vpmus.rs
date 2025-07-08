@@ -235,6 +235,10 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                 1,
                 None,
                 None,
+                None,
+                None,
+                None,
+                None,
             );
             
             vpmu_row.push(Some(vpmu));

@@ -170,6 +170,32 @@ mod tests {
     }
 
     #[test]
+    fn test_4x4_ramulator_off_chip() {
+        let grid_size = 4;
+        build_vpmu_grid_test(grid_size,
+            |_idx, vpmu| {
+                vpmu.total_num_read_channels = grid_size * grid_size;
+                vpmu.ppmu.stop_token = 1000000;
+                vpmu.ppmu.transforms.fifo = false;
+            },
+            |idx| {
+                let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE * 10;
+                if idx == 6 { //|| idx == 9 || idx == 3 || idx == 4 || idx == 6
+                    count = FRAME_COUNT * FRAME_SIZE + 10000;
+                }
+
+                let data: Vec<ChannelMessage> = (0..count - 1)
+                    .map(|x| ChannelMessage::Data(Data::Tile(build_random_tile()), x)) //Scalar::I32(base + x)), 0))
+                    .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1000000)))
+                    .chain(std::iter::once(ChannelMessage::End))
+                    .collect();
+
+                (data.clone(), data, idx, None)
+            }
+        );
+    }
+
+    #[test]
     fn test_4x4_repeat_no_fifo() {
         let grid_size = 4;
         let repeat_count = 3;

@@ -265,8 +265,6 @@ impl VPMU {
         let t = self.time.tick().time() as usize;
         self.ppmu.request_tracker.already_seen.insert(self.coords, t);
 
-        println!("DEBUG: Initiating free space request from PMU {} at time {}", self.coords, t);
-
         for sender in &self.p_channels.send_free_space_request {
             route_message!(self, MessageType::FreeSpaceRequest(self.coords, t, 1), sender, 1);
         }
@@ -652,12 +650,7 @@ impl VPMU {
                         self.ppmu.request_tracker.most_recent_count_seen.entry(req).and_modify(|e| *e += 1).or_insert(1);
                         let count = *self.ppmu.request_tracker.most_recent_count_seen.get(&req).unwrap();
 
-                        println!("DEBUG: FreeSpaceResponseNo at PMU {}", self.coords);
-                        println!("DEBUG: orig_coords == self.coords: {}", orig_coords == self.coords);
-                        println!("DEBUG: count: {}, num_neighbors: {}", count, self.num_neighbors);
-                        println!("DEBUG: request in most_recent_time_seen: {}", self.ppmu.request_tracker.most_recent_time_seen.contains(&req));
-
-                        if orig_coords == self.coords && count == self.num_neighbors &&
+                        if orig_coords == self.coords && count >= self.num_neighbors - 1 &&
                             !self.ppmu.request_tracker.most_recent_time_seen.contains(&req) {
                             println!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH {BFS_DEPTH} AT PMU {} **************", self.coords);
                             self.ppmu.memory.store_to_dram = true;     
@@ -712,15 +705,9 @@ impl VPMU {
                             let req = Request::new(orig_coords, time as usize);
                             self.ppmu.request_tracker.request_source_channel.insert(req, i);
 
-                            println!("DEBUG: Received FreeSpaceRequest at PMU {} from {} with depth {}", self.coords, orig_coords, bfs_depth);
-
                             // If the request has already been seen here
                             // Check each condition that could cause a "No" response
                             if orig_coords == self.coords || self.ppmu.request_tracker.already_seen.get(&orig_coords).copied().unwrap_or(0) == time || bfs_depth > BFS_DEPTH {
-                                println!("DEBUG: Sending immediate No response due to: same coords={}, already seen={}, depth exceeded={}", 
-                                    orig_coords == self.coords,
-                                    self.ppmu.request_tracker.already_seen.get(&orig_coords).copied().unwrap_or(0) == time,
-                                    bfs_depth > BFS_DEPTH);
                                 route_message!(self, MessageType::FreeSpaceResponseNo(orig_coords, time), self.p_channels.send_free_space_response[i], 1);
                                 continue;
                             }                
@@ -730,17 +717,13 @@ impl VPMU {
                             // Check for free space
                             let prev_frame_wrapped = self.ppmu.memory.allocate_frame();
                             if let Some(f) = prev_frame_wrapped {
-                                println!("DEBUG: Found free frame {} at PMU {}, sending Yes response", f, self.coords);
                                 route_message!(self, MessageType::FreeSpaceResponseYes(orig_coords, time, self.coords, f), self.p_channels.send_free_space_response[i], 1);
                             } else {
                                 // Out of space and at depth limit
                                 if bfs_depth >= BFS_DEPTH {
-                                    println!("DEBUG: At depth limit {} at PMU {}, sending No response", BFS_DEPTH, self.coords);
                                     route_message!(self, MessageType::FreeSpaceResponseNo(orig_coords, time), self.p_channels.send_free_space_response[i], 1);
                                     continue;
                                 }
-
-                                println!("DEBUG: No free frames at PMU {}, forwarding request", self.coords);
                                 // Send out other free space requests
                                 let mut forwarded_count = 0;
                                 for (j, r2) in self.p_channels.send_free_space_request.iter().enumerate() {
