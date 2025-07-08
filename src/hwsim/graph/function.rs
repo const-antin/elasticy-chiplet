@@ -84,6 +84,7 @@ pub enum Operation {
     Sin(BaseOp),
     Cos(BaseOp),
     Tanh(BaseOp),
+    Silu(BaseOp),
     Identity(BaseOp),
     Modulo(BaseOp, BaseOp),
     Matmul(BaseOp, BaseOp),

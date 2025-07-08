@@ -1,7 +1,7 @@
 #[cfg(test)]
 pub mod utils {
     use dam::channel::ChannelID;
-    use ndarray::{ArrayD, ArrayViewD};
+    use ndarray::ArrayD;
     use crate::hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{next_id, Accum, AddressReader, AddressWriter, Broadcast, Bufferize, Enumerate, FlatMap, Map, Node, RepeatRef, RepeatStatic, Scan, Streamify, Zip}}, scalar::Scalar, types::{ChannelMessage, Data, Tile}};
     pub struct TestbenchConstructor {
         pub nodes: Vec<Box<dyn Node>>,
@@ -158,6 +158,7 @@ pub mod utils {
                 inputs: vec![in_channel],
                 outputs: vec![idx, el],
                 rank,
+                shape: None,
                 id: next_id(),
             };
             self.nodes.push(Box::new(n));

@@ -334,6 +334,10 @@ impl StageCompute {
         unit
     }
 
+    fn accumulate_big_tile(&mut self, id: usize, op: ALUOp, alu_input: Vec<ALUInput>, partial_sum: usize, sum: usize, rank: usize) {
+        panic!("Accumulate{id}: Exclusive mode not supported yet in reconfig PCU.");
+    }
+
     fn accumulate(&mut self, id: usize, op: ALUOp, alu_input: Vec<ALUInput>, output: usize, rank: usize, init: Scalar) {
         let inputs = alu_input.iter().map(|i| {
             match i {
@@ -1209,6 +1213,7 @@ impl Context for StageCompute {
             match self.config_in.dequeue(&self.time) {
                 Ok(ChannelElement { time: _, data }) => {
                     match data {
+                        StageRtOp::ACCUMULATE_BIG_TILE { op, inputs: select, partial_sum, sum, rank, id } => self.accumulate_big_tile(id, op, select, partial_sum, sum, rank),
                         StageRtOp::ACCUMULATE { op, inputs: select, output, rank, id, init } => self.accumulate(id, op, select, output, rank, init),
                         StageRtOp::BROADCAST { input, outputs, id} => self.broadcast(id, input, outputs),
                         StageRtOp::CONCAT { input1, input2, output, rank, id } => self.concat(id, input1, input2, output, rank),

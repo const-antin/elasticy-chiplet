@@ -8,6 +8,7 @@ pub mod eliminate_views;
 pub mod push_concat;
 pub mod construct_reconfigurable_fabric;
 pub mod retiler;
+pub mod downtiler;
 
 use std::collections::HashMap;
 

@@ -92,6 +92,7 @@ pub trait Node: Any + Debug {
         panic!("Node {:?} does not support target rewrite", self);
     }
     fn get_id(&self) -> usize;
+    fn get_shape(&self) -> Option<Vec<usize>>;
 }
 
 #[derive(Clone)]
@@ -100,15 +101,24 @@ pub struct AddressReader {
     pub outputs: Vec<EdgeID>,
     pub id: usize,
     pub data: Option<ArrayD<Scalar>>,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl AddressReader {
     pub fn new(input: EdgeID, outputs: Vec<EdgeID>) -> Self {
-        Self { input, outputs, id: next_id(), data: None }
+        Self { input, outputs, id: next_id(), data: None, shape: None }
     }
 
     pub fn new_with_data(input: EdgeID, outputs: Vec<EdgeID>, data: ArrayD<Scalar>) -> Self {
-        Self { input, outputs, id: next_id(), data: Some(data) }
+        Self { input, outputs, id: next_id(), data: Some(data), shape: None }
+    }
+
+    pub fn new_with_shape(input: EdgeID, outputs: Vec<EdgeID>, shape: Vec<usize>) -> Self {
+        Self { input, outputs, id: next_id(), data: None, shape: Some(shape) }
+    }
+
+    pub fn new_with_data_and_shape(input: EdgeID, outputs: Vec<EdgeID>, data: ArrayD<Scalar>, shape: Vec<usize>) -> Self {
+        Self { input, outputs, id: next_id(), data: Some(data), shape: Some(shape) }
     }
 }
 
@@ -130,6 +140,10 @@ impl Node for AddressReader {
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_vec!(self.outputs, old_target, new_targets)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 impl Debug for AddressReader {
@@ -144,15 +158,24 @@ pub struct AddressWriter {
     pub output: EdgeID,
     pub id: usize,
     pub data: Option<ArrayD<f32>>,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl AddressWriter {
     pub fn new(inputs: Vec<EdgeID>, output: EdgeID) -> Self {
-        Self { inputs, output, id: next_id(), data: None }
+        Self { inputs, output, id: next_id(), data: None, shape: None }
     }
 
     pub fn new_with_data(inputs: Vec<EdgeID>, output: EdgeID, data: ArrayD<f32>) -> Self {
-        Self { inputs, output, id: next_id(), data: Some(data) }
+        Self { inputs, output, id: next_id(), data: Some(data), shape: None }
+    }
+
+    pub fn new_with_shape(inputs: Vec<EdgeID>, output: EdgeID, shape: Vec<usize>) -> Self {
+        Self { inputs, output, id: next_id(), data: None, shape: Some(shape) }
+    }
+
+    pub fn new_with_data_and_shape(inputs: Vec<EdgeID>, output: EdgeID, data: ArrayD<f32>, shape: Vec<usize>) -> Self {
+        Self { inputs, output, id: next_id(), data: Some(data), shape: Some(shape) }
     }
 }
 
@@ -166,6 +189,57 @@ impl Node for AddressWriter {
     fn get_outputs(&self) -> Vec<EdgeID> {
         vec![self.output]
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
+}
+
+// This one is used in addition to a bufferize to accumulate big tiles.
+#[derive(Debug, Clone)]
+pub struct AccumBigTile {
+    pub inputs: Vec<EdgeID>,
+    pub partial_sum: EdgeID,
+    pub sum: EdgeID,
+    pub fold: TypelessFunction,
+    pub rank: usize,
+    pub id: usize,
+    pub shape: Option<Vec<usize>>,
+}
+
+impl AccumBigTile {
+    pub fn new(inputs: Vec<EdgeID>, partial_sum: EdgeID, sum: EdgeID, fold: TypelessFunction, rank: usize) -> Self {
+        Self { inputs, partial_sum, sum, fold, rank, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(inputs: Vec<EdgeID>, partial_sum: EdgeID, sum: EdgeID, fold: TypelessFunction, rank: usize, shape: Vec<usize>) -> Self {
+        Self { inputs, partial_sum, sum, fold, rank, id: next_id(), shape: Some(shape) }
+    }
+}
+
+impl Node for AccumBigTile {
+    impl_default_functions!(visit_accum_big_tile);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.inputs.clone()
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.partial_sum, self.sum]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.inputs, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.partial_sum, old_target, new_targets) || 
+        rewrite_port!(self.sum, old_target, new_targets)
+    }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -176,11 +250,16 @@ pub struct Accum {
     pub rank: usize,
     pub init: Scalar,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Accum {
     pub fn new(inputs: Vec<EdgeID>, output: EdgeID, fold: TypelessFunction, rank: usize, init: Scalar) -> Self {
-        Self { inputs, output, fold, rank, init, id: next_id() }
+        Self { inputs, output, fold, rank, init, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(inputs: Vec<EdgeID>, output: EdgeID, fold: TypelessFunction, rank: usize, init: Scalar, shape: Vec<usize>) -> Self {
+        Self { inputs, output, fold, rank, init, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -202,6 +281,10 @@ impl Node for Accum {
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -209,11 +292,16 @@ pub struct Broadcast {
     pub input: EdgeID,
     pub outputs: Vec<EdgeID>,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Broadcast {
     pub fn new(input: EdgeID, outputs: Vec<EdgeID>) -> Self {
-        Self { input, outputs, id: next_id()  }
+        Self { input, outputs, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(input: EdgeID, outputs: Vec<EdgeID>, shape: Vec<usize>) -> Self {
+        Self { input, outputs, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -235,6 +323,10 @@ impl Node for Broadcast {
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_vec!(self.outputs, old_target, new_targets)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -248,13 +340,20 @@ pub struct Bufferize {
     pub permute: Vec<usize>,
     pub transpose: bool,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Bufferize {
     pub fn new(input: EdgeID, output: EdgeID, rank: usize) -> Self {
         Self { data_inputs: vec![input], token_outputs: vec![output], 
             token_requests: vec![], data_outputs: vec![], 
-            rank: rank, permute: Vec::new(), size: None, id: next_id(), transpose: false }
+            rank: rank, permute: Vec::new(), size: None, id: next_id(), transpose: false, shape: None }
+    }
+
+    pub fn new_with_shape(input: EdgeID, output: EdgeID, rank: usize, shape: Vec<usize>) -> Self {
+        Self { data_inputs: vec![input], token_outputs: vec![output], 
+            token_requests: vec![], data_outputs: vec![], 
+            rank: rank, permute: Vec::new(), size: None, id: next_id(), transpose: false, shape: Some(shape) }
     }
 
     pub fn new_inlined_streamify(
@@ -269,7 +368,23 @@ impl Bufferize {
         id: usize,
     ) -> Self {
         Self { data_inputs: inputs, token_outputs: token_outputs, 
-            token_requests, data_outputs, rank, permute, size, id: id, transpose }
+            token_requests, data_outputs, rank, permute, size, id: id, transpose, shape: None }
+    }
+
+    pub fn new_inlined_streamify_with_shape(
+        inputs: Vec<EdgeID>, 
+        token_outputs: Vec<EdgeID>, 
+        token_requests: Vec<EdgeID>,
+        data_outputs: Vec<EdgeID>,
+        rank: usize,
+        permute: Vec<usize>,
+        transpose: bool,
+        size: Option<usize>,
+        id: usize,
+        shape: Vec<usize>,
+    ) -> Self {
+        Self { data_inputs: inputs, token_outputs: token_outputs, 
+            token_requests, data_outputs, rank, permute, size, id: id, transpose, shape: Some(shape) }
     }
 }
 
@@ -297,6 +412,10 @@ impl Node for Bufferize {
             rewrite_vec!(self.token_outputs, old_target, new_targets),
         ].iter().any(|f| *f)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -305,11 +424,16 @@ pub struct Concatenate {
     pub output: EdgeID,
     pub rank: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Concatenate {
     pub fn new(inputs: Vec<EdgeID>, output: EdgeID, rank: usize) -> Self {
-        Self { inputs, output, rank, id: next_id() }
+        Self { inputs, output, rank, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(inputs: Vec<EdgeID>, output: EdgeID, rank: usize, shape: Vec<usize>) -> Self {
+        Self { inputs, output, rank, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -331,6 +455,10 @@ impl Node for Concatenate {
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -339,11 +467,16 @@ pub struct Enumerate {
     pub outputs: Vec<EdgeID>,
     pub rank: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Enumerate {
     pub fn new(inputs: Vec<EdgeID>, output: EdgeID, rank: usize) -> Self {
-        Self { inputs, outputs: vec![output], rank, id: next_id()  }
+        Self { inputs, outputs: vec![output], rank, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(inputs: Vec<EdgeID>, output: EdgeID, rank: usize, shape: Vec<usize>) -> Self {
+        Self { inputs, outputs: vec![output], rank, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -368,6 +501,9 @@ impl Node for Enumerate {
         b
     }
 
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -378,17 +514,28 @@ pub struct FlatMap {
     pub out_stream: EdgeID,
     pub rank: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl FlatMap {
     pub fn new(in_stream: EdgeID, fn_send: EdgeID, fn_rcv: EdgeID,
         out_stream: EdgeID, rank: usize) -> Self {
         Self { in_stream: Some(in_stream), fn_send: Some(fn_send), 
-            fn_rcv, out_stream, rank, id: next_id() }
+            fn_rcv, out_stream, rank, id: next_id(), shape: None }
     }
 
     pub fn new_no_send(fn_rcv: EdgeID, out_stream: EdgeID, rank: usize) -> Self {
-        Self { in_stream: None, fn_send: None, fn_rcv, out_stream, rank, id: next_id() }
+        Self { in_stream: None, fn_send: None, fn_rcv, out_stream, rank, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(in_stream: EdgeID, fn_send: EdgeID, fn_rcv: EdgeID,
+        out_stream: EdgeID, rank: usize, shape: Vec<usize>) -> Self {
+        Self { in_stream: Some(in_stream), fn_send: Some(fn_send), 
+            fn_rcv, out_stream, rank, id: next_id(), shape: Some(shape) }
+    }
+
+    pub fn new_no_send_with_shape(fn_rcv: EdgeID, out_stream: EdgeID, rank: usize, shape: Vec<usize>) -> Self {
+        Self { in_stream: None, fn_send: None, fn_rcv, out_stream, rank, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -423,6 +570,9 @@ impl Node for FlatMap {
         rewrite_port!(self.out_stream, old_target, new_targets)
     }
 
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -431,11 +581,16 @@ pub struct Flatten {
     pub output: EdgeID,
     pub ranks: Vec<usize>,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Flatten {
     pub fn new(input: EdgeID, output: EdgeID, ranks: Vec<usize>) -> Self {
-        Self { input, output, ranks, id: next_id() }
+        Self { input, output, ranks, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(input: EdgeID, output: EdgeID, ranks: Vec<usize>, shape: Vec<usize>) -> Self {
+        Self { input, output, ranks, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -457,6 +612,10 @@ impl Node for Flatten {
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -466,11 +625,16 @@ pub struct FnBlock {
     pub func: TypelessFunction,
     pub rank: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl FnBlock {
     pub fn new(input: EdgeID, output: EdgeID, func: TypelessFunction, rank: usize) -> Self {
-        Self { input, output, func, rank, id: next_id() }
+        Self { input, output, func, rank, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(input: EdgeID, output: EdgeID, func: TypelessFunction, rank: usize, shape: Vec<usize>) -> Self {
+        Self { input, output, func, rank, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -492,6 +656,10 @@ impl Node for FnBlock {
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -500,11 +668,16 @@ pub struct Filter {
     pub output: EdgeID,
     pub func: TypelessFunction,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Filter {
     pub fn new(input: Vec<EdgeID>, output: EdgeID, func: TypelessFunction) -> Self {
-        Self { inputs: input, output, func, id: next_id()}
+        Self { inputs: input, output, func, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(input: Vec<EdgeID>, output: EdgeID, func: TypelessFunction, shape: Vec<usize>) -> Self {
+        Self { inputs: input, output, func, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -531,6 +704,10 @@ impl Node for Filter {
         }).collect();
         return found;
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -539,11 +716,16 @@ pub struct Map {
     pub output: EdgeID,
     pub func: TypelessFunction,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Map {
     pub fn new(input: Vec<EdgeID>, output: EdgeID, func: TypelessFunction) -> Self {
-        Self { inputs: input, output, func, id: next_id() }
+        Self { inputs: input, output, func, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(input: Vec<EdgeID>, output: EdgeID, func: TypelessFunction, shape: Vec<usize>) -> Self {
+        Self { inputs: input, output, func, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -565,6 +747,10 @@ impl Node for Map {
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -579,11 +765,16 @@ pub struct MatmulT {
     pub num_rows: usize,
     pub bottom_right: bool,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl MatmulT {
     pub fn new(a_in: EdgeID, a_out: Option<EdgeID>, psum_in: Option<EdgeID>, psum_out: EdgeID, b_in: EdgeID, b_out: Option<EdgeID>, row_position: usize, num_rows: usize, bottom_right: bool) -> Self {
-        Self { a_in, a_out, psum_in, psum_out, b_in, b_out, row_position, num_rows, bottom_right, id: next_id() }
+        Self { a_in, a_out, psum_in, psum_out, b_in, b_out, row_position, num_rows, bottom_right, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(a_in: EdgeID, a_out: Option<EdgeID>, psum_in: Option<EdgeID>, psum_out: EdgeID, b_in: EdgeID, b_out: Option<EdgeID>, row_position: usize, num_rows: usize, bottom_right: bool, shape: Vec<usize>) -> Self {
+        Self { a_in, a_out, psum_in, psum_out, b_in, b_out, row_position, num_rows, bottom_right, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -616,6 +807,10 @@ impl Node for MatmulT {
         rewrite_optional_port!(self.b_out, old_target, new_targets) || 
         rewrite_port!(self.psum_out, old_target, new_targets)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 
@@ -627,12 +822,18 @@ pub struct Parallelize {
     pub par_factor: usize,
     pub parallelized_dim: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Parallelize {
     pub fn new(input: EdgeID, outputs: Vec<EdgeID>, rank: usize, dim: usize) -> Self {
         Self { input, outputs, par_factor: rank, 
-            parallelized_dim: dim, id: next_id() }
+            parallelized_dim: dim, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(input: EdgeID, outputs: Vec<EdgeID>, rank: usize, dim: usize, shape: Vec<usize>) -> Self {
+        Self { input, outputs, par_factor: rank, 
+            parallelized_dim: dim, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -654,6 +855,10 @@ impl Node for Parallelize {
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_vec!(self.outputs, old_target, new_targets)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -663,11 +868,16 @@ pub struct Partition {
     pub outputs: Vec<EdgeID>,
     pub rank: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Partition {
     pub fn new(input: EdgeID, sel: EdgeID, outputs: Vec<EdgeID>, rank: usize) -> Self {
-        Self { input, sel, outputs, rank, id: next_id() }
+        Self { input, sel, outputs, rank, id: next_id(), shape: None }
+    }
+
+    pub fn new_with_shape(input: EdgeID, sel: EdgeID, outputs: Vec<EdgeID>, rank: usize, shape: Vec<usize>) -> Self {
+        Self { input, sel, outputs, rank, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -690,6 +900,10 @@ impl Node for Partition {
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_vec!(self.outputs, old_target, new_targets)
     }
+
+    fn get_shape(&self) -> Option<Vec<usize>> {
+        self.shape.clone()
+    }
 }
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
@@ -698,32 +912,25 @@ pub struct Promote {
     pub output: EdgeID,
     pub rank: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Promote {
     pub fn new(input: EdgeID, output: EdgeID, rank: usize) -> Self {
-        Self { input, output, rank, id: next_id() }
+        Self { input, output, rank, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(input: EdgeID, output: EdgeID, rank: usize, shape: Vec<usize>) -> Self {
+        Self { input, output, rank, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for Promote {
     impl_default_functions!(visit_promote);
-    
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
-    }
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -733,33 +940,25 @@ pub struct Reassemble {
     pub output: EdgeID,
     pub in_stream_rank: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Reassemble {
     pub fn new(inputs: Vec<EdgeID>, sel: EdgeID, output: EdgeID, in_stream_rank: usize) -> Self {
-        Self { inputs, sel, output, in_stream_rank, id: next_id() }
+        Self { inputs, sel, output, in_stream_rank, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(inputs: Vec<EdgeID>, sel: EdgeID, output: EdgeID, in_stream_rank: usize, shape: Vec<usize>) -> Self {
+        Self { inputs, sel, output, in_stream_rank, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for Reassemble {
     impl_default_functions!(visit_reassemble);
-    
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        self.inputs.clone()
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.inputs, old_source, new_sources) || 
-        rewrite_port!(self.sel, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
-    }
+    fn get_inputs(&self) -> Vec<EdgeID> { self.inputs.clone() }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_vec!(self.inputs, old_source, new_sources) || rewrite_port!(self.sel, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -768,34 +967,25 @@ pub struct Repeat {
     pub count: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Repeat {
     pub fn new(input: EdgeID, count: EdgeID, output: EdgeID) -> Self {
-        Self { input, count, output, id: next_id() }
+        Self { input, count, output, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(input: EdgeID, count: EdgeID, output: EdgeID, shape: Vec<usize>) -> Self {
+        Self { input, count, output, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for Repeat {
     impl_default_functions!(visit_repeat);
-
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input, self.count]
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources) ||
-        rewrite_port!(self.count, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
-    }
-
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input, self.count] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) || rewrite_port!(self.count, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -805,34 +995,25 @@ pub struct RepeatRef {
     pub output: EdgeID,
     pub rank: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl RepeatRef {
     pub fn new(input: EdgeID, count: EdgeID, output: EdgeID, rank: usize) -> Self {
-        Self { input, count, output, rank, id: next_id() }
+        Self { input, count, output, rank, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(input: EdgeID, count: EdgeID, output: EdgeID, rank: usize, shape: Vec<usize>) -> Self {
+        Self { input, count, output, rank, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for RepeatRef {
     impl_default_functions!(visit_repeat_ref);
-
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input, self.count]
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources) ||
-        rewrite_port!(self.count, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
-    }
-
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input, self.count] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) || rewrite_port!(self.count, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -841,28 +1022,24 @@ pub struct Rotate {
     pub outputs: Vec<EdgeID>,
     pub reset_rank: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Rotate {
     pub fn new(input: EdgeID, outputs: Vec<EdgeID>, reset_rank: usize) -> Self {
-        Self { input, outputs, reset_rank, id: next_id() }
+        Self { input, outputs, reset_rank, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(input: EdgeID, outputs: Vec<EdgeID>, reset_rank: usize, shape: Vec<usize>) -> Self {
+        Self { input, outputs, reset_rank, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for Rotate {
     impl_default_functions!(visit_rotate);
-
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
-    }
-
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        self.outputs.clone()
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
-    }
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_outputs(&self) -> Vec<EdgeID> { self.outputs.clone() }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -871,33 +1048,25 @@ pub struct RepeatStatic {
     pub output: EdgeID,
     pub count: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl RepeatStatic {
     pub fn new(input: EdgeID, count: usize, output: EdgeID) -> Self {
-        Self { input, count, output, id: next_id() }
+        Self { input, count, output, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(input: EdgeID, count: usize, output: EdgeID, shape: Vec<usize>) -> Self {
+        Self { input, count, output, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for RepeatStatic {
     impl_default_functions!(visit_repeat_static);
-    
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
-    }
-
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -908,32 +1077,25 @@ pub struct Reshape {
     pub chunk_sizes: Vec<usize>,
     pub elem: Option<Scalar>,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Reshape {
     pub fn new(input: EdgeID, output: EdgeID, split_dims: Vec<usize>, chunk_sizes: Vec<usize>, elem: Option<Scalar>) -> Self {
-        Self { input, output, split_dims, chunk_sizes, elem, id: next_id() }
+        Self { input, output, split_dims, chunk_sizes, elem, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(input: EdgeID, output: EdgeID, split_dims: Vec<usize>, chunk_sizes: Vec<usize>, elem: Option<Scalar>, shape: Vec<usize>) -> Self {
+        Self { input, output, split_dims, chunk_sizes, elem, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for Reshape {
     impl_default_functions!(visit_reshape);
-
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
-    }
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -944,32 +1106,25 @@ pub struct Scan {
     pub init: Option<Tile>, // Scan with init_fn is exclusive, without it is inclusive
     pub rank: usize,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Scan {
     pub fn new(input: EdgeID, output: EdgeID, scan_fn: TypelessFunction, init: Option<Tile>, rank: usize) -> Self {
-        Self { input, output, scan_fn, init, rank, id: next_id() }
+        Self { input, output, scan_fn, init, rank, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(input: EdgeID, output: EdgeID, scan_fn: TypelessFunction, init: Option<Tile>, rank: usize, shape: Vec<usize>) -> Self {
+        Self { input, output, scan_fn, init, rank, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for Scan {
     impl_default_functions!(visit_scan);
-   
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
-    }
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -977,32 +1132,25 @@ pub struct Streamify {
     pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Streamify {
     pub fn new(input: EdgeID, output: EdgeID) -> Self {
-        Self { input, output, id: next_id() }
+        Self { input, output, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(input: EdgeID, output: EdgeID, shape: Vec<usize>) -> Self {
+        Self { input, output, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for Streamify {
     impl_default_functions!(visit_streamify);
-    
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
-    }
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -1011,34 +1159,25 @@ pub struct Unzip {
     pub output1: EdgeID,
     pub output2: EdgeID,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Unzip {
     pub fn new(input: Vec<EdgeID>, output1: EdgeID, output2: EdgeID) -> Self {
-        Self { input, output1, output2, id: next_id() }
+        Self { input, output1, output2, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(input: Vec<EdgeID>, output1: EdgeID, output2: EdgeID, shape: Vec<usize>) -> Self {
+        Self { input, output1, output2, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for Unzip {
     impl_default_functions!(visit_unzip);
-
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        self.input.clone()
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output1, self.output2]
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.input, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output1, old_target, new_targets) || 
-        rewrite_port!(self.output2, old_target, new_targets)
-    }
-
+    fn get_inputs(&self) -> Vec<EdgeID> { self.input.clone() }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output1, self.output2] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_vec!(self.input, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output1, old_target, new_targets) || rewrite_port!(self.output2, old_target, new_targets) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -1047,31 +1186,23 @@ pub struct Zip {
     pub input2: EdgeID,
     pub output: Vec<EdgeID>,
     pub id: usize,
+    pub shape: Option<Vec<usize>>,
 }
 
 impl Zip {
     pub fn new(input1: EdgeID, input2: EdgeID, output: Vec<EdgeID>) -> Self {
-        Self { input1, input2, output, id: next_id() }
+        Self { input1, input2, output, id: next_id(), shape: None }
+    }
+    pub fn new_with_shape(input1: EdgeID, input2: EdgeID, output: Vec<EdgeID>, shape: Vec<usize>) -> Self {
+        Self { input1, input2, output, id: next_id(), shape: Some(shape) }
     }
 }
 
 impl Node for Zip {
     impl_default_functions!(visit_zip);
-
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input1, self.input2]
-    }
-    
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        self.output.clone()
-    }
-
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input1, old_source, new_sources) || 
-        rewrite_port!(self.input2, old_source, new_sources)
-    }
-
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.output, old_target, new_targets)
-    }
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input1, self.input2] }
+    fn get_outputs(&self) -> Vec<EdgeID> { self.output.clone() }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input1, old_source, new_sources) || rewrite_port!(self.input2, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_vec!(self.output, old_target, new_targets) }
+    fn get_shape(&self) -> Option<Vec<usize>> { self.shape.clone() }
 }

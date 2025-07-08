@@ -8,3 +8,4 @@ mod memory_free_attention;
 mod scan;
 pub mod tensor_to_step;
 pub mod outputs_not_flipped;
+pub mod step_paper;

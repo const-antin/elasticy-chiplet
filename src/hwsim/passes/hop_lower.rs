@@ -180,6 +180,10 @@ impl NodeVisitor for Lowered {
         );
         Box::new(())
     }
+
+    fn visit_accum_big_tile(&mut self, accum: &AccumBigTile) -> Box<dyn Any> {
+        todo!()
+    }
         
     fn visit_bufferize(&mut self, node: &Bufferize) -> Box<dyn Any> {
         
@@ -430,6 +434,7 @@ impl NodeVisitor for Lowered {
                 Operation::Matmul(base_op, base_op1) => handle_op!([base_op1, base_op], ALUOp::MATMUL_I32, ALUOp::MATMUL_FP32, target),
                 Operation::MatmulT(base_op, base_op1) => handle_op!([base_op1, base_op], ALUOp::MATMUL_T_I32, ALUOp::MATMUL_T_FP32, target),
                 Operation::Modulo(base_op, base_op1) => handle_op!([base_op1, base_op], ALUOp::MODULO_I32, ALUOp::MODULO_FP32, target),
+                Operation::Silu(base_op) => handle_op!([base_op], ALUOp::SILU_I32, ALUOp::SILU_FP32, target),
                 Operation::RepeatStatic(_) | Operation::ExpandStatic(_, _) | Operation::Permute { .. } => {
                                 panic!("These nodes should not exist anymore at this point")
                             },

@@ -18,6 +18,7 @@ pub trait NodeVisitor {
         visit_address_reader => AddressReader,
         visit_address_writer => AddressWriter,
         visit_accum       => Accum,
+        visit_accum_big_tile => AccumBigTile,
         visit_broadcast   => Broadcast,
         visit_bufferize   => Bufferize,
         visit_concatenate => Concatenate,

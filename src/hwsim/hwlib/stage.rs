@@ -18,7 +18,7 @@ pub enum ALUInput {
 pub enum ALUOp {
     ADD_I32, SUB_I32, MUL_I32, DIV_I32, LT_I32, EXP_I32, MAX_I32, MIN_I32, POW_I32, COS_I32, SIN_I32, LEQ_I32, MODULO_I32, NEGATE_I32,
     ADD_FP32, SUB_FP32, MUL_FP32, DIV_FP32, LT_FP32, EXP_FP32, MAX_FP32, MIN_FP32, POW_FP32, COS_FP32, SIN_FP32, LEQ_FP32, MODULO_FP32, NEGATE_FP32,
-    ID, SQUARE_FP32, SQUARE_I32, TANH_FP32, TANH_I32, SCALE_ADD_I32, SCALE_ADD_FP32, 
+    ID, SQUARE_FP32, SQUARE_I32, TANH_FP32, TANH_I32, SCALE_ADD_I32, SCALE_ADD_FP32, SILU_I32, SILU_FP32,
     MATMUL_I32, MATMUL_FP32, MATMUL_T_I32, MATMUL_T_FP32
 }
 
@@ -52,6 +52,14 @@ pub enum StageRtOp {
         op: ALUOp,
         inputs: Vec<ALUInput>,
         output: usize,
+        id: usize
+    },
+    ACCUMULATE_BIG_TILE {
+        op: ALUOp,
+        inputs: Vec<ALUInput>,
+        partial_sum: usize,
+        sum: usize,
+        rank: usize,
         id: usize
     },
     ACCUMULATE {
@@ -181,6 +189,12 @@ impl StageRtOp {
                         ALUInput::NEXT(idx) => Some(*idx),
                         ALUInput::CONSTANT(_) => None,
                     }).collect(),
+            StageRtOp::ACCUMULATE_BIG_TILE { inputs, .. } => inputs.iter().filter_map(|input| match input {
+                        ALUInput::PREV(idx) => Some(*idx),
+                        ALUInput::PREV_BELOW(idx) => Some(*idx),
+                        ALUInput::NEXT(idx) => Some(*idx),
+                        ALUInput::CONSTANT(_) => None,
+                    }).collect(),
             StageRtOp::ACCUMULATE { inputs, .. } => inputs.iter().filter_map(|input| match input {
                         ALUInput::PREV(idx) => Some(*idx),
                         ALUInput::PREV_BELOW(idx) => Some(*idx),
@@ -220,6 +234,7 @@ impl StageRtOp {
         match self {
             StageRtOp::MAP { output, .. } => vec![*output],
             StageRtOp::ACCUMULATE { output, .. } => vec![*output],
+            StageRtOp::ACCUMULATE_BIG_TILE { partial_sum, sum, .. } => vec![*partial_sum, *sum],
             StageRtOp::BROADCAST { outputs, .. } => outputs.clone(),
             StageRtOp::CONCAT { output, .. } => vec![*output],
             StageRtOp::ENUMERATE { outputs, .. } => outputs.clone(),
@@ -308,6 +323,8 @@ impl ALUOp {
             Self::MATMUL_T_FP32 => 10,
             Self::SCALE_ADD_I32 => 5,
             Self::SCALE_ADD_FP32 => 5,
+            Self::SILU_I32 => 5,
+            Self::SILU_FP32 => 5,
         }
     }
 
