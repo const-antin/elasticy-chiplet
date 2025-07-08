@@ -49,6 +49,6 @@ pub const PMU_TO_DRAM_BW: usize = TILE_SIZE * 4; // should be a multiple of FRAM
 
 
 
-pub const USE_RAMULATOR: bool = false;
+pub const USE_RAMULATOR: bool = true;
 
 pub static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
