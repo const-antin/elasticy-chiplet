@@ -3,6 +3,8 @@ use ndarray::ArrayViewD;
 use crate::hwsim::{scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
 pub fn tensor_to_step(array: ArrayViewD<Scalar>, idx: String) -> Box<dyn Iterator<Item = ChannelMessage>> {
+    println!("Tensor to step called with dimensions {:?}", array.shape());
+
     // 1) figure out how many real values there are
     let total = array.len();
     // 2) our two mutable counters
@@ -11,17 +13,36 @@ pub fn tensor_to_step(array: ArrayViewD<Scalar>, idx: String) -> Box<dyn Iterato
 
     // 3) exactly the same recursive logic you had, pulled into a nested fn
     fn inner(a: ArrayViewD<Scalar>) -> Box<dyn Iterator<Item = ChannelMessage>> {
+        assert!(a.ndim() >= 3, "tensor_to_step only supports arrays with more than 3 dimensions, since we're working on tiles.");
+
         let dim = a.ndim();
-        if dim == 1 {
+        if dim == 3 {
+            // Extract 2D tiles from the 3D array
+            let shape = a.shape();
+            let num_tiles = shape[0];
+            let tile_rows = shape[1];
+            let tile_cols = shape[2];
+            
             return Box::new(
-                a.iter()
+                (0..num_tiles)
                     .enumerate()
-                    .map(|(i, &v)| {
-                        // If this is the last element, use a special marker
-                        if i == a.len() - 1 {
-                            ChannelMessage::Data(Data::Tile(Tile::from_scalar(v)), 1)
+                    .map(|(tile_idx, _)| {
+                        // Extract a 2D slice as a tile
+                        let tile_data: Vec<Vec<Scalar>> = (0..tile_rows)
+                            .map(|i| {
+                                (0..tile_cols)
+                                    .map(|j| a[[tile_idx, i, j]])
+                                    .collect()
+                            })
+                            .collect();
+                        
+                        let tile = Tile::new(tile_data);
+                        
+                        // If this is the last tile, use a special marker
+                        if tile_idx == num_tiles - 1 {
+                            ChannelMessage::Data(Data::Tile(tile), 1)
                         } else {
-                            ChannelMessage::Data(Data::from_scalar(v), 0)
+                            ChannelMessage::Data(Data::Tile(tile), 0)
                         }
                     })
                     .collect::<Vec<_>>()
@@ -45,7 +66,7 @@ pub fn tensor_to_step(array: ArrayViewD<Scalar>, idx: String) -> Box<dyn Iterato
                             Data::Tile(tile) => {
                                 Some(ChannelMessage::Data(Data::Tile(Tile::new(
                                     tile.data
-                                )), dim_end))
+                                )), dim_end-2))
                             }
                             _ => Some(ChannelMessage::Data(data, 0)),
                         }

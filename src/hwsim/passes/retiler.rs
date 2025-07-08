@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use dam::channel::ChannelID;
 
-use crate::hwsim::graph::{function, node_visitor::NodeVisitor, nodes::{self, RepeatRef}};
+use crate::hwsim::graph::{function, node_visitor::NodeVisitor, nodes::{self}};
 
 use nodes::Node;
 
@@ -64,8 +64,8 @@ impl Retiler {
         node: &nodes::Map,
     ) -> Vec<Box<dyn Node>> {
         let mut node = node.clone();
-        let input_rewrite = node.inputs.iter().map(|old_input| (*old_input, self.get_new_assignment(old_input))).collect::<Vec<_>>();
-        let output_rewrite = node.rewrite_target(node.output, self.get_new_assignment(&node.output));
+        let _input_rewrite = node.inputs.iter().map(|old_input| (*old_input, self.get_new_assignment(old_input))).collect::<Vec<_>>();
+        let _output_rewrite = node.rewrite_target(node.output, self.get_new_assignment(&node.output));
 
         return vec![Box::new(node) as Box<dyn Node>];
     }
@@ -97,7 +97,7 @@ impl Retiler {
             let mut psums_inner = (0..self.par_factor-1).map(|_| ChannelID::new()).collect::<Vec<_>>();
             psums_inner.push(outputs[row]);
 
-            for col in (0..self.par_factor) {
+            for col in 0..self.par_factor {
                 let mm_this = nodes::MatmulT::new(
                     a[row][col],
                     if row == self.par_factor - 1 {None} else {Some(a[row+1][col])},
@@ -167,7 +167,7 @@ impl NodeVisitor for Retiler {
         Box::new(self.clone_to_par_factor(self.par_factor, node))
     }
 
-    fn visit_fnblock(&mut self, node: &nodes::FnBlock) -> Box<dyn std::any::Any> {
+    fn visit_fnblock(&mut self, _node: &nodes::FnBlock) -> Box<dyn std::any::Any> {
         todo!("Retiler does not support FnBlock nodes yet");
     }
 
@@ -216,24 +216,24 @@ impl NodeVisitor for Retiler {
         Box::new(self.clone_to_par_factor(self.par_factor, node))
     }
 
-    fn visit_reshape(&mut self, node: &nodes::Reshape) -> Box<dyn std::any::Any> {
+    fn visit_reshape(&mut self, _node: &nodes::Reshape) -> Box<dyn std::any::Any> {
         todo!("Give this reshape some thought, Retiler does not support Reshape nodes yet");
     }
 
-    fn visit_scan(&mut self, node: &nodes::Scan) -> Box<dyn std::any::Any> {
+    fn visit_scan(&mut self, _node: &nodes::Scan) -> Box<dyn std::any::Any> {
         // This becomes a blelloch scan. 
         todo!("Retiler does not support Scan nodes yet");
     }
 
-    fn visit_streamify(&mut self, node: &nodes::Streamify) -> Box<dyn std::any::Any> {
+    fn visit_streamify(&mut self, _node: &nodes::Streamify) -> Box<dyn std::any::Any> {
         panic!("Retiler does not support Streamify nodes. They should have been eliminated in an earlier pass.");
     }
 
-    fn visit_unzip(&mut self, node: &nodes::Unzip) -> Box<dyn std::any::Any> {
+    fn visit_unzip(&mut self, _node: &nodes::Unzip) -> Box<dyn std::any::Any> {
         panic!("Retiler does not support Unzip nodes. They should have been eliminated in an earlier pass.");
     }
 
-    fn visit_zip(&mut self, node: &nodes::Zip) -> Box<dyn std::any::Any> {
+    fn visit_zip(&mut self, _node: &nodes::Zip) -> Box<dyn std::any::Any> {
         panic!("Retiler does not support Zip nodes. They should have been eliminated in an earlier pass.");
     }
 }
@@ -263,7 +263,7 @@ pub fn retile(
 pub mod test {
     use std::collections::HashMap;
 
-    use dam::{channel::ChannelID, simulation::ProgramBuilder};
+    use dam::simulation::ProgramBuilder;
 
     use crate::{hwsim::{dot::graph_dot, graph::function::{self, ValueType}, passes::{eliminate_promote_flatmap::EliminatePromoteFlatMap, eliminate_streamify::EliminateStreamify, eliminate_views::EliminateViews, eliminate_zip::EliminateZips, push_concat::PushConcat, retiler::retile, rewrite_flatmap::RewriteFlatmap, run_all_passes}, scalar::Scalar}, run_sim};
     
@@ -278,7 +278,7 @@ pub mod test {
         let z = builder.mul(a, b);
         let z2 = builder.add(z, c);
 
-        let gets = builder.new_output(z2);
+        let _gets = builder.new_output(z2);
 
         graph_dot::DotGenerator::write_dot_graph(&builder.nodes, None, "before_retile_graph.dot", false);        
         let retiled = retile(builder.nodes, 2);
@@ -345,7 +345,7 @@ pub mod test {
 
         let res = builder.kernel_axtpy(a, x, y, 3, 4, 5, Scalar::I32(0), ValueType::Float);
 
-        let gets = builder.new_output(res);
+        let _gets = builder.new_output(res);
 
         let prior_passes = [
             EliminateZips::run,
@@ -396,19 +396,19 @@ pub mod test {
     fn test_retile_matmul_t() {
         let mut builder = crate::test::testbench_utils::utils::TestbenchConstructor::new();
 
-        let a = ndarray::Array::from_shape_fn((2, 2), |(i, j)| (i+1) as f32 * (j+1) as f32).into_dyn();
-        let x = ndarray::Array::from_shape_fn((2, 2), |(i, j)| (10*i) as f32 + (20*j) as f32).into_dyn();
+        let a = ndarray::Array::from_shape_fn((1, 16, 16, 16, 16), |(_, i, j, k, l)| (i+1) as f32 * (j+1) as f32 * (k+1) as f32 * (l+1) as f32).into_dyn();
+        let x = ndarray::Array::from_shape_fn((1, 16, 16, 16, 16), |(_, i, j, k, l)| (1*i) as f32 + (2*j) as f32 + (3*k) as f32 + (4*l) as f32).into_dyn();
 
         let a = builder.new_input_from_tensor_fp32(a);
         let x = builder.new_input_from_tensor_fp32(x);
 
         let res = builder.matmul_t(a, x, ValueType::Float);
 
-        let gets = builder.new_output(res);
+        let _gets = builder.new_output(res);
 
         let pgm = ProgramBuilder::default();
 
-        let (pgm, _input_appendices, input_channels, output_channels) = run_all_passes(builder.nodes, pgm, 1, 2, Some("."));
+        let (pgm, _input_appendices, input_channels, output_channels) = run_all_passes(builder.nodes, pgm, 16, 16, Some("."));
 
         assert_eq!(input_channels.len(), 0);
         assert_eq!(output_channels.len(), 0);

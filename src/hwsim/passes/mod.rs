@@ -9,9 +9,9 @@ pub mod push_concat;
 pub mod construct_reconfigurable_fabric;
 pub mod retiler;
 
-use std::{collections::HashMap, hash::Hash};
+use std::collections::HashMap;
 
-use dam::{channel::{ChannelID, Receiver, Sender}, simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
+use dam::{channel::{ChannelID, Receiver, Sender}, context::Context, dam_macros::context_macro, simulation::ProgramBuilder, utility_contexts::{GeneratorContext, PrinterContext}};
 use eliminate_promote_flatmap::EliminatePromoteFlatMap;
 use eliminate_streamify::EliminateStreamify;
 use eliminate_views::EliminateViews;
@@ -177,11 +177,14 @@ pub fn run_all_passes<'a>(
     }
 
     for address_writer in address_writers.iter().filter(|n| n.data.is_none()) {
-        for port in address_writer.get_inputs() {
-            program_builder.add_child(PrinterContext::new(
-                outputs.remove(&port).unwrap(),
-            ));
-        }
+        let (output_snd, output_rcv) = program_builder.unbounded();
+        let merger = MergerContext::new(
+            address_writer.get_inputs().iter().map(|port| outputs.remove(&port).unwrap()).collect(),
+            output_snd,
+        );
+        let printer = PrinterContext::new(output_rcv);
+        program_builder.add_child(merger);
+        program_builder.add_child(printer);
     }
 
     (program_builder, 
@@ -189,4 +192,39 @@ pub fn run_all_passes<'a>(
         senders,
         outputs
     )
+}
+
+#[context_macro]
+struct MergerContext {
+    inputs: Vec<Receiver<ChannelMessage>>,
+    output: Sender<ChannelMessage>
+}
+
+impl MergerContext {
+    fn new(inputs: Vec<Receiver<ChannelMessage>>, output: Sender<ChannelMessage>) -> Self {
+        let me = Self { inputs, output, context_info: Default::default() };
+        me.inputs.iter().for_each(|input| {
+            input.attach_receiver(&me);
+        });
+        me.output.attach_sender(&me);
+        me
+    }
+}
+
+impl Context for MergerContext {
+    fn run(&mut self) {
+        loop {
+            for input in self.inputs.iter() {
+                let data = input.dequeue(&self.time);
+                match data {
+                    Ok(data) => {
+                        self.output.enqueue(&self.time, data).unwrap();
+                    }
+                    Err(_) => {
+                        return;
+                    }
+                }
+            }
+        }
+    }
 }

@@ -94,7 +94,7 @@ pub trait Node: Any + Debug {
     fn get_id(&self) -> usize;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AddressReader {
     pub input: EdgeID,
     pub outputs: Vec<EdgeID>,
@@ -129,6 +129,12 @@ impl Node for AddressReader {
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_vec!(self.outputs, old_target, new_targets)
+    }
+}
+
+impl Debug for AddressReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AddressReader {{ input: {:?}, outputs: {:?}, id: {}, data: {:?} }}", self.input, self.outputs, self.id, self.data.as_ref().map(|x| x.shape()))
     }
 }
 
