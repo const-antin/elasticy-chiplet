@@ -6,9 +6,6 @@
 
 // Expand ref instead of repeat ref??
 
-// TODO: Timing and pipelining of timing 
-    // - this gets really complicated with thinking about sim speed vs real speed and bandwidths: should only send one tile per cycle anywhere, but often I'm sending whole frames (8 tiles)
-
 // TODO: Off chip memory with ramulator - make off chip more realistic
 
 // TODO: intentionally back pressure on user determined level?
@@ -23,7 +20,7 @@
 
 // CONSIDERATIONS: 
 // - Factor out or formal bound on size of hash maps and vectors? Hardware has to be able to store metadata
-// - I think data_requested_in_flight is more restrictive than necessary but if it's relaxed we have to be careful about order in which data arrives
+// - I think data_requested_in_flight is more restrictive than necessary but if it's relaxed we have to be careful about the order in which data arrives
 // - Permute doesn't work, transpose does work, but neither with Gina's tiling. Might be that neither is ever necessary
 
 use std::{collections::HashMap, sync::atomic::AtomicUsize, vec};
@@ -33,6 +30,7 @@ use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::{config::USE_RAMULATOR, enu
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
 use crate::hwsim::hwlib::pmu_utils::enums::{MessageType, StorageLocations};
+use crate::route_message;
 
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 use crate::hwsim::hwlib::pmu_utils::config::NUM_INPUTS;
@@ -43,7 +41,12 @@ pub struct PPMU {
     request_tracker: RequestTracker,
     pub transforms: TransformConfig,
     pub stop_token: usize, 
-    pub buffers: LoadStoreBuffers, 
+    pub buffers: LoadStoreBuffers,
+    // Ramulator channels
+    pub ramulator_store_sender: Option<Sender<Coordinates>>,
+    pub ramulator_store_addr_receiver: Option<Receiver<usize>>,
+    pub ramulator_load_sender: Option<Sender<usize>>,
+    pub ramulator_load_time_receiver: Option<Receiver<usize>>,
 }
 
 #[context_macro]
@@ -104,6 +107,10 @@ impl VPMU {
         stop_token: usize,
         receive_config: Option<Receiver<RtConfig>>,
         repeat_input: Option<Receiver<ChannelMessage>>,
+        ramulator_store_sender: Option<Sender<Coordinates>>,
+        ramulator_store_addr_receiver: Option<Receiver<usize>>,
+        ramulator_load_sender: Option<Sender<usize>>,
+        ramulator_load_time_receiver: Option<Receiver<usize>>,
     
         ) -> VPMU {
         let coords = Coordinates::new(x_id, y_id);
@@ -136,6 +143,10 @@ impl VPMU {
             transforms: TransformConfig::new(),
             stop_token,
             buffers: LoadStoreBuffers::new(),
+            ramulator_store_sender,
+            ramulator_store_addr_receiver,
+            ramulator_load_sender,
+            ramulator_load_time_receiver,
         };
         let mut num_neighbors = 4;
         if coords.x == 0 { num_neighbors -= 1; }
@@ -176,6 +187,21 @@ impl VPMU {
         vpmu.v_channels.receive_config.as_ref().map(|r| r.attach_receiver(&vpmu));
         vpmu.v_channels.repeat_input.as_ref().map(|r| r.attach_receiver(&vpmu));
 
+        // Attach Ramulator channels if present
+        if let Some(r) = &vpmu.ppmu.ramulator_store_addr_receiver {
+            r.attach_receiver(&vpmu);
+        }
+        if let Some(r) = &vpmu.ppmu.ramulator_load_time_receiver {
+            r.attach_receiver(&vpmu);
+        }
+        if let Some(s) = &vpmu.ppmu.ramulator_store_sender {
+            s.attach_sender(&vpmu);
+        }
+        if let Some(s) = &vpmu.ppmu.ramulator_load_sender {
+            s.attach_sender(&vpmu);
+        }
+
+
         vpmu
     }
 
@@ -193,7 +219,6 @@ impl VPMU {
         if self.ppmu.transforms.fifo {
             let storage_list = self.data.get_mut(&self.token_emitted.unwrap()).unwrap();
             storage_list.push(StorageLocations::End);
-            println!("Pushed end to fifo data");
         }
 
         self.token_emitted = None;       
@@ -240,6 +265,8 @@ impl VPMU {
         let t = self.time.tick().time() as usize;
         self.ppmu.request_tracker.already_seen.insert(self.coords, t);
 
+        println!("DEBUG: Initiating free space request from PMU {} at time {}", self.coords, t);
+
         for sender in &self.p_channels.send_free_space_request {
             route_message!(self, MessageType::FreeSpaceRequest(self.coords, t, 1), sender, 1);
         }
@@ -249,9 +276,25 @@ impl VPMU {
 
     fn store_tile_off_chip(&mut self, vals: Storage) {
         if USE_RAMULATOR {
-            panic!("RAMULATOR path for off-chip store not implemented");
+            if let Some(sender) = &self.ppmu.ramulator_store_sender {
+                // Send store request to Ramulator
+                route_message!(self, self.coords, sender, 1);
+                
+                // Wait for address from Ramulator -> this is blocking, eventually needs to be non-blocking
+                if let Some(receiver) = &self.ppmu.ramulator_store_addr_receiver {
+                    if self.data_available(receiver).is_ok_and(|x| x) {
+                        if let Ok(addr) = receiver.dequeue(&self.time) {
+                            // Store mapping of address to data
+                            self.ppmu.memory.store_off_chip(vals, addr.data as usize);
+                        }
+                    }
+                }
+            }
+        } else {
+            // Use the length of off_chip_data as the next address
+            let addr = self.ppmu.memory.off_chip_data.len();
+            self.ppmu.memory.store_off_chip(vals, addr);
         }
-        self.ppmu.memory.store_off_chip(vals);
         self.store_state.data_idling_to_store = false;
     }
 
@@ -386,18 +429,32 @@ impl VPMU {
                     },
                     StorageLocations::OffChip(offset) => {
                         if USE_RAMULATOR {
-                            panic!("Load ramulator");
-                        } else { // simulating loading from off chip   
-                            self.ppmu.buffers.data_out.push(self.ppmu.memory.off_chip_data[offset].clone());
-                            if self.ppmu.transforms.fifo {
-                                // No way to deallocate off chip because it's just an incrementing vector - todo someday
-                            } 
-                            
-                            if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
-                                let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
-                                if stop_token != diff {
-                                    self.ppmu.buffers.data_out.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token; // update the stop token of the last element
+                            if let Some(sender) = &self.ppmu.ramulator_load_sender {
+                                // Send load request to Ramulator
+                                route_message!(self, self.ppmu.memory.off_chip_addresses[offset], sender, 1);
+                                
+                                // Wait for timing response from Ramulator -> this is currently blocking, eventually needs to be non-blocking
+                                if let Some(receiver) = &self.ppmu.ramulator_load_time_receiver {
+                                    if self.data_available(receiver).is_ok_and(|x| x) {
+                                        if let Ok(_timing) = receiver.dequeue(&self.time) {
+                                            // Get data and adjust timing
+                                            // self.time.incr_cycles(timing.data as u64);
+                                            // Don't actually need to do anything here, the time is already incremented by the ramulator
+                                        }
+                                    }
                                 }
+                            } 
+                        } 
+                        // Existing non-Ramulator path
+                        self.ppmu.buffers.data_out.push(self.ppmu.memory.off_chip_data[offset].clone());
+                        if self.ppmu.transforms.fifo {
+                            // No way to deallocate off chip because it's just an incrementing vector - todo someday
+                        } 
+                        
+                        if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
+                            let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
+                            if stop_token != diff {
+                                self.ppmu.buffers.data_out.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token;
                             }
                         }
                     },
@@ -595,6 +652,11 @@ impl VPMU {
                         self.ppmu.request_tracker.most_recent_count_seen.entry(req).and_modify(|e| *e += 1).or_insert(1);
                         let count = *self.ppmu.request_tracker.most_recent_count_seen.get(&req).unwrap();
 
+                        println!("DEBUG: FreeSpaceResponseNo at PMU {}", self.coords);
+                        println!("DEBUG: orig_coords == self.coords: {}", orig_coords == self.coords);
+                        println!("DEBUG: count: {}, num_neighbors: {}", count, self.num_neighbors);
+                        println!("DEBUG: request in most_recent_time_seen: {}", self.ppmu.request_tracker.most_recent_time_seen.contains(&req));
+
                         if orig_coords == self.coords && count == self.num_neighbors &&
                             !self.ppmu.request_tracker.most_recent_time_seen.contains(&req) {
                             println!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH {BFS_DEPTH} AT PMU {} **************", self.coords);
@@ -650,9 +712,15 @@ impl VPMU {
                             let req = Request::new(orig_coords, time as usize);
                             self.ppmu.request_tracker.request_source_channel.insert(req, i);
 
+                            println!("DEBUG: Received FreeSpaceRequest at PMU {} from {} with depth {}", self.coords, orig_coords, bfs_depth);
+
                             // If the request has already been seen here
                             // Check each condition that could cause a "No" response
                             if orig_coords == self.coords || self.ppmu.request_tracker.already_seen.get(&orig_coords).copied().unwrap_or(0) == time || bfs_depth > BFS_DEPTH {
+                                println!("DEBUG: Sending immediate No response due to: same coords={}, already seen={}, depth exceeded={}", 
+                                    orig_coords == self.coords,
+                                    self.ppmu.request_tracker.already_seen.get(&orig_coords).copied().unwrap_or(0) == time,
+                                    bfs_depth > BFS_DEPTH);
                                 route_message!(self, MessageType::FreeSpaceResponseNo(orig_coords, time), self.p_channels.send_free_space_response[i], 1);
                                 continue;
                             }                
@@ -662,14 +730,17 @@ impl VPMU {
                             // Check for free space
                             let prev_frame_wrapped = self.ppmu.memory.allocate_frame();
                             if let Some(f) = prev_frame_wrapped {
+                                println!("DEBUG: Found free frame {} at PMU {}, sending Yes response", f, self.coords);
                                 route_message!(self, MessageType::FreeSpaceResponseYes(orig_coords, time, self.coords, f), self.p_channels.send_free_space_response[i], 1);
                             } else {
                                 // Out of space and at depth limit
                                 if bfs_depth >= BFS_DEPTH {
+                                    println!("DEBUG: At depth limit {} at PMU {}, sending No response", BFS_DEPTH, self.coords);
                                     route_message!(self, MessageType::FreeSpaceResponseNo(orig_coords, time), self.p_channels.send_free_space_response[i], 1);
                                     continue;
                                 }
 
+                                println!("DEBUG: No free frames at PMU {}, forwarding request", self.coords);
                                 // Send out other free space requests
                                 let mut forwarded_count = 0;
                                 for (j, r2) in self.p_channels.send_free_space_request.iter().enumerate() {

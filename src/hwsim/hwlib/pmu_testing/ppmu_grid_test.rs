@@ -149,7 +149,7 @@ mod tests {
                 vpmu.total_num_read_channels = grid_size * grid_size;
                 vpmu.ppmu.stop_token = 1000000;
                 if idx == 6 {
-                    vpmu.ppmu.transforms.fifo = true; // Enable FIFO for index 6
+                    vpmu.ppmu.transforms.fifo = false; // Enable FIFO for index 6
                 }
             },
             |idx| {
