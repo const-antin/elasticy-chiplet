@@ -304,20 +304,27 @@ impl VPMU {
          }
     }
 
-    fn store_to_current_frame(&mut self, val: Storage) {
+    fn store_to_current_frame(&mut self, val: Storage) -> bool {
+        let mut ret = false;
         self.store_state.prev_frames.num_stores += 1;
 
         if self.coords == self.store_state.prev_frames.coords {
+            if self.ppmu.memory.already_written_this_cycle {
+                return false;
+            }
             if let Ok(frame) = self.ppmu.memory.frame_storage.get_frame_mut(self.store_state.prev_frames.frame_id) {
                 if frame.num_stored < FRAME_SIZE {
                     let _ = frame.store(val);
+                    ret = true;
                 }
             }
         } else {
             self.send_to_remote(val);
+            ret = true;
         }
 
         self.store_state.data_idling_to_store = false;
+        ret
     }
 
     fn send_to_remote(&mut self, val: Storage) {
@@ -355,6 +362,8 @@ impl VPMU {
                             // if the store request is for this pmu
                             if tar_coords == self.coords {
                                 let _ = self.ppmu.memory.frame_storage.store_data(f,  data);
+                                self.ppmu.memory.already_written_this_cycle = true;
+                                break;
                             } else { // pass the store request onwards
                                 route_message!(self, tar_coords, MessageType::Store(tar_coords, f, data), self.p_channels.send_data, 1);
                             }
@@ -625,6 +634,7 @@ impl VPMU {
                                 }
                                 self.ppmu.memory.already_read_this_cycle = true;
                                 route_message!(self, orig_coords, MessageType::SendData(orig_coords, data_send), self.p_channels.send_data, 1);
+                                break;
                             } else { // pass the request onwards
                                 route_message!(self, in_coords, d_in_data, self.p_channels.send_data_request, 1);
                             }
@@ -863,8 +873,7 @@ impl VPMU {
             self.store_tile_off_chip(store);
             true
         } else if self.store_state.prev_frames.valid && self.store_state.prev_frames.num_stores < FRAME_SIZE { 
-            self.store_to_current_frame(store);
-            true
+            return self.store_to_current_frame(store);
         } else {
             self.try_allocate_and_store(store)
         }
@@ -997,6 +1006,7 @@ impl Context for VPMU {
         while clean_up_loops > 0 {
 
             self.ppmu.memory.already_read_this_cycle = false;
+            self.ppmu.memory.already_written_this_cycle = false;
 
             clean_up_loops -= 1;
 
@@ -1005,9 +1015,9 @@ impl Context for VPMU {
             _did_work |= self.try_receive_config();
 
             _did_work |= self.try_send_to_pcu();
+            _did_work |= self.try_load_request_from_pmu(); // Has to come before try_accumulate_data to prevent multiple reads
             _did_work |= self.try_accumulate_data();
-            _did_work |= self.try_load_request_from_pmu();
-            _did_work |= self.try_receive_data();
+            _did_work |= self.try_receive_data(); // Has to come before try_store_queued to prevent multiple writes
             _did_work |= self.try_deallocate();
             _did_work |= self.try_free_space_response();
             _did_work |= self.try_free_space_request();

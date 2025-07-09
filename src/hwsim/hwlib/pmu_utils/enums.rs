@@ -239,6 +239,7 @@ pub struct MemoryManager {
     pub off_chip_addresses: Vec<usize>,
     pub store_to_dram: bool,
     pub already_read_this_cycle: bool, 
+    pub already_written_this_cycle: bool,
 }
 
 impl MemoryManager {
@@ -249,6 +250,7 @@ impl MemoryManager {
             off_chip_addresses: Vec::new(),
             store_to_dram: false,
             already_read_this_cycle: false,
+            already_written_this_cycle: false,
         }
     }
     
