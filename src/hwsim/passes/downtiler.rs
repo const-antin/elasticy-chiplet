@@ -1,18 +1,19 @@
 use dam::channel::ChannelID;
 
-use crate::hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, node_visitor::NodeVisitor, nodes::{self, next_id, Node}}, scalar::Scalar};
+use crate::{hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, node_visitor::NodeVisitor, nodes::{self, next_id, Node}}, scalar::Scalar}, test::tensor_to_step::reshape_tensor};
 
-pub struct Downtiler {
+pub struct Downtiler<'a> {
     hardware_tile_size: usize,
+    nodes: &'a Vec<Box<dyn Node>>,
 }
 
-impl Downtiler {
-    pub fn new(hardware_tile_size: usize) -> Self {
-        Self { hardware_tile_size }
+impl<'a> Downtiler<'a> {
+    pub fn new(hardware_tile_size: usize, nodes: &'a Vec<Box<dyn Node>>) -> Self {
+        Self { hardware_tile_size, nodes }
     }
 
     pub fn downtile(graph: Vec<Box<dyn Node>>, hardware_tile_size: usize) -> Vec<Box<dyn Node>> {
-        let mut downtiler = Downtiler::new(hardware_tile_size);
+        let mut downtiler = Downtiler::new(hardware_tile_size, &graph);
 
         let retiled_graph: Vec<Box<dyn Node>> = graph.iter().flat_map(|n| {
             let result = n.accept(&mut downtiler);
@@ -26,25 +27,35 @@ impl Downtiler {
     }
 
     fn scale_shape(&self, shape: &[usize]) -> Vec<usize> {
-        let row_size = shape[0];
-        let col_size = shape[1];
+        let row_size = shape[shape.len() - 1];
+        let col_size = shape[shape.len() - 2];
         assert!(row_size >= self.hardware_tile_size);
         assert!(col_size >= self.hardware_tile_size);
 
         let row_fold = row_size / self.hardware_tile_size;
         let col_fold = col_size / self.hardware_tile_size;
 
-        let mut new_dim = vec![self.hardware_tile_size, self.hardware_tile_size, row_fold, col_fold];
-        new_dim.extend(shape[2..].iter().copied());
+        let new_dim_end = vec![col_fold, row_fold, self.hardware_tile_size, self.hardware_tile_size];
+        let mut new_dim = shape[..shape.len()-2].to_vec();
+        new_dim.extend(new_dim_end);
+
         new_dim
+    }
+
+    fn get_shape_of_input(&self, channel_id: ChannelID) -> Option<Vec<usize>> {
+        let node = self.nodes.iter().find(|n| n.get_outputs().contains(&channel_id)).unwrap();
+        node.get_shape().map(|s| self.scale_shape(&s))
     }
 }
 
-impl NodeVisitor for Downtiler {
+impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_address_reader(&mut self, node: &nodes::AddressReader) -> Box<dyn std::any::Any> {
         let new_dim = self.scale_shape(&node.shape.as_ref().unwrap());
         let mut my_reader = node.clone();
         my_reader.shape = Some(new_dim);
+        my_reader.data = my_reader.data.map(|d| {
+            reshape_tensor(d.view(), self.hardware_tile_size).into_dyn().to_owned()
+        });
 
         Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
     }
@@ -86,33 +97,51 @@ impl NodeVisitor for Downtiler {
             },
             Operation::Matmul(_base_op, _base_op1) => todo!(),
             Operation::MatmulT(_base_op, _base_op1) => {
-                
+                println!("Old dim: {:?}", node.shape.as_ref().unwrap());
                 let new_dim = self.scale_shape(&node.shape.as_ref().unwrap());
-                let fold_row = new_dim[2];
-                let fold_col = new_dim[3];
+                println!("New dim: {new_dim:?}");
+                let fold_row = new_dim[new_dim.len() - 3];
+                let fold_col = new_dim[new_dim.len() - 4];
+                println!("Fold row: {fold_row}, fold col: {fold_col}");
+
+                let a_shape = self.get_shape_of_input(node.inputs[0]).unwrap();
+                let b_shape = self.get_shape_of_input(node.inputs[1]).unwrap();
+                println!("A shape: {a_shape:?}, B shape: {b_shape:?}");
 
                 let a_in = node.inputs[0];
+                let a_buf_tok_out = ChannelID::new();
+                let a_buf_tok_rcv = ChannelID::new();
                 let a_rpt_out = ChannelID::new();
-                let a_rpt = nodes::RepeatStatic::new(a_in, fold_col, a_rpt_out);
+                let a_buf = nodes::Bufferize::new_inlined_streamify(
+                    vec![a_in],
+                    vec![a_buf_tok_out],
+                    vec![a_buf_tok_rcv],
+                    vec![a_rpt_out],
+                    1,
+                    vec![],
+                    false,
+                    Some(fold_row),
+                    next_id(),
+                );
+                let a_rpt = nodes::RepeatStatic::new(a_buf_tok_out, b_shape[b_shape.len() - 4], a_buf_tok_rcv);
 
                 let b_in = node.inputs[1];
                 let b_tkn_out = ChannelID::new();
                 let b_tkn_in = ChannelID::new();
                 let b_rpt = ChannelID::new();
 
-                let b_buf = nodes::Bufferize::new_inlined_streamify_with_shape(
+                let b_buf = nodes::Bufferize::new_inlined_streamify(
                     vec![b_in],
                     vec![b_tkn_out],
                     vec![b_tkn_in],
                     vec![b_rpt],
-                    1,
+                    2,
                     vec![],
                     false,
-                    Some(fold_row),
+                    Some(fold_row * fold_col),
                     next_id(),
-                    vec![],
                 );
-                let b_buf_rpt = nodes::RepeatStatic::new(b_tkn_out, fold_row, b_tkn_in);
+                let b_buf_rpt = nodes::RepeatStatic::new(b_tkn_out, a_shape[a_shape.len() - 4], b_tkn_in);
 
                 let matmul_to_acc = ChannelID::new();
                 let mut matmul = node.clone();
@@ -129,8 +158,9 @@ impl NodeVisitor for Downtiler {
 
                 Box::new(vec![
                     Box::new(a_rpt) as Box<dyn Node>,
-                    Box::new(b_buf) as Box<dyn Node>,
+                    Box::new(a_buf) as Box<dyn Node>,
                     Box::new(b_buf_rpt) as Box<dyn Node>,
+                    Box::new(b_buf) as Box<dyn Node>,
                     Box::new(matmul) as Box<dyn Node>,
                     Box::new(acc) as Box<dyn Node>,
                 ])
@@ -152,7 +182,7 @@ impl NodeVisitor for Downtiler {
 
         let feedback_loop = ChannelID::new();
         let intermediate = ChannelID::new();
-        let accumulator = nodes::AccumBigTile::new(vec![node.inputs[0], feedback_loop], intermediate, node.output, node.fold.clone(), node.rank + 2);
+        let accumulator = nodes::AccumBigTile::new(node.inputs[0], feedback_loop, intermediate, node.output, node.fold.clone(), node.rank + 2);
 
         let bufferize_loop = ChannelID::new();
         let partial_sum = nodes::Bufferize::new_inlined_streamify_with_shape(
@@ -163,7 +193,7 @@ impl NodeVisitor for Downtiler {
             node.rank + 2,
             vec![],
             false,
-            Some(new_dim.iter().product::<usize>()),
+            Some(new_dim[new_dim.len() - 3] * new_dim[new_dim.len() - 4]),
             next_id(),
             vec![],
         );
@@ -193,6 +223,73 @@ impl NodeVisitor for Downtiler {
 
         Box::new(vec![Box::new(my_writer) as Box<dyn Node>])
     }
-    
-    
+}
+
+#[cfg(test)]
+mod tests {
+    use dam::{channel::ChannelID, simulation::ProgramBuilder};
+    use ndarray::ArrayD;
+
+    use crate::{hwsim::{dot::graph_dot::DotGenerator, graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{AddressReader, AddressWriter, Map, Node}}, passes::{downtiler::Downtiler, to_hardware_and_simulate}, scalar::Scalar}, run_sim, test::testbench_utils::utils::TestbenchConstructor};
+
+    #[test]
+    fn test_matmul_t() {
+        let tile_size = 1;
+
+        let arr_a = ArrayD::from_shape_fn(vec![1, 35, 1, 2*tile_size, tile_size], |indices| {
+            let i = indices[0];
+            let j = indices[1];
+            Scalar::FP32(1.0)
+        });
+        let arr_a_shape = arr_a.shape().to_vec();
+        let arr_b = ArrayD::from_shape_fn(vec![1, 35, 1, 4*tile_size, tile_size], |indices| {
+            let i = indices[0];
+            let j = indices[1];
+            Scalar::FP32(1.0)
+        });
+        let arr_b_shape = arr_b.shape().to_vec();
+
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        let a = AddressReader::new_with_data_and_shape(in_a, vec![out_a], arr_a, arr_a_shape.clone());
+
+        let in_b = ChannelID::new();
+        let out_b = ChannelID::new();
+        let b = AddressReader::new_with_data_and_shape(in_b, vec![out_b], arr_b, arr_b_shape.clone());
+
+        let out_c = ChannelID::new();
+        let mut out_c_shape = arr_a_shape.clone();
+        let out_c_shape_len = out_c_shape.len();
+        out_c_shape[out_c_shape_len - 1] = arr_b_shape[arr_b_shape.len() - 1];
+        let matmul = Map::new_with_shape(vec![out_a, out_b], out_c, TypelessFunction {
+            operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])],
+            n_inputs: 2,
+            n_outputs: 1
+        }, arr_a_shape);
+
+        let out = ChannelID::new();
+        let output = AddressWriter::new_with_shape(vec![out_c], out, vec![tile_size, tile_size]);
+
+        let nodes = vec![
+            Box::new(a) as Box<dyn Node>,
+            Box::new(b) as Box<dyn Node>,
+            Box::new(matmul) as Box<dyn Node>,
+            Box::new(output) as Box<dyn Node>,
+        ];
+
+        let graph = Downtiler::downtile(nodes, tile_size);
+
+        let mut dot_gen_after = DotGenerator::new(false);
+        dot_gen_after.generate_dot_graph(&graph, None);
+        std::fs::write("matmul_t_downtiled.dot", dot_gen_after.to_string()).unwrap();
+        
+        let program_builder = ProgramBuilder::default();
+        let (program_builder, instructions, senders, receivers) = to_hardware_and_simulate(program_builder, graph, tile_size);
+
+        println!("instructions: {:?}", instructions);
+        println!("senders: {:?}", senders.len());
+        println!("receivers: {:?}", receivers.len());
+
+        run_sim!(program_builder);
+    }
 }

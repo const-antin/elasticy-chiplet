@@ -150,6 +150,7 @@ impl Context for HeadConfigUnit {
                             });
                             
                             /* PCU CONFIGURATION FOR EACH STAGE */
+                            assert!(rt_config.stage_configs.len() <= self.config_to_compute.len(), "PCU HeadConfigUnit: Number of stages in PCU {:?} is not >= number of stages in instruction {:?}. Instruction: {:?}", self.config_to_compute.len(), rt_config.stage_configs.len(), rt_config);
                             rt_config.stage_configs.iter().enumerate().for_each(|(i, stage_config)| {
                                 self.config_to_compute[i].enqueue(&self.time, ChannelElement::new(self.time.tick(), stage_config.0.clone())).unwrap();
                             });
@@ -334,8 +335,67 @@ impl StageCompute {
         unit
     }
 
-    fn accumulate_big_tile(&mut self, id: usize, op: ALUOp, alu_input: Vec<ALUInput>, partial_sum: usize, sum: usize, rank: usize) {
-        panic!("Accumulate{id}: Exclusive mode not supported yet in reconfig PCU.");
+    // input[0]: Accumulator
+    // input[1]: Partial sum
+    fn accumulate_big_tile(&mut self, id: usize, op: ALUOp, input: usize, psum_input: usize, partial_sum: usize, sum: usize, rank: usize) {
+        enum State {Fill, Accumulate, Drain} 
+
+        let mut state = State::Fill;
+        loop {
+            match state {
+                State::Fill => {
+                    let cur_in = self.data_in[input].dequeue(&self.time);
+                    if cur_in.is_err() || cur_in.as_ref().unwrap().data == ChannelMessage::End {
+                        panic!("Shoud have received st(rank) before End")
+                    } else {
+                        let st = cur_in.as_ref().unwrap().data.to_st().unwrap();
+                        self.data_out[partial_sum].enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.unwrap().data)).unwrap();
+
+                        if st == rank {
+                            state = State::Accumulate;
+                        }
+                        if st > rank {
+                            state = State::Drain;
+                        }
+                    }
+                }
+                State::Accumulate => {
+                    let cur_in = self.data_in[input].dequeue(&self.time);
+                    let psum_in = self.data_in[psum_input].dequeue(&self.time);
+
+                    if psum_in.is_err() || psum_in.as_ref().unwrap().data == ChannelMessage::End {
+                        panic!("Accumulate big tile: Internal error. Should have received st(rank) before End")
+                    } 
+                    if cur_in.is_err() || cur_in.as_ref().unwrap().data == ChannelMessage::End {
+                        panic!("Should have received st(rank) before End")
+                    } else {
+                        let st = cur_in.as_ref().unwrap().data.to_st().unwrap();
+                        let sum = op.apply_tiled(vec![cur_in.unwrap().data.to_tile().unwrap().data, psum_in.unwrap().data.to_tile().unwrap().data]).unwrap_or_else(|()| panic!("Accumulate big tile: Internal error. Failed to apply {op:?} on Tile data."));
+                        let next_psum = ChannelMessage::Data(Data::Tile(Tile::new(sum)), st);
+                        self.data_out[partial_sum].enqueue(&self.time, ChannelElement::new(self.time.tick(), next_psum)).unwrap();
+
+                        if st > rank {
+                            state = State::Drain;
+                        }
+                    }
+                }
+                State::Drain => {
+                    let cur_in = self.data_in[psum_input].dequeue(&self.time);
+                    if cur_in.is_err() || cur_in.as_ref().unwrap().data == ChannelMessage::End {
+                        self.data_out[sum].enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
+                        return;
+                    }
+                    let psum = cur_in.as_ref().unwrap().data.to_tile().unwrap().data;
+                    self.data_out[sum].enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(Tile::new(psum)), rank))).unwrap();
+
+                    let st = cur_in.as_ref().unwrap().data.to_st().unwrap();
+                    if st == rank {
+                        state = State::Fill;
+                    }
+                }
+            }
+        }
+
     }
 
     fn accumulate(&mut self, id: usize, op: ALUOp, alu_input: Vec<ALUInput>, output: usize, rank: usize, init: Scalar) {
@@ -643,7 +703,7 @@ impl StageCompute {
                     // Assert all stop tokens are the same
                     cur_in.iter().for_each(|x| {
                         if let ChannelMessage::Data(_, stop_token) = x {
-                            assert_eq!(stop_token, st, "Map {id} with op {op:?}: Stop tokens in Map are not the same: {:?} != {:?}", st, stop_token);
+                            assert_eq!(stop_token, st, "Map {id} with op {op:?}: Stop tokens in Map are not the same: {:?} != {:?}. all data: {:?}", st, stop_token, cur_in);
                         }
                     });
 
@@ -1213,7 +1273,7 @@ impl Context for StageCompute {
             match self.config_in.dequeue(&self.time) {
                 Ok(ChannelElement { time: _, data }) => {
                     match data {
-                        StageRtOp::ACCUMULATE_BIG_TILE { op, inputs: select, partial_sum, sum, rank, id } => self.accumulate_big_tile(id, op, select, partial_sum, sum, rank),
+                        StageRtOp::ACCUMULATE_BIG_TILE { op, input_in, input_partial_sum, output_partial_sum, sum, rank, id } => self.accumulate_big_tile(id, op, input_in, input_partial_sum, output_partial_sum, sum, rank),
                         StageRtOp::ACCUMULATE { op, inputs: select, output, rank, id, init } => self.accumulate(id, op, select, output, rank, init),
                         StageRtOp::BROADCAST { input, outputs, id} => self.broadcast(id, input, outputs),
                         StageRtOp::CONCAT { input1, input2, output, rank, id } => self.concat(id, input1, input2, output, rank),

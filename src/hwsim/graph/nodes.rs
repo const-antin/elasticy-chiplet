@@ -157,7 +157,7 @@ pub struct AddressWriter {
     pub inputs: Vec<EdgeID>,
     pub output: EdgeID,
     pub id: usize,
-    pub data: Option<ArrayD<f32>>,
+    pub data: Option<ArrayD<Scalar>>,
     pub shape: Option<Vec<usize>>,
 }
 
@@ -166,7 +166,7 @@ impl AddressWriter {
         Self { inputs, output, id: next_id(), data: None, shape: None }
     }
 
-    pub fn new_with_data(inputs: Vec<EdgeID>, output: EdgeID, data: ArrayD<f32>) -> Self {
+    pub fn new_with_data(inputs: Vec<EdgeID>, output: EdgeID, data: ArrayD<Scalar>) -> Self {
         Self { inputs, output, id: next_id(), data: Some(data), shape: None }
     }
 
@@ -174,7 +174,7 @@ impl AddressWriter {
         Self { inputs, output, id: next_id(), data: None, shape: Some(shape) }
     }
 
-    pub fn new_with_data_and_shape(inputs: Vec<EdgeID>, output: EdgeID, data: ArrayD<f32>, shape: Vec<usize>) -> Self {
+    pub fn new_with_data_and_shape(inputs: Vec<EdgeID>, output: EdgeID, data: ArrayD<Scalar>, shape: Vec<usize>) -> Self {
         Self { inputs, output, id: next_id(), data: Some(data), shape: Some(shape) }
     }
 }
@@ -198,8 +198,9 @@ impl Node for AddressWriter {
 // This one is used in addition to a bufferize to accumulate big tiles.
 #[derive(Debug, Clone)]
 pub struct AccumBigTile {
-    pub inputs: Vec<EdgeID>,
-    pub partial_sum: EdgeID,
+    pub input_in: EdgeID,
+    pub input_partial_sum: EdgeID,
+    pub output_partial_sum: EdgeID,
     pub sum: EdgeID,
     pub fold: TypelessFunction,
     pub rank: usize,
@@ -208,12 +209,12 @@ pub struct AccumBigTile {
 }
 
 impl AccumBigTile {
-    pub fn new(inputs: Vec<EdgeID>, partial_sum: EdgeID, sum: EdgeID, fold: TypelessFunction, rank: usize) -> Self {
-        Self { inputs, partial_sum, sum, fold, rank, id: next_id(), shape: None }
+    pub fn new(input_in: EdgeID, input_partial_sum: EdgeID, output_partial_sum: EdgeID, sum: EdgeID, fold: TypelessFunction, rank: usize) -> Self {
+        Self { input_in, input_partial_sum, output_partial_sum, sum, fold, rank, id: next_id(), shape: None }
     }
 
-    pub fn new_with_shape(inputs: Vec<EdgeID>, partial_sum: EdgeID, sum: EdgeID, fold: TypelessFunction, rank: usize, shape: Vec<usize>) -> Self {
-        Self { inputs, partial_sum, sum, fold, rank, id: next_id(), shape: Some(shape) }
+    pub fn new_with_shape(input_in: EdgeID, input_partial_sum: EdgeID, output_partial_sum: EdgeID, sum: EdgeID, fold: TypelessFunction, rank: usize, shape: Vec<usize>) -> Self {
+        Self { input_in, input_partial_sum, output_partial_sum, sum, fold, rank, id: next_id(), shape: Some(shape) }
     }
 }
 
@@ -221,19 +222,20 @@ impl Node for AccumBigTile {
     impl_default_functions!(visit_accum_big_tile);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
-        self.inputs.clone()
+        vec![self.input_in, self.input_partial_sum]
     }
 
     fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.partial_sum, self.sum]
+        vec![self.output_partial_sum, self.sum]
     }
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.inputs, old_source, new_sources)
+        rewrite_port!(self.input_in, old_source, new_sources) || 
+        rewrite_port!(self.input_partial_sum, old_source, new_sources)
     }
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.partial_sum, old_target, new_targets) || 
+        rewrite_port!(self.output_partial_sum, old_target, new_targets) || 
         rewrite_port!(self.sum, old_target, new_targets)
     }
 

@@ -213,6 +213,10 @@ impl NodeVisitor for EliminateStreamify{
         return Box::new(());
     }
 
+    fn visit_accum_big_tile(&mut self,node: &crate::hwsim::graph::nodes::AccumBigTile) -> Box<dyn std::any::Any> {
+        return Box::new(());
+    }
+
     fn visit_accum(&mut self, _node: &crate::hwsim::graph::nodes::Accum) -> Box<dyn std::any::Any> {
         return Box::new(());
     }

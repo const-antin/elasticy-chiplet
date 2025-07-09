@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod step_paper {
-    use dam::channel::ChannelID;
+    use dam::{channel::ChannelID, simulation::ProgramBuilder};
 
-    use crate::{hwsim::{graph::{function::{BaseOp, Operation, ValueType}, nodes::{Accum, AddressReader, AddressWriter, Broadcast, Map, Node, Promote}}, passes::downtiler::Downtiler, scalar::Scalar}, test::testbench_utils::utils::TestbenchConstructor};
+    use crate::{hwsim::{graph::{function::{BaseOp, Operation, ValueType}, nodes::{Accum, AddressReader, AddressWriter, Broadcast, Map, Node, Promote}}, passes::{downtiler::Downtiler, to_hardware_and_simulate}, scalar::Scalar}, run_sim};
 
     #[test]
     fn build_graph() {
@@ -12,33 +12,52 @@ mod step_paper {
         let inter_dim = 512;
         let tile_inter = 16;
 
-        let mut testbench = TestbenchConstructor::new();
-
+        let offchip_load_0_data = ndarray::Array::from_shape_fn(
+            (1, b / tile_b, inter_dim / tile_inter, 1, dim, tile_b),
+            |(i, j, k, l, m, n)| {
+                Scalar::FP32(i as f32 + j as f32 + k as f32 + l as f32 + m as f32 + n as f32)
+            }
+        ).into_dyn();
         let offchip_read_0_in = ChannelID::new();
         let offchip_read_0_out = ChannelID::new();
-        let offchip_load_0 = AddressReader::new_with_shape( // this is not a transposed read
+        let offchip_load_0 = AddressReader::new_with_data_and_shape( // this is not a transposed read
             offchip_read_0_in,
             vec![offchip_read_0_out],
-            vec![tile_b, dim, 1, inter_dim / tile_inter, b / tile_b, 1]
+            offchip_load_0_data,
+            vec![1, b / tile_b, inter_dim / tile_inter, 1, dim, tile_b]
             // vec![16, k, 1, 32, 4, 1]
         );
 
+        let offchip_load_1_data = ndarray::Array::from_shape_fn(
+            (1, b / tile_b, inter_dim / tile_inter, 1, dim, tile_inter),
+            |(i, j, k, l, m, n)| {
+                Scalar::FP32(i as f32 + j as f32 + k as f32 + l as f32 + m as f32 + n as f32)
+            }
+        ).into_dyn();
         let add_read_1_in = ChannelID::new();
         let add_read_1_out = ChannelID::new();
-        let offchip_load_1 = AddressReader::new_with_shape( // this is a transposed read
+        let offchip_load_1 = AddressReader::new_with_data_and_shape( // this is a transposed read
             add_read_1_in,
             vec![add_read_1_out],
+            offchip_load_1_data,
             // vec![16, k, 1, 32, 4, 1]
-            vec![tile_inter, dim, 1, inter_dim / tile_inter, b / tile_b, 1]
+            vec![1, b / tile_b, inter_dim / tile_inter, 1, dim, tile_inter]
         );
 
+        let offchip_load_2_data = ndarray::Array::from_shape_fn(
+            (1, b / tile_b, inter_dim / tile_inter, 1, dim, tile_inter),
+            |(i, j, k, l, m, n)| {
+                Scalar::FP32(i as f32 + j as f32 + k as f32 + l as f32 + m as f32 + n as f32)
+            }
+        ).into_dyn();
         let add_read_2_in = ChannelID::new();
         let add_read_2_out = ChannelID::new();
-        let offchip_load_2 = AddressReader::new_with_shape( // this is a transposed read
+        let offchip_load_2 = AddressReader::new_with_data_and_shape( // this is a transposed read
             add_read_2_in,
             vec![add_read_2_out],
+            offchip_load_2_data,
             // vec![16, k, 1, 32, 4, 1]
-            vec![tile_inter, dim, 1, inter_dim / tile_inter, b / tile_b, 1]
+            vec![1, b / tile_b, inter_dim / tile_inter, 1, dim, tile_inter]
         );
 
         let broadcast_3_out_1 = ChannelID::new();
@@ -47,16 +66,16 @@ mod step_paper {
             offchip_read_0_out,
             vec![broadcast_3_out_1, broadcast_3_out_2],
             // vec![16, k, 1, 32, 4, 1]
-            vec![tile_b, dim, 1, inter_dim / tile_inter, b / tile_b, 1]
+            vec![1, b / tile_b, inter_dim / tile_inter, 1, dim, tile_b]
         );
 
         let binary_map_3_out = ChannelID::new();
         let binary_map_3 = Map::new_with_shape(
             vec![broadcast_3_out_1, add_read_1_out],
             binary_map_3_out,
-            crate::hwsim::graph::function::TypelessFunction { operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0, 1])], n_inputs: 2, n_outputs: 1 },
+            crate::hwsim::graph::function::TypelessFunction { operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])], n_inputs: 2, n_outputs: 1 },
             // vec![16, 16, 32, 4, 1]
-            vec![tile_b, tile_inter, 1, inter_dim / tile_inter, b / tile_b, 1]
+            vec![1, b / tile_b, inter_dim / tile_inter, 1, tile_inter, tile_b]
         );
         let accum_3_out = ChannelID::new();
         let accum_3 = Accum::new_with_shape(
@@ -66,16 +85,16 @@ mod step_paper {
             1,
             Scalar::FP32(0.0),
             // vec![16, k, 1, 4, 1]
-            vec![tile_b, tile_inter, inter_dim / tile_inter, b / tile_b, 1]
+            vec![1, b / tile_b, inter_dim / tile_inter, tile_inter, tile_b]
         );
 
         let binary_map_4_out = ChannelID::new();
         let binary_map_4 = Map::new_with_shape(
             vec![broadcast_3_out_2, add_read_2_out],
             binary_map_4_out,
-            crate::hwsim::graph::function::TypelessFunction { operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0, 1])], n_inputs: 2, n_outputs: 1 },
+            crate::hwsim::graph::function::TypelessFunction { operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])], n_inputs: 2, n_outputs: 1 },
             // vec![16, 16, 32, 4, 1]
-            vec![tile_b, tile_inter, 1, inter_dim / tile_inter, b / tile_b, 1]
+            vec![1, b / tile_b, inter_dim / tile_inter, 1, tile_inter, tile_b]
         );
         let accum_4_out = ChannelID::new();
         let accum_4 = Accum::new_with_shape(
@@ -85,7 +104,7 @@ mod step_paper {
             1,
             Scalar::FP32(0.0),
             // vec![16, k, 1, 4, 1]
-            vec![tile_b, tile_inter, inter_dim / tile_inter, b / tile_b, 1]
+            vec![1, b / tile_b, inter_dim / tile_inter, tile_inter, tile_b]
         );
 
         let unary_map_5_out = ChannelID::new();
@@ -93,7 +112,7 @@ mod step_paper {
             vec![accum_3_out],
             unary_map_5_out,
             crate::hwsim::graph::function::TypelessFunction { operations: vec![(Operation::Silu(BaseOp::Variable(0, ValueType::Float)), vec![0])], n_inputs: 1, n_outputs: 1 },
-            vec![tile_b, tile_inter, 1, inter_dim / tile_inter, b / tile_b, 1]
+            vec![1, b / tile_b, inter_dim / tile_inter, 1, tile_inter, tile_b]
         );
 
         let binary_map_6_out = ChannelID::new();
@@ -101,7 +120,7 @@ mod step_paper {
             vec![unary_map_5_out, accum_4_out],
             binary_map_6_out,
             crate::hwsim::graph::function::TypelessFunction { operations: vec![(Operation::Mul(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])], n_inputs: 2, n_outputs: 1 },
-            vec![tile_b, tile_inter, 1, inter_dim / tile_inter, b / tile_b, 1]
+            vec![1, b / tile_b, inter_dim / tile_inter, 1, tile_inter, tile_b]
         );
 
         let promote_7_out = ChannelID::new();
@@ -109,16 +128,32 @@ mod step_paper {
             binary_map_6_out,
             promote_7_out,
             1,
-            vec![tile_b, tile_inter, inter_dim / tile_inter, 1, b / tile_b, 1]
+            vec![1, b / tile_b, 1, inter_dim / tile_inter, tile_inter, tile_b]
         );
 
+        // TEMPORARY OUTPUT
+        let output_8_out = ChannelID::new();
+        let output_8 = AddressWriter::new_with_shape(
+            vec![promote_7_out],
+            output_8_out,
+            vec![1, b / tile_b, 1, dim, tile_b]
+        );
+
+        /*
+        let offchip_load_8_data = ndarray::Array::from_shape_fn(
+            (1, b / tile_b, 1, inter_dim / tile_inter, tile_inter, dim),
+            |(i, j, k, l, m, n)| {
+                Scalar::FP32(i as f32 + j as f32 + k as f32 + l as f32 + m as f32 + n as f32)
+            }
+        ).into_dyn();
         let offchip_load_8_in = ChannelID::new();
         let offchip_load_8_out = ChannelID::new();
-        let offchip_load_8 = AddressReader::new_with_shape( // transposed read
+        let offchip_load_8 = AddressReader::new_with_data_and_shape( // transposed read
             offchip_load_8_in,
             vec![offchip_load_8_out],
+            offchip_load_8_data,
             // vec![16, k, 1, 32, 4, 1]
-            vec![dim, tile_inter, inter_dim / tile_inter, 1, b / tile_b, 1]
+            vec![1, b / tile_b, 1, inter_dim / tile_inter, tile_inter, dim]
         );
 
         let map_out = ChannelID::new();
@@ -127,7 +162,7 @@ mod step_paper {
             map_out,
             crate::hwsim::graph::function::TypelessFunction { operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])], n_inputs: 2, n_outputs: 1 },
             // vec![16, k, 32, 1, 4, 1]
-            vec![tile_b, dim, inter_dim / tile_inter, 1, b / tile_b, 1]
+            vec![1, b / tile_b, 1, inter_dim / tile_inter, dim, tile_b]
         );
 
         let accum_out = ChannelID::new();
@@ -138,15 +173,17 @@ mod step_paper {
             1,
             Scalar::FP32(0.0),
             // vec![16, k, 1, 4, 1]
-            vec![tile_b, dim, 1, b / tile_b, 1]
+            vec![1, b / tile_b, 1, dim, tile_b]
         );
 
         let output = AddressWriter::new_with_shape(
             vec![accum_out],
             ChannelID::new(),
             // vec![16, k, 1, 4, 1]
-            vec![tile_b, dim, 1, b / tile_b, 1]
+            vec![1, b / tile_b, 1, dim, tile_b]
         );
+
+         */
 
         let nodes: Vec<Box<dyn Node>> = vec![
             Box::new(offchip_load_0),
@@ -160,21 +197,34 @@ mod step_paper {
             Box::new(unary_map_5),
             Box::new(binary_map_6),
             Box::new(promote_7),
-            Box::new(offchip_load_8),
-            Box::new(map),
-            Box::new(accum),
-            Box::new(output),
+            // TEMPORARY OUTPUT
+            Box::new(output_8),
+            // Box::new(offchip_load_8),
+            // Box::new(map),
+            // Box::new(accum),
+            // Box::new(output),
         ];
 
         use crate::hwsim::dot::graph_dot::DotGenerator;
+
+        let hardware_tile_size = 16;
 
         // Print the graph before downtiling
         let mut dot_gen_before = DotGenerator::new(false);
         dot_gen_before.generate_dot_graph(&nodes, None);
         std::fs::write("step_before_downtiling.dot", dot_gen_before.to_string()).unwrap();
-        let downtiled = Downtiler::downtile(nodes, 16);
+        let downtiled = Downtiler::downtile(nodes, hardware_tile_size);
         let mut dot_gen_after = DotGenerator::new(false);
         dot_gen_after.generate_dot_graph(&downtiled, None);
         std::fs::write("step_after_downtiling.dot", dot_gen_after.to_string()).unwrap();
+
+        let program_builder = ProgramBuilder::default();
+        let (program_builder, instructions, senders, receivers) = to_hardware_and_simulate(program_builder, downtiled, hardware_tile_size);
+
+        println!("instructions: {:?}", instructions);
+        println!("senders: {:?}", senders.len());
+        println!("receivers: {:?}", receivers.len());
+
+        run_sim!(program_builder);
     }
 }

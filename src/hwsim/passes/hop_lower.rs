@@ -3,9 +3,8 @@
 use core::panic;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
 
-use dam::channel::{ChannelElement, ChannelID};
+use dam::channel::ChannelID;
 use crate::hwsim::graph::function::{BaseOp, Operation, Value, ValueType};
 use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
@@ -182,7 +181,65 @@ impl NodeVisitor for Lowered {
     }
 
     fn visit_accum_big_tile(&mut self, accum: &AccumBigTile) -> Box<dyn Any> {
-        todo!()
+
+        let op = get_fold_op(accum.fold.operations[0].0.clone());
+
+        let increment_inputs = match accum.fold.operations[0].0.clone() {
+            Operation::Add(base_op, base_op1) => vec![base_op, base_op1],
+            Operation::Sub(base_op, base_op1) => vec![base_op, base_op1],
+            Operation::Mul(base_op, base_op1) => vec![base_op, base_op1],
+            Operation::Div(base_op, base_op1) => vec![base_op, base_op1],
+            Operation::Max(base_op, base_op1) => vec![base_op, base_op1],
+            Operation::Min(base_op, base_op1) => vec![base_op, base_op1],
+            Operation::Lt(base_op, base_op1) => vec![base_op, base_op1],
+            Operation::Leq(base_op, base_op1) => vec![base_op, base_op1],
+            Operation::ScaleAdd(base_op, base_op1, _base_op2) => vec![base_op, base_op1],
+            _ => panic!("Operation not supported in accumulator"),
+        };
+
+        let dequeue_from_inputs = increment_inputs.iter().map(|i| {
+            match i {
+                BaseOp::Variable(i, _value_type) => *i,
+                BaseOp::Constant(_value) => todo!(),
+            }
+        }).collect::<HashSet<usize>>();
+
+        let hw_config = pcu::HwConfig {
+            stage_configs: vec![
+                stage::StageHwConfig {
+                    supported_ops: HashSet::from([StageHwOp::ACCUMULATE_BIG_TILE(op)])
+                }],
+            tile_size: self.tile_size,
+            num_register_sets: accum.fold.n_inputs,
+            num_vector_input_ports: accum.fold.n_inputs,
+            num_vector_outputs: accum.fold.n_outputs,
+        };
+
+        let rt_config = pcu::RtConfig {
+            stage_configs: vec![StageRtConfig (
+                StageRtOp::ACCUMULATE_BIG_TILE {
+                    op: op,
+                    input_in: 0,
+                    input_partial_sum: 1,
+                    output_partial_sum: 0,
+                    sum: 1,
+                    rank: accum.rank,
+                    id: accum.get_id(),
+                },
+            )],
+            dequeue_from_inputs: dequeue_from_inputs,
+            enqueue_to_outputs: HashSet::from([0, 1]),
+            debug_id: accum.get_id(),
+        };
+        self.pcu_instructions.push(
+            PCUInstruction::new(
+                hw_config.clone(),
+                rt_config.clone(),
+                accum.get_inputs().clone(),
+                accum.get_outputs().clone()
+            )
+        );
+        Box::new(())
     }
         
     fn visit_bufferize(&mut self, node: &Bufferize) -> Box<dyn Any> {
@@ -816,6 +873,8 @@ impl NodeVisitor for Lowered {
     fn visit_zip(&mut self, _: &Zip) -> Box<dyn Any> { panic!(      "Zip nodes should not be present in the graph. The pass eliminate_zip_nodes should have removed them.");}
 
     fn visit_broadcast(&mut self, node: &Broadcast) -> Box<dyn Any> {
+        println!("Visit broadcast {:?}", node);
+        
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig{ supported_ops: HashSet::from([StageHwOp::BROADCAST])}],
             tile_size: self.tile_size,
@@ -891,6 +950,9 @@ impl<'a> Lowered {
         nodes: &Vec<Box<dyn Node>>, 
         tile_size: usize) -> 
         (pcu::HwConfig, InstructionTable, HashMap<EdgeID, (InstructionIdx, PortIdx)>, HashMap<PortIdx, EdgeID>) {
+
+        println!("Hop lower: {:?}", nodes);
+
         let all_inputs = nodes.iter().flat_map(|n| n.get_inputs()).collect::<Vec<_>>();
         let all_outputs = nodes.iter().flat_map(|n| n.get_outputs()).collect::<Vec<_>>();
 

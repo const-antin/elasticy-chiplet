@@ -29,7 +29,7 @@ pub const PMU_DATA_OUTPUT_PORTS: usize = 3;
 // Number of tiles each page can store
 pub const FRAME_SIZE: usize = 8;
 // Number of pages in each PMU
-pub const FRAME_COUNT: usize = 64; 
+pub const FRAME_COUNT: usize = 256; 
 // Total size of memory
 pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT; 
 

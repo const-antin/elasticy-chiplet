@@ -53,7 +53,7 @@ pub mod utils {
             o
         }
 
-        pub fn new_output_from_tensor(&mut self, data: ArrayD<f32>) -> ChannelID {
+        pub fn new_output_from_tensor(&mut self, data: ArrayD<Scalar>) -> ChannelID {
             let o = ChannelID::new();
             let n = AddressWriter::new_with_data(vec![o], o, data);
             self.nodes.push(Box::new(n));

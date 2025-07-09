@@ -27,6 +27,7 @@ pub enum ALUOp {
 pub enum StageHwOp {
     MAP(ALUOp),
     ACCUMULATE(ALUOp), 
+    ACCUMULATE_BIG_TILE(ALUOp),
     BROADCAST,
     CONCAT,
     ENUMERATE,
@@ -56,8 +57,9 @@ pub enum StageRtOp {
     },
     ACCUMULATE_BIG_TILE {
         op: ALUOp,
-        inputs: Vec<ALUInput>,
-        partial_sum: usize,
+        input_in: usize,
+        input_partial_sum: usize,
+        output_partial_sum: usize,
         sum: usize,
         rank: usize,
         id: usize
@@ -189,12 +191,7 @@ impl StageRtOp {
                         ALUInput::NEXT(idx) => Some(*idx),
                         ALUInput::CONSTANT(_) => None,
                     }).collect(),
-            StageRtOp::ACCUMULATE_BIG_TILE { inputs, .. } => inputs.iter().filter_map(|input| match input {
-                        ALUInput::PREV(idx) => Some(*idx),
-                        ALUInput::PREV_BELOW(idx) => Some(*idx),
-                        ALUInput::NEXT(idx) => Some(*idx),
-                        ALUInput::CONSTANT(_) => None,
-                    }).collect(),
+            StageRtOp::ACCUMULATE_BIG_TILE { input_in, input_partial_sum, .. } => vec![*input_in, *input_partial_sum],
             StageRtOp::ACCUMULATE { inputs, .. } => inputs.iter().filter_map(|input| match input {
                         ALUInput::PREV(idx) => Some(*idx),
                         ALUInput::PREV_BELOW(idx) => Some(*idx),
@@ -234,7 +231,7 @@ impl StageRtOp {
         match self {
             StageRtOp::MAP { output, .. } => vec![*output],
             StageRtOp::ACCUMULATE { output, .. } => vec![*output],
-            StageRtOp::ACCUMULATE_BIG_TILE { partial_sum, sum, .. } => vec![*partial_sum, *sum],
+            StageRtOp::ACCUMULATE_BIG_TILE { output_partial_sum, sum, .. } => vec![*output_partial_sum, *sum],
             StageRtOp::BROADCAST { outputs, .. } => outputs.clone(),
             StageRtOp::CONCAT { output, .. } => vec![*output],
             StageRtOp::ENUMERATE { outputs, .. } => outputs.clone(),

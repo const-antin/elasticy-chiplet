@@ -136,6 +136,7 @@ impl Tile {
 
     pub fn try_matmul(&self, other: &Tile) -> Result<Tile, ()> {
         if self.data[0].len() != other.data.len() {
+            println!("Tile sizes are not compatible: {:?} and {:?}", self.data, other.data);
             return Err(());
         }
 
@@ -151,14 +152,14 @@ impl Tile {
     }
 
     pub fn try_matmul_t(&self, other: &Tile) -> Result<Tile, ()> {
-        if self.data.len() != other.data[0].len() {
+        if self.data.len() != other.data.len() {
             println!("Tile sizes are not compatible: {:?} and {:?}", self.data, other.data);
             return Err(());
         }
 
         let mut result: Vec<Vec<Option<Scalar>>> = vec![vec![None; other.data.len()]; self.data[0].len()];
         for i in 0..self.data[0].len() {
-            for j in 0..other.data.len() {
+            for j in 0..other.data[0].len() {
                 for k in 0..self.data.len() {
                     match result[i][j] {
                         Some(scalar) => {

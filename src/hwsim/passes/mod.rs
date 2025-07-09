@@ -21,7 +21,7 @@ use push_concat::PushConcat;
 use hop_lower::Lowered;
 use rewrite_flatmap::RewriteFlatmap;
 use throughput_ilses::ThroughputIsles;
-use crate::{hwsim::{dot::graph_dot, graph::nodes::{AddressReader, AddressWriter, EdgeID, Node}}, test::tensor_to_step::tensor_to_step};
+use crate::{hwsim::{dot::graph_dot, graph::nodes::{AddressReader, AddressWriter, EdgeID, Node}}, test::tensor_to_step::{tensor_to_step, tiled_tensor_to_step}};
 
 use super::{hwlib::instruction_table::{InstructionIdx, PortIdx}, types::ChannelMessage};
 
@@ -109,11 +109,16 @@ pub fn run_all_passes<'a>(
     }).collect::<HashMap<_, _>>();
 
     let edge_annotations = edge_annotations.into_iter().map(|(k, v)| (k, v.join("\n"))).collect::<HashMap<_, _>>();
-
     if let Some(path) = dot_path {
         graph_dot::DotGenerator::write_dot_graph(&nodes, Some(&edge_annotations), &format!("{}/pass_{}.dot", path, passes.len() + 1), false);
     }
 
+
+    to_hardware_and_simulate(program_builder, nodes, tile_size)
+}
+ 
+
+pub fn to_hardware_and_simulate<'a>(mut program_builder: ProgramBuilder<'a>, nodes: Vec<Box<dyn Node>>, tile_size: usize) -> (ProgramBuilder<'a>, HashMap<EdgeID, (InstructionIdx, PortIdx)>, Vec<Sender<ChannelMessage>>, HashMap<EdgeID, Receiver<ChannelMessage>>) {
 
     // Export I/O elements 
     let (address_readers, nodes): (Vec<Box<dyn Node>>, Vec<Box<dyn Node>>) = nodes.into_iter().partition(|n| n.as_any().downcast_ref::<AddressReader>().is_some());
@@ -150,9 +155,9 @@ pub fn run_all_passes<'a>(
         for (port_idx, port) in address_reader.get_outputs().iter().enumerate() {
             let instruction_idx = input_stream_map.remove(port).unwrap();
 
-            let inner_data = tensor_to_step(
+            let inner_data = tiled_tensor_to_step(
                 address_reader.data.as_ref().unwrap().view(), 
-                format!("address_reader_{:?}", instruction_idx)
+                format!("address_reader_{:?}", instruction_idx),
             ).into_iter().enumerate().filter_map(|(idx, msg)| {
                 if idx % address_reader.get_outputs().len() == port_idx {
                     Some(msg)

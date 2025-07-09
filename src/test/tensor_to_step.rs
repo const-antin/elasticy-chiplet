@@ -3,7 +3,7 @@ use ndarray::ArrayViewD;
 use crate::hwsim::{scalar::Scalar, types::{ChannelMessage, Data, Tile}};
 
 // This reshapes a normal input into our tiles.
-fn reshape_tensor<T: Clone>(
+pub fn reshape_tensor<T: Clone>(
     array: ArrayViewD<T>,
     tile_size: usize,
 ) -> ArrayViewD<T> {
@@ -129,8 +129,8 @@ pub fn tiled_tensor_to_step(array: ArrayViewD<Scalar>, idx: String) -> Box<dyn I
     Box::new(with_progress)
 }
 
-pub fn tensor_to_step(array: ArrayViewD<Scalar>, idx: String) -> Box<dyn Iterator<Item = ChannelMessage>> {
-    let reshaped = reshape_tensor(array, 16);
+pub fn tensor_to_step(array: ArrayViewD<Scalar>, idx: String, tile_size: usize) -> Box<dyn Iterator<Item = ChannelMessage>> {
+    let reshaped = reshape_tensor(array, tile_size);
     tiled_tensor_to_step(reshaped, idx)
 }
 
