@@ -441,6 +441,10 @@ impl VPMU {
                 match storage_locations {
                     StorageLocations::OnChip(tar_coords, frame, loc_in_frame) => {
                         if tar_coords == self.coords { // data is stored in this ppmu
+                            if self.ppmu.memory.already_read_this_cycle {
+                                self.ppmu.buffers.load_queue.push_front((storage_locations, stop_token, deallocate));
+                                break;
+                            }
                             ret = true;
                             if let Ok(frame_ref) = self.ppmu.memory.frame_storage.get_frame(frame as usize) {
                                 if self.ppmu.transforms.fifo {
@@ -619,6 +623,7 @@ impl VPMU {
                                 } else { // frame not loaded yet
                                     panic!("Frame failed to load from pmu: {:?}", self.pmu_id);
                                 }
+                                self.ppmu.memory.already_read_this_cycle = true;
                                 route_message!(self, orig_coords, MessageType::SendData(orig_coords, data_send), self.p_channels.send_data, 1);
                             } else { // pass the request onwards
                                 route_message!(self, in_coords, d_in_data, self.p_channels.send_data_request, 1);
@@ -990,6 +995,8 @@ impl Context for VPMU {
         let mut clean_up_loops: i64 = 1000000000000000;
 
         while clean_up_loops > 0 {
+
+            self.ppmu.memory.already_read_this_cycle = false;
 
             clean_up_loops -= 1;
 

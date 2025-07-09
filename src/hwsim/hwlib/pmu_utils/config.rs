@@ -39,6 +39,6 @@ pub const TILE_SIZE: usize = TILE_N * TILE_N; // Number of scalars in a tile
 
 pub const PMU_TO_DRAM_BW: usize = TILE_SIZE * 4; // should be a multiple of FRAME_SIZE and TILE SIZE
 
-pub const USE_RAMULATOR: bool = true;
+pub const USE_RAMULATOR: bool = false;
 
 pub static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
