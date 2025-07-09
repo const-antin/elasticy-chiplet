@@ -1,19 +1,14 @@
 // CRITICAL TODOS: 
     // - repeat ref
     // - fifo works with repeats (just need repeat ref working)
-    // - expand off chip capabilites / accuracy 
     // - include prefetching with off chip
 
 // Expand ref instead of repeat ref??
 
-// TODO: Timing and pipelining of timing -> Double check when I increment self.time
-    // - this gets really complicated with thinking about sim speed vs real speed and bandwidths: should only send one tile per cycle anywhere, but often I'm sending whole frames (8 tiles)
-
-// TODO: Off chip memory with ramulator - make off chip more realistic
+// TODO: Timing and pipelining of timing 
+    // - should only send one tile per cycle everywhere, but often I'm sending whole frames (8 tiles)
 
 // TODO: intentionally back pressure on user determined level?
-
-// Make a simple version without dynamism but more accurate off-chip, compare results
 
 // TODO: Tiling
 //  - TODO: Store references instead of just Tiles
@@ -26,7 +21,7 @@
 // - I think data_requested_in_flight is more restrictive than necessary but if it's relaxed we have to be careful about the order in which data arrives
 // - Permute doesn't work, transpose does work, but neither with Gina's tiling. Might be that neither is ever necessary
 
-use std::{collections::HashMap, sync::atomic::AtomicUsize, vec};
+use std::{collections::{HashMap, HashSet}, sync::atomic::AtomicUsize, vec};
 use dam::{channel::{Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
 use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE};
 use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::{config::USE_RAMULATOR, enums::{Coordinates, LoadStoreBuffers, MemoryManager, PMUChannels, PMURepeatConfig, Request, RequestTracker, StoreState, TransformConfig, VPMUChannels}}}, types::{ChannelMessage, Data, Storage}};
@@ -49,6 +44,9 @@ pub struct PPMU {
     pub ramulator_store_addr_receiver: Option<Receiver<usize>>,
     pub ramulator_load_sender: Option<Sender<usize>>,
     pub ramulator_load_time_receiver: Option<Receiver<usize>>,
+    pub pending_ramulator_loads: HashMap<usize, (Storage, usize)>, // offset -> (data, stop_token)
+    pub ramulator_requests_sent: HashSet<usize>, // track which offsets have requests sent
+    pub pending_token: Option<(ChannelMessage, bool)>, // (token, deallocate_after_load)
 }
 
 #[context_macro]
@@ -150,6 +148,9 @@ impl VPMU {
             ramulator_store_addr_receiver,
             ramulator_load_sender,
             ramulator_load_time_receiver,
+            pending_ramulator_loads: HashMap::new(),
+            ramulator_requests_sent: HashSet::new(),
+            pending_token: None,
         };
         let mut num_neighbors = 4;
         if coords.x == 0 { num_neighbors -= 1; }
@@ -274,26 +275,33 @@ impl VPMU {
         self.ppmu.buffers.space_request_in_flight = true;
     }
 
+    fn try_off_chip_wait_for_address(&mut self) -> bool {
+        let mut ret = false;
+        if let Some(receiver) = &self.ppmu.ramulator_store_addr_receiver {
+            if self.data_available(receiver).is_ok_and(|x| x) {
+                if let Ok(addr) = receiver.dequeue(&self.time) {
+                    // Store mapping of address to data
+                    self.ppmu.memory.store_off_chip_address(addr.data as usize);
+                    self.store_state.data_idling_to_store = false;
+                    ret = true;
+                }
+            }
+        }
+        ret
+    }
+
     fn store_tile_off_chip(&mut self, vals: Storage) {
         if USE_RAMULATOR {
             if let Some(sender) = &self.ppmu.ramulator_store_sender {
                 // Send store request to Ramulator
                 route_message!(self, self.coords, sender, 1);
-                
-                // Wait for address from Ramulator -> this is blocking, eventually needs to be non-blocking
-                if let Some(receiver) = &self.ppmu.ramulator_store_addr_receiver {
-                    if let Ok(addr) = receiver.dequeue(&self.time) {
-                        // Store mapping of address to data
-                        self.ppmu.memory.store_off_chip(vals, addr.data as usize);
-                    }
-                }
+                self.ppmu.memory.store_off_chip(vals);
             }
         } else {
             // Use the length of off_chip_data as the next address
-            let addr = self.ppmu.memory.off_chip_data.len();
-            self.ppmu.memory.store_off_chip(vals, addr);
+            self.ppmu.memory.store_off_chip(vals);
+            self.store_state.data_idling_to_store = false;
          }
-        self.store_state.data_idling_to_store = false;
     }
 
     fn store_to_current_frame(&mut self, val: Storage) {
@@ -385,6 +393,44 @@ impl VPMU {
         ret
     }
 
+    fn try_process_ramulator_responses(&mut self) -> bool {
+        let mut ret = false;
+        // Check for any pending Ramulator responses
+        if let Some(receiver) = &self.ppmu.ramulator_load_time_receiver {
+            while self.data_available(receiver).is_ok_and(|x| x) {
+                if let Ok(_timing) = receiver.dequeue(&self.time) {
+                    // We got a response, but we need to match it to a pending request
+                    // Since responses come in order, take the first pending request
+                    if let Some((&offset, (_data, _stop_token))) = self.ppmu.pending_ramulator_loads.iter().next() {
+                        let offset = offset;
+                        let (data, stop_token) = self.ppmu.pending_ramulator_loads.remove(&offset).unwrap();
+                        self.ppmu.ramulator_requests_sent.remove(&offset);
+                        
+                        self.ppmu.buffers.data_out.push(data);
+                    
+                        if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
+                            let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
+                            if stop_token != diff {
+                                self.ppmu.buffers.data_out.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token;
+                            }
+                        }
+                        ret = true;
+                    }
+                }
+            }
+        }
+
+        // Check if we can process any pending tokens
+        if self.ppmu.pending_ramulator_loads.is_empty() {
+            if let Some((token, deallocate)) = self.ppmu.pending_token.take() {
+                // Recursively call to process the deferred token
+                self.queue_token_for_output(token, deallocate);
+                ret = true;
+            }
+        }
+        ret
+    }
+
     fn try_accumulate_data(&mut self) -> bool {
         // ACCUMULATE DATA TO SEND TO PCU
         let mut ret = false;
@@ -423,36 +469,47 @@ impl VPMU {
                     },
                     StorageLocations::OffChip(offset) => {
                         if USE_RAMULATOR {
-                           if let Some(sender) = &self.ppmu.ramulator_load_sender {
-                                // Send load request to Ramulator
-                                route_message!(self, self.ppmu.memory.off_chip_addresses[offset], sender, 1);
-                                
-                                // Wait for timing response from Ramulator -> this is currently blocking, eventually needs to be non-blocking
-                                if let Some(receiver) = &self.ppmu.ramulator_load_time_receiver {
-                                    if let Ok(_timing) = receiver.dequeue(&self.time) {
-                                        // Get data and adjust timing
-                                        // self.time.incr_cycles(timing.data as u64);
-                                        // Don't actually need to do anything here, the time is already incremented by the ramulator
-                                    }
+                            // Check if we've already sent the request for this offset
+                            if self.ppmu.pending_ramulator_loads.is_empty() && !self.ppmu.ramulator_requests_sent.contains(&offset) {
+                                if let Some(sender) = &self.ppmu.ramulator_load_sender {
+                                    // Send load request to Ramulator (non-blocking)
+                                    route_message!(self, self.ppmu.memory.off_chip_addresses[offset], sender, 1);
+                                    self.ppmu.ramulator_requests_sent.insert(offset);
+                                    
+                                    // Store the data and metadata for when response arrives
+                                    let data = self.ppmu.memory.off_chip_data[offset].clone();
+                                    self.ppmu.pending_ramulator_loads.insert(offset, (data, stop_token));
                                 }
+                            } else {
+                                self.ppmu.buffers.load_queue.push_front((storage_locations, stop_token, deallocate));
+                                break;
                             }
-                        }
-                        self.ppmu.buffers.data_out.push(self.ppmu.memory.off_chip_data[offset].clone());
-                        if self.ppmu.transforms.fifo {
-                            // No way to deallocate off chip because it's just an incrementing vector - todo someday
-                        } 
-                        
-                        if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
-                            let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
-                            if stop_token != diff {
-                                self.ppmu.buffers.data_out.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token; // update the stop token of the last element
+                        } else {
+                            self.ppmu.buffers.data_out.push(self.ppmu.memory.off_chip_data[offset].clone());
+                            if self.ppmu.transforms.fifo {
+                                // No way to deallocate off chip because it's just an incrementing vector - todo someday
+                            } 
+                            
+                            if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
+                                let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
+                                if stop_token != diff {
+                                    self.ppmu.buffers.data_out.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token; // update the stop token of the last element
+                                }
                             }
                         }
                     },
                     StorageLocations::End => {
                         // We have reached the end of the load queue, so we can stop
-                        self.ppmu.buffers.load_queue.pop_front();
-                        break;
+                        if self.ppmu.pending_ramulator_loads.is_empty() && self.ppmu.buffers.data_out.is_empty() {
+                            // All Ramulator requests completed, safe to end
+                            self.ppmu.buffers.load_queue.pop_front();
+                            break;
+                        } else {
+                            // Still have pending Ramulator requests, wait for them
+                            // Put the End back and break for now
+                            self.ppmu.buffers.load_queue.push_front((storage_locations, stop_token, deallocate));
+                            break;
+                        }
                     }
                 }
             } else { // When we have to permute the data, the order it's loaded matters
@@ -956,6 +1013,8 @@ impl Context for VPMU {
             };
             _did_work |= self.try_store_queued();
             _did_work |= self.try_manage_token();
+            _did_work |= self.try_off_chip_wait_for_address();
+            _did_work |= self.try_process_ramulator_responses();
             
             self.time.incr_cycles(1);
 

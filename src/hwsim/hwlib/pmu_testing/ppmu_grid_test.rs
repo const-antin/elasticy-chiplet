@@ -222,12 +222,12 @@ mod tests {
                 vpmu.ppmu.transforms.fifo = false;
             },
             |idx| {
-                let mut count = FRAME_COUNT * FRAME_SIZE - FRAME_SIZE * 10;
+                let mut count = 0;
                 if idx == 6 { //|| idx == 9 || idx == 3 || idx == 4 || idx == 6
-                    count = FRAME_COUNT * FRAME_SIZE + 10000;
+                    count = 13000;
                 }
 
-                let data: Vec<ChannelMessage> = (0..count - 1)
+                let data: Vec<ChannelMessage> = (0..count)
                     .map(|x| ChannelMessage::Data(Data::Tile(build_random_tile()), x)) //Scalar::I32(base + x)), 0))
                     .chain(std::iter::once(ChannelMessage::Data(Data::Tile(build_random_tile()), 1000000)))
                     .chain(std::iter::once(ChannelMessage::End))

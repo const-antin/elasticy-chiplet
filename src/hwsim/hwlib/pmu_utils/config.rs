@@ -10,13 +10,6 @@ pub struct HwConfig {
 // PMU Sizing
 pub const PMU_N: usize = 20;
 
-// Contains memory configuration values
-
-// Assumes everything is 32 bit (4 byte) addressable / each storage spot is in terms of 4 bytes 
-
-// many of the test cases work only for specific values, 
-// and are set up to pass if memory_size != 32 and FRAME_SIZE != 4
-
 // REASONABLE VALUES FOR REALITY
 // - pages could be 8192 bytes (2024 scalars)
 // - this means they would hold 8 frames of 16x16 tiles with scalars of size 4 bytes
@@ -31,9 +24,8 @@ pub const FRAME_COUNT: usize = 128;
 // Total size of memory
 pub const MEMORY_SIZE: usize = FRAME_SIZE * FRAME_COUNT; 
 
-// BFS depth set arbitrarily to 5
 // Should be tested with different values
-pub const BFS_DEPTH: usize = 3;
+pub const BFS_DEPTH: usize = 2;
 
 
 // TODO: figure out relationships between all of these bandwidths and sizes
@@ -46,8 +38,6 @@ pub const TILE_SIZE: usize = TILE_N * TILE_N; // Number of scalars in a tile
 // pub const PMU_TO_PCU_BW: usize = 1; // Should be a multiple of FRAME_SIZE
 
 pub const PMU_TO_DRAM_BW: usize = TILE_SIZE * 4; // should be a multiple of FRAME_SIZE and TILE SIZE
-
-
 
 pub const USE_RAMULATOR: bool = true;
 

@@ -254,12 +254,17 @@ impl MemoryManager {
         self.frame_storage.allocate()
     }
     
-    pub fn store_off_chip(&mut self, data: Storage, address: usize) {
+    pub fn store_off_chip(&mut self, data: Storage) {
         if self.off_chip_data.capacity() == 0 {
             self.off_chip_data = Vec::with_capacity(1_000_000);
-            self.off_chip_addresses = Vec::with_capacity(1_000_000);
         }
         self.off_chip_data.push(data);
+    }
+
+    pub fn store_off_chip_address(&mut self, address: usize) {
+        if self.off_chip_addresses.capacity() == 0 {
+            self.off_chip_addresses = Vec::with_capacity(1_000_000);
+        }
         self.off_chip_addresses.push(address);
     }
 }

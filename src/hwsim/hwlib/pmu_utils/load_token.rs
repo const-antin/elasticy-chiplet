@@ -23,7 +23,7 @@ impl VPMU {
         false
     }
 
-    fn queue_token_for_output(&mut self, token: ChannelMessage, deallocate_after_load: bool) {
+    pub fn queue_token_for_output(&mut self, token: ChannelMessage, deallocate_after_load: bool) {
         match token {
             ChannelMessage::Data(ref data, stop_token) => {
                 match data {
@@ -31,6 +31,14 @@ impl VPMU {
                         panic!("Received tile in VPMU::try_load, this should not happen, tiles should be sent to store");                                 
                     }
                     Data::Ref(reference) => {
+
+                        // Check if there are pending Ramulator requests
+                        if !self.ppmu.pending_ramulator_loads.is_empty() {
+                            // Store the token for later processing
+                            self.ppmu.pending_token = Some((token, deallocate_after_load));
+                            return;
+                        }
+
                         self.ppmu.buffers.load_queue = self.data.get(reference)
                             .unwrap()
                             .clone()
@@ -42,7 +50,13 @@ impl VPMU {
                     Data::Scalar(_) => panic!("Received scalar in VPMU::try_load, VPMU does not support scalars."),
                 }
             }
-            ChannelMessage::End => {self.saw_end_in_token_input();}
+            ChannelMessage::End => {
+                if !self.ppmu.pending_ramulator_loads.is_empty() || !self.ppmu.buffers.data_out.is_empty() {
+                    self.ppmu.pending_token = Some((token, deallocate_after_load));
+                } else {
+                    self.saw_end_in_token_input();
+                }
+            }
             ChannelMessage::Instruction(_) => {},
             ChannelMessage::StopSim => {},
         }
