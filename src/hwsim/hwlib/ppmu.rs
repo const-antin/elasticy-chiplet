@@ -1,367 +1,234 @@
-// TODO: Timing and pipelining of timing -> Double check when I increment self.time
+// CRITICAL TODOS: 
+    // - repeat ref
+    // - fifo works with repeats (just need repeat ref working)
+    // - include prefetching with off chip
 
-// TODO: Something about finding neighboring free space isn't working
+// Expand ref instead of repeat ref??
 
-// TODO: Off chip memory with ramulator
-// TODO: Off chip needs to be working
+// TODO: Timing and pipelining of timing 
+    // - should only send one tile per cycle everywhere, but often I'm sending whole frames (8 tiles)
 
-// TODO: Emit reference before instead of after if not permutting -> memory becomes a fifo
+// TODO: intentionally back pressure on user determined level?
 
 // TODO: Tiling
-// TODO: Store references instead of just Tiles
-// TODO: Permute tiles
-// TODO: Tranpose more than just individual tiles
-// TODO: Static vs dynamic dimension information can be given by Gina
-// TODO: move computations of dimensions and stuff out of the permute so it's not repeated every time
+//  - TODO: Store references instead of just Tiles
+//  - TODO: Static vs dynamic dimension information can be given by Gina
 
-// TODO: Prefetching from main memory: this is done in plasticine
-// TODO: Write through fifo memory: done in plasticine
+// TODO: Prefetching from main memory: this is done in plasticine, pandas, clearly area for huge performance boost
 
 // CONSIDERATIONS: 
-// - route through message passing always prioritizes up over sideways
-// - switching current chunking to tiling should be easy
-// - formal bound on size of most recent hash maps? 
-// - formal bound on size of vpmu data mapping
-    // - above two are only unbounded size things, but the way they're implemented neither should get too large
-// permute might want to work on a per input basis rather than per pmu
+// - Factor out or formal bound on size of hash maps and vectors? Hardware has to be able to store metadata
+// - I think data_requested_in_flight is more restrictive than necessary but if it's relaxed we have to be careful about the order in which data arrives
+// - Permute doesn't work, transpose does work, but neither with Gina's tiling. Might be that neither is ever necessary
 
-use std::{collections::{HashMap, HashSet, VecDeque}, sync::atomic::{AtomicUsize, Ordering}, vec};
-use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
-use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE, PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_N};
-use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::config::USE_RAMULATOR}, types::{ChannelMessage, Data, Storage}};
-use crate::hwsim::hwlib::pmu_utils::frame::FrameStorage;
+use std::{collections::{HashMap, HashSet}, sync::atomic::AtomicUsize, vec};
+use dam::{channel::{Receiver, Sender}, context::Context, dam_macros::context_macro, types::DAMType};
+use super::pmu_utils::config::{BFS_DEPTH, FRAME_SIZE};
+use crate::hwsim::{hwlib::{pmu::RtConfig, pmu_utils::{config::USE_RAMULATOR, enums::{Coordinates, LoadStoreBuffers, MemoryManager, PMUChannels, PMURepeatConfig, Request, RequestTracker, StoreState, TransformConfig, VPMUChannels}}}, types::{ChannelMessage, Data, Storage}};
 use crate::hwsim::hwlib::pmu_utils::permute::permuted_to_original_flat_index;
 
+use crate::hwsim::hwlib::pmu_utils::enums::{MessageType, StorageLocations};
+
 static PMU_REFERENCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
-static NUM_INPUTS: AtomicUsize = AtomicUsize::new(0);
+use crate::hwsim::hwlib::pmu_utils::config::NUM_INPUTS;
 
-#[derive(PartialEq, Debug, Clone)]
-pub enum MessageType {
-    Deallocate(usize, usize, usize), // (x, y, frame)
-    ChannelMessage, // Sends Data, Empty, or End
-    FreeSpaceRequest(usize, usize, usize, usize), // (orig_x, orig_y, time, bfs_depth)
-    FreeSpaceResponseNo(usize, usize, usize), // (orig_x, orig_y, time)
-    FreeSpaceResponseYes(usize, usize, usize, usize, usize, usize), // (orig_x, orig_y, time, free_x, free_y, free_frame)
-    Store(usize, usize, usize, Storage), // (x, y, frame, data)
-    RequestData(usize, usize, i32, usize, usize, usize, usize), // (tar_x, tar_y, frame, orig_x, orig_y, stop_token, rank)
-    SendData(usize, usize, Vec<Storage>), // (tar_x, tar_y, data)
-    Empty,
-}
-
-impl DAMType for MessageType {
-    fn dam_size(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-}
-
-impl Default for MessageType {
-    fn default() -> Self {
-        MessageType::Empty
-    }
-}
-
-// static INPUT_ELEMENT_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-// Ordering of neighbors
-
-// send_free_space_request (to): <(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)>
-
-// receive_free_space_request (from): <(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)>
-// send_free_space_response (to): <(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)>
-
-// receive_free_space_response (from): <(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)>
-pub struct PPMURtData {
-    pub frame_storage: FrameStorage,
-
-    pub send_data_to_pmu_to_store: Vec<Sender<MessageType>>,
-    pub receive_data_from_pmu_to_store: Vec<Receiver<MessageType>>,
-
-    pub send_data_to_pmu_to_load: Vec<Sender<MessageType>>,
-    pub receive_data_from_pmu_to_load: Vec<Receiver<MessageType>>,
-
-    pub send_data_request_to_pmu: Vec<Sender<MessageType>>,
-    pub receive_data_request_from_pmu: Vec<Receiver<MessageType>>,
-
-    pub receive_free_space_request: Vec<Receiver<MessageType>>,  
-    pub send_free_space_request: Vec<Sender<MessageType>>,  
-    pub receive_free_space_response: Vec<Receiver<MessageType>>,
-    pub send_free_space_response: Vec<Sender<MessageType>>, 
-    
-    // (request x, request y) -> time stamp
-    pub already_seen: [[usize; PMU_N]; PMU_N],
-
-    pub send_deallocation_request: Vec<Sender<MessageType>>,
-    pub receive_deallocation_request: Vec<Receiver<MessageType>>,
-
-    // queue of data to be loaded for asynch handling
-    pub load_queue: VecDeque<((usize, usize, i32), usize, usize)>, // ((x, y, frame), stoptoken, stop_token)
-    pub data_out: Vec<Storage>, // data to be sent out while loading
-    pub output_channel: usize, // index of the channel to send data out on
-    pub data_requested_in_flight: bool, // if data is currently requested
-
-    // This is to prevent stores from blocking
-    pub space_request_in_flight: bool, 
-    pub most_recent_time_seen: HashSet<(usize, usize, usize)>, // <(x, y, time)> // To know if we've seen a valid response, so deallocates still work
-    pub most_recent_count_seen: HashMap<(usize, usize, usize), usize>, // <(x, y, time) -> count> to know if we've gotten responses from all neighbors
-    pub read_in_data: Storage, // data that was dequeued from a pcu and associated stop token
-    pub read_in_data_from_pcu_index: usize, // which input was the pcu data read in from
-    pub data_idling_to_store: bool,
-
-    pub off_chip_data: Vec<Storage>, 
-
-    input_element_counter: usize, // number of elements seen
-
-    pub request_source_channel: HashMap<(usize, usize, usize), usize>, // (orig_x, orig_y, time) -> source_channel
-    
-    pub forwarded_request_count: HashMap<(usize, usize, usize), usize>, // (orig_x, orig_y, time) -> count of forwarded requests
-
-}
-
-#[derive(Default)]
-pub struct VPMURtConfig {
-    pub stop_token: usize,
-}
 
 pub struct PPMU {
-    pub x_id: usize, // x and y coordinates of the PPMU
-    pub y_id: usize,
-
-    pub rt_data: PPMURtData, 
-
-    pub ppmu_id: Option<usize>
-}
-
-pub struct VPMURtData {
-    pub data: HashMap<usize, Vec<(usize, usize, i32)>>, // index of input/output channel, Vec<(x, y, frame)>
-    pub data_input_from_pcu: Vec<Receiver<ChannelMessage>>,
-    pub token_output: Vec<Option<Sender<ChannelMessage>>>, 
-    pub token_input: Vec<Receiver<ChannelMessage>>, 
-    pub data_output_to_pcu: Vec<Sender<ChannelMessage>>,
-    pub storage_locations: Vec<Vec<(usize, usize, i32)>>, // live as they are being loaded in, not necessary but convenient
-    pub loc_in_frame: usize,
-    pub current_permute_index: usize, 
-
-    pub receive_config: Option<Receiver<RtConfig>>,
+    pub memory: MemoryManager,
+    request_tracker: RequestTracker,
+    pub transforms: TransformConfig,
+    pub stop_token: usize, 
+    pub buffers: LoadStoreBuffers,
+    // Ramulator channels
+    pub ramulator_store_sender: Option<Sender<Coordinates>>,
+    pub ramulator_store_addr_receiver: Option<Receiver<usize>>,
+    pub ramulator_load_sender: Option<Sender<usize>>,
+    pub ramulator_load_time_receiver: Option<Receiver<usize>>,
+    pub pending_ramulator_loads: HashMap<usize, (Storage, usize)>, // offset -> (data, stop_token)
+    pub ramulator_requests_sent: HashSet<usize>, // track which offsets have requests sent
+    pub pending_token: Option<(ChannelMessage, bool)>, // (token, deallocate_after_load)
 }
 
 #[context_macro]
 pub struct VPMU {
-    pub n: usize, 
-    pub m: usize,
-    pub x: usize, 
-    pub y: usize, 
+    pmu_id: Option<usize>,
+    grid_width: usize, 
+    grid_height: usize,
+    pub coords: Coordinates,    
+    p_channels: PMUChannels,
+    pub v_channels: VPMUChannels,
     pub ppmu: PPMU, 
-    pub rt_data: VPMURtData,
-    pub rt_config: VPMURtConfig, 
-    num_neighbors: usize,
-    pub orig_dims: Vec<Vec<usize>>,
-    pub permute: Vec<usize>,
-    pub transpose: bool,
-    highest_stoptoken: Vec<usize>,
+    pub data: HashMap<usize, Vec<StorageLocations>>,
+    num_neighbors: usize, // Ordering of neighbors is always left, right, up, down (skipping when at edge)
     pub total_num_read_channels: usize,
-
-    prev_frame_valid: Vec<bool>,
-    prev_frame: Vec<usize>,
-    prev_x: Vec<usize>,
-    prev_y: Vec<usize>,
-    prev_frame_num_stores: Vec<usize>,
-    store_to_dram: bool,
-    token_input_end: Vec<bool>,
+    token_emitted: Option<usize>, // records whether a token has been emitted
+    pub store_state: StoreState,
+    pub token_input_end: bool,
 }
 
+#[macro_export]
 macro_rules! route_message {
-    ($s:expr, $snd_data:expr, $channel:expr, $channel_time:expr, $incr_cycles:expr) => {
+    ($s:expr, $snd_data:expr, $channel:expr, $channel_time:expr) => {
         $channel.enqueue(&$s.time, 
-            ChannelElement {
+            dam::channel::ChannelElement {
                 time: $s.time.tick() + $channel_time as u64, 
                 data: $snd_data
             }
-        ).unwrap(); 
-        if $incr_cycles {
-            $s.time.incr_cycles(1);
-        }           
+        ).unwrap();
     };
-    ($s:expr, $target_x:expr, $target_y:expr, $snd_data:expr, $channel:expr, $channel_time:expr, $incr_cycles:expr) => {
-        let index = $s.find_next_index_when_targetting_x_y($target_x, $target_y);
-        route_message!($s, $snd_data, $channel[index], $channel_time, $incr_cycles);
+    ($s:expr, $target_coords:expr, $snd_data:expr, $channels:expr, $channel_time:expr) => {
+        if let Some(index) = $s.get_routing_index($target_coords) {
+            route_message!($s, $snd_data, $channels[index], $channel_time);
+        }
     };
 }
 
 impl VPMU {
+    fn get_routing_index(&self, target: Coordinates) -> Option<usize> {
+        self.coords.routing_index_to(target, self.grid_width, self.grid_height)
+    }
+
     pub fn new(
         // ppmu initialization stuff
-        send_data_to_pmu_to_store: Vec<Sender<MessageType>>,
-        receive_data_from_pmu_to_store: Vec<Receiver<MessageType>>,
-
-        send_data_to_pmu_to_load: Vec<Sender<MessageType>>,
-        receive_data_from_pmu_to_load: Vec<Receiver<MessageType>>,
-
-        send_data_request_to_pmu: Vec<Sender<MessageType>>,
-        receive_data_request_from_pmu: Vec<Receiver<MessageType>>,
-
+        send_data: Vec<Sender<MessageType>>,
+        receive_data: Vec<Receiver<MessageType>>,
+        send_data_request: Vec<Sender<MessageType>>,
+        receive_data_request: Vec<Receiver<MessageType>>,
         receive_free_space_request: Vec<Receiver<MessageType>>,
         send_free_space_response: Vec<Sender<MessageType>>,
         send_free_space_request: Vec<Sender<MessageType>>,
         receive_free_space_response: Vec<Receiver<MessageType>>,
-
         receive_deallocation_request: Vec<Receiver<MessageType>>,
         send_deallocation_request: Vec<Sender<MessageType>>,
         
         x_id: usize, y_id: usize, n: usize, m: usize,
     
         // vpmu initialization stuff
-        data_input_from_pcu: Vec<Receiver<ChannelMessage>>, 
-        token_output: Vec<Sender<ChannelMessage>>, 
-        token_input: Vec<Receiver<ChannelMessage>>, 
-        data_output_to_pcu: Vec<Sender<ChannelMessage>>,
-        rt_config: VPMURtConfig,
+        stop_token: usize,
         receive_config: Option<Receiver<RtConfig>>,
+        repeat_input: Option<Receiver<ChannelMessage>>,
+
+        ramulator_store_sender: Option<Sender<Coordinates>>,
+        ramulator_store_addr_receiver: Option<Receiver<usize>>,
+        ramulator_load_sender: Option<Sender<usize>>,
+        ramulator_load_time_receiver: Option<Receiver<usize>>,
     
         ) -> VPMU {
-        assert!(data_output_to_pcu.len() <= PMU_DATA_OUTPUT_PORTS);
-        assert!(data_input_from_pcu.len() <= PMU_DATA_INPUT_PORTS);
+        let coords = Coordinates::new(x_id, y_id);
 
-        let vpmu_rt_data = VPMURtData {
-            data: HashMap::new(),
-            storage_locations: vec![Vec::new(); PMU_DATA_INPUT_PORTS],
-            data_input_from_pcu,
-            token_output: token_output.into_iter().map(Some).collect(),
-            token_input,
-            data_output_to_pcu,
-            loc_in_frame: 0,
-            current_permute_index: 0,
-            receive_config,
+        let p_channels = PMUChannels {
+            send_data,
+            receive_data,
+            send_data_request, 
+            receive_data_request, 
+            send_free_space_request,
+            receive_free_space_request, 
+            send_free_space_response, 
+            receive_free_space_response, 
+            send_deallocation_request, 
+            receive_deallocation_request,
+        };
+
+        let v_channels = VPMUChannels {
+            data_input_from_pcu: None,
+            token_output: None,
+            token_input: None,
+            data_output_to_pcu: None,
+            receive_config, 
+            repeat_input,
         };
 
         let ppmu = PPMU {
-            ppmu_id: None,
-            rt_data: PPMURtData {
-                frame_storage: FrameStorage::new(),
-
-                send_data_to_pmu_to_load,
-                receive_data_from_pmu_to_load,
-
-                send_data_to_pmu_to_store,
-                receive_data_from_pmu_to_store,
-
-                send_data_request_to_pmu,
-                receive_data_request_from_pmu,
-
-                send_free_space_request,
-                receive_free_space_request,
-
-                send_free_space_response,
-                receive_free_space_response,
-
-                receive_deallocation_request, 
-                send_deallocation_request,
-
-                already_seen: [[0; PMU_N]; PMU_N], // <(x, y) -> time stamp>
-
-                load_queue: VecDeque::new(),
-                data_out: Vec::new(),
-                output_channel: 0,
-                data_requested_in_flight: false,
-
-                space_request_in_flight: false,
-                most_recent_time_seen: HashSet::new(),
-                most_recent_count_seen: HashMap::new(),
-                read_in_data: Storage::default(),
-                read_in_data_from_pcu_index: 0,
-                data_idling_to_store: false,
-
-                off_chip_data: Vec::new(),
-                input_element_counter: 0,
-
-                request_source_channel: HashMap::new(),
-                forwarded_request_count: HashMap::new(),
-                
-            },
-            x_id, 
-            y_id,
+            memory: MemoryManager::new(),
+            request_tracker: RequestTracker::new(n, m),
+            transforms: TransformConfig::new(),
+            stop_token,
+            buffers: LoadStoreBuffers::new(),
+            ramulator_store_sender,
+            ramulator_store_addr_receiver,
+            ramulator_load_sender,
+            ramulator_load_time_receiver,
+            pending_ramulator_loads: HashMap::new(),
+            ramulator_requests_sent: HashSet::new(),
+            pending_token: None,
         };
         let mut num_neighbors = 4;
-        if x_id == 0 {
-            num_neighbors -= 1;
-        }
-        if y_id == 0 {
-            num_neighbors -= 1;
-        }
-        if x_id == n - 1 {
-            num_neighbors -= 1;
-        }
-        if y_id == m - 1 {
-            num_neighbors -= 1;
-        }
+        if coords.x == 0 { num_neighbors -= 1; }
+        if coords.y == 0 { num_neighbors -= 1; }
+        if coords.x == n - 1 { num_neighbors -= 1; }
+        if coords.y == m - 1 { num_neighbors -= 1; }
 
         let vpmu = VPMU {
-            ppmu,
             context_info: Default::default(),
-            x: x_id, 
-            y: y_id,
-            n, 
-            m,
-            rt_data: vpmu_rt_data,
-            rt_config,
-            num_neighbors,
-            orig_dims: vec![Vec::new(); PMU_DATA_INPUT_PORTS],
-            permute: Vec::new(),
-            transpose: false,
-            highest_stoptoken: vec![0; PMU_DATA_INPUT_PORTS],
+            pmu_id: None,
+            ppmu,
+            coords: coords,
+            grid_width: n,
+            grid_height: m,
+            p_channels,
+            v_channels,
+            data: HashMap::new(),
+            num_neighbors,  
             total_num_read_channels: 27,
-
-            prev_frame_valid: vec![false; PMU_DATA_INPUT_PORTS],
-            prev_frame: vec![0; PMU_DATA_INPUT_PORTS],
-            prev_x: vec![x_id; PMU_DATA_INPUT_PORTS],
-            prev_y: vec![y_id; PMU_DATA_INPUT_PORTS],
-            prev_frame_num_stores: vec![0; PMU_DATA_INPUT_PORTS],
-
-            store_to_dram: false,
-
-            token_input_end: vec![false; 0],
+            store_state: StoreState::new(coords),
+            token_input_end: false,
+            token_emitted: None,
         };
 
         // attach senders and receivers of PPMU
-
-        vpmu.ppmu.rt_data.receive_data_from_pmu_to_load.iter().for_each(|r| r.attach_receiver(&vpmu)); 
-        vpmu.ppmu.rt_data.receive_data_request_from_pmu.iter().for_each(|r| r.attach_receiver(&vpmu));
-        vpmu.ppmu.rt_data.send_data_to_pmu_to_load.iter().for_each(|s| s.attach_sender(&vpmu)); 
-        vpmu.ppmu.rt_data.send_data_request_to_pmu.iter().for_each(|s| s.attach_sender(&vpmu));
-
-        vpmu.ppmu.rt_data.receive_data_from_pmu_to_store.iter().for_each(|r| r.attach_receiver(&vpmu)); 
-        vpmu.ppmu.rt_data.send_data_to_pmu_to_store.iter().for_each(|s| s.attach_sender(&vpmu)); 
-        
-        vpmu.ppmu.rt_data.receive_free_space_request.iter().for_each(|r| r.attach_receiver(&vpmu));
-        vpmu.ppmu.rt_data.send_free_space_response.iter().for_each(|s| s.attach_sender(&vpmu));
-        vpmu.ppmu.rt_data.send_free_space_request.iter().for_each(|r| r.attach_sender(&vpmu));
-        vpmu.ppmu.rt_data.receive_free_space_response.iter().for_each(|s| s.attach_receiver(&vpmu));
-
-        vpmu.ppmu.rt_data.receive_deallocation_request.iter().for_each(|r| r.attach_receiver(&vpmu)); 
-        vpmu.ppmu.rt_data.send_deallocation_request.iter().for_each(|s| s.attach_sender(&vpmu));
+        vpmu.p_channels.receive_data.iter().for_each(|r| r.attach_receiver(&vpmu)); 
+        vpmu.p_channels.receive_data_request.iter().for_each(|r| r.attach_receiver(&vpmu));
+        vpmu.p_channels.send_data.iter().for_each(|s| s.attach_sender(&vpmu)); 
+        vpmu.p_channels.send_data_request.iter().for_each(|s| s.attach_sender(&vpmu));
+        vpmu.p_channels.receive_free_space_request.iter().for_each(|r| r.attach_receiver(&vpmu));
+        vpmu.p_channels.send_free_space_response.iter().for_each(|s| s.attach_sender(&vpmu));
+        vpmu.p_channels.send_free_space_request.iter().for_each(|r| r.attach_sender(&vpmu));
+        vpmu.p_channels.receive_free_space_response.iter().for_each(|s| s.attach_receiver(&vpmu));
+        vpmu.p_channels.receive_deallocation_request.iter().for_each(|r| r.attach_receiver(&vpmu)); 
+        vpmu.p_channels.send_deallocation_request.iter().for_each(|s| s.attach_sender(&vpmu));
 
         // attach senders and receivers of VPMU
-        vpmu.rt_data.data_input_from_pcu.iter().for_each(|r| r.attach_receiver(&vpmu));
-        vpmu.rt_data.token_output.iter().for_each(|r| r.as_ref().unwrap().attach_sender(&vpmu));
-        vpmu.rt_data.token_input.iter().for_each(|r| r.attach_receiver(&vpmu));
-        vpmu.rt_data.data_output_to_pcu.iter().for_each(|s| s.attach_sender(&vpmu));
+        vpmu.v_channels.receive_config.as_ref().map(|r| r.attach_receiver(&vpmu));
+        vpmu.v_channels.repeat_input.as_ref().map(|r| r.attach_receiver(&vpmu));
+
+        // Attach Ramulator channels if present
+        if let Some(r) = &vpmu.ppmu.ramulator_store_addr_receiver {
+            r.attach_receiver(&vpmu);
+        }
+        if let Some(r) = &vpmu.ppmu.ramulator_load_time_receiver {
+            r.attach_receiver(&vpmu);
+        }
+        if let Some(s) = &vpmu.ppmu.ramulator_store_sender {
+            s.attach_sender(&vpmu);
+        }
+        if let Some(s) = &vpmu.ppmu.ramulator_load_sender {
+            s.attach_sender(&vpmu);
+        }
 
         vpmu
     }
 
     // VPMU outputs appropriate tokens when stops of large enough rank are seen
     // it also stores the locations of data to it's own memory
-    fn stop_encountered(&mut self, rank: usize, index: usize) {
-        if rank < self.rt_config.stop_token {return}
+    fn stop_encountered(&mut self, rank: usize) {
+        if rank < self.ppmu.stop_token {return}
 
-        // send out a token if the stop token >= pmu rank
-        let storage_id: usize = PMU_REFERENCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        route_message!(self, ChannelMessage::Data(Data::Ref(storage_id), rank - self.rt_config.stop_token), self.rt_data.token_output[index].as_ref().unwrap(), 1, true);
-        self.rt_data.data.insert(storage_id, self.rt_data.storage_locations[index].clone()); 
-        self.rt_data.storage_locations[index] = Vec::new();
+        self.ensure_token_exists(); 
+
+        if !self.ppmu.transforms.fifo {
+            route_message!(self, ChannelMessage::Data(Data::Ref(self.token_emitted.unwrap()), rank - self.ppmu.stop_token), self.v_channels.token_output.as_ref().unwrap(), 1);
+        }
+
+        if self.ppmu.transforms.fifo {
+            let storage_list = self.data.get_mut(&self.token_emitted.unwrap()).unwrap();
+            storage_list.push(StorageLocations::End);
+        }
+
+        self.token_emitted = None;       
     }
 
     // non-blocking check of DAM channels for data
-    fn data_available<T: DAMType>(&self, r: &Receiver<T>) -> Result<bool, ()> {
+    pub fn data_available<T: DAMType>(&self, r: &Receiver<T>) -> Result<bool, ()> {
         match r.peek() {
             dam::channel::PeekResult::Something(channel_element) => return Ok(channel_element.time <= self.time.tick()),
             dam::channel::PeekResult::Nothing(_) => return Ok(false),
@@ -369,183 +236,144 @@ impl VPMU {
         } 
     }
 
-    // find next index of ppmu given the x and y coordinates of the target
-    fn find_next_index_when_targetting_x_y(&self, x_tar: usize, y_tar: usize) -> usize {
-        let mut sub_factor = 0;
-        if self.x == 0 {
-            // missing index 0
-            sub_factor += 1;
-        }
-        if self.x == self.n - 1 {
-            // missing index 1
-            sub_factor += 1;
-        }
-
-        if self.x > x_tar {
-            return 0;
-        }
-        if self.x < x_tar && self.x == 0 {
-            return 0;
-        } else if self.x < x_tar && self.x > 0 {
-            return 1;
-        }
-
-        // if x is already on target
-        if self.y > y_tar {
-            return 2 - sub_factor;
-        }
-        if self.y < y_tar && self.y == 0 { // index 2 doesn't exist
-            return 2 - sub_factor;
-        } else if self.y < y_tar && self.y > 0 { // index 2 exists
-            return 3 - sub_factor;
-        }
-
-        return 0; // if I hit this the entire grid is 1x1 (i should never hit this)
-    }
-
-    fn queue_token_for_output(&mut self, token: ChannelMessage, i: usize) {
-        self.ppmu.rt_data.output_channel = i;
-        match token {
-            ChannelMessage::Data(ref data, stop_token) => {
-                        self.ppmu.rt_data.output_channel = i;
-                        match data {
-                            Data::Tile(_tile) => {
-                                panic!("Received tile in VPMU::try_load, this should not happen, tiles should be sent to store");                                 
-                            }
-                            Data::Ref(reference) => {
-                                self.ppmu.rt_data.load_queue = self.rt_data.data.get(reference)
-                                    .unwrap()
-                                    .clone()
-                                    .into_iter()
-                                    .map(|entry| (entry, stop_token, self.rt_config.stop_token))
-                                    .collect::<VecDeque<_>>();
-                                self.ppmu.rt_data.data_requested_in_flight = false;
-                            }
-                            Data::Scalar(_) => panic!("Received scalar in VPMU::try_load, VPMU does not support scalars."),
-                        }
-                    }
-            ChannelMessage::End => {
-                        self.token_input_end[i] = true;
-                        if self.token_input_end.iter().all(|x| *x) {
-                            // self.deallocate_all();   
-                            // println!("All tokens sent by pmu x: {}, y: {} at cycle: {}", self.x, self.y, self.time.tick().time());                 
-                            NUM_INPUTS.fetch_add(self.token_input_end.len(), Ordering::SeqCst);
-                            self.store_to_dram = false;
-                        }
-                        route_message!(self, ChannelMessage::End, self.rt_data.data_output_to_pcu[i], 1, true);
-                    }
-            ChannelMessage::Instruction(_) => {},
-            ChannelMessage::StopSim => {},
+    fn ensure_token_exists(&mut self) {
+        if self.token_emitted.is_none() {
+            self.token_emitted = Some(PMU_REFERENCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+            self.data.insert(self.token_emitted.unwrap(), Vec::new());
         }
     }
 
-    fn deallocate_all(&mut self) {
+    pub fn deallocate_all(&mut self) {
         // clear VPMU
-        for (_channel, vector) in self.rt_data.data.iter() {
-            for (x, y, frame) in vector.iter() {
-                if *frame == -1 { // deallocate from off chip
-                    if USE_RAMULATOR {
-                        // Add RAMULATOR-specific deallocation logic here
-                        panic!("Deallocate ramulator");
-                    } else { // simulating loading from off chip   
-                        self.ppmu.rt_data.off_chip_data.clear();
+        self.ppmu.memory.off_chip_data.clear();
+        for (_channel, vector) in self.data.iter() {
+            for storage_location in vector.iter() {
+                match storage_location {
+                    StorageLocations::OnChip(coords, frame, _loc_in_frame) => {
+                        if *coords == self.coords { // deallocate from on chip at this pmu
+                            let _ = self.ppmu.memory.frame_storage.deallocate(*frame as usize);
+                        } else { // send deallocate message
+                            route_message!(self, *coords, MessageType::Deallocate(*coords, *frame as usize), self.p_channels.send_deallocation_request, 1);
+                        }
                     }
-                } else if *x == self.x && *y == self.y { // deallocate from on chip at this pmu
-                    let _ = self.ppmu.rt_data.frame_storage.deallocate(*frame as usize);
-                } else { // send deallocate message
-                    route_message!(self, *x, *y, MessageType::Deallocate(*x, *y, *frame as usize), self.ppmu.rt_data.send_deallocation_request, 1, true);
+                    _ => {}
                 }
             }
         }
     }
 
-    fn request_free_space(&mut self, idx: usize) {
-        self.prev_frame_valid[idx] = false;
-        self.prev_frame_num_stores[idx] = 0;
+    fn request_free_space(&mut self) {
+        self.store_state.prev_frames.reset(self.coords);
 
         let t = self.time.tick().time() as usize;
-        self.ppmu.rt_data.already_seen[self.x][self.y] = t;
+        self.ppmu.request_tracker.already_seen.insert(self.coords, t);
 
-        for sender in &self.ppmu.rt_data.send_free_space_request {
-            route_message!(self, MessageType::FreeSpaceRequest(self.x, self.y, t, 1), sender, 1, false);
+        for sender in &self.p_channels.send_free_space_request {
+            route_message!(self, MessageType::FreeSpaceRequest(self.coords, t, 1), sender, 1);
         }
 
-        self.ppmu.rt_data.space_request_in_flight = true;
+        self.ppmu.buffers.space_request_in_flight = true;
     }
 
-    fn store_tile_off_chip(&mut self, vals: Storage, idx: usize) {
+    fn try_off_chip_wait_for_address(&mut self) -> bool {
+        let mut ret = false;
+        if let Some(receiver) = &self.ppmu.ramulator_store_addr_receiver {
+            if self.data_available(receiver).is_ok_and(|x| x) {
+                if let Ok(addr) = receiver.dequeue(&self.time) {
+                    // Store mapping of address to data
+                    self.ppmu.memory.store_off_chip_address(addr.data as usize);
+                    self.store_state.data_idling_to_store = false;
+                    ret = true;
+                }
+            }
+        }
+        ret
+    }
+
+    fn store_tile_off_chip(&mut self, vals: Storage) {
         if USE_RAMULATOR {
-            panic!("RAMULATOR path for off-chip store not implemented");
-        }
-
-        // Initialize vector with large capacity if empty
-        if self.ppmu.rt_data.off_chip_data.capacity() == 0 {
-            self.ppmu.rt_data.off_chip_data = Vec::with_capacity(1_000_000);
-        }
-        
-        // Record the current length as the batch start position
-        let batch_start = self.ppmu.rt_data.off_chip_data.len();
-        
-        self.rt_data.storage_locations[idx].push((batch_start, 0, -1));
-        
-        self.ppmu.rt_data.off_chip_data.push(vals);
-        
-        self.ppmu.rt_data.data_idling_to_store = false;
+            if let Some(sender) = &self.ppmu.ramulator_store_sender {
+                // Send store request to Ramulator
+                route_message!(self, self.coords, sender, 1);
+                self.ppmu.memory.store_off_chip(vals);
+            }
+        } else {
+            // Use the length of off_chip_data as the next address
+            self.ppmu.memory.store_off_chip(vals);
+            self.store_state.data_idling_to_store = false;
+         }
     }
 
-    fn store_to_current_frame(&mut self, val: Storage, idx: usize) {
-        self.prev_frame_num_stores[idx] += 1;
+    fn store_to_current_frame(&mut self, val: Storage) -> bool {
+        let mut ret = false;
+        self.store_state.prev_frames.num_stores += 1;
 
-        if self.prev_x[idx] == self.x && self.prev_y[idx] == self.y {
-            if let Ok(frame) = self.ppmu.rt_data.frame_storage.get_frame_mut(self.prev_frame[idx]) {
+        if self.coords == self.store_state.prev_frames.coords {
+            if self.ppmu.memory.already_written_this_cycle {
+                return false;
+            }
+            if let Ok(frame) = self.ppmu.memory.frame_storage.get_frame_mut(self.store_state.prev_frames.frame_id) {
                 if frame.num_stored < FRAME_SIZE {
                     let _ = frame.store(val);
+                    ret = true;
                 }
             }
         } else {
-            self.send_to_remote(val, idx);
+            self.send_to_remote(val);
+            ret = true;
         }
 
-        self.ppmu.rt_data.data_idling_to_store = false;
+        self.store_state.data_idling_to_store = false;
+        ret
     }
 
-    fn send_to_remote(&mut self, val: Storage, idx: usize) {
-        let x = self.prev_x[idx];
-        let y = self.prev_y[idx];
-        let frame = self.prev_frame[idx];
-        route_message!(self, x, y, MessageType::Store(x, y, frame, val), self.ppmu.rt_data.send_data_to_pmu_to_store, 1, true);
+    fn send_to_remote(&mut self, val: Storage) {
+        let coords = self.store_state.prev_frames.coords;
+        let frame = self.store_state.prev_frames.frame_id;
+        route_message!(self, coords, MessageType::Store(coords, frame, val), self.p_channels.send_data, 1);
     }
 
-    fn try_receive_data_to_load_from_pmu(&mut self) -> bool {
+    fn try_receive_data(&mut self) -> bool {
         // INCOMING DATA BEING LOADED
         let mut ret = false;
-        for r in self.ppmu.rt_data.receive_data_from_pmu_to_load.iter() {
+        for r in self.p_channels.receive_data.iter() {
             if self.data_available(r).is_ok_and(|x| x) {
+                if let dam::channel::PeekResult::Something(d_in) = r.peek() {
+                    match d_in.data {
+                        MessageType::Store(tar_coords, _f, _data) => {
+                            if tar_coords == self.coords && self.ppmu.memory.already_written_this_cycle {
+                                break;
+                            }
+                        }
+                        _ => {},
+                    }
+                }
                 if let Ok(d_in) = r.dequeue(&self.time) {
                     ret = true;
-                    let d_in_data = d_in.data;
-
-                    match d_in_data {
-                        MessageType::SendData(tar_x, tar_y, data) => {
-                            if tar_x == self.x && tar_y == self.y {
-                                self.ppmu.rt_data.data_requested_in_flight = false;
-                                if self.permute.len() == 0 && !self.transpose {
-                                    for d in data {
-                                        self.ppmu.rt_data.data_out.push(d);
-                                    }
-                                } else {
-                                    self.ppmu.rt_data.data_out.push(data[self.rt_data.loc_in_frame].clone());
-                                    // let loaded = data[self.rt_data.loc_in_frame].clone();
-                                    self.rt_data.current_permute_index += 1;
+                    match d_in.data {
+                        MessageType::SendData(tar_coords, data) => {
+                            if tar_coords == self.coords {
+                                self.ppmu.buffers.data_requested_in_flight = false;
+                                self.ppmu.buffers.data_out.push(data);
+                                if self.ppmu.transforms.permute.len() > 0 || self.ppmu.transforms.transpose {
+                                    self.ppmu.transforms.current_permute_index += 1;
                                 }   
                             } else {
                                 // Pass on the message to the appropriate pmu
-                                route_message!(self, tar_x, tar_y, MessageType::SendData(tar_x, tar_y, data), self.ppmu.rt_data.send_data_to_pmu_to_load, 1, false);
-                                continue;
+                                route_message!(self, tar_coords, MessageType::SendData(tar_coords, data), self.p_channels.send_data, 1);
+                            }
+                        },
+                        MessageType::Store(tar_coords, f, data) => {
+                            // if the store request is for this pmu
+                            if tar_coords == self.coords {
+                                let _ = self.ppmu.memory.frame_storage.store_data(f,  data);
+                                self.ppmu.memory.already_written_this_cycle = true;
+                            } else { // pass the store request onwards
+                                route_message!(self, tar_coords, MessageType::Store(tar_coords, f, data), self.p_channels.send_data, 1);
                             }
                         }
                         _ => {
-                            panic!("Received invalid message type in try_receive_data_to_load_from_pmu at PPMU: {:?}", self.ppmu.ppmu_id);
+                            panic!("Received invalid message type in try_receive_data at PPMU: {:?}", self.pmu_id);
                         }
                     }
                 }
@@ -558,17 +386,60 @@ impl VPMU {
         // ACTUALLY SEND DATA TO PCU
         let mut ret = false;
         
-        if !self.ppmu.rt_data.data_requested_in_flight && 
-           !self.ppmu.rt_data.data_out.is_empty() {
+        if !self.ppmu.buffers.data_requested_in_flight && 
+           !self.ppmu.buffers.data_out.is_empty() {
             ret = true;
             
-            // Send data in chunks of PMU_TO_PCU_BW
-            for stored_data in self.ppmu.rt_data.data_out.iter() {
-                    route_message!(self, ChannelMessage::Data(stored_data.data.clone(), stored_data.stop_token), 
-                                   self.rt_data.data_output_to_pcu[self.ppmu.rt_data.output_channel], 1, false);
+            // Send only the front element of data_out and remove it
+            if !self.ppmu.buffers.data_out.is_empty() {
+                let mut stored_data = self.ppmu.buffers.data_out.remove(0);
+                if stored_data.stop_token >= self.ppmu.stop_token && self.ppmu.transforms.repeat_config != PMURepeatConfig::NoRepeat { //  && self.ppmu.transforms.repeat_config != PMURepeatConfig::RepeatRef(_)
+                    if self.store_state.repeat_count == None {
+                        stored_data.stop_token += 1;
+                    } else {
+                        stored_data.stop_token = self.ppmu.stop_token
+                    }
                 }
-                
-            self.ppmu.rt_data.data_out.clear();
+                route_message!(self, ChannelMessage::Data(stored_data.data, stored_data.stop_token), self.v_channels.data_output_to_pcu.as_ref().unwrap(), 1);
+            }                
+        }
+        ret
+    }
+
+    fn try_process_ramulator_responses(&mut self) -> bool {
+        let mut ret = false;
+        // Check for any pending Ramulator responses
+        if let Some(receiver) = &self.ppmu.ramulator_load_time_receiver {
+            while self.data_available(receiver).is_ok_and(|x| x) {
+                if let Ok(_timing) = receiver.dequeue(&self.time) {
+                    // We got a response, but we need to match it to a pending request
+                    // Since responses come in order, take the first pending request
+                    if let Some((&offset, (_data, _stop_token))) = self.ppmu.pending_ramulator_loads.iter().next() {
+                        let offset = offset;
+                        let (data, stop_token) = self.ppmu.pending_ramulator_loads.remove(&offset).unwrap();
+                        self.ppmu.ramulator_requests_sent.remove(&offset);
+                        
+                        self.ppmu.buffers.data_out.push(data);
+                    
+                        if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
+                            let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
+                            if stop_token != diff {
+                                self.ppmu.buffers.data_out.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token;
+                            }
+                        }
+                        ret = true;
+                    }
+                }
+            }
+        }
+
+        // Check if we can process any pending tokens
+        if self.ppmu.pending_ramulator_loads.is_empty() {
+            if let Some((token, deallocate)) = self.ppmu.pending_token.take() {
+                // Recursively call to process the deferred token
+                self.queue_token_for_output(token, deallocate);
+                ret = true;
+            }
         }
         ret
     }
@@ -576,90 +447,136 @@ impl VPMU {
     fn try_accumulate_data(&mut self) -> bool {
         // ACCUMULATE DATA TO SEND TO PCU
         let mut ret = false;
-        while !self.ppmu.rt_data.data_requested_in_flight && 
-          !self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out.is_empty() {
-            ret = true;
-            if self.permute.len() == 0 && !self.transpose {
-                let ((tar_x, tar_y, frame), stop_token, rank) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
-                if frame == -1 {    
-                    if USE_RAMULATOR {
-                        panic!("Load ramulator");
-                    } else { // simulating loading from off chip   
-                        let mut data = self.ppmu.rt_data.off_chip_data[tar_x].clone();
-                        
-                        if data.stop_token >= rank {
-                            data.stop_token = stop_token + rank; // update the stop token of the last element
+        while !self.ppmu.buffers.data_requested_in_flight && 
+          !self.ppmu.buffers.load_queue.is_empty() && self.ppmu.buffers.data_out.is_empty() {
+            if self.ppmu.transforms.permute.len() == 0 && !self.ppmu.transforms.transpose {
+                let (storage_locations, stop_token, deallocate) = self.ppmu.buffers.load_queue.pop_front().unwrap();
+                match storage_locations {
+                    StorageLocations::OnChip(tar_coords, frame, loc_in_frame) => {
+                        if tar_coords == self.coords { // data is stored in this ppmu
+                            if self.ppmu.memory.already_read_this_cycle {
+                                self.ppmu.buffers.load_queue.push_front((storage_locations, stop_token, deallocate));
+                                break;
+                            }
+                            ret = true;
+                            if let Ok(frame_ref) = self.ppmu.memory.frame_storage.get_frame(frame as usize) {
+                                self.ppmu.buffers.data_out.push(frame_ref.retrieve(loc_in_frame).clone());
+                                if self.ppmu.transforms.fifo {
+                                    // Less than perfect deallocation, but it works for now
+                                    if loc_in_frame == frame_ref.num_stored - 1 && deallocate {
+                                        self.ppmu.memory.frame_storage.deallocate(frame as usize).unwrap();
+                                    }
+                                } 
+                                
+                                if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token && !self.ppmu.transforms.fifo {
+                                    let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
+                                    if stop_token != diff {
+                                        self.ppmu.buffers.data_out.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token; // update the stop token of the last element
+                                    }
+                                }
+                            }
+                        } else { // data needs to be retreived from elsewhere
+                            self.ppmu.buffers.data_requested_in_flight = true;
+                            route_message!(self, tar_coords, MessageType::RequestData(tar_coords, frame, self.coords, stop_token, loc_in_frame, deallocate), self.p_channels.send_data_request, 1);
                         }
-
-                        self.ppmu.rt_data.data_out.push(data); // loading from off chip
-                        // Might be a problem to figure out because of different bandwidths
-                        self.time.incr_cycles(1);
+                    },
+                    StorageLocations::OffChip(offset) => {
+                        if USE_RAMULATOR {
+                            // Check if we've already sent the request for this offset
+                            if self.ppmu.pending_ramulator_loads.is_empty() && !self.ppmu.ramulator_requests_sent.contains(&offset) {
+                                if let Some(sender) = &self.ppmu.ramulator_load_sender {
+                                    // Send load request to Ramulator (non-blocking)
+                                    route_message!(self, self.ppmu.memory.off_chip_addresses[offset], sender, 1);
+                                    self.ppmu.ramulator_requests_sent.insert(offset);
+                                    
+                                    // Store the data and metadata for when response arrives
+                                    let data = self.ppmu.memory.off_chip_data[offset].clone();
+                                    self.ppmu.pending_ramulator_loads.insert(offset, (data, stop_token));
+                                }
+                            } else {
+                                self.ppmu.buffers.load_queue.push_front((storage_locations, stop_token, deallocate));
+                                break;
+                            }
+                        } else {
+                            self.ppmu.buffers.data_out.push(self.ppmu.memory.off_chip_data[offset].clone());
+                            if self.ppmu.transforms.fifo {
+                                // No way to deallocate off chip because it's just an incrementing vector - todo someday
+                            } 
+                            
+                            if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
+                                let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
+                                if stop_token != diff {
+                                    self.ppmu.buffers.data_out.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token; // update the stop token of the last element
+                                }
+                            }
+                        }
+                    },
+                    StorageLocations::End => {
+                        // We have reached the end of the load queue, so we can stop
+                        if self.ppmu.pending_ramulator_loads.is_empty() && self.ppmu.buffers.data_out.is_empty() {
+                            // All Ramulator requests completed, safe to end
+                            self.ppmu.buffers.load_queue.pop_front();
+                            break;
+                        } else {
+                            // Still have pending Ramulator requests, wait for them
+                            // Put the End back and break for now
+                            self.ppmu.buffers.load_queue.push_front((storage_locations, stop_token, deallocate));
+                            break;
+                        }
                     }
-                } else if tar_x == self.x && tar_y == self.y { // data is stored in this ppmu
-                    if let Ok(frame_ref) = self.ppmu.rt_data.frame_storage.get_frame(frame as usize) {
-                        for s in frame_ref.retrieve_all() {
-                            self.ppmu.rt_data.data_out.push(s.clone());
-                        }
-                        
-                        if self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token >= rank {
-                            self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token = stop_token + rank; // update the stop token of the last element
-                        }
-                    }
-                } else { // data needs to be retreived from elsewhere
-                    self.ppmu.rt_data.data_requested_in_flight = true;
-                    route_message!(self, tar_x, tar_y, MessageType::RequestData(tar_x, tar_y, frame, self.x, self.y, stop_token, rank), self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
                 }
             } else { // When we have to permute the data, the order it's loaded matters
-                // panic!("Permute not yet implemented with tiles");
-                let channel_dims = &self.orig_dims[self.ppmu.rt_data.output_channel][0..self.orig_dims[self.ppmu.rt_data.output_channel].len() - 1];
-                let total_elems  = channel_dims.iter().product::<usize>();
-                if self.rt_data.current_permute_index >= total_elems {
+                if self.ppmu.transforms.current_permute_index >= self.ppmu.transforms.total_elems {
                     // If we have already permuted all the data, we can stop
-                    self.ppmu.rt_data.load_queue.pop_front();
+                    self.ppmu.buffers.load_queue.pop_front();
+                    self.ppmu.transforms.orig_dims = Vec::new();
+                    self.ppmu.transforms.total_elems = 0;
+                    self.ppmu.transforms.reversed_dims = Vec::new();
                     break;
-                }
-                // println!("Channel dims: {:?}, total_elems: {}, current_permute_index: {}", channel_dims, total_elems, self.rt_data.current_permute_index);
-
-                if self.transpose {
-                    self.permute = vec![1, 0];
-                }
-                let perm = &self.permute;
+                }                
+                let perm = &self.ppmu.transforms.permute;
                 
-                let reversed_dims: Vec<usize> = channel_dims.iter().rev().cloned().collect();
-
-                let perm_dims: Vec<usize> = perm.iter().map(|&d| reversed_dims[d]).collect();
-                // println!("Perm dims: {:?}", perm_dims);
+                let perm_dims: Vec<usize> = perm.iter().map(|&d| self.ppmu.transforms.reversed_dims[d]).collect();
 
                 // fetch the next value
-                let out_flat = self.rt_data.current_permute_index;
-                let orig_flat = permuted_to_original_flat_index(out_flat, &reversed_dims, perm);
-                // println!("out_flat: {}, reversed_dims: {:?}, perm: {:?}", out_flat, reversed_dims, perm);
-                self.rt_data.loc_in_frame = orig_flat % FRAME_SIZE;
+                let out_flat = self.ppmu.transforms.current_permute_index;
+                let orig_flat = permuted_to_original_flat_index(out_flat, &self.ppmu.transforms.reversed_dims, perm);
+                self.ppmu.transforms.loc_in_frame = orig_flat % FRAME_SIZE;
 
-                // println!("Before load queue access: {} {} {}", orig_flat, self.ppmu.rt_data.load_queue.len(), FRAME_SIZE);
-                let ((tx, ty, frame_id), stop_token, rank) = self.ppmu.rt_data.load_queue[orig_flat / FRAME_SIZE]; // todo: The StopToken behavior here is still broken.
-                let mut value = if frame_id == -1 {
-                    if USE_RAMULATOR {
-                        panic!("Hit using ramulator in permute");
-                    } else { // simulating off chip very simply
-                        let loaded = self.ppmu.rt_data.off_chip_data.get(tx + self.rt_data.loc_in_frame).unwrap().clone();
-                        loaded // loading from off chip
-                    }       
-                } else if tx == self.x && ty == self.y {
-                    let frame_ref = self.ppmu.rt_data.frame_storage.get_frame(frame_id as usize).unwrap();
-                    let loaded = frame_ref.retrieve(self.rt_data.loc_in_frame).clone();
-                    loaded
-                } else {
-                    // remote: fire off the request and return early
-                    self.ppmu.rt_data.data_requested_in_flight = true;
-                    route_message!(self, tx, ty, MessageType::RequestData(tx, ty, frame_id, self.x, self.y, stop_token, rank), self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
-                    break;
+                let (storage_locations, stop_token, deallocate) = &self.ppmu.buffers.load_queue[orig_flat / FRAME_SIZE]; // todo: The StopToken behavior here is still broken.
+                let mut value = match storage_locations {
+                    StorageLocations::OnChip(tar_coords, frame, _loc_in_frame) => {
+                        if *tar_coords == self.coords { // data is stored in this ppmu
+                            ret = true;
+                            let frame_ref = self.ppmu.memory.frame_storage.get_frame(*frame as usize).unwrap();
+                            let mut loaded = frame_ref.retrieve(self.ppmu.transforms.loc_in_frame).clone();
+                            loaded.stop_token = loaded.stop_token + stop_token;
+                            loaded
+                        } else { // data needs to be retreived from elsewhere
+                            self.ppmu.buffers.data_requested_in_flight = true;
+                            route_message!(self, *tar_coords, MessageType::RequestData(*tar_coords, *frame, self.coords, *stop_token, self.ppmu.transforms.loc_in_frame, *deallocate), self.p_channels.send_data_request, 1);
+                            break;
+                        }
+                    },
+                    StorageLocations::OffChip(offset) => {
+                        if USE_RAMULATOR {
+                            panic!("Load ramulator");
+                        } else { // simulating loading from off chip   
+                            let loaded = self.ppmu.memory.off_chip_data.get(offset + self.ppmu.transforms.loc_in_frame).unwrap().clone();
+                            loaded // loading from off chip
+                        }
+                    },
+                    StorageLocations::End => {
+                        // We have reached the end of the load queue, so we can stop
+                        self.ppmu.buffers.load_queue.pop_front();
+                        break;
+                    }
                 };
 
                 // Update the stop token of value to match the permutted or tranposed dimensions
-                let mut stop_token = self.highest_stoptoken[self.ppmu.rt_data.output_channel];
-                let curr_idx = self.rt_data.current_permute_index + 1;
-                for i in 0..channel_dims.len() {
+                let mut stop_token = self.ppmu.transforms.highest_stoptoken;
+                let curr_idx = self.ppmu.transforms.current_permute_index + 1;
+                for i in 0..self.ppmu.transforms.reversed_dims.len() {
                     let prod: usize = perm_dims[i..perm_dims.len()].iter().product();
                     if curr_idx % prod != 0 {
                         stop_token -= 1; // stop tokens are 1-indexed
@@ -668,14 +585,13 @@ impl VPMU {
                     }
                 }
 
-                // println!("Stop token is now: {}", stop_token);
                 value.stop_token = stop_token;
 
                 // emit the real data
-                self.ppmu.rt_data.data_out.push(value);
+                self.ppmu.buffers.data_out.push(value);
 
                 // advance to the next element
-                self.rt_data.current_permute_index += 1;
+                self.ppmu.transforms.current_permute_index += 1;
             }
             
         }
@@ -685,31 +601,46 @@ impl VPMU {
     fn try_load_request_from_pmu(&mut self) -> bool {
         // INCOMING LOAD REQUEST FROM PMU
         let mut ret = false;
-        for r in self.ppmu.rt_data.receive_data_request_from_pmu.iter() {                
+        for r in self.p_channels.receive_data_request.iter() {                
             if self.data_available(r).is_ok_and(|x| x) {
+                if let dam::channel::PeekResult::Something(d_in) = r.peek() {
+                    match d_in.data {
+                        MessageType::RequestData(in_coords, _f, _orig_coords, _stop_token, _location_in_frame, _deallocate) => {
+                            if in_coords == self.coords && self.ppmu.memory.already_read_this_cycle {
+                                break;
+                            }
+                        }
+                        _ => {},
+                    }
+                }
                 ret = true;
                 if let Ok(d_in) = r.dequeue(&self.time) {
                     let d_in_data = d_in.data;
                     match d_in_data {
-                        MessageType::RequestData(x_in, y_in, f, x_orig, y_orig, stop_token, rank) => {
-                            let mut data_send = Vec::new();
-                            // if the request is for this pmu
-                            if x_in == self.x && y_in == self.y {
+                        MessageType::RequestData(in_coords, f, orig_coords, stop_token, location_in_frame, deallocate) => {
+                            let mut data_send;
+                            if in_coords == self.coords {
                                 // if the frame is already loaded
-                                if let Ok(frame_ref) = self.ppmu.rt_data.frame_storage.get_frame(f as usize) {
-                                    data_send.extend(frame_ref.retrieve_all().iter().cloned());
+                                if let Ok(frame_ref) = self.ppmu.memory.frame_storage.get_frame(f as usize) {
+                                    data_send = frame_ref.retrieve(location_in_frame).clone();
+                                    if location_in_frame == frame_ref.num_stored - 1 && deallocate {
+                                        // Less than perfect deallocation, but it works for now
+                                        self.ppmu.memory.frame_storage.deallocate(f as usize).unwrap();
+                                    }
 
-                                    if data_send.last_mut().is_some() {
-                                        if data_send.last_mut().unwrap().stop_token >= rank {
-                                            data_send.last_mut().unwrap().stop_token = stop_token + rank; // update the stop token of the last element
+                                    if data_send.stop_token >= self.ppmu.stop_token {
+                                        let diff = data_send.stop_token - self.ppmu.stop_token;
+                                        if stop_token != diff {
+                                            data_send.stop_token = stop_token + self.ppmu.stop_token; // update the stop token of the last element
                                         }
                                     }
                                 } else { // frame not loaded yet
-                                    panic!("Frame failed to load in pmu: {:?}", self.ppmu.ppmu_id);
+                                    panic!("Frame failed to load from pmu: {:?}", self.pmu_id);
                                 }
-                                route_message!(self, x_orig, y_orig, MessageType::SendData(x_orig, y_orig, data_send), self.ppmu.rt_data.send_data_to_pmu_to_load, 1, false);
+                                self.ppmu.memory.already_read_this_cycle = true;
+                                route_message!(self, orig_coords, MessageType::SendData(orig_coords, data_send), self.p_channels.send_data, 1);
                             } else { // pass the request onwards
-                                route_message!(self, x_in, y_in, d_in_data, self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
+                                route_message!(self, in_coords, d_in_data, self.p_channels.send_data_request, 1);
                             }
                         }
                         _ => panic!("Invalid load request message type"),
@@ -720,46 +651,21 @@ impl VPMU {
         ret
     }
 
-    fn try_receive_data_from_pmu_to_store(&mut self) -> bool {
-        // INCOMING STORE REQUEST
-        let mut ret = false;
-        for r in self.ppmu.rt_data.receive_data_from_pmu_to_store.iter() {
-            if self.data_available(r).is_ok_and(|x| x) {
-                ret = true;
-                if let Ok(d_in) = r.dequeue(&self.time) {
-                    let d_in_data = d_in.data;
-                    match d_in_data {
-                        MessageType::Store(tar_x, tar_y, f, data) => {
-                            // if the store request is for this pmu
-                            if tar_x == self.x && tar_y == self.y {
-                                let _ = self.ppmu.rt_data.frame_storage.store_data(f,  data);
-                            } else { // pass the store request onwards
-                                route_message!(self, tar_x, tar_y, MessageType::Store(tar_x, tar_y, f, data), self.ppmu.rt_data.send_data_to_pmu_to_store, 1, true);
-                            }
-                        }
-                        _ => panic!("Invalid store message type"),
-                    }
-                }
-            }
-        }
-        ret
-    }
-
     fn try_deallocate(&mut self) -> bool {
         // INCOMING DEALLOCATE REQUEST
         let mut ret = false;
-        for r in self.ppmu.rt_data.receive_deallocation_request.iter() {
+        for r in self.p_channels.receive_deallocation_request.iter() {
             if self.data_available(r).is_ok_and(|x| x) {
                 ret = true;
                 if let Ok(d_in) = r.dequeue(&self.time) {
                     let d_in_data = d_in.data;
                     match d_in_data {
-                        MessageType::Deallocate(x_in, y_in, f) => {
+                        MessageType::Deallocate(coords_in, f) => {
                             // deallocate frame in this pmu
-                            if x_in == self.x && y_in == self.y {
-                                let _ = self.ppmu.rt_data.frame_storage.deallocate(f as usize);
+                            if coords_in == self.coords {
+                                let _ = self.ppmu.memory.frame_storage.deallocate(f as usize);
                             } else { // pass the deallocate request onwards
-                                route_message!(self, x_in, y_in, MessageType::Deallocate(x_in, y_in, f as usize), self.ppmu.rt_data.send_deallocation_request, 1, false);
+                                route_message!(self, coords_in, MessageType::Deallocate(coords_in, f as usize), self.p_channels.send_deallocation_request, 1);
                             }
                         }
                         _ => panic!("Invalid deallocation message type"),
@@ -773,54 +679,50 @@ impl VPMU {
     fn try_free_space_response(&mut self) -> bool {
         // FREE SPACE RESPONSE
         let mut ret = false;
-        for (i, r) in self.ppmu.rt_data.receive_free_space_response.iter().enumerate() {
-            if self.data_available(r).is_ok_and(|x| x) {
+        for i in 0..self.p_channels.receive_free_space_response.len() {
+            if self.data_available(&self.p_channels.receive_free_space_response[i]).is_ok_and(|x| x) {
                 ret = true;
-                let r1 = r.dequeue(&self.time).unwrap().data;
+                let r1 = self.p_channels.receive_free_space_response[i].dequeue(&self.time).unwrap().data;
 
                 match r1 {
-                    MessageType::FreeSpaceResponseNo(orig_x, orig_y, time) => {
+                    MessageType::FreeSpaceResponseNo(orig_coords, time) => {
 
-                        self.ppmu.rt_data.most_recent_count_seen.entry((orig_x, orig_y, time as usize)).and_modify(|e| *e += 1).or_insert(1);
-                        let count = *self.ppmu.rt_data.most_recent_count_seen.get(&(orig_x, orig_y, time as usize)).unwrap();
+                        let req = Request::new(orig_coords, time as usize);
+                        self.ppmu.request_tracker.most_recent_count_seen.entry(req).and_modify(|e| *e += 1).or_insert(1);
+                        let count = *self.ppmu.request_tracker.most_recent_count_seen.get(&req).unwrap();
 
-                        if orig_x == self.x && orig_y == self.y && count == self.num_neighbors &&
-                            !self.ppmu.rt_data.most_recent_time_seen.contains(&(orig_x, orig_y, time as usize)) {
-                            println!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH {BFS_DEPTH} AT PMU {}, {} **************", self.x, self.y);
-                            self.store_to_dram = true;     
-                            self.ppmu.rt_data.space_request_in_flight = false;  
-                        } else if count == self.num_neighbors - 1 && !self.ppmu.rt_data.most_recent_time_seen.contains(&(orig_x, orig_y, time as usize)) {
-                            route_message!(self, orig_x, orig_y, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), self.ppmu.rt_data.send_free_space_response, 1, false);
+                        if orig_coords == self.coords && count == self.num_neighbors &&
+                            !self.ppmu.request_tracker.most_recent_time_seen.contains(&req) {
+                            println!("************* OUT OF ON-CHIP MEMORY WITHIN DEPTH {BFS_DEPTH} AT PMU {} **************", self.coords);
+                            self.ppmu.memory.store_to_dram = true;     
+                            self.ppmu.buffers.space_request_in_flight = false;  
+                        } else if count == self.num_neighbors - 1 && !self.ppmu.request_tracker.most_recent_time_seen.contains(&req) {
+                            route_message!(self, orig_coords, MessageType::FreeSpaceResponseNo(orig_coords, time), self.p_channels.send_free_space_response, 1);
                         }
                     }
-                    MessageType::FreeSpaceResponseYes(orig_x, orig_y, time, free_x, free_y, free_frame) => {
-                        self.ppmu.rt_data.most_recent_count_seen.entry((orig_x, orig_y, time as usize)).and_modify(|e| *e += 1).or_insert(1);
+                    MessageType::FreeSpaceResponseYes(orig_coords, time, free_coords, free_frame) => {
+                        let req = Request::new(orig_coords, time as usize);
+                        self.ppmu.request_tracker.most_recent_count_seen.entry(req).and_modify(|e| *e += 1).or_insert(1);
 
                         // No free space has been found yet
-                        if !self.ppmu.rt_data.most_recent_time_seen.contains(&(orig_x, orig_y, time as usize)) {
-                            self.ppmu.rt_data.most_recent_time_seen.insert((orig_x, orig_y, time as usize));
+                        if !self.ppmu.request_tracker.most_recent_time_seen.contains(&req) {
+                            self.ppmu.request_tracker.most_recent_time_seen.insert(req);
                             // At the origin of the request? Update prev x, y, frame
-                            if orig_x == self.x && orig_y == self.y {
-                                let i = self.ppmu.rt_data.read_in_data_from_pcu_index;
-                                self.prev_x[i] = free_x;
-                                self.prev_y[i] = free_y;
-                                self.prev_frame_valid[i] = true;
-                                self.prev_frame[i] = free_frame;
-                                self.prev_frame_num_stores[i] = 0;
-                                self.rt_data.storage_locations[i].push((self.prev_x[i], self.prev_y[i], self.prev_frame[i] as i32));
-                                self.ppmu.rt_data.space_request_in_flight = false;
+                            if orig_coords == self.coords {
+                                self.store_state.prev_frames.set(free_coords, true, free_frame, 0);
+                                self.ppmu.buffers.space_request_in_flight = false;
                             } else { // Otherwise pass on the free values in correct direction
-                                route_message!(self, orig_x, orig_y, r1, self.ppmu.rt_data.send_free_space_response, 1, false);
+                                route_message!(self, orig_coords, r1, self.p_channels.send_free_space_response, 1);
                             }
                         } else { // free space has already been found
-                            route_message!(self, MessageType::Deallocate(free_x, free_y, free_frame), self.ppmu.rt_data.send_deallocation_request[i], 1, false);
+                            route_message!(self, MessageType::Deallocate(free_coords, free_frame), self.p_channels.send_deallocation_request[i], 1);
                         }
     
                         // check if we've recevied all the responses we should receive
-                        if *self.ppmu.rt_data.most_recent_count_seen.get(&(orig_x, orig_y, time as usize)).unwrap() == self.num_neighbors {
-                            self.ppmu.rt_data.most_recent_time_seen.remove(&(orig_x, orig_y, time as usize));
-                            self.ppmu.rt_data.most_recent_count_seen.remove(&(orig_x, orig_y, time as usize));
-                            self.ppmu.rt_data.space_request_in_flight = false;
+                        if *self.ppmu.request_tracker.most_recent_count_seen.get(&req).unwrap() == self.num_neighbors {
+                            self.ppmu.request_tracker.most_recent_time_seen.remove(&req);
+                            self.ppmu.request_tracker.most_recent_count_seen.remove(&req);
+                            self.ppmu.buffers.space_request_in_flight = false;
                         }
                     }
                     _ => panic!("Invalid free space response message type"),
@@ -833,52 +735,53 @@ impl VPMU {
     fn try_free_space_request(&mut self) -> bool {
         // INCOMING REQUEST FOR SPACE
         let mut ret = false;
-        for (i, r) in self.ppmu.rt_data.receive_free_space_request.iter().enumerate() {
+        for (i, r) in self.p_channels.receive_free_space_request.iter().enumerate() {
             if self.data_available(r).is_ok_and(|x| x) {                
                 if let Ok(d_in) = r.dequeue(&self.time) {
                     ret = true;
                     let d_in = d_in.data;
 
                     match d_in {
-                        MessageType::FreeSpaceRequest(orig_x, orig_y, time, bfs_depth) => {
-                            self.ppmu.rt_data.request_source_channel.insert((orig_x, orig_y, time), i);
+                        MessageType::FreeSpaceRequest(orig_coords, time, bfs_depth) => {
+                            let req = Request::new(orig_coords, time as usize);
+                            self.ppmu.request_tracker.request_source_channel.insert(req, i);
 
                             // If the request has already been seen here
                             // Check each condition that could cause a "No" response
-                            if orig_x == self.x && orig_y == self.y || self.ppmu.rt_data.already_seen[orig_x][orig_y] == time || bfs_depth > BFS_DEPTH {
-                                route_message!(self, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), self.ppmu.rt_data.send_free_space_response[i], 1, false);
+                            if orig_coords == self.coords || self.ppmu.request_tracker.already_seen.get(&orig_coords).copied().unwrap_or(0) == time || bfs_depth > BFS_DEPTH {
+                                route_message!(self, MessageType::FreeSpaceResponseNo(orig_coords, time), self.p_channels.send_free_space_response[i], 1);
                                 continue;
                             }                
 
-                            self.ppmu.rt_data.already_seen[orig_x][orig_y] = time;
+                            self.ppmu.request_tracker.already_seen.insert(orig_coords, time);
 
                             // Check for free space
-                            let prev_frame_wrapped = self.ppmu.rt_data.frame_storage.allocate();
+                            let prev_frame_wrapped = self.ppmu.memory.allocate_frame();
                             if let Some(f) = prev_frame_wrapped {
-                                route_message!(self, MessageType::FreeSpaceResponseYes(orig_x, orig_y, time, self.x, self.y, f), self.ppmu.rt_data.send_free_space_response[i], 1, false);
+                                route_message!(self, MessageType::FreeSpaceResponseYes(orig_coords, time, self.coords, f), self.p_channels.send_free_space_response[i], 1);
                             } else {
                                 // Out of space and at depth limit
                                 if bfs_depth >= BFS_DEPTH {
-                                    route_message!(self, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), self.ppmu.rt_data.send_free_space_response[i], 1, false);
+                                    route_message!(self, MessageType::FreeSpaceResponseNo(orig_coords, time), self.p_channels.send_free_space_response[i], 1);
                                     continue;
                                 }
 
                                 // Send out other free space requests
                                 let mut forwarded_count = 0;
-                                for (j, r2) in self.ppmu.rt_data.send_free_space_request.iter().enumerate() {
+                                for (j, r2) in self.p_channels.send_free_space_request.iter().enumerate() {
                                     if j != i {  // 🚫 Skip the channel that sent us this request
-                                        route_message!(self, MessageType::FreeSpaceRequest(orig_x, orig_y, time, bfs_depth + 1), r2, 1, false);
+                                        route_message!(self, MessageType::FreeSpaceRequest(orig_coords, time, bfs_depth + 1), r2, 1);
                                         forwarded_count += 1;
                                     } 
                                 }
                             
                                 // store how many forwarded requests we made to know how many to expect responses from
                                 if forwarded_count > 0 {
-                                    self.ppmu.rt_data.forwarded_request_count.insert((orig_x, orig_y, time), forwarded_count);
+                                    let req = Request::new(orig_coords, time);
+                                    self.ppmu.request_tracker.forwarded_request_count.insert(req, forwarded_count);
                                 } else {
                                     // Couldn't forward to anyone - send NO response
-                                    route_message!(self, MessageType::FreeSpaceResponseNo(orig_x, orig_y, time), 
-                                                self.ppmu.rt_data.send_free_space_response[i], 1, false);
+                                    route_message!(self, MessageType::FreeSpaceResponseNo(orig_coords, time), self.p_channels.send_free_space_response[i], 1);
                                 }
                             }
                         },
@@ -893,49 +796,47 @@ impl VPMU {
     fn try_store_from_pcu(&mut self) -> Result<bool, ()> {
         // INCOMING DATA FROM PCU
         let mut ret = false;
-        for (i, r) in self.rt_data.data_input_from_pcu.iter().enumerate() { 
-            if !self.ppmu.rt_data.space_request_in_flight && !self.ppmu.rt_data.data_idling_to_store && self.data_available(r).is_ok_and(|x| x) {
-                ret = true;
-                if let Ok(d_in) = r.dequeue(&self.time) {
+        let r = self.v_channels.data_input_from_pcu.as_ref().unwrap(); 
+        if !self.ppmu.buffers.space_request_in_flight && !self.store_state.data_idling_to_store && self.data_available(r).is_ok_and(|x| x) {
+            ret = true;
+            if let Ok(d_in) = r.dequeue(&self.time) {
 
-                    self.ppmu.rt_data.input_element_counter += 1;
-                    if self.ppmu.rt_data.input_element_counter % 1000 == 0 {
-                        println!("Received word {} from PCU at pmu {:?} at cycle {}", self.ppmu.rt_data.input_element_counter, self.ppmu.ppmu_id, self.time.tick().time());
-                    }
-                    
+                self.store_state.input_element_counter += 1;
+                if self.store_state.input_element_counter % 1000 == 0 {
+                    println!("Received word {} from PCU at pmu {:?} at cycle {}", self.store_state.input_element_counter, self.coords, self.time.tick().time());
+                }
+                
 
-                    let d_in = d_in.data;
-                    match d_in {
-                        ChannelMessage::Data(d, stop) => {
-                                                self.ppmu.rt_data.read_in_data = Storage { data: d, stop_token: stop };
-                                                self.ppmu.rt_data.read_in_data_from_pcu_index = i;
-                                                self.ppmu.rt_data.data_idling_to_store = true;
-                                            },
-                        ChannelMessage::End => {
-                                                route_message!(self, ChannelMessage::End, self.rt_data.token_output[i].as_ref().unwrap(), 1, true);
-                                                self.ppmu.rt_data.data_idling_to_store = false;
-                                            },
-                        ChannelMessage::Instruction(_) => {},
-                        ChannelMessage::StopSim => {return Err(())},
-                    }
+                let d_in = d_in.data;
+                match d_in {
+                    ChannelMessage::Data(d, stop) => {
+                        self.store_state.read_in_data = Storage { data: d, stop_token: stop };
+                        self.store_state.data_idling_to_store = true;
+                    },
+                    ChannelMessage::End => {
+                        route_message!(self, ChannelMessage::End, self.v_channels.token_output.as_ref().unwrap(), 1);
+                        self.store_state.data_idling_to_store = false;
+                    },
+                    ChannelMessage::Instruction(_) => {},
+                    ChannelMessage::StopSim => {return Err(())},
                 }
             }
         }
         Ok(ret)
     }
 
-    fn record_stop_dimension(&mut self, rank: usize, idx: usize) {
+    fn record_stop_dimension(&mut self, rank: usize) {
         let mut reset_highest_stoptoken = false;
-        let prev_highest_stoptoken = self.highest_stoptoken[idx];
-        if rank > self.highest_stoptoken[idx] {
-            self.highest_stoptoken[idx] = rank;
+        let prev_highest_stoptoken = self.ppmu.transforms.highest_stoptoken;
+        if rank > self.ppmu.transforms.highest_stoptoken {
+            self.ppmu.transforms.highest_stoptoken = rank;
             reset_highest_stoptoken = true;
         }
-        let dim_len = &mut self.orig_dims[idx];
+        let dim_len = &mut self.ppmu.transforms.orig_dims;
         if dim_len.len() < rank + 1 {
             dim_len.resize(rank + 1, 0);
         }
-        if rank == self.highest_stoptoken[idx] {
+        if rank == self.ppmu.transforms.highest_stoptoken {
             // If this is the highest stop token, increment the dimension length
             dim_len[rank] += 1;
         }
@@ -946,15 +847,25 @@ impl VPMU {
         }
     }
 
-    fn complete_frame(&mut self, rank: usize, idx: usize) {
-        if rank >= self.rt_config.stop_token && self.permute.is_empty() && !self.transpose {
-            self.prev_frame_valid[idx] = false;
+    fn complete_frame(&mut self, rank: usize) {
+        if rank >= self.ppmu.stop_token && self.ppmu.transforms.permute.is_empty() && !self.ppmu.transforms.transpose {
+            self.store_state.prev_frames.valid = false;
+        }
+        if rank >= self.ppmu.stop_token && (self.ppmu.transforms.permute.len() > 0 || self.ppmu.transforms.transpose) {
+            if self.ppmu.transforms.permute.len() > 0 || self.ppmu.transforms.transpose {
+                if self.ppmu.transforms.transpose {
+                    self.ppmu.transforms.permute = vec![1, 0];
+                }
+                let channel_dims = &self.ppmu.transforms.orig_dims[0..self.ppmu.transforms.orig_dims.len() - 1];
+                self.ppmu.transforms.reversed_dims = channel_dims.iter().rev().cloned().collect();
+                self.ppmu.transforms.total_elems = self.ppmu.transforms.reversed_dims.iter().product::<usize>();
+            }
         }
     }
 
-    fn store_tile(&mut self, val: Storage, idx: usize) -> bool {
+    fn store_tile(&mut self, val: Storage) -> bool {
         let mut store: Storage = val.clone();
-        if self.transpose {
+        if self.ppmu.transforms.transpose {
             match store.data {
                 Data::Tile(tile) => {
                     store.data = Data::Tile(tile.transpose());
@@ -962,34 +873,29 @@ impl VPMU {
                 _ => panic!("Tried to transpose non-tile data in VPMU::store_tile"),
             }
         }
-        if self.store_to_dram {
-            self.store_tile_off_chip(store, idx);
+        if self.ppmu.memory.store_to_dram {
+            self.store_tile_off_chip(store);
             true
-        } else if self.prev_frame_valid[idx] && self.prev_frame_num_stores[idx] < FRAME_SIZE {
-            self.store_to_current_frame(store, idx);
-            true
+        } else if self.store_state.prev_frames.valid && self.store_state.prev_frames.num_stores < FRAME_SIZE { 
+            return self.store_to_current_frame(store);
         } else {
-            self.try_allocate_and_store(store, idx)
+            self.try_allocate_and_store(store)
         }
     }
 
-    fn try_allocate_and_store(&mut self, val: Storage, idx: usize) -> bool {
-        if let Some(f) = self.ppmu.rt_data.frame_storage.allocate() {
-            self.prev_frame[idx] = f;
-            self.prev_x[idx] = self.x;
-            self.prev_y[idx] = self.y;
-            self.prev_frame_valid[idx] = true;
+    fn try_allocate_and_store(&mut self, val: Storage) -> bool {
+        if let Some(f) = self.ppmu.memory.allocate_frame() {
+            self.store_state.prev_frames.set(self.coords, true, f, 0);
 
-            if let Ok(frame) = self.ppmu.rt_data.frame_storage.get_frame_mut(f) {
+            if let Ok(frame) = self.ppmu.memory.frame_storage.get_frame_mut(f) {
                 let _ = frame.store(val);
             }
 
-            self.rt_data.storage_locations[idx].push((self.x, self.y, f as i32));
-            self.prev_frame_num_stores[idx] = 1;
-            self.ppmu.rt_data.data_idling_to_store = false;
+            self.store_state.prev_frames.num_stores = 1;
+            self.store_state.data_idling_to_store = false;
             true
         } else {
-            self.request_free_space(idx);
+            self.request_free_space();
             false
         }
     }
@@ -997,18 +903,41 @@ impl VPMU {
     fn try_store_queued(&mut self) -> bool {
         // HAVE DATA WAITING TO BE STORED
         let mut ret = false;
-        if !self.ppmu.rt_data.space_request_in_flight && self.ppmu.rt_data.data_idling_to_store {
+        if !self.ppmu.buffers.space_request_in_flight && self.store_state.data_idling_to_store {
             ret = true;
-            let idx = self.ppmu.rt_data.read_in_data_from_pcu_index;
-            let data = self.ppmu.rt_data.read_in_data.data.clone();
-            let stop = self.ppmu.rt_data.read_in_data.stop_token;
+            let data = self.store_state.read_in_data.data.clone();
+            let stop = self.store_state.read_in_data.stop_token;
             match data.clone() {
                 Data::Tile(_tile) => {
-                    if self.store_tile(self.ppmu.rt_data.read_in_data.clone(), idx) {
-                        self.record_stop_dimension(stop, idx);
-                        self.complete_frame(stop, idx);
-                        self.stop_encountered(stop, idx);
-                        self.ppmu.rt_data.data_idling_to_store = false;
+                    let mut new_location = false;
+                    if self.token_emitted.is_none() {
+                        new_location = true;
+                    }
+                    if self.store_tile(self.store_state.read_in_data.clone()) {
+                        // If in FIFO mode, emit the token immediately
+                        if new_location && self.ppmu.transforms.fifo {
+                            self.ensure_token_exists();
+                            route_message!(self, ChannelMessage::Data(Data::Ref(self.token_emitted.unwrap()), 0), self.v_channels.token_output.as_ref().unwrap(), 1);
+                        } 
+                        // record the location the tile was stored to, if necessary
+                        let actual_storage_location = if self.ppmu.memory.store_to_dram {
+                            StorageLocations::OffChip(self.ppmu.memory.off_chip_data.len() - 1)
+                        } else {
+                            StorageLocations::OnChip(self.store_state.prev_frames.coords, self.store_state.prev_frames.frame_id as i32, self.store_state.prev_frames.num_stores - 1)
+                        };
+                        self.ensure_token_exists();
+                        let storage_list = self.data.get_mut(&self.token_emitted.unwrap()).unwrap();
+                        
+                        let already_exists = storage_list.contains(&actual_storage_location);
+                        
+                        if !already_exists {
+                            storage_list.push(actual_storage_location);
+                        }
+                        
+                        self.record_stop_dimension(stop);
+                        self.stop_encountered(stop);
+                        self.complete_frame(stop);
+                        self.store_state.data_idling_to_store = false;
                     }
                 }
 
@@ -1024,34 +953,30 @@ impl VPMU {
         ret
     }
 
-    fn try_load(&mut self) -> bool {
-        // LOADS
-        let mut r = false;
-        for i in 0..self.rt_data.token_input.len() {
-            if self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out.len() == 0 && self.ppmu.rt_data.data_requested_in_flight == false {
-                if self.data_available(&self.rt_data.token_input[i]).is_ok_and(|x| x) {
-                    let request = self.rt_data.token_input[i].dequeue(&self.time).unwrap().data;
-                    self.queue_token_for_output(request, i);
-                    r = true;
-                } 
-            }
-        }
-        r
+    fn try_manage_token(&mut self) -> bool {
+        return self.token_helper();
     }
 
     fn try_receive_config(&mut self) -> bool {
         // CONFIGURATION
         let mut ret = false;
-        if let Some(ref recv) = self.rt_data.receive_config {
+        if let Some(ref recv) = self.v_channels.receive_config {
             if self.data_available(recv).is_ok_and(|x| x) {
                 ret = true;
                 if let Ok(d_in) = recv.dequeue(&self.time) {
                     let d_in_data = d_in.data;
                     self.deallocate_all();
 
-                    self.rt_config.stop_token = d_in_data.rank;
-                    self.permute = d_in_data.permute.clone();
-                    self.transpose = d_in_data.transpose;
+                    self.ppmu.stop_token = d_in_data.rank;
+                    self.ppmu.transforms.permute = d_in_data.permute.clone();
+                    self.ppmu.transforms.transpose = d_in_data.transpose;
+                    self.ppmu.transforms.fifo = d_in_data.fifo;
+                    self.ppmu.transforms.repeat_config = d_in_data.repeat;
+                    if let PMURepeatConfig::Repeat(x) = self.ppmu.transforms.repeat_config {
+                        self.store_state.repeat_target = x;
+                    } else if let PMURepeatConfig::RepeatRef(x) = self.ppmu.transforms.repeat_config {
+                        self.ppmu.transforms.repeatref_rank = x;
+                    }
                 }
             }
         }
@@ -1064,14 +989,17 @@ impl Context for VPMU {
     fn init(&mut self) {}
 
     fn run(&mut self) {
-        assert!(!(self.permute.len() > 0 && self.transpose));
+        assert!(!(self.ppmu.transforms.permute.len() > 0 && self.ppmu.transforms.transpose));
         // setup variables
 
-        self.token_input_end = vec![false; self.rt_data.token_input.len()];
+        self.token_input_end = false;
 
         let mut clean_up_loops: i64 = 1000000000000000;
 
         while clean_up_loops > 0 {
+
+            self.ppmu.memory.already_read_this_cycle = false;
+            self.ppmu.memory.already_written_this_cycle = false;
 
             clean_up_loops -= 1;
 
@@ -1079,23 +1007,24 @@ impl Context for VPMU {
 
             _did_work |= self.try_receive_config();
 
-            _did_work |= self.try_receive_data_to_load_from_pmu();
             _did_work |= self.try_send_to_pcu();
+            _did_work |= self.try_load_request_from_pmu(); // Has to come before try_accumulate_data to prevent multiple reads
             _did_work |= self.try_accumulate_data();
-            _did_work |= self.try_load_request_from_pmu();
-            _did_work |= self.try_receive_data_from_pmu_to_store();
+            _did_work |= self.try_receive_data(); // Has to come before try_store_queued to prevent multiple writes
             _did_work |= self.try_deallocate();
             _did_work |= self.try_free_space_response();
             _did_work |= self.try_free_space_request();
             _did_work |= match self.try_store_from_pcu() {
                 Ok(did_work) => did_work,
                 Err(_) => {
-                    println!("Received StopSim in VPMU at pmu {} {}, exiting.", self.x, self.y);
+                    println!("Received StopSim in VPMU at pmu {}, exiting.", self.coords);
                     return;
                 }
             };
             _did_work |= self.try_store_queued();
-            _did_work |= self.try_load();
+            _did_work |= self.try_manage_token();
+            _did_work |= self.try_off_chip_wait_for_address();
+            _did_work |= self.try_process_ramulator_responses();
             
             self.time.incr_cycles(1);
 
@@ -1104,6 +1033,6 @@ impl Context for VPMU {
             }
 
         }
-        println!("Frames in use in pmu x: {}, y: {} at cycle {} are: {}", self.x, self.y, self.time.tick().time(), self.ppmu.rt_data.frame_storage.debug_bitmap());
+        println!("Frames in use in pmu {} at cycle {} are: {}", self.coords, self.time.tick().time(), self.ppmu.memory.frame_storage.debug_bitmap());
     }
 }

@@ -1,6 +1,6 @@
 use dam::{channel::{ChannelElement, Receiver, Sender}, context::Context, dam_macros::context_macro, structures::ContextInfo, types::StaticallySized};
 
-use crate::hwsim::{graph::nodes::NodeID, types::ChannelMessage};
+use crate::hwsim::{graph::nodes::NodeID, hwlib::pmu_utils::enums::PMURepeatConfig, types::ChannelMessage};
 
 use super::instruction_table::{InstructionIdx, PMUAndTargetConfig, PortIdx};
 
@@ -9,6 +9,8 @@ pub struct RtConfig {
     pub rank: usize,
     pub transpose: bool,
     pub permute: Vec<usize>,
+    pub fifo: bool,
+    pub repeat: PMURepeatConfig,
     pub debug_id: NodeID, // This is just for debugging purposes, to identify the RT in logs
 }
 

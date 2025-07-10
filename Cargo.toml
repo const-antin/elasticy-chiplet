@@ -20,6 +20,7 @@ npyz = "0.8.3"
 derive_more = "0.99.17"
 petgraph = "0.6"
 ndarray = "0.16.1"
+fastrand = "2.3.0"
 
 [features]
 default = ["dot"]

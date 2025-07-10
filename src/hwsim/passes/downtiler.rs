@@ -298,7 +298,7 @@ mod tests {
     fn test_tile_accum() {
         let tile_size = 2;
 
-        let shape = vec![1, 1, 1, 4, 1, 2, 15*tile_size, 2*tile_size];
+        let shape = vec![1, 1, 10, 4, 1, 2, 1*tile_size, 2*tile_size];
         let arr_a = ArrayD::from_shape_fn(shape.clone(), |indices| {
             let i = indices[0];
             let j = indices[1];

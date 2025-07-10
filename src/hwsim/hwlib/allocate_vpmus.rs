@@ -1,6 +1,5 @@
 use dam::simulation::ProgramBuilder;
 use super::ppmu::{VPMU};
-use crate::hwsim::hwlib::{pmu_utils::config::{PMU_DATA_INPUT_PORTS, PMU_DATA_OUTPUT_PORTS, PMU_TOKEN_INPUT_PORTS, PMU_TOKEN_OUTPUT_PORTS}, ppmu::VPMURtConfig};
 
 // A 2D grid to store channels by position
 struct ChannelGrid<T> {
@@ -53,10 +52,10 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
 
     // Create channel grids for horizontal connections
     create_horizontal_channel_grids!(
-        h_store_lr_senders, h_store_lr_receivers, h_load_lr_senders, h_load_lr_receivers,
+        h_store_lr_senders, h_store_lr_receivers,
         h_data_req_lr_senders, h_data_req_lr_receivers, h_free_space_req_lr_senders, h_free_space_req_lr_receivers,
         h_free_space_resp_lr_senders, h_free_space_resp_lr_receivers, h_dealloc_req_lr_senders, h_dealloc_req_lr_receivers,
-        h_store_rl_senders, h_store_rl_receivers, h_load_rl_senders, h_load_rl_receivers,
+        h_store_rl_senders, h_store_rl_receivers,
         h_data_req_rl_senders, h_data_req_rl_receivers, h_free_space_req_rl_senders, h_free_space_req_rl_receivers,
         h_free_space_resp_rl_senders, h_free_space_resp_rl_receivers, h_dealloc_req_rl_senders, h_dealloc_req_rl_receivers
     );
@@ -71,10 +70,10 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
     }
 
     create_vertical_channel_grids!(
-        v_store_tb_senders, v_store_tb_receivers, v_load_tb_senders, v_load_tb_receivers,
+        v_store_tb_senders, v_store_tb_receivers,
         v_data_req_tb_senders, v_data_req_tb_receivers, v_free_space_req_tb_senders, v_free_space_req_tb_receivers,
         v_free_space_resp_tb_senders, v_free_space_resp_tb_receivers, v_dealloc_req_tb_senders, v_dealloc_req_tb_receivers,
-        v_store_bt_senders, v_store_bt_receivers, v_load_bt_senders, v_load_bt_receivers,
+        v_store_bt_senders, v_store_bt_receivers,
         v_data_req_bt_senders, v_data_req_bt_receivers, v_free_space_req_bt_senders, v_free_space_req_bt_receivers,
         v_free_space_resp_bt_senders, v_free_space_resp_bt_receivers, v_dealloc_req_bt_senders, v_dealloc_req_bt_receivers
     );
@@ -100,9 +99,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
 
             create_and_store_channels!(
                 h_store_lr_senders, h_store_lr_receivers, h_store_rl_senders, h_store_rl_receivers);
-
-            create_and_store_channels!(
-                h_load_lr_senders, h_load_lr_receivers, h_load_rl_senders, h_load_rl_receivers);
 
             create_and_store_channels!(
                 h_data_req_lr_senders, h_data_req_lr_receivers, h_data_req_rl_senders, h_data_req_rl_receivers);
@@ -138,9 +134,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                 v_store_tb_senders, v_store_tb_receivers, v_store_bt_senders, v_store_bt_receivers);
 
             create_and_store_channels!(
-                v_load_tb_senders, v_load_tb_receivers, v_load_bt_senders, v_load_bt_receivers);
-
-            create_and_store_channels!(
                 v_data_req_tb_senders, v_data_req_tb_receivers, v_data_req_bt_senders, v_data_req_bt_receivers);
 
             create_and_store_channels!(
@@ -161,8 +154,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
             // Prepare collections for this VPMU's connections
             let mut store_senders = Vec::new();
             let mut store_receivers = Vec::new();
-            let mut load_senders = Vec::new();
-            let mut load_receivers = Vec::new();
             let mut data_req_senders = Vec::new();
             let mut data_req_receivers = Vec::new();
             let mut free_space_req_senders = Vec::new();
@@ -187,7 +178,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
             if col > 0 {
                 // Get channels for the connection to the left
                 connect_channels!(store_senders, store_receivers, h_store_rl_senders, h_store_lr_receivers, row, col-1);
-                connect_channels!(load_senders, load_receivers, h_load_rl_senders, h_load_lr_receivers, row, col-1);
                 connect_channels!(data_req_senders, data_req_receivers, h_data_req_rl_senders, h_data_req_lr_receivers, row, col-1);
                 connect_channels!(free_space_req_senders, free_space_req_receivers, h_free_space_req_lr_senders, h_free_space_req_rl_receivers, row, col-1);
                 connect_channels!(free_space_resp_senders, free_space_resp_receivers, h_free_space_resp_rl_senders, h_free_space_resp_lr_receivers, row, col-1);
@@ -198,7 +188,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
             if col < n - 1 {
                 // Get channels for the connection to the right
                 connect_channels!(store_senders, store_receivers, h_store_lr_senders, h_store_rl_receivers, row, col);
-                connect_channels!(load_senders, load_receivers, h_load_lr_senders, h_load_rl_receivers, row, col);
                 connect_channels!(data_req_senders, data_req_receivers, h_data_req_lr_senders, h_data_req_rl_receivers, row, col);
                 connect_channels!(free_space_req_senders, free_space_req_receivers, h_free_space_req_rl_senders, h_free_space_req_lr_receivers, row, col);
                 connect_channels!(free_space_resp_senders, free_space_resp_receivers, h_free_space_resp_lr_senders, h_free_space_resp_rl_receivers, row, col);
@@ -209,7 +198,6 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
             if row > 0 {
                 // Get channels for the connection above
                 connect_channels!(store_senders, store_receivers, v_store_bt_senders, v_store_tb_receivers, row-1, col);
-                connect_channels!(load_senders, load_receivers, v_load_bt_senders, v_load_tb_receivers, row-1, col);
                 connect_channels!(data_req_senders, data_req_receivers, v_data_req_bt_senders, v_data_req_tb_receivers, row-1, col);
                 connect_channels!(free_space_req_senders, free_space_req_receivers, v_free_space_req_tb_senders, v_free_space_req_bt_receivers, row-1, col);
                 connect_channels!(free_space_resp_senders, free_space_resp_receivers, v_free_space_resp_bt_senders, v_free_space_resp_tb_receivers, row-1, col);
@@ -220,26 +208,17 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
             if row < n - 1 {
                 // Get channels for the connection below
                 connect_channels!(store_senders, store_receivers, v_store_tb_senders, v_store_bt_receivers, row, col);
-                connect_channels!(load_senders, load_receivers, v_load_tb_senders, v_load_bt_receivers, row, col);
                 connect_channels!(data_req_senders, data_req_receivers, v_data_req_tb_senders, v_data_req_bt_receivers, row, col);
                 connect_channels!(free_space_req_senders, free_space_req_receivers, v_free_space_req_bt_senders, v_free_space_req_tb_receivers, row, col);
                 connect_channels!(free_space_resp_senders, free_space_resp_receivers, v_free_space_resp_tb_senders, v_free_space_resp_bt_receivers, row, col);
                 connect_channels!(dealloc_req_senders, dealloc_req_receivers, v_dealloc_req_bt_senders, v_dealloc_req_tb_receivers, row, col);
             }
                         
-            // Initialize vectors for PMU ports
-            let pmu_input_receivers = Vec::with_capacity(PMU_DATA_INPUT_PORTS);
-            let pmu_token_senders = Vec::with_capacity(PMU_TOKEN_OUTPUT_PORTS);
-            let pmu_token_receivers = Vec::with_capacity(PMU_TOKEN_INPUT_PORTS);
-            let pmu_data_senders = Vec::with_capacity(PMU_DATA_OUTPUT_PORTS);
-            let pmu_receive_config = None;
                         
             let vpmu = VPMU::new(
                 // PPMU stuff
                 store_senders,
                 store_receivers,
-                load_senders,
-                load_receivers,
                 data_req_senders,
                 data_req_receivers,
                 free_space_req_receivers,
@@ -253,12 +232,13 @@ pub fn create_vpmu_grid(n: usize, pgb: &mut ProgramBuilder) -> Vec<Vec<Option<VP
                 n,
                 n,
                 // VPMU stuff
-                pmu_input_receivers,
-                pmu_token_senders,
-                pmu_token_receivers,
-                pmu_data_senders,
-                VPMURtConfig::default(),
-                pmu_receive_config,
+                1,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             );
             
             vpmu_row.push(Some(vpmu));

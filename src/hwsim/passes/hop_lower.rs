@@ -10,6 +10,7 @@ use crate::hwsim::graph::node_visitor::NodeVisitor;
 use crate::hwsim::graph::nodes::*;
 
 use crate::hwsim::hwlib::instruction_table::{InstructionIdx, InstructionTable, PortIdx};
+use crate::hwsim::hwlib::pmu_utils::enums::PMURepeatConfig;
 use crate::hwsim::hwlib::{pcu, pmu, stage};
 use crate::hwsim::hwlib::stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp};
 use crate::hwsim::scalar::Scalar;
@@ -255,7 +256,9 @@ impl NodeVisitor for Lowered {
                 rank: node.rank,
                 transpose: false, // TODO
                 permute: Vec::new(), // TODO
-                debug_id: node.get_id(),
+                debug_id: node.get_id(), // TODO
+                repeat: PMURepeatConfig::NoRepeat, // TODO
+                fifo: false, // TODO
             }, 
             data_input_channels: node.data_inputs.clone(),
             data_output_channels: node.data_outputs.clone(),

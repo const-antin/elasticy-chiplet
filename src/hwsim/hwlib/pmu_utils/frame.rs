@@ -63,6 +63,10 @@ impl FrameStorage {
             bitmap: Bitmap::new(FRAME_COUNT),
         }
     }
+
+    pub fn get_store_count(&self, frame_id: i32) -> usize {
+        self.frames[frame_id as usize].num_stored
+    }
     
     pub fn allocate(&mut self) -> Option<usize> {
         let frame_id = self.bitmap.find_free()?;
