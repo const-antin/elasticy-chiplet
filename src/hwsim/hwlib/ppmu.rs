@@ -338,6 +338,16 @@ impl VPMU {
         let mut ret = false;
         for r in self.p_channels.receive_data.iter() {
             if self.data_available(r).is_ok_and(|x| x) {
+                if let dam::channel::PeekResult::Something(d_in) = r.peek() {
+                    match d_in.data {
+                        MessageType::Store(tar_coords, _f, _data) => {
+                            if tar_coords == self.coords && self.ppmu.memory.already_written_this_cycle {
+                                break;
+                            }
+                        }
+                        _ => {},
+                    }
+                }
                 if let Ok(d_in) = r.dequeue(&self.time) {
                     ret = true;
                     match d_in.data {
@@ -351,7 +361,6 @@ impl VPMU {
                             } else {
                                 // Pass on the message to the appropriate pmu
                                 route_message!(self, tar_coords, MessageType::SendData(tar_coords, data), self.p_channels.send_data, 1);
-                                continue;
                             }
                         },
                         MessageType::Store(tar_coords, f, data) => {
@@ -359,7 +368,6 @@ impl VPMU {
                             if tar_coords == self.coords {
                                 let _ = self.ppmu.memory.frame_storage.store_data(f,  data);
                                 self.ppmu.memory.already_written_this_cycle = true;
-                                break;
                             } else { // pass the store request onwards
                                 route_message!(self, tar_coords, MessageType::Store(tar_coords, f, data), self.p_channels.send_data, 1);
                             }
@@ -595,26 +603,30 @@ impl VPMU {
         let mut ret = false;
         for r in self.p_channels.receive_data_request.iter() {                
             if self.data_available(r).is_ok_and(|x| x) {
+                if let dam::channel::PeekResult::Something(d_in) = r.peek() {
+                    match d_in.data {
+                        MessageType::RequestData(in_coords, _f, _orig_coords, _stop_token, _location_in_frame, _deallocate) => {
+                            if in_coords == self.coords && self.ppmu.memory.already_read_this_cycle {
+                                break;
+                            }
+                        }
+                        _ => {},
+                    }
+                }
                 ret = true;
                 if let Ok(d_in) = r.dequeue(&self.time) {
                     let d_in_data = d_in.data;
                     match d_in_data {
                         MessageType::RequestData(in_coords, f, orig_coords, stop_token, location_in_frame, deallocate) => {
-                            // let mut data_send = Vec::new();
                             let mut data_send;
-                            // if the request is for this pmu
                             if in_coords == self.coords {
                                 // if the frame is already loaded
                                 if let Ok(frame_ref) = self.ppmu.memory.frame_storage.get_frame(f as usize) {
-                                    // if self.ppmu.transforms.fifo {
-                                        data_send = frame_ref.retrieve(location_in_frame).clone();
-                                        if location_in_frame == frame_ref.num_stored - 1 && deallocate {
-                                            // Less than perfect deallocation, but it works for now
-                                            self.ppmu.memory.frame_storage.deallocate(f as usize).unwrap();
-                                        }
-                                    // } else {
-                                    //     data_send.extend(frame_ref.retrieve_all().iter().cloned());
-                                    // }
+                                    data_send = frame_ref.retrieve(location_in_frame).clone();
+                                    if location_in_frame == frame_ref.num_stored - 1 && deallocate {
+                                        // Less than perfect deallocation, but it works for now
+                                        self.ppmu.memory.frame_storage.deallocate(f as usize).unwrap();
+                                    }
 
                                     if data_send.stop_token >= self.ppmu.stop_token {
                                         let diff = data_send.stop_token - self.ppmu.stop_token;
@@ -627,7 +639,6 @@ impl VPMU {
                                 }
                                 self.ppmu.memory.already_read_this_cycle = true;
                                 route_message!(self, orig_coords, MessageType::SendData(orig_coords, data_send), self.p_channels.send_data, 1);
-                                break;
                             } else { // pass the request onwards
                                 route_message!(self, in_coords, d_in_data, self.p_channels.send_data_request, 1);
                             }
