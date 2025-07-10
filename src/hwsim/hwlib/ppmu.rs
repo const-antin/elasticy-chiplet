@@ -344,12 +344,8 @@ impl VPMU {
                         MessageType::SendData(tar_coords, data) => {
                             if tar_coords == self.coords {
                                 self.ppmu.buffers.data_requested_in_flight = false;
-                                if self.ppmu.transforms.permute.len() == 0 && !self.ppmu.transforms.transpose {
-                                    for d in data {
-                                        self.ppmu.buffers.data_out.push(d);
-                                    }
-                                } else {
-                                    self.ppmu.buffers.data_out.push(data[self.ppmu.transforms.loc_in_frame].clone());
+                                self.ppmu.buffers.data_out.push(data);
+                                if self.ppmu.transforms.permute.len() > 0 || self.ppmu.transforms.transpose {
                                     self.ppmu.transforms.current_permute_index += 1;
                                 }   
                             } else {
@@ -456,17 +452,13 @@ impl VPMU {
                             }
                             ret = true;
                             if let Ok(frame_ref) = self.ppmu.memory.frame_storage.get_frame(frame as usize) {
+                                self.ppmu.buffers.data_out.push(frame_ref.retrieve(loc_in_frame).clone());
                                 if self.ppmu.transforms.fifo {
-                                    self.ppmu.buffers.data_out.push(frame_ref.retrieve(loc_in_frame).clone());
                                     // Less than perfect deallocation, but it works for now
                                     if loc_in_frame == frame_ref.num_stored - 1 && deallocate {
                                         self.ppmu.memory.frame_storage.deallocate(frame as usize).unwrap();
                                     }
-                                } else {
-                                    for s in frame_ref.retrieve_all() {
-                                        self.ppmu.buffers.data_out.push(s.clone());
-                                    }
-                                }
+                                } 
                                 
                                 if self.ppmu.buffers.data_out.last_mut().unwrap().stop_token >= self.ppmu.stop_token && !self.ppmu.transforms.fifo {
                                     let diff = self.ppmu.buffers.data_out.last_mut().unwrap().stop_token - self.ppmu.stop_token;
@@ -554,7 +546,7 @@ impl VPMU {
                             loaded
                         } else { // data needs to be retreived from elsewhere
                             self.ppmu.buffers.data_requested_in_flight = true;
-                            route_message!(self, *tar_coords, MessageType::RequestData(*tar_coords, *frame, self.coords, *stop_token, 0, *deallocate), self.p_channels.send_data_request, 1);
+                            route_message!(self, *tar_coords, MessageType::RequestData(*tar_coords, *frame, self.coords, *stop_token, self.ppmu.transforms.loc_in_frame, *deallocate), self.p_channels.send_data_request, 1);
                             break;
                         }
                     },
@@ -608,25 +600,26 @@ impl VPMU {
                     let d_in_data = d_in.data;
                     match d_in_data {
                         MessageType::RequestData(in_coords, f, orig_coords, stop_token, location_in_frame, deallocate) => {
-                            let mut data_send = Vec::new();
+                            // let mut data_send = Vec::new();
+                            let mut data_send;
                             // if the request is for this pmu
                             if in_coords == self.coords {
                                 // if the frame is already loaded
                                 if let Ok(frame_ref) = self.ppmu.memory.frame_storage.get_frame(f as usize) {
-                                    if self.ppmu.transforms.fifo {
-                                        data_send.push(frame_ref.retrieve(location_in_frame).clone());
+                                    // if self.ppmu.transforms.fifo {
+                                        data_send = frame_ref.retrieve(location_in_frame).clone();
                                         if location_in_frame == frame_ref.num_stored - 1 && deallocate {
                                             // Less than perfect deallocation, but it works for now
                                             self.ppmu.memory.frame_storage.deallocate(f as usize).unwrap();
                                         }
-                                    } else {
-                                        data_send.extend(frame_ref.retrieve_all().iter().cloned());
-                                    }
+                                    // } else {
+                                    //     data_send.extend(frame_ref.retrieve_all().iter().cloned());
+                                    // }
 
-                                    if data_send.last_mut().unwrap().stop_token >= self.ppmu.stop_token {
-                                        let diff = data_send.last_mut().unwrap().stop_token - self.ppmu.stop_token;
+                                    if data_send.stop_token >= self.ppmu.stop_token {
+                                        let diff = data_send.stop_token - self.ppmu.stop_token;
                                         if stop_token != diff {
-                                            data_send.last_mut().unwrap().stop_token = stop_token + self.ppmu.stop_token; // update the stop token of the last element
+                                            data_send.stop_token = stop_token + self.ppmu.stop_token; // update the stop token of the last element
                                         }
                                     }
                                 } else { // frame not loaded yet
@@ -924,18 +917,7 @@ impl VPMU {
                         self.ensure_token_exists();
                         let storage_list = self.data.get_mut(&self.token_emitted.unwrap()).unwrap();
                         
-                        let already_exists = if self.ppmu.transforms.fifo { // In FIFO mode: exact match including frame_num_stores
-                            storage_list.contains(&actual_storage_location)
-                        } else { // Not in FIFO mode: ignore frame_num_stores, only check x, y, frame
-                            storage_list.iter().any(|existing| {
-                                match (&actual_storage_location, existing) {
-                                    (StorageLocations::OnChip(coords1, f1, _), StorageLocations::OnChip(coords2, f2, _)) => {
-                                        coords1 == coords2 && f1 == f2
-                                    }
-                                    _ => existing == &actual_storage_location  // For OffChip and other cases
-                                }
-                            })
-                        };
+                        let already_exists = storage_list.contains(&actual_storage_location);
                         
                         if !already_exists {
                             storage_list.push(actual_storage_location);

@@ -213,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn test_4x4_ramulator_off_chip() {
+    fn test_4x4_ramulator_off_chip_1() {
         let grid_size = 4;
         build_vpmu_grid_test(grid_size,
             |_idx, vpmu| {

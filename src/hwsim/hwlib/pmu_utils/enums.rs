@@ -11,7 +11,7 @@ pub enum MessageType {
     FreeSpaceResponseYes(Coordinates, usize, Coordinates, usize), // (orig_x, orig_y, time, free_x, free_y, free_frame)
     Store(Coordinates, usize, Storage), // (x, y, frame, data)
     RequestData(Coordinates, i32, Coordinates, usize, usize, bool), // (tar_x, tar_y, frame, orig_x, orig_y, stop_token, location_in_frame, deallocate)
-    SendData(Coordinates, Vec<Storage>), // (tar_x, tar_y, data)
+    SendData(Coordinates, Storage), // (tar_x, tar_y, data)
     Empty,
 }
 
