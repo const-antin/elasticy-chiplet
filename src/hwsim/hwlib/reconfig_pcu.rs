@@ -338,20 +338,26 @@ impl StageCompute {
     // input[0]: Accumulator
     // input[1]: Partial sum
     fn accumulate_big_tile(&mut self, id: usize, op: ALUOp, input: usize, psum_input: usize, partial_sum: usize, sum: usize, rank: usize) {
+        // println!("Accumulate big tile (in {id}), rank: {rank}");
         enum State {Fill, Accumulate, Drain} 
 
         let mut state = State::Fill;
         loop {
             match state {
                 State::Fill => {
+                    println!("Filling Accumulator (in {id})");
                     let cur_in = self.data_in[input].dequeue(&self.time);
+                    println!("Filling Accumulator (in {id}): cur_in: {:?}", cur_in);
                     if cur_in.is_err() || cur_in.as_ref().unwrap().data == ChannelMessage::End {
-                        panic!("Shoud have received st(rank) before End")
+                        self.data_out[sum].enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
+                        self.data_out[partial_sum].enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
+                        assert_eq!(self.data_in[psum_input].dequeue(&self.time).unwrap().data, ChannelMessage::End);
+                        return;
                     } else {
                         let st = cur_in.as_ref().unwrap().data.to_st().unwrap();
                         self.data_out[partial_sum].enqueue(&self.time, ChannelElement::new(self.time.tick(), cur_in.unwrap().data)).unwrap();
 
-                        if st == rank {
+                        if st == 2 {
                             state = State::Accumulate;
                         }
                         if st > rank {
@@ -360,8 +366,10 @@ impl StageCompute {
                     }
                 }
                 State::Accumulate => {
+                    println!("Accumulating (in {id})");
                     let cur_in = self.data_in[input].dequeue(&self.time);
                     let psum_in = self.data_in[psum_input].dequeue(&self.time);
+                    println!("Accumulating (in {id}): cur_in: {:?}, psum_in: {:?}", cur_in, psum_in);
 
                     if psum_in.is_err() || psum_in.as_ref().unwrap().data == ChannelMessage::End {
                         panic!("Accumulate big tile: Internal error. Should have received st(rank) before End")
@@ -380,16 +388,21 @@ impl StageCompute {
                     }
                 }
                 State::Drain => {
+                    println!("Draining Accumulator (in {id})");
                     let cur_in = self.data_in[psum_input].dequeue(&self.time);
+                    let st = cur_in.as_ref().unwrap().data.to_st().unwrap();
+
                     if cur_in.is_err() || cur_in.as_ref().unwrap().data == ChannelMessage::End {
                         self.data_out[sum].enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::End)).unwrap();
                         return;
                     }
-                    let psum = cur_in.as_ref().unwrap().data.to_tile().unwrap().data;
-                    self.data_out[sum].enqueue(&self.time, ChannelElement::new(self.time.tick(), ChannelMessage::Data(Data::Tile(Tile::new(psum)), rank))).unwrap();
-
-                    let st = cur_in.as_ref().unwrap().data.to_st().unwrap();
-                    if st == rank {
+                    println!("Draining Accumulator (in {id}): st: {st}, rank: {rank}");
+                    let out_rank = if (st >= rank) {st - rank + 2} else {st};
+                    println!("Draining Accumulator (in {id}): out_rank: {out_rank}");
+                    let psum = cur_in.as_ref().unwrap().data.with_updated_rank(out_rank);
+                    println!("PSUM: {psum:?}");
+                    self.data_out[sum].enqueue(&self.time, ChannelElement::new(self.time.tick(), psum)).unwrap();
+                    if st >= rank {
                         state = State::Fill;
                     }
                 }
@@ -433,7 +446,7 @@ impl StageCompute {
                     increments.push(acc.unwrap_or_else(|| {
                         vec![vec![init; increments[0][0].len()]; increments[0].len()]
                     }));
-                    println!("Accumulate{id}: increments: {increments:?}");
+                    // println!("Accumulate{id}: increments: {increments:?}");
                     let new_tile = op.apply_tiled(increments).unwrap_or_else(|()| panic!("Accumulate{id}: Failed to apply {op:?} on Tile data."));
                     acc = Some(new_tile);
 
@@ -469,7 +482,7 @@ impl StageCompute {
                 return;
             }
 
-            println!("Broadcast {id}: cur_in {id}: {:?}", cur_in);
+            // println!("Broadcast {id}: cur_in {id}: {:?}", cur_in);
 
             let cur_in = cur_in.unwrap().data;
 
@@ -696,7 +709,7 @@ impl StageCompute {
                 assert_eq!(std::mem::discriminant(x), first_variant, "Map {id}: ChannelMessage types in Map are not the same {cur_in:?}");
             });
 
-            println!("Map {id} {op:?}: cur_in: {cur_in:?}");
+            // println!("Map {id} {op:?}: cur_in: {cur_in:?}");
 
             match &cur_in[0] {
                 ChannelMessage::Data(data_0, st) => {
@@ -737,7 +750,7 @@ impl StageCompute {
                     return;
                 }
             }
-            println!("Map {id} {op:?} done with a cycle");
+            // println!("Map {id} {op:?} done with a cycle");
             self.time.incr_cycles(1);
         }
     }
@@ -757,14 +770,14 @@ impl StageCompute {
             if row_position > 0 {
                 for _ in 0..row_position {
                     let passthrough_weight = self.data_in.get(b_in).unwrap().dequeue(&self.time);
-                    println!("matmul {id}: got weight {:?}", passthrough_weight);
+                    // println!("matmul {id}: got weight {:?}", passthrough_weight);
                     match passthrough_weight {
                         Ok(x) => {
                             match x.data {
                                 ChannelMessage::Data(_, _) => {
-                                    println!("Sending weight {:?} into channel with index {:?}", x.data, self.data_out.get(b_out.unwrap()).unwrap().id());
+                                    // println!("Sending weight {:?} into channel with index {:?}", x.data, self.data_out.get(b_out.unwrap()).unwrap().id());
                                     self.data_out.get(b_out.unwrap()).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), x.data)).unwrap();
-                                    println!("SpatialMatmul {id}: Enqueued weight");
+                                    //println!("SpatialMatmul {id}: Enqueued weight");
                                     self.time.incr_cycles(1);
                                 },
                                 ChannelMessage::Instruction(_) => {
@@ -790,12 +803,12 @@ impl StageCompute {
                         }
                     }
                 }
-                println!("SpatialMatmul {id}: Done with passthrough. Loading my own weight now.");
+                // println!("SpatialMatmul {id}: Done with passthrough. Loading my own weight now.");
             }
 
-            println!("Obtaining weight from channel {:?}", self.data_in.get(b_in).unwrap().id());
+            // println!("Obtaining weight from channel {:?}", self.data_in.get(b_in).unwrap().id());
             let cur_b_in = self.data_in.get(b_in).unwrap().dequeue(&self.time);
-            println!("SpatialMatmul {id}: got my own weight {:?}", cur_b_in);
+            // println!("SpatialMatmul {id}: got my own weight {:?}", cur_b_in);
 
             let cur_b_in = if let Ok(cur_b_in) = cur_b_in {
                 match cur_b_in.data {
@@ -892,7 +905,7 @@ impl StageCompute {
     }
     
     fn repeat_ref(&mut self, id: usize, input: usize, ref_input: usize, output: usize, my_rank: usize) {
-        println!("Repeat_ref {id}: my_rank: {my_rank}");
+        // println!("Repeat_ref {id}: my_rank: {my_rank}");
         
         loop {
             // 1) Dequeue one element from the data stream

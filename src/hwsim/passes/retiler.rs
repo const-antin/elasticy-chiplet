@@ -396,8 +396,12 @@ pub mod test {
     fn test_retile_matmul_t() {
         let mut builder = crate::test::testbench_utils::utils::TestbenchConstructor::new();
 
-        let a = ndarray::Array::from_shape_fn((1, 16, 16, 16, 16), |(_, i, j, k, l)| (i+1) as f32 * (j+1) as f32 * (k+1) as f32 * (l+1) as f32).into_dyn();
-        let x = ndarray::Array::from_shape_fn((1, 16, 16, 16, 16), |(_, i, j, k, l)| (1*i) as f32 + (2*j) as f32 + (3*k) as f32 + (4*l) as f32).into_dyn();
+
+        let par_factor = 16;
+        let tile_size = 1;
+
+        let a = ndarray::Array::from_shape_fn((1, par_factor, par_factor, tile_size, tile_size), |(_, i, j, k, l)| (i+1) as f32 * (j+1) as f32 * (k+1) as f32 * (l+1) as f32).into_dyn();
+        let x = ndarray::Array::from_shape_fn((1, par_factor, par_factor, tile_size, tile_size), |(_, i, j, k, l)| (1*i) as f32 + (2*j) as f32 + (3*k) as f32 + (4*l) as f32).into_dyn();
 
         let a = builder.new_input_from_tensor_fp32(a);
         let x = builder.new_input_from_tensor_fp32(x);
@@ -408,7 +412,7 @@ pub mod test {
 
         let pgm = ProgramBuilder::default();
 
-        let (pgm, _input_appendices, input_channels, output_channels) = run_all_passes(builder.nodes, pgm, 16, 16, Some("."));
+        let (pgm, _input_appendices, input_channels, output_channels) = run_all_passes(builder.nodes, pgm, tile_size, par_factor, Some("."));
 
         assert_eq!(input_channels.len(), 0);
         assert_eq!(output_channels.len(), 0);

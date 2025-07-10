@@ -11,6 +11,14 @@ mod step_paper {
         let dim = 256;
         let inter_dim = 512;
         let tile_inter = 16;
+        let hardware_tile_size = 16;
+
+        let b = 32;
+        let tile_b = 8;
+        let dim = 128;
+        let inter_dim = 256;
+        let tile_inter = 8;
+        let hardware_tile_size = 8;
 
         let offchip_load_0_data = ndarray::Array::from_shape_fn(
             (1, b / tile_b, inter_dim / tile_inter, 1, dim, tile_b),
@@ -139,7 +147,6 @@ mod step_paper {
             vec![1, b / tile_b, 1, dim, tile_b]
         );
 
-        /*
         let offchip_load_8_data = ndarray::Array::from_shape_fn(
             (1, b / tile_b, 1, inter_dim / tile_inter, tile_inter, dim),
             |(i, j, k, l, m, n)| {
@@ -183,7 +190,6 @@ mod step_paper {
             vec![1, b / tile_b, 1, dim, tile_b]
         );
 
-         */
 
         let nodes: Vec<Box<dyn Node>> = vec![
             Box::new(offchip_load_0),
@@ -198,16 +204,14 @@ mod step_paper {
             Box::new(binary_map_6),
             Box::new(promote_7),
             // TEMPORARY OUTPUT
-            Box::new(output_8),
-            // Box::new(offchip_load_8),
-            // Box::new(map),
-            // Box::new(accum),
-            // Box::new(output),
+            // Box::new(output_8),
+            Box::new(offchip_load_8),
+            Box::new(map),
+            Box::new(accum),
+            Box::new(output),
         ];
 
         use crate::hwsim::dot::graph_dot::DotGenerator;
-
-        let hardware_tile_size = 16;
 
         // Print the graph before downtiling
         let mut dot_gen_before = DotGenerator::new(false);

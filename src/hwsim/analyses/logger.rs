@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io::Write;
 
+pub(crate) const LOG: bool = false;
 pub(crate) const PRINT_LOG: bool = false;
 
 pub struct Logger {
@@ -49,9 +50,11 @@ macro_rules! log {
         if crate::hwsim::analyses::logger::PRINT_LOG {
             print!("[{}]: ", $logger.name);
             println!($($arg)*);
-        } else {
+        } else if crate::hwsim::analyses::logger::LOG {
             let message = format!($($arg)*);
             $logger.log(&message);
+        } else {
+
         }
     }
 }

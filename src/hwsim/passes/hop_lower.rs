@@ -212,7 +212,7 @@ impl NodeVisitor for Lowered {
             tile_size: self.tile_size,
             num_register_sets: accum.fold.n_inputs,
             num_vector_input_ports: accum.fold.n_inputs,
-            num_vector_outputs: accum.fold.n_outputs,
+            num_vector_outputs: accum.fold.n_outputs + 1,
         };
 
         let rt_config = pcu::RtConfig {

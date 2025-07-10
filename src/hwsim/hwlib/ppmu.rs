@@ -43,7 +43,7 @@ pub enum MessageType {
     FreeSpaceResponseNo(usize, usize, usize), // (orig_x, orig_y, time)
     FreeSpaceResponseYes(usize, usize, usize, usize, usize, usize), // (orig_x, orig_y, time, free_x, free_y, free_frame)
     Store(usize, usize, usize, Storage), // (x, y, frame, data)
-    RequestData(usize, usize, i32, usize, usize, usize), // (tar_x, tar_y, frame, orig_x, orig_y, stop_token)
+    RequestData(usize, usize, i32, usize, usize, usize, usize), // (tar_x, tar_y, frame, orig_x, orig_y, stop_token, rank)
     SendData(usize, usize, Vec<Storage>), // (tar_x, tar_y, data)
     Empty,
 }
@@ -94,7 +94,7 @@ pub struct PPMURtData {
     pub receive_deallocation_request: Vec<Receiver<MessageType>>,
 
     // queue of data to be loaded for asynch handling
-    pub load_queue: VecDeque<((usize, usize, i32), usize)>, // ((x, y, frame), stoptoken)
+    pub load_queue: VecDeque<((usize, usize, i32), usize, usize)>, // ((x, y, frame), stoptoken, stop_token)
     pub data_out: Vec<Storage>, // data to be sent out while loading
     pub output_channel: usize, // index of the channel to send data out on
     pub data_requested_in_flight: bool, // if data is currently requested
@@ -417,7 +417,7 @@ impl VPMU {
                                     .unwrap()
                                     .clone()
                                     .into_iter()
-                                    .map(|entry| (entry, stop_token))
+                                    .map(|entry| (entry, stop_token, self.rt_config.stop_token))
                                     .collect::<VecDeque<_>>();
                                 self.ppmu.rt_data.data_requested_in_flight = false;
                             }
@@ -580,12 +580,18 @@ impl VPMU {
           !self.ppmu.rt_data.load_queue.is_empty() && self.ppmu.rt_data.data_out.is_empty() {
             ret = true;
             if self.permute.len() == 0 && !self.transpose {
-                let ((tar_x, tar_y, frame), stop_token) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
+                let ((tar_x, tar_y, frame), stop_token, rank) = self.ppmu.rt_data.load_queue.pop_front().unwrap();
                 if frame == -1 {    
                     if USE_RAMULATOR {
                         panic!("Load ramulator");
                     } else { // simulating loading from off chip   
-                        self.ppmu.rt_data.data_out.push(self.ppmu.rt_data.off_chip_data[tar_x].clone()); // loading from off chip
+                        let mut data = self.ppmu.rt_data.off_chip_data[tar_x].clone();
+                        
+                        if data.stop_token >= rank {
+                            data.stop_token = stop_token + rank; // update the stop token of the last element
+                        }
+
+                        self.ppmu.rt_data.data_out.push(data); // loading from off chip
                         // Might be a problem to figure out because of different bandwidths
                         self.time.incr_cycles(1);
                     }
@@ -595,13 +601,13 @@ impl VPMU {
                             self.ppmu.rt_data.data_out.push(s.clone());
                         }
                         
-                        if self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token >= self.rt_config.stop_token {
-                            self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token = stop_token + self.rt_config.stop_token; // update the stop token of the last element
+                        if self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token >= rank {
+                            self.ppmu.rt_data.data_out.last_mut().unwrap().stop_token = stop_token + rank; // update the stop token of the last element
                         }
                     }
                 } else { // data needs to be retreived from elsewhere
                     self.ppmu.rt_data.data_requested_in_flight = true;
-                    route_message!(self, tar_x, tar_y, MessageType::RequestData(tar_x, tar_y, frame, self.x, self.y, stop_token), self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
+                    route_message!(self, tar_x, tar_y, MessageType::RequestData(tar_x, tar_y, frame, self.x, self.y, stop_token, rank), self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
                 }
             } else { // When we have to permute the data, the order it's loaded matters
                 // panic!("Permute not yet implemented with tiles");
@@ -631,7 +637,7 @@ impl VPMU {
                 self.rt_data.loc_in_frame = orig_flat % FRAME_SIZE;
 
                 // println!("Before load queue access: {} {} {}", orig_flat, self.ppmu.rt_data.load_queue.len(), FRAME_SIZE);
-                let ((tx, ty, frame_id), stop_token) = self.ppmu.rt_data.load_queue[orig_flat / FRAME_SIZE]; // todo: The StopToken behavior here is still broken.
+                let ((tx, ty, frame_id), stop_token, rank) = self.ppmu.rt_data.load_queue[orig_flat / FRAME_SIZE]; // todo: The StopToken behavior here is still broken.
                 let mut value = if frame_id == -1 {
                     if USE_RAMULATOR {
                         panic!("Hit using ramulator in permute");
@@ -646,7 +652,7 @@ impl VPMU {
                 } else {
                     // remote: fire off the request and return early
                     self.ppmu.rt_data.data_requested_in_flight = true;
-                    route_message!(self, tx, ty, MessageType::RequestData(tx, ty, frame_id, self.x, self.y, stop_token), self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
+                    route_message!(self, tx, ty, MessageType::RequestData(tx, ty, frame_id, self.x, self.y, stop_token, rank), self.ppmu.rt_data.send_data_request_to_pmu, 1, false);
                     break;
                 };
 
@@ -685,7 +691,7 @@ impl VPMU {
                 if let Ok(d_in) = r.dequeue(&self.time) {
                     let d_in_data = d_in.data;
                     match d_in_data {
-                        MessageType::RequestData(x_in, y_in, f, x_orig, y_orig, stop_token) => {
+                        MessageType::RequestData(x_in, y_in, f, x_orig, y_orig, stop_token, rank) => {
                             let mut data_send = Vec::new();
                             // if the request is for this pmu
                             if x_in == self.x && y_in == self.y {
@@ -693,8 +699,10 @@ impl VPMU {
                                 if let Ok(frame_ref) = self.ppmu.rt_data.frame_storage.get_frame(f as usize) {
                                     data_send.extend(frame_ref.retrieve_all().iter().cloned());
 
-                                    if data_send.last_mut().unwrap().stop_token >= self.rt_config.stop_token {
-                                        data_send.last_mut().unwrap().stop_token = stop_token + self.rt_config.stop_token; // update the stop token of the last element
+                                    if data_send.last_mut().is_some() {
+                                        if data_send.last_mut().unwrap().stop_token >= rank {
+                                            data_send.last_mut().unwrap().stop_token = stop_token + rank; // update the stop token of the last element
+                                        }
                                     }
                                 } else { // frame not loaded yet
                                     panic!("Frame failed to load in pmu: {:?}", self.ppmu.ppmu_id);

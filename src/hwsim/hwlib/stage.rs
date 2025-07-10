@@ -400,6 +400,8 @@ impl ALUOp {
             (Self::TANH_I32, &[Scalar::I32(x)]) => Scalar::FP32((*x as f32).tanh()),
             (Self::SCALE_ADD_FP32, &[Scalar::FP32(scale), Scalar::FP32(x), Scalar::FP32(y)]) => Scalar::FP32(scale * x + y),
             (Self::SCALE_ADD_I32, &[Scalar::I32(scale), Scalar::I32(x), Scalar::I32(y)]) => Scalar::I32(scale * x + y),
+            (Self::SILU_FP32, &[Scalar::FP32(x)]) => Scalar::FP32(x / (1.0 + (-x).exp())),
+            (Self::SILU_I32, &[Scalar::I32(x)]) => Scalar::FP32((*x as f32) / (1.0 + (-x as f32).exp())),
             _ => {
                 return Err(());
             }

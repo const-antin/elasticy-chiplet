@@ -176,6 +176,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // and not just a hardware tile. 
 
         // This becomes a memory unit -> repeat_static scheme.
+        
         let new_dim = self.scale_shape(&node.shape.as_ref().unwrap());
                 
         assert_eq!(new_dim.len(), node.shape.as_ref().unwrap().len() + 2);
@@ -190,7 +191,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             vec![bufferize_loop],
             vec![bufferize_loop],
             vec![feedback_loop],
-            node.rank + 2,
+            2,
             vec![],
             false,
             Some(new_dim[new_dim.len() - 3] * new_dim[new_dim.len() - 4]),
@@ -230,19 +231,19 @@ mod tests {
     use dam::{channel::ChannelID, simulation::ProgramBuilder};
     use ndarray::ArrayD;
 
-    use crate::{hwsim::{dot::graph_dot::DotGenerator, graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{AddressReader, AddressWriter, Map, Node}}, passes::{downtiler::Downtiler, to_hardware_and_simulate}, scalar::Scalar}, run_sim, test::testbench_utils::utils::TestbenchConstructor};
+    use crate::{hwsim::{dot::graph_dot::DotGenerator, graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Accum, AddressReader, AddressWriter, Map, Node}}, passes::{downtiler::Downtiler, to_hardware_and_simulate}, scalar::Scalar}, run_sim, test::testbench_utils::utils::TestbenchConstructor};
 
     #[test]
     fn test_matmul_t() {
         let tile_size = 1;
 
-        let arr_a = ArrayD::from_shape_fn(vec![1, 35, 1, 2*tile_size, tile_size], |indices| {
+        let arr_a = ArrayD::from_shape_fn(vec![1, 512, 1, 2*tile_size, tile_size], |indices| {
             let i = indices[0];
             let j = indices[1];
             Scalar::FP32(1.0)
         });
         let arr_a_shape = arr_a.shape().to_vec();
-        let arr_b = ArrayD::from_shape_fn(vec![1, 35, 1, 4*tile_size, tile_size], |indices| {
+        let arr_b = ArrayD::from_shape_fn(vec![1, 512, 1, 4*tile_size, tile_size], |indices| {
             let i = indices[0];
             let j = indices[1];
             Scalar::FP32(1.0)
@@ -289,6 +290,84 @@ mod tests {
         println!("instructions: {:?}", instructions);
         println!("senders: {:?}", senders.len());
         println!("receivers: {:?}", receivers.len());
+
+        run_sim!(program_builder);
+    }
+
+    #[test]
+    fn test_tile_accum() {
+        let tile_size = 2;
+
+        let shape = vec![1, 1, 1, 4, 1, 2, 15*tile_size, 2*tile_size];
+        let arr_a = ArrayD::from_shape_fn(shape.clone(), |indices| {
+            let i = indices[0];
+            let j = indices[1];
+            Scalar::FP32(1.0)
+        });
+
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        let gen_a = AddressReader::new_with_data_and_shape(in_a, vec![out_a], arr_a, shape.clone());
+
+        let accum_out = ChannelID::new();
+        let accum = Accum::new_with_shape(vec![out_a], accum_out, TypelessFunction {
+            operations: vec![(Operation::Add(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])],
+            n_inputs: 2,
+            n_outputs: 1
+        }, 1, Scalar::FP32(0.0), shape.clone());
+
+        let output = AddressWriter::new_with_shape(vec![accum_out], ChannelID::new(), shape.clone());
+
+        let nodes = vec![
+            Box::new(gen_a) as Box<dyn Node>,
+            Box::new(accum) as Box<dyn Node>,
+            Box::new(output) as Box<dyn Node>,
+        ];
+
+        let graph = Downtiler::downtile(nodes, tile_size);
+
+        let mut dot_gen_after = DotGenerator::new(false);
+        dot_gen_after.generate_dot_graph(&graph, None);
+        std::fs::write("tile_accum_downtiled.dot", dot_gen_after.to_string()).unwrap();
+
+        let program_builder = ProgramBuilder::default();
+        let (program_builder, instructions, senders, receivers) = to_hardware_and_simulate(program_builder, graph, tile_size);
+
+        run_sim!(program_builder);
+    }
+
+    #[test]
+    fn regular_accum() {
+        let tile_size = 4;
+
+        let shape = vec![1, 1, 1, 4, 1, 2, tile_size, tile_size];
+        let arr_a = ArrayD::from_shape_fn(shape.clone(), |indices| {
+            let i = indices[0];
+            let j = indices[1];
+            Scalar::FP32(1.0)
+        });
+
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        let gen_a = AddressReader::new_with_data_and_shape(in_a, vec![out_a], arr_a, shape.clone());
+
+        let accum_out = ChannelID::new();
+        let accum = Accum::new_with_shape(vec![out_a], accum_out, TypelessFunction {
+            operations: vec![(Operation::Add(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])],
+            n_inputs: 2,
+            n_outputs: 1
+        }, 1, Scalar::FP32(0.0), shape.clone());
+
+        let output = AddressWriter::new_with_shape(vec![accum_out], ChannelID::new(), shape.clone());
+
+        let graph = vec![
+            Box::new(gen_a) as Box<dyn Node>,
+            Box::new(accum) as Box<dyn Node>,
+            Box::new(output) as Box<dyn Node>,
+        ];
+
+        let program_builder = ProgramBuilder::default();
+        let (program_builder, instructions, senders, receivers) = to_hardware_and_simulate(program_builder, graph, tile_size);
 
         run_sim!(program_builder);
     }
