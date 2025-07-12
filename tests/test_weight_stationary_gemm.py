@@ -307,6 +307,7 @@ def ws_tile_mn_mk_gemm_reshape(
         for feature, weight in zip(projected_feature_streams, ready_down_loads)
     ]
 
+    # ------------ Stage 12.5: Partition & Retile outputs for each expert ------------
     # - input stream shape:  [(Dyn + tile_N -1) // tile_N] (tile: [tile_N, D])
     # - output stream shape: [Dyn_retile]                  (tile: [1, D])
     down_feature_streams = [
