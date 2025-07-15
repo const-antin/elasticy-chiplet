@@ -100,9 +100,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 println!("Old dim: {:?}", node.shape.as_ref().unwrap());
                 let new_dim = self.scale_shape(&node.shape.as_ref().unwrap());
                 println!("New dim: {new_dim:?}");
-                let fold_row = new_dim[new_dim.len() - 3];
-                let fold_col = new_dim[new_dim.len() - 4];
-                println!("Fold row: {fold_row}, fold col: {fold_col}");
 
                 let a_shape = self.get_shape_of_input(node.inputs[0]).unwrap();
                 let b_shape = self.get_shape_of_input(node.inputs[1]).unwrap();
@@ -120,7 +117,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     1,
                     vec![],
                     false,
-                    Some(fold_row),
+                    Some(a_shape[a_shape.len() - 3]),
                     next_id(),
                 );
                 let a_rpt = nodes::RepeatStatic::new(a_buf_tok_out, b_shape[b_shape.len() - 4], a_buf_tok_rcv);
@@ -138,7 +135,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     2,
                     vec![],
                     false,
-                    Some(fold_row * fold_col),
+                    Some(b_shape[b_shape.len() - 4] * b_shape[b_shape.len() - 3]),
                     next_id(),
                 );
                 let b_buf_rpt = nodes::RepeatStatic::new(b_tkn_out, a_shape[a_shape.len() - 4], b_tkn_in);
