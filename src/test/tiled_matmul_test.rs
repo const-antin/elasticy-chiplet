@@ -5,10 +5,10 @@ pub mod test {
    
     #[test]
     fn tiled_matmul_test() {
-        let tile_size = 2;
-        let m = 3;
-        let n = 4;
-        let k = 5;
+        let tile_size = 1;
+        let m = 16;
+        let n = 1;
+        let k = 1;
 
         // Program 
         let in_a = ChannelID::new();

@@ -120,6 +120,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     Some(a_shape[a_shape.len() - 3]),
                     next_id(),
                 );
+
                 let a_rpt = nodes::RepeatStatic::new(a_buf_tok_out, b_shape[b_shape.len() - 4], a_buf_tok_rcv);
 
                 let b_in = node.inputs[1];
@@ -138,6 +139,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     Some(b_shape[b_shape.len() - 4] * b_shape[b_shape.len() - 3]),
                     next_id(),
                 );
+
                 let b_buf_rpt = nodes::RepeatStatic::new(b_tkn_out, a_shape[a_shape.len() - 4], b_tkn_in);
 
                 let matmul_to_acc = ChannelID::new();
@@ -228,7 +230,7 @@ mod tests {
     use dam::{channel::ChannelID, simulation::ProgramBuilder};
     use ndarray::ArrayD;
 
-    use crate::{hwsim::{dot::graph_dot::DotGenerator, graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Accum, AddressReader, AddressWriter, Map, Node}}, passes::{downtiler::Downtiler, to_hardware_and_simulate}, scalar::Scalar}, run_sim, test::testbench_utils::utils::TestbenchConstructor};
+    use crate::{hwsim::{dot::graph_dot::DotGenerator, graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Accum, AddressReader, AddressWriter, Map, Node}}, passes::{downtiler::Downtiler, to_hardware_and_simulate}, scalar::Scalar}, run_sim};
 
     #[test]
     fn test_matmul_t() {

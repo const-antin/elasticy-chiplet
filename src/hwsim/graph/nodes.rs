@@ -1,8 +1,7 @@
 use std::{any::Any, fmt::Debug};
 
 use dam::channel::ChannelID;
-use ndarray::{ArrayD, ArrayViewD};
-use num::Num;
+use ndarray::ArrayD;
 
 use crate::hwsim::{graph::function::TypelessFunction, scalar::Scalar, types::Tile};
 
@@ -342,7 +341,7 @@ pub struct Bufferize {
     pub permute: Vec<usize>,
     pub transpose: bool,
     pub id: usize,
-    pub shape: Option<Vec<usize>>,
+    pub shape: Option<Vec<usize>>
 }
 
 impl Bufferize {

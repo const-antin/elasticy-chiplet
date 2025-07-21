@@ -131,6 +131,7 @@ pub fn tiled_tensor_to_step(array: ArrayViewD<Scalar>, idx: String) -> Box<dyn I
 
 pub fn tensor_to_step(array: ArrayViewD<Scalar>, idx: String, tile_size: usize) -> Box<dyn Iterator<Item = ChannelMessage>> {
     let reshaped = reshape_tensor(array, tile_size);
+    println!("Reshaped array:\n{:?}", reshaped);
     tiled_tensor_to_step(reshaped, idx)
 }
 

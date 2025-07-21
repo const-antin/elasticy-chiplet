@@ -709,7 +709,7 @@ impl StageCompute {
                 assert_eq!(std::mem::discriminant(x), first_variant, "Map {id}: ChannelMessage types in Map are not the same {cur_in:?}");
             });
 
-            // println!("Map {id} {op:?}: cur_in: {cur_in:?}");
+            println!("Map {id} {op:?}: cur_in: {cur_in:?}");
 
             match &cur_in[0] {
                 ChannelMessage::Data(data_0, st) => {
@@ -1003,11 +1003,13 @@ impl StageCompute {
                 ChannelMessage::Data(_, st) => {
                     for _ in 0..count-1 {
                         let out = in_data.with_updated_rank(0);
+                        // println!("Repeat {id} (loop: Enqueuing {:?}", out);
                         self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), out)).unwrap();
                         self.time.incr_cycles(1);
                     }
                     if count > 0 {
                         let out = in_data.with_updated_rank(st+1);
+                        // println!("Repeat {id} (final): Enqueuing {:?}", out);
                         self.data_out.get(output).unwrap().enqueue(&self.time, ChannelElement::new(self.time.tick(), out)).unwrap();
                         self.time.incr_cycles(1);
                     }

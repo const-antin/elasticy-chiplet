@@ -2,7 +2,7 @@
 mod step_paper {
     use dam::{channel::ChannelID, simulation::ProgramBuilder};
 
-    use crate::{hwsim::{graph::{function::{BaseOp, Operation, ValueType}, nodes::{Accum, AddressReader, AddressWriter, Broadcast, Map, Node, Promote}}, passes::{downtiler::Downtiler, to_hardware_and_simulate}, scalar::Scalar}, run_sim};
+    use crate::{hwsim::{graph::{function::{BaseOp, Operation, ValueType}, nodes::{Accum, AddressReader, AddressWriter, Broadcast, Map, Node, Promote}}, passes::{convert_to_static_bluespec_pass::ConvertToStaticBluespecPass, downtiler::Downtiler, to_hardware_and_simulate}, scalar::Scalar}, run_sim};
 
     #[test]
     fn build_graph() {
@@ -12,13 +12,6 @@ mod step_paper {
         let inter_dim = 512;
         let tile_inter = 16;
         let hardware_tile_size = 16;
-
-        let b = 32;
-        let tile_b = 8;
-        let dim = 128;
-        let inter_dim = 256;
-        let tile_inter = 8;
-        let hardware_tile_size = 8;
 
         let offchip_load_0_data = ndarray::Array::from_shape_fn(
             (1, b / tile_b, inter_dim / tile_inter, 1, dim, tile_b),
@@ -148,7 +141,7 @@ mod step_paper {
         );
 
         let offchip_load_8_data = ndarray::Array::from_shape_fn(
-            (1, b / tile_b, 1, inter_dim / tile_inter, tile_inter, dim),
+            (1, b / tile_b, 1, inter_dim / tile_inter, dim, tile_inter),
             |(i, j, k, l, m, n)| {
                 Scalar::FP32(i as f32 + j as f32 + k as f32 + l as f32 + m as f32 + n as f32)
             }
@@ -160,7 +153,7 @@ mod step_paper {
             vec![offchip_load_8_out],
             offchip_load_8_data,
             // vec![16, k, 1, 32, 4, 1]
-            vec![1, b / tile_b, 1, inter_dim / tile_inter, tile_inter, dim]
+            vec![1, b / tile_b, 1, inter_dim / tile_inter, dim, tile_inter]
         );
 
         let map_out = ChannelID::new();
@@ -221,6 +214,9 @@ mod step_paper {
         let mut dot_gen_after = DotGenerator::new(false);
         dot_gen_after.generate_dot_graph(&downtiled, None);
         std::fs::write("step_after_downtiling.dot", dot_gen_after.to_string()).unwrap();
+
+        let mut bluespec_code = ConvertToStaticBluespecPass::new(hardware_tile_size);
+        bluespec_code.convert_to_bluespec(&downtiled);
 
         let program_builder = ProgramBuilder::default();
         let (program_builder, instructions, senders, receivers) = to_hardware_and_simulate(program_builder, downtiled, hardware_tile_size);
