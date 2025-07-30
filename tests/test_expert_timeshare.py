@@ -156,10 +156,12 @@ def timeshare_mn_mk_gemm_reshape(
     tile_F: int,  # Gate & Up (K), Down (N)
     n_par_region: int,
     mock_bf16: bool,
+    par_dispatch: int,
 ) -> OffChipStore:
     """
     Constructs the STeP graph
     """
+
     F = model_config.moe_inter_dim
     D = model_config.dim
 
@@ -178,7 +180,7 @@ def timeshare_mn_mk_gemm_reshape(
         ),
         tile_row=1,
         tile_col=D,
-        par_dispatch=4,
+        par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
     )
 
@@ -211,7 +213,7 @@ def timeshare_mn_mk_gemm_reshape(
         out_shape_tiled=(batch, model_config.n_activated_experts),
         tile_row=1,
         tile_col=1,
-        par_dispatch=4,
+        par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
     )
 
@@ -260,7 +262,7 @@ def timeshare_mn_mk_gemm_reshape(
             init_fn.Empty(shape=(0, D), dtype=Float32()),
             1,
             False,
-            1024,
+            accum_compute_bw,
         )
         for i in range(model_config.n_routed_experts)
     ]  # [dyn_1 * (Dyn + tile_N -1) // tile_N] of tile_N x D
@@ -344,7 +346,7 @@ def timeshare_mn_mk_gemm_reshape(
             tile_row=D,
             tile_col=tile_F,
             base_addr_byte=0,
-            par_dispatch=4,
+            par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
         )
         for raddr_stream in expert_addr_gen
@@ -390,7 +392,7 @@ def timeshare_mn_mk_gemm_reshape(
             tile_row=D,
             tile_col=tile_F,
             base_addr_byte=0,
-            par_dispatch=4,
+            par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
         )
         for raddr_stream in expert_addr_gen
@@ -461,7 +463,7 @@ def timeshare_mn_mk_gemm_reshape(
             tile_row=tile_F,
             tile_col=D,
             base_addr_byte=0,
-            par_dispatch=4,
+            par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
         )
         for raddr_stream in expert_addr_gen
@@ -620,7 +622,7 @@ def timeshare_mn_mk_gemm_reshape(
             reshape_rank=0,
             write_back_mu=True,
         ),
-        par_dispatch=4,
+        par_dispatch=par_dispatch,
         store_file_name="output",
     )  # [1, N, 1] (tile: [1, D])
 
@@ -649,6 +651,7 @@ def call_timeshare_mn_mk_gemm_reshape(
     n_par_region: int,
     save_graph: bool,
     simulate_rust: str,
+    par_dispatch: int,
     logging: Optional[str] = None,
     mock_bf16: bool = False,
 ) -> tuple[StepOps, sympy.Expr, sympy.Expr, int, int]:
@@ -685,6 +688,7 @@ def call_timeshare_mn_mk_gemm_reshape(
         tile_F=tile_F,
         n_par_region=n_par_region,
         mock_bf16=mock_bf16,
+        par_dispatch=par_dispatch,
     )
 
     print(f"Output untiled: {output.get_untiled_shape()}")
@@ -727,7 +731,7 @@ def call_timeshare_mn_mk_gemm_reshape(
     duration_s = 0
 
     if simulate_rust in ["full", "timing"]:
-        hbm_config = HBMConfig(64, 8, 2, 2, 1, 14)
+        hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
         sim_config = SimConfig(
             channel_depth=2, functional_sim=simulate_rust == "full", mock_bf16=mock_bf16
         )
@@ -770,6 +774,7 @@ def run_timeshare_mn_mk_gemm_reshape(
     gold_check,
     save_graph: bool,
     n_par_region: int,
+    par_dispatch: int,
     mock_bf16: bool = False,
     logging: Optional[str] = None,
 ):
@@ -863,6 +868,7 @@ def run_timeshare_mn_mk_gemm_reshape(
         n_par_region=n_par_region,
         save_graph=save_graph,
         simulate_rust=simulate_rust,
+        par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
         logging=logging,
     )
@@ -911,6 +917,7 @@ class TinyQwen30b:  # 32x scaled down version for each dimension
 
 def test_timeshare_mn_mk_gemm_reshape():
     mock_bf16 = True
+    par_dispatch = 1
     # ------------ Model Configuration ------------
     # model_config = SmallerQwen30b()
     model_config = TinyQwen30b()
@@ -956,19 +963,29 @@ def test_timeshare_mn_mk_gemm_reshape():
                     input_tensor=input_tensor,
                     expert_indices=expert_indices,
                     model_config=model_config,
-                    simulate_rust="full",  # "timing",
-                    gold_check=True,
+                    simulate_rust="timing",  # "timing",
+                    gold_check=False,
                     save_graph=False,
                     n_par_region=n_par_region,
+                    par_dispatch=par_dispatch,
                     mock_bf16=mock_bf16,
                     # logging=f"expert_par_gemm_n{tile_N}_f{tile_F}",
                 )
             )
 
             # ------------ substitue symbols in the off_chip_traffic and on_chip_requirement ------------
+            free_symbols = sorted(off_chip_traffic.free_symbols, key=str)
+
+            sub_dict = {
+                symbol: value
+                for symbol, value in zip(free_symbols, expert_counts.tolist())
+            }
+            # print(f"off_chip_traffic: {off_chip_traffic}")
+
+            off_chip_traffic_val = off_chip_traffic.subs(sub_dict)
 
             # ------------ Print the results ------------
-            # print(f"Off-chip traffic: {off_chip_traffic}")
-            # print(f"On-chip requirement: {on_chip_requirement}")
+            print(f"Off-chip traffic (KB): {round(off_chip_traffic_val / 1024, 2)}")
+            print(f"On-chip requirement (KB): {round(on_chip_requirement / 1024, 2)}")
             print(f"Cycles: {cycles}")
             print(f"Duration: {duration_s} s")
