@@ -496,8 +496,10 @@ impl NodeVisitor for Lowered {
                 Operation::Modulo(base_op, base_op1) => handle_op!([base_op1, base_op], ALUOp::MODULO_I32, ALUOp::MODULO_FP32, target),
                 Operation::Silu(base_op) => handle_op!([base_op], ALUOp::SILU_I32, ALUOp::SILU_FP32, target),
                 Operation::RepeatStatic(_) | Operation::ExpandStatic(_, _) | Operation::Permute { .. } => {
-                                panic!("These nodes should not exist anymore at this point")
-                            },
+                    panic!("These nodes should not exist anymore at this point")
+                },
+                Operation::RetileRow(_base_op) => panic!("RetileRow is not supported"),
+                Operation::RetileCol(_base_op) => panic!("RetileCol is not supported"),
             }
         }).collect::<Vec<_>>();
 

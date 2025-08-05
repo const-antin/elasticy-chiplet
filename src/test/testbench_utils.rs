@@ -158,7 +158,7 @@ pub mod utils {
                 inputs: vec![in_channel],
                 outputs: vec![idx, el],
                 rank,
-                shape: None,
+                tile_size: None,
                 id: next_id(),
             };
             self.nodes.push(Box::new(n));

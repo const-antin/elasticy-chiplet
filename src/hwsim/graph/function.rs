@@ -97,5 +97,8 @@ pub enum Operation {
         op: BaseOp,
         permute: Vec<usize>,
         transpose: bool,
-    }
+    },
+
+    RetileRow(BaseOp),
+    RetileCol(BaseOp),
 }

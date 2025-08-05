@@ -9,13 +9,15 @@ pub struct ConvertToStaticBluespecPass {
     module_counter: usize,
     node_id_to_module_name: HashMap<usize, String>,
     rule_ctr: usize,
-    tile_size: usize
+    tile_size: usize,
+    name: String,
+    num_tile_readers: usize
 }
 
 impl ConvertToStaticBluespecPass {
-    pub fn new(tile_size: usize) -> Self {
+    pub fn new(tile_size: usize, name: String) -> Self {
         // Create (or empty) the "gen_bsv" folder at the start of the pass.
-        let gen_bsv_path = std::path::Path::new("gen_bsv");
+        let gen_bsv_path = std::path::Path::new(&name);
         if gen_bsv_path.exists() {
             // Remove all files in the directory from previous runs.
             for entry in std::fs::read_dir(gen_bsv_path).unwrap() {
@@ -36,7 +38,9 @@ impl ConvertToStaticBluespecPass {
             module_counter: 0,
             node_id_to_module_name: HashMap::new(),
             rule_ctr: 0,
-            tile_size: tile_size
+            tile_size: tile_size,
+            name: name,
+            num_tile_readers: 0
         }
     }
 
@@ -50,7 +54,7 @@ impl ConvertToStaticBluespecPass {
         self.bluespec_code.push_str(descending_urgency.as_str());
         self.bluespec_code.push_str(rules_code.as_str());
         let code = self.get_bluespec_code();
-        std::fs::write("gen_bsv/Step.bsv", code).unwrap();
+        std::fs::write(format!("{}/Step.bsv", self.name), code).unwrap();
     }
 
     fn get_bluespec_code(&self) -> String {
@@ -63,12 +67,17 @@ impl ConvertToStaticBluespecPass {
                 "import Vector::*;\n",
                 "import FShow::*;\n",
                 "import Debug::*;\n",
+                "import PMU::*;\n",
+                "import RamulatorArbiter::*;\n",
                 "\n",
                 "module mkStep(Empty);\n",
+                "    RamulatorArbiter_IFC#({}) ramulator_arbiter <- mkRamulatorArbiter({});\n",
                 "{}\n",
                 "endmodule\n",
                 "endpackage\n"
             ),
+            self.num_tile_readers,
+            self.num_tile_readers,
             self.bluespec_code
         )
     }
@@ -144,6 +153,8 @@ impl ConvertToStaticBluespecPass {
             Operation::RepeatStatic(_repeat_static) => "repeat_static_tile",
             Operation::ExpandStatic(_base_op, _hash_map) => "expand_static_tile",
             Operation::Permute { op: _, permute: _, transpose: _ } => "permute_tile",
+            Operation::RetileRow(_base_op) => panic!("RetileRow is not supported"),
+            Operation::RetileCol(_base_op) => panic!("RetileCol is not supported"),
         }.to_string()
     }
 }
@@ -163,8 +174,10 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         use std::fs::File;
         use std::io::{BufWriter, Write};
 
+        let tile_reader_id = self.num_tile_readers;
+        self.num_tile_readers += 1;
         let num_elements = node.data.as_ref().unwrap().len();
-        let file_name = format!("gen_bsv/address_reader_{}.hex", node.get_id());
+        let file_name = format!("{}/address_reader_{}.hex", self.name, node.get_id());
         let file = File::create(&file_name).expect("Unable to create hex file");
         let mut writer = BufWriter::new(file);
 
@@ -198,7 +211,7 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
 
         let name = self.get_next_module_name(node.get_id());
         self.bluespec_code.push_str(format!(
-            "    let {name}_inner <- mkTileReader({num_lines}, \"{file_name}\");\n    let {name} <- mkDebugOperation({name}_inner, \"{name}\");\n",
+            "    let {name}_inner <- mkTileReader({num_lines}, \"{file_name}\", {tile_reader_id}, ramulator_arbiter.ports);\n    let {name} <- mkDebugOperation({name}_inner, \"{name}\");\n",
             num_lines = num_elements / self.tile_size / self.tile_size,
         ).as_str());
         
@@ -254,10 +267,8 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         let name = self.get_next_module_name(node.get_id());
 
         self.bluespec_code.push_str(format!(
-            "    Bufferize#({num_entries}, {entry_size}) {name}_bufferize <- mkSimpleBufferize({rank}, {num_entries}, {entry_size});\n    let {name}_inner = {name}_bufferize.operation;\n    let {name} <- mkDebugOperation({name}_inner, \"{name}\");\n",
+            "    PMU_IFC {name}_bufferize <- mkPMU({rank});\n    let {name}_inner = {name}_bufferize.operation;\n    let {name} <- mkDebugOperation({name}_inner, \"{name}\");\n",
             rank = node.rank,
-            num_entries = 2,// This enables double buffering.
-            entry_size = node.size.unwrap_or_else(|| panic!("Bufferize needs size information for lowering.")), 
         ).as_str());
         Box::new(())
     }
@@ -296,10 +307,11 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
             3 => "mkTernaryMap",
             _ => panic!("Map with {} inputs not supported.", node.func.n_inputs),
         };
+        let id = node.get_id();
 
         
         self.bluespec_code.push_str(format!(
-            "    let {name}_inner <- {interface_name}({function});\n    let {name} <- mkDebugOperation({name}_inner, \"{name}\");\n"
+            "    let {name}_inner <- {interface_name}({id}, {function});\n    let {name} <- mkDebugOperation({name}_inner, \"{name}\");\n"
         ).as_str());
         Box::new(())
     }
