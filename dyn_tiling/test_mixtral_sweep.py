@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 import csv
+import time
 
 from dyn_tiling.test_weight_stationary_gemm import run_ws_tile_mn_mk
 from dyn_tiling.test_weight_stationary_gemm_dyn_tile import run_ws_tile_mn_mk_dyn_tile
@@ -46,7 +47,7 @@ def test_gemm_sweep():
     model_config = Mixtral8x7b()
 
     tile_Ns = [64, 16]  # For the batch dim (64)
-    tile_Fs = [32]  # For the model_config.moe_inter_dim
+    tile_Fs = [64]  # For the model_config.moe_inter_dim
 
     # ------------ Expert Indices ------------
     iter = 8
@@ -153,7 +154,11 @@ def test_gemm_sweep():
             print(dict_to_append)
             results.append(dict_to_append)
 
-            out_file = f"mixtral_{model_config.dim}_{model_config.moe_inter_dim}_80gb_max4192_iter{iter:03d}_layer_{layer:03d}_n{tile_N}_f{tile_F}.csv"
+            out_file = (
+                f"/home/ginasohn/step_tl/dyn_tiling/mixtral_{model_config.dim}_"
+                + f"{model_config.moe_inter_dim}_iter{iter:03d}_layer_{layer:03d}_"
+                + f"n{tile_N}_f{tile_F}_{time.strftime("%d%H%M%S")}.csv"
+            )
             try:
                 with open(out_file, "w", newline="", encoding="utf-8") as csvfile:
                     fieldnames = [
@@ -184,12 +189,12 @@ def test_gemm_dyn_tile():
     mock_bf16 = True
     # ------------ Model Configuration ------------
     # model_config = SmallerMixtral()
-    model_config = TinyMixtral()
-    # model_config = Mixtral8x7b()
+    # model_config = TinyMixtral()
+    model_config = Mixtral8x7b()
 
     # tile_Ns = [64]  # For the batch dim (64)
-    round_N = 16
-    tile_Fs = [32]  # For the model_config.moe_inter_dim
+    round_N = 1
+    tile_Fs = [64]  # For the model_config.moe_inter_dim
 
     # ------------ Expert Indices ------------
     iter = 8
@@ -270,6 +275,17 @@ def test_gemm_dyn_tile():
             ]
         )
 
+        # --------------- off-chip traffic ---------------
+        free_symbols = sorted(off_chip_traffic.free_symbols, key=str)
+
+        sub_dict = {
+            symbol: value for symbol, value in zip(free_symbols, expert_counts.tolist())
+        }
+        # print(f"off_chip_traffic: {off_chip_traffic}")
+
+        off_chip_traffic_val = off_chip_traffic.subs(sub_dict)
+
+        # --------------- On-chip requirement ---------------
         free_symbols = sorted(on_chip_requirement.free_symbols, key=str)
 
         sub_dict = {
@@ -286,13 +302,17 @@ def test_gemm_dyn_tile():
             "padded_flops": padded_flops,
             "cycles": cycles,
             "duration_s": duration_s,
-            "off_chip_traffic_bytes": off_chip_traffic,
+            "off_chip_traffic_bytes": off_chip_traffic_val,
             "on_chip_requirement_bytes": on_chip_requirement_val,
         }
         print(dict_to_append)
         results.append(dict_to_append)
 
-        out_file = f"mixtral_{model_config.dim}_{model_config.moe_inter_dim}_round_{round_N}_iter{iter:03d}_layer_{layer:03d}_n_dyn_f{tile_F}.csv"
+        out_file = (
+            f"/home/ginasohn/step_tl/dyn_tiling/mixtral_{model_config.dim}_"
+            + f"{model_config.moe_inter_dim}_round_{round_N}_iter{iter:03d}_layer_{layer:03d}_"
+            + f"n_dyn_f{tile_F}_{time.strftime("%d%H%M%S")}.csv"
+        )
         try:
             with open(out_file, "w", newline="", encoding="utf-8") as csvfile:
                 fieldnames = [

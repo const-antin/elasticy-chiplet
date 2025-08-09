@@ -36,9 +36,12 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     round_N: int,
     tile_F: int,  # Gate & Up (K), Down (N)
     mock_bf16: bool,
-) -> OffChipStore:
+) -> Tuple[OffChipStore, int]:
+    par_dispatch = 1
     F = model_config.moe_inter_dim
     D = model_config.dim
+
+    unit_expert_on_chip = 0
 
     # ------------ Stage 1: Load input tensor ------------
     # - tensor shape: [B, D]
@@ -55,7 +58,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
         ),
         tile_row=1,
         tile_col=D,
-        par_dispatch=4,
+        par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
     )
 
@@ -88,7 +91,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
         out_shape_tiled=(batch, model_config.n_activated_experts),
         tile_row=1,
         tile_col=1,
-        par_dispatch=4,
+        par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
     )
 
@@ -172,11 +175,13 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             out_shape_tiled=(F // tile_F, 1),
             tile_row=D,
             tile_col=tile_F,
-            par_dispatch=4,
+            par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
         )
         for i in range(model_config.n_routed_experts)
     ]
+
+    unit_expert_on_chip += up_loads[0].on_chip_requirement()
 
     # - input stream shape:  [1, F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape: [1, F // tile_F]    (tile: [D, tile_F])
@@ -219,11 +224,13 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             out_shape_tiled=(F // tile_F, 1),
             tile_row=D,
             tile_col=tile_F,
-            par_dispatch=4,
+            par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
         )
         for i in range(model_config.n_routed_experts)
     ]
+
+    unit_expert_on_chip += gate_loads[0].on_chip_requirement()
 
     # - input stream shape:  [1, F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape: [1, F // tile_F]    (tile: [D, tile_F])
@@ -293,11 +300,13 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             out_shape_tiled=(F // tile_F, D // D),
             tile_row=tile_F,
             tile_col=D,
-            par_dispatch=4,
+            par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
         )
         for i in range(model_config.n_routed_experts)
     ]
+
+    unit_expert_on_chip += down_loads[0].on_chip_requirement()
 
     # - input stream shape:  [dyn_1, F // tile_F, 1] (tile: [tile_F, D])
     # - output stream shape: [dyn_1, F // tile_F]    (tile: [tile_F, D])
@@ -418,11 +427,11 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             reshape_rank=0,
             write_back_mu=True,
         ),
-        par_dispatch=4,
+        par_dispatch=par_dispatch,
         store_file_name="output",
     )  # [1, N, 1] (tile: [1, D])
 
-    return output
+    return output, unit_expert_on_chip
 
 
 def call_ws_tile_mn_mk_gemm_reshape_dyn_tile(
@@ -448,10 +457,11 @@ def call_ws_tile_mn_mk_gemm_reshape_dyn_tile(
     simulate_rust: str,
     logging: Optional[str] = None,
     mock_bf16: bool = False,
-) -> tuple[StepOps, sympy.Expr, sympy.Expr, int, int]:
+) -> tuple[StepOps, sympy.Expr, sympy.Expr, int, int, int]:
     step_graph = MultiDiGraph()
 
-    output: OffChipStore = ws_tile_mn_mk_gemm_reshape_dyn_tile(
+    output: OffChipStore
+    output, unit_expert_on_chip = ws_tile_mn_mk_gemm_reshape_dyn_tile(
         step_graph=step_graph,
         model_config=model_config,
         batch=batch,
@@ -510,9 +520,9 @@ def call_ws_tile_mn_mk_gemm_reshape_dyn_tile(
     duration_s = 0
 
     if simulate_rust in ["full", "timing"]:
-        hbm_config = HBMConfig(64, 8, 2, 2, 1, 14)
+        hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
         sim_config = SimConfig(
-            channel_depth=1, functional_sim=simulate_rust == "full", mock_bf16=mock_bf16
+            channel_depth=2, functional_sim=simulate_rust == "full", mock_bf16=mock_bf16
         )
 
         if logging is None:
@@ -540,6 +550,7 @@ def call_ws_tile_mn_mk_gemm_reshape_dyn_tile(
         total_on_chip_requirement,
         cycles,
         duration_s,
+        unit_expert_on_chip,
     )
 
 
@@ -617,7 +628,7 @@ def run_ws_tile_mn_mk_dyn_tile(
     off_chip_traffic: sympy.Expr
     on_chip_requirement: sympy.Expr
 
-    output, off_chip_traffic, on_chip_requirement, cycles, duration_s = call_ws_tile_mn_mk_gemm_reshape_dyn_tile(  # type: ignore (Cannot infer type of output properly)
+    output, off_chip_traffic, on_chip_requirement, cycles, duration_s, unit_expert_on_chip = call_ws_tile_mn_mk_gemm_reshape_dyn_tile(  # type: ignore (Cannot infer type of output properly)
         model_config=model_config,
         batch=B,
         gate_compute_bw=GATE_COMPUTE_BW,
@@ -655,4 +666,10 @@ def run_ws_tile_mn_mk_dyn_tile(
 
         check_gold_tensor(output.store_file_name, final_gold)
 
-    return (off_chip_traffic, on_chip_requirement, cycles, duration_s)
+    return (
+        off_chip_traffic,
+        on_chip_requirement,
+        cycles,
+        duration_s,
+        unit_expert_on_chip,
+    )
