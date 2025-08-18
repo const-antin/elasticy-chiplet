@@ -15,6 +15,7 @@ import SetFreeList::*;
 import SetUsageTracker::*;
 import Unwrap::*;
 import Operation::*;
+import StmtFSM::*;
 
 // Tracking the current storage location
 typedef struct {
@@ -41,10 +42,10 @@ endinterface
 module mkPMU#(
     Int#(32) rank                    // Rank of the current tile
 )(PMU_IFC);
-    FIFO#(ChannelMessage) data_in <- mkFIFO;      // Values come in here
-    FIFO#(ChannelMessage) token_out <- mkFIFO;    // Generated tokens go out here
-    FIFO#(ChannelMessage) token_in <- mkFIFO;     // Tokens come back in here
-    FIFO#(ChannelMessage) data_out <- mkFIFO;     // Retrieved values go out here
+    FIFOF#(ChannelMessage) data_in <- mkFIFOF;      // Values come in here
+    FIFOF#(ChannelMessage) token_out <- mkFIFOF;    // Generated tokens go out here
+    FIFOF#(ChannelMessage) token_in <- mkFIFOF;     // Tokens come back in here
+    FIFOF#(ChannelMessage) data_out <- mkFIFOF;     // Retrieved values go out here
     
     // Only internal state needed is the storage FIFO and token counter
     BankedMemory_IFC mem <- mkBankedMemory;
@@ -117,87 +118,88 @@ module mkPMU#(
         endcase
     endrule
 
-    rule store_tile (initialized && (isValid(next_free_set) || curr_loc.valid));
-        $display("Fired store_tile");
+    rule fwd_end if (data_in.first matches tagged Tag_EndToken);
+        $error("Running fwd_end. Token input is ", fshow(token_in.notFull));
+        token_out.enq(tagged Tag_EndToken);
+        data_in.deq;
+    endrule
+
+    rule print_in_first if (data_in.first matches tagged Tag_EndToken);
+        $display("We have a tag_token at the input, and the token_output is", fshow(token_out.notFull));
+    endrule
+
+    rule handle_inst if (data_in.first matches tagged Tag_Instruction .ip);
+        $display("[ERROR]: Instruction received in data input"); // TODO: Should be able to accept incoming config
+        $finish(0);
+    endrule
+
+    rule store_tile (initialized && (isValid(next_free_set) || curr_loc.valid) &&& data_in.first matches tagged Tag_Data {.tt, .st});
         let d_in = data_in.first;
         data_in.deq;
 
+        let tile = unwrapTile(tt);
+        let new_st = st;
+        let emit_token = False;
+        if (st >= rank) begin
+            new_st = st - rank;
+            emit_token = True;
+        end
 
-        case (d_in) matches
-            tagged Tag_Data {.tt, .st}: begin
-                let tile = unwrapTile(tt);
-                let new_st = st;
-                let emit_token = False;
-                if (st >= rank) begin
-                    new_st = st - rank;
-                    emit_token = True;
-                end
+        StorageLocation new_loc = curr_loc;
 
-                StorageLocation new_loc = curr_loc;
+        let set = 0;
+        let frame = 0;
 
-                let set = 0;
-                let frame = 0;
+        if (!curr_loc.valid) begin
+            set = next_free_set.Valid;
+            frame = 0;
+            mem.write(set, 0, TaggedTile { t: tile, st: st });
+            usage_tracker.setFrame(set, 1);
+            new_loc = StorageLocation { set: set, frame: 1, valid: True };
+            next_free_set <= tagged Invalid;
+            // $display("[DEBUG]: !curr_loc.valid: tile in set %d, frame %d", set, frame);
+        end else begin
+            // $display("[DEBUG]: Storing tile in set %d, frame %d", curr_loc.set, curr_loc.frame);
+            set = curr_loc.set;
+            frame = curr_loc.frame;
 
-                if (!curr_loc.valid) begin
-                    set = next_free_set.Valid;
-                    frame = 0;
-                    mem.write(set, 0, TaggedTile { t: tile, st: st });
-                    usage_tracker.setFrame(set, 1);
-                    new_loc = StorageLocation { set: set, frame: 1, valid: True };
-                    next_free_set <= tagged Invalid;
-                    // $display("[DEBUG]: !curr_loc.valid: tile in set %d, frame %d", set, frame);
-                end else begin
-                    // $display("[DEBUG]: Storing tile in set %d, frame %d", curr_loc.set, curr_loc.frame);
-                    set = curr_loc.set;
-                    frame = curr_loc.frame;
+            mem.write(set, frame, TaggedTile { t: tile, st: st });
+            let full <- usage_tracker.incFrame(set);
+            // $display("[DEBUG]: full before: %d", full);
+            full = full || emit_token;
+            // $display("[DEBUG]: full: %d", full);
 
-                    mem.write(set, frame, TaggedTile { t: tile, st: st });
-                    let full <- usage_tracker.incFrame(set);
-                    // $display("[DEBUG]: full before: %d", full);
-                    full = full || emit_token;
-                    // $display("[DEBUG]: full: %d", full);
+            new_loc = StorageLocation {
+                set: set,
+                frame: frame + 1,
+                valid: !full
+            };
+        end
 
-                    new_loc = StorageLocation {
-                        set: set,
-                        frame: frame + 1,
-                        valid: !full
-                    };
-                end
-
-                if (first_entry.sub(token_counter) matches tagged Invalid) begin
-                    let p = pack({set, frame});
-                    first_entry.upd(token_counter, tagged Valid p);
-                    next_table[p] <= tagged Invalid;
-                    // pmu_id_table[p] <= 0; // TODO: Dynamic pmu ids
-                    prev_stored <= p;
-                end else begin
-                    let p = pack({set, frame});
-                    next_table[prev_stored] <= tagged Valid p;
-                    if (prev_stored != p) begin
-                        next_table[p] <= tagged Invalid;
-                    end
-                    prev_stored <= p;
-                    // pmu_id_table[p] <= 0; // TODO: Dynamic pmu ids
-                end
-
-                if (emit_token) begin
-                    Bit#(32) token_to_emit = zeroExtend(token_counter);
-                    token_counter <= token_counter + 1;
-                    token_complete.upd(token_counter, True);
-                    // $display("Enqueuing output token: ", fshow(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(token_to_emit, True), new_st)));
-                    token_out.enq(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(token_to_emit, True), new_st));
-                end
-                curr_loc <= new_loc;
+        if (first_entry.sub(token_counter) matches tagged Invalid) begin
+            let p = pack({set, frame});
+            first_entry.upd(token_counter, tagged Valid p);
+            next_table[p] <= tagged Invalid;
+            // pmu_id_table[p] <= 0; // TODO: Dynamic pmu ids
+            prev_stored <= p;
+        end else begin
+            let p = pack({set, frame});
+            next_table[prev_stored] <= tagged Valid p;
+            if (prev_stored != p) begin
+                next_table[p] <= tagged Invalid;
             end
-            tagged Tag_Instruction .ip: begin
-                $display("[ERROR]: Instruction received in data input"); // TODO: Should be able to accept incoming config
-                $finish(0);
-            end
-            tagged Tag_EndToken: begin
-                token_out.enq(tagged Tag_EndToken);
-                $display("End token received in store");
-            end
-        endcase
+            prev_stored <= p;
+            // pmu_id_table[p] <= 0; // TODO: Dynamic pmu ids
+        end
+
+        if (emit_token) begin
+            Bit#(32) token_to_emit = zeroExtend(token_counter);
+            token_counter <= token_counter + 1;
+            token_complete.upd(token_counter, True);
+            // $display("Enqueuing output token: ", fshow(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(token_to_emit, True), new_st)));
+            token_out.enq(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(token_to_emit, True), new_st));
+        end
+        curr_loc <= new_loc;
     endrule
 
     // Rule to handle token retrievals: find matching value and return it
@@ -313,9 +315,13 @@ module mkPMU#(
             if (i == 0) begin
                 token_out.deq;
                 msg = token_out.first;
-            end else begin
+            end else if (i == 1) begin
                 data_out.deq;
                 msg = data_out.first;
+            end else begin
+                msg = unpack(0);
+                $display("Invalid index for PMU operation get: ", i);
+                $finish(-1);
             end
             return msg;
         endmethod
@@ -368,7 +374,32 @@ module mkTestPMUStopToken(Empty);
         //     $finish(0);
         // end
     endrule
+endmodule
 
+module mkTestPMUEndToken(Empty);
+    let rank = 2;
+    PMU_IFC dut <- mkPMU(rank);
+
+    mkAutoFSM (
+        par
+            action
+                dut.operation.put(0, tagged Tag_EndToken);
+            endaction
+            seq 
+                action
+                    let t <- dut.operation.get(0);
+                    $display("Got the end token.");
+                endaction
+                action
+                    dut.operation.put(1, tagged Tag_EndToken);
+                endaction
+            endseq 
+            // action
+            //     let t <- dut.operation.get(1);
+            //     $display("Data: ", fshow(t));
+            // endaction
+        endpar
+    );
 endmodule
 
 endpackage

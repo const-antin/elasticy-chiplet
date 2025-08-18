@@ -11,6 +11,11 @@ typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Selector;
 
+function Tile scalar_to_tile(Scalar s);
+    Vector#(TMul#(TILE_SIZE, TILE_SIZE), Scalar) v = replicate(s);
+    return unpack(pack(v));
+endfunction
+
 /*
 function Tile add_tile (Tile a, Tile b);
     for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin

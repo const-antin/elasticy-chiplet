@@ -286,8 +286,8 @@ module mkPartition#(Int#(32) rank, Integer num_outputs) (Partition_IFC#(num_outp
         if (sel_fifo.first matches tagged Tag_EndToken) begin
             sel_fifo.deq;
         end else begin
-            $display("Error: Expected end token in select FIFO, got", fshow(sel_fifo.first));
-            $finish(-1);
+            $error("Error: Expected end token in select FIFO, got", fshow(sel_fifo.first));
+            // $finish(-1);
         end
         for (Int#(32) i = 0; i < fromInteger(num_outputs); i = i + 1) begin
             output_fifo[i].enq(tagged Tag_EndToken);
@@ -333,6 +333,16 @@ module mkAccumBigTile#(function Tile func (Tile tile, Tile tile2), Int#(32) rank
     FIFO#(ChannelMessage) output_fifo <- mkFIFO;
 
     Reg#(AccumBigTileState) state <- mkReg(AccumBigTile_Fill);
+
+    rule forward_end if (input_fifo.first matches tagged Tag_EndToken);
+        input_fifo.deq;
+        partial_output_fifo.enq(tagged Tag_EndToken);
+    endrule
+
+    rule forward_end_2 if (partial_input_fifo.first matches tagged Tag_EndToken);
+        partial_input_fifo.deq;
+        output_fifo.enq(tagged Tag_EndToken);
+    endrule
 
     rule fill if (state == AccumBigTile_Fill);
         let cur = input_fifo.first;
@@ -510,7 +520,7 @@ module mkSelectGen#(parameter String name) (Operation_IFC);
 endmodule 
 
 (* synthesize *)
-module mkReshape#(StopToken rank, Int#(32) chunk_size) (Operation_IFC);
+module mkReshape#(StopToken rank, Int#(32) chunk_size, Maybe#(Scalar) pad_value) (Operation_IFC);
     FIFO#(ChannelMessage) input_fifo <- mkFIFO;
     FIFO#(ChannelMessage) output_fifo <- mkFIFO;
 
@@ -518,28 +528,36 @@ module mkReshape#(StopToken rank, Int#(32) chunk_size) (Operation_IFC);
 
     rule reshape if (input_fifo.first matches tagged Tag_Data .current);
         let st = tpl_2(current);
-        input_fifo.deq();
-
+        
         if (st < rank) begin
+            input_fifo.deq();
             output_fifo.enq(input_fifo.first);
         end else if (st == rank) begin
-            let new_rank = count_this_rank + 1;
-            if (new_rank == chunk_size) begin
+            input_fifo.deq();
+            let new_count = count_this_rank + 1;
+            if (new_count == chunk_size) begin
                 st = st + 1;
                 count_this_rank <= 0;
                 output_fifo.enq(tagged Tag_Data tuple2(tpl_1(current), st));
             end else begin
-                count_this_rank <= new_rank;
+                count_this_rank <= new_count;
                 output_fifo.enq(input_fifo.first);
             end 
         end else if (st > rank) begin
-            let new_rank = count_this_rank + 1;
-            if (new_rank == chunk_size) begin
+            let new_count = count_this_rank + 1;
+            if (new_count == chunk_size) begin
+                input_fifo.deq();
                 output_fifo.enq(tagged Tag_Data tuple2(tpl_1(current), st + 1));
                 count_this_rank <= 0;
-            end else begin 
-                $display("Error: Reshape would have to pad values.");
-                $finish(-1);
+            end else begin
+                if (pad_value matches tagged Valid .pad) begin
+                    $display("Padding because index is ", new_count, " < ", chunk_size);
+                    output_fifo.enq(tagged Tag_Data tuple2(tagged Tag_Tile scalar_to_tile(pad), 0));
+                    count_this_rank <= new_count;
+                end else begin
+                    $display("Error: Reshape would have to pad values, but no pad value is specified.");
+                    $finish(-1);
+                end 
             end 
         end 
     endrule

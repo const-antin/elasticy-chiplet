@@ -133,7 +133,8 @@ module mkRandomSelectGen#(Int#(32) num_experts) (Operation_IFC);
     endrule
 
     method ActionValue#(ChannelMessage) get(Int#(32) index);
-        Selector next <- randomizer.next();
+        // Selector next <- randomizer.next();
+        Selector next = 0;
         return tagged Tag_Data tuple2(tagged Tag_Selector (next), 0);
     endmethod 
 
