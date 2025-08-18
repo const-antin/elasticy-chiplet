@@ -38,15 +38,14 @@ endinterface
 
 
 // PMU module that processes between the FIFOs
-(* synthesize *)
 module mkPMU#(
-    Int#(32) rank                    // Rank of the current tile
-)(PMU_IFC);
-    FIFOF#(ChannelMessage) data_in <- mkFIFOF;      // Values come in here
-    FIFOF#(ChannelMessage) token_out <- mkFIFOF;    // Generated tokens go out here
-    FIFOF#(ChannelMessage) token_in <- mkFIFOF;     // Tokens come back in here
-    FIFOF#(ChannelMessage) data_out <- mkFIFOF;     // Retrieved values go out here
-    
+    Int#(32) rank,                    // Rank of the current tile
+    FIFO#(ChannelMessage) data_in,         // Input FIFO for data
+    FIFO#(ChannelMessage) token_in,        // Input FIFO for tokens
+    FIFO#(ChannelMessage) token_out,       // Output FIFO for tokens
+    FIFO#(ChannelMessage) data_out         // Output FIFO for data
+) (Empty);
+
     // Only internal state needed is the storage FIFO and token counter
     BankedMemory_IFC mem <- mkBankedMemory;
     SetFreeList_IFC free_list <- mkSetFreeList;
@@ -118,14 +117,10 @@ module mkPMU#(
         endcase
     endrule
 
-    rule fwd_end if (data_in.first matches tagged Tag_EndToken);
-        $error("Running fwd_end. Token input is ", fshow(token_in.notFull));
-        token_out.enq(tagged Tag_EndToken);
+    rule pass_end if (data_in.first matches tagged Tag_EndToken);
         data_in.deq;
-    endrule
-
-    rule print_in_first if (data_in.first matches tagged Tag_EndToken);
-        $display("We have a tag_token at the input, and the token_output is", fshow(token_out.notFull));
+        token_out.enq(tagged Tag_EndToken);
+        $display("PMU: Pass end token");
     endrule
 
     rule handle_inst if (data_in.first matches tagged Tag_Instruction .ip);
@@ -283,122 +278,34 @@ module mkPMU#(
             end
         end
     endrule
-
-    method Action put_data(ChannelMessage msg);
-        data_in.enq(msg);
-    endmethod
-    method ActionValue#(ChannelMessage) get_token();
-        let msg = token_out.first;
-        token_out.deq;
-        return msg;
-    endmethod
-    method Action put_token(ChannelMessage msg);
-        token_in.enq(msg);
-    endmethod
-    method ActionValue#(ChannelMessage) get_data();
-        let msg = data_out.first;
-        data_out.deq;
-        return msg;
-    endmethod
-
-    interface Operation_IFC operation;
-        method Action put(Int#(32) i, ChannelMessage msg); // i = 0 for data, 1 for token
-            if (i == 0) begin
-                data_in.enq(msg);
-            end else begin
-                token_in.enq(msg);
-            end
-        endmethod
-
-        method ActionValue#(ChannelMessage) get(Int#(32) i); // i = 0 for token, 1 for data
-            ChannelMessage msg;
-            if (i == 0) begin
-                token_out.deq;
-                msg = token_out.first;
-            end else if (i == 1) begin
-                data_out.deq;
-                msg = data_out.first;
-            end else begin
-                msg = unpack(0);
-                $display("Invalid index for PMU operation get: ", i);
-                $finish(-1);
-            end
-            return msg;
-        endmethod
-    endinterface
-
 endmodule
 
 typedef 1 NUM_ENTRIES;
 typedef 4 ENTRY_SIZE;
 
-module mkTestPMUStopToken(Empty);
-    let rank = 3;
-    PMU_IFC dut <- mkPMU(rank);
-    let rpt <- mkRepeatStatic(2);
-    let drained <- mkReg(0);
-
-    Reg#(UInt#(32)) state <- mkReg(1);
-
-    rule push if (state % fromInteger(valueOf(ENTRY_SIZE)) != 0 && state < 10 * fromInteger(valueOf(ENTRY_SIZE)));
-        let data = tagged Tag_Data (tuple2(tagged Tag_Tile (0), 0));
-        dut.put_data(data);
-        state <= state + 1;
-    endrule
-
-    rule push_2 if (state % fromInteger(valueOf(ENTRY_SIZE)) == 0);
-        let data = tagged Tag_Data (tuple2(tagged Tag_Tile (1), rank));
-        dut.put_data(data);
-        state <= state + 1;
-        $display("pushed everything.");
-    endrule
-
-    rule token_output_to_repeat_input;
-        let data <- dut.get_token();
-        // data = tagged Tag_Data (tuple2(tpl_1(data.Tag_Data), tpl_2(data.Tag_Data) + 1));
-        $display("Forwarded to repeat.");
-        rpt.put(0, data);
-    endrule
-
-    rule repeat_output_to_pmu_input;
-        let data <- rpt.get(0);
-        // $display("Repeat output: ", fshow(data));
-        dut.put_token(data);
-    endrule
-
-    rule drain_result;
-        let data <- dut.get_data();
-        $display("data: ", fshow(data), "end.");
-        drained <= drained + 1;
-        // if (drained == 9) begin
-        //     $finish(0);
-        // end
-    endrule
-endmodule
-
 module mkTestPMUEndToken(Empty);
     let rank = 2;
-    PMU_IFC dut <- mkPMU(rank);
+    Vector#(4, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);
+
+    let dut <- mkPMU(rank, fifos[0], fifos[1], fifos[2], fifos[3]);
+    let ctr <- mkReg(0);
 
     mkAutoFSM (
-        par
+        seq
+            action 
+                fifos[0].enq(tagged Tag_EndToken);
+                $display("Enqueued fifo0");
+            endaction 
+                fifos[1].enq(fifos[2].first);
+                fifos[2].deq;
+                $display("Passed");
             action
-                dut.operation.put(0, tagged Tag_EndToken);
-            endaction
-            seq 
-                action
-                    let t <- dut.operation.get(0);
-                    $display("Got the end token.");
-                endaction
-                action
-                    dut.operation.put(1, tagged Tag_EndToken);
-                endaction
-            endseq 
-            // action
-            //     let t <- dut.operation.get(1);
-            //     $display("Data: ", fshow(t));
-            // endaction
-        endpar
+                fifos[3].deq;
+                let f = fifos[3].first;
+                $display("first: ", fshow(f));
+                $finish();
+            endaction 
+        endseq
     );
 endmodule
 
