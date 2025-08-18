@@ -54,7 +54,8 @@ mod step_paper {
             offchip_read_0_in,
             vec![offchip_read_0_out],
             offchip_load_0_data,
-            Downtiler::crop_shape(&vec![1, b / tile_b, inter_dim / tile_inter, 1, tile_b, dim])
+            Downtiler::crop_shape(&vec![1, b / tile_b, inter_dim / tile_inter, 1, tile_b, dim]),
+            vec![1, b / tile_b, inter_dim / tile_inter, 1]
             // vec![16, k, 1, 32, 4, 1]
         );
 
@@ -71,7 +72,8 @@ mod step_paper {
             vec![add_read_1_out],
             offchip_load_1_data,
             // vec![16, k, 1, 32, 4, 1]
-            Downtiler::crop_shape(&vec![1, b / tile_b, inter_dim / tile_inter, 1, tile_inter, dim])
+            Downtiler::crop_shape(&vec![1, b / tile_b, inter_dim / tile_inter, 1, tile_inter, dim]),
+            vec![1, b / tile_b, inter_dim / tile_inter, 1 ]
         );
 
         let offchip_load_2_data = ndarray::Array::from_shape_fn(
@@ -87,7 +89,8 @@ mod step_paper {
             vec![add_read_2_out],
             offchip_load_2_data,
             // vec![16, k, 1, 32, 4, 1]
-            Downtiler::crop_shape(&vec![1, b / tile_b, inter_dim / tile_inter, 1, tile_inter, dim])
+            Downtiler::crop_shape(&vec![1, b / tile_b, inter_dim / tile_inter, 1, tile_inter, dim]),
+            vec![1, b / tile_b, inter_dim / tile_inter, 1]
         );
 
         let broadcast_3_out_1 = ChannelID::new();
@@ -182,7 +185,8 @@ mod step_paper {
             vec![offchip_load_8_out],
             offchip_load_8_data,
             // vec![16, k, 1, 32, 4, 1]
-            Downtiler::crop_shape(&vec![1, b / tile_b, 1, inter_dim / tile_inter, dim, tile_inter])
+            Downtiler::crop_shape(&vec![1, b / tile_b, 1, inter_dim / tile_inter, dim, tile_inter]),
+            vec![1, b / tile_b, 1, inter_dim / tile_inter]
         );
 
         let map_out = ChannelID::new();
@@ -191,7 +195,7 @@ mod step_paper {
             map_out,
             crate::hwsim::graph::function::TypelessFunction { operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])], n_inputs: 2, n_outputs: 1 },
             // vec![16, k, 32, 1, 4, 1]
-            Downtiler::crop_shape(&vec![1, b / tile_b, 1, inter_dim / tile_inter, tile_b, dim])
+            Downtiler::crop_shape(&vec![1, b / tile_b, 1, inter_dim / tile_inter, tile_b, dim]),
         );
 
         let accum_out = ChannelID::new();

@@ -17,7 +17,6 @@ macro_rules! simple_propagation {
         } else if $self.size_map.contains_key(&$output) {
             false
         } else {
-            println!("Putting tile size for {:?} to {:?}", $output, $input);
             let size = $self.size_map.get(&$input).unwrap();
             $self.size_map.insert($output, size.clone());
             true
@@ -59,7 +58,7 @@ impl<'a> DetermineTileSize<'a> {
         for node in nodes.iter_mut() {
             let output = node.get_outputs()[0];
             if let Some(tile_size) = size_map.get(&output) {
-                println!("Setting tile size for node: {:?} to {:?}", node, tile_size);
+                // println!("Setting tile size for node: {:?} to {:?}", node, tile_size);
                 node.set_tile_size(tile_size.clone());
             } else {
                 println!("Tile size not determined for node: {:?}", node);
@@ -80,18 +79,27 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
                 println!("RetileRow: {:?}", node);
                 // TODO: This is somewhat of a hack. Does not work for every program. 
                 if !self.size_map.contains_key(&node.inputs[0]) {
-                    println!("RetileRow: {:?}, input not found", node);
                     return Box::new(false);
                 }
-                println!("RetileRow: {:?}, input found", node);
                 let x = self.size_map.get(&node.inputs[0]).unwrap()[1];
-                let input_node = self.output_to_node.get(&node.inputs[0]).unwrap();
-                let reshape_node = input_node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Reshape>().expect(&format!("Input node {:?} to node {:?} is not a Reshape", input_node, node));
-                let new_dim = reshape_node.chunk_sizes[0];
-                let new_shape = [new_dim, x];
-                self.size_map.insert(node.output, new_shape);
-                println!("RetileRow: {:?}, new shape: {:?}", node, new_shape);
-                return Box::new(true)
+
+                { // todo: This is a hack. At some point, for the graphs we saw, there always was a Reshape node.
+                    // This is not the case for all graphs. We should fix this by making sure that all graphs have a Reshape node.
+                    // For now, we just check if the input node is a Reshape and if so, we use the chunk_sizes.
+                    let mut runner = self.output_to_node.get(&node.get_inputs()[0]).unwrap();
+                    while runner.as_any().downcast_ref::<crate::hwsim::graph::nodes::Reshape>().is_none() {
+                        runner = self.output_to_node.get(&runner.get_inputs()[0]).unwrap_or_else(
+                            || panic!("tried to find reshape node that corresponds to retilerow, but didn't find any. {:?}", runner)
+                        );
+                    }
+                    let reshape_node = runner.as_any().downcast_ref::<crate::hwsim::graph::nodes::Reshape>().unwrap();
+                    let new_dim = reshape_node.chunk_sizes[0];
+                    let new_shape = [new_dim, x];
+                    // println!("RetileRow: {:?}, new_dim: {:?}, x: {:?}, end shape: {:?}", node, new_dim, x, new_shape);
+                    self.size_map.insert(node.output, new_shape);
+                    return Box::new(true)
+                }
+                return Box::new(false);
             },
             Operation::RetileCol(base_op) => {
                 // TODO: This is somewhat of a hack. Does not work for every program. 
@@ -99,12 +107,23 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
                     return Box::new(false);
                 }
                 let x = self.size_map.get(&node.inputs[0]).unwrap()[0];
-                let input_node = self.input_to_node.get(&node.inputs[0]).unwrap();
-                let reshape_node = input_node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Reshape>().expect("Input node is not a Reshape");
-                let new_dim = reshape_node.chunk_sizes[0];
-                let new_shape = [x, new_dim];
-                self.size_map.insert(node.output, new_shape);
-                return Box::new(true)
+
+                { // todo: This is a hack. At some point, for the graphs we saw, there always was a Reshape node.
+                    // This is not the case for all graphs. We should fix this by making sure that all graphs have a Reshape node.
+                    // For now, we just check if the input node is a Reshape and if so, we use the chunk_sizes.
+                    let mut runner = self.output_to_node.get(&node.get_inputs()[0]).unwrap();
+                    while runner.as_any().downcast_ref::<crate::hwsim::graph::nodes::Reshape>().is_none() {
+                        runner = self.output_to_node.get(&runner.get_inputs()[0]).unwrap_or_else(
+                            || panic!("tried to find reshape node that corresponds to retilecol, but didn't find any. {:?}", runner)
+                        );
+                    }
+                    let reshape_node = runner.as_any().downcast_ref::<crate::hwsim::graph::nodes::Reshape>().unwrap();
+                    let new_dim = reshape_node.chunk_sizes[0];
+                    let new_shape = [x, new_dim];
+                    self.size_map.insert(node.output, new_shape);
+                    return Box::new(true)
+                }
+                return Box::new(false)
             },
             _ => {
                 return Box::new(simple_propagation!(self, node.inputs[0], node.output))
@@ -128,7 +147,17 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
     }
 
     fn visit_address_writer(&mut self, node: &crate::hwsim::graph::nodes::AddressWriter) -> Box<dyn std::any::Any> {
-        Box::new(false)
+        if self.size_map.contains_key(&node.output) {
+            return Box::new(false);
+        }
+        if node.inputs.iter().map(|input| self.size_map.get(input)).all(|size| size.is_some()) {
+            let size_maps = node.inputs.iter().map(|input| self.size_map.get(input).unwrap().clone()).collect::<Vec<_>>();
+            let el = size_maps.iter().all(|size| *size == size_maps[0]);
+            assert!(el, "All input tile shapes to AddressWriter must be equal, but got mismatched shapes: {:?}", size_maps);
+            self.size_map.insert(node.output, size_maps[0].clone());
+            return Box::new(false);
+        }
+        return Box::new(false);
     }
 
     fn visit_broadcast(&mut self, node: &crate::hwsim::graph::nodes::Broadcast) -> Box<dyn std::any::Any> {

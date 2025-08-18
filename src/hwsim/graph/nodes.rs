@@ -106,23 +106,25 @@ pub struct AddressReader {
     pub id: usize,
     pub data: Option<ArrayD<Scalar>>,
     pub tile_size: Option<[usize; 2]>,
+    pub transposed_read: bool,
+    pub shape: Vec<usize>,
 }
 
 impl AddressReader {
     pub fn new(input: EdgeID, outputs: Vec<EdgeID>) -> Self {
-        Self { input, outputs, id: next_id(), data: None, tile_size: None }
+        Self { input, outputs, id: next_id(), data: None, tile_size: None, transposed_read: false, shape: Vec::new() }
     }
 
     pub fn new_with_data(input: EdgeID, outputs: Vec<EdgeID>, data: ArrayD<Scalar>) -> Self {
-        Self { input, outputs, id: next_id(), data: Some(data), tile_size: None }
+        Self { input, outputs, id: next_id(), data: Some(data), tile_size: None, transposed_read: false, shape: Vec::new() }
     }
 
-    pub fn new_with_tile_size(input: EdgeID, outputs: Vec<EdgeID>, tile_size: [usize; 2]) -> Self {
-        Self { input, outputs, id: next_id(), data: None, tile_size: Some(tile_size) }
+    pub fn new_with_tile_size(input: EdgeID, outputs: Vec<EdgeID>, tile_size: [usize; 2], shape: Vec<usize>) -> Self {
+        Self { input, outputs, id: next_id(), data: None, tile_size: Some(tile_size), transposed_read: false, shape }
     }
 
-    pub fn new_with_data_and_tile_size(input: EdgeID, outputs: Vec<EdgeID>, data: ArrayD<Scalar>, tile_size: [usize; 2]) -> Self {
-        Self { input, outputs, id: next_id(), data: Some(data), tile_size: Some(tile_size) }
+    pub fn new_with_data_and_tile_size(input: EdgeID, outputs: Vec<EdgeID>, data: ArrayD<Scalar>, tile_size: [usize; 2], shape: Vec<usize>) -> Self {
+        Self { input, outputs, id: next_id(), data: Some(data), tile_size: Some(tile_size), transposed_read: false, shape }
     }
 }
 
@@ -469,19 +471,21 @@ impl Node for Concatenate {
 
 #[derive(Debug, Clone)]
 pub struct DynOffChipLoad {
-    input: EdgeID,
-    output: EdgeID,
-    tile_size: Option<[usize; 2]>,
-    id: usize
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub tile_size: Option<[usize; 2]>,
+    pub id: usize,
+    pub transposed_read: bool,
+    pub shape: Vec<usize>,
 }
 
 impl DynOffChipLoad {
     pub fn new(input: EdgeID, output: EdgeID, id: usize) -> Self {
-        Self { input, output, id, tile_size: None }
+        Self { input, output, id, tile_size: None, transposed_read: false, shape: Vec::new() }
     }
 
-    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, id: usize, tile_size: [usize; 2]) -> Self {
-        Self { input, output, id, tile_size: Some(tile_size) }
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, id: usize, tile_size: [usize; 2], shape: Vec<usize>) -> Self {
+        Self { input, output, id, tile_size: Some(tile_size), transposed_read: false, shape }
     }
 }
 
@@ -1120,7 +1124,43 @@ impl Node for RetileStreamify {
     fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
-    fn get_tile_size(&self) -> Option<[usize; 2]> { None }
+    fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
+}
+
+#[derive(Debug, Clone)]
+pub struct TiledRetileStreamify {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub to_buf: EdgeID,
+    pub from_buf: EdgeID,
+    pub split_row: bool,
+    pub filter_mask: bool,
+    pub id: usize,
+    pub num_repeats: usize,
+    pub tile_size: Option<[usize; 2]>,
+}
+
+/* This node currently only exists in concept. The idea is that it reads a big tile row by row. 
+ * For that, it has to bufferize the big tile (r=1), and,
+ * for each row send the input of row i tile_size times. 
+ */
+impl TiledRetileStreamify {
+    pub fn new(input: EdgeID, output: EdgeID, to_buf: EdgeID, from_buf: EdgeID, split_row: bool, filter_mask: bool, num_repeats: usize) -> Self {
+        Self { input, output, to_buf, from_buf, split_row, filter_mask, id: next_id(), num_repeats, tile_size: None }
+    }
+
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, to_buf: EdgeID, from_buf: EdgeID, split_row: bool, filter_mask: bool, num_repeats: usize, tile_size: [usize; 2]) -> Self {
+        Self { input, output, to_buf, from_buf, split_row, filter_mask, id: next_id(), num_repeats, tile_size: Some(tile_size) }
+    }
+}
+
+impl Node for TiledRetileStreamify {
+    impl_default_functions!(visit_tiled_retile_streamify);
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input, self.from_buf] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.to_buf, self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
 }
 
 #[derive(Debug, Clone)]
@@ -1306,4 +1346,50 @@ impl Node for Zip {
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input1, old_source, new_sources) || rewrite_port!(self.input2, old_source, new_sources) }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_vec!(self.output, old_target, new_targets) }
     fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
+}
+
+pub struct Hypernode {
+    pub id: usize,
+    pub nodes: Vec<Box<dyn Node>>,
+    pub tile_size: Option<[usize; 2]>,
+}
+
+impl Hypernode {
+    pub fn new(nodes: Vec<Box<dyn Node>>) -> Self {
+        Self { id: next_id(), nodes, tile_size: None }
+    }
+}
+
+impl Node for Hypernode {
+    impl_default_functions!(visit_hypernode);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        let inputs: Vec<EdgeID> = self.nodes.iter().flat_map(|n| n.get_inputs()).collect();
+        let outputs: std::collections::HashSet<EdgeID> = self.nodes.iter().flat_map(|n| n.get_outputs()).collect();
+        inputs.into_iter().filter(|i| !outputs.contains(i)).collect()
+    }
+    
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        let outputs: std::collections::HashSet<EdgeID> = self.nodes.iter().flat_map(|n| n.get_outputs()).collect();
+        let inputs: std::collections::HashSet<EdgeID> = self.nodes.iter().flat_map(|n| n.get_inputs()).collect();
+        outputs.difference(&inputs).cloned().collect()
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        self.nodes.iter_mut().any(|n| n.rewrite_source(old_source, new_sources.clone()))
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        self.nodes.iter_mut().any(|n| n.rewrite_target(old_target, new_targets.clone()))
+    }
+
+    fn get_tile_size(&self) -> Option<[usize; 2]> {
+        None // Hypernodes do not have a tile size, since it might be heterogeneous inside.
+    }
+}
+
+impl Debug for Hypernode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Hypernode {{ id: {}, num_nodes: {:?} inputs: {:?} outputs: {:?} }}", self.id, self.nodes.len(), self.get_inputs(), self.get_outputs())
+    }
 }

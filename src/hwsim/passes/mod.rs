@@ -11,6 +11,9 @@ pub mod retiler;
 pub mod downtiler;
 pub mod convert_to_static_bluespec_pass;
 pub mod determine_tile_size;
+pub mod push_transpose;
+pub mod broadcast_to_tree;
+pub mod contract_experts;
 
 use std::collections::HashMap;
 

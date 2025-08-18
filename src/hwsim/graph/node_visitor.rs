@@ -37,6 +37,7 @@ pub trait NodeVisitor {
         visit_repeat_ref  => RepeatRef,
         visit_repeat_static => RepeatStatic,
         visit_retile_streamify => RetileStreamify,
+        visit_tiled_retile_streamify => TiledRetileStreamify,
         visit_reshape     => Reshape,
         visit_rotate      => Rotate,
         visit_scan        => Scan,
@@ -45,6 +46,7 @@ pub trait NodeVisitor {
         visit_unzip       => Unzip,
         visit_zip         => Zip,
         visit_parallelize => Parallelize,
+        visit_hypernode   => Hypernode,
     );
 
     /// fallback if you don’t override a specific visit_* method

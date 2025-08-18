@@ -133,29 +133,52 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 // Input channel
                 let input_channel = get_or_create_input!(flatten.input_id);
                 // Output channel
-                let output_channel = get_or_create_output!(operation.id);
+                let cur_output = get_or_create_output!(operation.id);
+                let intermediates = (flatten.min_rank..flatten.max_rank).map(
+                    |_| ChannelID::new()
+                ).collect::<Vec<_>>();
 
-                // Create a Flatten node
-                nodes.push(Box::new(Flatten::new(
-                    input_channel,
-                    output_channel,
-                    vec![flatten.min_rank as usize, flatten.max_rank as usize]
-                )))
+                let mut all_channels = intermediates.clone();
+                all_channels.insert(0, input_channel);
+                all_channels.push(cur_output);
+
+                for (i, rank) in (flatten.min_rank..=flatten.max_rank).enumerate() {
+                    nodes.push(Box::new(Flatten::new(
+                        all_channels[i],
+                        all_channels[i + 1],
+                        vec![rank as usize]
+                    )));
+                }
             }
             Some(step_perf_ir_proto::operation::OpType::Reshape(reshape)) => {
                 // Input channel
                 let input_channel = get_or_create_input!(reshape.input_id);
                 // Output channel
                 let output_channel = get_or_create_output!(operation.id);
-
-                // Create a Reshape node
-                nodes.push(Box::new(Reshape::new(
+                
+                let mut reshape_node = Reshape::new(
                     input_channel,
                     output_channel,
                     vec![reshape.split_dim as usize],
                     vec![reshape.chunk_size as usize],
                     None
-                )))
+                );
+
+                if let Some(func) = reshape.pad_func.as_ref() {
+                    if let Some(func) = func.init_fn.as_ref() {
+                        match func {
+                            step_perf_ir_proto::init_func::InitFn::Zero(zero) => {
+                                reshape_node.elem = Some(Scalar::I32(0));
+                            },
+                            step_perf_ir_proto::init_func::InitFn::Empty(empty) => {
+                                reshape_node.elem = None;
+                            },
+                        }
+                    }
+                }
+
+                // Create a Reshape node
+                nodes.push(Box::new(reshape_node))
             }
             Some(step_perf_ir_proto::operation::OpType::Accum(accum)) => {
                 // Input channel
@@ -273,7 +296,8 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
                     ChannelID::new(), // Dummy input (load doesn't have input)
                     vec![output_channel],
-                    [load.tile_row as usize, load.tile_col as usize] // TODO: Could be wrong way around.
+                    [load.tile_row as usize, load.tile_col as usize], // TODO: Could be wrong way around.
+                    load.tensor_shape_tiled.iter().map(|&dim| dim as usize).collect::<Vec<_>>(),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::OffChipStore(store)) => {
@@ -446,12 +470,18 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 let input_channel = get_or_create_input!(dyn_load.ref_id);
                 let output_channel = get_or_create_output!(operation.id);
 
+                // dyn_load.stride;
+                // dyn_load.tensor_shape_tiled;
+                // dyn_load.par_dispatch; // TODO: How many parallel requests between memory & hbm are allowed (probably can disregard this for now)
+                
+
                 // Create an AddressReader node for DynOffChipLoad
                 nodes.push(Box::new(DynOffChipLoad::new_with_tile_size(
                     input_channel,
                     output_channel,
                     next_id(),
-                    [dyn_load.tile_row as usize, dyn_load.tile_col as usize]
+                    [dyn_load.tile_row as usize, dyn_load.tile_col as usize],
+                    dyn_load.tensor_shape_tiled.iter().map(|&dim| dim as usize).collect::<Vec<_>>(),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile_streamify)) => {
@@ -481,22 +511,33 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
 mod test {
     use std::fs;
 
-    use crate::hwsim::passes::determine_tile_size::DetermineTileSize;
+    use crate::hwsim::passes::{broadcast_to_tree::BroadcastToTreePass, contract_experts::ContractExperts, convert_to_static_bluespec_pass::{self, ConvertToStaticBluespecPass}, determine_tile_size::DetermineTileSize, downtiler::Downtiler, push_transpose::PushTranspose};
 
     use super::*;
     
     #[test]
-    fn test_simple_moe_graph_parser() {
-        println!("Testing simple parser with test_moe_graph.pb...");
-        
+    fn parse_and_compile_qwen_d128_i48_b64_tileN64_tileF24() {
+        let file_name = "qwen_d128_i48_b64_tileN64_tileF24.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_mixtral() {
+        let file_name = "mixtral.pb";
+        parse_and_compile(file_name);
+    }
+
+    fn parse_and_compile(file_name: &str) {
+        println!("Testing simple parser with {}...", file_name);
+
         // Read the protobuf file
-        let file_contents = match fs::read("test_moe_graph.pb") {
+        let file_contents = match fs::read(file_name) {
             Ok(contents) => {
-                println!("✓ Successfully read test_moe_graph.pb ({} bytes)", contents.len());
+                println!("✓ Successfully read {} ({} bytes)", file_name, contents.len());
                 contents
             }
             Err(e) => {
-                eprintln!("✗ Failed to read test_moe_graph.pb: {}", e);
+                eprintln!("✗ Failed to read {}: {}", file_name, e);
                 return;
             }
         };
@@ -519,13 +560,56 @@ mod test {
         let mut nodes= parse_to_nodes_graph(&program_graph);
         println!("✓ Successfully parsed to {} nodes", nodes.len());
 
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let mut dot_gen = DotGenerator::new(false);
+            dot_gen.generate_dot_graph(&nodes, None);
+            let dot_content = dot_gen.to_string();
+            match fs::write(format!("{}.dot", file_name), dot_content) {
+                Ok(_) => println!("✓ Successfully wrote {}.dot (before shape annotation)", file_name),
+                Err(e) => eprintln!("✗ Failed to write {}.dot (before shape annotation): {}", file_name, e),
+            }
+        }
+
+        let mut nodes = PushTranspose::push_transpose(nodes);
+        println!("✓ Successfully pushed the transposition up the graph");
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let mut dot_gen = DotGenerator::new(false);
+            dot_gen.generate_dot_graph(&nodes, None);
+            let dot_content = dot_gen.to_string();
+            match fs::write(format!("{}_with_propagated_transposes.dot", file_name), dot_content) {
+                Ok(_) => println!("✓ Successfully wrote {}_with_propagated_transposes.dot (after shape annotation)", file_name),
+                Err(e) => eprintln!("✗ Failed to write {}_with_propagated_transposes.dot (after shape annotation): {}", file_name, e),
+            }
+        }
+
         let determine_tile_size = DetermineTileSize::determine_tile_size(&mut nodes);
         println!("✓ Successfully determined tile size: {:?}", determine_tile_size);
         
-        // Print some node details
-        for (i, node) in nodes.iter().enumerate().take(5) {
-            println!("  Node {}: {:?}", i, node);
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let mut dot_gen = DotGenerator::new(false);
+            dot_gen.generate_dot_graph(&nodes, None);
+            let dot_content = dot_gen.to_string();
+            match fs::write(format!("{}_after_tile_size.dot", file_name), dot_content) {
+                Ok(_) => println!("✓ Successfully wrote {}_after_tile_size.dot (after shape annotation)", file_name),
+                Err(e) => eprintln!("✗ Failed to write {}_after_tile_size.dot (after shape annotation): {}", file_name, e),
+            }
         }
+
+        
+        // Transform into hardware tile size
+        let hardware_tile_size = 8;
+        let nodes = Downtiler::downtile(nodes, hardware_tile_size);
+
+        // // Remove high fan-out broadcasts
+        // let nodes = BroadcastToTreePass::run(nodes);
+
+        // // Print some node details
+        // for (i, node) in nodes.iter().enumerate().take(5) {
+        //     println!("  Node {}: {:?}", i, node);
+        // }
         
         // Generate dot graph
         use crate::hwsim::dot::graph_dot::DotGenerator;
@@ -534,11 +618,34 @@ mod test {
         let dot_content = dot_gen.to_string();
         
         // Write dot file
-        match fs::write("moe_graph.dot", dot_content) {
-            Ok(_) => println!("✓ Successfully wrote moe_graph.dot"),
-            Err(e) => eprintln!("✗ Failed to write moe_graph.dot: {}", e),
+        match fs::write(format!("{}.dot", file_name), dot_content) {
+            Ok(_) => println!("✓ Successfully wrote {}.dot", file_name),
+            Err(e) => eprintln!("✗ Failed to write {}.dot: {}", file_name, e),
         }
+
+        // Run the ContractExperts pass
+        let nodes = ContractExperts::run(nodes);
+        println!("✅ Successfully ran ContractExperts pass");
+        println!("  - Number of nodes after contraction: {}", nodes.len());
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let mut dot_gen = DotGenerator::new(false);
+            dot_gen.generate_dot_graph(&nodes, None);
+            let dot_content = dot_gen.to_string();
+            match fs::write(format!("{}_after_contract_experts.dot", file_name), dot_content) {
+                Ok(_) => println!("✓ Successfully wrote {}_after_contract_experts.dot", file_name),
+                Err(e) => eprintln!("✗ Failed to write {}_after_contract_experts.dot: {}", file_name, e),
+            }
+        }
+
+
+        // Emit for static bluespec
+        let mut bluespec_pass = ConvertToStaticBluespecPass::new(hardware_tile_size, file_name.replace(".pb", "").to_string() + "/");
+        bluespec_pass.convert_to_bluespec(&nodes);
+        
         
         println!("✅ Parser test completed successfully!");
     }
+
 } 
