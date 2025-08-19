@@ -96,7 +96,7 @@ endmodule
 interface Broadcast_IFC#(numeric type degree);
 endinterface
 
-module mkBroadcast#(Integer degree, Vector#(degree, FIFO#(ChannelMessage)) output_fifos) (Broadcast_IFC#(degree));
+module mkBroadcast#(Integer degree, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(degree, FIFO#(ChannelMessage)) output_fifos) (Broadcast_IFC#(degree));
 
 endmodule
 
@@ -145,7 +145,7 @@ module mkUnaryMap#(Integer id, function Tile func (Tile tile), Vector#(1, FIFO#(
 
 endmodule
 
-module mkBinaryMap#(Int#(32) id, function Tile func (Tile tile, Tile tile2), Vector#(2, FIFO#(ChannelMessage)) input_fifos, FIFO#(ChannelMessage) output_fifo) (Empty);
+module mkBinaryMap#(Int#(32) id, function Tile func (Tile tile, Tile tile2), Vector#(2, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifo) (Empty);
     let input_fifo1 = input_fifos[0];
     let input_fifo2 = input_fifos[1];
     Reg#(Int#(32)) count <- mkReg(0);
@@ -166,7 +166,7 @@ module mkBinaryMap#(Int#(32) id, function Tile func (Tile tile, Tile tile2), Vec
                 // $finish;
             end
             // dynamicAssert(tpl_2(current_2) == tpl_2(current_1), "Stop tokens must be the same");
-            output_fifo.enq(tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current_1)));
+            output_fifo[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current_1)));
             count <= count + 1;
         end
     endrule
@@ -345,12 +345,12 @@ module mkTileReader#(Integer num_entries, String filename, Bit#(8) port_id, Ramu
 
 endmodule
 
-module mkPrinter#(parameter String name, FIFO#(ChannelMessage) input_fifo) (Empty);
+module mkPrinter#(parameter String name, Vector#(1, FIFO#(ChannelMessage)) input_fifo, Vector#(0, FIFO#(ChannelMessage)) output_fifo) (Empty);
     Reg#(Int#(64)) cc <- mkReg(0);
 
     rule print;
-        let cur = input_fifo.first;
-        input_fifo.deq;
+        let cur = input_fifo[0].first;
+        input_fifo[0].deq;
         
         $display("[cycle %d] %s: ", cc, name, fshow(cur));
 
@@ -424,42 +424,43 @@ module mkDynOffChipLoad#(parameter String addr, Bool pred, Vector#(1, FIFO#(Chan
 
 endmodule
 
-module mkTiledRetileStreamify#(Int#(32) repeats, Bool filter_mask, Bool split_row, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
+module mkTiledRetileStreamify#(UInt#(32) repeats, Bool filter_mask, Bool split_row, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
     FIFO#(ChannelMessage) input_fifo = input_fifos[0];
     FIFO#(ChannelMessage) output_fifo = output_fifos[0];
 
     Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_idx <- mkReg(0);
+    Reg#(UInt#(32)) repeat_idx <- mkReg(0);
 
     rule retile if (input_fifo.first matches tagged Tag_Data .current);
-        StopToken rank;
-        if (col_idx < fromInteger(valueOf(TILE_SIZE)) - 1) begin
-            rank = 0;
-        end else begin
-            rank = tpl_2(current) + 1; // TODO: I assume the rank should be incremented here.
+        input_fifo.deq;
+
+        StopToken st = 0;
+        if (repeat_idx + 1 == repeats) begin
+            if (col_idx + 1 == fromInteger(valueOf(TILE_SIZE))) begin
+                st = tpl_2(current) + 1; // End of big retilestreamify block
+            end else begin
+                st = 1; // End of row of big retilestreamify block
+            end 
         end
-    
-        if (col_idx < fromInteger(valueOf(TILE_SIZE))) begin
-            let data_width = fromInteger(valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
-            Vector#(TILE_SIZE, Bit#(TMul#(TILE_SIZE, SizeOf#(Scalar)))) rows = unpack(pack(tpl_1(current).Tag_Tile));
-            let row = rows[col_idx];
-            let tile = tagged Tag_Tile pack(extend(row));
-            ChannelMessage out = tagged Tag_Data tuple2(tile, rank);
-            output_fifo.enq(out);
-        end
-        if (col_idx + 1 == fromInteger(valueOf(TILE_SIZE))) begin
-            col_idx <= 0;
-            input_fifo.deq;
-        end else begin
-            col_idx <= col_idx + 1;
-        end 
-        if (col_idx + 1 > fromInteger(valueOf(TILE_SIZE))) begin
-            $finish(-1);
-        end
+
+        let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
+        UInt#(32) bits_hi = (extend(col_idx) + 1) * scalar_sz - 1;
+        UInt#(32) bits_lo = bits_hi - (scalar_sz - 1);
+        Tile in_tile = tpl_1(current).Tag_Tile;
+        Tile row = in_tile[bits_hi : bits_lo];
+        output_fifo.enq(tagged Tag_Data tuple2(tagged Tag_Tile row, st));
+
+        let next_repeat_idx = (repeat_idx + 1) % repeats;
+        let next_col_idx = (next_repeat_idx == 0) ? ((col_idx + 1) % fromInteger(valueOf(TILE_SIZE))) : col_idx;
+        repeat_idx <= next_repeat_idx;
+        col_idx <= next_col_idx;
     endrule
 
     rule pass_end if (input_fifo.first matches tagged Tag_EndToken);
         input_fifo.deq;
         output_fifo.enq(tagged Tag_EndToken);
+        col_idx <= 0;
+        repeat_idx <= 0;
     endrule
 
 endmodule
@@ -522,21 +523,22 @@ module mkReassemble#(Integer num_inputs, Vector#(TAdd#(num_inputs, 1), FIFO#(Cha
 endmodule
 
 module mkBroadcastTest (Empty);
-    Vector#(5, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);
-    Broadcast_IFC#(5) bc <- mkBroadcast(5, fifos);
+    Vector#(1, FIFO#(ChannelMessage)) input_fifos <- replicateM(mkFIFO);
+    Vector#(4, FIFO#(ChannelMessage)) output_fifos <- replicateM(mkFIFO);
+    Broadcast_IFC#(4) bc <- mkBroadcast(4, input_fifos, output_fifos);
 
     Reg#(Int#(32)) i <- mkReg(0);
 
     let fsm <- mkAutoFSM(
         par
         action
-            fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile unpack(0), 0));
+            input_fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile unpack(0), 0));
             $display("Put tile with ref 0");
         endaction 
-        for (i <= 0; i < 5; i <= i + 1) 
+        for (i <= 0; i < 4; i <= i + 1) 
             action
-                let t = fifos[i].first;
-                fifos[i].deq;
+                let t = output_fifos[i].first;
+                output_fifos[i].deq;
                 if (t matches tagged Tag_Data .td &&& tpl_2(td) == 0) begin
                     $display("Received tile with ref 0 from port %d", i);
                 end else begin
@@ -686,6 +688,7 @@ endmodule
 module mkTiledRetileStreamifyTest (Empty);
     FIFO#(ChannelMessage) in_fifo <- mkFIFO;
     FIFO#(ChannelMessage) out_fifo <- mkFIFO;
+
     Empty retile <- mkTiledRetileStreamify(2, True, True, cons(in_fifo, nil), cons(out_fifo, nil));
 
     Reg#(Int#(32)) i <- mkReg(0);

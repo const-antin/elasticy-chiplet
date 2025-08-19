@@ -26,25 +26,16 @@ typedef struct {
 
 typedef UInt#(TAdd#(TLog#(SETS), TLog#(FRAMES_PER_SET))) StorageAddr;
 
-// Interface that just exposes the modules existence
-interface PMU_IFC;
-    interface Operation_IFC operation;
-    
-    method Action put_data(ChannelMessage msg);
-    method ActionValue#(ChannelMessage) get_token();
-    method Action put_token(ChannelMessage msg);
-    method ActionValue#(ChannelMessage) get_data();
-endinterface
-
-
 // PMU module that processes between the FIFOs
 module mkPMU#(
     Int#(32) rank,                    // Rank of the current tile
-    FIFO#(ChannelMessage) data_in,         // Input FIFO for data
-    FIFO#(ChannelMessage) token_in,        // Input FIFO for tokens
-    FIFO#(ChannelMessage) token_out,       // Output FIFO for tokens
-    FIFO#(ChannelMessage) data_out         // Output FIFO for data
+    Vector#(2, FIFO#(ChannelMessage)) inputs,
+    Vector#(2, FIFO#(ChannelMessage)) outputs
 ) (Empty);
+    FIFO#(ChannelMessage) data_in = inputs[0]; 
+    FIFO#(ChannelMessage) token_in = inputs[1];
+    FIFO#(ChannelMessage) token_out = outputs[0];
+    FIFO#(ChannelMessage) data_out = outputs[1];
 
     // Only internal state needed is the storage FIFO and token counter
     BankedMemory_IFC mem <- mkBankedMemory;
@@ -191,7 +182,7 @@ module mkPMU#(
             Bit#(32) token_to_emit = zeroExtend(token_counter);
             token_counter <= token_counter + 1;
             token_complete.upd(token_counter, True);
-            // $display("Enqueuing output token: ", fshow(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(token_to_emit, True), new_st)));
+            $display("Enqueuing output token: ", fshow(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(token_to_emit, True), new_st)));
             token_out.enq(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(token_to_emit, True), new_st));
         end
         curr_loc <= new_loc;
@@ -287,7 +278,7 @@ module mkTestPMUEndToken(Empty);
     let rank = 2;
     Vector#(4, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);
 
-    let dut <- mkPMU(rank, fifos[0], fifos[1], fifos[2], fifos[3]);
+    let dut <- mkPMU(rank, cons(fifos[0], cons(fifos[1], nil)), cons(fifos[2], cons(fifos[3], nil)));
     let ctr <- mkReg(0);
 
     mkAutoFSM (
