@@ -28,6 +28,7 @@ typedef UInt#(TAdd#(TLog#(SETS), TLog#(FRAMES_PER_SET))) StorageAddr;
 
 // PMU module that processes between the FIFOs
 module mkPMU#(
+    UInt#(32) id,
     Int#(32) rank,                    // Rank of the current tile
     Vector#(2, FIFO#(ChannelMessage)) inputs,
     Vector#(2, FIFO#(ChannelMessage)) outputs
@@ -44,6 +45,11 @@ module mkPMU#(
     Reg#(StorageLocation) curr_loc <- mkReg(StorageLocation { set: 0, frame: 0, valid: False });
     ConfigReg#(Bit#(TLog#(MAX_ENTRIES))) token_counter <- mkConfigReg(0);
     Reg#(Bit#(32)) cycle_count <- mkReg(0);
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle_for_enq;
+        cc <= cc + 1;
+    endrule
 
     RegFile#(Bit#(TLog#(MAX_ENTRIES)), Maybe#(Bit#(TLog#(MAX_ENTRIES)))) first_entry <- mkRegFileWCF(0, fromInteger(valueOf(MAX_ENTRIES) - 1));    
     RegFile#(Bit#(TLog#(MAX_ENTRIES)), Bool) token_complete <- mkRegFileWCF(0, fromInteger(valueOf(MAX_ENTRIES) - 1));
@@ -110,7 +116,7 @@ module mkPMU#(
 
     rule pass_end if (data_in.first matches tagged Tag_EndToken);
         data_in.deq;
-        token_out.enq(tagged Tag_EndToken);
+        enq(token_out, tagged Tag_EndToken, "mkPMU", id, cc);
         $display("PMU: Pass end token");
     endrule
 
@@ -183,7 +189,7 @@ module mkPMU#(
             token_counter <= token_counter + 1;
             token_complete.upd(token_counter, True);
             $display("Enqueuing output token: ", fshow(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(token_to_emit, True), new_st)));
-            token_out.enq(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(token_to_emit, True), new_st));
+            enq(token_out, tagged Tag_Data tuple2(tagged Tag_Ref tuple2(token_to_emit, True), new_st), "mkPMU", id, cc);
         end
         curr_loc <= new_loc;
     endrule
@@ -216,7 +222,7 @@ module mkPMU#(
                         $display("[MEMORY USAGE]: Set %d: No frames used", i);
                     end
                 end
-                data_out.enq(tagged Tag_EndToken);
+                enq(data_out, tagged Tag_EndToken, "mkPMU", id, cc);
                 $display("End token received");
             end
             default: begin
@@ -259,7 +265,7 @@ module mkPMU#(
             end
             
             // $display("Enqueuing output data: %d", out_rank);
-            data_out.enq(tagged Tag_Data tuple2(tagged Tag_Tile tile.t, out_rank));
+            enq(data_out, tagged Tag_Data tuple2(tagged Tag_Tile tile.t, out_rank), "mkPMU", id, cc);
 
             if (deallocate) begin
                 if (set != next_set) begin
@@ -278,7 +284,7 @@ module mkTestPMUEndToken(Empty);
     let rank = 2;
     Vector#(4, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);
 
-    let dut <- mkPMU(rank, cons(fifos[0], cons(fifos[1], nil)), cons(fifos[2], cons(fifos[3], nil)));
+    let dut <- mkPMU(0, rank, cons(fifos[0], cons(fifos[1], nil)), cons(fifos[2], cons(fifos[3], nil)));
     let ctr <- mkReg(0);
 
     mkAutoFSM (
