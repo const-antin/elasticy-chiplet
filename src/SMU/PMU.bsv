@@ -89,7 +89,6 @@ module mkPMU#(
     Reg#(Int#(32)) num_responses_received <- mkReg(0);
     Reg#(Int#(32)) num_space_requests_in_flight <- mkReg(0);
     ConfigReg#(Bool) data_request_in_flight <- mkConfigReg(False);
-    ConfigReg#(Bool) readReq_in_flight <- mkConfigReg(False);
 
     // Round robin counters
     Reg#(Dir) space_round_robin_counter <- mkReg(0);
@@ -268,7 +267,7 @@ module mkPMU#(
 
     rule which_read (initialized);
         Bool request_tile_can_read = isValid(roundRobinFind(receive_request_data_round_robin_counter, map(notEmpty, receive_request_data))) || isValid(receive_request_data_reg);
-        Bool continue_load_tile_can_read = isValid(load_token) &&& !data_request_in_flight &&& !readReq_in_flight &&& (load_token.Valid.loc.coords == coords &&& data_out.notFull || load_token.Valid.loc.coords != coords &&& request_data[neighIdx(coords, load_token.Valid.loc.coords)].notFull);
+        Bool continue_load_tile_can_read = isValid(load_token) &&& !data_request_in_flight &&& (load_token.Valid.loc.coords == coords &&& data_out.notFull || load_token.Valid.loc.coords != coords &&& request_data[neighIdx(coords, load_token.Valid.loc.coords)].notFull);
         if (request_tile_can_read && !continue_load_tile_can_read) begin
             which_rule_reads <= True; // request_tile can read
         end else if (continue_load_tile_can_read && !request_tile_can_read) begin
@@ -294,6 +293,7 @@ module mkPMU#(
         let idx = tpl_2(req_tuple);
         let loc = req.loc;
         let next = next_table[storageAddrToIndex(loc)];
+        $display("Issued load for neighbor from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
         mem.readReq(loc.set, loc.frame);
         mem_rsp_src.enq(FromReq);
         pending_q.enq(PendingReq { idx: idx, loc: loc, next: next, deallocate: req.deallocate });
@@ -322,16 +322,10 @@ module mkPMU#(
                 receive_request_data_send_data <= tagged Valid tuple2(DataWithNext { data: m, loc: p.loc, next: p.next }, p.idx);
             end
             FromLoad: begin
-                readReq_in_flight <= False; // read request is no longer in flight
                 let meta = load_meta_q.first; load_meta_q.deq;
                 let out_rank = m.st;
-                let next_set = meta.loc.set + 1;
 
-                if (meta.next matches tagged Valid .next_loc) begin
-                    next_set = next_loc.set;
-                    load_token <= tagged Valid LoadState { loc: next_loc, deallocate: meta.deallocate, st: meta.st, orig_token: meta.orig_token };
-                end else begin
-                    load_token <= tagged Invalid;
+                if (!isValid(meta.next)) begin
                     out_rank = rank + meta.st;
                     if (meta.deallocate) begin
                         deallocate_reg <= tagged Valid truncate(meta.orig_token);
@@ -392,9 +386,11 @@ module mkPMU#(
             if (curr_coords_local) begin
                 usage_tracker.setFrame(set, zeroExtend(frame) + 1);
                 mem.write(set, frame, TaggedTile { t: tile, st: st });
+                $display("Issued self store from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
                 next_table[storageAddrToIndex(p)] <= tagged Invalid;
             end else begin 
                 send_data[neighIdx(coords, new_coords)].enq(tagged Tag_Store DataWithNext {data: TaggedTile { t: tile, st: st }, loc: p, next: new_loc}); // this is unguarded
+                $display("Issued neighbor store from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
             end
 
             // update the storage location pointer chain
@@ -432,26 +428,33 @@ module mkPMU#(
         end
     endrule
 
-    rule continue_load_tile (initialized &&& load_token matches tagged Valid .load_tk_val &&& !data_request_in_flight &&& !which_rule_reads &&& !readReq_in_flight); // has read permission
+    rule continue_load_tile (initialized &&& load_token matches tagged Valid .load_tk_val &&& !data_request_in_flight &&& !which_rule_reads); // has read permission
         StorageAddr loc = load_tk_val.loc;
         let deallocate = load_tk_val.deallocate;
         let st = load_tk_val.st;
         let orig_token = load_tk_val.orig_token;
 
         Bool token_is_complete = token_complete.sub(orig_token);
-        Maybe#(StorageAddr) has_next_piece = next_table[storageAddrToIndex(loc)]; // this isnt really relevant until FIFO
+        Maybe#(StorageAddr) has_next_piece = next_table[storageAddrToIndex(loc)];
 
         if (token_is_complete || isValid(has_next_piece)) begin
             let set = loc.set;
             let dir = neighIdx(coords, loc.coords);
             if (coords != loc.coords && request_data[dir].notFull) begin
+                $display("Issued neighbor load from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
                 data_request_in_flight <= True;
                 continue_load_tile_request_data <= tagged Valid tuple2(dir, RequestStorageAddr { loc: loc, deallocate: deallocate });
             end else if (coords == loc.coords && data_out.notFull) begin
-                readReq_in_flight <= True; 
+                $display("Issued self load from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
                 mem.readReq(loc.set, loc.frame);
                 mem_rsp_src.enq(FromLoad);
                 load_meta_q.enq(LoadMeta { loc: loc, next: has_next_piece, deallocate: deallocate, st: st, orig_token: orig_token });
+
+                if (has_next_piece matches tagged Valid .next_loc) begin
+                    load_token <= tagged Valid LoadState { loc: next_loc, deallocate: deallocate, st: st, orig_token: orig_token };
+                end else begin
+                    load_token <= tagged Invalid;
+                end
             end
 
         end
