@@ -150,7 +150,7 @@ v_sim_vcd:
 
 .PHONY: clean
 clean:
-	rm -f $(B_SIM_BUILD_DIR)/* $(V_BUILD_DIR)/* $(OBJ_DIR)/* *~ src/*~ $(BDPI_OBJ)
+	rm -rf $(B_SIM_BUILD_DIR)/* $(V_BUILD_DIR)/* $(OBJ_DIR)/* *~ src/*~ $(BDPI_OBJ)
 
 .PHONY: full_clean
 full_clean:
