@@ -10,3 +10,11 @@ class IndexVar:
 
     def __repr__(self):
         return self.name
+
+    def __eq__(self, other):
+        if isinstance(other, IndexVar):
+            return self.name == other.name
+        return False
+
+    def __hash__(self):
+        return hash(self.name)

@@ -257,8 +257,8 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             offchipstore_pb.par_dispatch = op.par_dispatch
 
             operator.off_chip_store.CopyFrom(offchipstore_pb)
-        elif isinstance(op, OffChipLoad):
-            offchipload_pb = ops_pb2.OffChipLoad()
+        elif isinstance(op, LinearOffChipLoad):
+            offchipload_pb = ops_pb2.LinearOffChipLoad()
             offchipload_pb.tensor_shape_tiled.extend(list(op.tensor_shape_tiled))
             offchipload_pb.stride.extend(list(op.stride))
             offchipload_pb.out_shape_tiled.extend(list(op.out_shape_tiled))
@@ -276,8 +276,8 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                 print(f"Saved {str(op)} data to {file_path}")
 
             operator.off_chip_load.CopyFrom(offchipload_pb)
-        elif isinstance(op, DynOffChipLoad):
-            dyn_offchipload_pb = ops_pb2.DynOffChipLoad()
+        elif isinstance(op, LinearOffChipLoadRef):
+            dyn_offchipload_pb = ops_pb2.LinearOffChipLoadRef()
 
             if isinstance(op.ref, Tuple):
                 ref_node, idx = op.ref
@@ -336,6 +336,21 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                 print(f"Saved {str(op)} data to {file_path}")
 
             operator.random_off_chip_load.CopyFrom(randomoffchipload_pb)
+        elif isinstance(op, DynLinearOffChipLoad):
+            dyn_offchipload_pb = ops_pb2.DynLinearOffChipLoad()
+
+            dyn_offchipload_pb.shape_path = f"{op.input_tensor_name}.json"
+            if functional:
+                dyn_offchipload_pb.npy_path = f"{op.input_tensor_name}.npy"
+
+            dyn_offchipload_pb.tile_row = op.tile_row
+            dyn_offchipload_pb.tile_col = op.tile_col
+            dyn_offchipload_pb.n_byte = op.n_byte
+            dyn_offchipload_pb.par_dispatch = op.par_dispatch
+
+            dyn_offchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+
+            operator.dyn_linear_off_chip_load.CopyFrom(dyn_offchipload_pb)
         elif isinstance(op, RandomOffChipStore):
             randomoffchipstore_pb = ops_pb2.RandomOffChipStore()
 

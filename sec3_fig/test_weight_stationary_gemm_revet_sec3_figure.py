@@ -168,7 +168,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # - per tensor stream shape:                          [F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
     up_loads = [
-        DynOffChipLoad(
+        LinearOffChipLoadRef(
             graph=step_graph,
             ref=expert_feature_streams[i],
             underlying=w_up_list[i],
@@ -218,7 +218,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # - per tensor stream shape:                          [F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
     gate_loads = [
-        DynOffChipLoad(
+        LinearOffChipLoadRef(
             graph=step_graph,
             ref=expert_feature_streams[i],
             underlying=w_gate_list[i],
@@ -293,7 +293,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # - per tensor stream shape:                          [F // tile_F, 1] (tile: [tile_F, D])
     # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [tile_F, D])
     down_loads = [
-        DynOffChipLoad(
+        LinearOffChipLoadRef(
             graph=step_graph,
             ref=expert_feature_streams[i],
             underlying=w_down_list[i],

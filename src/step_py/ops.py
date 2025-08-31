@@ -392,7 +392,112 @@ class RandomOffChipStore(StepOps):
         )
 
 
-class OffChipLoad(StepOps):
+class DynLinearOffChipLoad(StepOps):
+    input_tensor_name: str
+    tensor_shape_tiled: Tuple[Union[int, DynDim], ...]
+    tile_row: int
+    tile_col: int
+    n_byte: int
+    par_dispatch: int
+    _stream: Stream
+
+    def __init__(
+        self,
+        input_tensor_name: str,
+        tensor_shape_tiled: Tuple[Union[int, DynDim], ...],
+        dtype: torch.dtype,
+        tile_row: int,
+        tile_col: int,
+        par_dispatch: int,
+        mock_bf16: bool = False,
+    ):
+        super().__init__()
+
+        self.input_tensor_name = input_tensor_name
+        self.tensor_shape_tiled = tensor_shape_tiled
+
+        self.tile_row = tile_row
+        self.tile_col = tile_col
+        self.par_dispatch = par_dispatch
+
+        if dtype == torch.float32:
+            if mock_bf16:
+                self.n_byte = 2  # we will use this to mimic bfloat16
+            else:
+                self.n_byte = 4
+
+            stream_dtype = Tile(
+                tile_dtype=Float32(),
+                shape=(tile_row, tile_col),
+            )
+            self._stream = Stream(
+                stream_dtype=stream_dtype, shape=(1,) + self.tensor_shape_tiled
+            )
+        elif dtype == torch.float16:
+            self.n_byte = 2
+
+            stream_dtype = Tile(
+                tile_dtype=Float16(),
+                shape=(tile_row, tile_col),
+            )
+            self._stream = Stream(
+                stream_dtype=stream_dtype, shape=(1,) + self.tensor_shape_tiled
+            )
+        else:
+            raise ValueError(f"Unsupported dtype: {dtype}")
+
+    @property
+    def stream(self) -> Stream:
+        """The stream of the operation."""
+        return self._stream
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        return [self._stream]
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that doesn't have an input stream"
+        )
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that doesn't have an input stream"
+        )
+
+    def stream_idx(self, idx: int) -> Stream:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that only have a single output stream"
+        )
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id}"
+
+    def replace_input(
+        self,
+        org_input: Union[StepOps, Tuple[StepOps, int]],
+        new_input: Union[StepOps, Tuple[StepOps, int]],
+    ):
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that doesn't have an input stream"
+        )
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        total_elements = self._stream.total_elements() * sympy.Integer(
+            self.tile_row * self.tile_col * self.n_byte
+        )
+        return total_elements
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        return sympy.Integer(self.tile_row * self.tile_col * self.n_byte)
+
+
+class LinearOffChipLoad(StepOps):
     underlying: torch.Tensor
     tensor_shape_tiled: Tuple[int, ...]
     stride: Tuple[int, ...]
@@ -506,7 +611,7 @@ class OffChipLoad(StepOps):
         return sympy.Integer(self.tile_row * self.tile_col * self.n_byte)
 
 
-class DynOffChipLoad(StepOps):
+class LinearOffChipLoadRef(StepOps):
     ref: Union[StepOps, Tuple[StepOps, int]]
     underlying: torch.Tensor
     tensor_shape_tiled: Tuple[int, ...]
@@ -617,7 +722,7 @@ class DynOffChipLoad(StepOps):
         total_elements = self._stream.total_elements() * sympy.Integer(
             self.tile_row * self.tile_col * self.n_byte
         )
-        # print(f"DynOffChipLoad: total_elements: {total_elements}")
+        # print(f"LinearOffChipLoadRef: total_elements: {total_elements}")
         return total_elements
 
     def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
