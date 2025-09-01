@@ -1,4 +1,4 @@
-from typing import Dict
+from typing import Dict, Set, Tuple
 
 import torch
 from torch import Node
@@ -9,6 +9,7 @@ from torch.fx import Node
 from torch.fx.passes.shape_prop import TensorMetadata
 
 from graph.graph import SubGraph, StepGraph
+from step_py.ops import *
 
 
 def compile_step(
@@ -47,9 +48,10 @@ def compile_step(
                                 w_name in index_vars
                             ), f"[{node.name}] Index variable for {w_name} not fully propagated"
 
-                            index_vars[node.name] = (
-                                index_vars[in_name][:-1] + index_vars[w_name][-1:]
-                            )
+                            # Note the linear op stores the weight as [N, K]
+                            index_vars[node.name] = index_vars[in_name][:-1] + [
+                                index_vars[w_name][-2]
+                            ]
                         aten_to_step.linear(
                             node,
                             step_graph,
@@ -89,11 +91,63 @@ def compile_step(
                     case _:
                         raise ValueError(f"Unsupported operation: {node.target}")
             case "output":
-                pass
+                input_aten_nodes: Tuple[Node] = node.args[0]
+
+                output_nodes: Set[StepOps] = set()
+                for input_node in input_aten_nodes:
+                    input_node: Node
+                    if input_node is None:
+                        continue
+
+                    input_node_shape = list(input_node.meta["tensor_meta"].shape)
+                    input_node_dtype = input_node.meta["tensor_meta"].dtype
+                    tile_dtype = Float32()
+
+                    if input_node_dtype == torch.float32:
+                        tile_dtype = Float32()
+                    elif input_node_dtype == torch.float16:
+                        tile_dtype = Float16()
+                    else:
+                        raise ValueError(f"Unsupported dtype: {input_node_dtype}")
+
+                    tile_r = tile_config[index_vars[input_node.name][-2]]
+                    tile_c = tile_config[index_vars[input_node.name][-1]]
+
+                    tensor_shape_tiled = []
+                    for dim_size in input_node_shape:
+                        if isinstance(dim_size, int):
+                            tensor_shape_tiled.append(dim_size)
+                        else:
+                            tensor_shape_tiled.append(DynDim(dim_size._sympy_()))
+
+                    tensor_shape_tiled[-1] = tensor_shape_tiled[-1] // tile_c
+                    tensor_shape_tiled[-2] = tensor_shape_tiled[-2] // tile_r
+
+                    # Look up index_vars for the input node and get the stream and tile shape
+                    input_placeholder = MockStreamOp(
+                        stream=Stream(
+                            stream_dtype=Tile(
+                                tile_dtype=tile_dtype, shape=(tile_r, tile_c)
+                            ),
+                            shape=(1,) + tuple(tensor_shape_tiled),
+                        ),
+                        aten_op_name=input_node.name,
+                    )
+                    # the mockstreamop will be replaced with construct_graph
+                    output_node = OffChipStore(
+                        graph=sub_g,
+                        input=input_placeholder,
+                        par_dispatch=1,
+                        store_file_name=input_node.name,
+                    )
+
+                    output_nodes.add(output_node)
+
+                # merge into the step graph
+                step_graph.register_output(output_nodes)
             case _:
                 raise ValueError(
                     f"Unsupported operation: {node.op} (only placeholder, call_function, output supported)"
                 )
 
-    for key, value in index_vars.items():
-        print(f"{key}: {value}")
+    return step_graph

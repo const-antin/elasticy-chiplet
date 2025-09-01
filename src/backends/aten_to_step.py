@@ -24,7 +24,7 @@ def linear_dyn_batch_static_tile(
     - Weight: Static size & Only one of K or N can be tiled
     """
     # ============== Get input nodes and shapes ==============
-    input_aten_node = node.args[0]  # _ ... _ M K
+    input_aten_node: Node = node.args[0]  # _ ... _ M K
     weight_aten_node = node.args[1]  # K N
 
     input_metadata: TensorMetadata = input_aten_node.meta["tensor_meta"]
@@ -65,7 +65,7 @@ def linear_dyn_batch_static_tile(
             input_loader = DynLinearOffChipLoad(
                 input_tensor_name=input_aten_node.name,
                 tensor_shape_tiled=tuple(tensor_shape_tiled),
-                dtype=input_aten_node.dtype,
+                dtype=input_aten_node.meta["tensor_meta"].dtype,
                 tile_row=tile_m,
                 tile_col=tile_k,
                 par_dispatch=1,
@@ -96,15 +96,17 @@ def linear_dyn_batch_static_tile(
                 write_back_mu=False,
             )  # [M//tile_m, N//tile_n, 1] (tile: [tile_m, tile_k])
 
-            # 1 N => M N 1 (LinearOffchipLoadRef transposed)
+            # N 1 => M N 1 (LinearOffchipLoadRef transposed)
             formatted_weight = LinearOffChipLoadRef(
                 graph=sub_g,
                 ref=flattened_input_loader,
                 underlying=weight,
                 stride=(weight_k // tile_k, 1),
                 out_shape_tiled=(weight_n // tile_n, weight_k // tile_k),
-                tile_row=tile_k,
-                tile_col=tile_n,
+                tile_row=tile_n,
+                tile_col=tile_k,
+                par_dispatch=1,
+                mock_bf16=mock_bf16,
             )  # [M//tile_m, N//tile_n, 1] (tile: [tile_n, tile_k])
         elif weight_n == tile_n:  # only tile K
             # M K => M 1 K
@@ -130,7 +132,15 @@ def linear_dyn_batch_static_tile(
             write_back_mu=False,
             compute_bw=1024,
         )
-    else:
+
+        # Set input node: When the input is a placeholder, input node is empty
+
+        # Set output stream
+        sub_g.set_output_streams([accum])
+
+        # Add to Step Graph
+        step_graph.merge_graph(aten_op=node.name, subgraph=sub_g)
+    else:  # input ATen node is not placeholder
         pass
 
 
@@ -174,14 +184,6 @@ def linear(
         if not isinstance(input_outer_dim, int):
             # print(f"input outer dim: {input_outer_dim} (type: {type(input_outer_dim)})") # torch.SymInt
             input_dynamic_dim = True
-            input_outer_dim: torch.SymInt
-
-            callsympy = input_outer_dim._sympy_()
-            print(
-                f"sympy: {callsympy} (type: {type(callsympy)}) isinstance(sympy.Expr) = {isinstance(callsympy, sympy.Expr)}"
-            )
-            for s in callsympy.free_symbols:
-                print(f"free symbol: {s} (type: {type(s)})")
             break
 
     batch_static_tile = isinstance(tile_m, int)
@@ -190,6 +192,7 @@ def linear(
         linear_dyn_batch_static_tile(
             node, step_graph, sub_g, index_vars, tile_config, input_tensors, mock_bf16
         )
+        return
     elif batch_static_tile and not input_dynamic_dim:
         assert (
             input_node_shape_torch[-2] % tile_m == 0

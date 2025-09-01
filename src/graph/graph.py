@@ -1,4 +1,6 @@
 from typing import Set, Tuple, Optional, List, Union
+
+from networkx import MultiDiGraph
 from step_py.ops import MockStreamOp, StepOps
 
 
@@ -7,15 +9,21 @@ class SubGraph:
     The class expressing the STeP graph for each ATen node.
     There will be an instance of this class corresponding to each ATen node which will
     together consist the entire STeP graph (class `StepGraph`) of a model.
+
+    Steps to construct a SubGraph:
+    1. Pass in an SubGraph instance to each op.
+        This will call the add_edge method of the SubGraph instance to add the edge.
+    2. Once the ops are all added to the SubGraph, set the input nodes using the set_input_nodes method.
+    3. Set the output streams using the set_output_streams method.
     """
 
     _input_nodes: Set[
-        Tuple[StepOps, int]
-    ]  # Ops that take in streams from other subgraphs.
-    # The int is the index in the args
-    # The fields that specify the input streams from other subgraphs (e.g., _input, ref)
-    # will be replaced by the actual `Union[StepOps, Tuple[StepOps, int]]` when subgraphs
-    # are merged together via `StepGraph.construct_graph`
+        StepOps
+    ]  # Ops that contain MockStreamOp in the list returned by the input_list method
+    # The MockStreamOp will contain the ATen op name, which will be used to index the
+    # Dict[str, Union[StepOps, Tuple[StepOps, int]]] structure in the StepGraph class
+    # to replace the input field with the actual stream (Union[StepOps, Tuple[StepOps, int]])
+    # using the replace_input method.
     _edges: List[Tuple[StepOps, StepOps]]  # List of edges in the subgraph
     _output_streams: Tuple[
         Union[StepOps, Tuple[StepOps, int]], ...
@@ -23,7 +31,7 @@ class SubGraph:
     # We use a tuple as there are ATen operators that output multiple tensors
 
     def __init__(self):
-        self._input_nodes: Set[Tuple[StepOps, int]] = set()
+        self._input_nodes: Set[StepOps] = set()
         self._edges: List[Tuple[StepOps, StepOps]] = []
         self._output_streams: Tuple[StepOps, ...] = ()
 
@@ -72,6 +80,9 @@ class StepGraph:
     # the results for every evaluated ATen nodes.
     bypass: dict[str, Tuple[str, Optional[int]]]
     outputs: Set[StepOps]
+    # For every subgraph in `self.subgraphs`, ops in the `input_nodes` will have MockStreamOp
+    # as one of their inputs, whhich will be resolved using the eval_table.
+    # Same for ops in `self.outputs`.
 
     def __init__(self):
         self.inputs: Set[StepOps] = set()
@@ -83,3 +94,42 @@ class StepGraph:
     def merge_graph(self, subgraph: SubGraph, aten_op: str):
         self.eval_table[aten_op] = subgraph.output_streams
         self.subgraphs[aten_op] = subgraph
+
+    def register_output(self, outputs: Set[StepOps]):
+        self.outputs.update(outputs)
+
+    def resolve_placeholders(self, node: StepOps) -> List[Tuple[StepOps, StepOps]]:
+        new_edges = []
+        for input_stream in node.input_list:
+            if isinstance(input_stream, MockStreamOp):
+                # Look up the eval_table for the ATen op name
+                eval_table_entry = self.eval_table[input_stream._aten_op_name][0]
+
+                # Replace the MockStreamOp with the actual stream
+                node.replace_input(org_input=input_stream, new_input=eval_table_entry)
+                new_edges.append((eval_table_entry, node))
+
+        return new_edges
+
+    def construct_graph(self) -> MultiDiGraph:
+        graph = MultiDiGraph()
+
+        edges_to_add = []
+
+        for subgraph in self.subgraphs.values():
+            # Connect the subgraph with the existing nodes in the graph
+            for input_node in subgraph.input_nodes:
+                new_edges = self.resolve_placeholders(input_node)
+                # no need to delete edge from MockStreamOp to the input node as we don't
+                # add an edge if the src is a MockStreamOp (refer to `add_edge` method in `SubGraph` class)
+                edges_to_add.extend(new_edges)
+
+            edges_to_add.extend(subgraph.edges)
+
+        for output in self.outputs:
+            new_edges = self.resolve_placeholders(output)
+            edges_to_add.extend(new_edges)
+
+        graph.add_edges_from(edges_to_add)
+
+        return graph

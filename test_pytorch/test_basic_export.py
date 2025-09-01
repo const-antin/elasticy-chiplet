@@ -10,6 +10,7 @@ from backends.step_export import compile_step
 from graph.dim import IndexVar
 from graph.graph import StepGraph
 from src.utils.export_util import get_aten_op_list, save_aten_graph
+from utils.draw_graph import save_graph_format
 
 
 class SimpleSwiGLU(nn.Module):
@@ -129,7 +130,7 @@ def test_linear_dynamic_input():
 
     # Capture ATen graph using torch.export
     dynamic_shapes = {
-        "x": {0: Dim("batch_size") + 1}
+        "x": {0: Dim("batch_size")}
     }  # "x" is based on the model definition in SimpleLinear
     exported_program = torch.export.export(
         simple_model, (dummpy_input,), dynamic_shapes=dynamic_shapes
@@ -167,7 +168,10 @@ def test_linear_dynamic_input():
         gm, input_index_vars, tile_config, input_tensors, False
     )
 
+    full_graph = step_graph.construct_graph()
+
     # (Optional) Visualize
+    save_graph_format(full_graph, "linear_model", ["png"])
 
     # Serialize & Store the tensors to files
 

@@ -92,10 +92,12 @@ class StepOps(ABC):
 
 class MockStreamOp(StepOps):
     _stream: Stream
+    _aten_op_name: str
 
-    def __init__(self, stream: Stream):
+    def __init__(self, stream: Stream, aten_op_name: str = ""):
         super().__init__()
         self._stream = stream
+        self._aten_op_name = aten_op_name
 
     @property
     def stream(self) -> Stream:
@@ -1018,7 +1020,8 @@ class BinaryMap(StepOps):
         input_node1 = in1 if isinstance(in1, StepOps) else in1[0]
         input_node2 = in2 if isinstance(in2, StepOps) else in2[0]
 
-        graph.add_edges_from([(input_node1, self), (input_node2, self)])
+        graph.add_edge(input_node1, self)
+        graph.add_edge(input_node2, self)
 
     @property
     def stream(self) -> Stream:
@@ -1152,7 +1155,8 @@ class BinaryMapAccum(StepOps):
         input_node1 = in1 if isinstance(in1, StepOps) else in1[0]
         input_node2 = in2 if isinstance(in2, StepOps) else in2[0]
 
-        graph.add_edges_from([(input_node1, self), (input_node2, self)])
+        graph.add_edge(input_node1, self)
+        graph.add_edge(input_node2, self)
 
     @property
     def stream(self) -> Stream:
@@ -1359,7 +1363,11 @@ class OffChipStore(StepOps):
         new_input: Union["StepOps", Tuple["StepOps", int]],
     ):
         if get_stream(self.input) != get_stream(new_input):
-            raise ValueError("The shape of the input stream shouldn't change")
+            print(f"get_stream(self.input): {get_stream(self.input)}")
+            print(f"get_stream(new_input): {get_stream(new_input)}")
+            raise ValueError(
+                f"The shape of the input stream shouldn't change ({get_stream(self.input)} != {get_stream(new_input)})"
+            )
         self._input = new_input
 
     def off_chip_traffic(self) -> sympy.Expr:

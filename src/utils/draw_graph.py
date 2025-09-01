@@ -3,6 +3,8 @@ import networkx as nx
 from networkx.drawing.nx_agraph import to_agraph
 from pygraphviz import AGraph
 
+import time
+
 from step_py.dyndim import DynDim
 from step_py.ops import StepOps
 
@@ -118,10 +120,10 @@ def save_graph_format(
         )
 
     if "png" in format:
-        agraph.draw(f"{output_filename}.png", prog="dot", format="png")
-        print(f"finished writing the STEP GRAPH to {output_filename}.png")
+        output_file_path = f"{output_filename}_{time.strftime("%d%H%M%S")}.png"
+        agraph.draw(output_file_path, prog="dot", format="png")
+        print(f"finished writing the STEP GRAPH to {output_file_path}")
     if "svg" in format:
-        agraph.draw(f"{output_filename}.svg", prog="dot", format="svg")
-        print(f"finished writing the STEP GRAPH to {output_filename}.svg")
-
-    print(f"finished writing the STEP GRAPH to {output_filename}")
+        output_file_path = f"{output_filename}_{time.strftime("%d%H%M%S")}.svg"
+        agraph.draw(output_file_path, prog="dot", format="svg")
+        print(f"finished writing the STEP GRAPH to {output_file_path}")
