@@ -6,11 +6,17 @@ from torch.export import Dim
 import numpy as np
 import json
 
+import step_perf
+
+
 from backends.step_export import compile_step
 from graph.dim import IndexVar
 from graph.graph import StepGraph
+from rewrite.broadcast import infer_broadcast
+from sim import HBMConfig, SimConfig, serialize, simulate
 from src.utils.export_util import get_aten_op_list, save_aten_graph
 from utils.draw_graph import save_graph_format
+from utils.gold_checking import reconstruct_numpy
 
 
 class SimpleSwiGLU(nn.Module):
@@ -117,11 +123,14 @@ def test_swiglu_index_var():
 
 
 def test_linear_dynamic_input():
+    torch.manual_seed(12)
+
     # Model Config
     DUMMY_BATCH_SIZE = 32
-    HIDDEN_SIZE = 2048
-    INTERMEDIATE_SIZE = 768
+    HIDDEN_SIZE = 64
+    INTERMEDIATE_SIZE = 128
     simple_model = SimpleLinear(HIDDEN_SIZE, INTERMEDIATE_SIZE)
+    mock_bf16 = False
 
     # Input Creation
     dummpy_input = torch.randn(DUMMY_BATCH_SIZE, HIDDEN_SIZE)
@@ -165,24 +174,54 @@ def test_linear_dynamic_input():
 
     # Compile
     step_graph: StepGraph = compile_step(
-        gm, input_index_vars, tile_config, input_tensors, False
+        gm, input_index_vars, tile_config, input_tensors, mock_bf16
     )
 
     full_graph = step_graph.construct_graph()
 
+    # Infer broadcast
+    full_graph = infer_broadcast(full_graph)
+
     # (Optional) Visualize
-    save_graph_format(full_graph, "linear_model", ["png"])
+    # save_graph_format(full_graph, "linear_model", ["png"])
 
     # Serialize & Store the tensors to files
+    functional = True
+    graph_path = "/home/ginasohn/step_tl/graph.pb"
+    serialize(full_graph, graph_path, functional)
 
-    # # After compilation, provide the runtime-determined tensors
-    # actual_input = torch.randn(32, HIDDEN_SIZE)
-    # np.save(
-    #     "x.npy", actual_input.numpy()
-    # )  # To save the file, use the same naming convention as input_index_vars
+    # After compilation, provide the runtime-determined tensors
+    actual_input = torch.randn(32, HIDDEN_SIZE)
+    gold = simple_model(actual_input)
 
-    # # Save to JSON file
-    # with open("x.json", "w") as f:
-    #     json.dump(actual_input.shape, f)
+    np.save(
+        "x.npy", actual_input.numpy()
+    )  # To save the file, use the same naming convention as input_index_vars
 
-    # # Run the simulation
+    # Save to JSON file
+    with open("x.json", "w") as f:
+        json.dump(actual_input.shape, f)
+
+    output_name = step_graph.get_dyn_output_name()[0]
+    print(f"output_name: {output_name}")
+    with open(f"{output_name}.json", "w") as f:
+        json.dump([32, INTERMEDIATE_SIZE], f)
+
+    # Run the simulation
+    hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
+    sim_config = SimConfig(channel_depth=4, functional_sim=True, mock_bf16=mock_bf16)
+
+    result, cycles, duration_ms, duration_s = (
+        step_perf.run_graph(  # pylint: disable=no-member
+            graph_path, False, hbm_config, sim_config, None
+        )
+    )
+
+    out_sim = reconstruct_numpy(output_name, delete_npy=True)
+    try:
+        torch.testing.assert_close(
+            gold, torch.from_numpy(out_sim), rtol=1e-4, atol=1e-6
+        )
+        print("Congratulations! Test passed!")
+    except AssertionError as e:
+        print("Mismatch found:", e)

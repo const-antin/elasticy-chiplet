@@ -1,7 +1,7 @@
 from typing import Set, Tuple, Optional, List, Union
 
 from networkx import MultiDiGraph
-from step_py.ops import MockStreamOp, StepOps
+from step_py.ops import DynOffChipStore, MockStreamOp, StepOps
 
 
 class SubGraph:
@@ -133,3 +133,10 @@ class StepGraph:
         graph.add_edges_from(edges_to_add)
 
         return graph
+
+    def get_dyn_output_name(self) -> List[str]:
+        return [
+            output.store_file_name
+            for output in self.outputs
+            if isinstance(output, DynOffChipStore)
+        ]

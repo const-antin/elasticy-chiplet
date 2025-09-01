@@ -1393,6 +1393,102 @@ class OffChipStore(StepOps):
         return input_stream.stream_dtype.size_in_bytes()
 
 
+class DynOffChipStore(StepOps):
+    _input: Union[StepOps, Tuple[StepOps, int]]
+    shape_path: str  # Should contain the untiled shape of the tensor
+    tile_row: int
+    tile_col: int
+    store_file_name: str  # This should not include the file extension!!
+    par_dispatch: int
+
+    def __init__(
+        self,
+        graph: MultiDiGraph,
+        input: Union[StepOps, Tuple[StepOps, int]],
+        shape_file_name: str,
+        par_dispatch: int,
+        store_file_name: str = "output",
+    ):
+        super().__init__()
+
+        self._input = input
+        in_stream: Stream = get_stream(input)
+        self.shape_path = f"{shape_file_name}.json"
+        assert isinstance(in_stream.stream_dtype, Tile), "Tensor shape must be a tuple."
+        self.tile_row = in_stream.stream_dtype.shape[0]
+        self.tile_col = in_stream.stream_dtype.shape[1]
+        self.store_file_name = store_file_name
+        self.par_dispatch = par_dispatch
+
+        input_node = input if isinstance(input, StepOps) else input[0]
+        graph.add_edge(input_node, self)
+
+    @property
+    def stream(self) -> Stream:
+        raise NotImplementedError("OffChipStore does not have a stream property.")
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        raise NotImplementedError("OffChipStore does not have a stream property.")
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        return self._input
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        return [self._input]
+
+    def stream_idx(self, idx: int) -> Stream:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes without an output stream"
+        )
+
+    def get_untiled_shape(self) -> Tuple[Union[int, DynDim], ...]:
+        raise NotImplementedError(
+            "DynOffChipStore does not have a get_untiled_shape method as it will be decided in runtime."
+        )
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id}"
+
+    def replace_input(
+        self,
+        org_input: Union["StepOps", Tuple["StepOps", int]],
+        new_input: Union["StepOps", Tuple["StepOps", int]],
+    ):
+        if get_stream(self.input) != get_stream(new_input):
+            print(f"get_stream(self.input): {get_stream(self.input)}")
+            print(f"get_stream(new_input): {get_stream(new_input)}")
+            raise ValueError(
+                f"The shape of the input stream shouldn't change ({get_stream(self.input)} != {get_stream(new_input)})"
+            )
+        self._input = new_input
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        # Get the input stream
+        input_stream = get_stream(self._input)
+
+        # Calculate the total number of elements in the input stream
+        total_elements = input_stream.total_elements()
+
+        assert not isinstance(
+            input_stream.stream_dtype, Buffer
+        ), "Input stream must be a Tile type."
+        # Multiply by the size of the data type
+        return sympy.Mul(total_elements, input_stream.stream_dtype.size_in_bytes())
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        # Get the input stream
+        input_stream = get_stream(self._input)
+
+        # Return the size of the data type of the input stream
+        return input_stream.stream_dtype.size_in_bytes()
+
+
 class Bufferize(StepOps):
     _input: Union[StepOps, Tuple[StepOps, int]]
     rank: int

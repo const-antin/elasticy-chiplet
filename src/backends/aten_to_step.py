@@ -6,7 +6,7 @@ from backends import aten_to_step
 from graph.graph import StepGraph, SubGraph
 from graph.dim import IndexVar
 from step_py.datatype import Uint32
-from step_py.functions import init_fn, map_fn
+from step_py.functions import map_accum_fn, map_fn, init_fn
 from step_py.ops import *
 
 
@@ -123,7 +123,7 @@ def linear_dyn_batch_static_tile(
             graph=sub_g,
             in1=formatted_input,
             in2=formatted_weight,
-            fn=map_fn.Matmul(weight_transposed=True),
+            fn=map_accum_fn.Matmul(weight_transposed=True),
             init_fn=init_fn.Zero(
                 shape=(tile_m, tile_n),
                 dtype=formatted_input.stream.stream_dtype.tile_dtype,

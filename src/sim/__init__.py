@@ -257,59 +257,92 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             offchipstore_pb.par_dispatch = op.par_dispatch
 
             operator.off_chip_store.CopyFrom(offchipstore_pb)
-        elif isinstance(op, LinearOffChipLoad):
-            offchipload_pb = ops_pb2.LinearOffChipLoad()
-            offchipload_pb.tensor_shape_tiled.extend(list(op.tensor_shape_tiled))
-            offchipload_pb.stride.extend(list(op.stride))
-            offchipload_pb.out_shape_tiled.extend(list(op.out_shape_tiled))
-            offchipload_pb.tile_row = op.tile_row
-            offchipload_pb.tile_col = op.tile_col
-            offchipload_pb.n_byte = op.n_byte
-            offchipload_pb.par_dispatch = op.par_dispatch
+        elif isinstance(op, DynOffChipStore):
+            dyn_offchipstore_pb = ops_pb2.DynOffChipStore()
 
-            offchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+            if isinstance(op.input, Tuple):
+                input_node, idx = op.input
+                dyn_offchipstore_pb.input_id = input_node.instance_id
+                dyn_offchipstore_pb.stream_idx = idx
+                dyn_offchipstore_pb.dtype.CopyFrom(
+                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
+                )
+            else:
+                dyn_offchipstore_pb.input_id = op.input.instance_id
+                dyn_offchipstore_pb.dtype.CopyFrom(
+                    to_pb_datatype(op.input.stream.stream_dtype)
+                )
+
+            dyn_offchipstore_pb.shape_path = op.shape_path
+            dyn_offchipstore_pb.tile_row = op.tile_row
+            dyn_offchipstore_pb.tile_col = op.tile_col
+            dyn_offchipstore_pb.par_dispatch = op.par_dispatch
+
+            if functional:
+                dyn_offchipstore_pb.store_path = op.store_file_name
+
+            operator.dyn_off_chip_store.CopyFrom(dyn_offchipstore_pb)
+        elif isinstance(op, LinearOffChipLoad):
+            linear_off_chip_load_pb = ops_pb2.LinearOffChipLoad()
+            linear_off_chip_load_pb.tensor_shape_tiled.extend(
+                list(op.tensor_shape_tiled)
+            )
+            linear_off_chip_load_pb.stride.extend(list(op.stride))
+            linear_off_chip_load_pb.out_shape_tiled.extend(list(op.out_shape_tiled))
+            linear_off_chip_load_pb.tile_row = op.tile_row
+            linear_off_chip_load_pb.tile_col = op.tile_col
+            linear_off_chip_load_pb.n_byte = op.n_byte
+            linear_off_chip_load_pb.par_dispatch = op.par_dispatch
+
+            linear_off_chip_load_pb.dtype.CopyFrom(
+                to_pb_datatype(op.stream.stream_dtype)
+            )
 
             if functional:
                 file_path = f"{str(op)}.npy"
-                offchipload_pb.npy_path = file_path
+                linear_off_chip_load_pb.npy_path = file_path
                 np.save(file_path, op.underlying.detach().contiguous().numpy())
                 print(f"Saved {str(op)} data to {file_path}")
 
-            operator.off_chip_load.CopyFrom(offchipload_pb)
+            operator.linear_off_chip_load.CopyFrom(linear_off_chip_load_pb)
         elif isinstance(op, LinearOffChipLoadRef):
-            dyn_offchipload_pb = ops_pb2.LinearOffChipLoadRef()
+            linear_off_chip_load_ref_pb = ops_pb2.LinearOffChipLoadRef()
 
             if isinstance(op.ref, Tuple):
                 ref_node, idx = op.ref
-                dyn_offchipload_pb.ref_stream_idx = idx
-                dyn_offchipload_pb.ref_id = ref_node.instance_id
-                dyn_offchipload_pb.ref_dtype.CopyFrom(
+                linear_off_chip_load_ref_pb.ref_stream_idx = idx
+                linear_off_chip_load_ref_pb.ref_id = ref_node.instance_id
+                linear_off_chip_load_ref_pb.ref_dtype.CopyFrom(
                     to_pb_datatype(ref_node.stream_idx(idx).stream_dtype)
                 )
 
             else:
-                dyn_offchipload_pb.ref_id = op.ref.instance_id
-                dyn_offchipload_pb.ref_dtype.CopyFrom(
+                linear_off_chip_load_ref_pb.ref_id = op.ref.instance_id
+                linear_off_chip_load_ref_pb.ref_dtype.CopyFrom(
                     to_pb_datatype(op.ref.stream.stream_dtype)
                 )
 
-            dyn_offchipload_pb.tensor_shape_tiled.extend(list(op.tensor_shape_tiled))
-            dyn_offchipload_pb.stride.extend(list(op.stride))
-            dyn_offchipload_pb.out_shape_tiled.extend(list(op.out_shape_tiled))
-            dyn_offchipload_pb.tile_row = op.tile_row
-            dyn_offchipload_pb.tile_col = op.tile_col
-            dyn_offchipload_pb.n_byte = op.n_byte
-            dyn_offchipload_pb.par_dispatch = op.par_dispatch
+            linear_off_chip_load_ref_pb.tensor_shape_tiled.extend(
+                list(op.tensor_shape_tiled)
+            )
+            linear_off_chip_load_ref_pb.stride.extend(list(op.stride))
+            linear_off_chip_load_ref_pb.out_shape_tiled.extend(list(op.out_shape_tiled))
+            linear_off_chip_load_ref_pb.tile_row = op.tile_row
+            linear_off_chip_load_ref_pb.tile_col = op.tile_col
+            linear_off_chip_load_ref_pb.n_byte = op.n_byte
+            linear_off_chip_load_ref_pb.par_dispatch = op.par_dispatch
 
-            dyn_offchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+            linear_off_chip_load_ref_pb.dtype.CopyFrom(
+                to_pb_datatype(op.stream.stream_dtype)
+            )
 
             if functional:
                 file_path = f"{str(op)}.npy"
-                dyn_offchipload_pb.npy_path = file_path
+                linear_off_chip_load_ref_pb.npy_path = file_path
                 np.save(file_path, op.underlying.detach().contiguous().numpy())
                 print(f"Saved {str(op)} data to {file_path}")
 
-            operator.dyn_off_chip_load.CopyFrom(dyn_offchipload_pb)
+            operator.linear_off_chip_load_ref.CopyFrom(linear_off_chip_load_ref_pb)
         elif isinstance(op, RandomOffChipLoad):
             randomoffchipload_pb = ops_pb2.RandomOffChipLoad()
 
@@ -428,29 +461,29 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
 
             operator.binarymap.CopyFrom(binarymap_pb)
         elif isinstance(op, UnaryMap):
-            binarymap_pb = ops_pb2.UnaryMap()
+            unarymap_pb = ops_pb2.UnaryMap()
 
             if isinstance(op.input, Tuple):
                 input_node, idx = op.innput
-                binarymap_pb.stream_idx = idx
-                binarymap_pb.input_id = input_node.instance_id
-                binarymap_pb.dtype_a.CopyFrom(
+                unarymap_pb.stream_idx = idx
+                unarymap_pb.input_id = input_node.instance_id
+                unarymap_pb.dtype_a.CopyFrom(
                     to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
                 )
             else:
-                binarymap_pb.input_id = op.input.instance_id
-                binarymap_pb.dtype_a.CopyFrom(
+                unarymap_pb.input_id = op.input.instance_id
+                unarymap_pb.dtype_a.CopyFrom(
                     to_pb_datatype(op.input.stream.stream_dtype)
                 )
 
-            binarymap_pb.func.CopyFrom(to_pb_elem_to_elem_func(op.fn))
+            unarymap_pb.func.CopyFrom(to_pb_elem_to_elem_func(op.fn))
 
-            binarymap_pb.compute_bw = op.compute_bw
-            binarymap_pb.write_back_mu = op.write_back_mu
+            unarymap_pb.compute_bw = op.compute_bw
+            unarymap_pb.write_back_mu = op.write_back_mu
 
-            binarymap_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+            unarymap_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
-            operator.unarymap.CopyFrom(binarymap_pb)
+            operator.unarymap.CopyFrom(unarymap_pb)
         elif isinstance(op, Bufferize):
             bufferize_pb = ops_pb2.Bufferize()
 

@@ -113,11 +113,13 @@ def compile_step(
                     tile_r = tile_config[index_vars[input_node.name][-2]]
                     tile_c = tile_config[index_vars[input_node.name][-1]]
 
+                    output_has_dyn_dim = False
                     tensor_shape_tiled = []
                     for dim_size in input_node_shape:
                         if isinstance(dim_size, int):
                             tensor_shape_tiled.append(dim_size)
                         else:
+                            output_has_dyn_dim = True
                             tensor_shape_tiled.append(DynDim(dim_size._sympy_()))
 
                     tensor_shape_tiled[-1] = tensor_shape_tiled[-1] // tile_c
@@ -134,12 +136,22 @@ def compile_step(
                         aten_op_name=input_node.name,
                     )
                     # the mockstreamop will be replaced with construct_graph
-                    output_node = OffChipStore(
-                        graph=sub_g,
-                        input=input_placeholder,
-                        par_dispatch=1,
-                        store_file_name=input_node.name,
-                    )
+                    if output_has_dyn_dim:
+                        output_node = DynOffChipStore(
+                            graph=sub_g,
+                            input=input_placeholder,
+                            shape_file_name=input_node.name,
+                            par_dispatch=1,
+                            store_file_name=input_node.name,
+                        )
+
+                    else:
+                        output_node = OffChipStore(
+                            graph=sub_g,
+                            input=input_placeholder,
+                            par_dispatch=1,
+                            store_file_name=input_node.name,
+                        )
 
                     output_nodes.add(output_node)
 
