@@ -7,12 +7,20 @@ import Types::*;
 import Randomizable::*;
 import StmtFSM::*;
 import Vector::*;
+import Operation::*;
+import RegFile::*;
 
-module mkRandomOffChipLoad#(List#(Int#(32)) shape, Vector#(0, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
+module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
     let randomizer <- mkGenericRandomizer;
     Reg#(Int#(32)) ctr <- mkReg(1);
     Reg#(Bool) init <- mkReg(False);
     Reg#(Bool) sent_end <- mkReg(False);
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
 
     function mul(x, y) = x * y;
     let size = List::sscanl(mul, 1, shape);
@@ -40,7 +48,7 @@ module mkRandomOffChipLoad#(List#(Int#(32)) shape, Vector#(0, FIFO#(ChannelMessa
             let payload <- randomizer.next();
             data = Tag_Data(tuple2(Tag_Tile(payload), st));
         end
-        output_fifos[0].enq(data);
+        enq(output_fifos[0], data, "mkRandomOffChipLoad", id, cc, 0);
     endrule
 endmodule 
 
@@ -52,13 +60,19 @@ typedef union tagged {
     void Tag_DLS_Finished_And_Sent;
 } DynamicLoadState deriving (Bits, Eq, FShow);
 
-module mkDynamicRandomLoad#(List#(Int#(32)) shape, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
+module mkDynamicRandomLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
     FIFO#(ChannelMessage) input_fifo = input_fifos[0];
     FIFO#(ChannelMessage) output_fifo = output_fifos[0];
 
     let randomizer <- mkGenericRandomizer;
     Reg#(Int#(32)) ctr <- mkReg(1);
     Reg#(DynamicLoadState) state <- mkReg(Tag_DLS_Uninitialized);
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
 
     function mul(x, y) = x * y;
     let size = List::sscanl(mul, 1, shape);
@@ -68,11 +82,18 @@ module mkDynamicRandomLoad#(List#(Int#(32)) shape, Vector#(1, FIFO#(ChannelMessa
     endrule
 
     rule init if (state matches tagged Tag_DLS_Uninitialized);
+        $display("Dynamic Random Load initialized");
         randomizer.cntrl.init();
         state <= Tag_DLS_Waiting;
     endrule
 
+    rule peek_load;
+        $display("Dynamic load peek: %s", fshow(input_fifo.first));
+    endrule
+
     rule kickoff if (state matches tagged Tag_DLS_Waiting);
+        print_debug(cc, "mkDynamicRandomLoad", id);
+
         if (input_fifo.first matches tagged Tag_EndToken) begin
             state <= Tag_DLS_Finished;
         end else begin
@@ -83,6 +104,8 @@ module mkDynamicRandomLoad#(List#(Int#(32)) shape, Vector#(1, FIFO#(ChannelMessa
     endrule
 
     rule run if (state matches tagged Tag_DLS_Running .input_st);
+        print_debug(cc, "mkDynamicRandomLoad", id);
+
         ctr <= ctr + 1;
         if (ctr > List::last(size)) begin
             state <= Tag_DLS_Waiting;
@@ -98,20 +121,68 @@ module mkDynamicRandomLoad#(List#(Int#(32)) shape, Vector#(1, FIFO#(ChannelMessa
             end
             let payload <- randomizer.next();
             let data = Tag_Data(tuple2(Tag_Tile(payload), st));
-            output_fifo.enq(data);
+            enq(output_fifo, data, "mkDynamicRandomLoad", id, cc, 0);
         end
     endrule
 
     rule finish if (state == Tag_DLS_Finished);
-        output_fifo.enq(tagged Tag_EndToken);
+        print_debug(cc, "mkDynamicRandomLoad", id);
+
+        enq(output_fifo, tagged Tag_EndToken, "mkDynamicRandomLoad", id, cc, 0);
         state <= Tag_DLS_Finished_And_Sent;
     endrule
 endmodule
 
+interface FileSelectGen_IFC#(numeric type num_experts);
+endinterface
 
-module mkRandomSelectGen#(Int#(32) num_experts, Vector#(0, FIFO#(ChannelMessage)) inputs, Vector#(1, FIFO#(ChannelMessage)) outputs) (Empty);
+module mkFileSelectGen#(UInt#(32) id, UInt#(32) num_experts, UInt#(32) num_entries, String filename, Vector#(0, FIFO#(ChannelMessage)) inputs, Vector#(1, FIFO#(ChannelMessage)) outputs) (FileSelectGen_IFC#(num_experts));
+    Reg#(UInt#(32)) ctr <- mkReg(0);
+    Reg#(UInt#(64)) cc <- mkReg(0);
+    Reg#(Bool) init <- mkReg(False);
+
+    // Idea: 
+    RegFile#(UInt#(32), Bit#(num_experts)) expert_selection <- mkRegFileLoad(filename, 0, num_entries);
+
+    let fsm <- mkFSM (
+        par
+            seq
+                while (ctr < num_entries)
+                    action
+                            ctr <= ctr + 1;
+                            StopToken st = 0;
+                            if (ctr + 1 == num_entries) begin
+                                st = 1;
+                            end 
+                            let expert = expert_selection.sub(ctr);
+                            enq(outputs[0], tagged Tag_Data tuple2(tagged Tag_Selector(resize(expert)), st), "mkFileSelectGen", id, cc, 0);
+                    endaction
+                action
+                    enq(outputs[0], tagged Tag_EndToken, "mkFileSelectGen", id, cc, 0);
+                endaction 
+            endseq 
+            action
+                cc <= cc + 1;
+            endaction
+        endpar
+    );
+
+    Reg#(Bool) going <- mkReg(False);
+    rule start (!going);
+        going <= True;
+        fsm.start;
+    endrule
+endmodule
+
+module mkRandomSelectGen#(UInt#(32) id, Int#(32) num_experts, Vector#(0, FIFO#(ChannelMessage)) inputs, Vector#(1, FIFO#(ChannelMessage)) outputs) (Empty);
     let randomizer <- mkConstrainedRandomizer(0, (2 << num_experts) - 1);
     Reg#(Bool) init <- mkReg(False);
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
 
     rule go if (!init);
         randomizer.cntrl.init();
@@ -119,14 +190,14 @@ module mkRandomSelectGen#(Int#(32) num_experts, Vector#(0, FIFO#(ChannelMessage)
 
     rule next;
         Selector next <- randomizer.next();
-        outputs[0].enq(tagged Tag_Data tuple2(tagged Tag_Selector(next), 0));
+        enq(outputs[0], tagged Tag_Data tuple2(tagged Tag_Selector(next), 0), "mkRandomSelectGen", id, cc, 0);
     endrule
 endmodule
 
 module mkRandomOffChipLoadTest (Empty);
     List#(Int#(32)) l = Cons(4, Cons(2, Cons(3, Nil)));
     FIFO#(ChannelMessage) fifo <- mkFIFO;
-    let offchipload <- mkRandomOffChipLoad(l, nil, cons(fifo, nil));
+    let offchipload <- mkRandomOffChipLoad(1, l, nil, cons(fifo, nil));
 
     rule drain;
         fifo.deq;
@@ -138,7 +209,7 @@ module mkDynamicRandomLoadTest (Empty);
     List#(Int#(32)) l = Cons(1, Cons(2, Cons(1, Nil)));
     let in <- mkFIFO;
     let out <- mkFIFO;
-    let dload <- mkDynamicRandomLoad(l, cons(in, nil), cons(out, nil));
+    let dload <- mkDynamicRandomLoad(2, l, cons(in, nil), cons(out, nil));
     
     Reg#(Int#(32)) i <- mkReg(0);
 
@@ -212,5 +283,26 @@ module mkDynamicRandomLoadTest (Empty);
                 
             endseq 
         endpar
+    );
+endmodule
+
+module mkFileSelectGenTest (Empty);
+    let num_elements = 3;
+
+    let fifo <- mkFIFO;
+    FileSelectGen_IFC#(8) fsgen <- mkFileSelectGen(1, 8, num_elements, "expert_selection.hex", nil, cons(fifo, nil));
+
+    let fsm <- mkAutoFSM(
+        seq
+            repeat (num_elements)
+                action
+                    $display("Got %b", tpl_1(fifo.first.Tag_Data).Tag_Selector);
+                    fifo.deq;
+                endaction 
+            action
+                $display("Got ", fshow(fifo.first));
+                fifo.deq;
+            endaction 
+        endseq 
     );
 endmodule

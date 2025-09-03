@@ -28,7 +28,8 @@ typedef 64 RAMULATOR_REORDER_WINDOW_SIZE;
 typedef 0 RAMULATOR_PRINT_BUBBLES; // 0: no printing, 1: print bubbles
 
 typedef 1 PRINT_DEBUG_OPERATION; // 0: no printing, 1: print debug operation
+typedef 1 PRINT_ENQUEUE; // 0: don't print every enqueue, 1: print every enqueue of each operation
 
-typedef 1 USE_RAMULATOR;
+typedef 0 USE_RAMULATOR;
 
 endpackage

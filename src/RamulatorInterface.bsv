@@ -27,7 +27,7 @@ module mkRamulator(Ramulator_IFC);
     FIFO#(Tuple2#(Bit#(64), Bool)) requests <- mkFIFO;
     FIFO#(Bit#(64)) responses <- mkFIFO;
 
-    rule init_ramulator(!initialized);
+    rule init_ramulator(!initialized &&& valueOf(USE_RAMULATOR) == 1);
         init_ramulator();
         initialized <= True;
     endrule
@@ -50,7 +50,7 @@ module mkRamulator(Ramulator_IFC);
         $error("But no request was input. Ramulator input idle for: %d/%d cycles", input_bubbles+1, cycle_count);
     endrule
 
-    rule incr_cycle if (initialized);
+    rule incr_cycle if (initialized &&& valueOf(USE_RAMULATOR) == 1);
         cycle_count <= cycle_count + 1;
         ramulator_tick();
     endrule
@@ -69,7 +69,7 @@ module mkRamulator(Ramulator_IFC);
         requests.deq;
     endrule
 
-    rule bubble if (initialized &&& ramulator_ret_available() &&& valueOf(RAMULATOR_PRINT_BUBBLES) == 1);
+    rule bubble if (initialized &&& valueOf(USE_RAMULATOR) == 1 &&& ramulator_ret_available() &&& valueOf(RAMULATOR_PRINT_BUBBLES) == 1);
         output_bubbles <= output_bubbles + 1;
         $error("Pipeline bubble (blocked output) at cycle %d", cycle_count);
         $error("Output blocked for: %d/%d cycles", output_bubbles+1, cycle_count);

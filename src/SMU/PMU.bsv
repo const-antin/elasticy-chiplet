@@ -34,7 +34,7 @@ import "BDPI" function Bool                                          cpp_pmu_get
 
 import "BDPI" function Action                                        cpp_pmu_set_rank (UInt#(32) id, StopToken rank);
 
-module mkCPMU#(
+module mkPMU#(
     UInt#(32) id,
     StopToken rank,
     Vector#(2, FIFO#(ChannelMessage)) inputs,
@@ -99,7 +99,7 @@ module mkCPMUTest (Empty);
     Vector#(2, FIFO#(ChannelMessage)) in_fifos <- replicateM(mkFIFO);
     Vector#(2, FIFO#(ChannelMessage)) out_fifos <- replicateM(mkFIFO);
 
-    let cPMU <- mkCPMU(0, 1, in_fifos, out_fifos);
+    let cPMU <- mkPMU(0, 1, in_fifos, out_fifos);
 
     mkAutoFSM (
         par

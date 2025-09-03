@@ -3,8 +3,8 @@ package Types;
 import Parameters::*;
 import Vector::*;
 
-typedef Int#(32) StopToken;
-typedef Int#(32) Scalar;
+typedef UInt#(32) StopToken;
+typedef UInt#(32) Scalar;
 
 typedef 2 TILE_SIZE;
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
@@ -175,5 +175,27 @@ typedef union tagged {
     Instruction_Ptr Tag_Instruction;
     void Tag_EndToken;
 } ChannelMessage deriving (Bits, Eq, FShow);
+
+typedef struct {
+    SET_INDEX set;
+    FRAME_INDEX frame;
+    Bool valid;
+} StorageLocation deriving(Bits, Eq);
+
+typedef UInt#(TAdd#(TLog#(SETS), TLog#(FRAMES_PER_SET))) StorageAddr;
+
+typedef struct {
+    StorageAddr loc;
+    Bool deallocate;
+    StopToken st;
+    Bit#(TLog#(MAX_ENTRIES)) orig_token;
+} LoadState deriving(Bits, Eq);
+
+typedef struct {
+  StorageAddr loc;
+  Bool deallocate;
+  StopToken st;
+  Bit#(TLog#(MAX_ENTRIES)) orig_token;
+} LoadMeta deriving (Bits, Eq);
 
 endpackage
