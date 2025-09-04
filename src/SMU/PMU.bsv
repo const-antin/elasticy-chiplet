@@ -16,6 +16,7 @@ import SetUsageTracker::*;
 import Unwrap::*;
 import Operation::*;
 import StmtFSM::*;
+import GetPut::*;
 
 import "BDPI" function ActionValue#(Bit#(TileBits))          cpp_pmu_get_data_tile        (UInt#(32) id);
 import "BDPI" function ActionValue#(StopToken)               cpp_pmu_get_data_st          (UInt#(32) id);
@@ -37,16 +38,16 @@ import "BDPI" function Action                                        cpp_pmu_set
 module mkPMU#(
     UInt#(32) id,
     StopToken rank,
-    Vector#(2, FIFO#(ChannelMessage)) inputs,
-    Vector#(2, FIFO#(ChannelMessage)) outputs
+    Vector#(2, GetS#(ChannelMessage)) inputs,
+    Vector#(2, Put#(ChannelMessage)) outputs
 ) (Empty);
 
     Reg#(Bool) init <- mkReg(False);
 
-    FIFO#(ChannelMessage) data_in = inputs[0];
-    FIFO#(ChannelMessage) token_in = inputs[1];
-    FIFO#(ChannelMessage) token_out = outputs[0];
-    FIFO#(ChannelMessage) data_out = outputs[1];
+    GetS#(ChannelMessage) data_in = inputs[0];
+    GetS#(ChannelMessage) token_in = inputs[1];
+    Put#(ChannelMessage) token_out = outputs[0];
+    Put#(ChannelMessage) data_out = outputs[1];
 
     rule set if (!init);
         init <= True;
@@ -54,12 +55,12 @@ module mkPMU#(
     endrule
 
     rule endtoken_loop if (data_in.first matches tagged Tag_EndToken &&& !cpp_pmu_get_token_ready(id));
-        token_out.enq(data_in.first);
+        token_out.put(data_in.first);
         data_in.deq;
     endrule
 
     rule endtoken_loop_2 if (token_in.first matches tagged Tag_EndToken &&& !cpp_pmu_get_data_ready(id));
-        data_out.enq(token_in.first);
+        data_out.put(token_in.first);
         token_in.deq;
     endrule
 
@@ -83,14 +84,14 @@ module mkPMU#(
         cpp_pmu_pop_token(id);
         Data r = tagged Tag_Ref tuple2(r_i, deallocate);
 
-        token_out.enq(tagged Tag_Data tuple2(r, st));
+        token_out.put(tagged Tag_Data tuple2(r, st));
     endrule
 
     rule get_data_from_cpp if (cpp_pmu_get_data_ready(id));
         let st <- cpp_pmu_get_data_st(id);
         let tile_bits <- cpp_pmu_get_data_tile(id);
 
-        data_out.enq(tagged Tag_Data tuple2(tagged Tag_Tile pack(tile_bits), st));
+        data_out.put(tagged Tag_Data tuple2(tagged Tag_Tile pack(tile_bits), st));
     endrule
 endmodule
 
@@ -99,7 +100,7 @@ module mkCPMUTest (Empty);
     Vector#(2, FIFO#(ChannelMessage)) in_fifos <- replicateM(mkFIFO);
     Vector#(2, FIFO#(ChannelMessage)) out_fifos <- replicateM(mkFIFO);
 
-    let cPMU <- mkPMU(0, 1, in_fifos, out_fifos);
+    let cPMU <- mkPMU(0, 1, map(fifoToGetS, in_fifos), map(fifoToPut, out_fifos));
 
     mkAutoFSM (
         par

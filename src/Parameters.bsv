@@ -27,8 +27,8 @@ typedef 4096 RAMULATOR_BITS_PER_REQUEST; // Assuming 8 stacks, HBM2, DDR and Bur
 typedef 64 RAMULATOR_REORDER_WINDOW_SIZE;
 typedef 0 RAMULATOR_PRINT_BUBBLES; // 0: no printing, 1: print bubbles
 
-typedef 1 PRINT_DEBUG_OPERATION; // 0: no printing, 1: print debug operation
-typedef 1 PRINT_ENQUEUE; // 0: don't print every enqueue, 1: print every enqueue of each operation
+typedef 0 PRINT_DEBUG_OPERATION; // 0: no printing, 1: print debug operation
+typedef 0 PRINT_ENQUEUE; // 0: don't print every enqueue, 1: print every enqueue of each operation
 
 typedef 0 USE_RAMULATOR;
 
