@@ -286,6 +286,34 @@ module mkDynamicRandomLoadTest (Empty);
     );
 endmodule
 
+module mkLongDynamicRandomLoadTest (Empty);
+    let in <- mkFIFO;
+    let out <- mkFIFO;
+    Empty l <- mkDynamicRandomLoad(125, Cons(224, Cons(1, Cons(512, Cons(8, Nil)))), cons(in, nil), cons(out, nil));
+
+    
+    Reg#(Int#(32)) i <- mkReg(0);
+
+    let fsm <- mkAutoFSM (
+        par
+            seq 
+                action
+                    in.enq(tagged Tag_Data tuple2(Tag_Ref (unpack(0)), 0));
+                    $display("Put tile with ref 0");
+                endaction
+            endseq
+            seq
+                while (True)
+                    action
+                            out.deq;
+                            $display(fshow(out.first));
+                    endaction  
+            endseq 
+        endpar
+    );
+endmodule
+
+
 module mkFileSelectGenTest (Empty);
     let num_elements = 3;
 
