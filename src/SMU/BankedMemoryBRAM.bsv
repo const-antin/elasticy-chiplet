@@ -1,4 +1,4 @@
-package BankedMemory;
+package BankedMemoryBRAM;
 
 import BRAM::*;
 import BRAMCore::*;
@@ -19,13 +19,7 @@ endfunction
 typedef Tuple2#(StopToken, Tile) EntryT;
 typedef Bit#(SizeOf#(EntryT))   EntryBits;
 
-interface BankedMemory_IFC;
-  method Action write(SET_INDEX set, FRAME_INDEX frame, TaggedTile tile);
-  method Action readReq(SET_INDEX set, FRAME_INDEX frame);
-  method ActionValue#(TaggedTile) readRsp;
-endinterface
-
-module mkBankedMemory(BankedMemory_IFC);
+module mkBankedMemoryBRAM(BankedMemory_IFC);
   BRAM_Configure cfg = defaultValue;
   cfg.memorySize = valueOf(MAX_ENTRIES);
   cfg.latency    = 1;  // 1-cycle sync read

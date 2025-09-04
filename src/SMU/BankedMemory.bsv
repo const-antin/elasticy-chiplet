@@ -13,9 +13,9 @@ import BankedMemoryBRAM :: *;   // your current mkBankedMemory moved here
 
 module mkBankedMemory(BankedMemory_IFC);
 `ifdef BDPI_MEM
-  let m <- mkBankedMemoryBDPI;
+  BankedMemory_IFC m <- mkBankedMemoryBDPI;
 `else
-  let m <- BankedMemoryBRAM::mkBankedMemory;
+  BankedMemory_IFC m <- mkBankedMemoryBRAM;
 `endif
   return m;
 endmodule

@@ -32,9 +32,13 @@ ifeq ($(BDPI),1)
   ifeq ($(BDPI_OBJ),)
     $(error When BDPI=1 you must set BDPI_OBJ=name.o)
   endif
+  $(info Using C Memory)
   BSC_DEFS += -D BDPI_MEM
   BDPI_INCLUDE ?= $(BLUESPECDIR)/Include
   BDPI_CFLAGS  ?= -fPIC -O3 -I$(BDPI_INCLUDE)
+endif
+ifneq ($(BDPI),1)
+  $(info Using BlueSpec Memory)
 endif
 
 # ================================================================
@@ -46,7 +50,7 @@ BSC_COMP_FLAGS_FASTEST = -aggressive-conditions -no-warn-action-shadowing -show-
 	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "lm" \
 	-steps-max-intervals 10000000
 
-BSC_LINK_FLAGS_FASTEST = -Xc "lm" -Xl "-fuse-ld=lld"
+BSC_LINK_FLAGS_FASTEST = -Xc "lm" -Xl "-fuse-ld=lld" +RTS -K2G -RTS
 
 # FAST MODE (recommended for development)
 BSC_COMP_FLAGS_FAST = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
