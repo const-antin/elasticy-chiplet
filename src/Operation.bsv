@@ -112,6 +112,9 @@ module mkRepeatStatic#(UInt#(32) id, Int#(32) num_repeats,  Vector#(1, FIFO#(Cha
 
         if (cur matches tagged Tag_Data .current) begin // This if is necessary so deallocates are not repeated
             count <= count + 1;
+        end else if (cur matches tagged Tag_EndToken) begin
+            count <= 0;
+            input_fifo.deq;
         end
     endrule
 
