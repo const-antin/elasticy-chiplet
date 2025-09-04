@@ -599,7 +599,7 @@ mod test {
         }
 
         
-        // Transform into hardware tile size
+        // // Transform into hardware tile size
         let hardware_tile_size = 8;
         let nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
@@ -624,9 +624,9 @@ mod test {
         }
 
         // Run the ContractExperts pass
-        let nodes = ContractExperts::run(nodes);
-        println!("✅ Successfully ran ContractExperts pass");
-        println!("  - Number of nodes after contraction: {}", nodes.len());
+        // let nodes = ContractExperts::run(nodes);
+        // println!("✅ Successfully ran ContractExperts pass");
+        // println!("  - Number of nodes after contraction: {}", nodes.len());
 
         {
             use crate::hwsim::dot::graph_dot::DotGenerator;

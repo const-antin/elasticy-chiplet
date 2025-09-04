@@ -154,7 +154,7 @@ impl Node for AddressReader {
 
 impl Debug for AddressReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AddressReader {{ input: {:?}, outputs: {:?}, id: {}, data: {:?} }}", self.input, self.outputs, self.id, self.data.as_ref().map(|x| x.shape()))
+        write!(f, "AddressReader {{ input: {:?}, outputs: {:?}, id: {}, data: {:?}, shape: {:?} }}", self.input, self.outputs, self.id, self.data.as_ref().map(|x| x.shape()), self.shape)
     }
 }
 
@@ -1131,8 +1131,6 @@ impl Node for RetileStreamify {
 pub struct TiledRetileStreamify {
     pub input: EdgeID,
     pub output: EdgeID,
-    pub to_buf: EdgeID,
-    pub from_buf: EdgeID,
     pub split_row: bool,
     pub filter_mask: bool,
     pub id: usize,
@@ -1140,24 +1138,20 @@ pub struct TiledRetileStreamify {
     pub tile_size: Option<[usize; 2]>,
 }
 
-/* This node currently only exists in concept. The idea is that it reads a big tile row by row. 
- * For that, it has to bufferize the big tile (r=1), and,
- * for each row send the input of row i tile_size times. 
- */
 impl TiledRetileStreamify {
-    pub fn new(input: EdgeID, output: EdgeID, to_buf: EdgeID, from_buf: EdgeID, split_row: bool, filter_mask: bool, num_repeats: usize) -> Self {
-        Self { input, output, to_buf, from_buf, split_row, filter_mask, id: next_id(), num_repeats, tile_size: None }
+    pub fn new(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: bool, num_repeats: usize) -> Self {
+        Self { input, output, split_row, filter_mask, id: next_id(), num_repeats, tile_size: None }
     }
 
-    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, to_buf: EdgeID, from_buf: EdgeID, split_row: bool, filter_mask: bool, num_repeats: usize, tile_size: [usize; 2]) -> Self {
-        Self { input, output, to_buf, from_buf, split_row, filter_mask, id: next_id(), num_repeats, tile_size: Some(tile_size) }
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: bool, num_repeats: usize, tile_size: [usize; 2]) -> Self {
+        Self { input, output, split_row, filter_mask, id: next_id(), num_repeats, tile_size: Some(tile_size) }
     }
 }
 
 impl Node for TiledRetileStreamify {
     impl_default_functions!(visit_tiled_retile_streamify);
-    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input, self.from_buf] }
-    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.to_buf, self.output] }
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
     fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }

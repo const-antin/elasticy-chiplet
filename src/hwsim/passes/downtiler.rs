@@ -56,18 +56,18 @@ impl<'a> Downtiler<'a> {
 
 impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_address_reader(&mut self, node: &nodes::AddressReader) -> Box<dyn std::any::Any> {
+        println!("Address reader before: {:?} with tile size: {:?}", node.shape, node.get_tile_size());
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+
+        println!("new dim: {:?}", new_dim);
         let mut my_reader = node.clone();
         my_reader.tile_size = Some(Downtiler::crop_shape(&new_dim));
         my_reader.data = my_reader.data.map(|d| {
             reshape_tensor(d.view(), self.hardware_tile_size).into_dyn().to_owned()
         });
-        let mut new_shape = my_reader.shape;
-        let mut tiles_down = self.scale_shape(&my_reader.tile_size.unwrap());
-        tiles_down = tiles_down[..tiles_down.len() - 2].to_vec();
-        new_shape.extend(tiles_down);
-        my_reader.shape = Downtiler::scale_shape(&self, &new_shape);
 
+        my_reader.shape.extend(new_dim[0..new_dim.len() - 2].to_vec());
+        println!("Address reader after: {:?}", my_reader.shape);
         Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
     }
 
@@ -240,7 +240,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_flatten(&mut self, node: &nodes::Flatten) -> Box<dyn std::any::Any> {
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let mut my_flatten = node.clone();
+        let new_shape = Downtiler::scale_shape(&self, &node.tile_size.unwrap());
+        let added_dims = new_shape.len() - node.tile_size.unwrap().len();
         my_flatten.tile_size = Some(Downtiler::crop_shape(&new_dim));
+        my_flatten.ranks = my_flatten.ranks.iter().map(|d| d + added_dims).collect();
 
         Box::new(vec![Box::new(my_flatten) as Box<dyn Node>])
     }
@@ -314,6 +317,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_dyn_off_chip_load(&mut self, node: &nodes::DynOffChipLoad) -> Box<dyn std::any::Any> {
+        println!("Shape before downtiling: {:?}", node.shape);
+
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let mut my_dyn_off_chip_load = node.clone();
         
@@ -325,6 +330,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         my_dyn_off_chip_load.tile_size = Some(Downtiler::crop_shape(&new_dim));
         my_dyn_off_chip_load.shape = new_shape;
 
+        println!("Shape after downtiling: {:?}", my_dyn_off_chip_load.shape);
         Box::new(vec![Box::new(my_dyn_off_chip_load) as Box<dyn Node>])
     }
 
@@ -332,17 +338,17 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let num_repeats = new_dim[new_dim.len()-3];
 
-        let retile_to_buf = ChannelID::new();
         let buf_to_retile = ChannelID::new();
-        let buf_loop = ChannelID::new();
+        let buf_to_repeat = ChannelID::new();
+        let repeat_to_buf = ChannelID::new();
 
         println!("Old dim: {:?}", node.get_tile_size().unwrap());
         println!("New dim: {:?}", Downtiler::crop_shape(&new_dim));
-        let tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(node.input, node.output, retile_to_buf, buf_to_retile, node.split_row, node.filter_mask, num_repeats, Downtiler::crop_shape(&new_dim));
+
         let bufferize = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-            vec![retile_to_buf],
-            vec![buf_loop],
-            vec![buf_loop],
+            vec![node.input],
+            vec![buf_to_repeat],
+            vec![repeat_to_buf],
             vec![buf_to_retile],
             1,
             vec![],
@@ -351,7 +357,27 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             next_id(),
             Downtiler::crop_shape(&new_dim),
         );
-        Box::new(vec![Box::new(tiled_retile_streamify) as Box<dyn Node>, Box::new(bufferize) as Box<dyn Node>])
+
+        let repeat = nodes::RepeatStatic::new(
+            buf_to_repeat,
+            self.hardware_tile_size,
+            repeat_to_buf,
+        );
+
+        let tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(
+            buf_to_retile,
+            node.output,
+            node.split_row,
+            node.filter_mask,
+            num_repeats,
+            Downtiler::crop_shape(&new_dim),
+        );
+
+        Box::new(vec![
+            Box::new(tiled_retile_streamify) as Box<dyn Node>,
+            Box::new(repeat) as Box<dyn Node>,
+            Box::new(bufferize) as Box<dyn Node>,
+        ])
     }
 
     fn visit_reassemble(&mut self, node: &nodes::Reassemble) -> Box<dyn std::any::Any> {
