@@ -9,8 +9,9 @@ import StmtFSM::*;
 import Vector::*;
 import Operation::*;
 import RegFile::*;
+import GetPut::*;
 
-module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
+module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
     let randomizer <- mkGenericRandomizer;
     Reg#(Int#(32)) ctr <- mkReg(1);
     Reg#(Bool) init <- mkReg(False);
@@ -60,9 +61,9 @@ typedef union tagged {
     void Tag_DLS_Finished_And_Sent;
 } DynamicLoadState deriving (Bits, Eq, FShow);
 
-module mkDynamicRandomLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
-    FIFO#(ChannelMessage) input_fifo = input_fifos[0];
-    FIFO#(ChannelMessage) output_fifo = output_fifos[0];
+module mkDynamicRandomLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+    GetS#(ChannelMessage) input_fifo = input_fifos[0];
+    Put#(ChannelMessage) output_fifo = output_fifos[0];
 
     let randomizer <- mkGenericRandomizer;
     Reg#(Int#(32)) ctr <- mkReg(1);
@@ -136,7 +137,7 @@ endmodule
 interface FileSelectGen_IFC#(numeric type num_experts);
 endinterface
 
-module mkFileSelectGen#(UInt#(32) id, UInt#(32) num_experts, UInt#(32) num_entries, String filename, Vector#(0, FIFO#(ChannelMessage)) inputs, Vector#(1, FIFO#(ChannelMessage)) outputs) (FileSelectGen_IFC#(num_experts));
+module mkFileSelectGen#(UInt#(32) id, UInt#(32) num_experts, UInt#(32) num_entries, String filename, Vector#(0, GetS#(ChannelMessage)) inputs, Vector#(1, Put#(ChannelMessage)) outputs) (FileSelectGen_IFC#(num_experts));
     Reg#(UInt#(32)) ctr <- mkReg(0);
     Reg#(UInt#(64)) cc <- mkReg(0);
     Reg#(Bool) init <- mkReg(False);
@@ -174,7 +175,7 @@ module mkFileSelectGen#(UInt#(32) id, UInt#(32) num_experts, UInt#(32) num_entri
     endrule
 endmodule
 
-module mkRandomSelectGen#(UInt#(32) id, Int#(32) num_experts, Vector#(0, FIFO#(ChannelMessage)) inputs, Vector#(1, FIFO#(ChannelMessage)) outputs) (Empty);
+module mkRandomSelectGen#(UInt#(32) id, Int#(32) num_experts, Vector#(0, GetS#(ChannelMessage)) inputs, Vector#(1, Put#(ChannelMessage)) outputs) (Empty);
     let randomizer <- mkConstrainedRandomizer(0, (2 << num_experts) - 1);
     Reg#(Bool) init <- mkReg(False);
 
@@ -197,7 +198,7 @@ endmodule
 module mkRandomOffChipLoadTest (Empty);
     List#(Int#(32)) l = Cons(4, Cons(2, Cons(3, Nil)));
     FIFO#(ChannelMessage) fifo <- mkFIFO;
-    let offchipload <- mkRandomOffChipLoad(1, l, nil, cons(fifo, nil));
+    let offchipload <- mkRandomOffChipLoad(1, l, nil, cons(toPut(fifo), nil));
 
     rule drain;
         fifo.deq;
@@ -209,7 +210,7 @@ module mkDynamicRandomLoadTest (Empty);
     List#(Int#(32)) l = Cons(1, Cons(2, Cons(1, Nil)));
     let in <- mkFIFO;
     let out <- mkFIFO;
-    let dload <- mkDynamicRandomLoad(2, l, cons(in, nil), cons(out, nil));
+    let dload <- mkDynamicRandomLoad(2, l, cons(fifoToGetS(in), nil), cons(toPut(out), nil));
     
     Reg#(Int#(32)) i <- mkReg(0);
 
@@ -289,7 +290,7 @@ endmodule
 module mkLongDynamicRandomLoadTest (Empty);
     let in <- mkFIFO;
     let out <- mkFIFO;
-    Empty l <- mkDynamicRandomLoad(125, Cons(224, Cons(1, Cons(512, Cons(8, Nil)))), cons(in, nil), cons(out, nil));
+    Empty l <- mkDynamicRandomLoad(125, Cons(224, Cons(1, Cons(512, Cons(8, Nil)))), cons(fifoToGetS(in), nil), cons(toPut(out), nil));
 
     
     Reg#(Int#(32)) i <- mkReg(0);
@@ -318,7 +319,7 @@ module mkFileSelectGenTest (Empty);
     let num_elements = 3;
 
     let fifo <- mkFIFO;
-    FileSelectGen_IFC#(8) fsgen <- mkFileSelectGen(1, 8, num_elements, "expert_selection.hex", nil, cons(fifo, nil));
+    FileSelectGen_IFC#(8) fsgen <- mkFileSelectGen(1, 8, num_elements, "expert_selection.hex", nil, cons(toPut(fifo), nil));
 
     let fsm <- mkAutoFSM(
         seq

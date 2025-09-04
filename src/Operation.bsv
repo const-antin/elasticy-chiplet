@@ -9,6 +9,7 @@ import FileReader::*;
 import RamulatorArbiter::*;
 import StmtFSM::*;
 import Parameters::*;
+import GetPut::*;
 
 function Action print_debug(UInt#(64) cycle_count, String module_name, UInt#(32) id);
     return action 
@@ -25,7 +26,7 @@ function Bit#(m) resize(Bit#(n) x);
     return y;
 endfunction
 
-function Action enq(FIFO#(ChannelMessage) x, ChannelMessage d, String m, UInt#(32) id, UInt#(64) cc, UInt#(32) port_);
+function Action enq(Put#(ChannelMessage) x, ChannelMessage d, String m, UInt#(32) id, UInt#(64) cc, UInt#(32) port_);
     return action if (valueOf(PRINT_ENQUEUE) == 1) begin
         if (d matches tagged Tag_Data .current) begin 
             $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Tag_Data st: ", cc, id, m, port_, tpl_2(current));
@@ -33,13 +34,13 @@ function Action enq(FIFO#(ChannelMessage) x, ChannelMessage d, String m, UInt#(3
             $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Data: ", cc, id, m, port_, fshow(d));
         end
     end
-    x.enq(d);
+    x.put(d);
     endaction;
 endfunction
 
-module mkAccum#(UInt#(32) id, function Tile func (Tile tile, Tile tile2), UInt#(32) rank, Vector#(1, FIFO#(ChannelMessage)) input_fifos,  Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
-    FIFO#(ChannelMessage) input_fifo = input_fifos[0];
-    FIFO#(ChannelMessage) output_fifo = output_fifos[0];
+module mkAccum#(UInt#(32) id, function Tile func (Tile tile, Tile tile2), UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)) input_fifos,  Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+    GetS#(ChannelMessage) input_fifo = input_fifos[0];
+    Put#(ChannelMessage) output_fifo = output_fifos[0];
 
     Reg#(Maybe#(Tile)) acc <- mkReg(tagged Invalid);
 
@@ -77,9 +78,9 @@ module mkAccum#(UInt#(32) id, function Tile func (Tile tile, Tile tile2), UInt#(
 
 endmodule
 
-module mkRepeatStatic#(UInt#(32) id, Int#(32) num_repeats,  Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
-    FIFO#(ChannelMessage) input_fifo = input_fifos[0];
-    FIFO#(ChannelMessage) output_fifo = output_fifos[0];
+module mkRepeatStatic#(UInt#(32) id, Int#(32) num_repeats,  Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+    GetS#(ChannelMessage) input_fifo = input_fifos[0];
+    Put#(ChannelMessage) output_fifo = output_fifos[0];
     Reg#(Int#(32)) count <- mkReg(0);
 
     Reg#(UInt#(64)) cc <- mkReg(0);
@@ -128,8 +129,8 @@ endmodule
 interface Broadcast_IFC#(numeric type degree);
 endinterface
 
-module mkBroadcast#(UInt#(32) id, Integer degree, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(degree, FIFO#(ChannelMessage)) output_fifos) (Broadcast_IFC#(degree));
-    FIFO#(ChannelMessage) input_fifo = input_fifos[0];
+module mkBroadcast#(UInt#(32) id, Integer degree, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(degree, Put#(ChannelMessage)) output_fifos) (Broadcast_IFC#(degree));
+    GetS#(ChannelMessage) input_fifo = input_fifos[0];
 
     Reg#(UInt#(64)) cc <- mkReg(0);
 
@@ -147,9 +148,9 @@ module mkBroadcast#(UInt#(32) id, Integer degree, Vector#(1, FIFO#(ChannelMessag
     endrule
 endmodule
 
-module mkFlatten#(UInt#(32) id, UInt#(32) rank, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
-    FIFO#(ChannelMessage) input_fifo = input_fifos[0];
-    FIFO#(ChannelMessage) output_fifo = output_fifos[0];
+module mkFlatten#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+    GetS#(ChannelMessage) input_fifo = input_fifos[0];
+    Put#(ChannelMessage) output_fifo = output_fifos[0];
 
     Reg#(UInt#(64)) cc <- mkReg(0);
 
@@ -184,9 +185,9 @@ module mkFlatten#(UInt#(32) id, UInt#(32) rank, Vector#(1, FIFO#(ChannelMessage)
 
 endmodule
 
-module mkUnaryMap#(UInt#(32) id, function Tile func (Tile tile), Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
-    FIFO#(ChannelMessage) input_fifo = input_fifos[0];
-    FIFO#(ChannelMessage) output_fifo = output_fifos[0];
+module mkUnaryMap#(UInt#(32) id, function Tile func (Tile tile), Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+    GetS#(ChannelMessage) input_fifo = input_fifos[0];
+    Put#(ChannelMessage) output_fifo = output_fifos[0];
 
     Reg#(UInt#(64)) cc <- mkReg(0);
 
@@ -208,7 +209,7 @@ module mkUnaryMap#(UInt#(32) id, function Tile func (Tile tile), Vector#(1, FIFO
 
 endmodule
 
-module mkBinaryMap#(UInt#(32) id, function Tile func (Tile tile, Tile tile2), Vector#(2, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifo) (Empty);
+module mkBinaryMap#(UInt#(32) id, function Tile func (Tile tile, Tile tile2), Vector#(2, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifo) (Empty);
     let input_fifo1 = input_fifos[0];
     let input_fifo2 = input_fifos[1];
     Reg#(Int#(32)) count <- mkReg(0);
@@ -244,9 +245,9 @@ module mkBinaryMap#(UInt#(32) id, function Tile func (Tile tile, Tile tile2), Ve
 
 endmodule
 
-module mkPromote#(UInt#(32) id, UInt#(32) rank, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
-    FIFO#(ChannelMessage) input_fifo = input_fifos[0];
-    FIFO#(ChannelMessage) output_fifo = output_fifos[0];
+module mkPromote#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+    GetS#(ChannelMessage) input_fifo = input_fifos[0];
+    Put#(ChannelMessage) output_fifo = output_fifos[0];
 
     Reg#(UInt#(64)) cc <- mkReg(0);
 
@@ -275,7 +276,7 @@ endmodule
 interface Partition_IFC#(numeric type num_outputs);
 endinterface
 
-module mkPartition#(UInt#(32) id, Int#(32) rank, Integer num_outputs, Vector#(2, FIFO#(ChannelMessage)) input_and_sel_fifo, Vector#(num_outputs, FIFO#(ChannelMessage)) output_fifo) (Partition_IFC#(num_outputs));
+module mkPartition#(UInt#(32) id, Int#(32) rank, Integer num_outputs, Vector#(2, GetS#(ChannelMessage)) input_and_sel_fifo, Vector#(num_outputs, Put#(ChannelMessage)) output_fifo) (Partition_IFC#(num_outputs));
     let input_fifo = input_and_sel_fifo[0];
     let sel_fifo = input_and_sel_fifo[1];
 
@@ -322,7 +323,7 @@ typedef enum {
     AccumBigTile_Drain
 } AccumBigTileState deriving (Bits, Eq, FShow);
 
-module mkAccumBigTile#(UInt#(32) id, function Tile func (Tile tile, Tile tile2), UInt#(32) rank, Vector#(2, FIFO#(ChannelMessage)) input_fifos, Vector#(2, FIFO#(ChannelMessage)) output_fifos) (Empty);
+module mkAccumBigTile#(UInt#(32) id, function Tile func (Tile tile, Tile tile2), UInt#(32) rank, Vector#(2, GetS#(ChannelMessage)) input_fifos, Vector#(2, Put#(ChannelMessage)) output_fifos) (Empty);
     let input_fifo = input_fifos[0];
     let partial_input_fifo = input_fifos[1];
     let partial_output_fifo = output_fifos[0];
@@ -409,9 +410,9 @@ module mkAccumBigTile#(UInt#(32) id, function Tile func (Tile tile, Tile tile2),
     
 endmodule
 
-module mkAccumRetile#(UInt#(32) id, UInt#(32) rank, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
-    FIFO#(ChannelMessage) input_fifo = input_fifos[0];
-    FIFO#(ChannelMessage) output_fifo = output_fifos[0];
+module mkAccumRetile#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+    GetS#(ChannelMessage) input_fifo = input_fifos[0];
+    Put#(ChannelMessage) output_fifo = output_fifos[0];
 
     Reg#(Tile) acc <- mkReg(0);
     Reg#(UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1))) col_ptr <- mkReg(0);
@@ -460,7 +461,7 @@ module mkTileReader#(UInt#(32) id, Integer num_entries, String filename, Bit#(8)
 
 endmodule
 
-module mkPrinter#(UInt#(32) id, parameter String name, Vector#(1, FIFO#(ChannelMessage)) input_fifo, Vector#(0, FIFO#(ChannelMessage)) output_fifo) (Empty);
+module mkPrinter#(UInt#(32) id, parameter String name, Vector#(1, GetS#(ChannelMessage)) input_fifo, Vector#(0, Put#(ChannelMessage)) output_fifo) (Empty);
     Reg#(UInt#(64)) cc <- mkReg(0);
 
     rule print;
@@ -483,14 +484,14 @@ module mkPrinter#(UInt#(32) id, parameter String name, Vector#(1, FIFO#(ChannelM
 
 endmodule
 
-module mkSelectGen#(UInt#(32) id, parameter String name, Vector#(1, FIFO#(ChannelMessage)) input_fifo, Vector#(1, FIFO#(ChannelMessage)) output_fifo) (Empty);
+module mkSelectGen#(UInt#(32) id, parameter String name, Vector#(1, GetS#(ChannelMessage)) input_fifo, Vector#(1, Put#(ChannelMessage)) output_fifo) (Empty);
 
 endmodule 
 
 
-module mkReshape#(UInt#(32) id, StopToken rank, Int#(32) chunk_size, Maybe#(Scalar) pad_value, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
-    FIFO#(ChannelMessage) input_fifo = input_fifos[0];
-    FIFO#(ChannelMessage) output_fifo = output_fifos[0];
+module mkReshape#(UInt#(32) id, StopToken rank, Int#(32) chunk_size, Maybe#(Scalar) pad_value, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+    GetS#(ChannelMessage) input_fifo = input_fifos[0];
+    Put#(ChannelMessage) output_fifo = output_fifos[0];
 
     Reg#(Int#(32)) count_this_rank <- mkReg(0);
 
@@ -547,13 +548,13 @@ module mkReshape#(UInt#(32) id, StopToken rank, Int#(32) chunk_size, Maybe#(Scal
 
 endmodule
 
-module mkDynOffChipLoad#(UInt#(32) id, parameter String addr, Bool pred, Vector#(1, FIFO#(ChannelMessage)) input_fifo, Vector#(1, FIFO#(ChannelMessage)) output_fifo) (Empty);
+module mkDynOffChipLoad#(UInt#(32) id, parameter String addr, Bool pred, Vector#(1, GetS#(ChannelMessage)) input_fifo, Vector#(1, Put#(ChannelMessage)) output_fifo) (Empty);
 
 endmodule
 
-module mkTiledRetileStreamify#(UInt#(32) id, UInt#(32) repeats, Bool filter_mask, Bool split_row, Vector#(1, FIFO#(ChannelMessage)) input_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifos) (Empty);
-    FIFO#(ChannelMessage) input_fifo = input_fifos[0];
-    FIFO#(ChannelMessage) output_fifo = output_fifos[0];
+module mkTiledRetileStreamify#(UInt#(32) id, UInt#(32) repeats, Bool filter_mask, Bool split_row, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+    GetS#(ChannelMessage) input_fifo = input_fifos[0];
+    Put#(ChannelMessage) output_fifo = output_fifos[0];
 
     Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_idx <- mkReg(0);
     Reg#(UInt#(32)) repeat_idx <- mkReg(0);
@@ -607,9 +608,9 @@ interface Reassemble_IFC# (numeric type num_inputs);
 endinterface
 
 // TODO: This is not II=1 yet.
-module mkReassemble#(UInt#(32) id, Integer num_inputs, Vector#(TAdd#(num_inputs, 1), FIFO#(ChannelMessage)) input_and_sel_fifos, Vector#(1, FIFO#(ChannelMessage)) output_fifo) (Reassemble_IFC#(num_inputs));
+module mkReassemble#(UInt#(32) id, Integer num_inputs, Vector#(TAdd#(num_inputs, 1), GetS#(ChannelMessage)) input_and_sel_fifos, Vector#(1, Put#(ChannelMessage)) output_fifo) (Reassemble_IFC#(num_inputs));
     Vector#(num_inputs, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkFIFOF);
-    FIFO#(ChannelMessage) sel_fifo = input_and_sel_fifos[num_inputs];
+    GetS#(ChannelMessage) sel_fifo = input_and_sel_fifos[num_inputs];
 
     Reg#(Selector) this_selector <- mkReg(0);
 
@@ -675,7 +676,7 @@ endmodule
 module mkBroadcastTest (Empty);
     Vector#(1, FIFO#(ChannelMessage)) input_fifos <- replicateM(mkFIFO);
     Vector#(4, FIFO#(ChannelMessage)) output_fifos <- replicateM(mkFIFO);
-    Broadcast_IFC#(4) bc <- mkBroadcast(0, 4, input_fifos, output_fifos);
+    Broadcast_IFC#(4) bc <- mkBroadcast(0, 4, map(fifoToGetS, input_fifos), map(toPut, output_fifos));
 
     Reg#(Int#(32)) i <- mkReg(0);
 
@@ -703,7 +704,7 @@ endmodule
 module mkAccumRetileTest (Empty);
     FIFO#(ChannelMessage) in <- mkFIFO;
     FIFO#(ChannelMessage) out <- mkFIFO;
-    Empty op <- mkAccumRetile(0, 1, cons(in, nil), cons(out, nil));
+    Empty op <- mkAccumRetile(0, 1, cons(fifoToGetS(in), nil), cons(toPut(out), nil));
 
     let tile_a = tagged Tag_Tile unpack(5);
     let tile_b = tagged Tag_Tile unpack(1);
@@ -754,7 +755,7 @@ module mkReassembleTest (Empty);
     Vector#(5, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);
     FIFO#(ChannelMessage) sel_fifo = fifos[4];
     FIFO#(ChannelMessage) out_fifo <- mkFIFO;
-    Reassemble_IFC#(4) reassemble <- mkReassemble(0, 4, fifos, cons(out_fifo, nil));
+    Reassemble_IFC#(4) reassemble <- mkReassemble(0, 4, map(fifoToGetS, fifos), cons(toPut(out_fifo), nil));
 
     mkAutoFSM (
         par
@@ -797,7 +798,7 @@ module mkPartitionTest (Empty);
     FIFO#(ChannelMessage) in <- mkFIFO;
     FIFO#(ChannelMessage) sel <- mkFIFO;
     Vector#(4, FIFO#(ChannelMessage)) outputs <- replicateM(mkFIFO);
-    Partition_IFC#(4) partition <- mkPartition(0, 2, 4, cons(in, cons(sel, nil)), outputs);
+    Partition_IFC#(4) partition <- mkPartition(0, 2, 4, cons(fifoToGetS(in), cons(fifoToGetS(sel), nil)), map(toPut, outputs));
 
     mkAutoFSM (
         par
@@ -839,7 +840,7 @@ module mkTiledRetileStreamifyTest (Empty);
     FIFO#(ChannelMessage) in_fifo <- mkFIFO;
     FIFO#(ChannelMessage) out_fifo <- mkFIFO;
 
-    Empty retile <- mkTiledRetileStreamify(0, 2, True, True, cons(in_fifo, nil), cons(out_fifo, nil));
+    Empty retile <- mkTiledRetileStreamify(0, 2, True, True, cons(fifoToGetS(in_fifo), nil), cons(toPut(out_fifo), nil));
 
     Reg#(Int#(32)) i <- mkReg(0);
     let data = tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 8);
