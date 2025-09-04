@@ -350,6 +350,7 @@ typedef 17 NUM_TEST_VALUES2;
 // When i use NUM_TEST_VALUES in here its technically wrong
 module mkTestPMUGrid2(Empty);
 
+
     Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)) pmus <- mkPMUGrid;
     Reg#(Bool) initialized <- mkReg(False);
 

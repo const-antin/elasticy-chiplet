@@ -5,11 +5,20 @@ import Vector::*;
 
 typedef Int#(32) StopToken;
 typedef Int#(32) Scalar;
+typedef 32 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
+typedef 32 STOPTOKEN_W;    // bits in StopToken
 
 typedef 4 TILE_SIZE;
 typedef Bit#(2) Dir;
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
+
+// Tile geometry
+typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_ELEMS;
+typedef TMul#(TILE_ELEMS, SCALAR_W) TILE_W;
+
+// Packed (StopToken, Tile) total width
+typedef TAdd#(STOPTOKEN_W, TILE_W) ENTRY_W;
 
 /*
 function Tile add_tile (Tile a, Tile b);

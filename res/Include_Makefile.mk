@@ -17,6 +17,26 @@ TOPFILE ?= src/Top.$(SRC_EXT)
 TOPMODULE ?= mkTop
 NPROC := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
+# ---------- BDPI toggle ----------
+BDPI ?= 0                  # set to 1 to enable fast C backend
+BDPI_C_SRC ?=              # e.g. src/BankedMemory/c_mem.c
+BDPI_OBJ ?=                # e.g. c_mem.o
+
+# Extra defs passed to bsc compile/link (for -D BDPI_MEM)
+BSC_DEFS :=
+
+ifeq ($(BDPI),1)
+  ifeq ($(BDPI_C_SRC),)
+    $(error When BDPI=1 you must set BDPI_C_SRC=path/to/c_mem.c and BDPI_OBJ=object.o)
+  endif
+  ifeq ($(BDPI_OBJ),)
+    $(error When BDPI=1 you must set BDPI_OBJ=name.o)
+  endif
+  BSC_DEFS += -D BDPI_MEM
+  BDPI_INCLUDE ?= $(BLUESPECDIR)/Include
+  BDPI_CFLAGS  ?= -fPIC -O3 -I$(BDPI_INCLUDE)
+endif
+
 # ================================================================
 # BUILD MODE CONFIGURATIONS
 # ================================================================
@@ -89,13 +109,13 @@ b_all: b_compile b_link b_sim
 b_compile:
 	mkdir -p build_b_sim
 	@echo Compiling for Bluesim ...
-	bsc -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
+	bsc -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
 	@echo Compiling for Bluesim finished
 
 .PHONY: b_link
 b_link: $(BDPI_OBJ)
 	@echo Linking for Bluesim ...
-	bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) $(BSC_LINK_FLAGS) $(BSC_PATHS) $(BDPI_OBJ)
+	bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) $(BSC_LINK_FLAGS) $(BSC_DEFS) $(BSC_PATHS) $(BDPI_OBJ)
 	@echo Linking for Bluesim finished
 
 .PHONY: b_sim
@@ -172,12 +192,10 @@ v_sim_vcd:
 # ================================================================
 # BDPI Support (static object compilation)
 # ================================================================
-ifeq ($(BDPI_C_SRC),)
-# No BDPI C source specified, do nothing
-else
+ifeq ($(BDPI),1)
 $(BDPI_OBJ): $(BDPI_C_SRC)
 	@echo Compiling BDPI C source $(BDPI_C_SRC) to object $(BDPI_OBJ)...
-	gcc -c $(BDPI_C_SRC) -o $(BDPI_OBJ)
+	$(CC) -c $(BDPI_CFLAGS) -I$(dir $(BDPI_C_SRC)) $(BDPI_C_SRC) -o $(BDPI_OBJ)
 	@echo BDPI object built: $(BDPI_OBJ)
 endif
 

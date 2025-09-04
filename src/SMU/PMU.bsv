@@ -15,6 +15,7 @@ import Vector::*;
 import RegFile::*;
 import ConfigReg::*;
 import BankedMemory::*;
+import BankedMemoryIfc::*;
 import Parameters::*;
 import SetFreeList::*;
 import SetUsageTracker::*;
@@ -132,6 +133,7 @@ module mkPMU#(
     (* execution_order = "continue_load_tile, receive_data_from_banked_mem" *)
     (* execution_order = "start_load_tile, receive_data_from_banked_mem" *)
     (* execution_order = "receive_request_data_do_work, receive_data_from_banked_mem" *)
+    (* execution_order = "store_tile, receive_send_data" *)
     (* descending_urgency = "deallocate_token, store_tile, round_robin_space_request" *)
     (* descending_urgency = "store_tile, receive_send_data" *)
     (* descending_urgency = "store_tile, receive_request_data, receive_request_data_enq" *)
