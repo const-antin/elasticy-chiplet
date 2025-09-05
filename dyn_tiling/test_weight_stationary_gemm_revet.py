@@ -47,7 +47,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # ------------ Stage 1: Load input tensor ------------
     # - tensor shape: [B, D]
     # - stream shape: [1, B, 1] (tile: [1, D])
-    in_load = OffChipLoad(
+    in_load = LinearOffChipLoad(
         underlying=input_tensor,
         stride=(
             D // D,
@@ -86,7 +86,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # ------------ Stage 3: Load the weights for expert weighted sum ------------
     # - tensor shape: [B, n_activated_experts]
     # - stream shape: [1, B, n_activated_experts] (tile: [1, 1])
-    weights_load = OffChipLoad(
+    weights_load = LinearOffChipLoad(
         underlying=expert_weights,
         stride=(model_config.n_activated_experts, 1),
         out_shape_tiled=(batch, model_config.n_activated_experts),
