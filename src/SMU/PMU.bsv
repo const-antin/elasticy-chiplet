@@ -55,12 +55,12 @@ module mkPMU#(
     endrule
 
     rule endtoken_loop if (data_in.first matches tagged Tag_EndToken &&& !cpp_pmu_get_token_ready(id));
-        token_out.put(data_in.first);
+        enq(token_out, data_in.first, "PMU endtoken_loop", id, 0, 0);
         data_in.deq;
     endrule
 
     rule endtoken_loop_2 if (token_in.first matches tagged Tag_EndToken &&& !cpp_pmu_get_data_ready(id));
-        data_out.put(token_in.first);
+        enq(data_out, token_in.first, "PMU endtoken_loop_2", id, 0, 0);
         token_in.deq;
     endrule
 
@@ -84,14 +84,14 @@ module mkPMU#(
         cpp_pmu_pop_token(id);
         Data r = tagged Tag_Ref tuple2(r_i, deallocate);
 
-        token_out.put(tagged Tag_Data tuple2(r, st));
+        enq(token_out, tagged Tag_Data tuple2(r, st), "PMU get_token_from_cpp", id, 0, 0);
     endrule
 
     rule get_data_from_cpp if (cpp_pmu_get_data_ready(id));
         let st <- cpp_pmu_get_data_st(id);
         let tile_bits <- cpp_pmu_get_data_tile(id);
 
-        data_out.put(tagged Tag_Data tuple2(tagged Tag_Tile pack(tile_bits), st));
+        enq(data_out, tagged Tag_Data tuple2(tagged Tag_Tile pack(tile_bits), st), "PMU get_data_from_cpp", id, 0, 0);
     endrule
 endmodule
 
