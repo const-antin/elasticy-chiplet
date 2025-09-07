@@ -61,7 +61,7 @@ typedef union tagged {
     void Tag_DLS_Finished_And_Sent;
 } DynamicLoadState deriving (Bits, Eq, FShow);
 
-module mkDynamicRandomLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+module mkDynamicRandomLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos, StopToken trigger_rank) (Empty);
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
     Put#(ChannelMessage) output_fifo = output_fifos[0];
 
@@ -97,10 +97,12 @@ module mkDynamicRandomLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(1, GetS
 
         if (input_fifo.first matches tagged Tag_EndToken) begin
             state <= Tag_DLS_Finished;
-        end else begin
+        end else if (input_fifo.first matches tagged Tag_Data .data) begin
+            if (tpl_2(data) >= trigger_rank) begin
+                ctr <= 1;
+                state <= Tag_DLS_Running (tpl_2(input_fifo.first.Tag_Data));
+            end 
             input_fifo.deq;
-            ctr <= 1;
-            state <= Tag_DLS_Running (tpl_2(input_fifo.first.Tag_Data));
         end
     endrule
 
@@ -210,7 +212,7 @@ module mkDynamicRandomLoadTest (Empty);
     List#(Int#(32)) l = Cons(1, Cons(2, Cons(1, Nil)));
     let in <- mkFIFO;
     let out <- mkFIFO;
-    let dload <- mkDynamicRandomLoad(2, l, cons(fifoToGetS(in), nil), cons(toPut(out), nil));
+    let dload <- mkDynamicRandomLoad(2, l, cons(fifoToGetS(in), nil), cons(toPut(out), nil), 0);
     
     Reg#(Int#(32)) i <- mkReg(0);
 
@@ -290,7 +292,7 @@ endmodule
 module mkLongDynamicRandomLoadTest (Empty);
     let in <- mkFIFO;
     let out <- mkFIFO;
-    Empty l <- mkDynamicRandomLoad(125, Cons(224, Cons(1, Cons(512, Cons(8, Nil)))), cons(fifoToGetS(in), nil), cons(toPut(out), nil));
+    Empty l <- mkDynamicRandomLoad(125, Cons(2, Cons(1, Cons(4, Cons(8, Nil)))), cons(fifoToGetS(in), nil), cons(toPut(out), nil), 2);
 
     
     Reg#(Int#(32)) i <- mkReg(0);
@@ -300,7 +302,11 @@ module mkLongDynamicRandomLoadTest (Empty);
             seq 
                 action
                     in.enq(tagged Tag_Data tuple2(Tag_Ref (unpack(0)), 0));
-                    $display("Put tile with ref 0");
+                    $display("Put tile with ref 0 / Should be discarded");
+                endaction
+                action
+                    in.enq(tagged Tag_Data tuple2(Tag_Ref (unpack(0)), 2));
+                    $display("Put tile with ref 2");
                 endaction
             endseq
             seq
