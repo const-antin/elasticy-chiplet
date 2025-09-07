@@ -319,16 +319,15 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_dyn_off_chip_load(&mut self, node: &nodes::DynOffChipLoad) -> Box<dyn std::any::Any> {
         println!("Shape before downtiling: {:?}", node.shape);
 
-        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let mut my_dyn_off_chip_load = node.clone();
         
+        let scaled = self.scale_shape(&my_dyn_off_chip_load.tile_size.unwrap());
+        my_dyn_off_chip_load.shape.push(scaled[scaled.len() - 4]);
+        my_dyn_off_chip_load.shape.push(scaled[scaled.len() - 3]);
+        
 
-        let mut new_shape = my_dyn_off_chip_load.shape;
-        let mut tiles_down = self.scale_shape(&my_dyn_off_chip_load.tile_size.unwrap());
-        tiles_down = tiles_down[..tiles_down.len() - 2].to_vec();
-        new_shape.extend(tiles_down);
-        my_dyn_off_chip_load.tile_size = Some(Downtiler::crop_shape(&new_dim));
-        my_dyn_off_chip_load.shape = new_shape;
+        my_dyn_off_chip_load.tile_size = Some(Downtiler::crop_shape(&scaled));        
+        my_dyn_off_chip_load.trigger_rank += 2; // TODO: Always increment by 2 or just sometimes?
 
         println!("Shape after downtiling: {:?}", my_dyn_off_chip_load.shape);
         Box::new(vec![Box::new(my_dyn_off_chip_load) as Box<dyn Node>])

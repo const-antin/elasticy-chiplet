@@ -1,13 +1,13 @@
 use std::{any, collections::{HashMap, HashSet}};
 
 use dam::channel::ChannelID;
+use itertools::Itertools;
 
 use crate::{hwsim::{graph::{function::{Operation, TypelessFunction}, node_visitor::NodeVisitor, nodes::{self, Node}}, scalar::Scalar}, test::tensor_to_step::tiled_tensor_to_step};
 
 pub struct ConvertToStaticBluespecPass {
     hypernodes: String,
     bluespec_code: String,
-    module_counter: usize,
     node_id_to_module_name: HashMap<usize, String>,
     tile_size: usize,
     name: String,
@@ -37,7 +37,6 @@ impl ConvertToStaticBluespecPass {
         Self {
             channel_map: HashMap::new(),
             bluespec_code: String::new(),
-            module_counter: 0,
             node_id_to_module_name: HashMap::new(),
             tile_size: tile_size,
             name: name,
@@ -61,22 +60,26 @@ impl ConvertToStaticBluespecPass {
             .enumerate()
             .map(|(i, channel)| (channel.clone(), i as i32))
             .collect::<HashMap<_, _>>();
-        let fifo_code = format!("    Vector#({}, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);\n", all_channels.len());
+        // let fifo_code = format!("    Vector#({}, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);\n", all_channels.len());
+        let fifo_code = String::new();
         self.bluespec_code.push_str(fifo_code.as_str());
 
         for node in nodes {
+            self.bluespec_code.push_str(format!("\nmodule mkStep_{}(Empty);\n", node.get_id()).as_str());
             node.accept(self);
+            self.bluespec_code.push_str("endmodule\n");
         }
         let code = self.get_bluespec_code();
         std::fs::write(format!("{}/Step.bsv", self.name), code).unwrap();
     }
 
     fn get_bluespec_code(&self) -> String {
-        let ramulator_string = if self.num_tile_readers > 0 {
-            format!("    RamulatorArbiter_IFC#({}) ramulator_arbiter <- mkRamulatorArbiter({});\n", self.num_tile_readers, self.num_tile_readers)
-        } else {
-            "".to_string()
-        };
+        let ramulator_string = "";
+        // let ramulator_string = if self.num_tile_readers > 0 {
+        //     format!("    RamulatorArbiter_IFC#({}) ramulator_arbiter <- mkRamulatorArbiter({});\n", self.num_tile_readers, self.num_tile_readers)
+        // } else {
+        //     "".to_string()
+        // };
 
         format!(
             concat!(
@@ -89,14 +92,16 @@ impl ConvertToStaticBluespecPass {
                 "import FShow::*;\n",
                 "import Debug::*;\n",
                 "import PMU::*;\n",
-                "import RamulatorArbiter::*;\n",
+                "import Decoupled::*;\n",
+                "import GetPut::*;\n",
+                // "import RamulatorArbiter::*;\n",
                 "import RandomLoad::*;\n",
                 "\n",
                 "{}\n",
-                "module mkStep(Empty);\n",
+                // "module mkStep(Empty);\n",
                 "{}",
                 "{}\n",
-                "endmodule\n",
+                // "endmodule\n",
                 "endpackage\n"
             ),
             self.hypernodes,
@@ -106,10 +111,8 @@ impl ConvertToStaticBluespecPass {
     }
 
     fn get_next_module_name_and_id(&mut self, node_id: usize) -> (String, usize) {
-        let name = format!("mod_{}", self.module_counter);
-        self.module_counter += 1;
-        self.node_id_to_module_name.insert(node_id, name.clone());
-        (name, self.module_counter - 1)
+        let name = format!("mod_{}", node_id);
+        (name.clone(), node_id)
     }
 
     fn match_function_to_bluespec_function(&self, function: &TypelessFunction) -> String {
@@ -213,15 +216,25 @@ impl ConvertToStaticBluespecPass {
             s
         }
 
+        let mut instantiations = String::new();
+        for port in inputs.iter().chain(outputs.iter()).unique() {
+            let channel_id = self.channel_map.get(port).unwrap();
+            instantiations.push_str(format!("    FIFO#(ChannelMessage) fifo_{} <- mkFIFO;\n", channel_id).as_str());
+        }
+
         let input_ports = inputs.iter().map(|channel| {
             let channel_id = self.channel_map.get(channel).unwrap();
-            format!("fifos[{}]", channel_id)
+            instantiations.push_str(format!("    Empty receiver_{channel_id} <- mkReceiveFromPipe(toPut(fifo_{channel_id}), {channel_id});\n").as_str());
+            format!("fifoToGetS(fifo_{})", channel_id)
         }).collect::<Vec<_>>();
 
         let output_ports = outputs.iter().map(|channel| {
             let channel_id = self.channel_map.get(channel).unwrap();
-            format!("fifos[{}]", channel_id)
+            instantiations.push_str(format!("    Empty sender_{channel_id} <- mkSendIntoPipe(toGet(fifo_{channel_id}), {channel_id});\n").as_str());
+            format!("toPut(fifo_{})", channel_id)
         }).collect::<Vec<_>>();
+
+        self.bluespec_code.push_str(&instantiations);
 
         let joined = format!(
             "{}, {}",
@@ -244,7 +257,7 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
             let (name, id) = self.get_next_module_name_and_id(node.get_id());
             let shape = {
                 let mut s = String::from("Nil");
-                for dim in node.shape.iter().rev() {
+                for dim in node.shape.iter() {
                     s = format!("Cons({}, {})", dim, s);
                 }
                 s
@@ -395,12 +408,7 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         let shape = {
             let mut s = String::from("Nil");
             let mut shape = node.shape.clone();
-            if node.transposed_read {
-                let tmp = shape[0];
-                shape[0] = shape[1];
-                shape[1] = tmp;
-            }
-            for dim in shape.iter().rev() {
+            for dim in shape.iter() {
                 s = format!("Cons({}, {})", dim, s);
             }
             s
@@ -408,7 +416,8 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         
         let ports = self.make_port_code(&node.get_inputs(), &node.get_outputs());
         self.bluespec_code.push_str(format!(
-            "    Empty {name} <- mkDynamicRandomLoad({id}, {shape}, {ports});\n",
+            "    Empty {name} <- mkDynamicRandomLoad({id}, {shape}, {ports}, {trigger_rank});\n",
+            trigger_rank = node.trigger_rank
         ).as_str());
         Box::new(())
     }

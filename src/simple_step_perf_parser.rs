@@ -76,6 +76,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
 
                 let func = match binary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
                     step_perf_ir_proto::elemto_elem_func::ElemElemFn::Matmul(matmul) => {
+                        println!("Matmul: Weight transposed? {}", matmul.weight_transposed);
                         TypelessFunction {
                             operations: vec![(crate::hwsim::graph::function::Operation::Matmul(
                                 BaseOp::Variable(0, ValueType::Float),
@@ -134,7 +135,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 let input_channel = get_or_create_input!(flatten.input_id);
                 // Output channel
                 let cur_output = get_or_create_output!(operation.id);
-                let intermediates = (flatten.min_rank..flatten.max_rank).map(
+                let intermediates = (flatten.min_rank+1..flatten.max_rank).map(
                     |_| ChannelID::new()
                 ).collect::<Vec<_>>();
 
@@ -142,7 +143,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 all_channels.insert(0, input_channel);
                 all_channels.push(cur_output);
 
-                for (i, rank) in (flatten.min_rank..=flatten.max_rank).enumerate() {
+                for (i, rank) in (flatten.min_rank+1..=flatten.max_rank).enumerate() {
                     nodes.push(Box::new(Flatten::new(
                         all_channels[i],
                         all_channels[i + 1],
@@ -199,6 +200,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                                         }
                                     },
                     step_perf_ir_proto::accum_func::AccumFn::Matmul(matmul) => {
+                        println!("Matmul: Weight transposed: {}", matmul.weight_transposed);
                         TypelessFunction {
                             operations: vec![(crate::hwsim::graph::function::Operation::Matmul(
                                 BaseOp::Variable(0, ValueType::Float),
@@ -228,6 +230,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                         }
                     },
                     step_perf_ir_proto::accum_func::AccumFn::RetileRow(retile_row) => {
+                        println!("Retiling: Tile/Row: {}, Tile/Col: {}", accum.tile_row, accum.tile_col);
                         TypelessFunction {
                             operations: vec![(crate::hwsim::graph::function::Operation::RetileRow(
                                 BaseOp::Variable(0, ValueType::Float)
@@ -240,7 +243,6 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                         panic!("Unsupported accum operation: {:?}", accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap());
                     }
                 };
-                
                 nodes.push(Box::new(Accum::new(
                     vec![input_channel],
                     output_channel,
@@ -297,7 +299,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     ChannelID::new(), // Dummy input (load doesn't have input)
                     vec![output_channel],
                     [load.tile_row as usize, load.tile_col as usize], // TODO: Could be wrong way around.
-                    load.tensor_shape_tiled.iter().map(|&dim| dim as usize).collect::<Vec<_>>(),
+                    load.tensor_shape_tiled.iter().rev().map(|&dim| dim as usize).collect::<Vec<_>>(),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::OffChipStore(store)) => {
@@ -326,6 +328,17 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                         panic!("Unsupported map accum operation: {:?}", accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap());
                     }
                 };
+
+                match accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap() {
+                    step_perf_ir_proto::map_accum_func::MapAccumFn::Matmul(matmul) => {
+                        println!("Transposed? {:?}", matmul.weight_transposed);
+                    },
+                    step_perf_ir_proto::map_accum_func::MapAccumFn::DynMatmul(dyn_matmul) => {
+                        panic!("DynMatmul not supported in BinarymapAccum yet");
+                    },
+                };
+
+                // println!("BinarymapAccum: Matmul weight transposed? {}", accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap());
 
                 nodes.push(Box::new(Map::new(
                     vec![input_channel1, input_channel2],
@@ -482,6 +495,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     next_id(),
                     [dyn_load.tile_row as usize, dyn_load.tile_col as usize],
                     dyn_load.tensor_shape_tiled.iter().map(|&dim| dim as usize).collect::<Vec<_>>(),
+                    0
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile_streamify)) => {
@@ -565,7 +579,7 @@ mod test {
             let mut dot_gen = DotGenerator::new(false);
             dot_gen.generate_dot_graph(&nodes, None);
             let dot_content = dot_gen.to_string();
-            match fs::write(format!("{}.dot", file_name), dot_content) {
+            match fs::write(format!("{}_original.dot", file_name), dot_content) {
                 Ok(_) => println!("✓ Successfully wrote {}.dot (before shape annotation)", file_name),
                 Err(e) => eprintln!("✗ Failed to write {}.dot (before shape annotation): {}", file_name, e),
             }

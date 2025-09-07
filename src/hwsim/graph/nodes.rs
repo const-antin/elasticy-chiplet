@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub type EdgeID = ChannelID;
 pub type NodeID = usize;
 
+// Convention: tile_size is [rows, cols].
+// For other shapes, its [..., cols]
+
 // Each node has its ID, ID's of cloned nodes are equal.
 macro_rules! impl_default_functions {
     ($visit_method:ident) => {
@@ -154,7 +157,7 @@ impl Node for AddressReader {
 
 impl Debug for AddressReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AddressReader {{ input: {:?}, outputs: {:?}, id: {}, data: {:?}, shape: {:?} }}", self.input, self.outputs, self.id, self.data.as_ref().map(|x| x.shape()), self.shape)
+        write!(f, "AddressReader {{ input: {:?}, outputs: {:?}, id: {}, data: {:?}, shape: {:?}, tile_size: {:?} }}", self.input, self.outputs, self.id, self.data.as_ref().map(|x| x.shape()), self.shape, self.tile_size)
     }
 }
 
@@ -477,15 +480,20 @@ pub struct DynOffChipLoad {
     pub id: usize,
     pub transposed_read: bool,
     pub shape: Vec<usize>,
+    pub trigger_rank: usize,
 }
 
 impl DynOffChipLoad {
-    pub fn new(input: EdgeID, output: EdgeID, id: usize) -> Self {
-        Self { input, output, id, tile_size: None, transposed_read: false, shape: Vec::new() }
+    pub fn new(input: EdgeID, output: EdgeID, id: usize, trigger_rank: usize) -> Self {
+        Self { input, output, id, tile_size: None, transposed_read: false, shape: Vec::new(), trigger_rank }
     }
 
-    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, id: usize, tile_size: [usize; 2], shape: Vec<usize>) -> Self {
-        Self { input, output, id, tile_size: Some(tile_size), transposed_read: false, shape }
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, id: usize, tile_size: [usize; 2], shape: Vec<usize>, trigger_rank: usize) -> Self {
+        Self { input, output, id, tile_size: Some(tile_size), transposed_read: false, shape, trigger_rank }
+    }
+
+    pub fn set_tile_size(&mut self, tile_size: [usize; 2]) {
+        self.tile_size = Some(tile_size);
     }
 }
 

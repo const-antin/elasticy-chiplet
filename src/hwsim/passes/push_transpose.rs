@@ -73,11 +73,13 @@ impl<'a> PushTranspose<'a> {
             if channels_to_transpose.contains_key(&output) {
                 if let Some(node) = node.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::DynOffChipLoad>() {
                     node.transposed_read = true;
+                    node.tile_size = Some([node.tile_size.unwrap()[1], node.tile_size.unwrap()[0]]);
                     transposed_ids.insert(channels_to_transpose.get(&output).unwrap_or_else(|| panic!("Internal error.")).clone());
                     println!("New node: {:?}", node);
                     Box::new(node.clone())
                 } else if let Some(node) = node.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::AddressReader>() {
                     node.transposed_read = true;
+                    node.tile_size = Some([node.tile_size.unwrap()[1], node.tile_size.unwrap()[0]]);
                     transposed_ids.insert(channels_to_transpose.get(&output).unwrap_or_else(|| panic!("Internal error.")).clone());
                     println!("New node: {:?}", node);
                     Box::new(node.clone())

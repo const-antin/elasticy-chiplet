@@ -57,8 +57,9 @@ impl<'a> DetermineTileSize<'a> {
         let size_map = determine_tile_size.size_map;
         for node in nodes.iter_mut() {
             let output = node.get_outputs()[0];
-            if let Some(tile_size) = size_map.get(&output) {
+            if size_map.get(&output).is_some() && node.get_tile_size().is_none() {
                 // println!("Setting tile size for node: {:?} to {:?}", node, tile_size);
+                let tile_size = size_map.get(&output).unwrap();
                 node.set_tile_size(tile_size.clone());
             } else {
                 println!("Tile size not determined for node: {:?}", node);
@@ -199,6 +200,7 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
         let shape = node.get_tile_size().unwrap_or_else(|| 
             panic!("Offchip load must have a tile size specified, we cannot infer it.")
         );
+        println!("DynOffChipLoad Tile Size: {:?}, Node: {:?}", shape, node);
         node.get_outputs().iter().for_each(|output| {
             self.size_map.insert(*output, shape);
         });
@@ -276,6 +278,7 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
                         panic!("Matmul with constant input is not supported");
                     }
                 };
+                println!("MatmulT: a_in: {:?}, b_in: {:?}, a_shape: {:?}, b_shape: {:?}", a_in, b_in, self.size_map.get(&a_in).unwrap(), self.size_map.get(&b_in).unwrap());
                 [self.size_map.get(&a_in).unwrap()[0], self.size_map.get(&b_in).unwrap()[0]]
             },
             _ => {
@@ -372,7 +375,7 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
         } else {
             if !self.size_map.contains_key(&node.output) {
                 let shape = self.size_map.get(&node.input).unwrap();
-                let new_shape = [1, shape[1]];
+                let new_shape = [1, shape[1]]; // TODO: correct?
                 self.size_map.insert(node.output, new_shape);
                 Box::new(true)
             } else {
