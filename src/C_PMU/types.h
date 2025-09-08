@@ -1,0 +1,83 @@
+// types.h ----------------------------------------------------
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+
+#define SETS 128
+#define FRPS 8 // frames per set
+#define MAX_ENTRIES 1024
+#define NUM_PMUS 4
+#define TILE_SIZE 4
+#define ST_VAL(stop) ((stop).st)
+
+enum { N=0, S=1, W=2, E=3, DIRS=4 };
+typedef uint32_t TokID;
+
+typedef struct { int x, y; } Coords;
+typedef struct { uint16_t set, frame; Coords coords; } StorageAddr;
+
+typedef enum {
+  MSG_DATA, MSG_TOKEN, MSG_END,
+  MSG_REQ_SPACE, MSG_RSP_SPACE_YES, MSG_RSP_SPACE_NO, MSG_DEALLOC,
+  MSG_STORE, MSG_LOAD, MSG_REQ_LOAD, MSG_UPD_NEXT
+} MsgTag;
+
+typedef struct { uint32_t st; /* stop token bits */ } StopToken;
+typedef struct { /* opaque tile */ uint64_t word[TILE_SIZE * TILE_SIZE]; } Tile;
+
+typedef struct { StorageAddr loc; bool deallocate; } RequestStorageAddr;
+typedef struct { Tile t; StopToken st; } TaggedTile;
+typedef struct { TaggedTile data; StorageAddr loc; /* maybe */ bool has_next; StorageAddr next; } DataWithNext;
+
+typedef struct {
+  MsgTag tag;
+  union {
+    struct { Tile t; StopToken st; } data;                  // MSG_DATA
+    struct { TokID id; bool deallocate; StopToken st; } tk; // MSG_TOKEN
+    RequestStorageAddr req;                                // MSG_REQ_LOAD / MSG_REQ_SPACE
+    StorageAddr loc;                                       // MSG_RSP_SPACE_YES / MSG_DEALLOC
+    DataWithNext dw;                                       // MSG_STORE / MSG_LOAD (payload)
+    struct { StorageAddr prev, next; } upd;                // MSG_UPD_NEXT
+  };
+} Message;
+
+typedef struct {
+  StorageAddr addr;
+  bool deallocate;
+  StopToken st;
+  TokID orig_token;
+} LoadState;
+
+// StopToken equality
+static inline bool stoptoken_eq(const StopToken* a, const StopToken* b) {
+    return a->st == b->st;
+}
+
+// Coordinate equality
+static inline bool coords_eq(const Coords* a, const Coords* b) {
+    return a->x == b->x && a->y == b->y;
+}
+
+// Tile equality  
+static inline bool tile_eq(const Tile* a, const Tile* b) {
+    for (int i = 0; i < TILE_SIZE * TILE_SIZE; i++) {
+        if (a->word[i] != b->word[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// TaggedTile equality (bonus)
+static inline bool tagged_tile_eq(const TaggedTile* a, const TaggedTile* b) {
+    return stoptoken_eq(&a->st, &b->st) && tile_eq(&a->t, &b->t);
+}
+
+// StorageAddr equality (also useful)
+static inline bool storage_addr_eq(const StorageAddr* a, const StorageAddr* b) {
+    return a->set == b->set && 
+           a->frame == b->frame && 
+           a->coords.x == b->coords.x && 
+           a->coords.y == b->coords.y;
+}
