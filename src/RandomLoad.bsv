@@ -120,7 +120,7 @@ module mkDynamicRandomLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(1, GetS
                 end
             end
             if (ctr == List::last(size)) begin // Take rank of input into account.
-                st = st + input_st;
+                st = st + input_st - trigger_rank;
             end
             let payload <- randomizer.next();
             let data = Tag_Data(tuple2(Tag_Tile(payload), st));
