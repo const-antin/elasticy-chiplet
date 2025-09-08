@@ -15,7 +15,7 @@
 `define RULE_SEND_DEALLOC(i) \
     rule `PASTE2(send_dealloc_, i); \
         if (dealloc_wire[i] matches tagged Valid .loc) begin \
-            send_dealloc[i].enq(tagged Tag_Deallocate dealloc_wire[i].Valid); \
+            send_dealloc[i].enq(tagged Tag_Deallocate loc); \
         end \
     endrule
 
