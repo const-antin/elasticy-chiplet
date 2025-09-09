@@ -12,7 +12,7 @@ void  grid_tick_commit(Grid*);
 
 // ----- Test config (matches BSV bench) -----
 #define NUM_TEST_VALUES1 28
-#define NUM_TEST_VALUES2 0 // 17
+#define NUM_TEST_VALUES2 17
 #define TILE_WORDS 8
 
 static TaggedTile testValues(unsigned i, int num_values) {
@@ -123,6 +123,40 @@ int main(void) {
 
     if (done0 && done1) break;
   }
+
+  // Print storage usage for entire grid
+  printf("\n=== STORAGE USAGE REPORT ===\n");
+  printf("Note: This is approximate usage at the end, because of pre-allocation of next sets.\n");
+  for (int y = 0; y < NUM_PMUS; y++) {
+      for (int x = 0; x < NUM_PMUS; x++) {
+          PMU *pmu = grid_get(grid, x, y);
+          if (pmu->have_next_free) {
+            if (coords_eq(&pmu->next_free.coords, &pmu->coords)) {
+                pmu->space.free_set(pmu->space.ctx, pmu->next_free.set);
+            }
+            pmu->have_next_free = false;
+          }
+
+          printf("PMU[%d,%d]:\n", x, y);
+
+          // Count used sets and frames
+          int used_sets = 0, total_sets = SETS;
+
+          for (int s = 0; s < SETS; s++) {
+              if (!pmu->set_free[s]) { // Set is allocated
+                  used_sets++;
+                  printf("  Set %d: USED", s);
+                  printf("\n");
+              }
+          }
+
+          printf("  Summary: %d/%d sets used\n",
+                 used_sets, total_sets);
+          printf("  Free sets: %d\n",
+                 total_sets - used_sets);
+      }
+  }
+  printf("=== END STORAGE REPORT ===\n\n");
 
   if (val1 < NUM_TEST_VALUES2) printf("[TESTBENCH] Not all values were processed in PMU 2 at cycle %d\n", num_cycles);
   else if (val1 > NUM_TEST_VALUES2) printf("[TESTBENCH] More values were processed in PMU 2 than expected at cycle %d\n", num_cycles);

@@ -7,8 +7,8 @@
 
 typedef struct {
   // Ports (inboxes) and Outboxes (to deliver after commit)
-  Fifo in_req_space[DIRS], in_rsp_space[DIRS], in_req_data[DIRS], in_data[DIRS], in_dealloc[DIRS], in_upd[DIRS];
-  Fifo out_req_space[DIRS], out_rsp_space[DIRS], out_req_data[DIRS], out_data[DIRS], out_dealloc[DIRS], out_upd[DIRS];
+  Fifo in_req_space[DIRS], in_rsp_space[DIRS], in_req_data[DIRS], in_data[DIRS], in_dealloc[DIRS], in_upd[DIRS], in_mem_read;
+  Fifo out_req_space[DIRS], out_rsp_space[DIRS], out_req_data[DIRS], out_data[DIRS], out_dealloc[DIRS], out_upd[DIRS], out_mem_read;
 
   // Local data/token I/O
   Fifo data_in, token_in, data_out, token_out;

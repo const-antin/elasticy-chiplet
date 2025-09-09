@@ -50,6 +50,17 @@ typedef struct {
   int direction;
 } LoadState;
 
+typedef enum { MR_FromReq, MR_FromLoadSelf, MR_FromLoadServe } MRKind;
+
+typedef struct {
+  MRKind kind;
+  StorageAddr loc;
+  bool deallocate;          // for FromReq / FromLoad*
+  StopToken st;             // only for FromLoadSelf (to compute out_rank on last)
+  TokID orig_token;         // only for FromLoadSelf (and bookkeeping)
+  int dir;                  // only for FromReq / FromLoadServe: which out_data[*] to send to
+} MemReadReq;
+
 // StopToken equality
 static inline bool stoptoken_eq(const StopToken* a, const StopToken* b) {
     return a->st == b->st;
