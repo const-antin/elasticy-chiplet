@@ -103,12 +103,14 @@ static void ph_store_from_self_or_neighbor(PMU* p){
       p->first_valid[p->token_counter]=true; p->first_entry[p->token_counter]=loc;
     } else {
         if (coords_eq(&p->prev.coords, &p->coords)) {
+            printf("Updating prev %u,%u to point to %u,%u\n", p->prev.set, p->prev.frame, loc.set, loc.frame);
             p->next_valid[p->prev.set][p->prev.frame]=true; p->next_ptr[p->prev.set][p->prev.frame]=loc;
         } else {
             fifo_enq(&p->out_upd[opposite_dir(neigh_idx(p->coords, p->prev.coords))],
                      (Message){ .tag=MSG_UPD_NEXT, .upd={ .prev=p->prev, .next=loc } });
         }
     }
+    p->prev = loc;
     if (se.emit) {
       p->token_complete[p->token_counter] = true;
       fifo_enq(&p->token_out, (Message){
