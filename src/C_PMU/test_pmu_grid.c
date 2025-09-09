@@ -13,8 +13,6 @@ void  grid_tick_commit(Grid*);
 
 // -------------------- Test params (from BSV) --------------------
 #define NUM_TEST_VALUES 40
-#define NUM_ENTRIES     1   // not used by this test (present in BSV)
-#define ENTRY_SIZE      4   // not used by this test (present in BSV)
 
 // -------------------- Helpers --------------------
 static TaggedTile testValues(unsigned i) {
@@ -70,7 +68,7 @@ static int handle_data_and_check(PMU* p, unsigned* valIdx) {
   } else if (v.tag == MSG_END) {
     fifo_deq(&p->data_out, &v);
     printf("[TESTBENCH] End token received\n");
-    return 1;
+    return 2; // done
   }
   return 0;
 }
@@ -101,7 +99,7 @@ int main(void) {
     grid_tick_compute(grid);
     // Handle one token + one data per cycle (like BSV rules)
     handle_token(p11);
-    if (!done) done = handle_data_and_check(p11, &valIdx);
+    if (!done) done = handle_data_and_check(p11, &valIdx) == 2;
     grid_tick_commit(grid);
     if (done) {
       printf("All tests completed at cycle %u\n", p11->cycle);

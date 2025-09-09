@@ -254,7 +254,7 @@ module mkPMU#(
             let loc = data_with_next.loc;
             let next = data_with_next.next;
             let out_rank = !isValid(next) ? rank + load_token.Valid.st : data.st;
-            Bool send_next_request = isValid(next) && next.Valid.set != loc.set; // auto loading next frame means we dont need to request the next frame
+            Bool send_next_request = isValid(next) && next.Valid.coords != loc.coords; // auto loading next frame means we dont need to request the next frame
             if (send_next_request || !isValid(next)) begin
                 data_request_in_flight <= False; // if we need to send the next request, or no next exists, then the data is no longer in flight
             end
@@ -304,7 +304,7 @@ module mkPMU#(
         end
         // send data back
         // Update register for next cycle (only if we have a next location to process)
-        if (isValid(next) && next.Valid.set == loc.set) begin
+        if (isValid(next) && next.Valid.coords == loc.coords) begin
             receive_request_data_reg <= tagged Valid tuple2(RequestStorageAddr {loc: next.Valid, deallocate: req.deallocate}, idx);
         end else begin
             receive_request_data_reg <= tagged Invalid;

@@ -7,8 +7,8 @@
 
 typedef struct {
   // Ports (inboxes) and Outboxes (to deliver after commit)
-  Fifo in_req_space[DIRS], in_rsp_space[DIRS], in_data[DIRS], in_dealloc[DIRS], in_upd[DIRS];
-  Fifo out_req_space[DIRS], out_rsp_space[DIRS], out_data[DIRS], out_dealloc[DIRS], out_upd[DIRS];
+  Fifo in_req_space[DIRS], in_rsp_space[DIRS], in_req_data[DIRS], in_data[DIRS], in_dealloc[DIRS], in_upd[DIRS];
+  Fifo out_req_space[DIRS], out_rsp_space[DIRS], out_req_data[DIRS], out_data[DIRS], out_dealloc[DIRS], out_upd[DIRS];
 
   // Local data/token I/O
   Fifo data_in, token_in, data_out, token_out;
@@ -40,11 +40,13 @@ typedef struct {
   // Scratch per cycle
   bool have_next_free; StorageAddr next_free;
   bool data_req_in_flight;
+  bool loading_for_neighbor;
 
   // Metadata for pointers
   StorageAddr prev;
   bool load_in_progress;
   LoadState next_load_addr;
+  LoadState next_load_for_neighbor;
 } PMU;
 
 // Effects/commit boundary ------------------------------------

@@ -4,8 +4,8 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-#define SETS 128
-#define FRPS 8 // frames per set
+#define SETS 4
+#define FRPS 2 // frames per set
 #define MAX_ENTRIES 1024
 #define NUM_PMUS 4
 #define TILE_SIZE 4
@@ -47,6 +47,7 @@ typedef struct {
   bool deallocate;
   StopToken st;
   TokID orig_token;
+  int direction;
 } LoadState;
 
 // StopToken equality

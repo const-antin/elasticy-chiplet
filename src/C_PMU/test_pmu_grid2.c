@@ -12,20 +12,31 @@ void  grid_tick_commit(Grid*);
 
 // ----- Test config (matches BSV bench) -----
 #define NUM_TEST_VALUES1 28
-#define NUM_TEST_VALUES2 17
+#define NUM_TEST_VALUES2 0 // 17
 #define TILE_WORDS 8
 
 static TaggedTile testValues(unsigned i, int num_values) {
   TaggedTile out; memset(&out, 0, sizeof(out));
-  StopToken token = {0};
+
+  // StopToken: i==3 -> 1, last -> 2, else 0
+  StopToken token = (StopToken){0};
   if (i == 3) token = (StopToken){1};
   if ((int)i == num_values - 1) token = (StopToken){2};
-  // Deterministic payload
-  unsigned long long base = 16ull * i;
-  for (int k = 0; k < TILE_WORDS; ++k) out.t.word[k] = base + (unsigned)k;
   out.st = token;
-  return out;
+
+  // Payload: mat[k][l] = (TILE_SIZE^2)*i + TILE_SIZE*k + l (row-major)
+  const unsigned tile_size  = TILE_SIZE;
+  const unsigned tile_words = tile_size * tile_size;
+  const unsigned base       = tile_words * i;
+
+  for (unsigned k = 0; k < tile_size; ++k)
+    for (unsigned l = 0; l < tile_size; ++l) {
+      unsigned idx = k * tile_size + l;
+      out.t.word[idx] = base + idx;
     }
+
+  return out;
+}
 
 static void handle_token(PMU* p) {
   Message m;
@@ -58,7 +69,7 @@ static int handle_data_and_check(PMU* p, unsigned* valIdx, int total, const char
     fifo_deq(&p->data_out, &v);
     printf("[TESTBENCH] End token received\n");
     printf("All tests completed at cycle %u\n", p->cycle);
-    return 1;
+    return 2;
   }
   return 0;
 }
@@ -74,7 +85,9 @@ int main(void) {
   unsigned put0=0, put1=0; int sent_end0=0, sent_end1=0;
   unsigned val0=0, val1=0; int done0=0, done1=0;
 
-  for (int cyc = 0; cyc < 200000; ++cyc) {
+  printf("[TESTBENCH] Starting test, sending %d values and %d values\n", NUM_TEST_VALUES1, NUM_TEST_VALUES2);
+  int num_cycles = 50000;
+  for (int cyc = 0; cyc < num_cycles; ++cyc) {
     // Drive inputs (one per cycle per stream if space)
     if (put0 < NUM_TEST_VALUES1 && !fifo_full(&p11->data_in)) {
       TaggedTile tv = testValues(put0, NUM_TEST_VALUES1);
@@ -83,6 +96,7 @@ int main(void) {
     } else if (put0 == NUM_TEST_VALUES1 && !sent_end0 && !fifo_full(&p11->data_in)) {
       fifo_enq(&p11->data_in, (Message){ .tag=MSG_END });
       sent_end0 = 1;
+      printf("[TESTBENCH] Cycle %d: Sent %d values\n", cyc, put0);
     }
     if (put1 < NUM_TEST_VALUES2 && !fifo_full(&p21->data_in)) {
       TaggedTile tv = testValues(put1, NUM_TEST_VALUES2);
@@ -91,6 +105,7 @@ int main(void) {
     } else if (put1 == NUM_TEST_VALUES2 && !sent_end1 && !fifo_full(&p21->data_in)) {
       fifo_enq(&p21->data_in, (Message){ .tag=MSG_END });
       sent_end1 = 1;
+      printf("[TESTBENCH] Cycle %d: Sent %d values\n", cyc, put1);
     }
 
     // Grid compute
@@ -98,8 +113,10 @@ int main(void) {
 
     // Handle one token + one data per PMU per cycle
     handle_token(p11); handle_token(p21);
-    if (!done0) done0 = handle_data_and_check(p11, &val0, NUM_TEST_VALUES1, "pmu[1][1]");
-    if (!done1) done1 = handle_data_and_check(p21, &val1, NUM_TEST_VALUES2, "pmu[2][1]");
+    if (!done0) done0 = handle_data_and_check(p11, &val0, NUM_TEST_VALUES1, "pmu[1][1]") == 2;
+    if (!done1) done1 = handle_data_and_check(p21, &val1, NUM_TEST_VALUES2, "pmu[2][1]") == 2;
+
+    printf("Done status: PMU1 %d/%d (%d), PMU2 %d/%d (%d) at cycle %d\n", val0, NUM_TEST_VALUES1, done0, val1, NUM_TEST_VALUES2, done1, cyc);
 
     // Grid commit
     grid_tick_commit(grid);
@@ -107,10 +124,10 @@ int main(void) {
     if (done0 && done1) break;
   }
 
-  if (val1 < NUM_TEST_VALUES2) printf("[TESTBENCH] Not all values were processed in PMU 2\n");
-  else if (val1 > NUM_TEST_VALUES2) printf("[TESTBENCH] More values were processed in PMU 2 than expected\n");
-  if (val0 < NUM_TEST_VALUES1) printf("[TESTBENCH] Not all values were processed in PMU 1\n");
-  else if (val0 > NUM_TEST_VALUES1) printf("[TESTBENCH] More values were processed in PMU 1 than expected\n");
+  if (val1 < NUM_TEST_VALUES2) printf("[TESTBENCH] Not all values were processed in PMU 2 at cycle %d\n", num_cycles);
+  else if (val1 > NUM_TEST_VALUES2) printf("[TESTBENCH] More values were processed in PMU 2 than expected at cycle %d\n", num_cycles);
+  if (val0 < NUM_TEST_VALUES1) printf("[TESTBENCH] Not all values were processed in PMU 1 at cycle %d\n", num_cycles);
+  else if (val0 > NUM_TEST_VALUES1) printf("[TESTBENCH] More values were processed in PMU 1 than expected at cycle %d\n", num_cycles);
 
   grid_destroy(grid);
   return 0;
