@@ -11,7 +11,7 @@
 #define TILE_SIZE 4
 #define ST_VAL(stop) ((stop).st)
 
-enum { N=0, S=1, W=2, E=3, DIRS=4 };
+enum { N=0, S=1, W=2, E=3, DIRS=4, DIR_NONE=-1 };
 typedef uint32_t TokID;
 
 typedef struct { int x, y; } Coords;
@@ -92,4 +92,21 @@ static inline bool storage_addr_eq(const StorageAddr* a, const StorageAddr* b) {
            a->frame == b->frame && 
            a->coords.x == b->coords.x && 
            a->coords.y == b->coords.y;
+}
+
+static inline int neigh_idx(Coords self, Coords other) {
+    if (other.y==self.y-1 && other.x==self.x) return N;
+    if (other.y==self.y+1 && other.x==self.x) return S;
+    if (other.x==self.x-1 && other.y==self.y) return W;
+    if (other.x==self.x+1 && other.y==self.y) return E;
+    return DIR_NONE; // self
+}
+static inline int opposite_dir(int d) {
+    switch(d) {
+        case N: return S;
+        case S: return N; 
+        case W: return E;
+        case E: return W;
+        default: return DIR_NONE;
+    }
 }

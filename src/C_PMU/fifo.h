@@ -3,7 +3,7 @@
 #include <string.h>
 #include "types.h"
 #ifndef FIFO_CAP
-#define FIFO_CAP 1024
+#define FIFO_CAP 1
 #endif
 typedef struct { Message buf[FIFO_CAP]; int h, t, n; } Fifo;
 
