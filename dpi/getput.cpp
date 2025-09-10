@@ -18,7 +18,7 @@ extern "C" {
 
 unsigned char pipe_send_idle(uint32_t id);
 
-void wait_for_pipe(const char* pipe_name) {
+int wait_for_pipe(const char* pipe_name) {
     struct stat st;
     while (stat(pipe_name, &st) != 0) {
         printf("Waiting for creation of pipe %s", pipe_name);
