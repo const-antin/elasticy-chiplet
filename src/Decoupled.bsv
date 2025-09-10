@@ -11,7 +11,7 @@ typedef 164 PIPE_DATA_WIDTH; // TODO: Make this sizeof(channelmessage)
 
 import "BDPI" function ActionValue#(Int#(32)) init_write(UInt#(32) id);
 import "BDPI" function ActionValue#(Int#(32)) init_read(UInt#(32) id);
-import "BDPI" function Int#(32) next_element_is_data(UInt#(32) id);
+import "BDPI" function ActionValue#(Int#(32)) next_element_is_data(UInt#(32) id);
 import "BDPI" function ActionValue#(Bit#(PIPE_DATA_WIDTH)) pipe_get(UInt#(32) id, UInt#(32) data_width);
 import "BDPI" function ActionValue#(Bit#(8)) pipe_send_idle(UInt#(32) id);
 import "BDPI" function ActionValue#(Bit#(8)) pipe_put(Bit#(PIPE_DATA_WIDTH) data, UInt#(32) id, UInt#(32) data_width);
@@ -62,7 +62,9 @@ module mkReceiveFromPipe#(Put#(ChannelMessage) put, UInt#(32) pipe_id) (Initiali
    endrule
 
    rule is_next_element_data_rule;
-      let bool = next_element_is_data(pipe_id) == 1;
+      $display("Running next_element_is_data at ", cc);
+      Int#(32) ned <- next_element_is_data(pipe_id);
+      let bool = ned == 1;
       if (bool) begin 
          is_next_element_data <= True;
       end 
