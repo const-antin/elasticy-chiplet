@@ -46,7 +46,7 @@ module mkSendIntoPipe#(Get#(ChannelMessage) get, UInt#(32) pipe_id) (Initializab
       let res <- pipe_send_idle(pipe_id);
    endrule
 
-   method Action init();
+   method Action init() if (!init_done);
       let init_ret <- init_write(pipe_id);
       init_done <= True;
    endmethod 
@@ -70,7 +70,7 @@ module mkReceiveFromPipe#(Put#(ChannelMessage) put, UInt#(32) pipe_id) (Initiali
       put.put(unpack(fullData));
    endrule
 
-   method Action init();
+   method Action init() if (!init_done);
       let init_ret <- init_read(pipe_id);
       init_done <= True;
       $display("init done!");
