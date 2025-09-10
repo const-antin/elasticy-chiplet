@@ -18,6 +18,25 @@ extern "C" {
 
 unsigned char pipe_send_idle(uint32_t id);
 
+void wait_for_pipe(const char* pipe_name) {
+    struct stat st;
+    while (stat(pipe_name, &st) != 0) {
+        printf("Waiting for creation of pipe %s", pipe_name);
+    }
+
+    // Verify it's actually a FIFO
+    if (stat(pipe_name, &st) == 0) {
+        if (S_ISFIFO(st.st_mode)) {
+            printf("Confirmed %s is a valid FIFO\n", pipe_name);
+        } else {
+            printf("ERROR: %s exists but is not a FIFO!\n", pipe_name);
+            return -1;
+        }
+    }
+    
+    return 0;
+}
+
 // Helper function to create a named pipe if it doesn't exist
 int create_pipe_if_needed(const char* pipe_name) {
     struct stat st;
@@ -59,7 +78,7 @@ int init_write(uint32_t id) {
     char pipe_name[256];
     snprintf(pipe_name, sizeof(pipe_name), "pipe_%d", id);
 
-    if (create_pipe_if_needed(pipe_name) != 0) {
+    if (wait_for_pipe(pipe_name) != 0) {
         return -1;
     }
 
