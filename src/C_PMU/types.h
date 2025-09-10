@@ -20,7 +20,7 @@ typedef struct { uint16_t set, frame; Coords coords; } StorageAddr;
 typedef enum {
   MSG_DATA, MSG_TOKEN, MSG_END,
   MSG_REQ_SPACE, MSG_RSP_SPACE_YES, MSG_RSP_SPACE_NO, MSG_DEALLOC,
-  MSG_STORE, MSG_LOAD, MSG_REQ_LOAD, MSG_UPD_NEXT
+  MSG_STORE, MSG_LOAD, MSG_REQ_LOAD, MSG_UPD_NEXT, MSG_MEM_READ,
 } MsgTag;
 
 typedef struct { uint32_t st; /* stop token bits */ } StopToken;
@@ -31,6 +31,24 @@ typedef struct { Tile t; StopToken st; } TaggedTile;
 typedef struct { TaggedTile data; StorageAddr loc; /* maybe */ bool has_next; StorageAddr next; } DataWithNext;
 
 typedef struct {
+    StorageAddr addr;
+    bool deallocate;
+    StopToken st;
+    TokID orig_token;
+    int direction;
+} LoadState;
+
+typedef enum { MR_FromReq, MR_FromLoadSelf, MR_FromLoadServe } MRKind;
+
+typedef struct {
+    MRKind kind;
+    StorageAddr loc;
+    bool deallocate;          // for FromReq / FromLoad*
+    StopToken st;             // only for FromLoadSelf (to compute out_rank on last)
+    int direction;          // only for FromReq (which neighbor requested)
+} MemReadReq;
+
+typedef struct {
   MsgTag tag;
   union {
     struct { Tile t; StopToken st; } data;                  // MSG_DATA
@@ -39,27 +57,9 @@ typedef struct {
     StorageAddr loc;                                       // MSG_RSP_SPACE_YES / MSG_DEALLOC
     DataWithNext dw;                                       // MSG_STORE / MSG_LOAD (payload)
     struct { StorageAddr prev, next; } upd;                // MSG_UPD_NEXT
+    MemReadReq mem_read;                                   // MSG_MEM_READ
   };
 } Message;
-
-typedef struct {
-  StorageAddr addr;
-  bool deallocate;
-  StopToken st;
-  TokID orig_token;
-  int direction;
-} LoadState;
-
-typedef enum { MR_FromReq, MR_FromLoadSelf, MR_FromLoadServe } MRKind;
-
-typedef struct {
-  MRKind kind;
-  StorageAddr loc;
-  bool deallocate;          // for FromReq / FromLoad*
-  StopToken st;             // only for FromLoadSelf (to compute out_rank on last)
-  TokID orig_token;         // only for FromLoadSelf (and bookkeeping)
-  int dir;                  // only for FromReq / FromLoadServe: which out_data[*] to send to
-} MemReadReq;
 
 // StopToken equality
 static inline bool stoptoken_eq(const StopToken* a, const StopToken* b) {
