@@ -29,7 +29,6 @@ module mkSendIntoPipe#(Get#(ChannelMessage) get, UInt#(32) pipe_id) (Initializab
       cc <= cc + 1;
    endrule
 
-   (* preempts = "init, (writeToPipe, writeBubble)" *)
    (* preempts = "writeToPipe, writeBubble" *)
    rule writeToPipe if (init_done);
       let data <- get.get();
@@ -54,6 +53,7 @@ endmodule
 
 module mkReceiveFromPipe#(Put#(ChannelMessage) put, UInt#(32) pipe_id) (Initializable);
    Reg#(Bool) init_done <- mkReg(False);
+   Wire#(Bool) is_next_element_data <- mkWire;
 
    Reg#(UInt#(64)) cc <- mkReg(0);
 
@@ -61,8 +61,15 @@ module mkReceiveFromPipe#(Put#(ChannelMessage) put, UInt#(32) pipe_id) (Initiali
       cc <= cc + 1;
    endrule
 
+   rule is_next_element_data_rule;
+      let bool = next_element_is_data(pipe_id) == 1;
+      if (bool) begin 
+         is_next_element_data <= True;
+      end 
+   endrule
+
    // Rule to read from pipe when data is available
-   rule readFromPipe if (init_done &&& next_element_is_data(pipe_id) == 1);
+   rule readFromPipe if (init_done &&& is_next_element_data);
       let data <- pipe_get(pipe_id, fromInteger(valueOf(PIPE_DATA_WIDTH)));
       // Convert 64-bit to 512-bit (you may need multiple reads)
       Bit#(PIPE_DATA_WIDTH) fullData = data;
