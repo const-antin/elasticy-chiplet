@@ -78,7 +78,7 @@ int init_write(uint32_t id) {
     char pipe_name[256];
     snprintf(pipe_name, sizeof(pipe_name), "pipe_%d", id);
 
-    if (wait_for_pipe(pipe_name) != 0) {
+    if (create_pipe_if_needed(pipe_name) != 0) {
         return -1;
     }
 
@@ -105,7 +105,7 @@ int init_read(uint32_t id) {
     char pipe_name[256];
     snprintf(pipe_name, sizeof(pipe_name), "pipe_%d", id);
 
-    if (create_pipe_if_needed(pipe_name) != 0) {
+    if (wait_for_pipe(pipe_name) != 0) {
         return -1;
     }
 
