@@ -91,9 +91,9 @@ int init_write(uint32_t id) {
     }
     
     initialized[id] = 1;
-    printf("Pipe %d initialized: fd=%d\n", id, pipe_fd[id]);
 
     pipe_send_idle(id); 
+    printf("Pipe %d [write] initialized and sent idle: fd=%d\n", id, pipe_fd[id]);
     
     return 0;
 }
@@ -118,7 +118,7 @@ int init_read(uint32_t id) {
     }
     
     initialized[id] = 1;
-    printf("Pipe %d initialized: fd=%d\n", id, pipe_fd[id]);
+    printf("Pipe %d [read] initialized: fd=%d\n", id, pipe_fd[id]);
     return 0;
 }
 
@@ -151,6 +151,7 @@ ssize_t read_full(int fd, void *buf, size_t count) {
 }
 
 uint32_t next_element_is_data(uint32_t id) {
+    printf("Running next_element_is_data for %d\n", id);
     if (!initialized[id]) return 0;
     uint32_t answer = 0;
 
@@ -176,20 +177,24 @@ uint32_t next_element_is_data(uint32_t id) {
 }
 
 void pipe_get(uint64_t* data, uint32_t id, uint32_t size_in_bits) {
+    printf("Running pipe_get for %d\n", id);
     if (pipe_fd[id] != -1) {
         ssize_t bytes_read = read(pipe_fd[id], data, (size_in_bits + 7) / 8);
         if (bytes_read == (size_in_bits + 7) / 8) {
             // printf("Read from pipe %d: 0x%llx\n", id, (unsigned long long)*data);
+            printf("Successully read pipe_get");
             return;
         }
     }
     // If read fails or no data available, zero out the data
     *data = 0;
+    printf("Failed running pipe_get\n");
     return;
 }
 
 /// Sender has to invoke either pipe_put or pipe_send_idle each cycle.
 unsigned char pipe_send_idle(uint32_t id) {
+    printf("Running pipe_send_idle for %d\n", id);
     uint32_t prefix = 0;
 
     if (pipe_fd[id] != -1) {
@@ -206,6 +211,7 @@ unsigned char pipe_send_idle(uint32_t id) {
 }
 
 unsigned char pipe_put(uint64_t* data, uint32_t id, uint32_t size_in_bits) {
+    printf("Running pipe_put for %d\n", id);
     uint32_t prefix = 1;
 
     if (pipe_fd[id] != -1) {
