@@ -8,6 +8,7 @@
 #include <string.h>
 #include <unordered_map>
 #include <string>
+#include <iostream>
 
 static std::unordered_map<int, int> pipe_fd = std::unordered_map<int, int>();
 static std::unordered_map<int, int> initialized = std::unordered_map<int, int>();
@@ -15,16 +16,32 @@ static std::unordered_map<int, std::string> component_type = std::unordered_map<
 
 extern "C" {
 
+unsigned char pipe_send_idle(uint32_t id);
+
 // Helper function to create a named pipe if it doesn't exist
 int create_pipe_if_needed(const char* pipe_name) {
     struct stat st;
     if (stat(pipe_name, &st) != 0) {
+        printf("Pipe %s doesn't exist, creating it...\n", pipe_name);
         if (mkfifo(pipe_name, 0666) != 0) {
             perror("mkfifo failed");
             return -1;
         }
-        printf("Created pipe: %s\n", pipe_name);
+        printf("Successfully created pipe: %s\n", pipe_name);
+    } else {
+        printf("Pipe %s already exists\n", pipe_name);
     }
+    
+    // Verify it's actually a FIFO
+    if (stat(pipe_name, &st) == 0) {
+        if (S_ISFIFO(st.st_mode)) {
+            printf("Confirmed %s is a valid FIFO\n", pipe_name);
+        } else {
+            printf("ERROR: %s exists but is not a FIFO!\n", pipe_name);
+            return -1;
+        }
+    }
+    
     return 0;
 }
 
@@ -35,28 +52,46 @@ void set_component_type(const char* type, uint32_t id) {
     printf("Component %d type set to: %s\n", id, type);
 }
 
-int init_pipes(uint32_t id) {
+int init_write(uint32_t id) {
     if (initialized[id]) return 0;
     
     // Create a single pipe with ID-specific name
     char pipe_name[256];
     snprintf(pipe_name, sizeof(pipe_name), "pipe_%d", id);
-    
+
     if (create_pipe_if_needed(pipe_name) != 0) {
         return -1;
     }
-    
-    // Open pipe based on component type
-    if (strstr(component_type[id].c_str(), "producer") != NULL) {
-        printf("Opening pipe %s for writing\n", pipe_name);
-        pipe_fd[id] = open(pipe_name, O_WRONLY | O_NONBLOCK);
-    } else if (strstr(component_type[id].c_str(), "consumer") != NULL) {
-        printf("Opening pipe %s for reading\n", pipe_name);
-        pipe_fd[id] = open(pipe_name, O_RDONLY | O_NONBLOCK);
-    } else {
-        printf("Unknown component type for id %d: %s\n", id, component_type[id].c_str());
+
+    printf("Opening pipe %s for read/write (writer)\n", pipe_name);
+    pipe_fd[id] = open(pipe_name, O_RDWR);  // Won't block, allows immediate writing
+
+    if (pipe_fd[id] == -1) {
+        perror("Failed to open pipe");
         return -1;
     }
+    
+    initialized[id] = 1;
+    printf("Pipe %d initialized: fd=%d\n", id, pipe_fd[id]);
+
+    pipe_send_idle(id); 
+    
+    return 0;
+}
+
+int init_read(uint32_t id) {
+    if (initialized[id]) return 0;
+    
+    // Create a single pipe with ID-specific name
+    char pipe_name[256];
+    snprintf(pipe_name, sizeof(pipe_name), "pipe_%d", id);
+
+    if (create_pipe_if_needed(pipe_name) != 0) {
+        return -1;
+    }
+
+    printf("Opening pipe %s for reading (blocking)\n", pipe_name);
+    pipe_fd[id] = open(pipe_name, O_RDONLY);  // Blocking reads
     
     if (pipe_fd[id] == -1) {
         perror("Failed to open pipe");
@@ -68,59 +103,36 @@ int init_pipes(uint32_t id) {
     return 0;
 }
 
-unsigned char pipe_can_get(uint32_t id) {
-    if (!initialized[id]) {
-        if (component_type[id].empty()) {
-            set_component_type("consumer", id); // Default assumption
-        }
-        if (init_pipes(id) != 0) {
-            return 0;
-        }
-    }
-    
-    // Producers can't read
-    if (strstr(component_type[id].c_str(), "producer") != NULL) {
-        return 0;
-    }
-    
-    fd_set readfds;
-    FD_ZERO(&readfds);
-    FD_SET(pipe_fd[id], &readfds);
-    
-    struct timeval timeout = {0, 0};
-    int result = select(pipe_fd[id] + 1, &readfds, NULL, NULL, &timeout);
-    return (result > 0 && FD_ISSET(pipe_fd[id], &readfds)) ? 1 : 0;
-}
+uint32_t next_element_is_data(uint32_t id) {
+    if (!initialized[id]) return 0;
+    uint32_t answer = 0;
 
-unsigned char pipe_can_put(uint32_t id) {
-    if (!initialized[id]) {
-        if (component_type[id].empty()) {
-            set_component_type("producer", id); // Default assumption
-        }
-        if (init_pipes(id) != 0) {
+    if (pipe_fd[id] != -1) {
+        ssize_t bytes_read = read(pipe_fd[id], &answer, sizeof(answer));
+        if (bytes_read == sizeof(answer)) {
+            // printf("Read prefix from pipe %d: %u\n", id, answer);
+            return answer;  // Returns 1 if data follows, 0 if idle
+        } else if (bytes_read == 0) {
+            printf("Pipe %d closed by writer\n", id);
+            return -1;
+        } else if (bytes_read == -1) {
+            perror("read error");
+            return 0;
+        } else {
+            printf("Partial read from pipe %d: got %zd bytes, expected %zu\n", 
+                   id, bytes_read, sizeof(answer));
             return 0;
         }
     }
-    
-    // Consumers can't write
-    if (strstr(component_type[id].c_str(), "consumer") != NULL) {
-        return 0;
-    }
-    
-    fd_set writefds;
-    FD_ZERO(&writefds);
-    FD_SET(pipe_fd[id], &writefds);
-    
-    struct timeval timeout = {0, 0};
-    int result = select(pipe_fd[id] + 1, NULL, &writefds, NULL, &timeout);
-    return (result > 0 && FD_ISSET(pipe_fd[id], &writefds)) ? 1 : 0;
+    printf("Invalid pipe fd for id %d\n", id);
+    return 0;
 }
 
 void pipe_get(uint64_t* data, uint32_t id, uint32_t size_in_bits) {
     if (pipe_fd[id] != -1) {
         ssize_t bytes_read = read(pipe_fd[id], data, (size_in_bits + 7) / 8);
         if (bytes_read == (size_in_bits + 7) / 8) {
-            printf("Read from pipe %d: 0x%llx\n", id, (unsigned long long)*data);
+            // printf("Read from pipe %d: 0x%llx\n", id, (unsigned long long)*data);
             return;
         }
     }
@@ -129,14 +141,38 @@ void pipe_get(uint64_t* data, uint32_t id, uint32_t size_in_bits) {
     return;
 }
 
-unsigned char pipe_put(uint64_t* data, uint32_t id, uint32_t size_in_bits) {
+/// Sender has to invoke either pipe_put or pipe_send_idle each cycle.
+unsigned char pipe_send_idle(uint32_t id) {
+    uint32_t prefix = 0;
+
     if (pipe_fd[id] != -1) {
-        ssize_t bytes_written = write(pipe_fd[id], data, (size_in_bits + 7) / 8);
-        if (bytes_written == (size_in_bits + 7) / 8) {
-            printf("Wrote to pipe %d: 0x%llx\n", id, (unsigned long long)*data);
+        ssize_t bytes_written = write(pipe_fd[id], &prefix, sizeof(prefix));
+        if (bytes_written == sizeof(prefix)) {
+            // printf("Wrote idle to pipe %d\n", id);
             return 1;
         } else {
-            printf("Did not write all data to pipe %d. Bytes written: %ld\n", id, bytes_written);
+            printf("Did not write all idle data to pipe %d. Bytes written: %zd\n", id, bytes_written);
+        }
+    }
+ 
+    return 0;
+}
+
+unsigned char pipe_put(uint64_t* data, uint32_t id, uint32_t size_in_bits) {
+    uint32_t prefix = 1;
+
+    if (pipe_fd[id] != -1) {
+        ssize_t prefix_bytes_written = write(pipe_fd[id], &prefix, sizeof(prefix));
+        if (prefix_bytes_written != sizeof(prefix)) {
+            printf("Couldn't write prefix into pipeline.\n");
+            return 0;
+        }
+        ssize_t bytes_written = write(pipe_fd[id], data, (size_in_bits + 7) / 8);
+        if (bytes_written == (size_in_bits + 7) / 8) {
+            // printf("Wrote to pipe %d: 0x%llx\n", id, (unsigned long long)*data);
+            return 1;
+        } else {
+            printf("Did not write all data to pipe %d. Bytes written: %zd\n", id, bytes_written);
         }
     }
  
