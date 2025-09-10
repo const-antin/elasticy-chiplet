@@ -122,12 +122,40 @@ int init_read(uint32_t id) {
     return 0;
 }
 
+ssize_t read_full(int fd, void *buf, size_t count) {
+    char *ptr = (char *)buf;
+    size_t bytes_remaining = count;
+    
+    while (bytes_remaining > 0) {
+        ssize_t bytes_read = read(fd, ptr, bytes_remaining);
+        
+        if (bytes_read > 0) {
+            // Successfully read some bytes
+            ptr += bytes_read;
+            bytes_remaining -= bytes_read;
+        } else if (bytes_read == 0) {
+            // EOF - pipe closed by writer
+            return count - bytes_remaining; // Return how many bytes we actually got
+        } else if (bytes_read == -1) {
+            if (errno == EINTR) {
+                // Interrupted by signal, retry
+                continue;
+            } else {
+                // Real error
+                return -1;
+            }
+        }
+    }
+    
+    return count; // Successfully read all requested bytes
+}
+
 uint32_t next_element_is_data(uint32_t id) {
     if (!initialized[id]) return 0;
     uint32_t answer = 0;
 
     if (pipe_fd[id] != -1) {
-        ssize_t bytes_read = read(pipe_fd[id], &answer, sizeof(answer));
+        ssize_t bytes_read = read_full(pipe_fd[id], &answer, sizeof(answer));
         if (bytes_read == sizeof(answer)) {
             // printf("Read prefix from pipe %d: %u\n", id, answer);
             return answer;  // Returns 1 if data follows, 0 if idle
