@@ -72,6 +72,8 @@ module mkPMU#(
     Reg#(Maybe#(StorageAddr)) curr_loc <- mkReg(tagged Invalid);
     Reg#(Maybe#(StorageAddr)) prev_loc <- mkReg(tagged Invalid);
     ConfigReg#(Maybe#(StorageAddr)) next_free_set <- mkConfigReg(tagged Invalid);
+    Wire#(Bool) next_free_set_becomes_invalid_wire <- mkDWire(False);
+    Wire#(Bool) next_free_set_becomes_invalid_wire_2 <- mkDWire(False);
     ConfigReg#(Bit#(32)) num_stored_to_current_frame <- mkConfigReg(0);
 
     // storage chain logic
@@ -159,6 +161,7 @@ module mkPMU#(
         receive_request_space[idx].deq;
         send_space[idx].enq(tagged Tag_FreeSpaceYes StorageAddr { set: next_free_set.Valid.set, frame: 0, coords: coords });
         next_free_set <= tagged Invalid;
+        next_free_set_becomes_invalid_wire_2 <= True;
         space_round_robin_counter <= idx + 1;
     endrule
 
@@ -199,7 +202,7 @@ module mkPMU#(
         space_request_in_flight <= seen_all_responses ? False : space_request_in_flight;
     endrule
 
-    rule next_free (initialized && !isValid(next_free_set) && !space_request_in_flight);
+    rule next_free (initialized && (!isValid(next_free_set) || next_free_set_becomes_invalid_wire || next_free_set_becomes_invalid_wire_2) && !space_request_in_flight);
         let mset <- free_list.allocSet();
         case (mset) matches
             tagged Valid .s: begin
@@ -208,6 +211,7 @@ module mkPMU#(
             default: begin
                 $display("***** Out of memory at PMU %d, %d *****", coords.x, coords.y);
                 next_free_set <= tagged Invalid;
+                // next_free_set_becomes_invalid_wire <= True;
                 Int#(32) num_requests_sent = 0;
                 for (Int#(32) i = 0; i < 4; i = i + 1) begin
                     if (request_space[i].notFull && canSendInDirection(i, coords)) begin
@@ -411,6 +415,7 @@ module mkPMU#(
             // update state
             if (!isValid(curr_loc)) begin
                 next_free_set <= tagged Invalid;
+                next_free_set_becomes_invalid_wire <= True;
             end 
             prev_loc <= curr_loc;
             curr_loc <= new_loc;

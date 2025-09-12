@@ -40,24 +40,24 @@ static TaggedTile testValues(unsigned i, int num_values) {
 
 static void handle_token(PMU* p) {
   Message m;
-  if (!fifo_peek(&p->token_out, &m)) return;
+  if (!fifo_peek(&p->ports.token_out, &m)) return;
   if (m.tag == MSG_TOKEN) {
-    fifo_deq(&p->token_out, &m);
+    fifo_deq(&p->ports.token_out, &m);
     printf("[TESTBENCH] Got token %u %d %u\n", m.tk.id, (int)m.tk.deallocate, ST_VAL(m.tk.st));
     // loop back with deallocate=false
-    fifo_enq(&p->token_in, (Message){ .tag=MSG_TOKEN, .tk={ .id=m.tk.id, .deallocate=false, .st=m.tk.st }});
+    fifo_enq(&p->ports.token_in, msg_token(m.tk.id, false, m.tk.st));
   } else if (m.tag == MSG_END) {
-    fifo_deq(&p->token_out, &m);
+    fifo_deq(&p->ports.token_out, &m);
     printf("[TESTBENCH] End token received in token out\n");
-    fifo_enq(&p->token_in, (Message){ .tag=MSG_END });
+    fifo_enq(&p->ports.token_in, msg_end());
   }
 }
 
 static int handle_data_and_check(PMU* p, unsigned* valIdx, int total, const char* label) {
   Message v;
-  if (!fifo_peek(&p->data_out, &v)) return 0;
+  if (!fifo_peek(&p->ports.data_out, &v)) return 0;
   if (v.tag == MSG_DATA) {
-    fifo_deq(&p->data_out, &v);
+    fifo_deq(&p->ports.data_out, &v);
     TaggedTile exp = testValues(*valIdx, total);
     (*valIdx)++;
     if (tile_eq(&v.data.t, &exp.t) && stoptoken_eq(&v.data.st, &exp.st))
@@ -66,7 +66,7 @@ static int handle_data_and_check(PMU* p, unsigned* valIdx, int total, const char
       printf("[TESTBENCH] FAILED (%s): Expected st=%u, Got st=%u\n", label, ST_VAL(exp.st), ST_VAL(v.data.st));
     return 0;
   } else if (v.tag == MSG_END) {
-    fifo_deq(&p->data_out, &v);
+    fifo_deq(&p->ports.data_out, &v);
     printf("[TESTBENCH] End token received\n");
     printf("All tests completed at cycle %u\n", p->cycle);
     return 2;
@@ -88,22 +88,23 @@ int main(void) {
   printf("[TESTBENCH] Starting test, sending %d values and %d values\n", NUM_TEST_VALUES1, NUM_TEST_VALUES2);
   int num_cycles = 50000;
   for (int cyc = 0; cyc < num_cycles; ++cyc) {
+    fifo_epoch = (uint32_t)cyc;
     // Drive inputs (one per cycle per stream if space)
-    if (put0 < NUM_TEST_VALUES1 && !fifo_full(&p11->data_in)) {
+    if (put0 < NUM_TEST_VALUES1 && !fifo_full(&p11->ports.data_in)) {
       TaggedTile tv = testValues(put0, NUM_TEST_VALUES1);
-      fifo_enq(&p11->data_in, (Message){ .tag=MSG_DATA, .data={ tv.t, tv.st }});
+      fifo_enq(&p11->ports.data_in, msg_data(tv.t, tv.st));
       put0++;
-    } else if (put0 == NUM_TEST_VALUES1 && !sent_end0 && !fifo_full(&p11->data_in)) {
-      fifo_enq(&p11->data_in, (Message){ .tag=MSG_END });
+    } else if (put0 == NUM_TEST_VALUES1 && !sent_end0 && !fifo_full(&p11->ports.data_in)) {
+      fifo_enq(&p11->ports.data_in, msg_end());
       sent_end0 = 1;
       printf("[TESTBENCH] Cycle %d: Sent %d values\n", cyc, put0);
     }
-    if (put1 < NUM_TEST_VALUES2 && !fifo_full(&p21->data_in)) {
+    if (put1 < NUM_TEST_VALUES2 && !fifo_full(&p21->ports.data_in)) {
       TaggedTile tv = testValues(put1, NUM_TEST_VALUES2);
-      fifo_enq(&p21->data_in, (Message){ .tag=MSG_DATA, .data={ tv.t, tv.st }});
+      fifo_enq(&p21->ports.data_in, msg_data(tv.t, tv.st));
       put1++;
-    } else if (put1 == NUM_TEST_VALUES2 && !sent_end1 && !fifo_full(&p21->data_in)) {
-      fifo_enq(&p21->data_in, (Message){ .tag=MSG_END });
+    } else if (put1 == NUM_TEST_VALUES2 && !sent_end1 && !fifo_full(&p21->ports.data_in)) {
+      fifo_enq(&p21->ports.data_in, msg_end());
       sent_end1 = 1;
       printf("[TESTBENCH] Cycle %d: Sent %d values\n", cyc, put1);
     }
@@ -130,11 +131,11 @@ int main(void) {
   for (int y = 0; y < NUM_PMUS; y++) {
       for (int x = 0; x < NUM_PMUS; x++) {
           PMU *pmu = grid_get(grid, x, y);
-          if (pmu->have_next_free) {
-            if (coords_eq(&pmu->next_free.coords, &pmu->coords)) {
-                pmu->space.free_set(pmu->space.ctx, pmu->next_free.set);
+          if (PMU_GET(pmu, have_next_free)) {
+            if (coords_eq(&PMU_GET(pmu, next_free).coords, &pmu->coords)) {
+                pmu->space.free_set(pmu->space.ctx, PMU_GET(pmu, next_free.set));
             }
-            pmu->have_next_free = false;
+            // PMU_SET(pmu, have_next_free, false);
           }
 
           printf("PMU[%d,%d]:\n", x, y);
@@ -143,7 +144,7 @@ int main(void) {
           int used_sets = 0, total_sets = SETS;
 
           for (int s = 0; s < SETS; s++) {
-              if (!pmu->set_free[s]) { // Set is allocated
+              if (!pmu->mems.set_free[s]) { // Set is allocated
                   used_sets++;
                   printf("  Set %d: USED", s);
                   printf("\n");

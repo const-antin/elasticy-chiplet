@@ -41,12 +41,13 @@ typedef struct {
 typedef enum { MR_FromReq, MR_FromLoadSelf, MR_FromLoadServe } MRKind;
 
 typedef struct {
+    bool taken;
     MRKind kind;
     StorageAddr loc;
     bool deallocate;          // for FromReq / FromLoad*
     StopToken st;             // only for FromLoadSelf (to compute out_rank on last)
     int direction;          // only for FromReq (which neighbor requested)
-} MemReadReq;
+} MemReadPort;
 
 typedef struct {
   MsgTag tag;
@@ -57,7 +58,7 @@ typedef struct {
     StorageAddr loc;                                       // MSG_RSP_SPACE_YES / MSG_DEALLOC
     DataWithNext dw;                                       // MSG_STORE / MSG_LOAD (payload)
     struct { StorageAddr prev, next; } upd;                // MSG_UPD_NEXT
-    MemReadReq mem_read;                                   // MSG_MEM_READ
+    MemReadPort mem_read;                                   // MSG_MEM_READ
   };
 } Message;
 

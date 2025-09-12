@@ -15,11 +15,11 @@ Grid* grid_create(void) {
   for (int x = 0; x < NUM_PMUS; ++x) {
     for (int y = 0; y < NUM_PMUS; ++y) {
         PMU *p = &grid->g[x][y];
-        pmu_init(p, (Coords){.x = x, .y = y}, (StopToken){1}, make_rr_policy(), make_space_first_free(p->set_free, SETS));
-        p->has_nb[N] = (y > 0);
-        p->has_nb[S] = (y + 1 < NUM_PMUS);
-        p->has_nb[W] = (x > 0);
-        p->has_nb[E] = (x + 1 < NUM_PMUS);
+        pmu_init(p, (Coords){.x = x, .y = y}, (StopToken){1}, make_rr_policy(), make_space_first_free(p->mems.set_free, SETS));
+        p->mems.has_nb[N] = (y > 0);
+        p->mems.has_nb[S] = (y + 1 < NUM_PMUS);
+        p->mems.has_nb[W] = (x > 0);
+        p->mems.has_nb[E] = (x + 1 < NUM_PMUS);
     }
   }
   return grid;

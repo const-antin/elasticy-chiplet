@@ -40,25 +40,24 @@ static TaggedTile testValues(unsigned i) {
 
 static void handle_token(PMU* p) {
   Message m;
-  if (!fifo_peek(&p->token_out, &m)) return;
+  if (!fifo_peek(&p->ports.token_out, &m)) return;
   if (m.tag == MSG_TOKEN) {
-    fifo_deq(&p->token_out, &m);
+    fifo_deq(&p->ports.token_out, &m);
     printf("[TESTBENCH] Got token %u %d %u\n", m.tk.id, (int)m.tk.deallocate, ST_VAL(m.tk.st));
     // Echo back with deallocate = false, keep same stop token
-    fifo_enq(&p->token_in, (Message){ .tag=MSG_TOKEN,
-                                      .tk={ .id=m.tk.id, .deallocate=false, .st=m.tk.st }});
+    fifo_enq(&p->ports.token_in, msg_token(m.tk.id, false, m.tk.st));
   } else if (m.tag == MSG_END) {
-    fifo_deq(&p->token_out, &m);
+    fifo_deq(&p->ports.token_out, &m);
     printf("[TESTBENCH] End token received in token out\n");
-    fifo_enq(&p->token_in, (Message){ .tag=MSG_END });
+    fifo_enq(&p->ports.token_in, msg_end());
   }
 }
 
 static int handle_data_and_check(PMU* p, unsigned* valIdx) {
   Message v;
-  if (!fifo_peek(&p->data_out, &v)) return 0;
+  if (!fifo_peek(&p->ports.data_out, &v)) return 0;
   if (v.tag == MSG_DATA) {
-    fifo_deq(&p->data_out, &v);
+    fifo_deq(&p->ports.data_out, &v);
     TaggedTile exp = testValues(*valIdx);
     (*valIdx)++;
     if (tile_eq(&v.data.t, &exp.t) && stoptoken_eq(&v.data.st, &exp.st))
@@ -66,7 +65,7 @@ static int handle_data_and_check(PMU* p, unsigned* valIdx) {
     else
       printf("[TESTBENCH] FAILED: Expected st=%u, Got st=%u\n", ST_VAL(exp.st), ST_VAL(v.data.st));
   } else if (v.tag == MSG_END) {
-    fifo_deq(&p->data_out, &v);
+    fifo_deq(&p->ports.data_out, &v);
     printf("[TESTBENCH] End token received\n");
     return 2; // done
   }
@@ -86,13 +85,14 @@ int main(void) {
 
   printf("[TESTBENCH] Starting test, sending %d values\n", NUM_TEST_VALUES);
   for (int cyc = 0; cyc < 50000; ++cyc) {
+    fifo_epoch = (uint32_t)cyc;
     // Drive inputs: NUM_TEST_VALUES data then an End token
-    if (putIdx < NUM_TEST_VALUES && !fifo_full(&p11->data_in)) {
+    if (putIdx < NUM_TEST_VALUES && !fifo_full(&p11->ports.data_in)) {
       TaggedTile tv = testValues(putIdx);
-      fifo_enq(&p11->data_in, (Message){ .tag=MSG_DATA, .data={ tv.t, tv.st }});
+      fifo_enq(&p11->ports.data_in, msg_data(tv.t, tv.st));
       putIdx++;
-    } else if (putIdx == NUM_TEST_VALUES && !sent_end && !fifo_full(&p11->data_in)) {
-      fifo_enq(&p11->data_in, (Message){ .tag=MSG_END });
+    } else if (putIdx == NUM_TEST_VALUES && !sent_end && !fifo_full(&p11->ports.data_in)) {
+      fifo_enq(&p11->ports.data_in, msg_end());
       sent_end = 1;
       printf("[TESTBENCH] Cycle %d: Sent %d values\n", cyc, putIdx);
     }
