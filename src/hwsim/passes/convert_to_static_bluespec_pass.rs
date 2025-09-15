@@ -222,19 +222,26 @@ impl ConvertToStaticBluespecPass {
             instantiations.push_str(format!("    FIFO#(ChannelMessage) fifo_{} <- mkFIFO;\n", channel_id).as_str());
         }
 
+        let external_inputs: HashSet<_> = inputs.iter().collect::<HashSet<_>>().difference(&outputs.iter().collect::<HashSet<_>>()).cloned().collect();
+        let external_outputs: HashSet<_> = outputs.iter().collect::<HashSet<_>>().difference(&inputs.iter().collect::<HashSet<_>>()).cloned().collect();
+
         let input_ports = inputs.iter().map(|channel| {
             let channel_id = self.channel_map.get(channel).unwrap();
-            instantiations.push_str(format!("    Empty receiver_{channel_id} <- mkReceiveFromPipe(toPut(fifo_{channel_id}), {channel_id});\n").as_str());
+            if external_inputs.contains(channel) {
+                instantiations.push_str(format!("    Initializable receiver_{channel_id} <- mkReceiveFromPipe(toPut(fifo_{channel_id}), {channel_id});\n").as_str());
+            }
             format!("fifoToGetS(fifo_{})", channel_id)
         }).collect::<Vec<_>>();
 
         let output_ports = outputs.iter().map(|channel| {
             let channel_id = self.channel_map.get(channel).unwrap();
-            instantiations.push_str(format!("    Empty sender_{channel_id} <- mkSendIntoPipe(toGet(fifo_{channel_id}), {channel_id});\n").as_str());
+            if external_outputs.contains(channel) {
+                instantiations.push_str(format!("    Initializable sender_{channel_id} <- mkSendIntoPipe(toGet(fifo_{channel_id}), {channel_id});\n").as_str());
+            }
             format!("toPut(fifo_{})", channel_id)
         }).collect::<Vec<_>>();
 
-        let init_receivers = inputs
+        let init_receivers = external_inputs
             .iter()
             .map(|channel| {
                 let channel_id = self.channel_map.get(channel).unwrap();
@@ -243,7 +250,7 @@ impl ConvertToStaticBluespecPass {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let init_senders = outputs
+        let init_senders = external_outputs
             .iter()
             .map(|channel| {
                 let channel_id = self.channel_map.get(channel).unwrap();
@@ -252,7 +259,7 @@ impl ConvertToStaticBluespecPass {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let init_code = format!("    rule init;\n{init_receivers}\n{init_senders}\n    endrule\n");
+        let init_code = format!("    rule init;\n{init_senders}\n{init_receivers}\n    endrule\n");
 
         self.bluespec_code.push_str(&instantiations);
 
