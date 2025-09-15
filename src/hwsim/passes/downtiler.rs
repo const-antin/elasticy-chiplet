@@ -42,7 +42,12 @@ impl<'a> Downtiler<'a> {
         new_dim
     }
 
-    fn get_shape_of_input(&self, channel_id: ChannelID) -> Option<Vec<usize>> {
+    fn get_original_shape_of_input(&self, channel_id: ChannelID) -> Option<[usize; 2]> {
+        let node = self.nodes.iter().find(|n| n.get_outputs().contains(&channel_id)).unwrap();
+        node.get_tile_size()
+    }
+
+    fn get_scaled_shape_of_input(&self, channel_id: ChannelID) -> Option<Vec<usize>> {
         let node = self.nodes.iter().find(|n| n.get_outputs().contains(&channel_id)).unwrap();
         node.get_tile_size().map(|s| self.scale_shape(&s))
     }
@@ -101,10 +106,36 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::Silu(_)
             | Operation::Identity(_)
             | Operation::Modulo(_, _) => {
-                let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+                // If both tile sizes are the same, we can just scale it for scalar operations. 
+                // If one input is a scalar, we have to repeat by x_scaling_factor * y_scaling_factor
+                let (scalar_inputs, tiled_inputs): (Vec<_>, Vec<_>) = node.get_inputs().into_iter().partition(|input| self.get_original_shape_of_input(*input) == Some([1, 1]));
+                let first_tiled = tiled_inputs.first();
+                if let Some(first) = first_tiled {
+                    let first_shape = self.get_original_shape_of_input(*first);
+                    assert!(tiled_inputs.iter().all(|x| self.get_original_shape_of_input(*x) == first_shape), "Shape of all tiled inputs has to be equal for Map with Operator {:?}, but got shapes {:?}", node.func.operations[0], node.inputs.iter().map(|i| self.get_original_shape_of_input(*i)).collect::<Vec<_>>());
+                }
+                let old_dim = node.get_tile_size().unwrap();
+                let new_dim = self.scale_shape(&old_dim);
+
+                let repeat_factor: usize = new_dim[0..new_dim.len()-2].iter().product();
+
                 let mut my_map = node.clone();
                 my_map.tile_size = Some(Downtiler::crop_shape(&new_dim));
-                return Box::new(vec![Box::new(my_map) as Box<dyn Node>])
+
+
+                let mut new_nodes: Vec<Box<dyn Node>> = vec![];
+                if repeat_factor > 1 {
+                    for i in 0..node.inputs.len() {
+                        if scalar_inputs.contains(&node.inputs[i]) {
+                            let internal = ChannelID::new();
+                            my_map.inputs[i] = internal;
+                            new_nodes.push(Box::new(nodes::RepeatStatic::new_with_tile_size(node.inputs[i],repeat_factor, internal, [1, 1])));
+                        }
+                    }
+                }
+                
+                new_nodes.push(Box::new(my_map));
+                return Box::new(new_nodes)
             },
             Operation::Matmul(_base_op, _base_op1) => panic!("Cannot tile a matmul without transposing things"),
             Operation::MatmulT(_base_op, _base_op1) => {
@@ -112,8 +143,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
                 // println!("New dim: {new_dim:?}");
 
-                let a_shape = self.get_shape_of_input(node.inputs[0]).unwrap();
-                let b_shape = self.get_shape_of_input(node.inputs[1]).unwrap();
+                let a_shape = self.get_scaled_shape_of_input(node.inputs[0]).unwrap();
+                let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
                 println!("A shape: {a_shape:?}, B shape: {b_shape:?}");
 
                 let a_in = node.inputs[0];
@@ -195,7 +226,22 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
         let feedback_loop = ChannelID::new();
         let intermediate = ChannelID::new();
-        let accumulator = nodes::AccumBigTile::new_with_tile_size(node.inputs[0], feedback_loop, intermediate, node.output, node.fold.clone(), node.rank + 2, Downtiler::crop_shape(&new_dim));
+
+        let reshape_first_then_flatten = match &node.fold.operations[0].0 {
+            Operation::RetileRow(base_op) | Operation::RetileCol(base_op) => {true},
+            _ => {false}
+        };
+
+        let reshape_inter = ChannelID::new();
+        let reshape = nodes::Reshape::new_with_tile_size(node.inputs[0], reshape_inter, vec![2], vec![8], Some(Scalar::I32(0)), Downtiler::crop_shape(&new_dim));
+        let flatten_inter = ChannelID::new();
+        let flatten = nodes::Flatten::new_with_tile_size(flatten_inter, node.output, vec![2], Downtiler::crop_shape(&new_dim));
+
+        let accumulator = nodes::AccumBigTile::new_with_tile_size(
+            if !reshape_first_then_flatten {node.inputs[0]} else {reshape_inter}, 
+            feedback_loop, 
+            intermediate, 
+            if !reshape_first_then_flatten {node.output} else {flatten_inter}, node.fold.clone(), node.rank + 2, Downtiler::crop_shape(&new_dim));
 
         let bufferize_loop = ChannelID::new();
         let partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
@@ -211,10 +257,19 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             [new_dim[new_dim.len() - 2] * new_dim[new_dim.len() - 1], self.hardware_tile_size],
         );
 
-        Box::new(vec![
-            Box::new(accumulator) as Box<dyn Node>,
-            Box::new(partial_sum) as Box<dyn Node>,
-        ])
+        if reshape_first_then_flatten {
+            Box::new(vec![
+                Box::new(partial_sum) as Box<dyn Node>,
+                Box::new(accumulator) as Box<dyn Node>,
+                Box::new(reshape) as Box<dyn Node>,
+                Box::new(flatten) as Box<dyn Node>,
+            ])
+        } else {
+            Box::new(vec![
+                Box::new(accumulator) as Box<dyn Node>,
+                Box::new(partial_sum) as Box<dyn Node>,
+            ])
+        }
     }
     
     fn visit_promote(&mut self, node: &nodes::Promote) -> Box<dyn std::any::Any> {
