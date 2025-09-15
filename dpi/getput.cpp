@@ -6,9 +6,11 @@
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <string.h>
+#include <poll.h>
 #include <unordered_map>
 #include <string>
 #include <iostream>
+#include <sys/uio.h>
 
 static std::unordered_map<int, int> pipe_fd = std::unordered_map<int, int>();
 static std::unordered_map<int, int> initialized = std::unordered_map<int, int>();
@@ -20,9 +22,12 @@ unsigned char pipe_send_idle(uint32_t id);
 
 int wait_for_pipe(const char* pipe_name) {
     struct stat st;
+    
+    printf("Waiting for creation of pipe %s", pipe_name);
     while (stat(pipe_name, &st) != 0) {
-        printf("Waiting for creation of pipe %s", pipe_name);
+        
     }
+    printf("Created pipe %s", pipe_name);
 
     // Verify it's actually a FIFO
     if (stat(pipe_name, &st) == 0) {
@@ -83,7 +88,7 @@ int init_write(uint32_t id) {
     }
 
     printf("Opening pipe %s for read/write (writer)\n", pipe_name);
-    pipe_fd[id] = open(pipe_name, O_RDWR);  // Won't block, allows immediate writing
+    pipe_fd[id] = open(pipe_name, O_RDWR | O_NONBLOCK);  // Won't block, allows immediate writing
 
     if (pipe_fd[id] == -1) {
         perror("Failed to open pipe");
@@ -150,10 +155,10 @@ ssize_t read_full(int fd, void *buf, size_t count) {
     return count; // Successfully read all requested bytes
 }
 
-uint32_t next_element_is_data(uint32_t id) {
-    printf("Running next_element_is_data for %d\n", id);
+int32_t next_element_is_data(uint32_t id) {
+    // printf("Running next_element_is_data for %d\n", id);
     if (!initialized[id]) return 0;
-    uint32_t answer = 0;
+    int32_t answer = 0;
 
     if (pipe_fd[id] != -1) {
         ssize_t bytes_read = read_full(pipe_fd[id], &answer, sizeof(answer));
@@ -177,12 +182,12 @@ uint32_t next_element_is_data(uint32_t id) {
 }
 
 void pipe_get(uint64_t* data, uint32_t id, uint32_t size_in_bits) {
-    printf("Running pipe_get for %d\n", id);
+    // printf("Running pipe_get for %d which has fd %d\n", id, pipe_fd[id]);
     if (pipe_fd[id] != -1) {
-        ssize_t bytes_read = read(pipe_fd[id], data, (size_in_bits + 7) / 8);
+        ssize_t bytes_read = read_full(pipe_fd[id], data, (size_in_bits + 7) / 8);
         if (bytes_read == (size_in_bits + 7) / 8) {
             // printf("Read from pipe %d: 0x%llx\n", id, (unsigned long long)*data);
-            printf("Successully read pipe_get");
+            // printf("Successully read pipe_get");
             return;
         }
     }
@@ -194,42 +199,75 @@ void pipe_get(uint64_t* data, uint32_t id, uint32_t size_in_bits) {
 
 /// Sender has to invoke either pipe_put or pipe_send_idle each cycle.
 unsigned char pipe_send_idle(uint32_t id) {
-    printf("Running pipe_send_idle for %d\n", id);
+    // printf("Running pipe_send_idle for %d\n", id);
     uint32_t prefix = 0;
 
     if (pipe_fd[id] != -1) {
-        ssize_t bytes_written = write(pipe_fd[id], &prefix, sizeof(prefix));
-        if (bytes_written == sizeof(prefix)) {
+        ssize_t total_written = 0;
+        const char *data_ptr = (const char *)&prefix;
+        size_t data_size = sizeof(prefix);
+
+        while (total_written < data_size) {
+            ssize_t bytes_written = write(pipe_fd[id], data_ptr + total_written, data_size - total_written);
+            if (bytes_written > 0) {
+                total_written += bytes_written;
+            } else if (bytes_written == -1 && errno != EINTR) {
+                perror("write failed");
+                break;  // stop on unrecoverable error
+            }
+            // optional: small sleep to avoid busy waiting
+            // usleep(1000);
+        }
+
+        if (total_written == data_size) {
             // printf("Wrote idle to pipe %d\n", id);
             return 1;
         } else {
-            printf("Did not write all idle data to pipe %d. Bytes written: %zd\n", id, bytes_written);
+            printf("Did not write all idle data to pipe %d. Bytes written: %zd\n", id, total_written);
         }
     }
  
     return 0;
 }
 
-unsigned char pipe_put(uint64_t* data, uint32_t id, uint32_t size_in_bits) {
-    printf("Running pipe_put for %d\n", id);
-    uint32_t prefix = 1;
+unsigned char pipe_put(const void* data, uint32_t id, uint32_t size_in_bits) {
+    if (pipe_fd[id] == -1) return 2; // pipe not open
 
-    if (pipe_fd[id] != -1) {
-        ssize_t prefix_bytes_written = write(pipe_fd[id], &prefix, sizeof(prefix));
-        if (prefix_bytes_written != sizeof(prefix)) {
-            printf("Couldn't write prefix into pipeline.\n");
-            return 0;
-        }
-        ssize_t bytes_written = write(pipe_fd[id], data, (size_in_bits + 7) / 8);
-        if (bytes_written == (size_in_bits + 7) / 8) {
-            // printf("Wrote to pipe %d: 0x%llx\n", id, (unsigned long long)*data);
-            return 1;
+    uint32_t prefix = 1;
+    size_t data_size = (size_in_bits + 7) / 8;
+    size_t total_size = sizeof(prefix) + data_size;
+
+    void *buffer = malloc(total_size);
+    if (!buffer) return 0; // allocation failed
+
+    memcpy(buffer, &prefix, sizeof(prefix));
+    memcpy(buffer + sizeof(prefix), data, data_size);
+
+    // wait up to 50 µs for pipe to become writable
+    struct pollfd pfd = { .fd = pipe_fd[id], .events = POLLOUT };
+    struct timespec ts = { .tv_sec = 0, .tv_nsec = 50 * 1000 }; // 50 us
+
+    int ret = ppoll(&pfd, 1, &ts, NULL);
+    if (ret > 0 && (pfd.revents & POLLOUT)) {
+        ssize_t n = write(pipe_fd[id], buffer, total_size);
+        free(buffer);
+
+        if (n == (ssize_t)total_size) {
+            return 1;              // success
+        } else if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return 2; // capacity/full
         } else {
-            printf("Did not write all data to pipe %d. Bytes written: %zd\n", id, bytes_written);
+            perror("pipe_put write failed");
+            return 0; // other write error / short write
         }
+    } else if (ret == 0) {
+        free(buffer);
+        return 2; // timeout → treat as full
+    } else {
+        perror("ppoll failed");
+        free(buffer);
+        return 0; // ppoll error
     }
- 
-    return 0;
 }
 
 } // extern "C"
