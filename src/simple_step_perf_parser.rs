@@ -299,7 +299,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     ChannelID::new(), // Dummy input (load doesn't have input)
                     vec![output_channel],
                     [load.tile_row as usize, load.tile_col as usize], // TODO: Could be wrong way around.
-                    load.tensor_shape_tiled.iter().rev().map(|&dim| dim as usize).collect::<Vec<_>>(),
+                    load.tensor_shape_tiled.iter().map(|&dim| dim as usize).collect::<Vec<_>>(),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::OffChipStore(store)) => {
