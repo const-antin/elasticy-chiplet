@@ -136,7 +136,7 @@ def linear_dyn_batch_static_tile(
         # Set input node: When the input is a placeholder, input node is empty
 
         # Set output stream
-        sub_g.set_output_streams([accum])
+        sub_g.set_output_streams((accum,))
 
         # Add to Step Graph
         step_graph.merge_graph(aten_op=node.name, subgraph=sub_g)
