@@ -7,7 +7,7 @@ import StmtFSM::*;
 import Types::*;
 import SpecialFIFOs::*;
 
-typedef 164 PIPE_DATA_WIDTH; // TODO: Make this sizeof(channelmessage)
+typedef 548 PIPE_DATA_WIDTH;
 
 import "BDPI" function ActionValue#(Int#(32)) init_write(UInt#(32) id);
 import "BDPI" function ActionValue#(Int#(32)) init_read(UInt#(32) id);
@@ -22,6 +22,8 @@ endinterface
 
 module mkSendIntoPipe#(Get#(ChannelMessage) get, UInt#(32) pipe_id) (Initializable);
    Reg#(Bool) init_done <- mkReg(False);
+   Reg#(Maybe#(ChannelMessage)) queue <- mkReg(tagged Invalid);
+   Wire#(ChannelMessage) next <- mkWire;
 
    Reg#(UInt#(64)) cc <- mkReg(0);
 
@@ -29,23 +31,50 @@ module mkSendIntoPipe#(Get#(ChannelMessage) get, UInt#(32) pipe_id) (Initializab
       cc <= cc + 1;
    endrule
 
-   (* preempts = "writeToPipe, writeBubble" *)
-   rule writeToPipe if (init_done);
-      let data <- get.get();
-      // Convert 512-bit to 64-bit (you may need multiple writes)
-      Bit#(PIPE_DATA_WIDTH) truncData = truncate(pack(data));
-      let success <- pipe_put(truncData, pipe_id, fromInteger(valueOf(PIPE_DATA_WIDTH)));
-      $display("Put into pipe %d at %l", pipe_id, cc);
-      if (success != 1) begin
-         $display("Warning: pipe_put failed");
-      end
+   rule pq;
+      if (queue matches tagged Valid .v) begin 
+         next <= v;
+      end else begin 
+         let n <- get.get();
+         next <= n;
+      end 
    endrule
 
+   (* preempts = "writeToPipe, writeBubble" *)
+   rule writeToPipe if (init_done);
+      // $display("Write to pipe %d called at %ld", pipe_id, cc);
+      let data = next;
+      Bit#(PIPE_DATA_WIDTH) truncData = truncate(pack(data));
+      let success <- pipe_put(truncData, pipe_id, fromInteger(valueOf(PIPE_DATA_WIDTH)));
+      if (success == 1) begin 
+         // $display("Put into pipe %d at %d, data: ", pipe_id, cc, fshow(data));
+         queue <= tagged Invalid;
+      end 
+      if (success == 2) begin 
+         // $display("Pipe_put failed this time. Trying again next cycle.");
+         queue <= tagged Valid next;
+      end 
+      if (success == 0) begin
+         $display("Pipe_put failed with unknown error.");
+         $finish(-1);
+      end 
+   endrule
+
+   (* preempts = "(writeToPipe, writeBubble), nothing" *)
    rule writeBubble if (init_done);
+      // $display("Write bubble %d called at %d", pipe_id, cc);
       let res <- pipe_send_idle(pipe_id);
+      if (res == 0) begin 
+         $display("Error in write_bubble.");
+      end 
+   endrule
+
+   rule nothing;
+      // $display("Sender %d is doing nothing at %d, and init_done is ", pipe_id, cc, init_done);
    endrule
 
    method Action init() if (!init_done);
+      $display("Init called at ", cc);
       let init_ret <- init_write(pipe_id);
       init_done <= True;
    endmethod 
@@ -53,36 +82,29 @@ endmodule
 
 module mkReceiveFromPipe#(Put#(ChannelMessage) put, UInt#(32) pipe_id) (Initializable);
    Reg#(Bool) init_done <- mkReg(False);
-   Wire#(Bool) is_next_element_data <- mkWire;
-
    Reg#(UInt#(64)) cc <- mkReg(0);
 
    rule ccplus;
       cc <= cc + 1;
    endrule
 
-   rule is_next_element_data_rule;
-      $display("Running next_element_is_data at ", cc);
-      Int#(32) ned <- next_element_is_data(pipe_id);
-      let bool = ned == 1;
-      if (bool) begin 
-         is_next_element_data <= True;
-      end 
-   endrule
-
    // Rule to read from pipe when data is available
-   rule readFromPipe if (init_done &&& is_next_element_data);
-      let data <- pipe_get(pipe_id, fromInteger(valueOf(PIPE_DATA_WIDTH)));
-      // Convert 64-bit to 512-bit (you may need multiple reads)
-      Bit#(PIPE_DATA_WIDTH) fullData = data;
-      $display("Got from pipe %d at %l", pipe_id, cc);
-      put.put(unpack(fullData));
+   rule readFromPipe if (init_done);
+      let ned <- next_element_is_data(pipe_id);
+      if (ned == 1) begin 
+         let data <- pipe_get(pipe_id, fromInteger(valueOf(PIPE_DATA_WIDTH)));
+         // Convert 64-bit to 512-bit (you may need multiple reads)
+         Bit#(PIPE_DATA_WIDTH) fullData = data;
+         ChannelMessage data_ = unpack(fullData);
+         // $display("Got from pipe %d at %l, data: ", pipe_id, cc, fshow(data_));
+         put.put(data_);
+      end 
    endrule
 
    method Action init() if (!init_done);
       let init_ret <- init_read(pipe_id);
       init_done <= True;
-      $display("init done!");
+      // $display("init done!");
    endmethod 
 endmodule
 

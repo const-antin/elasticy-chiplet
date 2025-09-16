@@ -4,9 +4,9 @@ import Parameters::*;
 import Vector::*;
 
 typedef UInt#(32) StopToken;
-typedef UInt#(32) Scalar;
+typedef UInt#(2) Scalar;
 
-typedef 2 TILE_SIZE;
+typedef 16 TILE_SIZE;
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Selector;
@@ -71,7 +71,7 @@ function Tile matmul_t_tile(Tile a, Tile b);
 endfunction
 */
 
-typedef TMul#(TMul#(TILE_SIZE, TILE_SIZE), 32) TileBits;
+typedef TMul#(TMul#(TILE_SIZE, TILE_SIZE), 2) TileBits;
 import "BDPI" function Bit#(TileBits) matmul_t_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
 import "BDPI" function Bit#(TileBits) add_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
 import "BDPI" function Bit#(TileBits) sub_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);

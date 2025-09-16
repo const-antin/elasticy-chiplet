@@ -1,3 +1,4 @@
 build_b_sim/
 dpi/*.o
 ramulator2/libramulator.dylib
+logs/*.log
