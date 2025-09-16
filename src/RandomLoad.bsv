@@ -88,9 +88,9 @@ module mkDynamicRandomLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(1, GetS
         state <= Tag_DLS_Waiting;
     endrule
 
-    rule peek_load;
-        $display("Dynamic load peek: %s", fshow(input_fifo.first));
-    endrule
+    // rule peek_load;
+    //     $display("Dynamic load peek: %s", fshow(input_fifo.first));
+    // endrule
 
     rule kickoff if (state matches tagged Tag_DLS_Waiting);
         print_debug(cc, "mkDynamicRandomLoad", id);

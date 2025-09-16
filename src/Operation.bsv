@@ -170,7 +170,7 @@ module mkFlatten#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)
             
             StopToken out_st;
             if (st == rank) begin
-                out_st = 0;
+                out_st = st - 1;
             end else if (st > rank) begin
                 out_st = st - 1;
             end else begin
@@ -220,27 +220,37 @@ module mkBinaryMap#(UInt#(32) id, function Tile func (Tile tile, Tile tile2), Ve
         cc <= cc + 1;
     endrule
 
-    rule do_map;
+    (* preempts = "(do_map, pass_end), error" *)
+    rule do_map if (input_fifo1.first matches tagged Tag_Data .current_1 &&& input_fifo2.first matches tagged Tag_Data .current_2);
         print_debug(cc, "mkBinaryMap", id);
-
-        let cur_1 = input_fifo1.first;
-        let cur_2 = input_fifo2.first;
 
         input_fifo1.deq;
         input_fifo2.deq;
 
-        if (cur_1 matches tagged Tag_Data .current_1 &&& cur_2 matches tagged Tag_Data .current_2) begin
-            let out = func(tpl_1(current_1).Tag_Tile, tpl_1(current_2).Tag_Tile);
-            $display("ST1: %d, ST2: %d, count: %d, id: %d", tpl_2(current_1), tpl_2(current_2), count, id);
-            if (tpl_2(current_2) != tpl_2(current_1)) begin
-                $error("id: %d, Stop tokens are not the same at cycle %d, left: %d, right: %d", id, count, tpl_2(current_1), tpl_2(current_2));
-                $finish;
-                // $finish;
-            end
-            // dynamicAssert(tpl_2(current_2) == tpl_2(current_1), "Stop tokens must be the same");
-            enq(output_fifo[0], tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current_1)), "mkBinaryMap", id, cc, 0);
-            count <= count + 1;
+        let out = func(tpl_1(current_1).Tag_Tile, tpl_1(current_2).Tag_Tile);
+        $display("ST1: %d, ST2: %d, count: %d, id: %d", tpl_2(current_1), tpl_2(current_2), count, id);
+        if (tpl_2(current_2) != tpl_2(current_1)) begin
+            $error("id: %d, Stop tokens are not the same at cycle %d, left: %d, right: %d", id, count, tpl_2(current_1), tpl_2(current_2));
+            $finish;
+            // $finish;
         end
+        // dynamicAssert(tpl_2(current_2) == tpl_2(current_1), "Stop tokens must be the same");
+        enq(output_fifo[0], tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current_1)), "mkBinaryMap", id, cc, 0);
+        count <= count + 1;
+    endrule
+
+    rule pass_end if (input_fifo1.first matches tagged Tag_EndToken &&& input_fifo2.first matches tagged Tag_EndToken);
+        input_fifo1.deq;
+        input_fifo2.deq;
+        enq(output_fifo[0], tagged Tag_EndToken, "mkBinaryMap End", id, cc, 0);
+    endrule 
+
+    rule error;
+        input_fifo1.deq;
+        input_fifo2.deq;
+        enq(output_fifo[0], tagged Tag_EndToken, "mkBinaryMap Error", id, cc, 0);
+        $display("Error in Map: Invalid combination of inputs. Left: %s, Right: %s", fshow(input_fifo1.first), fshow(input_fifo2.first));
+        $finish(-1);
     endrule
 
 endmodule
@@ -488,12 +498,15 @@ module mkSelectGen#(UInt#(32) id, parameter String name, Vector#(1, GetS#(Channe
 
 endmodule 
 
-
-module mkReshape#(UInt#(32) id, StopToken rank, Int#(32) chunk_size, Maybe#(Scalar) pad_value, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+// Reshape of Rank 3 with tile-size padding
+module mkTiledReshape#(UInt#(32) id, Int#(32) chunk_size, Int#(32) num_cols, Int#(32) num_rows, Maybe#(Scalar) pad_value, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
     Put#(ChannelMessage) output_fifo = output_fifos[0];
 
     Reg#(Int#(32)) count_this_rank <- mkReg(0);
+    Reg#(Int#(32)) row_this_rank <- mkReg(0);
+    Reg#(Int#(32)) col_this_rank <- mkReg(0);
+    Reg#(Bool) started_padding <- mkReg(False);
 
     Reg#(UInt#(64)) cc <- mkReg(0);
 
@@ -502,39 +515,84 @@ module mkReshape#(UInt#(32) id, StopToken rank, Int#(32) chunk_size, Maybe#(Scal
     endrule
 
     rule reshape if (input_fifo.first matches tagged Tag_Data .current);
+        $display("Reshape: input: %s", fshow(current));
+        $display("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank);
+
+        let col = col_this_rank;
+        let row = row_this_rank;
+        let count = count_this_rank;
+        
         print_debug(cc, "mkReshape", id);
 
         let st = tpl_2(current);
+
+        if (st == 0) begin 
+            col_this_rank <= col_this_rank + 1;
+            if (col + 1 >= num_cols) begin 
+                $display("Col overflow");
+                $finish(-1);
+            end 
+        end else if (st == 1) begin
+            col_this_rank <= col_this_rank + 1;
+            row_this_rank <= row_this_rank + 1;
+            if (col != num_cols) begin 
+                $display("Reshape: Error: Tokens until rank 1 did not shape a tile.");
+                $finish(-1);
+            end
+            if ((row + 1) >= num_rows) begin 
+                $display("Reshape: Row overflow");
+                $finish(-1);
+            end 
+        end 
         
-        if (st < rank) begin
+        if (st < 2) begin 
             input_fifo.deq();
             enq(output_fifo, input_fifo.first, "mkReshape", id, cc, 0);
-        end else if (st == rank) begin
+        end else if (st == 2) begin 
             input_fifo.deq();
-            let new_count = count_this_rank + 1;
-            if (new_count == chunk_size) begin
-                st = st + 1;
-                count_this_rank <= 0;
-                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(current), st), "mkReshape", id, cc, 0);
-            end else begin
-                count_this_rank <= new_count;
-                enq(output_fifo, input_fifo.first, "mkReshape", id, cc, 0);
-            end 
-        end else if (st > rank) begin
-            let new_count = count_this_rank + 1;
-            if (new_count == chunk_size) begin
-                input_fifo.deq();
-                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(current), st + 1), "mkReshape", id, cc, 0);
-                count_this_rank <= 0;
-            end else begin
-                if (pad_value matches tagged Valid .pad) begin
-                    $display("Padding because index is ", new_count, " < ", chunk_size);
-                    enq(output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile scalar_to_tile(pad), 0), "mkReshape", id, cc, 0);
-                    count_this_rank <= new_count;
-                end else begin
-                    $display("Error: Reshape would have to pad values, but no pad value is specified.");
+            if (col + 1 != num_cols || row + 1 != num_rows) begin 
+                $display("invalid st2");
+                $finish(-1);
+            end
+            row_this_rank <= 0;
+            col_this_rank <= 0;
+            enq(output_fifo, input_fifo.first, "mkReshape", id, cc, 0);
+        end else begin
+            let el = input_fifo.first.Tag_Data;
+            if (started_padding) begin 
+                if (pad_value matches tagged Valid .v) begin 
+                    let bv_packed = pack(replicate(pad_value.Valid));
+                    el = tuple2(tagged Tag_Tile bv_packed, 0);
+                end else begin 
+                    $display("Would have to pad, but don't have pad value");
                     $finish(-1);
                 end 
+            end
+            if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
+                col_this_rank <= 0;
+                row_this_rank <= 0;
+                if (count + 1 == chunk_size) begin 
+                    enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), tpl_2(current) + 1), "mkReshape: Completed Padding", id, cc, 0);
+                    count_this_rank <= 0;
+                    started_padding <= False;
+                    input_fifo.deq;
+                end else begin 
+                    enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 2), "mkReshape: Padding", id, cc, 0);
+                    count_this_rank <= count + 1;
+                    started_padding <= True;
+                end 
+            end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
+                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 1), "mkReshape: Pad r1", id, cc, 0);
+                col_this_rank <= col_this_rank + 1;
+                row_this_rank <= row_this_rank + 1;
+                started_padding <= True;
+            end else if (col_this_rank + 1 < num_cols) begin 
+                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 0), "mkReshape: Pad r0", id, cc, 0);
+                col_this_rank <= col_this_rank + 1;
+                started_padding <= True;
+            end else begin 
+                $display("Reshape: Invalid case");
+                $finish(-1);
             end 
         end 
     endrule

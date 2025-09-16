@@ -60,7 +60,7 @@ module mkPMU#(
     endrule
 
     rule endtoken_loop_2 if (token_in.first matches tagged Tag_EndToken &&& !cpp_pmu_get_data_ready(id));
-        enq(data_out, token_in.first, "PMU endtoken_loop_2", id, 0, 0);
+        enq(data_out, token_in.first, "PMU endtoken_loop_2", id, 0, 1);
         token_in.deq;
     endrule
 
@@ -91,7 +91,7 @@ module mkPMU#(
         let st <- cpp_pmu_get_data_st(id);
         let tile_bits <- cpp_pmu_get_data_tile(id);
 
-        enq(data_out, tagged Tag_Data tuple2(tagged Tag_Tile pack(tile_bits), st), "PMU get_data_from_cpp", id, 0, 0);
+        enq(data_out, tagged Tag_Data tuple2(tagged Tag_Tile pack(tile_bits), st), "PMU get_data_from_cpp", id, 0, 1);
     endrule
 endmodule
 

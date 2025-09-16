@@ -86,7 +86,7 @@ endmodule
 module mkStep_3(Empty);
     FIFO#(ChannelMessage) fifo_85 <- mkFIFO;
     Initializable sender_85 <- mkSendIntoPipe(toGet(fifo_85), 85);
-    Empty mod_3 <- mkRandomSelectGen(3, 8 /*TODOFILLOUTTODO*/, nil, cons(toPut(fifo_85), nil));
+    FileSelectGen_IFC#(8) mod_3fgnfgnfgn <- mkFileSelectGen(3, 8, 64, "expert_selection.hex", nil, cons(toPut(fifo_85), nil));
     rule init;
         sender_85.init();
 
@@ -4394,7 +4394,7 @@ endmodule
 module mkStep_134(Empty);
     FIFO#(ChannelMessage) fifo_309 <- mkFIFO;
     Initializable sender_309 <- mkSendIntoPipe(toGet(fifo_309), 309);
-    Empty mod_134 <- mkRandomSelectGen(134, 8 /*TODOFILLOUTTODO*/, nil, cons(toPut(fifo_309), nil));
+    FileSelectGen_IFC#(8) mod_3fgnfgnfgn <- mkFileSelectGen(134, 8, 128, "expert_selection_onehot.hex", nil, cons(toPut(fifo_279), nil));
     rule init;
         sender_309.init();
 
@@ -4668,7 +4668,7 @@ endmodule
 module mkStep_144(Empty);
     FIFO#(ChannelMessage) fifo_154 <- mkFIFO;
     Initializable sender_154 <- mkSendIntoPipe(toGet(fifo_154), 154);
-    Empty mod_144 <- mkRandomSelectGen(144, 8 /*TODOFILLOUTTODO*/, nil, cons(toPut(fifo_154), nil));
+    FileSelectGen_IFC#(8) mod_3fgnfgnfgn <- mkFileSelectGen(144, 8, 64, "expert_selection.hex", nil, cons(toPut(fifo_154), nil));
     rule init;
         sender_154.init();
 
