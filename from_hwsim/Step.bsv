@@ -8,16 +8,32 @@ import Vector::*;
 import FShow::*;
 import Debug::*;
 import Parameters::*;
+import List::*;
 import InstantiateGrid::*;
+import CPMUGrid::*;
+import FIFO::*;
+import GetPut::*;
+import RandomReaders::*;
 
 module mkStep(Empty);
-    Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)) pmus <- mkPMUGrid;
-    let mod_0_inner <- mkTileReader(2048, "gen_bsv/address_reader_0.hex");
-    let mod_0 <- mkDebugOperation(mod_0_inner, "mod_0");
-    let mod_1_inner <- mkTileReader(2048, "gen_bsv/address_reader_1.hex");
-    let mod_1 <- mkDebugOperation(mod_1_inner, "mod_1");
-    let mod_2_inner <- mkTileReader(2048, "gen_bsv/address_reader_2.hex");
-    let mod_2 <- mkDebugOperation(mod_2_inner, "mod_2");
+    // Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)) pmus <- mkPMUGrid;
+    Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)) pmus <- mkCPMUGrid;
+    // let mod_0_inner <- mkTileReader(2048, "gen_bsv/address_reader_0.hex");
+    FIFO#(ChannelMessage) fifo0 <- mkFIFO;
+    FIFO#(ChannelMessage) fifo1 <- mkFIFO;
+    FIFO#(ChannelMessage) fifo2 <- mkFIFO;
+    FIFO#(ChannelMessage) fifo23 <- mkFIFO;
+    Empty mod_0 <- mkRandomOffChipLoad(0, Cons(2048, Nil), nil, cons(toPut(fifo0), nil));
+    Empty mod_1 <- mkRandomOffChipLoad(1, Cons(2048, Nil), nil, cons(toPut(fifo1), nil));
+    Empty mod_2 <- mkRandomOffChipLoad(2, Cons(2048, Nil), nil, cons(toPut(fifo2), nil));
+    Empty mod_23 <- mkRandomOffChipLoad(23, Cons(2048, Nil), nil, cons(toPut(fifo23), nil));
+    // let mod_0 <- mkDebugOperation(mod_0_inner, "mod_0");
+    // let mod_1_inner <- mkTileReader(2048, "gen_bsv/address_reader_1.hex");
+    // let mod_1 <- mkDebugOperation(mod_1_inner, "mod_1");
+    // let mod_2_inner <- mkTileReader(2048, "gen_bsv/address_reader_2.hex");
+    // let mod_2 <- mkDebugOperation(mod_2_inner, "mod_2");
+    // let mod_23_inner <- mkTileReader(2048, "gen_bsv/address_reader_12.hex");
+    // let mod_23 <- mkDebugOperation(mod_23_inner, "mod_23");
     let mod_3_inner <- mkBroadcast2();
     let mod_3 <- mkDebugOperation(mod_3_inner, "mod_3");
     let mod_4_inner <- mkRepeatStatic(1);
@@ -64,8 +80,6 @@ module mkStep(Empty);
     let mod_21 <- mkDebugOperation(mod_21_inner, "mod_21");
     let mod_22_inner <- mkPromote(3);
     let mod_22 <- mkDebugOperation(mod_22_inner, "mod_22");
-    let mod_23_inner <- mkTileReader(2048, "gen_bsv/address_reader_12.hex");
-    let mod_23 <- mkDebugOperation(mod_23_inner, "mod_23");
     let mod_24_inner <- mkRepeatStatic(1);
     let mod_24 <- mkDebugOperation(mod_24_inner, "mod_24");
     // PMU_IFC mod_25_bufferize <- mkPMU(1);
@@ -109,7 +123,8 @@ module mkStep(Empty);
         mod_27.put(1, t);
     endrule
     rule rule_6;
-        let t <- mod_1.get(0);
+        let t = fifo1.first();
+        fifo1.deq();
         mod_7.put(0, t);
     endrule
     rule rule_7;
@@ -121,7 +136,8 @@ module mkStep(Empty);
         mod_10.put(0, t);
     endrule
     rule rule_9;
-        let t <- mod_2.get(0);
+        let t = fifo2.first();
+        fifo2.deq();
         mod_15.put(0, t);
     endrule
     rule rule_10;
@@ -177,7 +193,8 @@ module mkStep(Empty);
         mod_18.put(0, t);
     endrule
     rule rule_23;
-        let t <- mod_0.get(0);
+        let t = fifo0.first();
+        fifo0.deq();
         mod_3.put(0, t);
     endrule
     rule rule_24;
@@ -237,7 +254,8 @@ module mkStep(Empty);
         mod_17.put(0, t);
     endrule
     rule rule_38;
-        let t <- mod_23.get(0);
+        let t = fifo23.first();
+        fifo23.deq();
         mod_25.put(0, t);
     endrule
     rule rule_39;

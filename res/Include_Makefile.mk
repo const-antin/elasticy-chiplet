@@ -13,6 +13,8 @@ else
 SRC_EXT=TOPLANG_NOT_DEFINED
 endif
 
+CC ?= clang
+
 TOPFILE ?= src/Top.$(SRC_EXT)
 TOPMODULE ?= mkTop
 NPROC := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
@@ -22,20 +24,30 @@ BDPI ?= 0                  # set to 1 to enable fast C backend
 BDPI_C_SRC ?=              # e.g. src/BankedMemory/c_mem.c
 BDPI_OBJ ?=                # e.g. c_mem.o
 
+BDPI := 1
+BDPI_SRCS := src/C_PMU/grid.c src/C_PMU/pmu.c src/C_PMU/policy_rr_firstfree.c dpi/matmul_tile.c
+BDPI_OBJS := $(patsubst %.c,build_b_sim/%.o,$(BDPI_SRCS))
+BDPI_CFLAGS ?= -fPIC -O3 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU
+
 # Extra defs passed to bsc compile/link (for -D BDPI_MEM)
 BSC_DEFS :=
 
+# ifeq ($(BDPI),1)
+#   ifeq ($(BDPI_C_SRC),)
+#     $(error When BDPI=1 you must set BDPI_C_SRC=path/to/c_mem.c and BDPI_OBJ=object.o)
+#   endif
+#   ifeq ($(BDPI_OBJ),)
+#     $(error When BDPI=1 you must set BDPI_OBJ=name.o)
+#   endif
+#   $(info Using C Memory)
+#   BSC_DEFS += -D BDPI_MEM
+#   BDPI_INCLUDE ?= $(BLUESPECDIR)/Include
+#   BDPI_CFLAGS  ?= -fPIC -O3 -I$(BDPI_INCLUDE)
+# endif
 ifeq ($(BDPI),1)
-  ifeq ($(BDPI_C_SRC),)
-    $(error When BDPI=1 you must set BDPI_C_SRC=path/to/c_mem.c and BDPI_OBJ=object.o)
-  endif
-  ifeq ($(BDPI_OBJ),)
-    $(error When BDPI=1 you must set BDPI_OBJ=name.o)
-  endif
-  $(info Using C Memory)
-  BSC_DEFS += -D BDPI_MEM
-  BDPI_INCLUDE ?= $(BLUESPECDIR)/Include
-  BDPI_CFLAGS  ?= -fPIC -O3 -I$(BDPI_INCLUDE)
+build_b_sim/%.o : %.c
+	@mkdir -p $(dir $@)
+	$(CC) -c $(BDPI_CFLAGS) $< -o $@
 endif
 ifneq ($(BDPI),1)
   $(info Using BlueSpec Memory)
@@ -47,25 +59,25 @@ endif
 
 # FASTEST MODE (for rapid iteration)
 BSC_COMP_FLAGS_FASTEST = -aggressive-conditions -no-warn-action-shadowing -show-range-conflict \
-	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "lm" \
+	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "-lm" \
 	-steps-max-intervals 10000000
 
-BSC_LINK_FLAGS_FASTEST = -Xc "lm" -Xl "-fuse-ld=lld" +RTS -K2G -RTS
+BSC_LINK_FLAGS_FASTEST = -Xc "-lm" -Xl "-fuse-ld=lld" +RTS -K2G -RTS
 
 # FAST MODE (recommended for development)
 BSC_COMP_FLAGS_FAST = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
-	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "lm" \
+	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "-lm" \
 	-steps-max-intervals 10000000
 
-BSC_LINK_FLAGS_FAST = -keep-fires -Xc "lm" -Xl "-fuse-ld=lld"
+BSC_LINK_FLAGS_FAST = -keep-fires -Xc "-lm" -Xl "-fuse-ld=lld"
 
 # DEBUG MODE (your original flags - slow but full featured)
 BSC_COMP_FLAGS_DEBUG = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
 	-check-assert -parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS \
-	-show-range-conflict -show-schedule -Xc "lm" -steps-max-intervals 10000000 \
+	-show-range-conflict -show-schedule -Xc "-lm" -steps-max-intervals 10000000 \
 	-v -show-stats -sched-dot
 
-BSC_LINK_FLAGS_DEBUG = -keep-fires -Xc "lm" -show-stats -Xl "-fuse-ld=lld"
+BSC_LINK_FLAGS_DEBUG = -keep-fires -Xc "-lm" -show-stats -Xl "-fuse-ld=lld"
 
 # DEFAULT TO FAST MODE
 BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_FAST)
@@ -116,10 +128,13 @@ b_compile:
 	bsc -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
 	@echo Compiling for Bluesim finished
 
+BSC_LD_OBJS := $(foreach o,$(BDPI_OBJS),-Xl $(o))
+
 .PHONY: b_link
-b_link: $(BDPI_OBJ)
+b_link: $(BDPI_OBJS)
 	@echo Linking for Bluesim ...
-	bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) $(BSC_LINK_FLAGS) $(BSC_DEFS) $(BSC_PATHS) $(BDPI_OBJ)
+	bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) \
+	    $(BSC_LINK_FLAGS) $(BSC_DEFS) $(BSC_PATHS) $(BSC_LD_OBJS)
 	@echo Linking for Bluesim finished
 
 .PHONY: b_sim
@@ -208,7 +223,7 @@ endif
 # ================================================================
 .PHONY: clean
 clean:
-	rm -f build_b_sim/* build_v/* *~ src/*~ $(BDPI_OBJ)
+	rm -rf build_b_sim/* build_v/* *~ src/*~ $(BDPI_OBJ)
 
 .PHONY: full_clean
 full_clean:

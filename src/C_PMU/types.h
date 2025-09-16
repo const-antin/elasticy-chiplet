@@ -24,7 +24,7 @@ typedef enum {
 } MsgTag;
 
 typedef struct { uint32_t st; /* stop token bits */ } StopToken;
-typedef struct { /* opaque tile */ uint64_t word[TILE_SIZE * TILE_SIZE]; } Tile;
+typedef struct { /* opaque tile */ uint32_t word[TILE_SIZE * TILE_SIZE]; } Tile;
 
 typedef struct { StorageAddr loc; bool deallocate; } RequestStorageAddr;
 typedef struct { Tile t; StopToken st; } TaggedTile;

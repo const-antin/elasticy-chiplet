@@ -4,18 +4,32 @@ CFLAGS=-O2 -std=c11 -Wall -Wextra -Wno-unused-parameter -g
 LDFLAGS=
 LIBS=
 
-# Common (no main)
-COMMON_OBJS=pmu.o grid.o policy_rr_firstfree.o
+# Common source files (in current directory)
+COMMON_SRCS=pmu.c grid.c policy_rr_firstfree.c
+COMMON_OBJS=$(COMMON_SRCS:.c=.o)
 COMMON_HDRS=pmu.h types.h fifo.h policy.h policy_rr_firstfree.h
 
-# Tests (each has its own main)
-TESTS=test_pmu_grid test_pmu_grid2
+# Test files (in testing subdirectory)
+TEST_SRC_DIR=testing
+TEST_OUT_DIR=testing
+TEST_SRCS=$(wildcard $(TEST_SRC_DIR)/*.c)
+TEST_NAMES=$(basename $(notdir $(TEST_SRCS)))
+TEST_TARGETS=$(addprefix $(TEST_OUT_DIR)/, $(TEST_NAMES))
 
-all: $(TESTS)
+# Default target - build all tests
+all: $(TEST_TARGETS)
 
-# Link one exe per test
-$(TESTS): %: %.o $(COMMON_OBJS)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) $(LIBS)
+# Create output directory if it doesn't exist
+$(TEST_OUT_DIR):
+	mkdir -p $(TEST_OUT_DIR)
+
+# Pattern rule for test executables in output directory
+$(TEST_OUT_DIR)/%: $(TEST_SRC_DIR)/%.c $(COMMON_OBJS) | $(TEST_OUT_DIR)
+	$(CC) $(CFLAGS) -o $@ $< $(COMMON_OBJS) $(LDFLAGS) $(LIBS)
+
+# Common object files
+%.o: %.c $(COMMON_HDRS)
+	$(CC) $(CFLAGS) -c $<
 
 # Common objs
 pmu.o: pmu.c $(COMMON_HDRS)
@@ -36,4 +50,4 @@ test_pmu_grid2.o: test_pmu_grid2.c $(COMMON_HDRS)
 run: $(TEST)
 	./$(TEST)
 clean:
-	rm -f *.o $(TESTS) *.dSYM
+	rm -r -f *.o $(TESTS) *.dSYM

@@ -11,7 +11,7 @@ typedef 32 STOPTOKEN_W;    // bits in StopToken
 typedef 4 TILE_SIZE;
 typedef Bit#(2) Dir;
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
-typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
+typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, 32))) Tile;
 
 // Tile geometry
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_ELEMS;

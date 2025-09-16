@@ -4,9 +4,24 @@
 #include "types.h" // must define Coords, DIRS
 #include "policy_rr_firstfree.h" // must define make_rr_policy, make_space_first_free
 
+#pragma pack(push,1)
+typedef struct {
+  uint32_t tag;          // 0=C_DATA, 1=C_TOKEN, 2=C_END
+  Tile     tile;         // when DATA
+  int32_t  st;           // StopToken
+  uint32_t id;           // when TOKEN
+  uint8_t  dealloc;      // when TOKEN (0/1)
+  uint8_t  pad[3];      // padding to align to 8 bytes
+} CPortMsg;
+#pragma pack(pop)
+
 typedef struct Grid {
   PMU g[NUM_PMUS][NUM_PMUS];  // index as g[x][y] to match pmus[x][y]
 } Grid;
+
+typedef struct {
+    uint8_t data[80];
+} CMsgBits;
 
 // Opaque API (use these from the test)
 Grid* grid_create(void) {
@@ -46,4 +61,99 @@ void grid_tick_commit(Grid* grid) {
       pmu_tick_commit(&grid->g[x][y], nb);
     }
   }
+}
+
+#include <stdint.h>
+#include <string.h>
+
+static Grid* G_singleton = NULL;
+
+void c_grid_create(int W, int H) {
+    printf("CMsgBits size: %zu bytes\n", sizeof(CMsgBits));
+    printf("CPortMsg size: %zu bytes\n", sizeof(CPortMsg));
+    printf("Tile size: %zu bytes\n", sizeof(Tile));
+  (void)W; (void)H;                 // NUM_PMUS already fixed in C
+  if (!G_singleton) G_singleton = grid_create();
+}
+
+static inline PMU* at(int x,int y){ return grid_get(G_singleton, x, y); }
+
+// port: 0=data, 1=token  (matches PMU_IFC)
+void c_grid_put(int x,int y,int port, const unsigned int* bits) {
+  Message m; memcpy(&m, bits, sizeof(Message));
+  PMU* p = at(x,y);
+  if (port==0) fifo_enq(&p->ports.data_in,  m);
+  else         fifo_enq(&p->ports.token_in, m);
+}
+
+int c_grid_can_get(int x,int y,int port) {
+  PMU* p = at(x,y);
+  return (port==0) ? !fifo_empty(&p->ports.token_out)
+                   : !fifo_empty(&p->ports.data_out);
+}
+
+unsigned int* c_grid_get(int x,int y,int port) {
+  static Message m;                 // BDPI copies result immediately
+  PMU* p = at(x,y);
+  if (port==0) fifo_deq(&p->ports.token_out,&m);
+  else         fifo_deq(&p->ports.data_out,&m);
+  return (unsigned int*)&m;
+}
+
+void c_grid_tick_compute(void){ grid_tick_compute(G_singleton); }
+void c_grid_tick_commit (void){ grid_tick_commit (G_singleton); }
+
+// PUT: bits -> Message
+void c_grid_put_bits(int x,int y,int port, CMsgBits bits){
+  CPortMsg pm; memcpy(&pm, &bits, sizeof(CPortMsg));
+  PMU* p = at(x,y);
+  Message m; memset(&m, 0, sizeof(m));
+  switch (pm.tag) {
+    case 0: // C_DATA
+      m.tag = MSG_DATA;
+      m.data.t  = pm.tile;
+      m.data.st = (StopToken){ pm.st };
+      break;
+    case 1: // C_TOKEN
+      m.tag = MSG_TOKEN;
+      m.tk.id = pm.id;
+      m.tk.deallocate = (pm.dealloc != 0);
+      m.tk.st = (StopToken){ pm.st };
+      break;
+    default: // C_END
+      m.tag = MSG_END;
+      break;
+  }
+  if (port==0) fifo_enq(&p->ports.data_in,  m);
+  else         fifo_enq(&p->ports.token_in, m);
+}
+
+// GET: Message -> bits
+CMsgBits c_grid_get_bits(int x,int y,int port){
+    static CPortMsg pm; memset(&pm, 0, sizeof(pm));
+    PMU* p = at(x,y);
+    Message m;
+    if (port==0) fifo_deq(&p->ports.token_out,&m);
+    else         fifo_deq(&p->ports.data_out, &m);
+
+    switch (m.tag) {
+    case MSG_DATA:
+        pm.tag = 0;
+        pm.tile = m.data.t;
+        pm.st   = ST_VAL(m.data.st);
+        break;
+    case MSG_TOKEN:
+        pm.tag = 1;
+        pm.id  = m.tk.id;
+        pm.dealloc = m.tk.deallocate ? 1 : 0;
+        pm.st  = ST_VAL(m.tk.st);
+        break;
+    default: // MSG_END
+        pm.tag = 2;
+        break;
+    }
+      CMsgBits result;
+    memset(&result, 0, sizeof(result));
+    memcpy(&result, &pm, sizeof(CPortMsg));
+    return result;
 }
