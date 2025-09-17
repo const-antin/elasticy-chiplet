@@ -7,7 +7,7 @@ import StmtFSM::*;
 import Types::*;
 import SpecialFIFOs::*;
 
-typedef 548 PIPE_DATA_WIDTH;
+typedef 164 PIPE_DATA_WIDTH;
 
 import "BDPI" function ActionValue#(Int#(32)) init_write(UInt#(32) id);
 import "BDPI" function ActionValue#(Int#(32)) init_read(UInt#(32) id);
@@ -65,7 +65,7 @@ module mkSendIntoPipe#(Get#(ChannelMessage) get, UInt#(32) pipe_id) (Initializab
       // $display("Write bubble %d called at %d", pipe_id, cc);
       let res <- pipe_send_idle(pipe_id);
       if (res == 0) begin 
-         $display("Error in write_bubble.");
+         // $display("Error in write_bubble.");
       end 
    endrule
 

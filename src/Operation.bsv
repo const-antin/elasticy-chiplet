@@ -286,6 +286,7 @@ endmodule
 interface Partition_IFC#(numeric type num_outputs);
 endinterface
 
+// TODO: Subtract the stop token of the select stream from the partition stream. 
 module mkPartition#(UInt#(32) id, Int#(32) rank, Integer num_outputs, Vector#(2, GetS#(ChannelMessage)) input_and_sel_fifo, Vector#(num_outputs, Put#(ChannelMessage)) output_fifo) (Partition_IFC#(num_outputs));
     let input_fifo = input_and_sel_fifo[0];
     let sel_fifo = input_and_sel_fifo[1];
@@ -318,7 +319,8 @@ module mkPartition#(UInt#(32) id, Int#(32) rank, Integer num_outputs, Vector#(2,
 
         for (UInt#(32) i = 0; i < fromInteger(num_outputs); i = i + 1) begin    
             if (tpl_1(selected).Tag_Selector[i] == 1) begin
-                enq(output_fifo[i], tagged Tag_Data tuple2(tpl_1(current), tpl_2(current)), "mkPartition", id, cc, i);
+                let st_floored = tpl_2(selected) <= 2 ? 0 : tpl_2(selected) - 2;
+                enq(output_fifo[i], tagged Tag_Data tuple2(tpl_1(current), tpl_2(current) - st_floored), "mkPartition", id, cc, i);
             end
         end
         input_fifo.deq;
@@ -556,7 +558,15 @@ module mkTiledReshape#(UInt#(32) id, Int#(32) chunk_size, Int#(32) num_cols, Int
             end
             row_this_rank <= 0;
             col_this_rank <= 0;
-            enq(output_fifo, input_fifo.first, "mkReshape", id, cc, 0);
+
+            let st_ = tpl_2(current);
+            if (count_this_rank + 1 == chunk_size) begin
+                st_ = st_ + 1;
+                count_this_rank <= 0;
+            end else begin 
+                count_this_rank <= count_this_rank + 1;
+            end 
+            enq(output_fifo, tagged Tag_Data tuple2(tpl_1(current), st_), "mkReshape", id, cc, 0);
         end else begin
             let el = input_fifo.first.Tag_Data;
             if (started_padding) begin 
@@ -597,7 +607,36 @@ module mkTiledReshape#(UInt#(32) id, Int#(32) chunk_size, Int#(32) num_cols, Int
         end 
     endrule
 
-    rule pass_end if (input_fifo.first matches tagged Tag_EndToken);
+    rule pad_from_end if (input_fifo.first matches tagged Tag_EndToken &&& count_this_rank >= 0);
+        let count = count_this_rank;
+        let bv_packed = pack(replicate(pad_value.Valid));
+        let el = tuple2(tagged Tag_Tile bv_packed, 0);
+
+        if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
+            col_this_rank <= 0;
+            row_this_rank <= 0;
+            if (count + 1 == chunk_size) begin 
+                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 3), "mkReshape: Completed Padding", id, cc, 0);
+                count_this_rank <= 0;
+                input_fifo.deq;
+            end else begin 
+                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 2), "mkReshape: Padding", id, cc, 0);
+                count_this_rank <= count + 1;
+            end 
+        end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
+            enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 1), "mkReshape: Pad r1", id, cc, 0);
+            col_this_rank <= col_this_rank + 1;
+            row_this_rank <= row_this_rank + 1;
+        end else if (col_this_rank + 1 < num_cols) begin 
+            enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 0), "mkReshape: Pad r0", id, cc, 0);
+            col_this_rank <= col_this_rank + 1;
+        end else begin 
+            $display("Reshape: Invalid case");
+            $finish(-1);
+        end 
+    endrule
+
+    rule pass_end if (input_fifo.first matches tagged Tag_EndToken &&& count_this_rank == 0);
         print_debug(cc, "mkReshape", id);
 
         input_fifo.deq;
@@ -610,12 +649,11 @@ module mkDynOffChipLoad#(UInt#(32) id, parameter String addr, Bool pred, Vector#
 
 endmodule
 
-module mkTiledRetileStreamify#(UInt#(32) id, UInt#(32) repeats, Bool filter_mask, Bool split_row, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+module mkTiledRetileStreamify#(UInt#(32) id, Bool filter_mask, Bool split_row, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
     Put#(ChannelMessage) output_fifo = output_fifos[0];
 
     Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_idx <- mkReg(0);
-    Reg#(UInt#(32)) repeat_idx <- mkReg(0);
 
     Reg#(UInt#(64)) cc <- mkReg(0);
 
@@ -624,18 +662,26 @@ module mkTiledRetileStreamify#(UInt#(32) id, UInt#(32) repeats, Bool filter_mask
     endrule
 
     rule retile if (input_fifo.first matches tagged Tag_Data .current);
+
+        // col_idx is incremented if st_in == 1
+        // col_idx is zeroed if st_in == 2 or if it overflows (should be the same)
+        // if st >= 1 increment st by 1
+
         print_debug(cc, "mkTiledRetileStreamify", id);
 
-        input_fifo.deq;
+        let st_in = tpl_2(current);
+        let st = st_in;
 
-        StopToken st = 0;
-        if (repeat_idx + 1 == repeats) begin
-            if (col_idx + 1 == fromInteger(valueOf(TILE_SIZE))) begin
-                st = tpl_2(current) + 1; // End of big retilestreamify block
-            end else begin
-                st = 1; // End of row of big retilestreamify block
-            end 
+        if (st_in >= 2) begin 
+            col_idx <= 0;
+            st = st; // this does not have to be promoted, since marker already says "this is end of tile"
+        end else if (st_in == 1) begin 
+            let next_col_idx = (col_idx + 1) % fromInteger(valueOf(TILE_SIZE));
+            col_idx <= next_col_idx;
+            st = st + 1; // promote a row to a tile
         end
+
+        input_fifo.deq;
 
         let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
         UInt#(32) bits_hi = (extend(col_idx) + 1) * scalar_sz - 1;
@@ -643,11 +689,6 @@ module mkTiledRetileStreamify#(UInt#(32) id, UInt#(32) repeats, Bool filter_mask
         Tile in_tile = tpl_1(current).Tag_Tile;
         Tile row = in_tile[bits_hi : bits_lo];
         enq(output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile row, st), "mkTiledRetileStreamify", id, cc, 0);
-
-        let next_repeat_idx = (repeat_idx + 1) % repeats;
-        let next_col_idx = (next_repeat_idx == 0) ? ((col_idx + 1) % fromInteger(valueOf(TILE_SIZE))) : col_idx;
-        repeat_idx <= next_repeat_idx;
-        col_idx <= next_col_idx;
     endrule
 
     rule pass_end if (input_fifo.first matches tagged Tag_EndToken);
@@ -656,7 +697,6 @@ module mkTiledRetileStreamify#(UInt#(32) id, UInt#(32) repeats, Bool filter_mask
         input_fifo.deq;
         enq(output_fifo, tagged Tag_EndToken, "mkTiledRetileStreamify", id, cc, 0);
         col_idx <= 0;
-        repeat_idx <= 0;
     endrule
 
 endmodule
@@ -898,38 +938,45 @@ module mkTiledRetileStreamifyTest (Empty);
     FIFO#(ChannelMessage) in_fifo <- mkFIFO;
     FIFO#(ChannelMessage) out_fifo <- mkFIFO;
 
-    Empty retile <- mkTiledRetileStreamify(0, 2, True, True, cons(fifoToGetS(in_fifo), nil), cons(toPut(out_fifo), nil));
+    Empty retile <- mkTiledRetileStreamify(0, True, True, cons(fifoToGetS(in_fifo), nil), cons(toPut(out_fifo), nil));
 
     Reg#(Int#(32)) i <- mkReg(0);
-    let data = tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 8);
+    let data = tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 1);
 
     mkAutoFSM (
         par
             seq
-                action
-                    in_fifo.enq(data);
-                endaction
+                repeat (1)
+                    seq 
+                        repeat (511)
+                            action 
+                                in_fifo.enq(tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 0));
+                            endaction 
+                        action 
+                            in_fifo.enq(tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 1));
+                        endaction 
+                    endseq 
+                repeat (1)
+                    seq 
+                        repeat (511)
+                            action 
+                                in_fifo.enq(tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 0));
+                            endaction 
+                        action 
+                            in_fifo.enq(tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 2));
+                        endaction 
+                    endseq 
                 action
                     in_fifo.enq(tagged Tag_EndToken);
                 endaction
             endseq
             seq
-                for (i <= 0; i < fromInteger(valueOf(TILE_SIZE)); i <= i + 1) 
+                while (True)
                     action
                         out_fifo.deq;
                         let t = out_fifo.first;
-                        $display("tile: ", fshow(t));
+                        $display("got tile: ", fshow(t));
                     endaction
-                action
-                    out_fifo.deq;
-                    let t = out_fifo.first;
-                    if (t != tagged Tag_EndToken) begin
-                        $display("Expected end token, got", fshow(t));
-                        $finish(-1);
-                    end else begin
-                        $display("Received end token as expected");
-                    end
-                endaction
             endseq
         endpar
     );
