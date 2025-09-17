@@ -39,6 +39,7 @@ pub trait NodeVisitor {
         visit_retile_streamify => RetileStreamify,
         visit_tiled_retile_streamify => TiledRetileStreamify,
         visit_reshape     => Reshape,
+        visit_tiled_reshape => TiledReshape,
         visit_rotate      => Rotate,
         visit_scan        => Scan,
         visit_select_gen  => SelectGen,

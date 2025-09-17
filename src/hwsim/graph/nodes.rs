@@ -1109,6 +1109,35 @@ impl Node for Reshape {
     fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
 }
 
+#[derive(Debug, Clone)]
+pub struct TiledReshape {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub chunk_size: usize,
+    pub elem: Option<Scalar>,
+    pub rank_1_elements: usize,
+    pub rank_2_elements: usize,
+    pub id: usize,
+    pub tile_size: Option<[usize; 2]>,
+}
+
+impl TiledReshape {
+    pub fn new(input: EdgeID, output: EdgeID, chunk_size: usize, elem: Option<Scalar>, rank_1_elements: usize, rank_2_elements: usize) -> Self {
+        Self { input, output, chunk_size, elem, rank_1_elements, rank_2_elements, id: next_id(), tile_size: None }
+    }
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, chunk_size: usize, elem: Option<Scalar>, rank_1_elements: usize, rank_2_elements: usize, tile_size: [usize; 2]) -> Self {
+        Self { input, output, chunk_size, elem, rank_1_elements, rank_2_elements, id: next_id(), tile_size: Some(tile_size) }
+    }
+}
+
+impl Node for TiledReshape {
+    impl_default_functions!(visit_tiled_reshape);
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
+}
 
 #[derive(Debug, Clone)]
 pub struct RetileStreamify {
@@ -1142,17 +1171,16 @@ pub struct TiledRetileStreamify {
     pub split_row: bool,
     pub filter_mask: bool,
     pub id: usize,
-    pub num_repeats: usize,
     pub tile_size: Option<[usize; 2]>,
 }
 
 impl TiledRetileStreamify {
-    pub fn new(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: bool, num_repeats: usize) -> Self {
-        Self { input, output, split_row, filter_mask, id: next_id(), num_repeats, tile_size: None }
+    pub fn new(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: bool) -> Self {
+        Self { input, output, split_row, filter_mask, id: next_id(), tile_size: None }
     }
 
-    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: bool, num_repeats: usize, tile_size: [usize; 2]) -> Self {
-        Self { input, output, split_row, filter_mask, id: next_id(), num_repeats, tile_size: Some(tile_size) }
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: bool, tile_size: [usize; 2]) -> Self {
+        Self { input, output, split_row, filter_mask, id: next_id(), tile_size: Some(tile_size) }
     }
 }
 

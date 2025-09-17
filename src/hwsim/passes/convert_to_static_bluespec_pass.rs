@@ -577,15 +577,30 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
     }
 
     fn visit_reshape(&mut self, node: &nodes::Reshape) -> Box<dyn any::Any> {
-        assert!(node.split_dims.len() == 1, "We only support single split dimension reshapes for now.");
-        assert!(node.chunk_sizes.len() == 1, "We only support single chunk size reshapes for now.");
+        panic!("Non-tiled reshape {:?} does not have a backend defined yet. Are you sure you don't want a tiledReshape in your graph?", node);
 
+        // assert!(node.split_dims.len() == 1, "We only support single split dimension reshapes for now.");
+        // assert!(node.chunk_sizes.len() == 1, "We only support single chunk size reshapes for now.");
+        // let (name, id) = self.get_next_module_name_and_id(node.get_id());
+        // let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
+        // self.bluespec_code.push_str(format!(
+        //     "    Empty {name} <- mkReshape({id}, {split_dim}, {chunk_size}, {pad_elem}, {ports});\n",
+        //     split_dim = node.split_dims[0],
+        //     chunk_size = node.chunk_sizes[0],
+        //     pad_elem = {if node.elem == Some(Scalar::I32(0)) {"tagged Valid 0"} else if node.elem == None {"tagged Invalid"} else {panic!("Unexpected element type")}}
+        // ).as_str());
+        // self.bluespec_code.push_str(rules.as_str());
+        // Box::new(())
+    }
+
+    fn visit_tiled_reshape(&mut self,node: &nodes::TiledReshape) -> Box<dyn any::Any> {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
         self.bluespec_code.push_str(format!(
-            "    Empty {name} <- mkReshape({id}, {split_dim}, {chunk_size}, {pad_elem}, {ports});\n",
-            split_dim = node.split_dims[0],
-            chunk_size = node.chunk_sizes[0],
+            "    Empty {name} <- mkTiledReshape({id}, {chunk_size}, {num_cols}, {num_rows}, {pad_elem}, {ports});\n",
+            chunk_size = node.chunk_size,
+            num_cols = node.rank_1_elements,
+            num_rows = node.rank_2_elements,
             pad_elem = {if node.elem == Some(Scalar::I32(0)) {"tagged Valid 0"} else if node.elem == None {"tagged Invalid"} else {panic!("Unexpected element type")}}
         ).as_str());
         self.bluespec_code.push_str(rules.as_str());
@@ -632,8 +647,7 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
         self.bluespec_code.push_str(format!(
-            "    Empty {name}_inner <- mkTiledRetileStreamify({id}, {num_repeats}, {filter_mask}, {split_row}, {ports});\n",
-            num_repeats = node.num_repeats,
+            "    Empty {name}_inner <- mkTiledRetileStreamify({id}, {filter_mask}, {split_row}, {ports});\n",
             filter_mask = if node.filter_mask {"True"} else {"False"},
             split_row = if node.split_row {"True"} else {"False"}
         ).as_str());

@@ -152,6 +152,10 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 }
             }
             Some(step_perf_ir_proto::operation::OpType::Reshape(reshape)) => {
+                if reshape.add_outer_dim {
+                    panic!("No support for add_outer_dim = True!");
+                }
+
                 // Input channel
                 let input_channel = get_or_create_input!(reshape.input_id);
                 // Output channel

@@ -127,9 +127,11 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 if repeat_factor > 1 {
                     for i in 0..node.inputs.len() {
                         if scalar_inputs.contains(&node.inputs[i]) {
-                            let internal = ChannelID::new();
-                            my_map.inputs[i] = internal;
-                            new_nodes.push(Box::new(nodes::RepeatStatic::new_with_tile_size(node.inputs[i],repeat_factor, internal, [1, 1])));
+                            let internal_a = ChannelID::new();
+                            let internal_b = ChannelID::new();
+                            my_map.inputs[i] = internal_b;
+                            new_nodes.push(Box::new(nodes::RepeatStatic::new_with_tile_size(node.inputs[i],repeat_factor, internal_a, [1, 1])));
+                            new_nodes.push(Box::new(nodes::Flatten::new_with_tile_size(internal_a, internal_b, vec![1], [1, 1])))
                         }
                     }
                 }
@@ -219,8 +221,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // and not just a hardware tile. 
 
         // This becomes a memory unit -> repeat_static scheme.
-        
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        println!("Accum: New dim: {:?}", new_dim);
                 
         assert_eq!(new_dim.len(), node.get_tile_size().unwrap().len() + 2);
 
@@ -232,8 +234,13 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             _ => {false}
         };
 
+        let reshape_input_shape_orig = self.get_original_shape_of_input(node.inputs[0]).unwrap();
+        let reshape_scaled = self.scale_shape(&reshape_input_shape_orig);
+
         let reshape_inter = ChannelID::new();
-        let reshape = nodes::Reshape::new_with_tile_size(node.inputs[0], reshape_inter, vec![2], vec![8], Some(Scalar::I32(0)), Downtiler::crop_shape(&new_dim));
+        let rank_1_dim = reshape_scaled[1];
+        let rank_2_dim = reshape_scaled[0];
+        let reshape = nodes::TiledReshape::new_with_tile_size(node.inputs[0], reshape_inter, self.hardware_tile_size, Some(Scalar::I32(0)), rank_1_dim, rank_2_dim, Downtiler::crop_shape(&reshape_scaled));
         let flatten_inter = ChannelID::new();
         let flatten = nodes::Flatten::new_with_tile_size(flatten_inter, node.output, vec![2], Downtiler::crop_shape(&new_dim));
 
@@ -304,12 +311,18 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_reshape(&mut self, node: &nodes::Reshape) -> Box<dyn std::any::Any> {
+        assert!(node.split_dims.len() == 1);
+        assert!(node.chunk_sizes.len() == 1);
+        assert!(node.split_dims[0] == 0, "We don't support higher-rank reshapes yet.");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-        let mut my_reshape = node.clone();
-        let num_added_dims = new_dim.len() - node.get_tile_size().unwrap().len();
-        my_reshape.tile_size = Some(Downtiler::crop_shape(&new_dim));
-        my_reshape.split_dims = my_reshape.split_dims.iter().map(|d| d + num_added_dims).collect();
-        Box::new(vec![Box::new(my_reshape) as Box<dyn Node>])
+        println!("Reshape: new dim: {:?}", new_dim);
+
+        let rank_2_elements = new_dim[0];
+        let rank_1_elements = new_dim[1];
+
+
+        let tiled_reshape = nodes::TiledReshape::new_with_tile_size(node.input, node.output, node.chunk_sizes[0], node.elem, rank_1_elements, rank_2_elements, Downtiler::crop_shape(&new_dim));
+        Box::new(vec![Box::new(tiled_reshape) as Box<dyn Node>])
     }
 
     fn visit_partition(&mut self, node: &nodes::Partition) -> Box<dyn std::any::Any> {
@@ -320,18 +333,25 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let old_tile_size = node.get_tile_size().unwrap();
         let scaled = self.scale_shape(&old_tile_size);
         let new_tile_size = Downtiler::crop_shape(&scaled);
-        let new_tiles_per_old_tile = old_tile_size.iter().product::<usize>() / new_tile_size.iter().product::<usize>();
+        let scale_y = old_tile_size[0] / new_tile_size[0];
+        let scale_x = old_tile_size[1] / new_tile_size[1];
         let num_added_dims = new_tile_size.len() - old_tile_size.len();
 
-        let repeated_select = ChannelID::new();
-        let repeat = nodes::RepeatStatic::new_with_tile_size(node.sel, new_tiles_per_old_tile, repeated_select, Downtiler::crop_shape(&new_tile_size));
+        let repeated_select_1 = ChannelID::new();
+        let repeated_select_2 = ChannelID::new();
+        let repeat_1 = nodes::RepeatStatic::new_with_tile_size(node.sel, scale_y, repeated_select_1, [1, 1]);
+        let repeat_2 = nodes::RepeatStatic::new_with_tile_size(repeated_select_1, scale_x, repeated_select_2, [1, 1]);
 
         let mut my_partition = node.clone();
         my_partition.tile_size = Some(new_tile_size);
-        my_partition.sel = repeated_select;
+        my_partition.sel = repeated_select_2;
         my_partition.rank = my_partition.rank + num_added_dims;
 
-        Box::new(vec![Box::new(repeat) as Box<dyn Node>, Box::new(my_partition) as Box<dyn Node>])
+        Box::new(vec![
+            Box::new(repeat_1) as Box<dyn Node>, 
+            Box::new(repeat_2) as Box<dyn Node>, 
+            Box::new(my_partition) as Box<dyn Node>]
+        )
     }
 
     fn visit_select_gen(&mut self, node: &nodes::SelectGen) -> Box<dyn std::any::Any> {
@@ -392,10 +412,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let num_repeats = new_dim[new_dim.len()-3];
 
-        let buf_to_retile = ChannelID::new();
+        let buf_to_flatten = ChannelID::new();
+        let flatten_to_retile = ChannelID::new();
         let buf_to_repeat = ChannelID::new();
         let repeat_to_buf = ChannelID::new();
 
+        assert!(node.split_row);
         println!("Old dim: {:?}", node.get_tile_size().unwrap());
         println!("New dim: {:?}", Downtiler::crop_shape(&new_dim));
 
@@ -403,7 +425,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             vec![node.input],
             vec![buf_to_repeat],
             vec![repeat_to_buf],
-            vec![buf_to_retile],
+            vec![buf_to_flatten],
             1,
             vec![],
             false,
@@ -418,18 +440,22 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             repeat_to_buf,
         );
 
+        let flatten = nodes::Flatten::new(
+    buf_to_flatten, flatten_to_retile, vec![2]
+        );
+
         let tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(
-            buf_to_retile,
+            flatten_to_retile,
             node.output,
             node.split_row,
             node.filter_mask,
-            num_repeats,
             Downtiler::crop_shape(&new_dim),
         );
 
         Box::new(vec![
             Box::new(tiled_retile_streamify) as Box<dyn Node>,
             Box::new(repeat) as Box<dyn Node>,
+            Box::new(flatten) as Box<dyn Node>,
             Box::new(bufferize) as Box<dyn Node>,
         ])
     }
