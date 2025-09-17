@@ -18,6 +18,15 @@ import RandomReaders::*;
 module mkStep(Empty);
     // Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)) pmus <- mkPMUGrid;
     Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)) pmus <- mkCPMUGrid;
+    let _r1 = c_grid_set_pmu_rank(0, 0, 1);  // mod_5 (pmus[0][0])
+    let _r2 = c_grid_set_pmu_rank(0, 1, 2);  // mod_7 (pmus[0][1])  
+    let _r3 = c_grid_set_pmu_rank(0, 2, 2);  // mod_11 (pmus[0][2])
+    let _r4 = c_grid_set_pmu_rank(0, 3, 1);  // mod_13 (pmus[0][3])
+    let _r5 = c_grid_set_pmu_rank(1, 0, 2);  // mod_15 (pmus[1][0])
+    let _r6 = c_grid_set_pmu_rank(1, 1, 2);  // mod_19 (pmus[1][1])
+    let _r7 = c_grid_set_pmu_rank(2, 1, 1);  // mod_25 (pmus[2][1])
+    let _r8 = c_grid_set_pmu_rank(2, 3, 2);  // mod_27 (pmus[2][3])
+    let _r9 = c_grid_set_pmu_rank(3, 2, 2);  // mod_31 (pmus[3][2])
     // let mod_0_inner <- mkTileReader(2048, "gen_bsv/address_reader_0.hex");
     FIFO#(ChannelMessage) fifo0 <- mkFIFO;
     FIFO#(ChannelMessage) fifo1 <- mkFIFO;

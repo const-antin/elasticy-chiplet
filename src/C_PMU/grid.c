@@ -185,3 +185,21 @@ CMsgBits c_grid_get_bits(int x,int y,int port){
     memcpy(&result, &pm, sizeof(CPortMsg));
     return result;
 }
+
+void c_grid_set_pmu_rank(int x, int y, int rank) {
+    printf("C: Setting PMU (%d,%d) rank to %d\n", x, y, rank);
+    fflush(stdout);
+    
+    if (!G_singleton) {
+        printf("C: ERROR - G_singleton is NULL in set_pmu_rank!\n");
+        fflush(stdout);
+        return;
+    }
+    
+    PMU* p = at(x, y);
+    if (p) {
+        p->rank.st = rank;  // Assuming your PMU struct has a rank field
+        printf("C: Successfully set PMU (%d,%d) rank to %d\n", x, y, rank);
+        fflush(stdout);
+    }
+}

@@ -59,13 +59,14 @@ function ChannelMessage c2ch(CPortMsg p);
 endfunction
 
 // BDPI using fixed bitvector
-import "BDPI" function int   c_grid_create       (int w, int h);
+import "BDPI" function int      c_grid_create       (int w, int h);
 import "BDPI" function Action   c_grid_tick_compute ();
 import "BDPI" function Action   c_grid_tick_commit  ();
 import "BDPI" function Action   c_grid_put_bits     (int x,int y,int port, CMsgBits bits);
 import "BDPI" function Bool     c_grid_can_get      (int x,int y,int port);
 import "BDPI" function CMsgBits c_grid_get_bits     (int x,int y,int port);
 import "BDPI" function Action   c_grid_tick();
+import "BDPI" function void     c_grid_set_pmu_rank (int x, int y, int rank);
 
 // One proxy cell (unchanged API)
 module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
