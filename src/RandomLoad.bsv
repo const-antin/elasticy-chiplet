@@ -136,6 +136,7 @@ module mkDynamicRandomLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(1, GetS
     endrule
 endmodule
 
+// TODO: Move into its own file
 interface FileSelectGen_IFC#(numeric type num_experts);
 endinterface
 
@@ -144,8 +145,8 @@ module mkFileSelectGen#(UInt#(32) id, UInt#(32) num_experts, UInt#(32) num_entri
     Reg#(UInt#(64)) cc <- mkReg(0);
     Reg#(Bool) init <- mkReg(False);
 
-    // Idea: 
-    RegFile#(UInt#(32), Bit#(num_experts)) expert_selection <- mkRegFileLoad(filename, 0, num_entries);
+    // Idea: Each now has a bitmap for the experts and a stop token in 8 bit format
+    RegFile#(UInt#(32), Bit#(TAdd#(num_experts, 8))) expert_selection <- mkRegFileLoad(filename, 0, num_entries);
 
     let fsm <- mkFSM (
         par
@@ -153,11 +154,10 @@ module mkFileSelectGen#(UInt#(32) id, UInt#(32) num_experts, UInt#(32) num_entri
                 while (ctr < num_entries)
                     action
                             ctr <= ctr + 1;
-                            StopToken st = 0;
-                            if (ctr + 1 == num_entries) begin
-                                st = 1;
-                            end 
-                            let expert = expert_selection.sub(ctr);
+                            let expert_and_st = expert_selection.sub(ctr);
+                            Bit#(num_experts) expert = expert_and_st[num_experts+7:8];
+                            let st_packed = expert_and_st[7:0];
+                            StopToken st = unpack(extend(st_packed));
                             enq(outputs[0], tagged Tag_Data tuple2(tagged Tag_Selector(resize(expert)), st), "mkFileSelectGen", id, cc, 0);
                     endaction
                 action
@@ -322,10 +322,10 @@ endmodule
 
 
 module mkFileSelectGenTest (Empty);
-    let num_elements = 3;
+    let num_elements = 128;
 
     let fifo <- mkFIFO;
-    FileSelectGen_IFC#(8) fsgen <- mkFileSelectGen(1, 8, num_elements, "expert_selection.hex", nil, cons(toPut(fifo), nil));
+    FileSelectGen_IFC#(8) fsgen <- mkFileSelectGen(1, 8, num_elements, "expert_selection_onehot.hex", nil, cons(toPut(fifo), nil));
 
     let fsm <- mkAutoFSM(
         seq
