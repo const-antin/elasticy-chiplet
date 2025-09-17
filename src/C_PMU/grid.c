@@ -3,6 +3,9 @@
 #include "pmu.h"   // must define NUM_PMUS, PMU, pmu_init/pmu_tick_*
 #include "types.h" // must define Coords, DIRS
 #include "policy_rr_firstfree.h" // must define make_rr_policy, make_space_first_free
+#include <stdint.h>
+
+void c_grid_tick(void) {fifo_epoch++;}
 
 #pragma pack(push,1)
 typedef struct {
@@ -45,12 +48,16 @@ void grid_destroy(Grid* grid) { free(grid); }
 PMU* grid_get(Grid* grid, int x, int y) { return &grid->g[x][y]; }
 
 void grid_tick_compute(Grid* grid) {
+    printf("Grid tick compute\n");
+    fflush(stdout);
   for (int x = 0; x < NUM_PMUS; ++x)
     for (int y = 0; y < NUM_PMUS; ++y)
       pmu_tick_compute(&grid->g[x][y]);
 }
 
 void grid_tick_commit(Grid* grid) {
+    printf("Grid tick commit\n");
+    fflush(stdout);
   for (int x = 0; x < NUM_PMUS; ++x) {
     for (int y = 0; y < NUM_PMUS; ++y) {
       PMU* north = (y > 0)              ? &grid->g[x][y-1] : NULL;
@@ -68,18 +75,39 @@ void grid_tick_commit(Grid* grid) {
 
 static Grid* G_singleton = NULL;
 
-void c_grid_create(int W, int H) {
+int c_grid_create(int W, int H) {
     printf("CMsgBits size: %zu bytes\n", sizeof(CMsgBits));
     printf("CPortMsg size: %zu bytes\n", sizeof(CPortMsg));
     printf("Tile size: %zu bytes\n", sizeof(Tile));
+    fflush(stdout);
   (void)W; (void)H;                 // NUM_PMUS already fixed in C
   if (!G_singleton) G_singleton = grid_create();
+  return 0;
 }
 
-static inline PMU* at(int x,int y){ return grid_get(G_singleton, x, y); }
+static inline PMU* at(int x,int y){ 
+    fflush(stdout);
+    
+    if (!G_singleton) {
+        printf("C: FATAL - G_singleton is NULL in at()!\n");
+        fflush(stdout);
+        G_singleton = grid_create();
+        if (!G_singleton) {
+            printf("C: FATAL - grid_create() failed in at()!\n");
+            fflush(stdout);
+            exit(1); // or handle error appropriately
+        }
+        printf("C: Successfully created G_singleton in at()\n");
+        fflush(stdout);
+        // return NULL;  // This will cause issues, but at least you'll see the error
+    }
+    return grid_get(G_singleton, x, y); 
+}
 
 // port: 0=data, 1=token  (matches PMU_IFC)
 void c_grid_put(int x,int y,int port, const unsigned int* bits) {
+    printf("c_grid_put to (%d,%d) port %d\n", x, y, port); fflush(stdout);
+    fflush(stdout);
   Message m; memcpy(&m, bits, sizeof(Message));
   PMU* p = at(x,y);
   if (port==0) fifo_enq(&p->ports.data_in,  m);

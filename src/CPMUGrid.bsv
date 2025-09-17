@@ -59,17 +59,19 @@ function ChannelMessage c2ch(CPortMsg p);
 endfunction
 
 // BDPI using fixed bitvector
-import "BDPI" function Action   c_grid_create       (int w, int h);
+import "BDPI" function int   c_grid_create       (int w, int h);
 import "BDPI" function Action   c_grid_tick_compute ();
 import "BDPI" function Action   c_grid_tick_commit  ();
 import "BDPI" function Action   c_grid_put_bits     (int x,int y,int port, CMsgBits bits);
 import "BDPI" function Bool     c_grid_can_get      (int x,int y,int port);
 import "BDPI" function CMsgBits c_grid_get_bits     (int x,int y,int port);
+import "BDPI" function Action   c_grid_tick();
 
 // One proxy cell (unchanged API)
 module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
   interface Operation_IFC operation;
     method Action put(Int#(32) i, ChannelMessage m);
+    // $display("PUT 1: PMUCell(%0d,%0d).put(%0d, ...)\n", x, y, i);
       c_grid_put_bits(fromInteger(x), fromInteger(y), (i==0)?0:1, pack(ch2c(m)));
     endmethod
     method ActionValue#(ChannelMessage) get(Int#(32) i);
@@ -78,6 +80,7 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
   endinterface
 
   method Action put_data(ChannelMessage m);
+    // $display("PUT 2: PMUCell(%0d,%0d).put_data(...)\n", x, y);
     c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pack(ch2c(m)));
   endmethod
   method ActionValue#(ChannelMessage) get_token()
@@ -85,6 +88,7 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     return c2ch(unpack(c_grid_get_bits(fromInteger(x), fromInteger(y), 0)));
   endmethod
   method Action put_token(ChannelMessage m);
+    // $display("PUT 3: PMUCell(%0d,%0d).put_token(...)\n", x, y);
     c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pack(ch2c(m)));
   endmethod
   method ActionValue#(ChannelMessage) get_data()
@@ -99,14 +103,13 @@ endmodule
 // Whole-grid constructor: drop-in for mkPMUGrid
 module mkCPMUGrid(Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)));
   Reg#(Bool) created <- mkReg(False);
-  rule create (!created);
-    c_grid_create(fromInteger(valueOf(NUM_PMUS)), fromInteger(valueOf(NUM_PMUS)));
-    created <= True;
-  endrule
-
-  // 2D vector of cells
   Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)) pmus = newVector;
+
+  let _ = c_grid_create(fromInteger(valueOf(NUM_PMUS)), fromInteger(valueOf(NUM_PMUS)));
+
+  // 2D vector of cells - created during elaboration when C grid exists
   for (Integer y = 0; y < valueOf(NUM_PMUS); y = y + 1) begin
+    pmus[y] = newVector;
     for (Integer x = 0; x < valueOf(NUM_PMUS); x = x + 1) begin
       pmus[y][x] <- mkCPMUCell(x, y);
     end
@@ -114,7 +117,7 @@ module mkCPMUGrid(Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)));
 
   // one global tick per cycle (compute then commit)
   (* fire_when_enabled, no_implicit_conditions *)
-  rule tick_grid;
+  rule tick_grid (created);
     c_grid_tick_compute();
     c_grid_tick_commit();
   endrule
