@@ -7,7 +7,7 @@ LIBS=
 # Common source files (in current directory)
 COMMON_SRCS=pmu.c grid.c policy_rr_firstfree.c
 COMMON_OBJS=$(COMMON_SRCS:.c=.o)
-COMMON_HDRS=pmu.h types.h fifo.h policy.h policy_rr_firstfree.h
+COMMON_HDRS=pmu.h types.h fifo.h policy.h policy_rr_firstfree.h 
 
 # Test files (in testing subdirectory)
 TEST_SRC_DIR=testing

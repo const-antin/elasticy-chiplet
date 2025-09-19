@@ -92,12 +92,22 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     // Priority: local data in first, then neighbor STORE messages (FIFO order per dir)
     // 1) local STORE (from data_in)
     Message m;
+    fifo_peek(&p->ports.data_in, &m);
+    if (m.tag != MSG_DATA) {printf("DATA IN BUT NOT DATA\n"); return;}
+    StopEval se = processStopToken(m.data.st, p->rank);
+    if (se.emit && fifo_full(&p->ports.token_out)) return;
+
+    // printf("PMU %d,%d handling STORE data_in (t=%d,st=%d)\n", p->coords.x, p->coords.y, m.data.t, m.data.st);
+    // fflush(stdout);
+    
     bool upd_neighbor_cond = !coords_eq(&PMU_GET(p, prev).coords, &p->coords) && PMU_GET(p, prev).frame == FRPS - 1;
     int prev_neigh_idx = neigh_idx(p->coords, PMU_GET(p, prev).coords);
     if (NOW_FLAG(p, have_next_free) && (!upd_neighbor_cond || fifo_empty(&p->ports.out_data[prev_neigh_idx])) && fifo_take_tag(&p->ports.data_in, MSG_DATA, &m)) {
-        StopEval se = processStopToken(m.data.st, p->rank);
-        if (se.emit && fifo_full(&p->ports.token_out)) return;
         StorageAddr loc = NOW_FLAG(p, next_free);
+        // printf("STORING DATA at PMU(%d,%d) loc (set=%d,frame=%d,coords=(%d,%d)) t=%d st=%d (new_st=%d emit=%d)\n",
+        //     p->coords.x, p->coords.y, loc.set, loc.frame, loc.coords.x, loc.coords.y,
+        //     m.data.t, m.data.st.st, se.new_st.st, se.emit); fflush(stdout);
+        // actually do the store (to self or neighbor)
         int curr_neigh_idx = neigh_idx(p->coords, loc.coords);
         if (!coords_eq(&loc.coords, &p->coords) && fifo_full(&p->ports.out_data[curr_neigh_idx])) return; // cannot send to neighbor if their fifo is full
         if (!coords_eq(&loc.coords, &p->coords)) {
@@ -178,6 +188,11 @@ static void ph_receive_dealloc(PMU* p) {
 }
 
 static void ph_load_for_self_or_neighbor(PMU* p) {
+    Message mx;
+    if (fifo_peek(&p->ports.token_in, &mx) && mx.tag == MSG_END) {
+        printf("PMU(%d,%d) got END token at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
+        fflush(stdout);
+    }
     if (!fifo_empty(&p->ports.out_mem_read)) {return;} // don't respond if there's no way to issue a memory read
     // handle ongoing load requests first
     if (PMU_GET(p, load_in_progress) && !PMU_GET(p, data_req_in_flight)) {
@@ -334,8 +349,11 @@ static void ph_receive_update_pointer(PMU* p) {
 
 static void ph_handle_end_token_data_in(PMU* p) {
     Message m;
-    if (fifo_empty(&p->ports.token_out) && fifo_take_tag(&p->ports.data_in, MSG_END, &m)) {
+    if (fifo_peek(&p->ports.data_in, &m) && m.tag == MSG_END) {
         printf("[PMU %d,%d] Received END on data_in at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
+        fflush(stdout);
+    }
+    if (fifo_empty(&p->ports.token_out) && fifo_take_tag(&p->ports.data_in, MSG_END, &m)) {
         fifo_enq(&p->ports.token_out, msg_end());
     }
 }
@@ -345,6 +363,7 @@ static void ph_handle_end_token_token_in(PMU* p) {
     if (!PMU_GET(p, load_in_progress) && !PMU_GET(p, data_req_in_flight) && fifo_empty(&p->ports.in_mem_read)) {
         if (fifo_empty(&p->ports.data_out) && fifo_take_tag(&p->ports.token_in, MSG_END, &m)) {
             printf("[PMU %d,%d] Received END on token_in at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
+            fflush(stdout);
             fifo_enq(&p->ports.data_out, msg_end());
         }
     }

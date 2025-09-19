@@ -33,6 +33,7 @@ module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, GetS
         if (ctr > List::last(size)) begin
             data = tagged Tag_EndToken (?);
             sent_end <= True;
+            $display("RandomOffChipLoad %0d sent end token at cycle %0d", id, cc);
         end else begin
             $display("Index: %d", ctr);
             $display("Size: ", fshow(size));

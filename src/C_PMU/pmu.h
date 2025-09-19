@@ -150,3 +150,7 @@ void pmu_init(PMU *p, Coords c, StopToken rank, ArbitrationPolicy a, SpacePolicy
 void pmu_begin_tick(PMU *p);
 void pmu_tick_compute(PMU *p);               // your phases (read cur+FIFOs; write via PMU_SET / enqueue; use pmu_try_mem_read)
 void pmu_tick_commit(PMU *p, PMU *nb[DIRS]); // pump, apply staged writes, emit mem_read, apply reg writes
+
+typedef struct Grid {
+  PMU g[NUM_PMUS][NUM_PMUS];  // index as g[x][y] to match pmus[x][y]
+} Grid;

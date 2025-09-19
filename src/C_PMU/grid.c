@@ -5,8 +5,6 @@
 #include "policy_rr_firstfree.h" // must define make_rr_policy, make_space_first_free
 #include <stdint.h>
 
-void c_grid_tick(void) {fifo_epoch++;}
-
 #pragma pack(push,1)
 typedef struct {
   uint32_t tag;          // 0=C_DATA, 1=C_TOKEN, 2=C_END
@@ -17,10 +15,6 @@ typedef struct {
   uint8_t  pad[3];      // padding to align to 8 bytes
 } CPortMsg;
 #pragma pack(pop)
-
-typedef struct Grid {
-  PMU g[NUM_PMUS][NUM_PMUS];  // index as g[x][y] to match pmus[x][y]
-} Grid;
 
 typedef struct {
     uint8_t data[80];
@@ -48,16 +42,12 @@ void grid_destroy(Grid* grid) { free(grid); }
 PMU* grid_get(Grid* grid, int x, int y) { return &grid->g[x][y]; }
 
 void grid_tick_compute(Grid* grid) {
-    printf("Grid tick compute\n");
-    fflush(stdout);
   for (int x = 0; x < NUM_PMUS; ++x)
     for (int y = 0; y < NUM_PMUS; ++y)
       pmu_tick_compute(&grid->g[x][y]);
 }
 
 void grid_tick_commit(Grid* grid) {
-    printf("Grid tick commit\n");
-    fflush(stdout);
   for (int x = 0; x < NUM_PMUS; ++x) {
     for (int y = 0; y < NUM_PMUS; ++y) {
       PMU* north = (y > 0)              ? &grid->g[x][y-1] : NULL;
@@ -104,6 +94,12 @@ static inline PMU* at(int x,int y){
     return grid_get(G_singleton, x, y); 
 }
 
+int c_grid_can_put(int x,int y,int port) {
+  PMU* p = at(x,y);
+  return (port==0) ? !fifo_full(&p->ports.data_in)
+                   : !fifo_full(&p->ports.token_in);
+}
+
 // port: 0=data, 1=token  (matches PMU_IFC)
 void c_grid_put(int x,int y,int port, const unsigned int* bits) {
     printf("c_grid_put to (%d,%d) port %d\n", x, y, port); fflush(stdout);
@@ -130,6 +126,9 @@ unsigned int* c_grid_get(int x,int y,int port) {
 
 void c_grid_tick_compute(void){ grid_tick_compute(G_singleton); }
 void c_grid_tick_commit (void){ grid_tick_commit (G_singleton); }
+void c_grid_tick(void) {
+    fifo_epoch++; 
+}
 
 // PUT: bits -> Message
 void c_grid_put_bits(int x,int y,int port, CMsgBits bits){
@@ -138,17 +137,26 @@ void c_grid_put_bits(int x,int y,int port, CMsgBits bits){
   Message m; memset(&m, 0, sizeof(m));
   switch (pm.tag) {
     case 0: // C_DATA
+        printf("CASE 0: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); fflush(stdout);
       m.tag = MSG_DATA;
       m.data.t  = pm.tile;
       m.data.st = (StopToken){ pm.st };
       break;
     case 1: // C_TOKEN
+        printf("Case 1: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); fflush(stdout);
       m.tag = MSG_TOKEN;
       m.tk.id = pm.id;
       m.tk.deallocate = (pm.dealloc != 0);
       m.tk.st = (StopToken){ pm.st };
       break;
     default: // C_END
+        printf("Case 2: C: c_grid_put_bits got END message for port %d PMU(%d,%d) at cycle %d\n", port, x, y, p->cycle);
+        fflush(stdout);
+        if (fifo_full(port==0 ? &p->ports.data_in : &p->ports.token_in)) {
+            printf("C: WARNING - FIFO full when trying to enqueue END message to port %d PMU(%d,%d) at cycle %d\n", port, x, y, p->cycle);
+            fflush(stdout);
+            return; // or handle as needed
+        }
       m.tag = MSG_END;
       break;
   }
