@@ -2,6 +2,7 @@
 #pragma once
 #include <string.h>
 #include "types.h"
+#include <assert.h>
 #ifndef FIFO_CAP
 #define FIFO_CAP 1
 #endif

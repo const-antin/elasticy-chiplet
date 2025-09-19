@@ -7,7 +7,7 @@ uint32_t fifo_epoch = 0;
 typedef struct { StopToken new_st; bool emit; } StopEval;
 static inline StopEval processStopToken(StopToken st, StopToken rank) {
     if (st.st >= rank.st) return (StopEval) { (StopToken) { st.st - rank.st }, true };
-    return (StopEval) { st, false };
+    return (StopEval) { (StopToken) { st.st }, false };
 }
 
 void pmu_init(PMU* p, Coords c, StopToken rank, ArbitrationPolicy a, SpacePolicy s){
@@ -93,9 +93,15 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     // 1) local STORE (from data_in)
     Message m;
     fifo_peek(&p->ports.data_in, &m);
-    if (m.tag != MSG_DATA) {printf("DATA IN BUT NOT DATA\n"); return;}
+    if (m.tag != MSG_DATA) {
+        // printf("[PMU %d,%d]: DATA IN BUT NOT DATA\n", p->coords.x, p->coords.y); 
+        return;
+    }
     StopEval se = processStopToken(m.data.st, p->rank);
-    if (se.emit && fifo_full(&p->ports.token_out)) return;
+    if (se.emit && fifo_full(&p->ports.token_out)) {
+        printf("[PMU %d, %d] OUTPUT FULL, NOT STORING\n", p->coords.x, p->coords.y);
+        return;
+    }
 
     // printf("PMU %d,%d handling STORE data_in (t=%d,st=%d)\n", p->coords.x, p->coords.y, m.data.t, m.data.st);
     // fflush(stdout);
@@ -104,9 +110,8 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     int prev_neigh_idx = neigh_idx(p->coords, PMU_GET(p, prev).coords);
     if (NOW_FLAG(p, have_next_free) && (!upd_neighbor_cond || fifo_empty(&p->ports.out_data[prev_neigh_idx])) && fifo_take_tag(&p->ports.data_in, MSG_DATA, &m)) {
         StorageAddr loc = NOW_FLAG(p, next_free);
-        // printf("STORING DATA at PMU(%d,%d) loc (set=%d,frame=%d,coords=(%d,%d)) t=%d st=%d (new_st=%d emit=%d)\n",
-        //     p->coords.x, p->coords.y, loc.set, loc.frame, loc.coords.x, loc.coords.y,
-        //     m.data.t, m.data.st.st, se.new_st.st, se.emit); fflush(stdout);
+        printf("STORING DATA at PMU(%d,%d) loc (set=%d,frame=%d,coords=(%d,%d)) st=%d (new_st=%d emit=%d)\n",
+            p->coords.x, p->coords.y, loc.set, loc.frame, loc.coords.x, loc.coords.y, m.data.st.st, se.new_st.st, se.emit); fflush(stdout);
         // actually do the store (to self or neighbor)
         int curr_neigh_idx = neigh_idx(p->coords, loc.coords);
         if (!coords_eq(&loc.coords, &p->coords) && fifo_full(&p->ports.out_data[curr_neigh_idx])) return; // cannot send to neighbor if their fifo is full
@@ -128,6 +133,8 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
         }
         PMU_SET(p, prev, loc);
         if (se.emit) {
+            printf("[PMU %d,%d] Emitting token %d at cycle %d\n", p->coords.x, p->coords.y, PMU_GET(p, token_counter), p->cycle);
+            fflush(stdout);
             fifo_enq(&p->ports.token_out, msg_token(PMU_GET(p, token_counter), true, se.new_st));
             PMU_SET(p, token_counter, PMU_GET(p, token_counter)+1);
         }
@@ -141,6 +148,7 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     for (int i=0;i<DIRS;++i){
         int d=(PMU_GET(p, rr_store)+i)%DIRS; Message n;
         if (!p->wires.input_from_neighbor_used && fifo_take_tag(&p->ports.in_data[d], MSG_STORE, &n)) {
+            printf("PMU %d,%d handling STORE from neighbor %d (st=%d)\n", p->coords.x, p->coords.y, d, n.dw.data.st.st);
             StorageAddr loc=n.dw.loc;
             p->mems.mem[loc.set][loc.frame] = n.dw.data; // (optionally, stage write)
             // Link update (local)
@@ -206,7 +214,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
             PMU_SET(p, data_req_in_flight, true);
             return;
         }
-        if (!p->mems.next_valid[loc.set][loc.frame]) {
+        if (!p->mems.next_valid[loc.set][loc.frame] && deallocate) {
             printf("[PMU %d,%d] Load complete at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
             p->mems.first_valid[PMU_GET(p, next_load_addr).orig_token] = false; // mark token as complete
             PMU_SET(p, load_in_progress, false);
@@ -257,16 +265,21 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
 
     // then issue our own self load (from token_in) if ready (simplified)
     Message tk;
+    if (fifo_peek(&p->ports.token_in, &tk) && (tk.tag != MSG_TOKEN || p->mems.first_valid[tk.tk.id] == false)) {
+        // printf("[PMU %d, %d] Not loading from token\n", p->coords.x, p->coords.y);
+        return; // no valid token at head of fifo
+    }
     if (!PMU_GET(p, load_in_progress) && fifo_take_tag(&p->ports.token_in, MSG_TOKEN, &tk)) {
         printf("[PMU %d,%d] Processing token %d at cycle %d\n", p->coords.x, p->coords.y, tk.tk.id, p->cycle);
         TokID id = tk.tk.id;
         if (p->mems.first_valid[id]) {
             StorageAddr loc = p->mems.first_entry[id];
             fifo_enq(&p->ports.out_mem_read, msg_mem_read(MR_FromLoadServe, loc, tk.tk.deallocate, tk.tk.st, -1));
+            printf("[PMU %d,%d] Issued enqueue for self load at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
             if (p->mems.next_valid[loc.set][loc.frame]) {
                 PMU_SET(p, load_in_progress, true);
                 PMU_SET(p, next_load_addr, ((LoadState) { .addr = p->mems.next_ptr[loc.set][loc.frame], .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .direction = -1 }));
-            } else {
+            } else if (tk.tk.deallocate) {
                 p->mems.first_valid[id] = false; // mark token as complete
             }
         }
@@ -350,7 +363,7 @@ static void ph_receive_update_pointer(PMU* p) {
 static void ph_handle_end_token_data_in(PMU* p) {
     Message m;
     if (fifo_peek(&p->ports.data_in, &m) && m.tag == MSG_END) {
-        printf("[PMU %d,%d] Received END on data_in at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
+        printf("[PMU %d,%d] Received END on data_in at cycle %d, port out is full? %d\n", p->coords.x, p->coords.y, p->cycle, fifo_full(&p->ports.token_out));
         fflush(stdout);
     }
     if (fifo_empty(&p->ports.token_out) && fifo_take_tag(&p->ports.data_in, MSG_END, &m)) {
@@ -424,8 +437,10 @@ static inline void pmu_apply_regs(PMU* p){
 // Apply staged metadata pointer writes
 static inline void pmu_apply_meta(PMU* p){
     for (int i=0;i<p->upd.n;++i){
-        printf("[PMU %d,%d] Applying staged link at cycle %d: prev=(%d, %d), %d, %d -> next=(%d, %d), %d, %d\n", p->coords.x, p->coords.y, p->cycle, p->upd.buf[i].prev.coords.x, p->upd.buf[i].prev.coords.y, p->upd.buf[i].prev.set, p->upd.buf[i].prev.frame, p->upd.buf[i].next.coords.x, p->upd.buf[i].next.coords.y, p->upd.buf[i].next.set, p->upd.buf[i].next.frame);
         StorageAddr prev=p->upd.buf[i].prev, next=p->upd.buf[i].next;
+        if (prev.set != next.set) {
+            printf("[PMU %d,%d] Applying staged link at cycle %d: prev=(%d, %d), %d, %d -> next=(%d, %d), %d, %d\n", p->coords.x, p->coords.y, p->cycle, p->upd.buf[i].prev.coords.x, p->upd.buf[i].prev.coords.y, p->upd.buf[i].prev.set, p->upd.buf[i].prev.frame, p->upd.buf[i].next.coords.x, p->upd.buf[i].next.coords.y, p->upd.buf[i].next.set, p->upd.buf[i].next.frame);
+        }
         p->mems.next_valid[prev.set][prev.frame] = true;
         p->mems.next_ptr  [prev.set][prev.frame] = next;
     }

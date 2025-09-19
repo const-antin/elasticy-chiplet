@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-#define SETS 32
+#define SETS 2048
 #define FRPS 8 // frames per set
 #define MAX_ENTRIES (SETS*FRPS)
 #define NUM_PMUS 4
@@ -23,7 +23,7 @@ typedef enum {
   MSG_STORE, MSG_LOAD, MSG_REQ_LOAD, MSG_UPD_NEXT, MSG_MEM_READ,
 } MsgTag;
 
-typedef struct { uint32_t st; /* stop token bits */ } StopToken;
+typedef struct { int32_t st; /* stop token bits */ } StopToken;
 typedef struct { /* opaque tile */ uint32_t word[TILE_SIZE * TILE_SIZE]; } Tile;
 
 typedef struct { StorageAddr loc; bool deallocate; } RequestStorageAddr;

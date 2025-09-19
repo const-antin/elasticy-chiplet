@@ -64,7 +64,7 @@ endfunction
 import "BDPI" function int      c_grid_create       (int w, int h);
 import "BDPI" function Action   c_grid_tick_compute ();
 import "BDPI" function Action   c_grid_tick_commit  ();
-import "BDPI" function Action   c_grid_put_bits     (int x,int y,int port, CMsgBits bits);
+import "BDPI" function Action   c_grid_put_bits     (CMsgBits bits, int x,int y,int port);
 import "BDPI" function Bool     c_grid_can_get      (int x,int y,int port);
 import "BDPI" function Bool     c_grid_can_put      (int x,int y,int port);
 import "BDPI" function CMsgBits c_grid_get_bits     (int x,int y,int port);
@@ -76,7 +76,8 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
   interface Operation_IFC operation;
     method Action put(Int#(32) i, ChannelMessage m);
     //if (c_grid_can_put(fromInteger(x), fromInteger(y), (i==0)?0:1));
-        c_grid_put_bits(fromInteger(x), fromInteger(y), (i==0)?0:1, pack(ch2c(m)));
+        let pm = ch2c(m);
+        c_grid_put_bits(pack(pm), fromInteger(x), fromInteger(y), (i==0)?0:1);
     endmethod
     method ActionValue#(ChannelMessage) get(Int#(32) i);
     // if (c_grid_can_get(fromInteger(x), fromInteger(y), (i==0)?0:1));
@@ -85,13 +86,27 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
   endinterface
 
   method Action put_data(ChannelMessage m) if (c_grid_can_put(fromInteger(x), fromInteger(y), 0));
-    c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pack(ch2c(m)));
+    case (m) matches
+      tagged Tag_Data .pair: begin
+        let d  = tpl_1(pair);
+        let st = tpl_2(pair);
+        $display("PMU %0d,%0d put data with stop token %d", x, y, st);
+      end
+      default: begin
+        $display("PMU %0d,%0d put data (not Tag_Data)", x, y);
+      end
+    endcase
+    let pm = ch2c(m);
+    $display("BSV->C  PMU[%0d, %0d], tag=%0d  st=%0d  id=%0d  dealloc=%0d  width=%0d",
+            x, y, pm.tag, pm.st, pm.id, pm.dealloc, valueOf(SizeOf#(CPortMsg)));
+    c_grid_put_bits(pack(pm), fromInteger(x), fromInteger(y), 0);
   endmethod
   method ActionValue#(ChannelMessage) get_token() if (c_grid_can_get(fromInteger(x), fromInteger(y), 0));
     return c2ch(unpack(c_grid_get_bits(fromInteger(x), fromInteger(y), 0)));
   endmethod
   method Action put_token(ChannelMessage m) if (c_grid_can_put(fromInteger(x), fromInteger(y), 1));
-    c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pack(ch2c(m)));
+    let pm = ch2c(m);
+    c_grid_put_bits(pack(pm), fromInteger(x), fromInteger(y), 1);
   endmethod
   method ActionValue#(ChannelMessage) get_data() if (c_grid_can_get(fromInteger(x), fromInteger(y), 1));
     return c2ch(unpack(c_grid_get_bits(fromInteger(x), fromInteger(y), 1)));

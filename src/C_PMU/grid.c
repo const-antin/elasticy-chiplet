@@ -13,12 +13,10 @@ typedef struct {
   uint32_t id;           // when TOKEN
   uint8_t  dealloc;      // when TOKEN (0/1)
   uint8_t  pad[3];      // padding to align to 8 bytes
-} CPortMsg;
+} __attribute__((packed)) CPortMsg;
 #pragma pack(pop)
 
-typedef struct {
-    uint8_t data[80];
-} CMsgBits;
+typedef uint8_t CMsgBits[80];
 
 // Opaque API (use these from the test)
 Grid* grid_create(void) {
@@ -131,23 +129,27 @@ void c_grid_tick(void) {
 }
 
 // PUT: bits -> Message
-void c_grid_put_bits(int x,int y,int port, CMsgBits bits){
+void c_grid_put_bits(CMsgBits bits, int32_t x, int32_t y, int32_t port) {
   CPortMsg pm; memcpy(&pm, &bits, sizeof(CPortMsg));
   PMU* p = at(x,y);
   Message m; memset(&m, 0, sizeof(m));
+  for (int i = 0; i < 80; i++) {
+      printf("C: Bits are: %x\n", bits[i]); fflush(stdout);
+  }
   switch (pm.tag) {
     case 0: // C_DATA
         printf("CASE 0: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); fflush(stdout);
       m.tag = MSG_DATA;
       m.data.t  = pm.tile;
-      m.data.st = (StopToken){ pm.st };
+      m.data.st = (StopToken){ .st = pm.st };
+      printf("C: c_grid_get_bits got STOP TOKEN %u from PMU(%d,%d) at cycle %d\n", pm.st, x, y, p->cycle); fflush(stdout);
       break;
     case 1: // C_TOKEN
         printf("Case 1: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); fflush(stdout);
       m.tag = MSG_TOKEN;
       m.tk.id = pm.id;
       m.tk.deallocate = (pm.dealloc != 0);
-      m.tk.st = (StopToken){ pm.st };
+      m.tk.st = (StopToken){ .st = pm.st };
       break;
     default: // C_END
         printf("Case 2: C: c_grid_put_bits got END message for port %d PMU(%d,%d) at cycle %d\n", port, x, y, p->cycle);
@@ -165,7 +167,7 @@ void c_grid_put_bits(int x,int y,int port, CMsgBits bits){
 }
 
 // GET: Message -> bits
-CMsgBits c_grid_get_bits(int x,int y,int port){
+void c_grid_get_bits(CMsgBits bits, int x,int y,int port){
     static CPortMsg pm; memset(&pm, 0, sizeof(pm));
     PMU* p = at(x,y);
     Message m;
@@ -176,22 +178,19 @@ CMsgBits c_grid_get_bits(int x,int y,int port){
     case MSG_DATA:
         pm.tag = 0;
         pm.tile = m.data.t;
-        pm.st   = ST_VAL(m.data.st);
+        pm.st   = m.data.st.st;
         break;
     case MSG_TOKEN:
         pm.tag = 1;
         pm.id  = m.tk.id;
         pm.dealloc = m.tk.deallocate ? 1 : 0;
-        pm.st  = ST_VAL(m.tk.st);
+        pm.st  = m.tk.st.st;
         break;
     default: // MSG_END
         pm.tag = 2;
         break;
     }
-      CMsgBits result;
-    memset(&result, 0, sizeof(result));
-    memcpy(&result, &pm, sizeof(CPortMsg));
-    return result;
+    memcpy(&bits, &pm, 80 * sizeof(uint8_t));
 }
 
 void c_grid_set_pmu_rank(int x, int y, int rank) {
