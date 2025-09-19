@@ -212,7 +212,7 @@ unsigned char pipe_send_idle(uint32_t id) {
             if (bytes_written > 0) {
                 total_written += bytes_written;
             } else if (bytes_written == -1 && errno != EINTR) {
-                perror("write failed");
+                // perror("write failed");
                 break;  // stop on unrecoverable error
             }
             // optional: small sleep to avoid busy waiting
@@ -223,7 +223,7 @@ unsigned char pipe_send_idle(uint32_t id) {
             // printf("Wrote idle to pipe %d\n", id);
             return 1;
         } else {
-            printf("Did not write all idle data to pipe %d. Bytes written: %zd\n", id, total_written);
+            // printf("Did not write all idle data to pipe %d. Bytes written: %zd\n", id, total_written);
         }
     }
  
