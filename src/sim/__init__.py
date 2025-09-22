@@ -835,6 +835,32 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                 reshape_pb.tile_col = pad_col
 
             operator.reshape.CopyFrom(reshape_pb)
+        elif isinstance(op, ReshapePadStream):
+            reshape_pad_stream_pb = ops_pb2.ReshapePadStream()
+
+            if isinstance(op.input, Tuple):
+                input_node, idx = op.input
+                reshape_pad_stream_pb.stream_idx = idx
+                reshape_pad_stream_pb.input_id = input_node.instance_id
+            else:
+                reshape_pad_stream_pb.input_id = op.input.instance_id
+
+            reshape_pad_stream_pb.split_dim = op.reshape_rank
+            reshape_pad_stream_pb.chunk_size = op.chunk_size
+            reshape_pad_stream_pb.dtype.CopyFrom(
+                to_pb_datatype(op.stream_idx(0).stream_dtype)
+            )
+            reshape_pad_stream_pb.write_back_mu = op.write_back_mu
+            reshape_pad_stream_pb.add_outer_dim = op.add_outer_dim
+            reshape_pad_stream_pb.input_stream_rank = op.input_stream_rank
+
+            if op.pad_fn is not None:
+                reshape_pad_stream_pb.pad_func.CopyFrom(to_pb_init_func(op.pad_fn))
+                pad_row, pad_col = op.pad_fn.apply().shape
+                reshape_pad_stream_pb.tile_row = pad_row
+                reshape_pad_stream_pb.tile_col = pad_col
+
+            operator.reshape_pad_stream.CopyFrom(reshape_pad_stream_pb)
         elif isinstance(op, RetileStreamify):
             retilestreamify_pb = ops_pb2.RetileStreamify()
 
@@ -850,6 +876,30 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             retilestreamify_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             operator.retile_streamify.CopyFrom(retilestreamify_pb)
+        elif isinstance(op, FlatmapFilterRowStreamify):
+            flatmap_filter_row_streamify_pb = ops_pb2.FlatmapFilterRowStreamify()
+
+            if isinstance(op._input, Tuple):
+                input_node, idx = op._input
+                flatmap_filter_row_streamify_pb.stream_idx = idx
+                flatmap_filter_row_streamify_pb.input_id = input_node.instance_id
+            else:
+                flatmap_filter_row_streamify_pb.input_id = op._input.instance_id
+
+            if isinstance(op.mask, Tuple):
+                mask_node, idx = op.mask
+                flatmap_filter_row_streamify_pb.mask_stream_idx = idx
+                flatmap_filter_row_streamify_pb.mask_id = mask_node.instance_id
+            else:
+                flatmap_filter_row_streamify_pb.mask_id = op.mask.instance_id
+
+            flatmap_filter_row_streamify_pb.dtype.CopyFrom(
+                to_pb_datatype(op.stream.stream_dtype)
+            )
+
+            operator.flatmap_filter_row_streamify.CopyFrom(
+                flatmap_filter_row_streamify_pb
+            )
         elif isinstance(op, SelectGen):
             selectgen_pb = ops_pb2.SelectGen()
 

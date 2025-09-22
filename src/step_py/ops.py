@@ -2674,6 +2674,7 @@ class ReshapePadStream(StepOps):
     _input: Union[StepOps, Tuple[StepOps, int]]
     chunk_size: int
     reshape_rank: int
+    num_consumers: int
     pad_fn: Optional[InitFn]
     write_back_mu: bool
     input_stream_rank: int
@@ -2694,6 +2695,7 @@ class ReshapePadStream(StepOps):
         self._input = input
         self.chunk_size = chunk_size
         self.reshape_rank = reshape_rank
+        self.num_consumers = 2
         self.pad_fn = pad_fn
         self.write_back_mu = write_back_mu
 
@@ -3149,150 +3151,62 @@ class RetileStreamify(StepOps):
         return sympy.Integer(0)
 
 
-class FlatmapRetileStreamify(StepOps):
-    _input: Union[StepOps, Tuple[StepOps, int]]
-    split_row: bool
-    _stream: Stream
-
-    def __init__(
-        self,
-        graph: MultiDiGraph,
-        input: Union[StepOps, Tuple[StepOps, int]],
-        split_row: bool,
-    ):
-        super().__init__()
-        self._input = input
-        self.split_row = split_row
-        in_stream: Stream = get_stream(input)
-
-        assert isinstance(
-            in_stream.stream_dtype, (Tile, DynTile)
-        ), "Input stream must be a Tile type."
-
-        in_stream_tile: Union[Tile, DynTile] = in_stream.stream_dtype
-        if split_row:
-            output_stream_shape = in_stream.shape[:-1] + (
-                in_stream.shape[-1] * in_stream_tile.shape[0],
-            )
-            output_stream_dtype = Tile(
-                shape=(1, in_stream_tile.shape[1]),
-                tile_dtype=in_stream_tile.tile_dtype,
-            )
-
-        else:
-            output_stream_shape = in_stream.shape[:-1] + (
-                in_stream.shape[-1] * in_stream_tile.shape[1],
-            )
-            output_stream_dtype = Tile(
-                shape=(1, in_stream.stream_dtype.shape[0]),
-                tile_dtype=in_stream_tile.tile_dtype,
-            )
-
-        self._stream = Stream(
-            stream_dtype=output_stream_dtype,
-            shape=output_stream_shape,
-        )
-        input_node = input if isinstance(input, StepOps) else input[0]
-        graph.add_edge(input_node, self)
-
-    @property
-    def stream(self) -> Stream:
-        """The stream of the operation."""
-        return self._stream
-
-    @property
-    def stream_list(self) -> List[Stream]:
-        return [self._stream]
-
-    @property
-    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
-        return self._input
-
-    @property
-    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
-        return [self._input]
-
-    def stream_idx(self, idx: int) -> Stream:
-        raise NotImplementedError(
-            "Shouldn't be called for nodes that only have a single output stream"
-        )
-
-    def __str__(self):
-        cls = self.__class__.__name__
-        return f"{cls}_{self.instance_id} (split_row: {self.split_row})"
-
-    def replace_input(
-        self,
-        org_input: Union["StepOps", Tuple["StepOps", int]],
-        new_input: Union["StepOps", Tuple["StepOps", int]],
-    ):
-        if get_stream(self.input) != get_stream(new_input):
-            raise ValueError("The shape of the input stream shouldn't change")
-        self._input = new_input
-
-    def off_chip_traffic(self) -> sympy.Expr:
-        """Return the off-chip traffic for this operation."""
-        return sympy.Integer(0)
-
-    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
-        """Return the on-chip memory requirement for this operation."""
-        return sympy.Integer(0)
-
-
-class FlatmapFilter(StepOps):
+class FlatmapFilterRowStreamify(StepOps):
     """
-    This is an instance of the Flatmap operator that takes in the filter function.
-    The filter function filters the input stream based on the mask stream.
+    This is an instance of the Flatmap operator that takes in the filter + row-wise streamify function.
+    The filter function filters the rows in the tile based on the mask stream.
 
-    input data stream shape: [..., D1, D0]
-    mask stream shape: [..., D1, D0] (dtype = Bool)
-    output stream shape: [..., D1, D0']
+
+    input data stream shape: [..., D1, D0] (tile shape: [R, C])
+    mask stream shape:       [..., D1, D0] (tile shape: [R, 1], dtype = Bool)
+    output stream shape:     [..., D1, D0'] (tile shape: [1, C])
     * D0' denotes a new dynamic dimension as this can be a ragged dimension and
       is determined by the content of the mask stream.
 
-    filter function signature: (Tile, Bool) ⇒ Stream<Tile,0>
-    * The tile shape is the same as the input stream.
-    * This is valid under STeP's stream definition because a 0d stream can also be an empty stream.
-      (An empty stream in STeP is a stream with no data and only a done token at the end.)
-    * The done token in each substream produced by applying the filter function
-      will not appear in the final output stream of the flatmap node as
-      the streams get packed into a single stream by the flatmap node.
-      There will only be a single done token at the end of the final output stream.
+    function signature: (Tile (data), Tile (mask)) => Stream<Tile,s>
+    * s is the stop token level attached to the input data tile
     """
 
     _input: Union[StepOps, Tuple[StepOps, int]]
-    mask_stream: Union[StepOps, Tuple[StepOps, int]]
+    mask: Union[StepOps, Tuple[StepOps, int]]
     _stream: Stream
 
     def __init__(
         self,
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
-        mask_stream: Union[StepOps, Tuple[StepOps, int]],
+        mask: Union[StepOps, Tuple[StepOps, int]],
     ):
         super().__init__()
         self._input = input
-        self.mask_stream = mask_stream
+        self.mask = mask
         in_stream: Stream = get_stream(input)
+        mask_stream: Stream = get_stream(mask)
 
         assert isinstance(
             in_stream.stream_dtype, (Tile, DynTile)
         ), "Input stream must be a Tile type."
 
         assert isinstance(
-            mask_stream.stream_dtype, Bool
-        ), "Mask stream must be a Bool type."
+            mask_stream.stream_dtype, (Tile, DynTile)
+        ), "Mask stream must be a Tile type."
+        assert isinstance(
+            mask_stream.stream_dtype.tile_dtype, Bool
+        ), "Mask stream's tile type must be a Bool type."
 
         in_stream_tile: Union[Tile, DynTile] = in_stream.stream_dtype
 
         self._stream = Stream(
-            stream_dtype=in_stream.shape[:-1] + (DynDim(f"{str(self)}_dyn"),),
-            shape=in_stream_tile,
+            stream_dtype=Tile(
+                shape=(1, in_stream_tile.shape[1]),
+                tile_dtype=in_stream_tile.tile_dtype,
+            ),
+            shape=in_stream.shape[:-1] + (DynDim(f"{str(self)}_dyn"),),
         )
         input_node = input if isinstance(input, StepOps) else input[0]
-        mask_node = mask_stream if isinstance(mask_stream, StepOps) else mask_stream[0]
-        graph.add_edge(mask_node, self)
+        mask_node = mask if isinstance(mask, StepOps) else mask[0]
         graph.add_edge(input_node, self)
+        graph.add_edge(mask_node, self)
 
     @property
     def stream(self) -> Stream:
@@ -3311,7 +3225,7 @@ class FlatmapFilter(StepOps):
 
     @property
     def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
-        return [self._input, self.mask_stream]
+        return [self._input, self.mask]
 
     def stream_idx(self, idx: int) -> Stream:
         raise NotImplementedError(
@@ -3331,10 +3245,10 @@ class FlatmapFilter(StepOps):
             if get_stream(self._input) != get_stream(new_input):
                 raise ValueError("The shape of the input stream shouldn't change")
             self._input = new_input
-        elif self.mask_stream == org_input:
-            if get_stream(self.mask_stream) != get_stream(new_input):
+        elif self.mask == org_input:
+            if get_stream(self.mask) != get_stream(new_input):
                 raise ValueError("The shape of the mask stream shouldn't change")
-            self.mask_stream = new_input
+            self.mask = new_input
         else:
             raise ValueError("Wrong org_input")
 

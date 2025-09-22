@@ -50,8 +50,10 @@ def check_gold_npy(sim_out_path, gold_path):
         print("Mismatch found:", e)
 
 
-def check_gold_tensor(sim_out_path, gold: torch.Tensor) -> bool:
-    out_sim = reconstruct_numpy(sim_out_path, delete_npy=False)
+def check_gold_tensor(
+    sim_out_path, gold: torch.Tensor, delete_npy: bool = False
+) -> bool:
+    out_sim = reconstruct_numpy(sim_out_path, delete_npy=delete_npy)
     print("Output shape:", out_sim.shape)
     print("Gold shape:", gold.shape)
     try:
