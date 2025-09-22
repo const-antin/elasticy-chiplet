@@ -70,12 +70,13 @@ module mkLRUAllocationTable#(
     Vector#(number_of_streams, PulseWire) preempt,
     Vector#(number_of_streams, PulseWire) deallocate,
     Vector#(number_of_streams, PulseWire) mark_active,
+    Integer number_of_streams,
     Integer number_of_resources
 ) (AllocationTable#(number_of_streams, number_of_resources)) provisos (Add#(1, a__, number_of_resources), Add#(b__, TAdd#(1, TLog#(number_of_resources)), SizeOf#(CNodeID)), Add#(c__, TLog#(number_of_resources), SizeOf#(CNodeID)));
 
     Reg#(Timestamp_t) cc <- mkReg(0);
-    Reg#(Vector#(number_of_resources, Maybe#(StreamID))) resource <- mkReg(replicate(tagged Invalid));
-    Reg#(Vector#(number_of_resources, Maybe#(Timestamp_t))) timestamp <- mkReg(replicate(tagged Invalid));
+    Reg#(Vector#(number_of_resources, Maybe#(StreamID))) resource[2] <- mkCReg(2, replicate(tagged Invalid));
+    Reg#(Vector#(number_of_resources, Maybe#(Timestamp_t))) timestamp[2] <- mkCReg(2, replicate(tagged Invalid));
     PulseWire written <- mkPulseWire;
 
     Wire#(UInt#(TLog#(number_of_resources))) change_idx <- mkWire;
@@ -93,31 +94,21 @@ module mkLRUAllocationTable#(
 
     for (Int#(32) i = 0; i < fromInteger(number_of_resources); i = i + 1) begin
         rule read_deallocate if (deallocate[i]);
-            let idx = findIndex(isMappedTo(i), resource);
+            let idx = findIndex(isMappedTo(i), resource[0]);
             if (idx matches tagged Valid .i) begin 
-                resource[i] <= tagged Invalid;
+                resource[0][i] <= tagged Invalid;
             end else begin 
                 $display("Received deallocate from something thats not allocated");
             end 
         endrule 
     end 
-    
-    rule apply_allocate_resource;
-        resource[change_idx] <= tagged Valid change_stream;
-    endrule
 
-    rule apply_allocate_timestamp;
-        timestamp[change_idx] <= tagged Valid change_timestamp;
-    endrule
-
-    for (Int#(32) i = 0; i < fromInteger(number_of_resources); i = i + 1) begin
-        (* descending_urgency = "apply_allocate_resource, read_active" *)
-        (* descending_urgency = "apply_allocate_timestamp, read_active" *)
+    for (Int#(32) i = 0; i < fromInteger(number_of_streams); i = i + 1) begin
         rule read_active if (mark_active[i]);
             $display("Got active signal from resource %d.", i);
-            let idx = findIndex(isMappedTo(i), resource);
+            let idx = findIndex(isMappedTo(i), resource[0]);
             if (idx matches tagged Valid .i) begin 
-                timestamp[i] <= tagged Valid cc;
+                timestamp[0][i] <= tagged Valid cc;
             end else begin 
                 $display("Received deallocate from something thats not allocated");
             end 
@@ -128,22 +119,19 @@ module mkLRUAllocationTable#(
     method ActionValue#(CNodeID) allocate(StreamID sid);
         CNodeID ret;
         // 1. If there is a free resource, take it 
-        let empty = findIndex(findEmpty, resource);
+        let empty = findIndex(findEmpty, resource[1]);
         if (empty matches tagged Valid .idx) begin 
             change_idx <= idx;
             change_stream <= sid;
-            // resource[idx] <= tagged Valid sid;
+            resource[1][idx] <= tagged Valid sid;
             ret = unpack(extend(pack(idx)));
         end else begin // If there is no free resource, take the last allocated one.
-            let lru_oldest = fold(findMin, timestamp);
-            let idx = findIndex(isEq(lru_oldest), timestamp);
-            let mapping = resource[idx.Valid].Valid;
+            let lru_oldest = fold(findMin, timestamp[1]);
+            let idx = findIndex(isEq(lru_oldest), timestamp[1]);
+            let mapping = resource[1][idx.Valid].Valid;
             preempt[mapping].send();
-            change_idx <= idx.Valid;
-            change_stream <= sid;
-            change_timestamp <= cc;
-            // resource[idx.Valid] <= tagged Valid sid;
-            // timestamp[idx.Valid] <= tagged Valid cc;
+            resource[1][idx.Valid] <= tagged Valid sid;
+            timestamp[1][idx.Valid] <= tagged Valid cc;
             ret = unpack(extend(pack(idx)));
         end 
         return ret;
@@ -163,11 +151,12 @@ module mkGenericWorker#(
     PulseWire preempt,
     PulseWire deallocate,
     PulseWire mark_active,
+    UInt#(64) start_at_cycle,
     AllocationTable#(number_of_streams, number_of_resources) allocation_table
 ) (Empty);
 
     Reg#(UInt#(64)) cc <- mkReg(0);
-    Int#(32) num_elements = 8;
+    Int#(32) num_elements = 20;
     let done <- mkReg(0);
     Reg#(Bool) allocated <- mkReg(False);
 
@@ -180,14 +169,14 @@ module mkGenericWorker#(
         allocated <= False;
     endrule
 
-    rule try_allocate if (!allocated && done < num_elements);
+    rule try_allocate if (cc > start_at_cycle && !allocated && done < num_elements);
         $display("[Cycle %d] Worker %d got allocated", cc, sid);
         let cid <- allocation_table.allocate(sid);
         allocated <= True;
     endrule
 
     rule compute if (allocated && done < num_elements);
-        // $display("Worker %d is computing element %d/512", sid, done);
+        $display("[Cycle %d] Worker %d is computing element %d/%d", cc, sid, done, num_elements);
         done <= done + 1;
         mark_active.send();
         if ((done + 1) == num_elements) begin 
@@ -211,11 +200,14 @@ module mkAllocationTableTest (Empty);
         preempt,
         deallocate,
         mark_active,
+        4,
         2
     );
 
-    let worker_a <- mkGenericWorker(0, preempt[0], deallocate[0], mark_active[0], allocator);
-    let worker_b <- mkGenericWorker(1, preempt[1], deallocate[1], mark_active[1], allocator);
-    let worker_c <- mkGenericWorker(2, preempt[2], deallocate[2], mark_active[2], allocator);
-    let worker_d <- mkGenericWorker(3, preempt[3], deallocate[3], mark_active[3], allocator);
+    let worker_a <- mkGenericWorker(0, preempt[0], deallocate[0], mark_active[0], 5, allocator);
+    let worker_b <- mkGenericWorker(1, preempt[1], deallocate[1], mark_active[1], 10, allocator);
+    let worker_c <- mkGenericWorker(2, preempt[2], deallocate[2], mark_active[2], 15, allocator);
+    let worker_d <- mkGenericWorker(3, preempt[3], deallocate[3], mark_active[3], 20, allocator);
 endmodule
+
+// TODO: Add pseudo-LRU and Distance metrics
