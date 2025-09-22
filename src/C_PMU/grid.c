@@ -8,12 +8,12 @@
 #pragma pack(push,1)
 typedef struct {
   uint32_t tag;          // 0=C_DATA, 1=C_TOKEN, 2=C_END
-  Tile     tile;         // when DATA
   int32_t  st;           // StopToken
   uint32_t id;           // when TOKEN
   uint8_t  dealloc;      // when TOKEN (0/1)
   uint8_t  pad[3];      // padding to align to 8 bytes
-} __attribute__((packed)) CPortMsg;
+  Tile     tile;         // when DATA
+} CPortMsg;
 #pragma pack(pop)
 
 typedef uint8_t CMsgBits[80];
@@ -129,24 +129,29 @@ void c_grid_tick(void) {
 }
 
 // PUT: bits -> Message
-void c_grid_put_bits(CMsgBits bits, int32_t x, int32_t y, int32_t port) {
-  CPortMsg pm; memcpy(&pm, &bits, sizeof(CPortMsg));
+void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int32_t st, uint32_t id, uint8_t dealloc, Tile tile) {
+    CPortMsg pm = {
+        .tag = tag,
+        .st = st,
+        .id = id,
+        .dealloc = dealloc,
+        .pad = {0,0,0},
+        .tile = tile
+    };
   PMU* p = at(x,y);
   Message m; memset(&m, 0, sizeof(m));
-  for (int i = 0; i < 80; i++) {
-      printf("C: Bits are: %x\n", bits[i]); fflush(stdout);
-  }
+  printf("C: PMU[%d,%d] c_grid_put_bits fields are: tag=%u st=%d id=%u dealloc=%u\n", x, y, pm.tag, pm.st, pm.id, pm.dealloc); fflush(stdout);
   switch (pm.tag) {
     case 0: // C_DATA
         printf("CASE 0: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); fflush(stdout);
-      m.tag = MSG_DATA;
+      m.tag = 0;
       m.data.t  = pm.tile;
       m.data.st = (StopToken){ .st = pm.st };
       printf("C: c_grid_get_bits got STOP TOKEN %u from PMU(%d,%d) at cycle %d\n", pm.st, x, y, p->cycle); fflush(stdout);
       break;
     case 1: // C_TOKEN
         printf("Case 1: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); fflush(stdout);
-      m.tag = MSG_TOKEN;
+      m.tag = 1;
       m.tk.id = pm.id;
       m.tk.deallocate = (pm.dealloc != 0);
       m.tk.st = (StopToken){ .st = pm.st };
@@ -159,7 +164,7 @@ void c_grid_put_bits(CMsgBits bits, int32_t x, int32_t y, int32_t port) {
             fflush(stdout);
             return; // or handle as needed
         }
-      m.tag = MSG_END;
+      m.tag = 2;
       break;
   }
   if (port==0) fifo_enq(&p->ports.data_in,  m);
@@ -167,30 +172,54 @@ void c_grid_put_bits(CMsgBits bits, int32_t x, int32_t y, int32_t port) {
 }
 
 // GET: Message -> bits
-void c_grid_get_bits(CMsgBits bits, int x,int y,int port){
-    static CPortMsg pm; memset(&pm, 0, sizeof(pm));
+void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
     PMU* p = at(x,y);
     Message m;
     if (port==0) fifo_deq(&p->ports.token_out,&m);
     else         fifo_deq(&p->ports.data_out, &m);
 
+    // Clear the entire 80-byte (640-bit) buffer
+    memset(resultptr, 0, 80);
+
     switch (m.tag) {
-    case MSG_DATA:
-        pm.tag = 0;
-        pm.tile = m.data.t;
-        pm.st   = m.data.st.st;
-        break;
     case MSG_TOKEN:
-        pm.tag = 1;
-        pm.id  = m.tk.id;
-        pm.dealloc = m.tk.deallocate ? 1 : 0;
-        pm.st  = m.tk.st.st;
+        printf("C: TOKEN case - id=%u, dealloc=%u, st=%d\n", 
+               m.tk.id, m.tk.deallocate, m.tk.st.st);
+               
+        // Pack according to BlueSpec struct layout:
+        // Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Bit#(24) pad, Tile tile
+        resultptr[0] = 1;                                    // tag = C_TOKEN
+        resultptr[1] = (unsigned int)(int32_t)m.tk.st.st;    // st as signed int32 -> unsigned
+        resultptr[2] = m.tk.id;                              // id
+        resultptr[3] = (m.tk.deallocate ? 1 : 0);           // dealloc + pad=0
+        // tile starts at resultptr[4], but TOKEN doesn't use tile data
+        
+        printf("C: TOKEN packed - [0-3] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
+               resultptr[0], resultptr[1], resultptr[2], resultptr[3]);
         break;
+        
+    case MSG_DATA:
+        printf("C: DATA case - st=%d\n", m.data.st.st);
+        
+        resultptr[0] = 0;                                    // tag = C_DATA
+        resultptr[1] = (unsigned int)(int32_t)m.data.st.st;  // st as signed int32 -> unsigned
+        resultptr[2] = 0;                                    // id = 0 for data
+        resultptr[3] = 0;                                    // dealloc=0, pad=0
+        
+        // Copy tile data: 512 bits = 64 bytes starting at word 4
+        memcpy(&resultptr[4], &m.data.t, 64);  // sizeof(Tile) should be 64 bytes
+        
+        printf("C: DATA packed - [0-3] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
+               resultptr[0], resultptr[1], resultptr[2], resultptr[3]);
+        break;
+        
     default: // MSG_END
-        pm.tag = 2;
+        resultptr[0] = 2;                                    // tag = C_END
+        resultptr[1] = 0;                                    // st = 0
+        resultptr[2] = 0;                                    // id = 0  
+        resultptr[3] = 0;                                    // dealloc=0, pad=0
         break;
     }
-    memcpy(&bits, &pm, 80 * sizeof(uint8_t));
 }
 
 void c_grid_set_pmu_rank(int x, int y, int rank) {

@@ -80,6 +80,9 @@ module mkRepeatStatic#(Int#(32) num_repeats) (Operation_IFC);
 
         if (cur matches tagged Tag_Data .current) begin // This if is necessary so deallocates are not repeated
             count <= count + 1;
+        end else if (cur matches tagged Tag_EndToken .*) begin
+            count <= 0; // Stop repeating on end token
+            input_fifo.deq;
         end
     endrule
 
@@ -148,26 +151,26 @@ module mkBinaryMap#(Int#(32) id, function Tile func (Tile tile, Tile tile2)) (Op
     FIFO#(ChannelMessage) output_fifo <- mkFIFO;
     Reg#(Int#(32)) count <- mkReg(0);
 
-    rule do_map;
-        let cur_1 = input_fifo1.first;
-        let cur_2 = input_fifo2.first;
-
+    rule do_map if (input_fifo1.first matches tagged Tag_Data .cur_1 &&& input_fifo2.first matches tagged Tag_Data .cur_2);
         input_fifo1.deq;
         input_fifo2.deq;
 
-        if (cur_1 matches tagged Tag_Data .current_1 &&& cur_2 matches tagged Tag_Data .current_2) begin
-            let out = func(tpl_1(current_1).Tag_Tile, tpl_1(current_2).Tag_Tile);
-            $display("ST1: %d, ST2: %d, count: %d, id: %d", tpl_2(current_1), tpl_2(current_2), count, id);
-            if (tpl_2(current_2) != tpl_2(current_1)) begin
-                $error("id: %d, Stop tokens are not the same at cycle %d, left: %d, right: %d", id, count, tpl_2(current_1), tpl_2(current_2));
-                $finish;
-                // $finish;
-            end
-            // dynamicAssert(tpl_2(current_2) == tpl_2(current_1), "Stop tokens must be the same");
-            output_fifo.enq(tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current_1)));
-            count <= count + 1;
+        if (tpl_2(cur_1) != tpl_2(cur_2)) begin
+            $error("id: %d, Stop tokens are not the same at cycle %d, left: %d, right: %d", id, count, tpl_2(cur_1), tpl_2(cur_2));
+            $finish;
         end
+
+        let out = func(tpl_1(cur_1).Tag_Tile, tpl_1(cur_2).Tag_Tile);
+        // dynamicAssert(tpl_2(current_2) == tpl_2(current_1), "Stop tokens must be the same");
+        output_fifo.enq(tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(cur_1)));
+        count <= count + 1;
     endrule
+
+    rule pass_end if (input_fifo1.first matches tagged Tag_EndToken .* &&& input_fifo2.first matches tagged Tag_EndToken .*);
+        input_fifo1.deq;
+        input_fifo2.deq;
+        output_fifo.enq(tagged Tag_EndToken 0);
+    endrule 
 
     method Action put(Int#(32) input_port, ChannelMessage msg);
         if (input_port == 0) begin
@@ -225,12 +228,21 @@ module mkAccumBigTile#(function Tile func (Tile tile, Tile tile2), Int#(32) rank
 
     Reg#(AccumBigTileState) state <- mkReg(AccumBigTile_Fill);
 
-    rule fill if (state == AccumBigTile_Fill);
-        let cur = input_fifo.first;
+    rule forward_end if (input_fifo.first matches tagged Tag_EndToken .*);
+        input_fifo.deq;
+        partial_output_fifo.enq(tagged Tag_EndToken 0);
+    endrule
+
+    rule forward_end_2 if (partial_input_fifo.first matches tagged Tag_EndToken .*);
+        partial_input_fifo.deq;
+        output_fifo.enq(tagged Tag_EndToken 0);
+    endrule
+
+    rule fill if (state == AccumBigTile_Fill &&& input_fifo.first matches tagged Tag_Data .cur);
         input_fifo.deq;
         
-        let st = tpl_2(cur.Tag_Data);
-        partial_output_fifo.enq(cur);
+        let st = tpl_2(cur);
+        partial_output_fifo.enq(tagged Tag_Data cur);
 
         if (st >= rank) begin
             state <= AccumBigTile_Drain;
@@ -239,14 +251,12 @@ module mkAccumBigTile#(function Tile func (Tile tile, Tile tile2), Int#(32) rank
         end
     endrule
 
-    rule accumulate if (state == AccumBigTile_Accum);
-        let add = input_fifo.first;
-        let acc = partial_input_fifo.first;
+    rule accumulate if (state == AccumBigTile_Accum &&& input_fifo.first matches tagged Tag_Data .add &&& partial_input_fifo.first matches tagged Tag_Data .acc);
         input_fifo.deq;
         partial_input_fifo.deq;
 
-        let st = tpl_2(add.Tag_Data);
-        let out = func(tpl_1(add.Tag_Data).Tag_Tile, tpl_1(acc.Tag_Data).Tag_Tile);
+        let st = tpl_2(add);
+        let out = func(tpl_1(add).Tag_Tile, tpl_1(acc).Tag_Tile);
 
         if (st >= rank) begin 
             state <= AccumBigTile_Drain;
@@ -255,11 +265,10 @@ module mkAccumBigTile#(function Tile func (Tile tile, Tile tile2), Int#(32) rank
         partial_output_fifo.enq(tagged Tag_Data tuple2(tagged Tag_Tile out, st));
     endrule
 
-    rule drain if (state == AccumBigTile_Drain);
-        let cur_in = partial_input_fifo.first;
+    rule drain if (state == AccumBigTile_Drain &&& partial_input_fifo.first matches tagged Tag_Data .cur_in);
         partial_input_fifo.deq;
 
-        let data = cur_in.Tag_Data;
+        let data = cur_in;
         let st = tpl_2(data);
 
         Int#(32) out_st;

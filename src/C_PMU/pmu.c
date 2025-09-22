@@ -99,7 +99,7 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     }
     StopEval se = processStopToken(m.data.st, p->rank);
     if (se.emit && fifo_full(&p->ports.token_out)) {
-        printf("[PMU %d, %d] OUTPUT FULL, NOT STORING\n", p->coords.x, p->coords.y);
+        printf("[PMU %d, %d] OUTPUT FULL, NOT STORING cycle %d\n", p->coords.x, p->coords.y, p->cycle);
         return;
     }
 
@@ -114,7 +114,7 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
             p->coords.x, p->coords.y, loc.set, loc.frame, loc.coords.x, loc.coords.y, m.data.st.st, se.new_st.st, se.emit); fflush(stdout);
         // actually do the store (to self or neighbor)
         int curr_neigh_idx = neigh_idx(p->coords, loc.coords);
-        if (!coords_eq(&loc.coords, &p->coords) && fifo_full(&p->ports.out_data[curr_neigh_idx])) return; // cannot send to neighbor if their fifo is full
+        if (!coords_eq(&loc.coords, &p->coords) && fifo_full(&p->ports.out_data[curr_neigh_idx])) {printf("didn't actually store"); return;} // cannot send to neighbor if their fifo is full
         if (!coords_eq(&loc.coords, &p->coords)) {
             fifo_enq(&p->ports.out_data[curr_neigh_idx], msg_store(loc, (TaggedTile) { .t=m.data.t, .st=m.data.st }));
         } else {
@@ -197,10 +197,6 @@ static void ph_receive_dealloc(PMU* p) {
 
 static void ph_load_for_self_or_neighbor(PMU* p) {
     Message mx;
-    if (fifo_peek(&p->ports.token_in, &mx) && mx.tag == MSG_END) {
-        printf("PMU(%d,%d) got END token at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
-        fflush(stdout);
-    }
     if (!fifo_empty(&p->ports.out_mem_read)) {return;} // don't respond if there's no way to issue a memory read
     // handle ongoing load requests first
     if (PMU_GET(p, load_in_progress) && !PMU_GET(p, data_req_in_flight)) {
@@ -209,15 +205,18 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
         bool deallocate = PMU_GET(p, next_load_addr).deallocate;
         StopToken st = PMU_GET(p, next_load_addr).st;
         if (!coords_eq(&loc.coords, &p->coords)) {
+            printf("[PMU %d,%d] Load going to neighbor at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
             if (!fifo_empty(&p->ports.out_req_data[neigh_idx(p->coords, loc.coords)])) goto end_of_ongoing_loads; // can't enqueue yet
             fifo_enq(&p->ports.out_req_data[neigh_idx(p->coords, loc.coords)], msg_load_req(loc, deallocate));
             PMU_SET(p, data_req_in_flight, true);
             return;
         }
-        if (!p->mems.next_valid[loc.set][loc.frame] && deallocate) {
+        if (!p->mems.next_valid[loc.set][loc.frame]) {
             printf("[PMU %d,%d] Load complete at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
-            p->mems.first_valid[PMU_GET(p, next_load_addr).orig_token] = false; // mark token as complete
             PMU_SET(p, load_in_progress, false);
+            if (deallocate) {
+                p->mems.first_valid[PMU_GET(p, next_load_addr).orig_token] = false; // mark token as complete
+            }
         } else {
             printf("[PMU %d,%d] Chaining load at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
             PMU_SET(p, next_load_addr, ((LoadState){.addr = p->mems.next_ptr[loc.set][loc.frame], .deallocate = deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .direction = -1}));
@@ -280,6 +279,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                 PMU_SET(p, load_in_progress, true);
                 PMU_SET(p, next_load_addr, ((LoadState) { .addr = p->mems.next_ptr[loc.set][loc.frame], .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .direction = -1 }));
             } else if (tk.tk.deallocate) {
+                PMU_SET(p, load_in_progress, false);
                 p->mems.first_valid[id] = false; // mark token as complete
             }
         }
@@ -344,6 +344,7 @@ static void ph_recv_data_from_neighbor(PMU* p) {
             }
             PMU_SET(p, next_load_addr, ((LoadState){.addr = m.dw.next, .deallocate = PMU_GET(p, next_load_addr).deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .direction = -1}));
             // emit to local data_out
+            printf("[PMU %d,%d] Emitting neighbor loaded data at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
             fifo_enq(&p->ports.data_out, msg_data(m.dw.data.t, m.dw.data.st));
             PMU_SET(p, rr_load, (d+1)%DIRS);
             return;
