@@ -2,8 +2,7 @@ from networkx import MultiDiGraph
 import torch
 import csv
 
-from step_py.datatype import DynTile
-from step_py.kernels.linear import LinearTileConfig
+from step_py.datatype import Tile
 from step_py.utility_ops import *
 from step_py.ops import *
 import numpy as np

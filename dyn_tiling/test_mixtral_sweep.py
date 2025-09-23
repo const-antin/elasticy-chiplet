@@ -223,18 +223,22 @@ def test_gemm_dyn_tile():
     for tile_F in tile_Fs:
         results = []
 
-        off_chip_traffic, on_chip_requirement, cycles, duration_s = (
-            run_ws_tile_mn_mk_dyn_tile(
-                round_N,
-                tile_F,
-                input_tensor,
-                expert_indices,
-                model_config,
-                "timing",  # "full",
-                False,
-                mock_bf16,
-                # logging=f"expert_par_gemm_dyn_tile_round_{round_N}_f{tile_F}",
-            )
+        (
+            off_chip_traffic,
+            on_chip_requirement,
+            cycles,
+            duration_s,
+            unit_expert_on_chip,
+        ) = run_ws_tile_mn_mk_dyn_tile(
+            round_N,
+            tile_F,
+            input_tensor,
+            expert_indices,
+            model_config,
+            "timing",  # "full",
+            False,
+            mock_bf16,
+            # logging=f"expert_par_gemm_dyn_tile_round_{round_N}_f{tile_F}",
         )
 
         # ------------ substitue symbols in the off_chip_traffic and on_chip_requirement ------------
