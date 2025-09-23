@@ -60,15 +60,18 @@ impl ConvertToStaticBluespecPass {
             .enumerate()
             .map(|(i, channel)| (channel.clone(), i as i32))
             .collect::<HashMap<_, _>>();
-        // let fifo_code = format!("    Vector#({}, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);\n", all_channels.len());
-        let fifo_code = String::new();
-        self.bluespec_code.push_str(fifo_code.as_str());
+        let fifo_code = format!("    Vector#({}, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);\n", all_channels.len());
+        // let fifo_code = String::new();
+        
 
+        self.bluespec_code.push_str(format!("\nmodule mkStep(Empty);\n").as_str());
+        self.bluespec_code.push_str(fifo_code.as_str());
         for node in nodes {
-            self.bluespec_code.push_str(format!("\nmodule mkStep_{}(Empty);\n", node.get_id()).as_str());
+            // self.bluespec_code.push_str(format!("\nmodule mkStep_{}(Empty);\n", node.get_id()).as_str());
             node.accept(self);
-            self.bluespec_code.push_str("endmodule\n");
+            // self.bluespec_code.push_str("endmodule\n");
         }
+        self.bluespec_code.push_str("endmodule\n");
         let code = self.get_bluespec_code();
         std::fs::write(format!("{}/Step.bsv", self.name), code).unwrap();
     }
@@ -219,7 +222,7 @@ impl ConvertToStaticBluespecPass {
         let mut instantiations = String::new();
         for port in inputs.iter().chain(outputs.iter()).unique() {
             let channel_id = self.channel_map.get(port).unwrap();
-            instantiations.push_str(format!("    FIFO#(ChannelMessage) fifo_{} <- mkFIFO;\n", channel_id).as_str());
+            instantiations.push_str(format!("    FIFO#(ChannelMessage) fifos[{}] <- mkFIFO;\n", channel_id).as_str());
         }
 
         let external_inputs: HashSet<_> = inputs.iter().collect::<HashSet<_>>().difference(&outputs.iter().collect::<HashSet<_>>()).cloned().collect();
@@ -228,40 +231,41 @@ impl ConvertToStaticBluespecPass {
         let input_ports = inputs.iter().map(|channel| {
             let channel_id = self.channel_map.get(channel).unwrap();
             if external_inputs.contains(channel) {
-                instantiations.push_str(format!("    Initializable receiver_{channel_id} <- mkReceiveFromPipe(toPut(fifo_{channel_id}), {channel_id});\n").as_str());
+                // instantiations.push_str(format!("    Initializable receiver_{channel_id} <- mkReceiveFromPipe(toPut(fifo_{channel_id}), {channel_id});\n").as_str());
             }
-            format!("fifoToGetS(fifo_{})", channel_id)
+            format!("fifoToGetS(fifos[{}])", channel_id)
         }).collect::<Vec<_>>();
 
         let output_ports = outputs.iter().map(|channel| {
             let channel_id = self.channel_map.get(channel).unwrap();
             if external_outputs.contains(channel) {
-                instantiations.push_str(format!("    Initializable sender_{channel_id} <- mkSendIntoPipe(toGet(fifo_{channel_id}), {channel_id});\n").as_str());
+                // instantiations.push_str(format!("    Initializable sender_{channel_id} <- mkSendIntoPipe(toGet(fifo_{channel_id}), {channel_id});\n").as_str());
             }
-            format!("toPut(fifo_{})", channel_id)
+            format!("toPut(fifos[{}])", channel_id)
         }).collect::<Vec<_>>();
 
-        let init_receivers = external_inputs
-            .iter()
-            .map(|channel| {
-                let channel_id = self.channel_map.get(channel).unwrap();
-                format!("        receiver_{channel_id}.init();")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        // let init_receivers = external_inputs
+        //     .iter()
+        //     .map(|channel| {
+        //         let channel_id = self.channel_map.get(channel).unwrap();
+        //         format!("        receiver_{channel_id}.init();")
+        //     })
+        //     .collect::<Vec<_>>()
+        //     .join("\n");
+// 
+        // let init_senders = external_outputs
+        //     .iter()
+        //     .map(|channel| {
+        //         let channel_id = self.channel_map.get(channel).unwrap();
+        //         format!("        sender_{channel_id}.init();")
+        //     })
+        //     .collect::<Vec<_>>()
+        //     .join("\n");
 
-        let init_senders = external_outputs
-            .iter()
-            .map(|channel| {
-                let channel_id = self.channel_map.get(channel).unwrap();
-                format!("        sender_{channel_id}.init();")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        // let init_code = format!("    rule init;\n{init_senders}\n{init_receivers}\n    endrule\n");
+        let init_code = String::new();
 
-        let init_code = format!("    rule init;\n{init_senders}\n{init_receivers}\n    endrule\n");
-
-        self.bluespec_code.push_str(&instantiations);
+        // self.bluespec_code.push_str(&instantiations);
 
         let joined = format!(
             "{}, {}",
