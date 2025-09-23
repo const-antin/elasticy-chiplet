@@ -507,8 +507,8 @@ def call_ws_tile_mn_mk_gemm_reshape(
     step_graph = infer_broadcast(step_graph)
 
     if save_graph:
-        OUTPUT_FILENAME = "moe_expert_par_gemm_reshape"
-        save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
+        OUTPUT_FILENAME = f"moe_expert_par_gemm_reshape_hwsim"
+        save_graph_format(step_graph, OUTPUT_FILENAME, ["png", "svg"])
 
     total_off_chip_traffic = sympy.Integer(0)
     total_on_chip_requirement = sympy.Integer(0)
@@ -776,7 +776,7 @@ def run_ws_tile_mn_mk(
         w_down_list=w_down_list,
         tile_F=tile_F,
         tile_N=tile_N,
-        save_graph=False,
+        save_graph=True,
         simulate_rust=simulate_rust,
         mock_bf16=mock_bf16,
         logging=logging,

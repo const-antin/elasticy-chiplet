@@ -51,6 +51,7 @@ def save_graph_format(
         "Bufferize": "orange",
         # "Parallelize": "goldenrod",
         "Promote": "gold",
+        "ReshapePadStream": "gold",
         # "Enumerate": "gold",
         "Flatten": "gold",
         # "Reshape": "gold",
@@ -78,7 +79,12 @@ def save_graph_format(
             "DynOffChipStore",
         ]:
             n.attr["label"] = str(node_id)
-        elif class_name in ["Broadcast", "FlatPartition", "Parallelize"]:
+        elif class_name in [
+            "Broadcast",
+            "FlatPartition",
+            "Parallelize",
+            "ReshapePadStream",
+        ]:
             n.attr["label"] = "\n".join(
                 [
                     str(node_id),

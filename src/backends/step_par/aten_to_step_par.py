@@ -207,7 +207,7 @@ def linear(
 
     # ============== Get input nodes and shapes ==============
     input_aten_node = node.args[0]  # _ ... _ M K
-    weight_aten_node = node.args[1]  # K N
+    weight_aten_node = node.args[1]  # N K
 
     input_metadata: TensorMetadata = input_aten_node.meta["tensor_meta"]
     input_node_shape_torch = list(input_metadata.shape)
