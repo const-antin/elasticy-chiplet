@@ -83,7 +83,7 @@ BSC_LINK_FLAGS_DEBUG = -keep-fires -Xc "-lm" -show-stats -Xl "-fuse-ld=lld"
 BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_FAST)
 BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FAST)
 
-BSC_PATHS = -p $(BSC_PATH1)src:$(RESOURCES_DIR):+
+BSC_PATHS = -p src:src/Interconnect:src/SMU:src/C_PMU:$(RESOURCES_DIR):+
 V_SIM ?= iverilog
 
 # ================================================================

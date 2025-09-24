@@ -20,61 +20,6 @@ typedef TMul#(TILE_ELEMS, SCALAR_W) TILE_W;
 // Packed (StopToken, Tile) total width
 typedef TAdd#(STOPTOKEN_W, TILE_W) ENTRY_W;
 
-/*
-function Tile add_tile (Tile a, Tile b);
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            a[i][j] = a[i][j] + b[i][j];
-        end
-    end
-    return a;
-endfunction
-
-function Tile sub_tile (Tile a, Tile b);
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            a[i][j] = a[i][j] - b[i][j];
-        end
-    end
-    return a;
-endfunction
-
-function Tile mul_tile (Tile a, Tile b);
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            a[i][j] = a[i][j] * b[i][j];
-        end
-    end
-    return a;
-endfunction
-
-function Tile div_tile (Tile a, Tile b);
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            a[i][j] = a[i][j] / b[i][j];
-        end
-    end
-    return a;
-endfunction
-*/
-
-// a * b^T
-/*
-function Tile matmul_t_tile(Tile a, Tile b);
-    Tile result = replicate(replicate(0));
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            Scalar sum = 0;
-            for (Integer k = 0; k < valueOf(TILE_SIZE); k = k + 1) begin
-                sum = sum + a[i][k] * b[j][k];
-            end
-            result[i][j] = sum;
-        end
-    end
-    return result;
-endfunction
-*/
-
 typedef TMul#(TMul#(TILE_SIZE, TILE_SIZE), 32) TileBits;
 import "BDPI" function Bit#(TileBits) matmul_t_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
 import "BDPI" function Bit#(TileBits) add_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
@@ -134,20 +79,6 @@ function Tile silu_tile(Tile a);
     return unpack(v);
 endfunction
 
-/*
-function Tile matmul_tile (Tile a, Tile b);
-    Tile result = replicate(replicate(0));
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            for (Integer k = 0; k < valueOf(TILE_SIZE); k = k + 1) begin
-                result[i][j] = result[i][j] + a[i][k] * b[k][j];
-            end
-        end
-    end
-    return result;
-endfunction
-*/
-
 typedef Bit#(32) Ref_Inner;
 typedef Tuple2#(Ref_Inner, Bool) Ref; // Reference, deallocate
 typedef Bit#(0) EndToken;
@@ -166,13 +97,21 @@ typedef union tagged {
 typedef struct {
     UInt#(16) ptr;
     UInt#(16) port_idx;
-} Instruction_Ptr deriving (Bits, FShow);
+} Instruction_Ptr deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     Tuple2#(Data, StopToken) Tag_Data;
     Instruction_Ptr Tag_Instruction;
     EndToken Tag_EndToken;
-} ChannelMessage deriving (Bits, FShow);
+} ChannelMessage deriving (Bits, FShow, Eq);
+
+typedef UInt#(16) StreamID;
+
+typedef struct {
+    ChannelMessage channel_message;
+    Maybe#(StreamID) stream_id;
+    Maybe#(Coords) target; // For routing purposes
+} ChannelMessageWithID deriving (Bits, FShow, Eq);
 
 typedef UInt#(TLog#(NUM_PMUS)) CoordType;
 

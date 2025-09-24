@@ -100,11 +100,20 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
   interface Operation_IFC operation;
     method Action put(Int#(32) i, ChannelMessage m);
         let pm = ch2c(m);
-        c_grid_put_bits(fromInteger(x), fromInteger(y), (i==0)?0:1, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+        if (i == 0) begin
+            c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+        end else begin
+            c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+        end
     endmethod
     method ActionValue#(ChannelMessage) get(Int#(32) i);
-        CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), (i==0)?0:1);
-        return c2ch(unpack(bits));
+        if (i == 0) begin
+            CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 0);
+            return c2ch(bits);
+        end else begin
+            CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 1);
+            return c2ch(bits);
+        end
     endmethod
   endinterface
 
