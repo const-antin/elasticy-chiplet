@@ -112,37 +112,75 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         num_consumers=model_config.n_routed_experts,
     )
 
-    # - input stream shape: [Dyn] x n_routed_experts (tile: [1, D])
-    # - output stream:
-    #   - After Reshape: [dyn_1, (Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
-    #   - After Flatten: [(Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
-    #   - After Accum:   [(Dyn + tile_N -1) // tile_N]         x n_routed_experts (tile: [tile_N, D])
+    # ------------ Stage 4.5: Reshape the input feature stream ------------
+    # Reshape => Promote => Flatten => Accum
 
-    reshaped_expert_feature_streams = [
+    # ----- Reshape -----
+    # - input stream shape: [Dyn] x n_routed_experts (tile: [1, D])
+    # - output stream: [(Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
+    reshaped_expert_feature_streams_pre_promote = [
         ReshapePadStream(
             step_graph,
             (unchunked_expert_feature_streams, i),
             tile_N,
             0,
             write_back_mu=False,
-            add_outer_dim=True,
             pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
         )
         for i in range(model_config.n_routed_experts)
     ]
 
-    # In this case, we don't need to specify the outermost 1 is a dynamic dim
-    # as it gets flattened with the dyn dim
+    # ----- Promote -----
+    # - input stream:  [(Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
+    # - output stream: [dyn_1, (Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
+    # (data)
+    reshaped_expert_feature_streams = [
+        PromoteOuter(step_graph, (reshaped_expert_feature_streams_pre_promote[i], 0))
+        for i in range(model_config.n_routed_experts)
+    ]
+    unit_expert_on_chip += reshaped_expert_feature_streams[0].on_chip_requirement()
 
+    # (mask)
+    reshaped_expert_feature_streams_mask = [
+        PromoteOuter(step_graph, (reshaped_expert_feature_streams_pre_promote[i], 1))
+        for i in range(model_config.n_routed_experts)
+    ]
+    unit_expert_on_chip += reshaped_expert_feature_streams_mask[0].on_chip_requirement()
+
+    # ----- Flatten -----
+    # - input stream:  [dyn_1, (Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
+    # - output stream: [(Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
+    flatten_expert_feature_streams = [
+        Flatten(
+            step_graph,
+            reshaped_expert_feature_streams[i],
+            min_rank=1,
+            max_rank=2,
+        )
+        for i in range(model_config.n_routed_experts)
+    ]
+
+    flatten_expert_feature_streams_mask = [
+        Flatten(
+            step_graph,
+            reshaped_expert_feature_streams_mask[i],
+            min_rank=1,
+            max_rank=2,
+        )
+        for i in range(model_config.n_routed_experts)
+    ]
+    # We can keep dyn_1 * (Dyn + tile_N -1) // tile_N as the outer most dimension
+    # as dyn_1 is a Piecewise expression based on (Dyn + tile_N -1) // tile_N.
+    # However, this can make the symbolic calculation slow at the end,
+    # so, consider replacing it with (Dyn + tile_N -1) // tile_N to speed up.
+
+    # ----- Accum -----
+    # - input stream:  [(Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
+    # - output stream: [(Dyn + tile_N -1) // tile_N]         x n_routed_experts (tile: [tile_N, D])
     expert_feature_streams = [
         Accum(
             step_graph,
-            Flatten(
-                step_graph,
-                (reshaped_expert_feature_streams[i], 0),
-                min_rank=1,
-                max_rank=2,
-            ),
+            flatten_expert_feature_streams[i],
             Tile(tile_dtype=Float32(), shape=(tile_N, D)),  # output type
             accum_fn.RetileRow(),
             init_fn.Empty(shape=(0, D), dtype=Float32()),
@@ -156,12 +194,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     expert_feature_streams_mask = [
         Accum(
             step_graph,
-            Flatten(
-                step_graph,
-                (reshaped_expert_feature_streams[i], 1),
-                min_rank=1,
-                max_rank=2,
-            ),
+            flatten_expert_feature_streams_mask[i],
             Tile(tile_dtype=Bool(), shape=(tile_N, 1)),  # output type
             accum_fn.RetileRow(),
             init_fn.Empty(shape=(0, 1), dtype=Bool()),
@@ -372,11 +405,10 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # - input stream shape (mask):  [(Dyn + tile_N -1) // tile_N] (tile: [tile_N, 1])
     # - output stream shape: [Dyn_retile]                  (tile: [1, D])
     down_feature_streams = [
-        RetileStreamify(
+        FlatmapFilterRowStreamify(
             graph=step_graph,
             input=chunked_down_feature_streams[i],
-            split_row=True,
-            filter_mask=True,
+            mask=expert_feature_streams_mask[i],
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -537,8 +569,8 @@ def call_ws_tile_mn_mk_gemm_reshape_revet(
     step_graph = infer_broadcast(step_graph)
 
     if save_graph:
-        OUTPUT_FILENAME = "moe_expert_par_gemm_reshape"
-        save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
+        OUTPUT_FILENAME = "moe_expert_par_gemm_reshape_hwsim_revet"
+        save_graph_format(step_graph, OUTPUT_FILENAME, ["png", "svg"])
 
     total_off_chip_traffic = sympy.Integer(0)
     total_on_chip_requirement = sympy.Integer(0)
@@ -570,7 +602,9 @@ def call_ws_tile_mn_mk_gemm_reshape_revet(
     if simulate_rust in ["full", "timing"]:
         hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
         sim_config = SimConfig(
-            channel_depth=2, functional_sim=simulate_rust == "full", mock_bf16=mock_bf16
+            channel_depth=None,
+            functional_sim=simulate_rust == "full",
+            mock_bf16=mock_bf16,
         )
 
         if logging is None:
@@ -723,6 +757,23 @@ def run_ws_tile_mn_mk_revet(
     mock_bf16: bool = False,
     logging: Optional[str] = None,
 ):
+    """
+    We collect the unit_expert_on_chip which represents the on-chip memory requirement for each expert.
+    We collect this as the current symbolic system calculates the on-chip memory requirement based on
+    the data type of the stream.
+
+    As it does not consider the stream shape for the on-chip memory requirement,
+    this will still count the memory requirement for empty streams.
+    This is fine in a statically allocated on-chip memory.
+    However, for work like Revet, which supports dynamically allocated on-chip memory,
+    we need to subtract the on-chip memory requirement for empty streams.
+
+    We report this number to enable this calculation later.
+
+    The off-chip memory nodes calculate the traffic based on both the stream shape
+    and the data type of the stream. Therefore, it correctly counts the traffic for empty streams
+    without such metrics.
+    """
 
     B = expert_indices.shape[0]
 
@@ -805,7 +856,7 @@ def run_ws_tile_mn_mk_revet(
         w_down_list=w_down_list,
         tile_F=tile_F,
         tile_N=tile_N,
-        save_graph=False,
+        save_graph=True,
         simulate_rust=simulate_rust,
         mock_bf16=mock_bf16,
         logging=logging,
