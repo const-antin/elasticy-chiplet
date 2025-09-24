@@ -10,11 +10,8 @@ import DReg::*;
 import FShow::*;
 
 interface AllocationWrapper_IFC#(numeric type num_inputs, numeric type num_outputs);
-
 endinterface 
 
-// Allocates the module when all inputs are ready.
-// Requires all inputs to have the same data rate (e.g. Map)
 module mkAllocationWrapper#( 
     StreamID sid,
     FIFOF#(Bool) preempt, 
@@ -22,7 +19,9 @@ module mkAllocationWrapper#(
     Reg#(Maybe#(CNodeID)) mark_active,
     FIFOF#(Bool) allocate,
     FIFOF#(CNodeID) activate,
-    Bool any,
+    Bool any, // Normally, the wrapper allocates the module when all inputs are ready.
+              // This requires all inputs to have the same data rate (e.g. Map). With `any`, 
+              // it gets allocated when just one input is ready.
     Vector#(num_inputs, FIFOF#(ChannelMessage)) input_in, 
     Vector#(num_inputs, FIFOF#(ChannelMessage)) input_out, 
     Vector#(num_outputs, FIFOF#(ChannelMessage)) output_in, 
@@ -85,12 +84,19 @@ module mkAllocationWrapper#(
         preempt.deq;
     endrule
 
-    rule receive_allocate if (sent_allocate);
+    rule receive_allocate if (sent_allocate && !preempt.notEmpty);
         $display("[Cycle %d, Node %d] Allocating", cc, sid);
         activate.deq;
         allocated <= tagged Valid activate.first;
         sent_allocate <= False;
     endrule
+
+    rule preempt_allocate if (sent_allocate && preempt.notEmpty);
+        $display("[Cycle %d, Node %d] Allocate accepted, but preempted", cc, sid);
+        activate.deq;
+        preempt.deq;
+        sent_allocate <= False;
+    endrule 
 
     for (Int#(32) i = 0; i < fromInteger(valueOf(num_inputs)); i = i + 1) begin 
         rule pass_input if (isValid(allocated));
@@ -131,8 +137,8 @@ module mkAllocationWrapperTest (Empty);
     Vector#(6, FIFOF#(ChannelMessage)) fifos_true <- replicateM(mkFIFOF);
     Vector#(4, FIFOF#(ChannelMessage)) fifos_wrap <- replicateM(mkFIFOF);
 
-    Empty mod_0 <- mkRandomOffChipLoad(0, Cons(8, Cons(1, Cons(2, Cons(4, Nil)))),nil, cons(toPut(fifos_true[0]), nil));
-    Empty mod_1 <- mkRandomOffChipLoad(1, Cons(8, Cons(1, Cons(2, Cons(4, Nil)))),nil, cons(toPut(fifos_true[1]), nil));
+    Empty mod_0 <- mkRandomOffChipLoad(0, Cons(32, Cons(1, Cons(2, Cons(4, Nil)))),nil, cons(toPut(fifos_true[0]), nil));
+    Empty mod_1 <- mkRandomOffChipLoad(1, Cons(32, Cons(1, Cons(2, Cons(4, Nil)))),nil, cons(toPut(fifos_true[1]), nil));
 
     Empty mod_2 <- mkBinaryMap(2, matmul_t_tile, cons(fifoToGetS(fifofToFifo(fifos_true[2])), cons(fifoToGetS(fifofToFifo(fifos_true[3])), nil)), cons(toPut(fifos_true[4]), nil));
     Empty mod_3 <- mkPrinter(3, "Output", cons(fifoToGetS(fifofToFifo(fifos_true[5])), nil), nil);
@@ -205,11 +211,11 @@ module mkReference (Empty);
     Vector#(3, FIFOF#(ChannelMessage)) direct_fifos <- replicateM(mkFIFOF);
 
     // Module instances with direct connections
-    Empty mod_0 <- mkRandomOffChipLoad(0, Cons(8, Cons(1, Cons(2, Cons(4, Nil)))), 
+    Empty mod_0 <- mkRandomOffChipLoad(0, Cons(32, Cons(1, Cons(2, Cons(4, Nil)))), 
                                        nil, 
                                        cons(toPut(direct_fifos[0]), nil));
                                        
-    Empty mod_1 <- mkRandomOffChipLoad(1, Cons(8, Cons(1, Cons(2, Cons(4, Nil)))), 
+    Empty mod_1 <- mkRandomOffChipLoad(1, Cons(32, Cons(1, Cons(2, Cons(4, Nil)))), 
                                        nil, 
                                        cons(toPut(direct_fifos[1]), nil));
 

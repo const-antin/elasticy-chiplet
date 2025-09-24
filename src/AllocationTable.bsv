@@ -2,6 +2,7 @@ import Vector::*;
 import StmtFSM::*;
 import FIFOF::*;
 import FShow::*;
+import DReg::*;
 
 // This version of the AllocationTable is to guard pure, complete DFGs in Bluespec.
 
@@ -18,12 +19,12 @@ typedef struct {
 } ResourceMapping deriving (Bits, Eq);
 
 module mkFIFOAllocationTable#(
-    Vector#(number_of_streams, FIFOF#(Bool)) preempt,
-    Vector#(number_of_streams, Reg#(Maybe#(CNodeID))) deallocate,
-    Vector#(number_of_streams, Reg#(Maybe#(CNodeID))) mark_active,
-    Vector#(number_of_streams, FIFOF#(Bool)) allocate,
-    Vector#(number_of_streams, FIFOF#(CNodeID)) activate
-) (AllocationTable#(number_of_streams, number_of_resources)) 
+    Vector#(number_of_streams, FIFOF#(Bool)) preempt, // Output to be used to temporarily pause a previously allocated machine
+    Vector#(number_of_streams, Reg#(Maybe#(CNodeID))) deallocate, // Input for nodes that are done computing
+    Vector#(number_of_streams, Reg#(Maybe#(CNodeID))) mark_active, // Input: Node is currenly getting/sending IO
+    Vector#(number_of_streams, FIFOF#(Bool)) allocate, // Input: New node wants to execute
+    Vector#(number_of_streams, FIFOF#(CNodeID)) activate // Output: New node may execute
+) (AllocationTable#(number_of_streams, number_of_resources)) // Streams: Total number of stream IDs, resources: Number of resources for this compute category
     provisos (
         Add#(a__, TLog#(number_of_resources), SizeOf#(CNodeID)), 
         Add#(b__, TLog#(number_of_streams), SizeOf#(StreamID)), 
@@ -57,7 +58,6 @@ module mkFIFOAllocationTable#(
         
         let first_allocate = findIndex(notEmpty, allocate);
         if (first_allocate matches tagged Valid .i) begin 
-            $display("Handling an allocation");
             allocate[i].deq;
             StreamID sid = extend(i);
             // 1. If there is a free resource, take it 
@@ -85,10 +85,10 @@ module mkFIFOAllocationTable#(
         timestamp <= timestamp_inner;
     endrule
 
-    rule print_allocation;
-        $display("[CC %d] Allocation: ", cc, fshow(resource));
-        $display("[CC %d] Times: ", cc, fshow(timestamp));
-    endrule 
+    // rule print_allocation;
+    //     $display("[CC %d] Allocation: ", cc, fshow(resource));
+    //     $display("[CC %d] Times: ", cc, fshow(timestamp));
+    // endrule 
 endmodule 
 
 module mkLRUAllocationTable#(
@@ -135,7 +135,6 @@ module mkLRUAllocationTable#(
         
         let first_allocate = findIndex(notEmpty, allocate);
         if (first_allocate matches tagged Valid .i) begin 
-            $display("Handling an allocation");
             allocate[i].deq;
             StreamID sid = extend(i);
             // 1. If there is a free resource, take it 
@@ -157,16 +156,18 @@ module mkLRUAllocationTable#(
                 timestamp_inner[idx.Valid] = tagged Valid cc;
                 activate[i].enq(assigned_id);
             end
+
+            $display("[CC %d] Allocation: ", cc, fshow(resources_inner));
         end 
 
         resource <= resources_inner;
         timestamp <= timestamp_inner;
     endrule
 
-    rule print_allocation;
-        $display("[CC %d] Allocation: ", cc, fshow(resource));
-        $display("[CC %d] Times: ", cc, fshow(timestamp));
-    endrule 
+    // rule print_allocation;
+    //     $display("[CC %d] Allocation: ", cc, fshow(resource));
+    //     $display("[CC %d] Times: ", cc, fshow(timestamp));
+    // endrule 
 endmodule 
 
 // module mkMRUAllocationTable (AllocationTable);
@@ -177,66 +178,155 @@ endmodule
 // 
 // endmodule
 
+interface GenericWorker_IFC;
+    method Bool is_allocated();
+    method Bool is_done();
+endinterface 
+
 module mkGenericWorker#(
     StreamID sid,
-    PulseWire preempt,
-    Wire#(Bool) deallocate,
-    Wire#(Bool) mark_active,
-    UInt#(64) start_at_cycle,
-    AllocationTable#(number_of_streams, number_of_resources) allocation_table
-) (Empty);
+    FIFOF#(Bool)             preempt,      // pause signal from table
+    Reg#(Maybe#(CNodeID))    deallocate,   // worker writes here when done
+    Reg#(Maybe#(CNodeID))    mark_active,  // worker marks itself active
+    FIFOF#(Bool)             allocate,     // worker requests execution
+    FIFOF#(CNodeID)          activate,     // table grants execution
+    UInt#(64)                start_at_cycle,
+    Int#(32)                num_elements
+) (GenericWorker_IFC);
 
     Reg#(UInt#(64)) cc <- mkReg(0);
-    Int#(32) num_elements = 20;
-    let done <- mkReg(0);
+    Reg#(Int#(32)) done <- mkReg(0);
     Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Bool) alloc_requested <- mkReg(False);
+    Reg#(CNodeID) nodeid <- mkReg(0);
 
+    // ------------------------------------------------------------
+    // Cycle counter
+    // ------------------------------------------------------------
     rule cc_plus;
         cc <= cc + 1;
     endrule
 
-    rule accept_preempt if (allocated && preempt);
-        $display("[Cycle %d] Worker %d got preempted", cc, sid);
+    // ------------------------------------------------------------
+    // Preemption handler
+    // ------------------------------------------------------------
+    rule accept_preempt if (allocated && preempt.notEmpty);
+        $display("Got deallocation for sid %d", sid);
+        preempt.deq;
+        $display("[Cycle %d] Worker %02d got preempted", cc, sid);
         allocated <= False;
     endrule
 
-    rule try_allocate if (cc > start_at_cycle && !allocated && done < num_elements);
-        $display("[Cycle %d] Worker %d got allocated", cc, sid);
-        // let cid <- allocation_table.allocate(sid);
+    // ------------------------------------------------------------
+    // Try allocate
+    // ------------------------------------------------------------
+    rule req_allocate if (cc > start_at_cycle && !allocated && done < num_elements && !alloc_requested);
+        allocate.enq(True);
+        $display("[Cycle %d] Worker %02d trying allocate", cc, sid);
+        alloc_requested <= True;
+    endrule
+
+    rule ack_allocate if (alloc_requested &&& !preempt.notEmpty);
+        $display("Got allocation for sid %d", sid);
+        activate.deq;
+        nodeid <= activate.first;
+        alloc_requested <= False;
         allocated <= True;
     endrule
 
-    rule compute if (allocated && done < num_elements);
-        $display("[Cycle %d] Worker %d is computing element %d/%d", cc, sid, done, num_elements);
-        done <= done + 1;
-        mark_active <= True;
-        if ((done + 1) == num_elements) begin 
-            $display("[Cycle %d] Worker %d is done!", cc, sid);
-        end 
-    endrule  
-
-    rule send_deallocate if (allocated && done >= num_elements);
-        $display("[Cycle %d] Worker %d deallocated itself", cc, sid);
-        deallocate <= True;
+    rule abort if (alloc_requested &&& preempt.notEmpty);
+        $display("Got allocation for sid %d, but aborting it", sid);
+        activate.deq;
+        preempt.deq;
+        alloc_requested <= False;
         allocated <= False;
     endrule
-endmodule 
 
-// module mkAllocationTableTest (Empty);
-//     Vector#(4, PulseWire) preempt <- replicateM(mkPulseWire);
-//     Vector#(4, Wire#(Bool)) deallocate <- replicateM(mkDWire(False));
-//     Vector#(4, Wire#(Bool)) mark_active <- replicateM(mkDWire(False));
-// 
-//     AllocationTable#(4, 2) allocator <- mkLRUAllocationTable(
-//         preempt,
-//         deallocate,
-//         mark_active
-//     );
-// 
-//     let worker_a <- mkGenericWorker(0, preempt[0], deallocate[0], mark_active[0], 5, allocator);
-//     let worker_b <- mkGenericWorker(1, preempt[1], deallocate[1], mark_active[1], 10, allocator);
-//     let worker_c <- mkGenericWorker(2, preempt[2], deallocate[2], mark_active[2], 15, allocator);
-//     let worker_d <- mkGenericWorker(3, preempt[3], deallocate[3], mark_active[3], 20, allocator);
-// endmodule
+    // ------------------------------------------------------------
+    // Compute loop
+    // ------------------------------------------------------------
+    rule compute if (allocated && done < num_elements);
+        $display("[Cycle %d] Worker %02d is computing element %02d/%02d", cc, sid, done, num_elements);
+        done <= done + 1;
+        mark_active <= tagged Valid nodeid; // mark node active
+        if ((done + 1) == num_elements) begin
+            $display("[Cycle %d] Worker %02d is done!", cc, sid);
+        end
+    endrule  
+
+    // ------------------------------------------------------------
+    // Deallocate when finished
+    // ------------------------------------------------------------
+    rule send_deallocate if (allocated && done >= num_elements);
+        $display("[Cycle %d] Worker %d deallocated itself", cc, sid);
+        deallocate <= tagged Valid nodeid;
+        allocated <= False;
+    endrule
+
+    method Bool is_allocated();
+        return allocated && !preempt.notEmpty;
+    endmethod 
+
+    method Bool is_done();
+        return done >= num_elements;
+    endmethod 
+endmodule
+
+typedef 2 ALLOCATION_TABLE_TEST_OCCUPANCY;
+
+module mkAllocationTableTest (Empty);
+    // === Interfaces ===
+    Vector#(4, FIFOF#(Bool))       preempt     <- replicateM(mkFIFOF);
+    Vector#(4, Reg#(Maybe#(CNodeID))) deallocate  <- replicateM(mkReg(tagged Invalid));
+    Vector#(4, Reg#(Maybe#(CNodeID))) mark_active <- replicateM(mkDReg(tagged Invalid));
+    Vector#(4, FIFOF#(Bool))       allocate    <- replicateM(mkFIFOF);
+    Vector#(4, FIFOF#(CNodeID))    activate    <- replicateM(mkFIFOF);
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    // === Allocation table ===
+    AllocationTable#(4, ALLOCATION_TABLE_TEST_OCCUPANCY) allocator <- mkLRUAllocationTable(
+        preempt,
+        deallocate,
+        mark_active,
+        allocate,
+        activate
+    );
+
+    // === Workers ===
+    let num_elements = 50;
+    let worker_a <- mkGenericWorker(0, preempt[0], deallocate[0], mark_active[0], allocate[0], activate[0], 5,  num_elements);
+    let worker_b <- mkGenericWorker(1, preempt[1], deallocate[1], mark_active[1], allocate[1], activate[1], 10, num_elements);
+    let worker_c <- mkGenericWorker(2, preempt[2], deallocate[2], mark_active[2], allocate[2], activate[2], 15, num_elements);
+    let worker_d <- mkGenericWorker(3, preempt[3], deallocate[3], mark_active[3], allocate[3], activate[3], 20, num_elements);
+
+    function is_allocated(x) = x.is_allocated();
+
+    rule print_allocation;
+        let allocation = map(is_allocated, cons(worker_a, cons(worker_b, (cons(worker_c, (cons(worker_d, nil)))))));
+        Bit#(4) any = unpack(pack(allocation));
+        let ones = countOnes(any);
+        if (ones > 2) begin 
+            $display("Error: More than two workers thought they're allocated at the same time");
+            $finish(-1);
+        end 
+    endrule
+
+    function is_done(x) = x.is_done();
+
+    rule ccplus;
+        cc <= cc + 1;
+    endrule 
+
+    rule fin; 
+        let allocation = map(is_done, cons(worker_a, cons(worker_b, (cons(worker_c, (cons(worker_d, nil)))))));
+        Bit#(4) any = unpack(pack(allocation));
+        let ones = countOnes(any);
+        if (ones >= 4) begin 
+            $display("SUCCESS. TOTAL UTILIZATION: %03d/%03d", num_elements*4, (cc-1)*fromInteger(valueOf(ALLOCATION_TABLE_TEST_OCCUPANCY)));
+            $finish(0);
+        end 
+    endrule 
+
+endmodule
 
 // TODO: Add pseudo-LRU and Distance metrics
