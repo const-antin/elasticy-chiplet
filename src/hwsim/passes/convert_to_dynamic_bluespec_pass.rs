@@ -5,7 +5,7 @@ use itertools::Itertools;
 
 use crate::{hwsim::{graph::{function::{Operation, TypelessFunction}, node_visitor::NodeVisitor, nodes::{self, Node}}, scalar::Scalar}, test::tensor_to_step::tiled_tensor_to_step};
 
-pub struct ConvertToStaticBluespecPass {
+pub struct ConvertToDynamicBluespecPass {
     hypernodes: String,
     bluespec_code: String,
     node_id_to_module_name: HashMap<usize, String>,
@@ -15,7 +15,13 @@ pub struct ConvertToStaticBluespecPass {
     channel_map: HashMap<ChannelID, i32>,
 }
 
-impl ConvertToStaticBluespecPass {
+enum NodeType {
+    MatMul,
+    Scalar,
+    FSM
+}
+
+impl ConvertToDynamicBluespecPass {
     pub fn new(tile_size: usize, name: String) -> Self {
         // Create (or empty) the "gen_bsv" folder at the start of the pass.
         let gen_bsv_path = std::path::Path::new(&name);
@@ -277,7 +283,7 @@ impl ConvertToStaticBluespecPass {
     }
 }
 
-impl NodeVisitor for ConvertToStaticBluespecPass {
+impl NodeVisitor for ConvertToDynamicBluespecPass {
     fn default(&mut self, _node: &dyn Node) -> Box<dyn any::Any> {
         panic!("Not implemented for {:?}", _node);
     }
@@ -614,10 +620,12 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
     fn visit_retile_streamify(&mut self, node: &nodes::RetileStreamify) -> Box<dyn any::Any> {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
+
+        assert!(node.split_row);
+        assert!(node.filter_mask.is_some());
+
         self.bluespec_code.push_str(format!(
-            "    Empty {name}_inner <- mkRetileStreamify({id}, {split_row}, {filter_mask}, {ports});\n",
-            split_row = node.split_row,
-            filter_mask = node.filter_mask
+            "    Empty {name}_inner <- mkRetileStreamify({id}, {ports});\n",
         ).as_str());
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
@@ -651,8 +659,7 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
         self.bluespec_code.push_str(format!(
-            "    Empty {name}_inner <- mkTiledRetileStreamify({id}, {filter_mask}, {split_row}, {ports});\n",
-            filter_mask = if node.filter_mask {"True"} else {"False"},
+            "    Empty {name}_inner <- mkTiledRetileStreamify({id}, {split_row}, {ports});\n",
             split_row = if node.split_row {"True"} else {"False"}
         ).as_str());
         self.bluespec_code.push_str(rules.as_str());

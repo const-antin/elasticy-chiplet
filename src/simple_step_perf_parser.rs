@@ -1,38 +1,37 @@
-use std::collections::HashMap;
-
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{ProgramGraph, self as step_perf_ir_proto};
 use crate::hwsim::graph::nodes::{next_id, Accum, AddressReader, AddressWriter, Broadcast, Bufferize, DynOffChipLoad, Flatten, Map, Partition, Promote, Reassemble, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify};
 use crate::hwsim::graph::function::{BaseOp, TypelessFunction, ValueType};
 use crate::hwsim::scalar::Scalar;
 use dam::channel::ChannelID;
-use prost::Message;
+use prost::bytes::buf;
+use pyo3::buffer;
 
 pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
     let mut nodes: Vec<Box<dyn crate::hwsim::graph::nodes::Node>> = Vec::new();
     
-    let mut input_channels: std::collections::HashMap<u32, Vec<ChannelID>> = std::collections::HashMap::new();
-    let mut output_channels: std::collections::HashMap<u32, Vec<ChannelID>> = std::collections::HashMap::new();
+    let mut input_channels: std::collections::HashMap<(u32, u32), Vec<ChannelID>> = std::collections::HashMap::new();
+    let mut output_channels: std::collections::HashMap<(u32, u32), Vec<ChannelID>> = std::collections::HashMap::new();
     
     macro_rules! get_or_create_input {
-        ($id:expr) => {
-            if !input_channels.contains_key(&$id) || input_channels.get(&$id).unwrap().is_empty() {
+        ($id:expr, $idx:expr) => {
+            if !input_channels.contains_key(&($id, $idx)) || input_channels.get(&($id, $idx)).unwrap().is_empty() {
                 let cid = ChannelID::new();
-                output_channels.entry($id).or_insert(Vec::new()).push(cid);
+                output_channels.entry(($id, $idx)).or_insert(Vec::new()).push(cid);
                 cid
             } else {
-                input_channels.get_mut(&$id).unwrap().pop().unwrap()
+                input_channels.get_mut(&($id, $idx)).unwrap().pop().unwrap()
             }
         };
     }
 
     macro_rules! get_or_create_output {
-        ($id:expr) => {
-            if !output_channels.contains_key(&$id) || output_channels.get(&$id).unwrap().is_empty() {
+        ($id:expr, $idx:expr) => {
+            if !output_channels.contains_key(&($id, $idx)) || output_channels.get(&($id, $idx)).unwrap().is_empty() {
                 let cid = ChannelID::new();
-                input_channels.entry($id).or_insert(Vec::new()).push(cid);
+                input_channels.entry(($id, $idx)).or_insert(Vec::new()).push(cid);
                 cid
             } else {
-                output_channels.get_mut(&$id).unwrap().pop().unwrap()
+                output_channels.get_mut(&($id, $idx)).unwrap().pop().unwrap()
             }
         };
     }
@@ -42,9 +41,9 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
         match &operation.op_type {
             Some(step_perf_ir_proto::operation::OpType::Unarymap(unary)) => {
                 // Input channel
-                let input = get_or_create_input!(unary.input_id);
+                let input = get_or_create_input!(unary.input_id, 0);
                 // Output channel
-                let output = get_or_create_output!(operation.id);
+                let output = get_or_create_output!(operation.id, 0);
 
                 let func = match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
                     step_perf_ir_proto::elemto_elem_func::ElemElemFn::Silu(silu) => {
@@ -69,10 +68,11 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::Binarymap(binary)) => {
                 // Input channels
-                let input_1 = get_or_create_input!(binary.input_id1);
-                let input_2 = get_or_create_input!(binary.input_id2);
+                let input_1 = get_or_create_input!(binary.input_id1, binary.stream_idx1.unwrap_or(0));
+                let input_2 = get_or_create_input!(binary.input_id2, binary.stream_idx2.unwrap_or(0));
                 // Output channel
-                let output = get_or_create_output!(operation.id);
+                println!("Map {:?} output port: {:?}", binary, operation.id);
+                let output = get_or_create_output!(operation.id, 0);
 
                 let func = match binary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
                     step_perf_ir_proto::elemto_elem_func::ElemElemFn::Matmul(matmul) => {
@@ -118,10 +118,10 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Broadcast(broadcast)) => {
-                let input_channel = get_or_create_input!(broadcast.input_id);
+                let input_channel = get_or_create_input!(broadcast.input_id, broadcast.stream_idx.unwrap_or(0));
                 let output_channels = (0..broadcast.num_consumers).map(
-                    |_| {
-                        get_or_create_output!(operation.id)
+                    |x| {
+                        get_or_create_output!(operation.id, x)
                     }
                 ).collect::<Vec<_>>();
 
@@ -132,9 +132,9 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::Flatten(flatten)) => {
                 // Input channel
-                let input_channel = get_or_create_input!(flatten.input_id);
+                let input_channel = get_or_create_input!(flatten.input_id, flatten.stream_idx.unwrap_or(0));
                 // Output channel
-                let cur_output = get_or_create_output!(operation.id);
+                let cur_output = get_or_create_output!(operation.id, 0);
                 let intermediates = (flatten.min_rank+1..flatten.max_rank).map(
                     |_| ChannelID::new()
                 ).collect::<Vec<_>>();
@@ -157,19 +157,50 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 }
 
                 // Input channel
-                let input_channel = get_or_create_input!(reshape.input_id);
+                let input_channel = get_or_create_input!(reshape.input_id, reshape.stream_idx.unwrap_or(0));
                 // Output channel
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
                 
                 let mut reshape_node = Reshape::new(
                     input_channel,
                     output_channel,
+                    None,
                     vec![reshape.split_dim as usize],
                     vec![reshape.chunk_size as usize],
                     None
                 );
 
                 if let Some(func) = reshape.pad_func.as_ref() {
+                    panic!("Found reshape with padding stream in graph that does not output padding stream.")
+                }
+
+                println!("Built a classic reshape node.");
+
+                // Create a Reshape node
+                nodes.push(Box::new(reshape_node))
+            }
+            Some(step_perf_ir_proto::operation::OpType::ReshapePadStream(rs_pad)) => {
+                if rs_pad.add_outer_dim {
+                    panic!("No support for add_outer_dim = True!");
+                }
+
+                // Input channel
+                let input_channel = get_or_create_input!(rs_pad.input_id, rs_pad.stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+                println!("Stream idx of rs_pad: {:?}", rs_pad.stream_idx);
+                let pad_channel= rs_pad.pad_func.as_ref().map(|_| get_or_create_output!(operation.id, 1));
+                
+                let mut reshape_node = Reshape::new(
+                    input_channel,
+                    output_channel,
+                    pad_channel,
+                    vec![rs_pad.split_dim as usize],
+                    vec![rs_pad.chunk_size as usize],
+                    None
+                );
+
+                if let Some(func) = rs_pad.pad_func.as_ref() {
                     if let Some(func) = func.init_fn.as_ref() {
                         match func {
                             step_perf_ir_proto::init_func::InitFn::Zero(zero) => {
@@ -182,14 +213,16 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     }
                 }
 
+                println!("Build a ReshapePadStream variant of Reshape");
+
                 // Create a Reshape node
                 nodes.push(Box::new(reshape_node))
             }
             Some(step_perf_ir_proto::operation::OpType::Accum(accum)) => {
                 // Input channel
-                let input_channel = get_or_create_input!(accum.input_id);
+                let input_channel = get_or_create_input!(accum.input_id, accum.stream_idx.unwrap_or(0));
                 // Output channel
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Create an Accum node
                 let func = match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
@@ -235,6 +268,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     },
                     step_perf_ir_proto::accum_func::AccumFn::RetileRow(retile_row) => {
                         println!("Retiling: Tile/Row: {}, Tile/Col: {}", accum.tile_row, accum.tile_col);
+                        println!("Input: {:?}, Output: {:?}", accum.input_id, operation.id);
                         TypelessFunction {
                             operations: vec![(crate::hwsim::graph::function::Operation::RetileRow(
                                 BaseOp::Variable(0, ValueType::Float)
@@ -257,9 +291,9 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::Promote(promote)) => {
                 // Input channel
-                let input_channel = get_or_create_input!(promote.input_id);
+                let input_channel = get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
                 // Output channel
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Create a Promote node
                 nodes.push(Box::new(Promote::new(
@@ -270,9 +304,9 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::Bufferize(bufferize)) => {
                 // Input channel
-                let input_channel = get_or_create_input!(bufferize.input_id);
+                let input_channel = get_or_create_input!(bufferize.input_id, bufferize.stream_idx.unwrap_or(0));
                 // Output channel
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Create a Bufferize node
                 nodes.push(Box::new(Bufferize::new(
@@ -283,9 +317,9 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::RepeatStatic(repeat)) => {
                 // Input channel
-                let input_channel = get_or_create_input!(repeat.input_id);
+                let input_channel = get_or_create_input!(repeat.input_id, repeat.stream_idx.unwrap_or(0));
                 // Output channel
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Create a RepeatStatic node
                 nodes.push(Box::new(RepeatStatic::new(
@@ -294,9 +328,9 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     output_channel
                 )))
             }
-            Some(step_perf_ir_proto::operation::OpType::OffChipLoad(load)) => {
+            Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoad(load)) => {
                 // Output channel (load produces output)
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
@@ -308,7 +342,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::OffChipStore(store)) => {
                 // Input channel (store consumes input)
-                let input_channel = get_or_create_input!(store.input_id);
+                let input_channel = get_or_create_input!(store.input_id, store.stream_idx.unwrap_or(0));
 
                 // Create an AddressWriter node for OffChipStore
                 nodes.push(Box::new(AddressWriter::new(
@@ -318,11 +352,11 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::BinarymapAccum(accum)) => {
                 // Input channels
-                let input_channel1 = get_or_create_input!(accum.input_id1);
-                let input_channel2 = get_or_create_input!(accum.input_id2);
+                let input_channel1 = get_or_create_input!(accum.input_id1, accum.stream_idx1.unwrap_or(0));
+                let input_channel2 = get_or_create_input!(accum.input_id2, accum.stream_idx2.unwrap_or(0));
                 // Output channel
                 let intermediate_channel = ChannelID::new();
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 let map_func = match accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap() {
                     step_perf_ir_proto::map_accum_func::MapAccumFn::Matmul(matmul) => {
@@ -377,12 +411,12 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::FlatPartition(partition)) => {
                 // Input channel
-                let input_channel = get_or_create_input!(partition.input_id);
-                let sel_channel = get_or_create_input!(partition.control_id);
+                let input_channel = get_or_create_input!(partition.input_id, partition.input_stream_idx.unwrap_or(0));
+                let sel_channel = get_or_create_input!(partition.control_id, partition.control_stream_idx.unwrap_or(0));
                 // Output channel
                 let output_channels = (0..partition.num_consumers).map(
-                    |_| {
-                        get_or_create_output!(operation.id)
+                    |i| {
+                        get_or_create_output!(operation.id, i)
                     }
                 ).collect::<Vec<_>>();
 
@@ -396,9 +430,16 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::FlatReassemble(reassemble)) => {
                 // Input channels (use first input from list)
-                let input_channels = reassemble.input_id_list.iter().map(|id| get_or_create_input!(*id)).collect::<Vec<_>>();
-                let select_channel = get_or_create_input!(reassemble.control_id);
-                let output_channel = get_or_create_output!(operation.id);
+                let input_channels = 
+                    reassemble.input_id_list.iter()
+                        .zip(reassemble.input_stream_idx_list.iter())
+                        .map(|(id, idx)| {
+                            let idx = if *idx < 0 {0} else {*idx};
+                            println!("Reassemble from {id}, {idx}");
+                            get_or_create_input!(*id, idx as u32)
+                    }).collect::<Vec<_>>();
+                let select_channel = get_or_create_input!(reassemble.control_id, reassemble.control_stream_idx.unwrap_or(0));
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Create a Reassemble node for FlatReassemble
                 nodes.push(Box::new(Reassemble::new(
@@ -410,9 +451,9 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::Streamify(streamify)) => {
                 // Input channel
-                let input_channel = get_or_create_input!(streamify.input_id);
+                let input_channel = get_or_create_input!(streamify.input_id, streamify.stream_idx.unwrap_or(0));
                 // Output channel
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Create a Streamify node
                 nodes.push(Box::new(Streamify::new(
@@ -420,11 +461,28 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     output_channel
                 )))
             }
+            Some(step_perf_ir_proto::operation::OpType::FlatmapFilterRowStreamify(streamify)) => {
+                // Input channel
+                let input_channel = get_or_create_input!(streamify.input_id, streamify.stream_idx.unwrap_or(0));
+                let mask_channel = get_or_create_input!(streamify.mask_id, streamify.mask_stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+                println!("Mask id: {:?}", streamify.mask_id);
+
+
+                // Create a Streamify node
+                nodes.push(Box::new(RetileStreamify::new(
+                    input_channel,
+                    output_channel,
+                    true,
+                   Some(mask_channel)
+                )))
+            }
             Some(step_perf_ir_proto::operation::OpType::DynStreamify(dyn_streamify)) => {
                 // Input channel
-                let input_channel = get_or_create_input!(dyn_streamify.input_id);
+                let input_channel = get_or_create_input!(dyn_streamify.input_id, dyn_streamify.ref_stream_idx.unwrap_or(0));
                 // Output channel
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Create a Streamify node
                 nodes.push(Box::new(Streamify::new(
@@ -434,7 +492,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
             Some(step_perf_ir_proto::operation::OpType::PrinterContext(printer)) => {
                 // Input channel
-                let input_channel = get_or_create_input!(printer.input_id);
+                let input_channel = get_or_create_input!(printer.input_id, printer.stream_idx.unwrap_or(0));
 
                 // Create a simple Map node for PrinterContext (just pass through)
                 let func = TypelessFunction {
@@ -453,7 +511,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::ConsumerContext(consumer)) => {
-                let input_channel = get_or_create_input!(consumer.input_id);
+                let input_channel = get_or_create_input!(consumer.input_id, consumer.stream_idx.unwrap_or(0));
             
                 // Create a simple Map node for ConsumerContext (just pass through)
                 let func = TypelessFunction {
@@ -474,7 +532,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             Some(step_perf_ir_proto::operation::OpType::SelectGen(select_gen)) => {
                 // SelectGen doesn't have input_id, skip for now
                 // Output channel
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Create a SelectGen node
                 nodes.push(Box::new(SelectGen::new(
@@ -482,10 +540,10 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     output_channel
                 )))
             }
-            Some(step_perf_ir_proto::operation::OpType::DynOffChipLoad(dyn_load)) => {
+            Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoadRef(dyn_load)) => {
                 // Output channel
-                let input_channel = get_or_create_input!(dyn_load.ref_id);
-                let output_channel = get_or_create_output!(operation.id);
+                let input_channel = get_or_create_input!(dyn_load.ref_id, dyn_load.ref_stream_idx.unwrap_or(0));
+                let output_channel = get_or_create_output!(operation.id, 0);
 
                 // dyn_load.stride;
                 // dyn_load.tensor_shape_tiled;
@@ -502,18 +560,22 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     0
                 )))
             }
+            Some(step_perf_ir_proto::operation::OpType::DynLinearOffChipLoad(dyn_load)) => {
+                todo!("TODO: This is an actual dynamic-shaped tensor. ")
+            }
             Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile_streamify)) => {
                 // Input channel
-                let input_channel = get_or_create_input!(retile_streamify.input_id);
+                let input_channel = get_or_create_input!(retile_streamify.input_id, retile_streamify.stream_idx.unwrap_or(0));
                 // Output channel
-                let output_channel = get_or_create_output!(operation.id);
+                let output_channel = get_or_create_output!(operation.id, 0);
+                assert!(!retile_streamify.filter_mask, "If retilestreamify has a filter mask, it should have an extra output channel");
 
                 // Create a Streamify node
                 nodes.push(Box::new(RetileStreamify::new(
                     input_channel,
                     output_channel,
                     retile_streamify.split_row,
-                    retile_streamify.filter_mask
+                    None
                 )))
             }
             _ => {
@@ -529,13 +591,33 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
 mod test {
     use std::fs;
 
-    use crate::hwsim::passes::{broadcast_to_tree::BroadcastToTreePass, contract_experts::ContractExperts, convert_to_static_bluespec_pass::{self, ConvertToStaticBluespecPass}, determine_tile_size::DetermineTileSize, downtiler::Downtiler, push_transpose::PushTranspose};
+    use prost::Message;
+
+    use crate::hwsim::passes::{convert_to_dynamic_bluespec_pass::{ConvertToDynamicBluespecPass}, determine_tile_size::DetermineTileSize, downtiler::Downtiler, push_transpose::PushTranspose};
 
     use super::*;
     
     #[test]
-    fn parse_and_compile_qwen_d128_i48_b64_tileN64_tileF24() {
-        let file_name = "qwen_d128_i48_b64_tileN64_tileF24.pb";
+    fn parse_and_compile_mixtral_n16_graph() {
+        let file_name = "examples/hwsim_mixtral_n16_graph.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_mixtral_n64_graph() {
+        let file_name = "examples/hwsim_mixtral_n64_graph.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_small_mixtral_n16_graph() {
+        let file_name = "examples/hwsim_small_mixtral_n16_graph.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_small_mixtral_n64_graph() {
+        let file_name = "examples/hwsim_small_mixtral_n64_graph.pb";
         parse_and_compile(file_name);
     }
 
@@ -659,7 +741,7 @@ mod test {
 
 
         // Emit for static bluespec
-        let mut bluespec_pass = ConvertToStaticBluespecPass::new(hardware_tile_size, file_name.replace(".pb", "").to_string() + "/");
+        let mut bluespec_pass = ConvertToDynamicBluespecPass::new(hardware_tile_size, file_name.replace(".pb", "").to_string() + "/");
         bluespec_pass.convert_to_bluespec(&nodes);
         
         
