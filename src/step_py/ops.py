@@ -975,6 +975,10 @@ class Promote(StepOps):
 
 
 class PromoteOuter(StepOps):
+    """
+    [Dn,...,D0] => [1,Dn,...,D0]
+    """
+
     _input: Union[StepOps, Tuple[StepOps, int]]
     _stream: Stream
 
