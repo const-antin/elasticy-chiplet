@@ -170,6 +170,92 @@ module mkLRUAllocationTable#(
     // endrule 
 endmodule 
 
+typedef 5 UTILIZATION_ALLOCATION_TABLE_HISTORY_DEPTH;
+
+// This strategy keeps track of the utilization of compute nodes over the last `n` steps, and 
+// replaces the one that had the least activity during that time. 
+module mkLowestUtilizationAllocationTable#(
+    Vector#(number_of_streams, FIFOF#(Bool)) preempt,
+    Vector#(number_of_streams, Reg#(Maybe#(CNodeID))) deallocate,
+    Vector#(number_of_streams, Reg#(Maybe#(CNodeID))) mark_active,
+    Vector#(number_of_streams, FIFOF#(Bool)) allocate,
+    Vector#(number_of_streams, FIFOF#(CNodeID)) activate
+) (AllocationTable#(number_of_streams, number_of_resources)) 
+    provisos (
+        Add#(a__, TLog#(number_of_resources), SizeOf#(CNodeID)), 
+        Add#(b__, TLog#(number_of_streams), SizeOf#(StreamID)), 
+        Add#(1, c__, number_of_resources)
+        );
+
+    Reg#(Timestamp_t) cc <- mkReg(0);
+    Reg#(Vector#(number_of_resources, Maybe#(StreamID))) resource <- mkReg(replicate(tagged Invalid));
+    Reg#(Vector#(number_of_resources, Maybe#(Bit#(UTILIZATION_ALLOCATION_TABLE_HISTORY_DEPTH)))) timestamp <- mkReg(replicate(tagged Invalid));
+
+    rule ccplus;
+        cc <= cc + 1;
+    endrule 
+
+    function findEmpty(x) = !isValid(x);
+    function findMin(x, y) = (countOnes(x.Valid) < countOnes(y.Valid) ? x : y);
+    function isEq(x, y) = x == y;
+    function isMappedTo(stream, r_mapping) = isValid(r_mapping) &&& stream == r_mapping.Valid;
+    function notEmpty(x) = x.notEmpty;
+
+    rule iter;
+        Vector#(number_of_resources, Maybe#(StreamID)) resources_inner = resource;
+        Vector#(number_of_resources, Maybe#(Bit#(UTILIZATION_ALLOCATION_TABLE_HISTORY_DEPTH)) timestamp_inner = timestamp;
+    
+        // Update all active resources 
+        for (Int#(32) i = 0; i < fromInteger(valueOf(number_of_streams)); i = i + 1) begin    
+            if (mark_active[i] matches tagged Valid .cnodeid) begin
+                timestamp_inner[cnodeid] = timestamp_inner[cnodeid] << 1 | 1;
+            end else begin 
+                timestamp_inner[cnodeid] = timestamp_inner[cnodeid] << 1 | 0;
+            end 
+
+            if (deallocate[i] matches tagged Valid .cnodeid) begin 
+                resources_inner[cnodeid] = tagged Invalid;
+            end 
+        end 
+        
+        let first_allocate = findIndex(notEmpty, allocate);
+        if (first_allocate matches tagged Valid .i) begin 
+            allocate[i].deq;
+            StreamID sid = extend(i);
+            // 1. If there is a free resource, take it 
+            let empty = findIndex(findEmpty, resources_inner);
+            if (empty matches tagged Valid .idx) begin 
+                CNodeID assigned_id = extend(idx);
+                resources_inner[idx] = tagged Valid sid;
+                timestamp_inner[idx] = tagged Valid 1;
+                activate[i].enq(assigned_id);
+                $display("No preemping, we've got enough nodes.");
+            end else begin // If there is no free resource, take the last allocated one.
+                let lru_oldest = fold(findMin, timestamp_inner);
+                let idx = findIndex(isEq(lru_oldest), timestamp_inner);
+                CNodeID assigned_id = extend(idx.Valid);
+                let mapping = resources_inner[idx.Valid].Valid;
+                $display("Preempting node %d", mapping);
+                preempt[mapping].enq(True);
+                resources_inner[idx.Valid] = tagged Valid sid;
+                timestamp_inner[idx.Valid] = tagged Valid 1;
+                activate[i].enq(assigned_id);
+            end
+
+            $display("[CC %d] Allocation: ", cc, fshow(resources_inner));
+        end 
+
+        resource <= resources_inner;
+        timestamp <= timestamp_inner;
+    endrule
+
+    // rule print_allocation;
+    //     $display("[CC %d] Allocation: ", cc, fshow(resource));
+    //     $display("[CC %d] Times: ", cc, fshow(timestamp));
+    // endrule 
+endmodule 
+
+
 // module mkMRUAllocationTable (AllocationTable);
 // 
 // endmodule 
