@@ -4,11 +4,17 @@ import Parameters::*;
 import Vector::*;
 
 typedef UInt#(32) StopToken;
-typedef Int#(32) Scalar;
+typedef UInt#(2) Scalar;
 
-typedef 16 TILE_SIZE;
+typedef 8 TILE_SIZE;
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
+typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Selector;
+
+function Tile scalar_to_tile(Scalar s);
+    Vector#(TMul#(TILE_SIZE, TILE_SIZE), Scalar) v = replicate(s);
+    return unpack(pack(v));
+endfunction
 
 /*
 function Tile add_tile (Tile a, Tile b);
@@ -65,7 +71,7 @@ function Tile matmul_t_tile(Tile a, Tile b);
 endfunction
 */
 
-typedef TMul#(TMul#(TILE_SIZE, TILE_SIZE), 32) TileBits;
+typedef TMul#(TMul#(TILE_SIZE, TILE_SIZE), 2) TileBits;
 import "BDPI" function Bit#(TileBits) matmul_t_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
 import "BDPI" function Bit#(TileBits) add_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
 import "BDPI" function Bit#(TileBits) sub_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
@@ -77,51 +83,55 @@ function Tile matmul_t_tile(Tile a, Tile b);
     Bit#(TileBits) a_packed = pack(a);
     Bit#(TileBits) b_packed = pack(b);
 
-    let v = matmul_t_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
+    // let v = matmul_t_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
-    return unpack(v);
+    return a;
 endfunction
 
 function Tile add_tile(Tile a, Tile b);
     Bit#(TileBits) a_packed = pack(a);
     Bit#(TileBits) b_packed = pack(b);
 
-    let v = add_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
+    // let v = add_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
-    return unpack(v);
+    return a;
 endfunction
 
 function Tile sub_tile(Tile a, Tile b);
     Bit#(TileBits) a_packed = pack(a);
     Bit#(TileBits) b_packed = pack(b);
 
-    let v = sub_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
+    // let v = sub_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
-    return unpack(v);
+    return a;
 endfunction
 
 function Tile mul_tile(Tile a, Tile b);
     Bit#(TileBits) a_packed = pack(a);
     Bit#(TileBits) b_packed = pack(b);
 
-    let v = mul_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
+    // let v = mul_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
-    return unpack(v);
+    return a;
 endfunction
 
 function Tile div_tile(Tile a, Tile b);
     Bit#(TileBits) a_packed = pack(a);
     Bit#(TileBits) b_packed = pack(b);
 
-    let v = div_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
+    // let v = div_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
-    return unpack(v);
+    return a;
 endfunction
 
 function Tile silu_tile(Tile a);
     Bit#(TileBits) a_packed = pack(a);
-    let v = silu_tile_c(a_packed, fromInteger(valueOf(TILE_SIZE)));
-    return unpack(v);
+    // let v = silu_tile_c(a_packed, fromInteger(valueOf(TILE_SIZE)));
+    return a;
+endfunction
+
+function Tile retile_row_tile(Tile a, Tile b);
+    return a;
 endfunction
 
 /*
@@ -186,5 +196,27 @@ typedef union tagged {
     Instruction_Ptr Tag_Instruction;
     void Tag_EndToken;
 } ChannelMessage deriving (Bits, FShow, Eq);
+
+typedef struct {
+    SET_INDEX set;
+    FRAME_INDEX frame;
+    Bool valid;
+} StorageLocation deriving(Bits, Eq);
+
+typedef UInt#(TAdd#(TLog#(SETS), TLog#(FRAMES_PER_SET))) StorageAddr;
+
+typedef struct {
+    StorageAddr loc;
+    Bool deallocate;
+    StopToken st;
+    Bit#(TLog#(MAX_ENTRIES)) orig_token;
+} LoadState deriving(Bits, Eq);
+
+typedef struct {
+  StorageAddr loc;
+  Bool deallocate;
+  StopToken st;
+  Bit#(TLog#(MAX_ENTRIES)) orig_token;
+} LoadMeta deriving (Bits, Eq);
 
 endpackage

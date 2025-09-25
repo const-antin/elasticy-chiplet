@@ -21,10 +21,10 @@ typedef TAdd#(TAdd#(TMul#(NUM_PCUS, NUM_INPUTS_PER_PCU), TMul#(NUM_PMUS, NUM_INP
 
 typedef 4 NUM_STAGES;
 
-typedef 8 FRAMES_PER_SET;
+typedef 4 FRAMES_PER_SET;
 typedef TLog#(FRAMES_PER_SET) FRAMES_PER_SET_LOG;
 typedef Bit#(FRAMES_PER_SET_LOG) FRAME_INDEX;
-typedef 32 SETS;
+typedef 16 SETS;
 typedef TLog#(SETS) SETS_LOG;
 typedef Bit#(SETS_LOG) SET_INDEX;
 typedef TMul#(FRAMES_PER_SET, SETS) MAX_ENTRIES;
@@ -36,8 +36,9 @@ typedef 4096 RAMULATOR_BITS_PER_REQUEST; // Assuming 8 stacks, HBM2, DDR and Bur
 typedef 64 RAMULATOR_REORDER_WINDOW_SIZE;
 typedef 0 RAMULATOR_PRINT_BUBBLES; // 0: no printing, 1: print bubbles
 
-typedef 0 PRINT_DEBUG_OPERATION; // 0: no printing, 1: print debug operation
+typedef 1 PRINT_DEBUG_OPERATION; // 0: no printing, 1: print debug operation
+typedef 1 PRINT_ENQUEUE; // 0: don't print every enqueue, 1: print every enqueue of each operation
 
-typedef 1 USE_RAMULATOR;
+typedef 0 USE_RAMULATOR;
 
 endpackage
