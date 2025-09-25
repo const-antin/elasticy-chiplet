@@ -17,12 +17,13 @@ class SubGraph:
     3. Set the output streams using the set_output_streams method.
     """
 
-    _input_nodes: List[StepOps]
-    # Ops that contain MockStreamOp in the list returned by the input_list method
+    _input_nodes: dict[
+        str, List[StepOps]
+    ]  # name of the source aten op -> list of destination ops for each output
+    # The destination ops can contain MockStreamOp where the aten_op_name is the name of the source aten op.
     # The MockStreamOp will contain the ATen op name, which will be used to index the
-    # Dict[str, Union[StepOps, Tuple[StepOps, int]]] structure in the StepGraph class
-    # to replace the input field with the actual stream (Union[StepOps, Tuple[StepOps, int]])
-    # using the replace_input method.
+    # eval_table in the StepGraph class to replace the input field with
+    # the actual stream (Union[StepOps, Tuple[StepOps, int]]) using the replace_input method.
     _edges: List[Tuple[StepOps, StepOps]]  # List of edges in the subgraph
     _output_streams: List[
         List[Union[StepOps, Tuple[StepOps, int]]]
@@ -31,13 +32,16 @@ class SubGraph:
     # Each element in the tuple is also a tuple to express parallelization.
 
     def __init__(self):
-        self._input_nodes: List[StepOps] = ()
+        self._input_nodes: dict[str, List[StepOps]] = {}
         self._edges: List[Tuple[StepOps, StepOps]] = []
         self._output_streams: List[List[Union[StepOps, Tuple[StepOps, int]]]] = []
 
     def add_edge(self, src: StepOps, dst: StepOps):
         if isinstance(src, MockStreamOp):
-            self._input_nodes.append(dst)
+            if src._aten_op_name not in self._input_nodes:
+                self._input_nodes[src._aten_op_name] = [dst]
+            else:
+                self._input_nodes[src._aten_op_name].append(dst)
         else:
             self._edges.append((src, dst))
 
@@ -46,7 +50,7 @@ class SubGraph:
     ):
         self._output_streams = output_streams
 
-    def set_input_nodes(self, input_nodes: List[StepOps]):
+    def set_input_nodes(self, input_nodes: dict[str, List[StepOps]]):
         self._input_nodes = input_nodes
 
     @property
@@ -54,7 +58,7 @@ class SubGraph:
         return self._output_streams
 
     @property
-    def input_nodes(self) -> List[StepOps]:
+    def input_nodes(self) -> dict[str, List[StepOps]]:
         return self._input_nodes
 
     @property
@@ -79,7 +83,7 @@ class StepGraph:
     ]  # A dictionary that encodes the nodes in the STeP subgraph that streams out
     # the results for every evaluated ATen nodes.
     bypass: dict[str, Tuple[str, Optional[int]]]
-    outputs: List[StepOps]
+    outputs: dict[str, List[StepOps]]
     # For every subgraph in `self.subgraphs`, ops in the `input_nodes` will have MockStreamOp
     # as one of their inputs, whhich will be resolved using the eval_table.
     # Same for ops in `self.outputs`.
@@ -89,25 +93,67 @@ class StepGraph:
         self.subgraphs: dict[str, SubGraph] = {}
         self.eval_table: dict[str, List[List[Union[StepOps, Tuple[StepOps, int]]]]] = {}
         self.bypass: dict[str, Tuple[str, Optional[int]]] = {}
-        self.outputs: List[StepOps] = []
+        self.outputs: dict[str, List[StepOps]] = {}
 
     def merge_graph(self, subgraph: SubGraph, aten_op: str):
         self.eval_table[aten_op] = subgraph.output_streams
         self.subgraphs[aten_op] = subgraph
 
-    def register_output(self, outputs: List[StepOps]):
-        self.outputs.extend(outputs)
+    def register_output(self, outputs: dict[str, List[StepOps]]):
+        self.outputs.update(outputs)
 
-    def resolve_placeholders(self, node: StepOps) -> List[Tuple[StepOps, StepOps]]:
+    def resolve_placeholders(
+        self, src_aten_op: str, nodes: List[StepOps]
+    ) -> List[Tuple[StepOps, StepOps]]:
+        output_stream_idx = 0
         new_edges = []
-        for input_stream in node.input_list:
-            if isinstance(input_stream, MockStreamOp):
-                # Look up the eval_table for the ATen op name
-                eval_table_entry = self.eval_table[input_stream._aten_op_name][0]
 
-                # Replace the MockStreamOp with the actual stream
-                node.replace_input(org_input=input_stream, new_input=eval_table_entry)
-                new_edges.append((eval_table_entry, node))
+        old_input_list = []
+        for idx, node_i in enumerate(nodes):
+            mock_stream = None
+            for input_stream in node_i.input_list:
+                input_stream: Union[StepOps, Tuple[StepOps, int]]
+
+                if isinstance(input_stream, MockStreamOp):
+                    mock_stream = input_stream
+
+                    break
+
+            assert (
+                mock_stream is not None
+            ), "Expected at least one MockStreamOp in the input list"
+
+            old_input_list.append(mock_stream)
+
+            if idx == 0:
+                output_stream_idx = mock_stream._output_idx
+
+            assert (
+                input_stream._output_idx == output_stream_idx
+            ), "Expected all nodesd to have the same output stream index"
+
+        new_input_list: List[Union[StepOps, Tuple[StepOps, int]]] = self.eval_table[
+            src_aten_op
+        ][output_stream_idx]
+
+        for node_with_placeholder, new_input_stream, mock_stream_op in zip(
+            nodes, new_input_list, old_input_list
+        ):
+            node_with_placeholder: StepOps
+            new_input_stream: Union[StepOps, Tuple[StepOps, int]]
+            mock_stream_op: MockStreamOp
+
+            # Replace the MockStreamOp with the actual stream
+            node_with_placeholder.replace_input(
+                org_input=mock_stream_op, new_input=new_input_stream
+            )
+
+            new_input_node = (
+                new_input_stream
+                if isinstance(new_input_stream, StepOps)
+                else new_input_stream[0]
+            )
+            new_edges.append((new_input_node, node_with_placeholder))
 
         return new_edges
 
@@ -116,18 +162,20 @@ class StepGraph:
 
         edges_to_add = []
 
-        for subgraph in self.subgraphs.values():
+        for aten_op, subgraph in self.subgraphs.items():
             # Connect the subgraph with the existing nodes in the graph
-            for input_node in subgraph.input_nodes:
-                new_edges = self.resolve_placeholders(input_node)
+            for src_aten_op, input_node_list in subgraph.input_nodes.items():
+                input_node_list: List[StepOps]
+                new_edges = self.resolve_placeholders(src_aten_op, input_node_list)
                 # no need to delete edge from MockStreamOp to the input node as we don't
                 # add an edge if the src is a MockStreamOp (refer to `add_edge` method in `SubGraph` class)
                 edges_to_add.extend(new_edges)
 
             edges_to_add.extend(subgraph.edges)
 
-        for output in self.outputs:
-            new_edges = self.resolve_placeholders(output)
+        for src_aten_op, output_node_list in self.outputs.items():
+            output_node_list: List[StepOps]
+            new_edges = self.resolve_placeholders(src_aten_op, output_node_list)
             edges_to_add.extend(new_edges)
 
         graph.add_edges_from(edges_to_add)

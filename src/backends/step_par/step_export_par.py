@@ -11,6 +11,8 @@ from torch.fx.passes.shape_prop import TensorMetadata
 from graph.graph_par import SubGraph, StepGraph
 from step_py.ops import *
 
+TILE_SIZE = 16
+
 
 def flattened_to_multi_index(flattened_idx: int, par_factors: List[int]) -> List[int]:
     """
@@ -186,8 +188,8 @@ def compile_step(
             case "output":
                 input_aten_nodes: Tuple[Node] = node.args[0]
 
-                output_nodes: Set[StepOps] = set()
-                """
+                output_nodes: dict[str, List[StepOps]] = {}
+
                 for input_node in input_aten_nodes:
                     input_node: Node
                     if input_node is None:
@@ -204,54 +206,70 @@ def compile_step(
                     else:
                         raise ValueError(f"Unsupported dtype: {input_node_dtype}")
 
-                    tile_r = tile_config[index_vars[input_node.name][-2]]
-                    tile_c = tile_config[index_vars[input_node.name][-1]]
+                    # tile_r = tile_config[index_vars[input_node.name][-2]]
+                    # tile_c = tile_config[index_vars[input_node.name][-1]]
+                    tile_r = TILE_SIZE
+                    tile_c = TILE_SIZE
 
                     output_has_dyn_dim = False
                     tensor_shape_tiled = []
-                    for dim_size in input_node_shape:
+                    total_par_outputs = 1
+                    for dim_size, index_var in zip(
+                        input_node_shape, index_vars[node.name]
+                    ):
+                        par_factor = par_config[index_var]
+                        total_par_outputs *= par_factor
                         if isinstance(dim_size, int):
-                            tensor_shape_tiled.append(dim_size)
+                            tensor_shape_tiled.append(dim_size // par_factor)
                         else:
                             output_has_dyn_dim = True
-                            tensor_shape_tiled.append(DynDim(dim_size._sympy_()))
+                            tensor_shape_tiled.append(
+                                DynDim(dim_size._sympy_() // par_factor)
+                            )
 
                     tensor_shape_tiled[-1] = tensor_shape_tiled[-1] // tile_c
                     tensor_shape_tiled[-2] = tensor_shape_tiled[-2] // tile_r
 
                     # Look up index_vars for the input node and get the stream and tile shape
-                    input_placeholder = MockStreamOp(
-                        stream=Stream(
-                            stream_dtype=Tile(
-                                tile_dtype=tile_dtype, shape=(tile_r, tile_c)
+                    input_placeholder_list = [
+                        MockStreamOp(
+                            stream=Stream(
+                                stream_dtype=Tile(
+                                    tile_dtype=tile_dtype, shape=(tile_r, tile_c)
+                                ),
+                                shape=(1,) + tuple(tensor_shape_tiled),
                             ),
-                            shape=(1,) + tuple(tensor_shape_tiled),
-                        ),
-                        aten_op_name=input_node.name,
-                    )
+                            aten_op_name=input_node.name,
+                        )
+                        for _ in range(total_par_outputs)
+                    ]
                     # the mockstreamop will be replaced with construct_graph
                     if output_has_dyn_dim:
-                        output_node = DynOffChipStore(
-                            graph=sub_g,
-                            input=input_placeholder,
-                            shape_file_name=input_node.name,
-                            par_dispatch=1,
-                            store_file_name=input_node.name,
-                        )
+                        output_nodes[input_node.name] = [
+                            DynOffChipStore(
+                                graph=sub_g,
+                                input=input_placeholder_list[i],
+                                shape_file_name=input_node.name,
+                                par_dispatch=1,
+                                store_file_name=input_node.name,
+                            )
+                            for i in range(total_par_outputs)
+                        ]
 
                     else:
-                        output_node = OffChipStore(
-                            graph=sub_g,
-                            input=input_placeholder,
-                            par_dispatch=1,
-                            store_file_name=input_node.name,
-                        )
-
-                    output_nodes.add(output_node)
+                        output_nodes[input_node.name] = [
+                            OffChipStore(
+                                graph=sub_g,
+                                input=input_placeholder_list[i],
+                                par_dispatch=1,
+                                store_file_name=input_node.name,
+                            )
+                            for i in range(total_par_outputs)
+                        ]
 
                 # merge into the step graph
                 step_graph.register_output(output_nodes)
-                """
+
             case _:
                 raise ValueError(
                     f"Unsupported operation: {node.op} (only placeholder, call_function, output supported)"

@@ -93,11 +93,13 @@ class StepOps(ABC):
 class MockStreamOp(StepOps):
     _stream: Stream
     _aten_op_name: str
+    _output_idx: int
 
-    def __init__(self, stream: Stream, aten_op_name: str = ""):
+    def __init__(self, stream: Stream, aten_op_name: str = "", output_idx: int = 0):
         super().__init__()
         self._stream = stream
         self._aten_op_name = aten_op_name
+        self._output_idx = output_idx
 
     @property
     def stream(self) -> Stream:

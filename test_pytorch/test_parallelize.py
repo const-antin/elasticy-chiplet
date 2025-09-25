@@ -78,6 +78,7 @@ def test_parallelized_linear():
     input_index_vars = {
         "x": [B, HID],
         "p_linear_weight": [INTER, HID],
+        "output": [B, INTER],
     }
 
     """
@@ -111,14 +112,20 @@ def test_parallelized_linear():
         aten_gm, input_index_vars, par_config, input_tensors, mock_bf16
     )
 
-    # full_graph = step_graph.construct_graph()
+    # print(f"step_graph.inputs: {step_graph.inputs}")
+    # print(f"step_graph.subgraphs: {step_graph.subgraphs}")
+    # print(f"step_graph.eval_table: {step_graph.eval_table}")
+    # print(f"step_graph.bypass: {step_graph.bypass}")
+    # print(f"step_graph.outputs: {step_graph.outputs}")
 
-    # full_graph = infer_broadcast(full_graph)
+    full_graph = step_graph.construct_graph()
+
+    full_graph = infer_broadcast(full_graph)
 
     """
     Step 10: (Optional) Visualize the STeP graph
     """
-    # save_graph_format(full_graph, "linear_model", ["png"])
+    save_graph_format(full_graph, "linear_model", ["png"])
 
     """
     Step 11: Serialize & Store the tensors to files
