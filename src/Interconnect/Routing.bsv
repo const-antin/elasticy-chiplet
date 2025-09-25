@@ -184,9 +184,9 @@ module mkRoutingNode#(
             end else begin
                 $display("Warning: Stream %d not found in stream table", sid);
             end
-        end else begin
+        end else if (pmu_target matches tagged Valid .dest_info) begin
             routing_info = pmu_target; // Use last known target if available
-        end
+        end 
         
         // Route the packet
         if (routing_info matches tagged Valid .dest_info) begin
@@ -200,6 +200,10 @@ module mkRoutingNode#(
             };
 
             process_input_direction(pkt, pmu_out.deq);
+
+            if (pkt.payload.channel_message matches tagged Tag_EndToken .*) begin
+                pmu_target <= tagged Invalid; // Clear target on end token
+            end
         end else begin
             $display("Dropping PMU packet - no valid routing destination");
         end
@@ -223,8 +227,7 @@ module mkRoutingNode#(
             end else begin
                 $display("Warning: Stream %d not found in stream table", sid);
             end
-        end else begin
-            $display("Warning: PCU %d message has neither target nor stream_id", 0);
+        end else if (pmu_target matches tagged Valid .dest_info) begin
             routing_info = pcu_targets[0]; // Use last known target if available
         end
         
@@ -240,6 +243,10 @@ module mkRoutingNode#(
             };
             
             process_input_direction(pkt, pcu_out[0].deq);
+
+            if (pkt.payload.channel_message matches tagged Tag_EndToken .*) begin
+                pmu_target <= tagged Invalid; // Clear target on end token
+            end
         end else begin
             $display("Dropping PCU %d packet - no valid routing destination", 0);
         end
@@ -262,8 +269,7 @@ module mkRoutingNode#(
             end else begin
                 $display("Warning: Stream %d not found in stream table", sid);
             end
-        end else begin
-            $display("Warning: PCU %d message has neither target nor stream_id", 1);
+        end else if (pmu_target matches tagged Valid .dest_info) begin
             routing_info = pcu_targets[1]; // Use last known target if available
         end
         
@@ -279,6 +285,10 @@ module mkRoutingNode#(
             };
             
             process_input_direction(pkt, pcu_out[1].deq);
+
+            if (pkt.payload.channel_message matches tagged Tag_EndToken .*) begin
+                pmu_target <= tagged Invalid; // Clear target on end token
+            end
         end else begin
             $display("Dropping PCU %d packet - no valid routing destination", 1);
         end
@@ -301,8 +311,7 @@ module mkRoutingNode#(
             end else begin
                 $display("Warning: Stream %d not found in stream table", sid);
             end
-        end else begin
-            $display("Warning: PCU %d message has neither target nor stream_id", 2);
+        end else if (pmu_target matches tagged Valid .dest_info) begin
             routing_info = pcu_targets[2]; // Use last known target if available
         end
         
@@ -318,6 +327,10 @@ module mkRoutingNode#(
             };
             
             process_input_direction(pkt, pcu_out[2].deq);
+
+            if (pkt.payload.channel_message matches tagged Tag_EndToken .*) begin
+                pmu_target <= tagged Invalid; // Clear target on end token
+            end
         end else begin
             $display("Dropping PCU %d packet - no valid routing destination", 2);
         end
