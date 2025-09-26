@@ -33,7 +33,7 @@ typedef struct { // which regs are being written this tick
 
 // Optional: stage per-tick metadata link writes, applied in commit.
 #ifndef PMU_MAX_META_WRITES
-#define PMU_MAX_META_WRITES 32
+#define PMU_MAX_META_WRITES 64
 #endif
 typedef struct { StorageAddr prev, next; } LinkUpd;
 typedef struct { LinkUpd buf[PMU_MAX_META_WRITES]; int n; } MetaWriteBuf;

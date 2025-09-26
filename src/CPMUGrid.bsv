@@ -93,7 +93,7 @@ import "BDPI" function Bool     c_grid_can_get      (int x,int y,int port);
 import "BDPI" function Bool     c_grid_can_put      (int x,int y,int port);
 import "BDPI" function Bit#(CmsgBitsWidth) c_grid_get_bits (int x,int y,int port);
 import "BDPI" function Action   c_grid_tick();
-import "BDPI" function void     c_grid_set_pmu_rank (int x, int y, int rank);
+import "BDPI" function Action   c_grid_set_pmu_rank (int y, int x, int rank);
 
 // One proxy cell (unchanged API)
 module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);

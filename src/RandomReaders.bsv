@@ -9,7 +9,7 @@ import Randomizable::*;
 // No Randomizable: use a simple LFSR to avoid type headaches
 
 module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
-    let randomizer <- mkGenericRandomizer;
+    // let randomizer <- mkGenericRandomizer;
     Reg#(Int#(32)) ctr <- mkReg(1);
     Reg#(Bool) init <- mkReg(False);
     Reg#(Bool) sent_end <- mkReg(False);
@@ -24,7 +24,7 @@ module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, GetS
     let size = List::sscanl(mul, 1, shape);
 
     rule go if (!init);
-        randomizer.cntrl.init();
+        // randomizer.cntrl.init();
         init <= True;
     endrule
 
@@ -44,7 +44,7 @@ module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, GetS
                 end
             end
             ctr <= ctr + 1;
-            Tile payload <- randomizer.next();
+            Tile payload = pack(replicate(ctr));
             data = Tag_Data(tuple2(Tag_Tile(payload), st));
         end
         output_fifos[0].put(data);

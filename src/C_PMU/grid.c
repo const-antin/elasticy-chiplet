@@ -199,7 +199,10 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
         break;
         
     case MSG_DATA:
-        printf("C: DATA case - st=%d\n", m.data.st.st);
+        printf("C: DATA case - st=%d, tile[0:3]=%08x %08x %08x %08x\n", 
+           m.data.st.st,
+           ((uint32_t*)&m.data.t)[0], ((uint32_t*)&m.data.t)[1],
+           ((uint32_t*)&m.data.t)[2], ((uint32_t*)&m.data.t)[3]);
         
         resultptr[0] = 0;                                    // tag = C_DATA
         resultptr[1] = (unsigned int)(int32_t)m.data.st.st;  // st as signed int32 -> unsigned
@@ -222,8 +225,8 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
     }
 }
 
-void c_grid_set_pmu_rank(int x, int y, int rank) {
-    printf("C: Setting PMU (%d,%d) rank to %d\n", x, y, rank);
+void c_grid_set_pmu_rank(int y, int x, int rank) {
+    printf("C: Setting [PMU %d, %d] rank to %d\n", x, y, rank);
     fflush(stdout);
     
     if (!G_singleton) {
@@ -235,7 +238,7 @@ void c_grid_set_pmu_rank(int x, int y, int rank) {
     PMU* p = at(x, y);
     if (p) {
         p->rank.st = rank;  // Assuming your PMU struct has a rank field
-        printf("C: Successfully set PMU (%d,%d) rank to %d\n", x, y, rank);
+        printf("C: Successfully set [PMU %d, %d] rank to %d\n", x, y, rank);
         fflush(stdout);
     }
 }
