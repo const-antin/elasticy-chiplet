@@ -110,28 +110,63 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
         num_consumers=model_config.n_routed_experts,
     )
 
+    # ------------ Stage 4.5: Reshape the input feature stream ------------
+    # ---- Reshape ----
     # - input stream shape: [Dyn] x n_routed_experts (tile: [1, D])
-    # - output stream:
-    #   - after reshape: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, D])
-    #   - after flatten: [dyn_1, ((Dyn + round_N -1) // round_N) * round_N] x n_routed_experts (tile: [1, D])
+    # - output stream: [((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, D])
     round_to_16 = [
+        ReshapePadStream(
+            step_graph,
+            (unchunked_expert_feature_streams, i),
+            round_N,
+            0,
+            write_back_mu=False,
+            pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
+        )
+        for i in range(model_config.n_routed_experts)
+    ]
+
+    # ---- Promote ----
+    # - input stream shape: [((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, D])
+    # - output stream: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, D])
+    add_outer_dim = [
+        PromoteOuter(step_graph, (round_to_16[i], 0))
+        for i in range(model_config.n_routed_experts)
+    ]
+
+    # - input stream shape: [((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, 1])
+    # - output stream: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, 1])
+    add_outer_dim_mask = [
+        PromoteOuter(step_graph, (round_to_16[i], 1))
+        for i in range(model_config.n_routed_experts)
+    ]
+
+    # ---- Flatten ----
+    # - input stream shape: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, D])
+    # - output stream: [dyn_1, ((Dyn + round_N -1) // round_N) * round_N] x n_routed_experts (tile: [1, D])
+    structured_expert_feature_streams = [
         Flatten(
             step_graph,
-            Reshape(
-                step_graph,
-                (unchunked_expert_feature_streams, i),
-                round_N,
-                0,
-                write_back_mu=False,
-                add_outer_dim=True,
-                pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
-            ),
+            add_outer_dim[i],
             min_rank=0,
             max_rank=1,
         )
         for i in range(model_config.n_routed_experts)
     ]
 
+    # - input stream shape: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, 1])
+    # - output stream: [dyn_1, ((Dyn + round_N -1) // round_N) * round_N] x n_routed_experts (tile: [1, 1])
+    structured_expert_feature_streams_mask = [
+        Flatten(
+            step_graph,
+            add_outer_dim_mask[i],
+            min_rank=0,
+            max_rank=1,
+        )
+        for i in range(model_config.n_routed_experts)
+    ]
+
+    # ---- Accum ----
     # - input stream shape: [dyn_1, ((Dyn + round_N -1) // round_N) * round_N] x n_routed_experts (tile: [1, D])
     # - output stream: [dyn_1] x n_routed_experts (tile: [((Dyn + round_N -1) // round_N) * round_N, D])
     expert_feature_streams = [
@@ -147,8 +182,28 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             False,
             1024,
         )
-        for stream_i in round_to_16
+        for stream_i in structured_expert_feature_streams
     ]
+
+    expert_feature_streams_mask = [
+        Accum(
+            step_graph,
+            stream_i,
+            DynTile(
+                tile_dtype=Bool(), shape=(stream_i.stream.shape[1], 1)
+            ),  # output type
+            accum_fn.RetileRow(),
+            init_fn.Empty(shape=(0, 1), dtype=Bool()),
+            1,
+            False,
+            1024,
+        )
+        for stream_i in structured_expert_feature_streams_mask
+    ]
+
+    # Here, we don't need to count the per expert on-chip requirement because
+    # the tile shape of the Accum is dynamic, which will automatically count
+    # the on-chip requirement for only selected experts.
 
     # ------------ Stage 5: Repeat input features ------------
     # - input stream shape:   [dyn_1] x n_routed_experts (tile: [((Dyn + round_N -1) // round_N) * round_N, D])
@@ -339,14 +394,14 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     ]
 
     # ------------ Stage 12.5: Partition & Retile outputs for each expert ------------
-    # - input stream shape:  [dyn_1] (tile: [((Dyn + round_N -1) // round_N) * round_N, D])
-    # - output stream shape: [Dyn] (tile: [1, D])
+    # - input stream shape (data):  [dyn_1] (tile: [((Dyn + round_N -1) // round_N) * round_N, D])
+    # - input stream shape (mask):  [dyn_1] (tile: [tile_N, 1])
+    # - output stream shape: [Dyn_retile]                  (tile: [1, D])
     down_feature_streams = [
-        RetileStreamify(
+        FlatmapFilterRowStreamify(
             graph=step_graph,
             input=chunked_down_feature_streams[i],
-            split_row=True,
-            filter_mask=True,
+            mask=expert_feature_streams_mask[i],
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -489,8 +544,8 @@ def call_ws_tile_mn_mk_gemm_reshape_dyn_tile(
     step_graph = infer_broadcast(step_graph)
 
     if save_graph:
-        OUTPUT_FILENAME = "moe_expert_par_gemm_reshape"
-        save_graph_format(step_graph, OUTPUT_FILENAME, ["svg"])
+        OUTPUT_FILENAME = "moe_expert_par_gemm_dyn_tile"
+        save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"])
 
     total_off_chip_traffic = sympy.Integer(0)
     total_on_chip_requirement = sympy.Integer(0)
@@ -522,7 +577,9 @@ def call_ws_tile_mn_mk_gemm_reshape_dyn_tile(
     if simulate_rust in ["full", "timing"]:
         hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
         sim_config = SimConfig(
-            channel_depth=2, functional_sim=simulate_rust == "full", mock_bf16=mock_bf16
+            channel_depth=None,
+            functional_sim=simulate_rust == "full",
+            mock_bf16=mock_bf16,
         )
 
         if logging is None:

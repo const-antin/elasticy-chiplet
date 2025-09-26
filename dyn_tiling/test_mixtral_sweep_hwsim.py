@@ -401,8 +401,8 @@ def test_gemm_dyn_tile():
             input_tensor,
             expert_indices,
             model_config,
-            "timing",  # "full",
-            False,
+            "full",  # "full",
+            True,
             mock_bf16,
             # logging=f"expert_par_gemm_dyn_tile_round_{round_N}_f{tile_F}",
         )
@@ -481,7 +481,7 @@ def test_gemm_dyn_tile():
         out_file = (
             f"/home/ginasohn/step_tl/dyn_tiling/hwsim_mixtral_{model_config.dim}_"
             + f"{model_config.moe_inter_dim}_round_{round_N}_iter{iter:03d}_layer_{layer:03d}_"
-            + f"n_dyn_f{tile_F}_{time.strftime("%d%H%M%S")}.csv"
+            + f"n_dyn_f{tile_F}_{time.strftime("%m%d%H%M%S")}.csv"
         )
         try:
             with open(out_file, "w", newline="", encoding="utf-8") as csvfile:
