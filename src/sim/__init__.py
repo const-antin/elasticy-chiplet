@@ -41,14 +41,14 @@ def simulate(
     duration_ms = 0
     duration_s = 0
 
-    result, cycles, duration_ms, duration_s = (
-        step_perf.run_graph(  # pylint: disable=no-member
-            protobuf_file, logging, hbm_config, sim_config, db_name
-        )
-    )
-    print(f"Result: {result}")
-    print(f"Cycles: {cycles}")
-    print(f"Duration: {duration_ms} ms, {duration_s} s")
+    # result, cycles, duration_ms, duration_s = (
+    #     step_perf.run_graph(  # pylint: disable=no-member
+    #         protobuf_file, logging, hbm_config, sim_config, db_name
+    #     )
+    # )
+    # print(f"Result: {result}")
+    # print(f"Cycles: {cycles}")
+    # print(f"Duration: {duration_ms} ms, {duration_s} s")
 
     return cycles, duration_ms, duration_s
 
@@ -160,37 +160,138 @@ def to_pb_init_func(op_fn: init_fn.InitFn) -> func_pb2.InitFunc:
     return func_pb
 
 
+def tile_to_pb_datatype(
+    dtype_pb: datatype_pb2.DataType,
+    dtype: Tile,
+):
+    if isinstance(dtype.tile_dtype, Float32):
+        f32_pb = datatype_pb2.F32()
+        f32_pb.row_static = dtype.shape[0]
+        f32_pb.col_static = dtype.shape[1]
+        dtype_pb.f32.CopyFrom(f32_pb)
+    elif isinstance(dtype.tile_dtype, Float16):
+        f16_pb = datatype_pb2.F16()
+        f16_pb.row_static = dtype.shape[0]
+        f16_pb.col_static = dtype.shape[1]
+        dtype_pb.f16.CopyFrom(f16_pb)
+    elif isinstance(dtype.tile_dtype, Uint64):
+        u64_pb = datatype_pb2.U64()
+        u64_pb.row_static = dtype.shape[0]
+        u64_pb.col_static = dtype.shape[1]
+        dtype_pb.u64.CopyFrom(u64_pb)
+    elif isinstance(dtype.tile_dtype, Bool):
+        bool_pb = datatype_pb2.Bool()
+        bool_pb.row_static = dtype.shape[0]
+        bool_pb.col_static = dtype.shape[1]
+        dtype_pb.bool.CopyFrom(bool_pb)
+    else:
+        raise ValueError(f"Unsupported Tile datatype({dtype})")
+
+    return dtype_pb
+
+
+def dyn_tile_to_pb_datatype(
+    dtype_pb: datatype_pb2.DataType,
+    dtype: DynTile,
+):
+    if isinstance(dtype.tile_dtype, Float32):
+        f32_pb = datatype_pb2.F32()
+
+        if isinstance(dtype.shape[0], DynDim):
+            f32_pb.row_dynamic = str(dtype.shape[0].expr)
+        else:
+            f32_pb.row_static = dtype.shape[0]
+
+        if isinstance(dtype.shape[1], DynDim):
+            f32_pb.col_dynamic = str(dtype.shape[1].expr)
+        else:
+            f32_pb.col_static = dtype.shape[1]
+
+        dtype_pb.f32.CopyFrom(f32_pb)
+    elif isinstance(dtype.tile_dtype, Float16):
+        f16_pb = datatype_pb2.F16()
+
+        if isinstance(dtype.shape[0], DynDim):
+            f16_pb.row_dynamic = str(dtype.shape[0].expr)
+        else:
+            f16_pb.row_static = dtype.shape[0]
+
+        if isinstance(dtype.shape[1], DynDim):
+            f16_pb.col_dynamic = str(dtype.shape[1].expr)
+        else:
+            f16_pb.col_static = dtype.shape[1]
+
+        dtype_pb.f16.CopyFrom(f16_pb)
+    elif isinstance(dtype.tile_dtype, Uint64):
+        u64_pb = datatype_pb2.U64()
+        if isinstance(dtype.shape[0], DynDim):
+            u64_pb.row_dynamic = str(dtype.shape[0].expr)
+        else:
+            u64_pb.row_static = dtype.shape[0]
+        if isinstance(dtype.shape[1], DynDim):
+            u64_pb.col_dynamic = str(dtype.shape[1].expr)
+        else:
+            u64_pb.col_static = dtype.shape[1]
+        dtype_pb.u64.CopyFrom(u64_pb)
+    elif isinstance(dtype.tile_dtype, Bool):
+        bool_pb = datatype_pb2.Bool()
+        if isinstance(dtype.shape[0], DynDim):
+            bool_pb.row_dynamic = str(dtype.shape[0].expr)
+        else:
+            bool_pb.row_static = dtype.shape[0]
+        if isinstance(dtype.shape[1], DynDim):
+            bool_pb.col_dynamic = str(dtype.shape[1].expr)
+        else:
+            bool_pb.col_static = dtype.shape[1]
+        dtype_pb.bool.CopyFrom(bool_pb)
+    else:
+        raise ValueError(f"Unsupported Tile datatype({dtype})")
+
+    return dtype_pb
+
+
 def to_pb_datatype(
     dtype: Union[Tile, Buffer, Select, ElementTP],
 ) -> datatype_pb2.DataType:
-    if isinstance(dtype, (Tile, DynTile)):
-        if isinstance(dtype.tile_dtype, Float32):
-            dtype_pb = datatype_pb2.DataType()
-            dtype_pb.f32.CopyFrom(datatype_pb2.F32())
-            return dtype_pb
-        elif isinstance(dtype.tile_dtype, Float16):
-            dtype_pb = datatype_pb2.DataType()
-            dtype_pb.f16.CopyFrom(datatype_pb2.F16())
-            return dtype_pb
-        elif isinstance(dtype.tile_dtype, Uint64):
-            dtype_pb = datatype_pb2.DataType()
-            dtype_pb.u64.CopyFrom(datatype_pb2.U64())
-            return dtype_pb
-        elif isinstance(dtype.tile_dtype, Bool):
-            dtype_pb = datatype_pb2.DataType()
-            dtype_pb.bool.CopyFrom(datatype_pb2.Bool())
-            return dtype_pb
-        else:
-            raise ValueError(f"Unsupported Tile datatype({dtype})")
+    if isinstance(dtype, Tile):
+        dtype_pb = datatype_pb2.DataType()
+        return tile_to_pb_datatype(dtype_pb, dtype)
+    elif isinstance(dtype, DynTile):
+        dtype_pb = datatype_pb2.DataType()
+        return dyn_tile_to_pb_datatype(dtype_pb, dtype)
     elif isinstance(dtype, Buffer):
         dtype_pb = datatype_pb2.DataType()
         if isinstance(dtype.buff_dtype, Tile):
             buff_pb = datatype_pb2.Buffer()
 
             if isinstance(dtype.buff_dtype.tile_dtype, Float32):
-                buff_pb.f32.CopyFrom(datatype_pb2.F32())
+                f32_pb = datatype_pb2.F32()
+
+                if isinstance(dtype.shape[0], DynDim):
+                    f32_pb.row_dynamic = str(dtype.shape[0].expr)
+                else:
+                    f32_pb.row_static = dtype.shape[0]
+
+                if isinstance(dtype.shape[1], DynDim):
+                    f32_pb.col_dynamic = str(dtype.shape[1].expr)
+                else:
+                    f32_pb.col_static = dtype.shape[1]
+
+                buff_pb.f32.CopyFrom(f32_pb)
             elif isinstance(dtype.buff_dtype.tile_dtype, Float16):
-                buff_pb.f16.CopyFrom(datatype_pb2.F16())
+                f16_pb = datatype_pb2.F16()
+
+                if isinstance(dtype.shape[0], DynDim):
+                    f16_pb.row_dynamic = str(dtype.shape[0].expr)
+                else:
+                    f16_pb.row_static = dtype.shape[0]
+
+                if isinstance(dtype.shape[1], DynDim):
+                    f16_pb.col_dynamic = str(dtype.shape[1].expr)
+                else:
+                    f16_pb.col_static = dtype.shape[1]
+
+                buff_pb.f16.CopyFrom(f16_pb)
             else:
                 raise ValueError(
                     f"Unsupported Tile datatype({dtype.buff_dtype.tile_dtype}) for Buffer"
@@ -198,6 +299,8 @@ def to_pb_datatype(
 
             dtype_pb.buffer.CopyFrom(buff_pb)
             return dtype_pb
+        else:
+            raise ValueError(f"Unsupported Buffer datatype({dtype})")
     elif isinstance(dtype, Select):
         dtype_pb = datatype_pb2.DataType()
         if isinstance(dtype, MultiHot):
