@@ -120,7 +120,6 @@ def ws_tile_mn_mk_gemm_reshape(
             tile_N,
             0,
             write_back_mu=False,
-            add_outer_dim=False,
             pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
         )
         for i in range(model_config.n_routed_experts)

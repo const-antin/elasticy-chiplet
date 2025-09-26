@@ -976,6 +976,92 @@ class Promote(StepOps):
         return sympy.Mul(stream_size, sympy.Integer(2))
 
 
+class PromoteOuter(StepOps):
+    """
+    [Dn,...,D0] => [1,Dn,...,D0]
+    """
+
+    _input: Union[StepOps, Tuple[StepOps, int]]
+    _stream: Stream
+
+    def __init__(
+        self,
+        graph: MultiDiGraph,
+        input: Union[StepOps, Tuple[StepOps, int]],
+    ):
+        super().__init__()
+        self._input = input
+
+        input_stream: Stream = get_stream(input)
+        outer_most_dim = input_stream.shape[0]
+
+        new_outer_most_expr = 1
+        if isinstance(outer_most_dim, DynDim):
+            outer_most_expr: sympy.Expr = outer_most_dim.expr
+            new_outer_most_expr = DynDim(
+                Piecewise(
+                    (Integer(1), outer_most_expr >= 1),
+                    (Integer(0), outer_most_expr < 1),
+                )
+            )
+        self._stream = Stream(
+            stream_dtype=input_stream.stream_dtype,
+            shape=(new_outer_most_expr,) + input_stream.shape,
+        )
+
+        input_node = input if isinstance(input, StepOps) else input[0]
+        graph.add_edge(input_node, self)
+
+    @property
+    def stream(self) -> Stream:
+        """The stream of the operation."""
+        return self._stream
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        return [self._stream]
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        return self._input
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        return [self._input]
+
+    def stream_idx(self, idx: int) -> Stream:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that only have a single output stream"
+        )
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id}"
+
+    def replace_input(
+        self,
+        org_input: Union["StepOps", Tuple["StepOps", int]],
+        new_input: Union["StepOps", Tuple["StepOps", int]],
+    ):
+        if get_stream(self.input) != get_stream(new_input):
+            raise ValueError("The shape of the input stream shouldn't change")
+        self._input = new_input
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        return sympy.Integer(0)
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        # Get the size of the stream's data type
+        stream_size: sympy.Expr = self._stream.stream_dtype.size_in_bytes()
+
+        if not count_fifos:
+            return stream_size
+
+        return sympy.Mul(stream_size, sympy.Integer(2))
+
+
 class BinaryMap(StepOps):
     in1: Union[StepOps, Tuple[StepOps, int]]
     in2: Union[StepOps, Tuple[StepOps, int]]
@@ -2680,7 +2766,6 @@ class ReshapePadStream(StepOps):
     pad_fn: Optional[InitFn]
     write_back_mu: bool
     input_stream_rank: int
-    add_outer_dim: bool
     _stream: List[Stream]  # data stream, pad stream
 
     def __init__(
@@ -2690,7 +2775,6 @@ class ReshapePadStream(StepOps):
         chunk_size: int,
         reshape_rank: int,
         write_back_mu: bool,
-        add_outer_dim: bool = False,
         pad_fn: Optional[InitFn] = None,
     ):
         super().__init__()
@@ -2712,105 +2796,44 @@ class ReshapePadStream(StepOps):
             reshape_rank == 0 and (pad_fn is not None or chunk_size == 1)
         ), "The chunk size must be a divisor of the shape at the reshape rank if the rank being split is not the innermost"
 
-        if add_outer_dim:
-            assert (
-                in_stream.rank == 0
-            ), "Input stream rank must be 0 if add_outer_dim is True"
-        self.add_outer_dim = add_outer_dim
-
         assert (
             reshape_rank >= 0 and reshape_rank <= in_stream.rank
         ), f"Reshape rank must be between 0 and {in_stream.rank}."
 
         if isinstance(in_stream.shape[rank_pos], DynDim):
-            if add_outer_dim:  # this means in_stream.rank == 0
-                outer_most_expr: sympy.Expr = in_stream.shape[rank_pos].expr
-                # print(f"outer_most_expr: {outer_most_expr}")
-                dyn_1 = DynDim(
-                    Piecewise(
-                        (Integer(1), outer_most_expr >= 1),
-                        (Integer(0), outer_most_expr < 1),
-                    )
-                )
-                # print(f"dyn_1: {dyn_1}")
-
-                self._stream = [
-                    Stream(
-                        stream_dtype=in_stream.stream_dtype,
-                        shape=(dyn_1,)
-                        + in_stream.shape[:rank_pos]
-                        + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
-                        + (chunk_size,)
-                        + in_stream.shape[(rank_pos + 1) :],
-                    ),
-                    Stream(
-                        stream_dtype=Tile(tile_dtype=Bool(), shape=(1, 1)),
-                        shape=(dyn_1,)
-                        + in_stream.shape[:rank_pos]
-                        + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
-                        + (chunk_size,)
-                        + in_stream.shape[(rank_pos + 1) :],
-                    ),
-                ]
-
-            else:
-                self._stream = [
-                    Stream(
-                        stream_dtype=in_stream.stream_dtype,
-                        shape=in_stream.shape[:rank_pos]
-                        + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
-                        + (chunk_size,)
-                        + in_stream.shape[(rank_pos + 1) :],
-                    ),
-                    Stream(
-                        stream_dtype=Tile(tile_dtype=Bool(), shape=(1, 1)),
-                        shape=in_stream.shape[:rank_pos]
-                        + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
-                        + (chunk_size,)
-                        + in_stream.shape[(rank_pos + 1) :],
-                    ),
-                ]
+            self._stream = [
+                Stream(
+                    stream_dtype=in_stream.stream_dtype,
+                    shape=in_stream.shape[:rank_pos]
+                    + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
+                    + (chunk_size,)
+                    + in_stream.shape[(rank_pos + 1) :],
+                ),
+                Stream(
+                    stream_dtype=Tile(tile_dtype=Bool(), shape=(1, 1)),
+                    shape=in_stream.shape[:rank_pos]
+                    + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
+                    + (chunk_size,)
+                    + in_stream.shape[(rank_pos + 1) :],
+                ),
+            ]
         elif isinstance(in_stream.shape[rank_pos], int):
-            if add_outer_dim:  # this means in_stream.rank == 0
-                assert (
-                    in_stream.shape[rank_pos] > 0
-                ), "The outer most dimension must be greater than 0 if add_outer_dim is True for static case"
-                self._stream = [
-                    Stream(
-                        stream_dtype=in_stream.stream_dtype,
-                        shape=(1,)
-                        + in_stream.shape[:rank_pos]
-                        + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
-                        + (chunk_size,)
-                        + in_stream.shape[(rank_pos + 1) :],
-                    ),
-                    Stream(
-                        stream_dtype=Tile(tile_dtype=Bool(), shape=(1, 1)),
-                        shape=(1,)
-                        + in_stream.shape[:rank_pos]
-                        + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
-                        + (chunk_size,)
-                        + in_stream.shape[(rank_pos + 1) :],
-                    ),
-                ]
-
-            else:
-                self._stream = [
-                    Stream(
-                        stream_dtype=in_stream.stream_dtype,
-                        shape=in_stream.shape[:rank_pos]
-                        + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
-                        + (chunk_size,)
-                        + in_stream.shape[(rank_pos + 1) :],
-                    ),
-                    Stream(
-                        stream_dtype=Tile(tile_dtype=Bool(), shape=(1, 1)),
-                        shape=in_stream.shape[:rank_pos]
-                        + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
-                        + (chunk_size,)
-                        + in_stream.shape[(rank_pos + 1) :],
-                    ),
-                ]
+            self._stream = [
+                Stream(
+                    stream_dtype=in_stream.stream_dtype,
+                    shape=in_stream.shape[:rank_pos]
+                    + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
+                    + (chunk_size,)
+                    + in_stream.shape[(rank_pos + 1) :],
+                ),
+                Stream(
+                    stream_dtype=Tile(tile_dtype=Bool(), shape=(1, 1)),
+                    shape=in_stream.shape[:rank_pos]
+                    + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
+                    + (chunk_size,)
+                    + in_stream.shape[(rank_pos + 1) :],
+                ),
+            ]
         else:
             raise ValueError(
                 f"Unsupported shape type at rank {rank_pos}: {in_stream.shape[rank_pos]} (type: {type(in_stream.shape[rank_pos])})"

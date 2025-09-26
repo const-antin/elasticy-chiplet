@@ -796,6 +796,19 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             promote_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             operator.promote.CopyFrom(promote_pb)
+        elif isinstance(op, PromoteOuter):
+            promote_outer_pb = ops_pb2.PromoteOuter()
+
+            if isinstance(op.input, Tuple):
+                input_node, idx = op.input
+                promote_outer_pb.stream_idx = idx
+                promote_outer_pb.input_id = input_node.instance_id
+            else:
+                promote_outer_pb.input_id = op.input.instance_id
+
+            promote_outer_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+
+            operator.promote_outer.CopyFrom(promote_outer_pb)
         elif isinstance(op, Flatten):
             flatten_pb = ops_pb2.Flatten()
 
@@ -851,7 +864,6 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                 to_pb_datatype(op.stream_idx(0).stream_dtype)
             )
             reshape_pad_stream_pb.write_back_mu = op.write_back_mu
-            reshape_pad_stream_pb.add_outer_dim = op.add_outer_dim
             reshape_pad_stream_pb.input_stream_rank = op.input_stream_rank
 
             if op.pad_fn is not None:
