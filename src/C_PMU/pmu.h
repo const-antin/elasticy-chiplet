@@ -11,7 +11,7 @@
 #endif
 #define PMU_ASSERT(expr) do{ if(!(expr)) { assert(expr); } } while(0)
 #define PMU_LOG(level,p,fmt,...) do{ if((level)<=PMU_LOG_LEVEL) \
-  printf("[C%u,%u][%s][cyc=%u] " fmt "\n", (p)->coords.x,(p)->coords.y,__func__,(p)->cycle, ##__VA_ARGS__); }while(0)
+  printf("[C %u, %u][%s][cyc=%u] " fmt "\n", (p)->coords.x,(p)->coords.y,__func__,(p)->cycle, ##__VA_ARGS__); }while(0)
 
 typedef struct { // true registers (persistent)
   #define X(T,F) T F;
@@ -117,9 +117,9 @@ typedef struct {
 #define NOW_VAL(p, fld)    ((p)->wires_valid.fld ? (p)->wires.fld : PMU_GET(p, fld))
 
 // ---- Single mem-read token ----
-static inline bool pmu_try_mem_read(PMU* p, MRKind k, StorageAddr loc, bool dealloc, StopToken st, int direction){
+static inline bool pmu_try_mem_read(PMU* p, MRKind k, StorageAddr loc, bool dealloc, StopToken st, Coords requestor){
   if (p->mp.taken) return false;
-  p->mp = (MemReadPort){ .taken=true, .kind=k, .loc=loc, .deallocate=dealloc, .st=st, .direction=direction };
+  p->mp = (MemReadPort){ .taken=true, .kind=k, .loc=loc, .deallocate=dealloc, .st=st, .requestor=requestor };
   return true;
 }
 
@@ -133,18 +133,44 @@ static inline void pmu_stage_link(PMU* p, StorageAddr prev, StorageAddr next){
 static inline bool pmu_is_tail(PMU* p, StorageAddr a){
   return a.frame==FRPS-1 || !p->mems.next_valid[a.set][a.frame];
 }
-static inline Message msg_req_space(void){ return (Message){.tag=MSG_REQ_SPACE}; }
-static inline Message msg_rsp_yes(StorageAddr l){ return (Message){.tag=MSG_RSP_SPACE_YES,.loc=l}; }
-static inline Message msg_rsp_no(void){ return (Message){.tag=MSG_RSP_SPACE_NO}; }
-static inline Message msg_dealloc(StorageAddr l){ return (Message){.tag=MSG_DEALLOC,.loc=l}; }
-static inline Message msg_store(StorageAddr l, TaggedTile t){ return (Message){.tag=MSG_STORE,.dw={.data=t,.loc=l,.has_next=false}}; }
-static inline Message msg_load_req(StorageAddr l, bool dealloc){ return (Message){.tag=MSG_REQ_LOAD,.req={.loc=l,.deallocate=dealloc}}; }
-static inline Message msg_upd_next(StorageAddr prev, StorageAddr next){ return (Message){.tag=MSG_UPD_NEXT,.upd={.prev=prev,.next=next}}; }
-static inline Message msg_token(uint32_t id, bool deallocate, StopToken st){ return (Message){.tag=MSG_TOKEN,.tk={.id=id,.deallocate=deallocate,.st=st}}; }
-static inline Message msg_mem_read(MRKind kind, StorageAddr l, bool deallocate, StopToken st, int direction){ return (Message){.tag=MSG_MEM_READ, .mem_read = {.kind = kind, .loc = l, .deallocate = deallocate, .st = st, .direction = direction}}; }
-static inline Message msg_data(Tile t, StopToken st){ return (Message){.tag=MSG_DATA,.data={.t=t,.st=st}}; }
-static inline Message msg_load(DataWithNext dw){ return (Message){.tag=MSG_LOAD,.dw=dw}; }
-static inline Message msg_end(void){ return (Message){.tag=MSG_END}; }
+
+
+static inline Message msg_req_space(Coords origin) {
+    return (Message){.tag=MSG_REQ_SPACE, .origin=origin, .current_depth=1};
+}
+static inline Message msg_rsp_yes(Coords origin, StorageAddr l) {
+    return (Message){.tag=MSG_RSP_SPACE_YES, .origin=origin, .loc=l};
+}
+static inline Message msg_rsp_no(Coords origin) {
+    return (Message){.tag=MSG_RSP_SPACE_NO, .origin=origin};
+}
+static inline Message msg_dealloc(Coords origin, StorageAddr l, Coords target) {
+    return (Message){.tag=MSG_DEALLOC, .origin=origin, .loc=l, .target=target};
+}
+static inline Message msg_store(Coords origin, StorageAddr l, TaggedTile t, Coords target) {
+    return (Message){.tag=MSG_STORE, .origin=origin, .dw={.data=t, .loc=l, .has_next=false}, .target=target};
+}
+static inline Message msg_load_req(Coords origin, StorageAddr l, bool dealloc, Coords target) {
+    return (Message){.tag=MSG_REQ_LOAD, .origin=origin, .req={.loc=l, .deallocate=dealloc}, .target=target};
+}
+static inline Message msg_upd_next(Coords origin, StorageAddr prev, StorageAddr next, Coords target) {
+    return (Message){.tag=MSG_UPD_NEXT, .origin=origin, .upd={.prev=prev, .next=next}, .target=target};
+}
+static inline Message msg_token(Coords origin, uint32_t id, bool deallocate, StopToken st) {
+    return (Message){.tag=MSG_TOKEN, .origin=origin, .tk={.id=id, .deallocate=deallocate, .st=st}};
+}
+static inline Message msg_mem_read(Coords origin, MRKind kind, StorageAddr l, bool deallocate, StopToken st, Coords requestor) {
+    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=kind, .loc=l, .deallocate=deallocate, .st=st, .requestor=requestor}};
+}
+static inline Message msg_data(Coords origin, Tile t, StopToken st) {
+    return (Message){.tag=MSG_DATA, .origin=origin, .data={.t=t, .st=st}};
+}
+static inline Message msg_load(Coords origin, DataWithNext dw, Coords target) {
+    return (Message){.tag=MSG_LOAD, .origin=origin, .dw=dw, .target=target};
+}
+static inline Message msg_end() {
+    return (Message){.tag=MSG_END};
+}
 
 void pmu_init(PMU *p, Coords c, StopToken rank, ArbitrationPolicy a, SpacePolicy s);
 void pmu_begin_tick(PMU *p);
@@ -154,3 +180,25 @@ void pmu_tick_commit(PMU *p, PMU *nb[DIRS]); // pump, apply staged writes, emit 
 typedef struct Grid {
   PMU g[NUM_PMUS][NUM_PMUS];  // index as g[x][y] to match pmus[x][y]
 } Grid;
+
+// Returns N, S, W, E, or DIR_NONE if not adjacent
+static inline int routing_direction(const Coords* from, const Coords* to) {
+    if (to->x < from->x) return W;
+    if (to->x > from->x) return E;
+    if (to->y < from->y) return N;
+    if (to->y > from->y) return S;
+    return DIR_NONE; // Already at destination
+}
+
+static inline bool can_forward_message(PMU* p, Fifo* src_fifo, Fifo* outboxes) {
+    Message m;
+    if (fifo_peek(src_fifo, &m)) {
+        if (!coords_eq(&m.target, &p->coords)) {
+            int dir = routing_direction(&p->coords, &m.target);
+            if (fifo_full(&outboxes[dir])) {
+                return false; // cannot handle this yet
+            }
+        }
+    }
+    return true;
+}

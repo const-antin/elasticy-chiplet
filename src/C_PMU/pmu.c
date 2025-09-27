@@ -49,12 +49,12 @@ static void ph_allocate_or_request_space(PMU* p) {
         if (p->space.alloc_set(p->space.ctx, &set)) {
             WIRE_SET(p, have_next_free, true);
             WIRE_SET(p, next_free, ((StorageAddr){set, 0, p->coords}));
-        } else {
+        } else if (BFS_DEPTH > 0) {
             bool sent = false;
             int num_reqs = 0;
             for (int i = 0; i < DIRS; ++i) {
                 if (!p->mems.has_nb[i]) continue;
-                if (!fifo_full(&p->ports.out_req_space[i])) { fifo_enq(&p->ports.out_req_space[i], msg_req_space()); sent = true; num_reqs++; }
+                if (!fifo_full(&p->ports.out_req_space[i])) { fifo_enq(&p->ports.out_req_space[i], msg_req_space(p->coords)); sent = true; num_reqs++; }
             }
             WIRE_SET(p, num_space_reqs, num_reqs);
             WIRE_SET(p, space_req_in_flight, sent);
@@ -75,7 +75,7 @@ static void ph_receive_space_responses(PMU* p) {
             WIRE_SET(p, next_free, ((StorageAddr){m.loc.set, 0, m.loc.coords}));
         } else if (m.tag==MSG_RSP_SPACE_YES) {
             // extra YES → return dealloc to sender
-            fifo_enq(&p->ports.out_dealloc[d], msg_dealloc(m.loc));
+            fifo_enq(&p->ports.out_dealloc[d], msg_dealloc(p->coords, m.loc, m.origin));
         }
     }
     if (PMU_GET(p, num_space_rsps) && PMU_GET(p, num_space_rsps) + num_resps >= NOW_FLAG(p, num_space_reqs)){
@@ -107,16 +107,16 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     // fflush(stdout);
     
     bool upd_neighbor_cond = !coords_eq(&PMU_GET(p, prev).coords, &p->coords) && PMU_GET(p, prev).frame == FRPS - 1;
-    int prev_neigh_idx = neigh_idx(p->coords, PMU_GET(p, prev).coords);
+    int prev_neigh_idx = routing_direction(&p->coords, &PMU_GET(p, prev).coords);
     if (NOW_FLAG(p, have_next_free) && (!upd_neighbor_cond || fifo_empty(&p->ports.out_data[prev_neigh_idx])) && fifo_take_tag(&p->ports.data_in, MSG_DATA, &m)) {
         StorageAddr loc = NOW_FLAG(p, next_free);
         printf("STORING DATA at [PMU %d, %d] loc (set=%d,frame=%d,coords=(%d,%d)) st=%d (new_st=%d emit=%d)\n",
             p->coords.x, p->coords.y, loc.set, loc.frame, loc.coords.x, loc.coords.y, m.data.st.st, se.new_st.st, se.emit); fflush(stdout);
         // actually do the store (to self or neighbor)
-        int curr_neigh_idx = neigh_idx(p->coords, loc.coords);
+        int curr_neigh_idx = routing_direction(&p->coords, &loc.coords);
         if (!coords_eq(&loc.coords, &p->coords) && fifo_full(&p->ports.out_data[curr_neigh_idx])) {printf("didn't actually store"); return;} // cannot send to neighbor if their fifo is full
         if (!coords_eq(&loc.coords, &p->coords)) {
-            fifo_enq(&p->ports.out_data[curr_neigh_idx], msg_store(loc, (TaggedTile) { .t=m.data.t, .st=m.data.st }));
+            fifo_enq(&p->ports.out_data[curr_neigh_idx], msg_store(p->coords, loc, (TaggedTile) { .t=m.data.t, .st=m.data.st }, loc.coords));
         } else {
             p->mems.mem[loc.set][loc.frame] = (TaggedTile) { .t=m.data.t, .st=m.data.st };
         }
@@ -131,14 +131,14 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
                 printf("Not linking local prev %d,%d to new loc %d,%d\n", PMU_GET(p, prev).coords.x, PMU_GET(p, prev).coords.y, loc.coords.x, loc.coords.y);
             }
             if (upd_neighbor_cond) {
-                fifo_enq(&p->ports.out_upd[prev_neigh_idx], msg_upd_next(PMU_GET(p, prev), loc));
+                fifo_enq(&p->ports.out_upd[prev_neigh_idx], msg_upd_next(p->coords, PMU_GET(p, prev), loc, PMU_GET(p, prev).coords));
             }
         }
         PMU_SET(p, prev, loc);
         if (se.emit) {
             printf("[PMU %d, %d] Emitting token %d at cycle %d\n", p->coords.x, p->coords.y, PMU_GET(p, token_counter), p->cycle);
             fflush(stdout);
-            fifo_enq(&p->ports.token_out, msg_token(PMU_GET(p, token_counter), true, se.new_st));
+            fifo_enq(&p->ports.token_out, msg_token(p->coords, PMU_GET(p, token_counter), true, se.new_st));
             PMU_SET(p, token_counter, PMU_GET(p, token_counter)+1);
         }
         // advance frame or release set
@@ -150,7 +150,7 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     // 2) neighbor STORE
     for (int i=0;i<DIRS;++i){
         int d=(PMU_GET(p, rr_store)+i)%DIRS; Message n;
-        if (!p->wires.input_from_neighbor_used && fifo_take_tag(&p->ports.in_data[d], MSG_STORE, &n)) {
+        if (fifo_take_tag(&p->ports.in_data[d], MSG_STORE, &n)) {
             printf("[PMU %d, %d] handling STORE from neighbor %d (st=%d)\n", p->coords.x, p->coords.y, d, n.dw.data.st.st);
             StorageAddr loc=n.dw.loc;
             p->mems.mem[loc.set][loc.frame] = n.dw.data; // (optionally, stage write)
@@ -173,12 +173,12 @@ static void ph_recv_space_request_and_respond(PMU* p) {
         if (fifo_empty(&p->ports.out_rsp_space[d]) && fifo_take_tag(&p->ports.in_req_space[d], MSG_REQ_SPACE, &m)) {
             Message m2;
             if ((fifo_peek(&p->ports.data_in,&m2) && m2.tag==MSG_DATA) || (NOW_FLAG(p, have_next_free) && PMU_GET(p, next_free).frame != 0)) { // storing data for self
-                fifo_enq(&p->ports.out_rsp_space[d], msg_rsp_no());
+                fifo_enq(&p->ports.out_rsp_space[d], msg_rsp_no(p->coords));
             } else if (NOW_FLAG(p, have_next_free) && coords_eq(&PMU_GET(p, next_free).coords, &p->coords)) { // can give away our free set
-                fifo_enq(&p->ports.out_rsp_space[d], msg_rsp_yes(PMU_GET(p, next_free)));
+                fifo_enq(&p->ports.out_rsp_space[d], msg_rsp_yes(p->coords, PMU_GET(p, next_free)));
                 WIRE_SET(p, have_next_free, false);
             } else { // other cases just say no
-                fifo_enq(&p->ports.out_rsp_space[d], msg_rsp_no());
+                fifo_enq(&p->ports.out_rsp_space[d], msg_rsp_no(p->coords));
             }
             PMU_SET(p, rr_space, (d + 1) % DIRS);
             return;
@@ -190,16 +190,24 @@ static void ph_receive_dealloc(PMU* p) {
     for (int i=0; i<DIRS; ++i) {
         int d = (PMU_GET(p, rr_dealloc) + i) % DIRS;
         Message m;
-        if (fifo_take_tag(&p->ports.in_dealloc[d], MSG_DEALLOC, &m)) {
-            p->space.free_set(p->space.ctx, m.loc.set);
-            PMU_SET(p, rr_dealloc, (d + 1) % DIRS);
+        if (!can_forward_message(p, &p->ports.in_dealloc[d], p->ports.out_dealloc)) {
             return;
+        }
+        if (fifo_take_tag(&p->ports.in_dealloc[d], MSG_DEALLOC, &m)) {
+            if (!coords_eq(&m.loc.coords, &p->coords)) { // forward the dealloc
+                printf("FORWARDED IN RECEIVE DEALLOC\n");
+                int dir = routing_direction(&p->coords, &m.loc.coords);
+                fifo_enq(&p->ports.out_dealloc[dir], m);
+            } else {
+                p->space.free_set(p->space.ctx, m.loc.set);
+                PMU_SET(p, rr_dealloc, (d + 1) % DIRS);
+                return;
+            }
         }
     }
 }
 
 static void ph_load_for_self_or_neighbor(PMU* p) {
-    Message mx;
     if (!fifo_empty(&p->ports.out_mem_read)) {return;} // don't respond if there's no way to issue a memory read
     // handle ongoing load requests first
     if (PMU_GET(p, load_in_progress) && !PMU_GET(p, data_req_in_flight)) {
@@ -209,8 +217,8 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
         StopToken st = PMU_GET(p, next_load_addr).st;
         if (!coords_eq(&loc.coords, &p->coords)) {
             printf("[PMU %d, %d] Load going to neighbor at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
-            if (!fifo_empty(&p->ports.out_req_data[neigh_idx(p->coords, loc.coords)])) goto end_of_ongoing_loads; // can't enqueue yet
-            fifo_enq(&p->ports.out_req_data[neigh_idx(p->coords, loc.coords)], msg_load_req(loc, deallocate));
+            if (!fifo_empty(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)])) goto end_of_ongoing_loads; // can't enqueue yet
+            fifo_enq(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)], msg_load_req(p->coords, loc, deallocate, loc.coords));
             PMU_SET(p, data_req_in_flight, true);
             return;
         }
@@ -222,9 +230,9 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
             }
         } else {
             printf("[PMU %d, %d] Chaining load at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
-            PMU_SET(p, next_load_addr, ((LoadState){.addr = p->mems.next_ptr[loc.set][loc.frame], .deallocate = deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .direction = -1}));
+            PMU_SET(p, next_load_addr, ((LoadState){.addr = p->mems.next_ptr[loc.set][loc.frame], .deallocate = deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .requestor = p->coords}));
         }
-        fifo_enq(&p->ports.out_mem_read, msg_mem_read(MR_FromLoadSelf, loc, deallocate, st, -1));
+        fifo_enq(&p->ports.out_mem_read, msg_mem_read(p->coords, MR_FromLoadSelf, loc, deallocate, st, p->coords));
         return;
     }
 
@@ -234,12 +242,12 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
     bool hasLoadForNeighbor = false;
     StorageAddr loc;
     bool deallocate;
-    int direction; 
+    Coords original_requestor; 
     if (PMU_GET(p, loading_for_neighbor)) {
         hasLoadForNeighbor = true;
         loc = PMU_GET(p, next_load_for_neighbor).addr;
         deallocate = PMU_GET(p, next_load_for_neighbor).deallocate;
-        direction = PMU_GET(p, next_load_for_neighbor).direction;
+        original_requestor = PMU_GET(p, next_load_for_neighbor).requestor;
     } else {
         for (int i=0;i<DIRS;++i) {
             int d=(PMU_GET(p, rr_reqdata)+i)%DIRS;
@@ -248,17 +256,18 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                 loc = m.req.loc;
                 deallocate = m.req.deallocate;
                 hasLoadForNeighbor = true;
-                direction = d;
+                original_requestor = m.origin;
             }
+            PMU_SET(p, rr_reqdata, (d + 1) % DIRS);
+            break;
         }
     }
     if (hasLoadForNeighbor) {
-        fifo_enq(&p->ports.out_mem_read, msg_mem_read(MR_FromReq, loc, deallocate, (StopToken) {0}, direction));
-        PMU_SET(p, rr_reqdata, (direction + 1) % DIRS);
+        fifo_enq(&p->ports.out_mem_read, msg_mem_read(p->coords, MR_FromReq, loc, deallocate, (StopToken) {0}, original_requestor));
         StorageAddr next = p->mems.next_ptr[loc.set][loc.frame];
         if (p->mems.next_valid[loc.set][loc.frame] && coords_eq(&next.coords, &p->coords)) {
             PMU_SET(p, loading_for_neighbor, true);
-            PMU_SET(p, next_load_for_neighbor, ((LoadState) { .addr = next, .deallocate = deallocate, .st = {0}, .orig_token = 0, .direction = direction }));
+            PMU_SET(p, next_load_for_neighbor, ((LoadState) { .addr = next, .deallocate = deallocate, .st = {0}, .orig_token = 0, .requestor = original_requestor }));
         } else {
             PMU_SET(p, loading_for_neighbor, false);
         }
@@ -278,17 +287,17 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
             StorageAddr loc = p->mems.first_entry[id];
             if (!coords_eq(&loc.coords, &p->coords)) {
                 printf("[PMU %d, %d] Load going to neighbor at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
-                if (!fifo_empty(&p->ports.out_req_data[neigh_idx(p->coords, loc.coords)])) return; // can't enqueue yet
-                fifo_enq(&p->ports.out_req_data[neigh_idx(p->coords, loc.coords)], msg_load_req(loc, deallocate));
+                if (!fifo_empty(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)])) return; // can't enqueue yet
+                fifo_enq(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)], msg_load_req(p->coords, loc, deallocate, loc.coords));
                 PMU_SET(p, data_req_in_flight, true);
                 return;
             } 
-            fifo_enq(&p->ports.out_mem_read, msg_mem_read(MR_FromLoadServe, loc, tk.tk.deallocate, tk.tk.st, -1));
+            fifo_enq(&p->ports.out_mem_read, msg_mem_read(p->coords, MR_FromLoadServe, loc, tk.tk.deallocate, tk.tk.st, p->coords));
             printf("[PMU %d, %d] Issued enqueue for self load at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
             if (p->mems.next_valid[loc.set][loc.frame]) {
                 printf("[PMU %d, %d] Initializing next load at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
                 PMU_SET(p, load_in_progress, true);
-                PMU_SET(p, next_load_addr, ((LoadState) { .addr = p->mems.next_ptr[loc.set][loc.frame], .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .direction = -1 }));
+                PMU_SET(p, next_load_addr, ((LoadState) { .addr = p->mems.next_ptr[loc.set][loc.frame], .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .requestor = p->coords }));
             } else if (tk.tk.deallocate) {
                 printf("[PMU %d, %d] First load complete at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
                 PMU_SET(p, load_in_progress, false);
@@ -304,7 +313,7 @@ static void ph_mem_read_response(PMU* p) {
     Message m;
     if (fifo_peek(&p->ports.in_mem_read, &m)) {
         if (m.tag != MSG_MEM_READ) return; // only proceed if it's a mem read response
-        if (m.mem_read.kind == MR_FromReq && fifo_full(&p->ports.out_data[m.mem_read.direction])) return; // cannot send to neighbor if their fifo is full
+        if (m.mem_read.kind == MR_FromReq && fifo_full(&p->ports.out_data[routing_direction(&p->coords, &m.mem_read.requestor)])) return; // cannot send to neighbor if their fifo is full
         if ((m.mem_read.kind == MR_FromLoadSelf || m.mem_read.kind == MR_FromLoadServe) && fifo_full(&p->ports.data_out)) return; // cannot send to local data_out if full
     } 
     if (fifo_take_tag(&p->ports.in_mem_read, MSG_MEM_READ, &m)) {
@@ -317,7 +326,7 @@ static void ph_mem_read_response(PMU* p) {
                     tt.st = (StopToken) { out_rank };
                 } 
                 printf("[PMU %d, %d] Emitting self loaded data with st = %d, at cycle %d\n", p->coords.x, p->coords.y, ST_VAL(tt.st), p->cycle);
-                fifo_enq(&p->ports.data_out, msg_data(tt.t, tt.st));
+                fifo_enq(&p->ports.data_out, msg_data(p->coords, tt.t, tt.st));
                 if (m.mem_read.deallocate && pmu_is_tail(p, m.mem_read.loc)) {
                     p->space.free_set(p->space.ctx, m.mem_read.loc.set);
                 }
@@ -329,7 +338,8 @@ static void ph_mem_read_response(PMU* p) {
                 StorageAddr next = p->mems.next_ptr[m.mem_read.loc.set][m.mem_read.loc.frame];
                 DataWithNext dw = {.data = tt, .loc = m.mem_read.loc, .has_next = has_next, .next = next};
                 printf("[PMU %d, %d] Mem read response for req load at cycle %d, has next=%d. Loc was (%d, %d), %d, %d\n", p->coords.x, p->coords.y, p->cycle, has_next, m.mem_read.loc.coords.x, m.mem_read.loc.coords.y, m.mem_read.loc.set, m.mem_read.loc.frame);
-                fifo_enq(&p->ports.out_data[m.mem_read.direction], msg_load(dw));
+                int dir = routing_direction(&p->coords, &m.mem_read.requestor);
+                fifo_enq(&p->ports.out_data[dir], msg_load(p->coords, dw, m.mem_read.requestor));
                 if (m.mem_read.deallocate && pmu_is_tail(p, m.mem_read.loc)) {
                     p->space.free_set(p->space.ctx, m.mem_read.loc.set);
                 }
@@ -340,11 +350,21 @@ static void ph_mem_read_response(PMU* p) {
 }
 
 static void ph_recv_data_from_neighbor(PMU* p) {
-    // consume LOAD replies destined to us, forward to data_out and chain next request
+    // consume LOAD replies sent to us, forward to neighbor or send to data_out and chain next request
     for (int i=0;i<DIRS;++i) {
         int d=(PMU_GET(p, rr_load)+i)%DIRS; Message m;
-        if (fifo_empty(&p->ports.data_out) && fifo_take_tag(&p->ports.in_data[d], MSG_LOAD, &m)) {
-            WIRE_SET(p, input_from_neighbor_used, true);
+        if (!can_forward_message(p, &p->ports.in_data[d], p->ports.out_data)) {
+            return;
+        }
+        fifo_peek(&p->ports.in_data[d], &m);
+        if ((!coords_eq(&m.target, &p->coords) || fifo_empty(&p->ports.data_out)) && fifo_take_tag(&p->ports.in_data[d], MSG_LOAD, &m)) {
+            if (!coords_eq(&m.target, &p->coords)) {
+                printf("FORWARDED IN RECEIVED DATA: In this case but it should never happen because not enough is set up yet\n");
+                int dir = routing_direction(&p->coords, &m.dw.loc.coords);
+                fifo_enq(&p->ports.out_data[dir], m);
+                PMU_SET(p, rr_load, (d+1)%DIRS);
+                return;
+            }
             if (!m.dw.has_next) {
                 int out_rank = p->rank.st + PMU_GET(p, next_load_addr).st.st;
                 m.dw.data.st = (StopToken) { out_rank };
@@ -356,10 +376,10 @@ static void ph_recv_data_from_neighbor(PMU* p) {
                 }
                 PMU_SET(p, data_req_in_flight, false);
             }
-            PMU_SET(p, next_load_addr, ((LoadState){.addr = m.dw.next, .deallocate = PMU_GET(p, next_load_addr).deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .direction = -1}));
+            PMU_SET(p, next_load_addr, ((LoadState){.addr = m.dw.next, .deallocate = PMU_GET(p, next_load_addr).deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .requestor = p->coords}));
             // emit to local data_out
             printf("[PMU %d, %d] Emitting neighbor loaded data at cycle %d\n", p->coords.x, p->coords.y, p->cycle);
-            fifo_enq(&p->ports.data_out, msg_data(m.dw.data.t, m.dw.data.st));
+            fifo_enq(&p->ports.data_out, msg_data(p->coords, m.dw.data.t, m.dw.data.st));
             PMU_SET(p, rr_load, (d+1)%DIRS);
             return;
         }
@@ -369,8 +389,17 @@ static void ph_recv_data_from_neighbor(PMU* p) {
 static void ph_receive_update_pointer(PMU* p) {
     for (int d=0; d<DIRS; ++d) {
         Message m;
+        if (!can_forward_message(p, &p->ports.in_upd[d], p->ports.out_upd)) {
+            return;
+        }
         if (fifo_take_tag(&p->ports.in_upd[d], MSG_UPD_NEXT, &m)) {
-            pmu_stage_link(p, m.upd.prev, m.upd.next);
+            if (!coords_eq(&m.target, &p->coords)) { // forward the dealloc
+                printf("FORWARDED IN UPD POINTER\n");
+                int dir = routing_direction(&p->coords, &m.target);
+                fifo_enq(&p->ports.out_upd[dir], m);
+            } else {
+                pmu_stage_link(p, m.upd.prev, m.upd.next);
+            }
         }
     }
 }

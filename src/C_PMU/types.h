@@ -4,14 +4,16 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-#define SETS 256
-#define FRPS 8 // frames per set
+#define SETS 4
+#define FRPS 2 // frames per set
 #define MAX_ENTRIES (SETS*FRPS)
 #define NUM_PMUS 4
 #define TILE_SIZE 4
+#define BFS_DEPTH 1
 #define ST_VAL(stop) ((stop).st)
 
 enum { N=0, S=1, W=2, E=3, DIRS=4, DIR_NONE=-1 };
+
 typedef uint32_t TokID;
 
 typedef struct { int x, y; } Coords;
@@ -21,6 +23,7 @@ typedef enum {
   MSG_DATA, MSG_TOKEN, MSG_END,
   MSG_REQ_SPACE, MSG_RSP_SPACE_YES, MSG_RSP_SPACE_NO, MSG_DEALLOC,
   MSG_STORE, MSG_LOAD, MSG_REQ_LOAD, MSG_UPD_NEXT, MSG_MEM_READ,
+  MSG_REQ_SPACE_BFS, MSG_RSP_SPACE_BFS_YES, MSG_RSP_SPACE_BFS_NO,
 } MsgTag;
 
 typedef struct { int32_t st; /* stop token bits */ } StopToken;
@@ -35,7 +38,7 @@ typedef struct {
     bool deallocate;
     StopToken st;
     TokID orig_token;
-    int direction;
+    Coords requestor;
 } LoadState;
 
 typedef enum { MR_FromReq, MR_FromLoadSelf, MR_FromLoadServe } MRKind;
@@ -46,20 +49,23 @@ typedef struct {
     StorageAddr loc;
     bool deallocate;          // for FromReq / FromLoad*
     StopToken st;             // only for FromLoadSelf (to compute out_rank on last)
-    int direction;          // only for FromReq (which neighbor requested)
+    Coords requestor;         // only for FromReq (which neighbor requested)
 } MemReadPort;
 
 typedef struct {
   MsgTag tag;
+  Coords origin;
+  Coords target;
   union {
-    struct { Tile t; StopToken st; } data;                  // MSG_DATA
-    struct { TokID id; bool deallocate; StopToken st; } tk; // MSG_TOKEN
+    struct { Tile t; StopToken st; } data;                 // MSG_DATA
+    struct { TokID id; bool deallocate; StopToken st; } tk;// MSG_TOKEN
     RequestStorageAddr req;                                // MSG_REQ_LOAD / MSG_REQ_SPACE
     StorageAddr loc;                                       // MSG_RSP_SPACE_YES / MSG_DEALLOC
     DataWithNext dw;                                       // MSG_STORE / MSG_LOAD (payload)
     struct { StorageAddr prev, next; } upd;                // MSG_UPD_NEXT
-    MemReadPort mem_read;                                   // MSG_MEM_READ
-  };
+    MemReadPort mem_read;                                  // MSG_MEM_READ
+};
+int current_depth;                                     // MSG_REQ_SPACE
 } Message;
 
 // StopToken equality
@@ -95,13 +101,6 @@ static inline bool storage_addr_eq(const StorageAddr* a, const StorageAddr* b) {
            a->coords.y == b->coords.y;
 }
 
-static inline int neigh_idx(Coords self, Coords other) {
-    if (other.y==self.y-1 && other.x==self.x) return N;
-    if (other.y==self.y+1 && other.x==self.x) return S;
-    if (other.x==self.x-1 && other.y==self.y) return W;
-    if (other.x==self.x+1 && other.y==self.y) return E;
-    return DIR_NONE; // self
-}
 static inline int opposite_dir(int d) {
     switch(d) {
         case N: return S;

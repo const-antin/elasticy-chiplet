@@ -45,7 +45,7 @@ static void handle_token(PMU* p) {
     fifo_deq(&p->ports.token_out, &m);
     printf("[TESTBENCH] Got token %u %d %u\n", m.tk.id, (int)m.tk.deallocate, ST_VAL(m.tk.st));
     // loop back with deallocate=false
-    fifo_enq(&p->ports.token_in, msg_token(m.tk.id, false, m.tk.st));
+    fifo_enq(&p->ports.token_in, msg_token(p->coords, m.tk.id, false, m.tk.st));
   } else if (m.tag == MSG_END) {
     fifo_deq(&p->ports.token_out, &m);
     printf("[TESTBENCH] End token received in token out\n");
@@ -92,7 +92,7 @@ int main(void) {
     // Drive inputs (one per cycle per stream if space)
     if (put0 < NUM_TEST_VALUES1 && !fifo_full(&p11->ports.data_in)) {
       TaggedTile tv = testValues(put0, NUM_TEST_VALUES1);
-      fifo_enq(&p11->ports.data_in, msg_data(tv.t, tv.st));
+      fifo_enq(&p11->ports.data_in, msg_data(p11->coords, tv.t, tv.st));
       put0++;
     } else if (put0 == NUM_TEST_VALUES1 && !sent_end0 && !fifo_full(&p11->ports.data_in)) {
       fifo_enq(&p11->ports.data_in, msg_end());
@@ -101,7 +101,7 @@ int main(void) {
     }
     if (put1 < NUM_TEST_VALUES2 && !fifo_full(&p21->ports.data_in)) {
       TaggedTile tv = testValues(put1, NUM_TEST_VALUES2);
-      fifo_enq(&p21->ports.data_in, msg_data(tv.t, tv.st));
+      fifo_enq(&p21->ports.data_in, msg_data(p21->coords, tv.t, tv.st));
       put1++;
     } else if (put1 == NUM_TEST_VALUES2 && !sent_end1 && !fifo_full(&p21->ports.data_in)) {
       fifo_enq(&p21->ports.data_in, msg_end());

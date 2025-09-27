@@ -17,4 +17,4 @@
     X(LoadState, next_load_addr)             \
     X(LoadState, next_load_for_neighbor)     \
     X(StorageAddr, prev)                     \
-    X(StorageAddr, next_free)
+    X(StorageAddr, next_free)                \

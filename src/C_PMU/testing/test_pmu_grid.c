@@ -45,7 +45,7 @@ static void handle_token(PMU* p) {
     fifo_deq(&p->ports.token_out, &m);
     printf("[TESTBENCH] Got token %u %d %u\n", m.tk.id, (int)m.tk.deallocate, ST_VAL(m.tk.st));
     // Echo back with deallocate = false, keep same stop token
-    fifo_enq(&p->ports.token_in, msg_token(m.tk.id, false, m.tk.st));
+    fifo_enq(&p->ports.token_in, msg_token(p->coords, m.tk.id, false, m.tk.st));
   } else if (m.tag == MSG_END) {
     fifo_deq(&p->ports.token_out, &m);
     printf("[TESTBENCH] End token received in token out\n");
@@ -89,7 +89,7 @@ int main(void) {
     // Drive inputs: NUM_TEST_VALUES data then an End token
     if (putIdx < NUM_TEST_VALUES && !fifo_full(&p11->ports.data_in)) {
       TaggedTile tv = testValues(putIdx);
-      fifo_enq(&p11->ports.data_in, msg_data(tv.t, tv.st));
+      fifo_enq(&p11->ports.data_in, msg_data(p11->coords, tv.t, tv.st));
       putIdx++;
     } else if (putIdx == NUM_TEST_VALUES && !sent_end && !fifo_full(&p11->ports.data_in)) {
       fifo_enq(&p11->ports.data_in, msg_end());
