@@ -240,7 +240,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let reshape_inter = ChannelID::new();
         let rank_1_dim = reshape_scaled[1];
         let rank_2_dim = reshape_scaled[0];
-        let reshape = nodes::TiledReshape::new_with_tile_size(node.inputs[0], reshape_inter, self.hardware_tile_size, Some(Scalar::I32(0)), rank_1_dim, rank_2_dim, Downtiler::crop_shape(&reshape_scaled));
+        let reshape = nodes::TiledReshape::new_with_tile_size(node.inputs[0], None, reshape_inter, self.hardware_tile_size, Some(Scalar::I32(0)), rank_1_dim, rank_2_dim, Downtiler::crop_shape(&reshape_scaled));
         let flatten_inter = ChannelID::new();
         let flatten = nodes::Flatten::new_with_tile_size(flatten_inter, node.output, vec![2], Downtiler::crop_shape(&new_dim));
 
@@ -321,7 +321,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let rank_1_elements = new_dim[1];
 
 
-        let tiled_reshape = nodes::TiledReshape::new_with_tile_size(node.input, node.output, node.chunk_sizes[0], node.elem, rank_1_elements, rank_2_elements, Downtiler::crop_shape(&new_dim));
+        let tiled_reshape = nodes::TiledReshape::new_with_tile_size(node.input, node.pad_stream, node.output, node.chunk_sizes[0], node.elem, rank_1_elements, rank_2_elements, Downtiler::crop_shape(&new_dim));
         Box::new(vec![Box::new(tiled_reshape) as Box<dyn Node>])
     }
 

@@ -361,7 +361,15 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
     }
 
     fn visit_reshape(&mut self, node: &crate::hwsim::graph::nodes::Reshape) -> Box<dyn std::any::Any> {
-        let r = Box::new(simple_propagation!(self, node.input, node.output));
+        let mut changed = false;
+        changed |= if let Some(el) = node.pad_stream {
+            if let None = self.size_map.get(&el) {
+                self.size_map.insert(el, [1, 1]);
+                true
+            } else {false}
+        } else {false};
+        changed |= simple_propagation!(self, node.input, node.output);
+        let r = Box::new(changed);
         println!("Reshape: {:?}, result: {:?}", node, r);
         r
     }
