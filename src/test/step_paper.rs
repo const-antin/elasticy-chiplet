@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod step_paper {
-    use dam::{channel::ChannelID, simulation::ProgramBuilder};
+    use dam::channel::ChannelID;
 
-    use crate::{hwsim::{graph::{function::{BaseOp, Operation, ValueType}, nodes::{Accum, AddressReader, AddressWriter, Broadcast, Map, Node, Promote}}, passes::{convert_to_static_bluespec_pass::ConvertToStaticBluespecPass, downtiler::Downtiler, to_hardware_and_simulate}, scalar::Scalar}, run_sim};
+    use crate::hwsim::{graph::{function::{BaseOp, Operation, ValueType}, nodes::{Accum, AddressReader, AddressWriter, Broadcast, Map, Node, Promote}}, passes::{convert_to_dynamic_bluespec_pass::ConvertToDynamicBluespecPass, downtiler::Downtiler}, scalar::Scalar};
 
     #[test]
     fn sweep() {
@@ -248,7 +248,7 @@ mod step_paper {
         dot_gen_after.generate_dot_graph(&downtiled, None);
         std::fs::write("step_after_downtiling.dot", dot_gen_after.to_string()).unwrap();
 
-        let mut bluespec_code = ConvertToStaticBluespecPass::new(hardware_tile_size, format!("../hwsim-bluespec/step_paper_{idx}"));
+        let mut bluespec_code = ConvertToDynamicBluespecPass::new(hardware_tile_size, format!("../hwsim-bluespec/step_paper_{idx}"));
         bluespec_code.convert_to_bluespec(&downtiled);
 
         use std::process::Command;

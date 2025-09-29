@@ -9,11 +9,12 @@ pub mod push_concat;
 pub mod construct_reconfigurable_fabric;
 pub mod retiler;
 pub mod downtiler;
-pub mod convert_to_static_bluespec_pass;
+pub mod convert_to_dynamic_bluespec_pass;
 pub mod determine_tile_size;
 pub mod push_transpose;
 pub mod broadcast_to_tree;
 pub mod contract_experts;
+pub mod nodetype;
 
 use std::collections::HashMap;
 

@@ -2,7 +2,8 @@ use std::any::Any;
 
 use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes};
 
-enum NodeType {
+#[derive(Copy, Clone, Hash, PartialEq, Eq)]
+pub enum NodeType {
     IO,
     Meta,
     Matmul,
@@ -11,6 +12,20 @@ enum NodeType {
 }
 
 impl NodeType {
+    pub fn name(&self) -> &str {
+        match self {
+            NodeType::IO => "IO",
+            NodeType::Meta => "Meta",
+            NodeType::Matmul => "Matmul",
+            NodeType::ElementWise => "ElementWise",
+            NodeType::PMU => "PMU",
+        }
+    }
+}
+
+pub struct NodeTypeVisitor {}
+
+impl NodeTypeVisitor {
     fn operation_to_node_type(op: Operation) -> NodeType {
         match op {
             Operation::Add(..) |
@@ -47,7 +62,7 @@ impl NodeType {
     }
 }
 
-impl NodeVisitor for NodeType {
+impl NodeVisitor for NodeTypeVisitor {
     fn visit_address_reader(&mut self, node: &nodes::AddressReader) -> Box<dyn Any>{
         Box::new(NodeType::IO)
     }
@@ -59,7 +74,7 @@ impl NodeVisitor for NodeType {
     fn visit_accum(&mut self, node: &nodes::Accum) -> Box<dyn Any>{
         assert_eq!(node.fold.operations.len(), 1);
         let op = node.fold.operations[0].0.clone();
-        Box::new(NodeType::operation_to_node_type(op))
+        Box::new(NodeTypeVisitor::operation_to_node_type(op))
     }
 
     fn visit_accum_big_tile(&mut self, node: &nodes::AccumBigTile) -> Box<dyn Any>{
@@ -100,7 +115,7 @@ impl NodeVisitor for NodeType {
 
     fn visit_map(&mut self, node: &nodes::Map) -> Box<dyn Any>{
         assert_eq!(node.func.operations.len(), 1);
-        Box::new(NodeType::operation_to_node_type(node.func.operations[0].0.clone()))
+        Box::new(NodeTypeVisitor::operation_to_node_type(node.func.operations[0].0.clone()))
     }
 
     fn visit_matmul_t(&mut self, node: &nodes::MatmulT) -> Box<dyn Any>{
@@ -157,7 +172,7 @@ impl NodeVisitor for NodeType {
 
     fn visit_scan(&mut self, node: &nodes::Scan) -> Box<dyn Any>{
         assert_eq!(node.scan_fn.operations.len(), 1);
-        Box::new(NodeType::operation_to_node_type(node.scan_fn.operations[0].0.clone()))
+        Box::new(NodeTypeVisitor::operation_to_node_type(node.scan_fn.operations[0].0.clone()))
     }
 
     fn visit_select_gen(&mut self, node: &nodes::SelectGen) -> Box<dyn Any>{

@@ -1,9 +1,10 @@
 use std::{any, collections::{HashMap, HashSet}};
 
 use dam::channel::ChannelID;
+use graphviz_rust::dot_structures::Edge;
 use itertools::Itertools;
 
-use crate::{hwsim::{graph::{function::{Operation, TypelessFunction}, node_visitor::NodeVisitor, nodes::{self, Node}}, scalar::Scalar}, test::tensor_to_step::tiled_tensor_to_step};
+use crate::{hwsim::{graph::{function::{Operation, TypelessFunction}, node_visitor::NodeVisitor, nodes::{self, Node}}, passes::nodetype::{NodeType, NodeTypeVisitor}, scalar::Scalar}, test::tensor_to_step::tiled_tensor_to_step};
 
 pub struct ConvertToDynamicBluespecPass {
     hypernodes: String,
@@ -13,12 +14,7 @@ pub struct ConvertToDynamicBluespecPass {
     name: String,
     num_tile_readers: usize,
     channel_map: HashMap<ChannelID, i32>,
-}
-
-enum NodeType {
-    MatMul,
-    Scalar,
-    FSM
+    node_id_to_node_type: HashMap<usize, NodeType>
 }
 
 impl ConvertToDynamicBluespecPass {
@@ -48,15 +44,33 @@ impl ConvertToDynamicBluespecPass {
             name: name,
             num_tile_readers: 0,
             hypernodes: String::new(),
+            node_id_to_node_type: HashMap::new()
         }
     }
 
     pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>) {
-        let outputs = nodes.iter()
-            .flat_map(|node| node.get_outputs())
+        // Build node type map
+        let mut node_visitor = NodeTypeVisitor {};
+        nodes.iter().for_each(|n| {
+            let nodetype = n.accept(&mut node_visitor)
+                    .downcast_ref::<NodeType>()
+                    .unwrap()
+                    .clone();
+            self.node_id_to_node_type.insert(n.get_id(), nodetype);
+        });
+
+        // Build channel map
+        let outputs: HashSet<ChannelID> = nodes
+            .iter()
+            .flat_map(|x| {
+                x.get_outputs().into_iter().map(move |output| (output))
+            })
             .collect::<HashSet<_>>();
-        let inputs = nodes.iter()
-            .flat_map(|node| node.get_inputs())
+        let inputs: HashSet<ChannelID> = nodes
+            .iter()
+            .flat_map(|x| {
+                x.get_inputs().into_iter().map(move |output| output)
+            })
             .collect::<HashSet<_>>();
         let all_channels = inputs.union(&outputs)
             .cloned()
@@ -66,16 +80,43 @@ impl ConvertToDynamicBluespecPass {
             .enumerate()
             .map(|(i, channel)| (channel.clone(), i as i32))
             .collect::<HashMap<_, _>>();
+
+        // Build fifos
         let fifo_code = format!("    Vector#({}, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);\n", all_channels.len());
-        // let fifo_code = String::new();
+        let inner_fifo_code = format!("    Vector#({}, FIFO#(ChannelMessage)) fifo_inner <- replicateM(mkFIFO);\n", inputs.len() + outputs.len());
         
+        let elements_per_type = self.node_id_to_node_type.iter().fold(
+            HashMap::new(),
+            |mut map, (_, node_type)| {
+                *map.entry(*node_type).or_insert(0) += 1;
+                map
+            },
+        );
+
+        let allocation_table_fifos = elements_per_type.iter().map(|(t, no_els)| {
+format!("
+    Vector#({no_els}, FIFOF#(Bool)) preempt_{x} <- replicateM(mkFIFOF);
+    Vector#({no_els}, Reg#(Maybe#(CNodeID))) deallocate_{x} <- replicateM(mkReg(tagged Invalid));
+    Vector#({no_els}, Reg#(Maybe#(CNodeID))) mark_active_{x} <- replicateM(mkDReg(tagged Invalid));
+    Vector#({no_els}, FIFOF#(Bool)) allocate_{x} <- replicateM(mkFIFOF);
+    Vector#({no_els}, FIFOF#(CNodeID)) activate_{x} <- replicateM(mkFIFOF);
+", no_els=no_els, x=t.name())});
+
+        let allocation_table = elements_per_type.iter().map(|(t, no_els)| {
+            format!(
+"    AllocationTable#({no_els}, {no_els}) allocator_{x} <- mkLRUAllocationTable(\
+preempt_{x},\
+deallocate_{x},\
+mark_active_{x},\
+allocate_{x},\
+activate_{x}\
+);", x=t.name())}).join("\n");
 
         self.bluespec_code.push_str(format!("\nmodule mkStep(Empty);\n").as_str());
         self.bluespec_code.push_str(fifo_code.as_str());
+        self.bluespec_code.push_str(inner_fifo_code.as_str());
         for node in nodes {
-            // self.bluespec_code.push_str(format!("\nmodule mkStep_{}(Empty);\n", node.get_id()).as_str());
             node.accept(self);
-            // self.bluespec_code.push_str("endmodule\n");
         }
         self.bluespec_code.push_str("endmodule\n");
         let code = self.get_bluespec_code();
@@ -214,7 +255,7 @@ impl ConvertToDynamicBluespecPass {
         self.channel_map = other_map;
     }
 
-    fn make_port_code(&mut self, inputs: &Vec<ChannelID>, outputs: &Vec<ChannelID>) -> (String, String) {
+    fn make_port_code(&mut self, node_id: usize, inputs: &Vec<ChannelID>, outputs: &Vec<ChannelID>) -> (String, String) {
         // Convert the inputs and outputs into Cons(x0, Cons(x1, Nil)) form
         fn to_cons_form<T: std::fmt::Display>(items: &[T], isList: bool) -> String {
             let mut s = if isList {String::from("Nil")} else {String::from("nil")};
@@ -269,7 +310,29 @@ impl ConvertToDynamicBluespecPass {
         //     .join("\n");
 
         // let init_code = format!("    rule init;\n{init_senders}\n{init_receivers}\n    endrule\n");
-        let init_code = String::new();
+        let init_code =
+format!("AllocationWrapper_IFC#({num_inputs}, {num_outputs}) wrap_mod_{x}_{xi} <- mkAllocationWrapper ({module_id},
+        preempt_{x}[{xi}],
+        deallocate_{x}[{xi}], 
+        mark_active_{x}[{xi}],
+        allocate_{x}[{xi}],
+        activate_{x}[{xi}],
+        False, 
+        {input_in_cons}, 
+        {input_out_cons}, 
+        {output_in_cons}, 
+        {output_out_cons}
+    );", 
+    num_inputs = inputs.len(),
+    num_outputs = outputs.len(),
+    x = self.node_id_to_node_type(node_id),
+    xi = self.get_next_group_id(self.node_id_to_module_name(node_id)),
+    module_id = node_id,
+    input_in_cons = todo!(), 
+    input_out_cons = todo!(), 
+    output_in_cons = todo!(), 
+    output_out_cons = todo!()
+);
 
         // self.bluespec_code.push_str(&instantiations);
 
