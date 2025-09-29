@@ -615,9 +615,8 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
         self.bluespec_code.push_str(format!(
-            "    Empty {name}_inner <- mkRetileStreamify({id}, {split_row}, {filter_mask}, {ports});\n",
+            "    Empty {name}_inner <- mkRetileStreamify({id}, {split_row}, {ports});\n",
             split_row = node.split_row,
-            filter_mask = node.filter_mask
         ).as_str());
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
@@ -651,8 +650,7 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
         self.bluespec_code.push_str(format!(
-            "    Empty {name}_inner <- mkTiledRetileStreamify({id}, {filter_mask}, {split_row}, {ports});\n",
-            filter_mask = if node.filter_mask {"True"} else {"False"},
+            "    Empty {name}_inner <- mkTiledRetileStreamify({id}, {split_row}, {ports});\n",
             split_row = if node.split_row {"True"} else {"False"}
         ).as_str());
         self.bluespec_code.push_str(rules.as_str());

@@ -993,6 +993,32 @@ impl Node for Promote {
     fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
 }
 
+#[derive(Debug, Clone, Hash, Eq, PartialEq)]
+pub struct PromoteOuter {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub tile_size: Option<[usize; 2]>,
+}
+
+impl PromoteOuter {
+    pub fn new(input: EdgeID, output: EdgeID) -> Self {
+        Self { input, output, id: next_id(), tile_size: None }
+    }
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, tile_size: [usize; 2]) -> Self {
+        Self { input, output, id: next_id(), tile_size: Some(tile_size) }
+    }
+}
+
+impl Node for PromoteOuter {
+    impl_default_functions!(visit_promote_outer);
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
+}
+
 #[derive(Debug, Clone)]
 pub struct Reassemble {
     pub inputs: Vec<EdgeID>,
@@ -1084,6 +1110,7 @@ impl Node for RepeatRef {
 pub struct Reshape {
     pub input: EdgeID,
     pub output: EdgeID,
+    pub pad_stream: Option<EdgeID>,
     pub split_dims: Vec<usize>,
     pub chunk_sizes: Vec<usize>,
     pub elem: Option<Scalar>,
@@ -1092,20 +1119,22 @@ pub struct Reshape {
 }
 
 impl Reshape {
-    pub fn new(input: EdgeID, output: EdgeID, split_dims: Vec<usize>, chunk_sizes: Vec<usize>, elem: Option<Scalar>) -> Self {
-        Self { input, output, split_dims, chunk_sizes, elem, id: next_id(), tile_size: None }
+    pub fn new(input: EdgeID, output: EdgeID, pad_stream: Option<EdgeID>, split_dims: Vec<usize>, chunk_sizes: Vec<usize>, elem: Option<Scalar>) -> Self {
+        Self { input, output, split_dims, chunk_sizes, elem, pad_stream, id: next_id(), tile_size: None }
     }
-    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, split_dims: Vec<usize>, chunk_sizes: Vec<usize>, elem: Option<Scalar>, tile_size: [usize; 2]) -> Self {
-        Self { input, output, split_dims, chunk_sizes, elem, id: next_id(), tile_size: Some(tile_size) }
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, pad_stream: Option<EdgeID>, split_dims: Vec<usize>, chunk_sizes: Vec<usize>, elem: Option<Scalar>, tile_size: [usize; 2]) -> Self {
+        Self { input, output, split_dims, chunk_sizes, elem, pad_stream, id: next_id(), tile_size: Some(tile_size) }
     }
 }
 
 impl Node for Reshape {
     impl_default_functions!(visit_reshape);
     fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
-    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![Some(self.output), self.pad_stream].into_iter().flatten().collect::<Vec<_>>() }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { 
+        rewrite_port!(self.output, old_target, new_targets) || 
+        rewrite_optional_port!(self.pad_stream, old_target, new_targets)}
     fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
 }
 
@@ -1113,6 +1142,7 @@ impl Node for Reshape {
 pub struct TiledReshape {
     pub input: EdgeID,
     pub output: EdgeID,
+    pub pad_stream: Option<EdgeID>,
     pub chunk_size: usize,
     pub elem: Option<Scalar>,
     pub rank_1_elements: usize,
@@ -1122,18 +1152,18 @@ pub struct TiledReshape {
 }
 
 impl TiledReshape {
-    pub fn new(input: EdgeID, output: EdgeID, chunk_size: usize, elem: Option<Scalar>, rank_1_elements: usize, rank_2_elements: usize) -> Self {
-        Self { input, output, chunk_size, elem, rank_1_elements, rank_2_elements, id: next_id(), tile_size: None }
+    pub fn new(input: EdgeID, output: EdgeID, pad_stream: Option<EdgeID>, chunk_size: usize, elem: Option<Scalar>, rank_1_elements: usize, rank_2_elements: usize) -> Self {
+        Self { input, output, pad_stream, chunk_size, elem, rank_1_elements, rank_2_elements, id: next_id(), tile_size: None }
     }
-    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, chunk_size: usize, elem: Option<Scalar>, rank_1_elements: usize, rank_2_elements: usize, tile_size: [usize; 2]) -> Self {
-        Self { input, output, chunk_size, elem, rank_1_elements, rank_2_elements, id: next_id(), tile_size: Some(tile_size) }
+    pub fn new_with_tile_size(input: EdgeID, pad_stream: Option<EdgeID>, output: EdgeID, chunk_size: usize, elem: Option<Scalar>, rank_1_elements: usize, rank_2_elements: usize, tile_size: [usize; 2]) -> Self {
+        Self { input, output, pad_stream, chunk_size, elem, rank_1_elements, rank_2_elements, id: next_id(), tile_size: Some(tile_size) }
     }
 }
 
 impl Node for TiledReshape {
     impl_default_functions!(visit_tiled_reshape);
     fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
-    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn get_outputs(&self) -> Vec<EdgeID> { [Some(self.output), self.pad_stream].into_iter().flatten().collect::<Vec<_>>() }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
     fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
@@ -1144,22 +1174,25 @@ pub struct RetileStreamify {
     pub input: EdgeID,
     pub output: EdgeID,
     pub split_row: bool,
-    pub filter_mask: bool,
+    pub filter_mask: Option<ChannelID>,
     pub id: usize,
     pub tile_size: Option<[usize; 2]>,
 }
 
 impl RetileStreamify {
-    pub fn new(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: bool) -> Self {
+    pub fn new(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: Option<ChannelID>) -> Self {
         Self { input, output, split_row, filter_mask, id: next_id(), tile_size: None }
     }
 }
 
 impl Node for RetileStreamify {
     impl_default_functions!(visit_retile_streamify);
-    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![Some(self.input), self.filter_mask].into_iter().flatten().collect::<Vec<_>>() }
     fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { 
+        rewrite_port!(self.input, old_source, new_sources) || 
+        rewrite_optional_port!(self.filter_mask, old_source, new_sources)
+    }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
     fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
 }
@@ -1169,26 +1202,27 @@ pub struct TiledRetileStreamify {
     pub input: EdgeID,
     pub output: EdgeID,
     pub split_row: bool,
-    pub filter_mask: bool,
+    pub filter_mask: Option<ChannelID>,
     pub id: usize,
     pub tile_size: Option<[usize; 2]>,
 }
 
 impl TiledRetileStreamify {
-    pub fn new(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: bool) -> Self {
+    pub fn new(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: Option<ChannelID>) -> Self {
         Self { input, output, split_row, filter_mask, id: next_id(), tile_size: None }
     }
 
-    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: bool, tile_size: [usize; 2]) -> Self {
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, split_row: bool, filter_mask: Option<ChannelID>, tile_size: [usize; 2]) -> Self {
         Self { input, output, split_row, filter_mask, id: next_id(), tile_size: Some(tile_size) }
     }
 }
 
 impl Node for TiledRetileStreamify {
     impl_default_functions!(visit_tiled_retile_streamify);
-    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![Some(self.input), self.filter_mask].into_iter().flatten().collect::<Vec<_>>() }
     fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) || 
+        rewrite_optional_port!(self.filter_mask, old_source, new_sources)}
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
     fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
 }
