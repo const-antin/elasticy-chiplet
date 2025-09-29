@@ -32,6 +32,7 @@ pub trait NodeVisitor {
         visit_filter      => Filter,
         visit_partition   => Partition,
         visit_promote     => Promote,
+        visit_promote_outer => PromoteOuter,
         visit_reassemble  => Reassemble,
         visit_repeat      => Repeat,
         visit_repeat_ref  => RepeatRef,
