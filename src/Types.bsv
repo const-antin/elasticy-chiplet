@@ -162,6 +162,7 @@ typedef union tagged {
     Tile Tag_Tile;
     Ref Tag_Ref;
     Scalar Tag_Scalar;
+    Bit#(128) Tag_Selector;
 } Data deriving (Bits, FShow, Eq);
 
 typedef UInt#(16) InstructionIdx;
@@ -218,5 +219,30 @@ typedef struct {
   StopToken st;
   Bit#(TLog#(MAX_ENTRIES)) orig_token;
 } LoadMeta deriving (Bits, Eq);
+
+typedef enum {
+    ADD_FP32,
+    SUB_FP32,
+    MUL_FP32,
+    DIV_FP32,
+    LT_FP32,
+    MAX_FP32,
+    MIN_FP32,
+    EXP_FP32,
+    POW_FP32,
+    COS_FP32,
+    SIN_FP32,
+    LEQ_FP32,
+    MODULO_FP32,
+    NEGATE_FP32,
+    ID,
+    SQUARE_FP32,
+    TANH_FP32,
+    MATMUL_FP32,
+    MATMUL_T_FP32,
+    SCALE_ADD_FP32,
+    SILU_FP32
+} Opcode deriving (Bits, Eq);
+
 
 endpackage

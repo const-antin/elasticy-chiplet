@@ -38,10 +38,29 @@ function Action enq(Put#(ChannelMessage) x, ChannelMessage d, String m, UInt#(32
     endaction;
 endfunction
 
-module mkAccum#(UInt#(32) id, Vector#(2, Wire#(ChannelMessage)) inputs_to_alu, Wire#(Opcode) opcode_to_alu, Wire#(ChannelMessage) from_alu, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)) input_fifos,  Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
-    GetS#(ChannelMessage) input_fifo = input_fifos[0];
-    Put#(ChannelMessage) output_fifo = output_fifos[0];
 
+interface Accum_IFC;
+    method Action allocate(UInt#(32) id, UInt#(32) rank, Opcode opc, Int#(32) in, Int#(32) out);
+endinterface
+
+module mkAccum#(
+    // Interface to ALU
+    Vector#(2, Wire#(Tile)) inputs_to_alu, 
+    Wire#(Opcode) opcode_to_alu, 
+    Wire#(Tile) from_alu, 
+
+    // General IO
+    Vector#(ACCUM_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos,  
+    Vector#(ACCUM_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (Accum_IFC);
+
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(UInt#(32)) rank <- mkReg(0);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(Bool) allocated <- mkReg(False);
+    
     Reg#(Maybe#(Tile)) acc <- mkReg(tagged Invalid);
 
     Reg#(UInt#(64)) cc <- mkReg(0);
@@ -50,7 +69,11 @@ module mkAccum#(UInt#(32) id, Vector#(2, Wire#(ChannelMessage)) inputs_to_alu, W
         cc <= cc + 1;
     endrule
 
-    rule do_accum if (input_fifo.first matches tagged Tag_Data .current);
+    rule do_accum if (input_fifos[input_idx].first matches tagged Tag_Data .current &&& allocated);
+
+        GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
+        Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+
         print_debug(cc, "mkAccum", id);
 
         input_fifo.deq;
@@ -61,7 +84,10 @@ module mkAccum#(UInt#(32) id, Vector#(2, Wire#(ChannelMessage)) inputs_to_alu, W
         Tile out;
         if (acc matches tagged Valid .tile) begin
             let tile2 = data.Tag_Tile;
-            out = func(tile, tile2);
+            inputs_to_alu[0] <= tile;
+            inputs_to_alu[1] <= tile2;
+            opcode_to_alu <= opc;
+            out = from_alu;
         end else begin
             out = data.Tag_Tile;
         end
@@ -76,9 +102,28 @@ module mkAccum#(UInt#(32) id, Vector#(2, Wire#(ChannelMessage)) inputs_to_alu, W
 
     endrule
 
+    method Action allocate(UInt#(32) id_, UInt#(32) rank_, Opcode opc_in, Int#(32) in, Int#(32) out);
+        id <= id_;
+        rank <= rank_;
+        allocated <= True;
+        output_idx <= in;
+        input_idx <= out;
+        opc <= opc;
+    endmethod 
 endmodule
 
-module mkRepeatStatic#(UInt#(32) id, Int#(32) num_repeats,  Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+
+interface RepeatStatic_IFC;
+    method Action allocate(UInt#(32) id, Int#(32) num_repeats, Int#(32) in, Int#(32) out);
+endinterface
+
+module mkRepeatStatic#(Vector#(REPEAT_STATIC_INPUTS, GetS#(ChannelMessage)) input_fifos, Vector#(REPEAT_STATIC_OUTPUTS, Put#(ChannelMessage)) output_fifos) (RepeatStatic_IFC);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(Int#(32)) num_repeats <- mkReg(0); 
+
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
     Put#(ChannelMessage) output_fifo = output_fifos[0];
     Reg#(Int#(32)) count <- mkReg(0);
@@ -89,7 +134,7 @@ module mkRepeatStatic#(UInt#(32) id, Int#(32) num_repeats,  Vector#(1, GetS#(Cha
         cc <= cc + 1;
     endrule
 
-    rule do_repeat if (count < num_repeats);
+    rule do_repeat if (count < num_repeats &&& allocated);
         print_debug(cc, "mkRepeatStatic", id);
 
         let cur = input_fifo.first;
@@ -119,17 +164,36 @@ module mkRepeatStatic#(UInt#(32) id, Int#(32) num_repeats,  Vector#(1, GetS#(Cha
         end
     endrule
 
-    rule dequeue if (count == num_repeats);
+    rule dequeue if (count == num_repeats &&& allocated);
         input_fifo.deq;
         count <= 0;
     endrule
 
+    method Action allocate(UInt#(32) id_, Int#(32) num_repeats_, Int#(32) in, Int#(32) out);
+        id <= id_;
+        num_repeats <= num_repeats_;
+        allocated <= True;
+        input_idx <= in;
+        output_idx <= out;
+    endmethod
+
 endmodule
 
-interface Broadcast_IFC#(numeric type degree);
+
+interface Broadcast_IFC;
+    method Action allocate(UInt#(32) id, Int#(32) in, Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(Int#(32))) out);
 endinterface
 
-module mkBroadcast#(UInt#(32) id, Integer degree, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(degree, Put#(ChannelMessage)) output_fifos) (Broadcast_IFC#(degree));
+module mkBroadcast#(
+    Vector#(BROADCAST_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(BROADCAST_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (Broadcast_IFC);
+
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(Int#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
+    Reg#(UInt#(32)) id <- mkReg(0);
+
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
 
     Reg#(UInt#(64)) cc <- mkReg(0);
@@ -138,17 +202,37 @@ module mkBroadcast#(UInt#(32) id, Integer degree, Vector#(1, GetS#(ChannelMessag
         cc <= cc + 1;
     endrule
 
-    rule do_broadcast;
+    rule do_broadcast if (allocated);
         print_debug(cc, "mkBroadcast", id);
 
-        for (UInt#(32) i = 0; i < fromInteger(degree); i = i + 1) begin 
-            enq(output_fifos[i], input_fifo.first, "mkBroadcast", id, cc, i);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(BROADCAST_NUM_OUTPUTS)); i = i + 1) begin 
+            if (output_idx[i] matches tagged Valid .v) begin 
+                enq(output_fifos[v], input_fifo.first, "mkBroadcast", id, cc, i);
+            end
         end 
         input_fifo.deq;
     endrule
+
+    method Action allocate(UInt#(32) id_, Int#(32) in, Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(Int#(32))) out);
+        id <= id_;
+        allocated <= True;
+        input_idx <= in;
+        output_idx <= out;
+    endmethod 
 endmodule
 
-module mkFlatten#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+
+interface Flatten_IFC;
+    method Action allocate(UInt#(32) id, UInt#(32) rank, Int#(32) in, Int#(32) out);
+endinterface
+
+module mkFlatten#(Vector#(FLATTEN_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, Vector#(FLATTEN_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos) (Flatten_IFC);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(UInt#(32)) rank <- mkReg(0);
+
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
     Put#(ChannelMessage) output_fifo = output_fifos[0];
 
@@ -158,7 +242,7 @@ module mkFlatten#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)
         cc <= cc + 1;
     endrule
 
-    rule do_flatten;
+    rule do_flatten if (allocated);
         print_debug(cc, "mkFlatten", id);
 
         let cur = input_fifo.first;
@@ -183,11 +267,39 @@ module mkFlatten#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)
         end
     endrule
 
+    method Action allocate(UInt#(32) id_, UInt#(32) rank_, Int#(32) in, Int#(32) out);
+        id <= id_;
+        rank <= rank_;
+        allocated <= True;
+        input_idx <= in;
+        output_idx <= out;
+    endmethod
 endmodule
 
-module mkUnaryMap#(UInt#(32) id, Vector#(2, Wire#(ChannelMessage)) inputs_to_alu, Wire#(Opcode) opcode_to_alu, Wire#(ChannelMessage) from_alu, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+
+interface UnaryMap_IFC;
+    method Action allocate(UInt#(32) id, Opcode opc, Int#(32) in, Int#(32) out);
+endinterface
+
+module mkUnaryMap#(
+    // ALU Interface
+    Vector#(2, Wire#(Tile)) inputs_to_alu, 
+    Wire#(Opcode) opcode_to_alu, 
+    Wire#(Tile) from_alu, 
+    // General IO
+    Vector#(UNARYMAP_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(UNARYMAP_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (UnaryMap_IFC);
+
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(UInt#(32)) id <- mkReg(0);
+
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
     Put#(ChannelMessage) output_fifo = output_fifos[0];
+
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
 
     Reg#(UInt#(64)) cc <- mkReg(0);
 
@@ -195,25 +307,54 @@ module mkUnaryMap#(UInt#(32) id, Vector#(2, Wire#(ChannelMessage)) inputs_to_alu
         cc <= cc + 1;
     endrule
 
-    rule do_map;
+    rule do_map if (allocated);
         print_debug(cc, "mkUnaryMap", id);
 
         let cur = input_fifo.first;
         input_fifo.deq;
 
         if (cur matches tagged Tag_Data .current) begin 
-            let out = func(tpl_1(current).Tag_Tile);
+            inputs_to_alu[0] <= tpl_1(current).Tag_Tile;
+            opcode_to_alu <= opc;
+            let out = from_alu;
             enq(output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current)), "mkUnaryMap", id, cc, 0);
         end
     endrule
 
+    method Action allocate(UInt#(32) id_, Opcode opc_, Int#(32) in, Int#(32) out);
+        id <= id_;
+        allocated <= True;
+        opc <= opc_;
+        input_idx <= in;
+        output_idx <= out;
+    endmethod
+
 endmodule
 
-module mkBinaryMap#(UInt#(32) id, Vector#(2, Wire#(ChannelMessage)) inputs_to_alu, Wire#(Opcode) opcode_to_alu, Wire#(ChannelMessage) from_alu, Vector#(2, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifo) (Empty);
+
+interface BinaryMap_IFC;
+    method Action allocate(UInt#(32) id, Opcode opc, Vector#(2, Int#(32)) in, Int#(32) out);
+endinterface
+
+module mkBinaryMap#(
+    // Interface to ALU
+    Vector#(2, Wire#(Tile)) inputs_to_alu, 
+    Wire#(Opcode) opcode_to_alu, 
+    Wire#(Tile) from_alu, 
+    // General IO
+    Vector#(2, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(1, Put#(ChannelMessage)) output_fifo
+    ) (BinaryMap_IFC);
+
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Vector#(2, (Int#(32)))) input_idx <- mkReg(replicate(0));
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(UInt#(32)) id <- mkReg(0);
+
     let input_fifo1 = input_fifos[0];
     let input_fifo2 = input_fifos[1];
     Reg#(Int#(32)) count <- mkReg(0);
-
     Reg#(UInt#(64)) cc <- mkReg(0);
 
     rule incr_cycle;
@@ -221,13 +362,16 @@ module mkBinaryMap#(UInt#(32) id, Vector#(2, Wire#(ChannelMessage)) inputs_to_al
     endrule
 
     (* preempts = "(do_map, pass_end), error" *)
-    rule do_map if (input_fifo1.first matches tagged Tag_Data .current_1 &&& input_fifo2.first matches tagged Tag_Data .current_2);
+    rule do_map if (input_fifo1.first matches tagged Tag_Data .current_1 &&& input_fifo2.first matches tagged Tag_Data .current_2 &&&allocated);
         print_debug(cc, "mkBinaryMap", id);
 
         input_fifo1.deq;
         input_fifo2.deq;
 
-        let out = func(tpl_1(current_1).Tag_Tile, tpl_1(current_2).Tag_Tile);
+        inputs_to_alu[0] <= tpl_1(current_1).Tag_Tile;
+        inputs_to_alu[2] <= tpl_1(current_2).Tag_Tile;
+        opcode_to_alu <= opc;
+        let out = from_alu;
         $display("ST1: %d, ST2: %d, count: %d, id: %d", tpl_2(current_1), tpl_2(current_2), count, id);
         if (tpl_2(current_2) != tpl_2(current_1)) begin
             $error("id: %d, Stop tokens are not the same at cycle %d, left: %d, right: %d", id, count, tpl_2(current_1), tpl_2(current_2));
@@ -239,13 +383,13 @@ module mkBinaryMap#(UInt#(32) id, Vector#(2, Wire#(ChannelMessage)) inputs_to_al
         count <= count + 1;
     endrule
 
-    rule pass_end if (input_fifo1.first matches tagged Tag_EndToken &&& input_fifo2.first matches tagged Tag_EndToken);
+    rule pass_end if (input_fifo1.first matches tagged Tag_EndToken &&& input_fifo2.first matches tagged Tag_EndToken &&& allocated);
         input_fifo1.deq;
         input_fifo2.deq;
         enq(output_fifo[0], tagged Tag_EndToken, "mkBinaryMap End", id, cc, 0);
     endrule 
 
-    rule error;
+    rule error  if (allocated);
         input_fifo1.deq;
         input_fifo2.deq;
         enq(output_fifo[0], tagged Tag_EndToken, "mkBinaryMap Error", id, cc, 0);
@@ -253,9 +397,34 @@ module mkBinaryMap#(UInt#(32) id, Vector#(2, Wire#(ChannelMessage)) inputs_to_al
         $finish(-1);
     endrule
 
+    method Action allocate(UInt#(32) id_, Opcode opc_, Vector#(2, Int#(32)) in, Int#(32) out);
+        id <= id_;
+        allocated <= True;
+        opc <= opc_;
+        input_idx <= in;
+        output_idx <= out;
+        count <= 0;
+    endmethod
+
 endmodule
 
-module mkPromote#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+interface Promote_IFC;
+    method Action allocate(UInt#(32) id, UInt#(32) rank, Int#(32) in, Int#(32) out);
+endinterface
+
+
+module mkPromote#(
+    Vector#(PROMOTE_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(PROMOTE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (Promote_IFC);
+
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(UInt#(32)) rank <- mkReg(0);
+
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
     Put#(ChannelMessage) output_fifo = output_fifos[0];
 
@@ -265,7 +434,7 @@ module mkPromote#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)
         cc <= cc + 1;
     endrule
 
-    rule do_promote;
+    rule do_promote  if (allocated);
         print_debug(cc, "mkPromote", id);
 
         let cur = input_fifo.first;
@@ -281,13 +450,32 @@ module mkPromote#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)
         end
     endrule
 
+    method Action allocate(UInt#(32) id_, UInt#(32) rank, Int#(32) in, Int#(32) out);
+        id <= id_;
+        allocated <= True;
+        input_idx <= in;
+        output_idx <= out;
+    endmethod
+
 endmodule
 
-interface Partition_IFC#(numeric type num_outputs);
+
+interface Partition_IFC;
+    method Action allocate(UInt#(32) id, Int#(32) rank, Int#(32) in, Vector#(PARTITION_NUM_OUTPUTS, Maybe#(Int#(32))) out);
 endinterface
 
 // TODO: Subtract the stop token of the select stream from the partition stream. 
-module mkPartition#(UInt#(32) id, Int#(32) rank, Integer num_outputs, Vector#(2, GetS#(ChannelMessage)) input_and_sel_fifo, Vector#(num_outputs, Put#(ChannelMessage)) output_fifo) (Partition_IFC#(num_outputs));
+module mkPartition#(
+    Vector#(PARTITION_NUM_INPUTS, GetS#(ChannelMessage)) input_and_sel_fifo, 
+    Vector#(PARTITION_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
+    ) (Partition_IFC);
+
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Vector#(PARTITION_NUM_OUTPUTS, Maybe#(Int#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+
     let input_fifo = input_and_sel_fifo[0];
     let sel_fifo = input_and_sel_fifo[1];
 
@@ -299,7 +487,7 @@ module mkPartition#(UInt#(32) id, Int#(32) rank, Integer num_outputs, Vector#(2,
         cc <= cc + 1;
     endrule
 
-    rule propagate_end if (input_fifo.first matches tagged Tag_EndToken);
+    rule propagate_end if (input_fifo.first matches tagged Tag_EndToken &&& allocated);
         print_debug(cc, "mkPartition", id);
 
         input_fifo.deq;
@@ -309,24 +497,33 @@ module mkPartition#(UInt#(32) id, Int#(32) rank, Integer num_outputs, Vector#(2,
             $error("Error: Expected end token in select FIFO, got", fshow(sel_fifo.first));
             // $finish(-1);
         end
-        for (UInt#(32) i = 0; i < fromInteger(num_outputs); i = i + 1) begin
-            enq(output_fifo[i], tagged Tag_EndToken, "mkPartition", id, cc, i);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
+            if (output_idx[i] matches tagged Valid .v) begin 
+                enq(output_fifo[v], tagged Tag_EndToken, "mkPartition", id, cc, i);
+            end 
         end
     endrule
 
-    rule do_partition if (input_fifo.first matches tagged Tag_Data .current &&& sel_fifo.first matches tagged Tag_Data .selected);
+    rule do_partition if (input_fifo.first matches tagged Tag_Data .current &&& sel_fifo.first matches tagged Tag_Data .selected &&& allocated);
         print_debug(cc, "mkPartition", id);
 
-        for (UInt#(32) i = 0; i < fromInteger(num_outputs); i = i + 1) begin    
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin    
             if (tpl_1(selected).Tag_Selector[i] == 1) begin
+                let v = output_idx[i].Valid;
                 let st_floored = tpl_2(selected) <= 2 ? 0 : tpl_2(selected) - 2;
-                enq(output_fifo[i], tagged Tag_Data tuple2(tpl_1(current), tpl_2(current) - st_floored), "mkPartition", id, cc, i);
+                enq(output_fifo[v], tagged Tag_Data tuple2(tpl_1(current), tpl_2(current) - st_floored), "mkPartition", id, cc, i);
             end
         end
         input_fifo.deq;
         sel_fifo.deq;
     endrule
 
+    method Action allocate(UInt#(32) id_, Int#(32) rank, Int#(32) in, Vector#(PARTITION_NUM_OUTPUTS, Maybe#(Int#(32))) out);
+        id <= id_;
+        allocated <= True;
+        input_idx <= in;
+        output_idx <= out;
+    endmethod
 endmodule
 
 typedef enum {
@@ -335,7 +532,26 @@ typedef enum {
     AccumBigTile_Drain
 } AccumBigTileState deriving (Bits, Eq, FShow);
 
-module mkAccumBigTile#(UInt#(32) id, function Tile func (Tile tile, Tile tile2), UInt#(32) rank, Vector#(2, GetS#(ChannelMessage)) input_fifos, Vector#(2, Put#(ChannelMessage)) output_fifos) (Empty);
+interface AccumBigTile_IFC;
+    method Action allocate(UInt#(32) id, UInt#(32) rank, Opcode opc, Vector#(2, Int#(32)) in, Vector#(2, Int#(32)) out);
+endinterface
+
+module mkAccumBigTile#(
+    // To ALU
+    Wire#(Vector#(2, Tile)) to_alu,
+    Wire#(Tile) from_alu,
+    // General IO
+    Vector#(ACCUM_BIG_TILE_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(ACCUM_BIG_TILE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (AccumBigTile_IFC);
+
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(UInt#(32)) rank <- mkReg(0);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Vector#(2, Int#(32))) input_idx <- mkReg(replicate(0));
+    Reg#(Vector#(2, Int#(32))) output_idx <- mkReg(replicate(0));
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+
     let input_fifo = input_fifos[0];
     let partial_input_fifo = input_fifos[1];
     let partial_output_fifo = output_fifos[0];
@@ -349,21 +565,21 @@ module mkAccumBigTile#(UInt#(32) id, function Tile func (Tile tile, Tile tile2),
         cc <= cc + 1;
     endrule
 
-    rule forward_end if (input_fifo.first matches tagged Tag_EndToken);
+    rule forward_end if (input_fifo.first matches tagged Tag_EndToken &&& allocated);
         print_debug(cc, "mkAccumBigTile", id);
 
         input_fifo.deq;
         enq(partial_output_fifo, tagged Tag_EndToken, "mkAccumBigTile", id, cc, 0);
     endrule
 
-    rule forward_end_2 if (partial_input_fifo.first matches tagged Tag_EndToken);
+    rule forward_end_2 if (partial_input_fifo.first matches tagged Tag_EndToken &&& allocated);
         print_debug(cc, "mkAccumBigTile", id);
 
         partial_input_fifo.deq;
         enq(output_fifo, tagged Tag_EndToken, "mkAccumBigTile", id, cc, 1);
     endrule
 
-    rule fill if (state == AccumBigTile_Fill);
+    rule fill if (state == AccumBigTile_Fill  && allocated);
         print_debug(cc, "mkAccumBigTile", id);
 
         let cur = input_fifo.first;
@@ -379,7 +595,7 @@ module mkAccumBigTile#(UInt#(32) id, function Tile func (Tile tile, Tile tile2),
         end
     endrule
 
-    rule accumulate if (state == AccumBigTile_Accum);
+    rule accumulate if (state == AccumBigTile_Accum  && allocated);
         print_debug(cc, "mkAccumBigTile", id);
 
         let add = input_fifo.first;
@@ -388,7 +604,8 @@ module mkAccumBigTile#(UInt#(32) id, function Tile func (Tile tile, Tile tile2),
         partial_input_fifo.deq;
 
         let st = tpl_2(add.Tag_Data);
-        let out = func(tpl_1(add.Tag_Data).Tag_Tile, tpl_1(acc.Tag_Data).Tag_Tile);
+        to_alu <= cons(tpl_1(add.Tag_Data).Tag_Tile, cons(tpl_1(acc.Tag_Data).Tag_Tile, nil));
+        let out = from_alu;
 
         if (st >= rank) begin 
             state <= AccumBigTile_Drain;
@@ -397,7 +614,7 @@ module mkAccumBigTile#(UInt#(32) id, function Tile func (Tile tile, Tile tile2),
         enq(partial_output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile out, st), "mkAccumBigTile", id, cc, 0);
     endrule
 
-    rule drain if (state == AccumBigTile_Drain);
+    rule drain if (state == AccumBigTile_Drain && allocated);
         print_debug(cc, "mkAccumBigTile", id);
 
         let cur_in = partial_input_fifo.first;
@@ -420,9 +637,33 @@ module mkAccumBigTile#(UInt#(32) id, function Tile func (Tile tile, Tile tile2),
         enq(output_fifo, tagged Tag_Data tuple2(tpl_1(data), out_st), "mkAccumBigTile", id, cc, 1);
     endrule
     
+    method Action allocate(UInt#(32) id_, UInt#(32) rank_, Opcode opc_, Vector#(2, Int#(32)) in, Vector#(2, Int#(32)) out);
+        id <= id_;
+        rank <= rank_;
+        allocated <= True;
+        opc <= opc_;
+        input_idx <= in;
+        output_idx <= out;
+    endmethod
 endmodule
 
-module mkAccumRetile#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+
+interface AccumRetile_IFC;
+    method Action allocate(UInt#(32) id, UInt#(32) rank, Int#(32) in, Int#(32) out);
+endinterface
+
+module mkAccumRetile#(
+    Vector#(ACCUM_RETILE_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(ACCUM_RETILE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (AccumRetile_IFC);
+
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(UInt#(32)) rank <- mkReg(0);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
     Put#(ChannelMessage) output_fifo = output_fifos[0];
 
@@ -435,7 +676,7 @@ module mkAccumRetile#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMess
         cc <= cc + 1;
     endrule
 
-    rule concat if (input_fifo.first matches tagged Tag_Data .current);
+    rule concat if (input_fifo.first matches tagged Tag_Data .current &&& allocated);
         print_debug(cc, "mkAccumRetile", id);
 
         input_fifo.deq;
@@ -459,24 +700,36 @@ module mkAccumRetile#(UInt#(32) id, UInt#(32) rank, Vector#(1, GetS#(ChannelMess
         end 
     endrule
 
-    rule forward_end if (input_fifo.first matches tagged Tag_EndToken);
+    rule forward_end if (input_fifo.first matches tagged Tag_EndToken &&& allocated);
         print_debug(cc, "mkAccumRetile", id);
 
         input_fifo.deq;
         enq(output_fifo, tagged Tag_EndToken, "mkAccumRetile", id, cc, 0);
     endrule
 
+    method Action allocate(UInt#(32) id_, UInt#(32) rank_, Int#(32) in, Int#(32) out);
+        id <= id_; 
+        rank <= rank_;
+        allocated <= True;
+        input_idx <= in;
+        output_idx <= out;
+    endmethod
+
 endmodule
 
 module mkTileReader#(UInt#(32) id, Integer num_entries, String filename, Bit#(8) port_id, RamulatorArbiterIO arbiter) (Empty);
     FileReader_IFC#(TaggedTile) reader <- mkFileReader(num_entries, filename, port_id, arbiter);
-
 endmodule
 
 module mkPrinter#(UInt#(32) id, parameter String name, Vector#(1, GetS#(ChannelMessage)) input_fifo, Vector#(0, Put#(ChannelMessage)) output_fifo) (Empty);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+
     Reg#(UInt#(64)) cc <- mkReg(0);
 
-    rule print;
+    rule print if (allocated);
         print_debug(cc, "mkPrinter", id);
 
         let cur = input_fifo[0].first;
@@ -496,8 +749,12 @@ module mkPrinter#(UInt#(32) id, parameter String name, Vector#(1, GetS#(ChannelM
 
 endmodule
 
+interface Scan_IFC;
+    method Action allocate(Opcode opc, Int#(32) in, Int#(32) out);
+endinterface
+
 // TODO: Implement Scan
-module mkScan(Vector#(2, Wire#(ChannelMessage)) inputs_to_alu, Wire#(Opcode) opcode_to_alu, Wire#(ChannelMessage) from_alu, Vector#(1, GetS#(ChannelMessage)) input_fifo, Vector#(1, Put#(ChannelMessage)) output_fifo) (Empty);
+module mkScan#(Vector#(2, Wire#(ChannelMessage)) inputs_to_alu, Wire#(Opcode) opcode_to_alu, Wire#(ChannelMessage) from_alu, Vector#(1, GetS#(ChannelMessage)) input_fifo, Vector#(1, Put#(ChannelMessage)) output_fifo) (Scan_IFC);
 
 endmodule 
 
@@ -505,8 +762,27 @@ module mkSelectGen#(UInt#(32) id, parameter String name, Vector#(1, GetS#(Channe
 
 endmodule 
 
+
+interface TileReshape_IFC;
+    method Action allocate(UInt#(32) id, Int#(32) chunk_size, Int#(32) num_cols, Int#(32) num_rows, Maybe#(Scalar) pad_value, Opcode opc, Int#(32) in, Int#(32) out);
+endinterface
 // Reshape of Rank 3 with tile-size padding
-module mkTiledReshape#(UInt#(32) id, Int#(32) chunk_size, Int#(32) num_cols, Int#(32) num_rows, Maybe#(Scalar) pad_value, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+module mkTiledReshape#(
+    Vector#(ACCUM_TILED_RETILE_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(ACCUM_TILED_RETILE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (TileReshape_IFC);
+
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(Int#(32)) chunk_size <- mkReg(0);
+    Reg#(Int#(32)) num_cols <- mkReg(0);
+    Reg#(Int#(32)) num_rows <- mkReg(0);
+    Reg#(Maybe#(Scalar)) pad_value <- mkReg(tagged Invalid);
+
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
     Put#(ChannelMessage) output_fifo = output_fifos[0];
 
@@ -521,7 +797,7 @@ module mkTiledReshape#(UInt#(32) id, Int#(32) chunk_size, Int#(32) num_cols, Int
         cc <= cc + 1;
     endrule
 
-    rule reshape if (input_fifo.first matches tagged Tag_Data .current);
+    rule reshape if (input_fifo.first matches tagged Tag_Data .current &&& allocated);
         $display("Reshape: input: %s", fshow(current));
         $display("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank);
 
@@ -612,7 +888,7 @@ module mkTiledReshape#(UInt#(32) id, Int#(32) chunk_size, Int#(32) num_cols, Int
         end 
     endrule
 
-    rule pad_from_end if (input_fifo.first matches tagged Tag_EndToken &&& count_this_rank >= 0);
+    rule pad_from_end if (input_fifo.first matches tagged Tag_EndToken &&& count_this_rank >= 0  && allocated);
         let count = count_this_rank;
         let bv_packed = pack(replicate(pad_value.Valid));
         let el = tuple2(tagged Tag_Tile bv_packed, 0);
@@ -641,12 +917,24 @@ module mkTiledReshape#(UInt#(32) id, Int#(32) chunk_size, Int#(32) num_cols, Int
         end 
     endrule
 
-    rule pass_end if (input_fifo.first matches tagged Tag_EndToken &&& count_this_rank == 0);
+    rule pass_end if (input_fifo.first matches tagged Tag_EndToken &&& count_this_rank == 0  && allocated);
         print_debug(cc, "mkReshape", id);
 
         input_fifo.deq;
         enq(output_fifo, tagged Tag_EndToken, "mkReshape", id, cc, 0);
     endrule
+
+    method Action allocate(UInt#(32) id_, Int#(32) chunk_size_, Int#(32) num_cols_, Int#(32) num_rows_, Maybe#(Scalar) pad_value_, Opcode opc_, Int#(32) in, Int#(32) out);
+        id <= id_;
+        chunk_size <= chunk_size_;
+        num_cols <= num_cols_;
+        num_rows <= num_rows_;
+        pad_value <= pad_value_;
+        allocated <= True;
+        input_idx <= in;
+        output_idx <= out;
+        opc <= opc_;
+    endmethod
 
 endmodule
 
@@ -654,7 +942,24 @@ module mkDynOffChipLoad#(UInt#(32) id, parameter String addr, Bool pred, Vector#
 
 endmodule
 
-module mkTiledRetileStreamify#(UInt#(32) id, Bool filter_mask, Bool split_row, Vector#(1, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
+
+interface TiledRetileStreamify_IFC;
+    method Action allocate(UInt#(32) id, Bool filter_mask, Bool split_row, Opcode opc, Int#(32) in, Int#(32) out);
+endinterface
+
+module mkTiledRetileStreamify#(
+    Vector#(TILED_RETILE_STREAMIFY_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(TILED_RETILE_STREAMIFY_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (TiledRetileStreamify_IFC);
+
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(Bool) filter_mask <- mkReg(False);
+    Reg#(Bool) split_row <- mkReg(False);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
     Put#(ChannelMessage) output_fifo = output_fifos[0];
 
@@ -666,7 +971,7 @@ module mkTiledRetileStreamify#(UInt#(32) id, Bool filter_mask, Bool split_row, V
         cc <= cc + 1;
     endrule
 
-    rule retile if (input_fifo.first matches tagged Tag_Data .current);
+    rule retile if (input_fifo.first matches tagged Tag_Data .current &&& allocated);
 
         // col_idx is incremented if st_in == 1
         // col_idx is zeroed if st_in == 2 or if it overflows (should be the same)
@@ -696,7 +1001,7 @@ module mkTiledRetileStreamify#(UInt#(32) id, Bool filter_mask, Bool split_row, V
         enq(output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile row, st), "mkTiledRetileStreamify", id, cc, 0);
     endrule
 
-    rule pass_end if (input_fifo.first matches tagged Tag_EndToken);
+    rule pass_end if (input_fifo.first matches tagged Tag_EndToken &&& allocated);
         print_debug(cc, "mkTiledRetileStreamify", id);
 
         input_fifo.deq;
@@ -704,20 +1009,39 @@ module mkTiledRetileStreamify#(UInt#(32) id, Bool filter_mask, Bool split_row, V
         col_idx <= 0;
     endrule
 
+    method Action allocate(UInt#(32) id_, Bool filter_mask_, Bool split_row_, Opcode opc_, Int#(32) in, Int#(32) out);
+        id <= id_;
+        filter_mask <= filter_mask_;
+        split_row <= split_row_;
+        opc <= opc_;
+        input_idx <= in;
+        output_idx <= out;
+    endmethod 
+
 endmodule
 
 
-interface Reassemble_IFC# (numeric type num_inputs);
+interface Reassemble_IFC;
+    method Action allocate(UInt#(32) id, UInt#(32) num_inputs, Int#(32) sel_fifo, Vector#(REASSEMBLE_MAX_NUM_INPUTS, Int#(32)) in, Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Int#(32)) out);
 endinterface
 
-// TODO: This is not II=1 yet.
-module mkReassemble#(UInt#(32) id, Integer num_inputs, Vector#(TAdd#(num_inputs, 1), GetS#(ChannelMessage)) input_and_sel_fifos, Vector#(1, Put#(ChannelMessage)) output_fifo) (Reassemble_IFC#(num_inputs));
-    Vector#(num_inputs, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkFIFOF);
-    GetS#(ChannelMessage) sel_fifo = input_and_sel_fifos[num_inputs];
+module mkReassemble#(
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, GetS#(ChannelMessage)) input_and_sel_fifos, 
+    Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
+    ) (Reassemble_IFC);
+    
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Vector#(REASSEMBLE_MAX_NUM_INPUTS, Int#(32))) input_idx <- mkReg(replicate(0));
+    Reg#(Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Int#(32))) output_idx <- mkReg(replicate(0));
+    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(UInt#(32)) num_inputs <- mkReg(0);
+    Reg#(Int#(32)) sel_fifo_idx <- mkReg(0);
 
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkFIFOF);
     Reg#(Selector) this_selector <- mkReg(0);
 
-    Wire#(UInt#(TLog#(num_inputs))) first_to_dequeue <- mkWire;
+    Wire#(UInt#(TLog#(REASSEMBLE_MAX_NUM_INPUTS))) first_to_dequeue <- mkWire;
     Wire#(Selector) current_selector <- mkWire;
 
     Reg#(UInt#(64)) cc <- mkReg(0);
@@ -728,16 +1052,17 @@ module mkReassemble#(UInt#(32) id, Integer num_inputs, Vector#(TAdd#(num_inputs,
 
     function has_data_and_is_selected(x) = (tpl_1(x).notEmpty && tpl_2(x) == 1);
     function id_fn(x) = x;
+    function sel_fifo = input_and_sel_fifos[sel_fifo_idx];
 
-    for (Integer i = 0; i < num_inputs; i = i + 1)
-        rule fifo_fwd;
+    for (Integer i = 0; i < valueOf(REASSEMBLE_MAX_NUM_INPUTS); i = i + 1)
+        rule fifo_fwd  if (allocated);
             print_debug(cc, "mkReassemble fifo_fwd", id);
 
             input_fifos[i].enq(input_and_sel_fifos[i].first);
             input_and_sel_fifos[i].deq;
         endrule
 
-    rule get_selector if (sel_fifo.first matches tagged Tag_Data .selected &&& this_selector == 0);
+    rule get_selector if (sel_fifo.first matches tagged Tag_Data .selected &&& this_selector == 0  && allocated);
         print_debug(cc, "mkReassemble get_selector", id);
 
 
@@ -745,7 +1070,7 @@ module mkReassemble#(UInt#(32) id, Integer num_inputs, Vector#(TAdd#(num_inputs,
         sel_fifo.deq;
     endrule
 
-    rule find_reassemble if (this_selector != 0);
+    rule find_reassemble if (this_selector != 0  && allocated);
         let t = resize(pack(this_selector));
         Vector#(num_inputs, Bit#(1)) select_as_vec = unpack(t);
         let is_selected = map(has_data_and_is_selected, zip(input_fifos, select_as_vec));
@@ -755,7 +1080,7 @@ module mkReassemble#(UInt#(32) id, Integer num_inputs, Vector#(TAdd#(num_inputs,
         end
     endrule
 
-    rule do_reassemble;
+    rule do_reassemble if (allocated);
         print_debug(cc, "mkReassemble do_reassemble", id);
         let this_selector_updated = this_selector;
         this_selector_updated[first_to_dequeue] = 0; // Clear the selector for the dequeued input
@@ -765,240 +1090,26 @@ module mkReassemble#(UInt#(32) id, Integer num_inputs, Vector#(TAdd#(num_inputs,
         input_fifos[first_to_dequeue].deq;
     endrule
 
-    rule do_end if (sel_fifo.first matches tagged Tag_EndToken &&& this_selector == 0);
+    rule do_end if (sel_fifo.first matches tagged Tag_EndToken &&& this_selector == 0 &&& allocated);
         print_debug(cc, "mkReassemble do_end", id);
         sel_fifo.deq;
-        for (Int#(32) i = 0; i < fromInteger(num_inputs); i = i + 1) begin
+        for (Int#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin
             input_fifos[i].deq;
         end
         enq(output_fifo[0], tagged Tag_EndToken, "mkReassemble", id, cc, 0);
     endrule
 
+    method Action allocate(UInt#(32) id_, UInt#(32) num_inputs_, Int#(32) sel_fifo, Vector#(REASSEMBLE_MAX_NUM_INPUTS, Int#(32)) in, Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Int#(32)) out);
+        allocated <= True;
+        sel_fifo_idx <= sel_fifo;
+        id <= id_;
+        num_inputs <= num_inputs_;
+        input_idx <= in;
+        output_idx <= out;
+    endmethod 
 endmodule
 
-module mkBroadcastTest (Empty);
-    Vector#(1, FIFO#(ChannelMessage)) input_fifos <- replicateM(mkFIFO);
-    Vector#(4, FIFO#(ChannelMessage)) output_fifos <- replicateM(mkFIFO);
-    Broadcast_IFC#(4) bc <- mkBroadcast(0, 4, map(fifoToGetS, input_fifos), map(toPut, output_fifos));
-
-    Reg#(Int#(32)) i <- mkReg(0);
-
-    let fsm <- mkAutoFSM(
-        par
-        action
-            input_fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile unpack(0), 0));
-            $display("Put tile with ref 0");
-        endaction 
-        for (i <= 0; i < 4; i <= i + 1) 
-            action
-                let t = output_fifos[i].first;
-                output_fifos[i].deq;
-                if (t matches tagged Tag_Data .td &&& tpl_2(td) == 0) begin
-                    $display("Received tile with ref 0 from port %d", i);
-                end else begin
-                    $display("Error: Expected tile with ref 0, got ", fshow(t));
-                    $finish(-1);
-                end 
-            endaction
-        endpar
-    );
+module mkEmpty (Empty);
 endmodule
 
-module mkAccumRetileTest (Empty);
-    FIFO#(ChannelMessage) in <- mkFIFO;
-    FIFO#(ChannelMessage) out <- mkFIFO;
-    Empty op <- mkAccumRetile(0, 1, cons(fifoToGetS(in), nil), cons(toPut(out), nil));
-
-    let tile_a = tagged Tag_Tile unpack(5);
-    let tile_b = tagged Tag_Tile unpack(1);
-    let tile_ref = tagged Tag_Tile (tile_a.Tag_Tile | (tile_b.Tag_Tile << (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE))));
-
-    let msg_a = tagged Tag_Data tuple2(tile_a, 0);
-    let msg_b = tagged Tag_Data tuple2(tile_b, 1);
-    let msg_ref = tagged Tag_Data tuple2(tile_ref, 0);
-
-    mkAutoFSM(
-        par
-            seq
-                action
-                    in.enq(msg_a);
-                endaction
-                action
-                    in.enq(msg_b);
-                endaction
-                action
-                    in.enq(msg_a);
-                endaction
-                action
-                    in.enq(msg_b);
-                endaction
-            endseq
-            action
-                let t = out.first;
-                out.deq;
-                if (t != msg_ref) begin
-                    $display("Return did not match reference! Got ", fshow(t), ", expected ", fshow(msg_ref));
-                    $finish(-1);
-                end
-            endaction
-            action
-                let t = out.first;
-                out.deq;
-                if (t != msg_ref) begin
-                    $display("Return did not match reference! Got ", fshow(t), ", expected ", fshow(msg_ref));
-                    $finish(-1);
-                end
-                $display("SUCCESS!");
-            endaction
-        endpar
-    );
-endmodule
-
-module mkReassembleTest (Empty);
-    Vector#(5, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);
-    FIFO#(ChannelMessage) sel_fifo = fifos[4];
-    FIFO#(ChannelMessage) out_fifo <- mkFIFO;
-    Reassemble_IFC#(4) reassemble <- mkReassemble(0, 4, map(fifoToGetS, fifos), cons(toPut(out_fifo), nil));
-
-    mkAutoFSM (
-        par
-            seq
-                action
-                    fifos[1].enq(tagged Tag_Data tuple2(Tag_Tile(unpack(1)), 0));
-                    sel_fifo.enq(tagged Tag_Data tuple2(Tag_Selector(unpack(2)), 0));
-                    $display("put first round");
-                endaction
-
-                action
-                    fifos[0].enq(tagged Tag_Data tuple2(Tag_Tile(unpack(1)), 0));
-                    fifos[1].enq(tagged Tag_Data tuple2(Tag_Tile(unpack(2)), 0));
-                    sel_fifo.enq(tagged Tag_Data tuple2(Tag_Selector(unpack(3)), 0));
-                    $display("put second round");
-                endaction
-            endseq
-            seq 
-                action
-                    let t = fifos[0].first;
-                    fifos[0].deq;
-                    $display("t (0):", fshow(tpl_1(t.Tag_Data).Tag_Tile[2:0]));
-                endaction
-                action
-                    let t = fifos[0].first;
-                    fifos[0].deq;
-                    $display("t (0):", fshow(tpl_1(t.Tag_Data).Tag_Tile[2:0]));
-                endaction 
-                action
-                    let t = fifos[0].first;
-                    fifos[0].deq;
-                    $display("t (1):", fshow(tpl_1(t.Tag_Data).Tag_Tile[2:0]));
-                endaction
-            endseq 
-        endpar 
-    );
-endmodule
-
-module mkPartitionTest (Empty);
-    FIFO#(ChannelMessage) in <- mkFIFO;
-    FIFO#(ChannelMessage) sel <- mkFIFO;
-    Vector#(4, FIFO#(ChannelMessage)) outputs <- replicateM(mkFIFO);
-    Partition_IFC#(4) partition <- mkPartition(0, 2, 4, cons(fifoToGetS(in), cons(fifoToGetS(sel), nil)), map(toPut, outputs));
-
-    mkAutoFSM (
-        par
-            seq
-                action
-                    in.enq(tagged Tag_Data tuple2(Tag_Tile(unpack(1)), 0));
-                    sel.enq(tagged Tag_Data tuple2(Tag_Selector(unpack(2)), 0));
-                    $display("put first round");
-                endaction
-
-                action
-                    in.enq(tagged Tag_Data tuple2(Tag_Tile(unpack(1)), 0));
-                    sel.enq(tagged Tag_Data tuple2(Tag_Selector(unpack(3)), 0));
-                    $display("put second round");
-                endaction
-            endseq
-            seq
-                action
-                    let t = outputs[1].first;
-                    outputs[1].deq;
-                    $display("t (1):", fshow(tpl_1(t.Tag_Data).Tag_Tile[2:0]));
-                endaction
-                action
-                    let t = outputs[0].first;
-                    outputs[0].deq;
-                    $display("t (0):", fshow(tpl_1(t.Tag_Data).Tag_Tile[2:0]));
-                endaction
-                action
-                    let t = outputs[1].first;
-                    outputs[1].deq;
-                    $display("t (1):", fshow(tpl_1(t.Tag_Data).Tag_Tile[2:0]));
-                endaction
-            endseq 
-        endpar
-    );
-endmodule
-
-module mkTiledRetileStreamifyTest (Empty);
-    FIFO#(ChannelMessage) in_fifo <- mkFIFO;
-    FIFO#(ChannelMessage) out_fifo <- mkFIFO;
-
-    Empty retile <- mkTiledRetileStreamify(0, True, True, cons(fifoToGetS(in_fifo), nil), cons(toPut(out_fifo), nil));
-
-    Reg#(Int#(32)) i <- mkReg(0);
-    let data = tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 1);
-
-    mkAutoFSM (
-        par
-            seq
-                repeat (1)
-                    seq 
-                        repeat (511)
-                            action 
-                                in_fifo.enq(tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 0));
-                            endaction 
-                        action 
-                            in_fifo.enq(tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 1));
-                        endaction 
-                    endseq 
-                repeat (1)
-                    seq 
-                        repeat (511)
-                            action 
-                                in_fifo.enq(tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 0));
-                            endaction 
-                        action 
-                            in_fifo.enq(tagged Tag_Data tuple2(Tag_Tile(unpack(0)), 2));
-                        endaction 
-                    endseq 
-                action
-                    in_fifo.enq(tagged Tag_EndToken);
-                endaction
-            endseq
-            seq
-                while (True)
-                    action
-                        out_fifo.deq;
-                        let t = out_fifo.first;
-                        $display("got tile: ", fshow(t));
-                    endaction
-            endseq
-        endpar
-    );
-endmodule
-
-interface Drain_IFC#(numeric type num_elements);
-endinterface
-
-module mkDrain#(
-    Integer num_elements,
-    Vector#(num_elements, FIFO#(ChannelMessage)) input_fifos
-) (Drain_IFC#(num_elements) ifc);
-    // Implement the drain method
-    for (Integer i = 0; i < num_elements; i = i + 1) begin
-        rule drain;
-            input_fifos[i].deq;
-        endrule 
-    end
-endmodule
 endpackage
