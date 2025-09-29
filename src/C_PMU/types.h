@@ -4,13 +4,16 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-#define SETS 4
+#define SETS 2
 #define FRPS 2 // frames per set
 #define MAX_ENTRIES (SETS*FRPS)
 #define NUM_PMUS 4
 #define TILE_SIZE 4
-#define BFS_DEPTH 1
+#define BFS_DEPTH 2
 #define ST_VAL(stop) ((stop).st)
+
+#define PMU_PREFIX "[PMU %d, %d] "
+#define PMU_COORDS(p) (p)->coords.x, (p)->coords.y
 
 enum { N=0, S=1, W=2, E=3, DIRS=4, DIR_NONE=-1 };
 

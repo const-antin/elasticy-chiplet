@@ -67,6 +67,7 @@ typedef struct { // ephemeral scratch per tick (combinational temps)
   bool space_req_in_flight;
   int num_space_reqs;
   bool input_from_neighbor_used;
+  bool data_req_in_flight;
 } PMUWires;
 
 typedef struct {
@@ -75,6 +76,7 @@ typedef struct {
     bool space_req_in_flight;
     bool num_space_reqs;
     bool input_from_neighbor_used;
+    bool data_req_in_flight;
 } PMU_WiresValid;
 
 typedef struct {

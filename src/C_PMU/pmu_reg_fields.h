@@ -6,8 +6,10 @@
     X(bool, data_req_in_flight)              \
     X(bool, load_in_progress)                \
     X(bool, loading_for_neighbor)            \
+    X(bool, free_space_needs_resp)           \
     X(uint16_t, num_space_reqs)              \
     X(uint16_t, num_space_rsps)              \
+    X(uint16_t, free_space_response_dir)     \
     X(uint16_t, rr_space)                    \
     X(uint16_t, rr_store)                    \
     X(uint16_t, rr_load)                     \
@@ -18,3 +20,4 @@
     X(LoadState, next_load_for_neighbor)     \
     X(StorageAddr, prev)                     \
     X(StorageAddr, next_free)                \
+    X(StopToken, input_token_st)             \
