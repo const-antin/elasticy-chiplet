@@ -1,18 +1,28 @@
 use std::collections::HashMap;
 
-use crate::proto_driver::proto_headers::step_perf_ir_proto::{ProgramGraph, self as step_perf_ir_proto};
-use crate::hwsim::graph::nodes::{next_id, Accum, AddressReader, AddressWriter, Broadcast, Bufferize, DynOffChipLoad, Flatten, Map, Partition, Promote, Reassemble, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify};
 use crate::hwsim::graph::function::{BaseOp, TypelessFunction, ValueType};
+use crate::hwsim::graph::nodes::{
+    next_id, Accum, AddressReader, AddressWriter, Broadcast, Bufferize, DynOffChipLoad, Flatten,
+    Map, Partition, Promote, Reassemble, RepeatStatic, Reshape, RetileStreamify, SelectGen,
+    Streamify,
+};
 use crate::hwsim::scalar::Scalar;
+use crate::proto_driver::proto_headers::step_perf_ir_proto::{
+    self as step_perf_ir_proto, ProgramGraph,
+};
 use dam::channel::ChannelID;
 use prost::Message;
 
-pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
+pub fn parse_to_nodes_graph(
+    program_graph: &ProgramGraph,
+) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
     let mut nodes: Vec<Box<dyn crate::hwsim::graph::nodes::Node>> = Vec::new();
-    
-    let mut input_channels: std::collections::HashMap<u32, Vec<ChannelID>> = std::collections::HashMap::new();
-    let mut output_channels: std::collections::HashMap<u32, Vec<ChannelID>> = std::collections::HashMap::new();
-    
+
+    let mut input_channels: std::collections::HashMap<u32, Vec<ChannelID>> =
+        std::collections::HashMap::new();
+    let mut output_channels: std::collections::HashMap<u32, Vec<ChannelID>> =
+        std::collections::HashMap::new();
+
     macro_rules! get_or_create_input {
         ($id:expr) => {
             if !input_channels.contains_key(&$id) || input_channels.get(&$id).unwrap().is_empty() {
@@ -27,7 +37,8 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
 
     macro_rules! get_or_create_output {
         ($id:expr) => {
-            if !output_channels.contains_key(&$id) || output_channels.get(&$id).unwrap().is_empty() {
+            if !output_channels.contains_key(&$id) || output_channels.get(&$id).unwrap().is_empty()
+            {
                 let cid = ChannelID::new();
                 input_channels.entry($id).or_insert(Vec::new()).push(cid);
                 cid
@@ -49,23 +60,26 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 let func = match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
                     step_perf_ir_proto::elemto_elem_func::ElemElemFn::Silu(silu) => {
                         TypelessFunction {
-                            operations: vec![(crate::hwsim::graph::function::Operation::Silu(
-                                BaseOp::Variable(0, ValueType::Float)
-                            ), vec![])],
+                            operations: vec![(
+                                crate::hwsim::graph::function::Operation::Silu(BaseOp::Variable(
+                                    0,
+                                    ValueType::Float,
+                                )),
+                                vec![],
+                            )],
                             n_inputs: 1,
                             n_outputs: 1,
                         }
-                    },
+                    }
                     _ => {
-                        panic!("Unsupported unary operation: {:?}", unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap());
+                        panic!(
+                            "Unsupported unary operation: {:?}",
+                            unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap()
+                        );
                     }
                 };
-                
-                nodes.push(Box::new(Map::new(
-                    vec![input],
-                    output,
-                    func
-                )))
+
+                nodes.push(Box::new(Map::new(vec![input], output, func)))
             }
             Some(step_perf_ir_proto::operation::OpType::Binarymap(binary)) => {
                 // Input channels
@@ -78,76 +92,79 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     step_perf_ir_proto::elemto_elem_func::ElemElemFn::Matmul(matmul) => {
                         println!("Matmul: Weight transposed? {}", matmul.weight_transposed);
                         TypelessFunction {
-                            operations: vec![(crate::hwsim::graph::function::Operation::Matmul(
-                                BaseOp::Variable(0, ValueType::Float),
-                                BaseOp::Variable(1, ValueType::Float)
-                            ), vec![])],
+                            operations: vec![(
+                                crate::hwsim::graph::function::Operation::Matmul(
+                                    BaseOp::Variable(0, ValueType::Float),
+                                    BaseOp::Variable(1, ValueType::Float),
+                                ),
+                                vec![],
+                            )],
                             n_inputs: 2,
                             n_outputs: 1,
                         }
-                    },
+                    }
                     step_perf_ir_proto::elemto_elem_func::ElemElemFn::Mul(mul) => {
                         TypelessFunction {
-                            operations: vec![(crate::hwsim::graph::function::Operation::Mul(
-                                BaseOp::Variable(0, ValueType::Float),
-                                BaseOp::Variable(1, ValueType::Float)
-                            ), vec![])],
+                            operations: vec![(
+                                crate::hwsim::graph::function::Operation::Mul(
+                                    BaseOp::Variable(0, ValueType::Float),
+                                    BaseOp::Variable(1, ValueType::Float),
+                                ),
+                                vec![],
+                            )],
                             n_inputs: 2,
                             n_outputs: 1,
                         }
-                    },
+                    }
                     step_perf_ir_proto::elemto_elem_func::ElemElemFn::Add(add) => {
                         TypelessFunction {
-                            operations: vec![(crate::hwsim::graph::function::Operation::Add(
-                                BaseOp::Variable(0, ValueType::Float),
-                                BaseOp::Variable(1, ValueType::Float)
-                            ), vec![])],
+                            operations: vec![(
+                                crate::hwsim::graph::function::Operation::Add(
+                                    BaseOp::Variable(0, ValueType::Float),
+                                    BaseOp::Variable(1, ValueType::Float),
+                                ),
+                                vec![],
+                            )],
                             n_inputs: 2,
                             n_outputs: 1,
                         }
-                    },
+                    }
                     _ => {
-                        panic!("Unsupported binary operation: {:?}", binary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap());
+                        panic!(
+                            "Unsupported binary operation: {:?}",
+                            binary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap()
+                        );
                     }
                 };
-                
-                nodes.push(Box::new(Map::new(
-                    vec![input_1, input_2],
-                    output,
-                    func
-                )))
+
+                nodes.push(Box::new(Map::new(vec![input_1, input_2], output, func)))
             }
             Some(step_perf_ir_proto::operation::OpType::Broadcast(broadcast)) => {
                 let input_channel = get_or_create_input!(broadcast.input_id);
-                let output_channels = (0..broadcast.num_consumers).map(
-                    |_| {
-                        get_or_create_output!(operation.id)
-                    }
-                ).collect::<Vec<_>>();
+                let output_channels = (0..broadcast.num_consumers)
+                    .map(|_| get_or_create_output!(operation.id))
+                    .collect::<Vec<_>>();
 
-                nodes.push(Box::new(Broadcast::new(
-                    input_channel,
-                    output_channels
-                )))
+                nodes.push(Box::new(Broadcast::new(input_channel, output_channels)))
             }
             Some(step_perf_ir_proto::operation::OpType::Flatten(flatten)) => {
                 // Input channel
                 let input_channel = get_or_create_input!(flatten.input_id);
                 // Output channel
                 let cur_output = get_or_create_output!(operation.id);
-                let intermediates = (flatten.min_rank+1..flatten.max_rank).map(
-                    |_| ChannelID::new()
-                ).collect::<Vec<_>>();
+                let intermediates = (flatten.min_rank + 1..flatten.max_rank)
+                    .map(|_| ChannelID::new())
+                    .collect::<Vec<_>>();
 
                 let mut all_channels = intermediates.clone();
                 all_channels.insert(0, input_channel);
                 all_channels.push(cur_output);
 
-                for (i, rank) in (flatten.min_rank+1..=flatten.max_rank).enumerate() {
+                for (i, rank) in (flatten.min_rank + 1..=flatten.max_rank).enumerate() {
                     nodes.push(Box::new(Flatten::new(
                         all_channels[i],
                         all_channels[i + 1],
-                        vec![rank as usize]
+                        vec![rank as usize],
                     )));
                 }
             }
@@ -160,13 +177,13 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 let input_channel = get_or_create_input!(reshape.input_id);
                 // Output channel
                 let output_channel = get_or_create_output!(operation.id);
-                
+
                 let mut reshape_node = Reshape::new(
                     input_channel,
                     output_channel,
                     vec![reshape.split_dim as usize],
                     vec![reshape.chunk_size as usize],
-                    None
+                    None,
                 );
 
                 if let Some(func) = reshape.pad_func.as_ref() {
@@ -174,10 +191,10 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                         match func {
                             step_perf_ir_proto::init_func::InitFn::Zero(zero) => {
                                 reshape_node.elem = Some(Scalar::I32(0));
-                            },
+                            }
                             step_perf_ir_proto::init_func::InitFn::Empty(empty) => {
                                 reshape_node.elem = None;
-                            },
+                            }
                         }
                     }
                 }
@@ -193,58 +210,75 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
 
                 // Create an Accum node
                 let func = match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
-                    step_perf_ir_proto::accum_func::AccumFn::Add(add) => {
-                                        TypelessFunction {
-                                            operations: vec![(crate::hwsim::graph::function::Operation::Add(
-                                                BaseOp::Variable(0, ValueType::Float),
-                                                BaseOp::Variable(1, ValueType::Float)
-                                            ), vec![0])],
-                                            n_inputs: 1,
-                                            n_outputs: 1,
-                                        }
-                                    },
+                    step_perf_ir_proto::accum_func::AccumFn::Add(add) => TypelessFunction {
+                        operations: vec![(
+                            crate::hwsim::graph::function::Operation::Add(
+                                BaseOp::Variable(0, ValueType::Float),
+                                BaseOp::Variable(1, ValueType::Float),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 1,
+                        n_outputs: 1,
+                    },
                     step_perf_ir_proto::accum_func::AccumFn::Matmul(matmul) => {
                         println!("Matmul: Weight transposed: {}", matmul.weight_transposed);
                         TypelessFunction {
-                            operations: vec![(crate::hwsim::graph::function::Operation::Matmul(
-                                BaseOp::Variable(0, ValueType::Float),
-                                BaseOp::Variable(1, ValueType::Float)
-                            ), vec![0])],
+                            operations: vec![(
+                                crate::hwsim::graph::function::Operation::Matmul(
+                                    BaseOp::Variable(0, ValueType::Float),
+                                    BaseOp::Variable(1, ValueType::Float),
+                                ),
+                                vec![0],
+                            )],
                             n_inputs: 1,
                             n_outputs: 1,
                         }
-                    },
-                    step_perf_ir_proto::accum_func::AccumFn::Mul(mul) => {
-                        TypelessFunction {
-                            operations: vec![(crate::hwsim::graph::function::Operation::Mul(
+                    }
+                    step_perf_ir_proto::accum_func::AccumFn::Mul(mul) => TypelessFunction {
+                        operations: vec![(
+                            crate::hwsim::graph::function::Operation::Mul(
                                 BaseOp::Variable(0, ValueType::Float),
-                                BaseOp::Variable(1, ValueType::Float)
-                            ), vec![0])],
-                            n_inputs: 1,
-                            n_outputs: 1,
-                        }
+                                BaseOp::Variable(1, ValueType::Float),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 1,
+                        n_outputs: 1,
                     },
                     step_perf_ir_proto::accum_func::AccumFn::RetileCol(retile_col) => {
                         TypelessFunction {
-                            operations: vec![(crate::hwsim::graph::function::Operation::RetileCol(
-                                BaseOp::Variable(0, ValueType::Float)
-                            ), vec![0])],
+                            operations: vec![(
+                                crate::hwsim::graph::function::Operation::RetileCol(
+                                    BaseOp::Variable(0, ValueType::Float),
+                                ),
+                                vec![0],
+                            )],
                             n_inputs: 1,
                             n_outputs: 1,
                         }
-                    },
+                    }
                     step_perf_ir_proto::accum_func::AccumFn::RetileRow(retile_row) => {
-                        println!("Retiling: Tile/Row: {}, Tile/Col: {}", accum.tile_row, accum.tile_col);
+                        println!(
+                            "Retiling: Tile/Row: {}, Tile/Col: {}",
+                            accum.tile_row, accum.tile_col
+                        );
                         TypelessFunction {
-                            operations: vec![(crate::hwsim::graph::function::Operation::RetileRow(
-                                BaseOp::Variable(0, ValueType::Float)
-                            ), vec![0])],
+                            operations: vec![(
+                                crate::hwsim::graph::function::Operation::RetileRow(
+                                    BaseOp::Variable(0, ValueType::Float),
+                                ),
+                                vec![0],
+                            )],
                             n_inputs: 1,
                             n_outputs: 1,
                         }
-                    },
+                    }
                     _ => {
-                        panic!("Unsupported accum operation: {:?}", accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap());
+                        panic!(
+                            "Unsupported accum operation: {:?}",
+                            accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap()
+                        );
                     }
                 };
                 nodes.push(Box::new(Accum::new(
@@ -252,7 +286,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     output_channel,
                     func,
                     accum.rank as usize,
-                    Scalar::FP32(0.0)
+                    Scalar::FP32(0.0),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Promote(promote)) => {
@@ -265,7 +299,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 nodes.push(Box::new(Promote::new(
                     input_channel,
                     output_channel,
-                    promote.promote_rank as usize
+                    promote.promote_rank as usize,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Bufferize(bufferize)) => {
@@ -278,7 +312,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 nodes.push(Box::new(Bufferize::new(
                     input_channel,
                     output_channel,
-                    bufferize.rank as usize
+                    bufferize.rank as usize,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::RepeatStatic(repeat)) => {
@@ -291,10 +325,10 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 nodes.push(Box::new(RepeatStatic::new(
                     input_channel,
                     repeat.repeat_factor as usize,
-                    output_channel
+                    output_channel,
                 )))
             }
-            Some(step_perf_ir_proto::operation::OpType::OffChipLoad(load)) => {
+            Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoad(load)) => {
                 // Output channel (load produces output)
                 let output_channel = get_or_create_output!(operation.id);
 
@@ -303,7 +337,10 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     ChannelID::new(), // Dummy input (load doesn't have input)
                     vec![output_channel],
                     [load.tile_row as usize, load.tile_col as usize], // TODO: Could be wrong way around.
-                    load.tensor_shape_tiled.iter().map(|&dim| dim as usize).collect::<Vec<_>>(),
+                    load.tensor_shape_tiled
+                        .iter()
+                        .map(|&dim| dim as usize)
+                        .collect::<Vec<_>>(),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::OffChipStore(store)) => {
@@ -313,7 +350,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 // Create an AddressWriter node for OffChipStore
                 nodes.push(Box::new(AddressWriter::new(
                     vec![input_channel],
-                    ChannelID::new() // Dummy output (store doesn't have output)
+                    ChannelID::new(), // Dummy output (store doesn't have output)
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::BinarymapAccum(accum)) => {
@@ -326,20 +363,23 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
 
                 let map_func = match accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap() {
                     step_perf_ir_proto::map_accum_func::MapAccumFn::Matmul(matmul) => {
-                        // fine 
-                    },
+                        // fine
+                    }
                     _ => {
-                        panic!("Unsupported map accum operation: {:?}", accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap());
+                        panic!(
+                            "Unsupported map accum operation: {:?}",
+                            accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap()
+                        );
                     }
                 };
 
                 match accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap() {
                     step_perf_ir_proto::map_accum_func::MapAccumFn::Matmul(matmul) => {
                         println!("Transposed? {:?}", matmul.weight_transposed);
-                    },
+                    }
                     step_perf_ir_proto::map_accum_func::MapAccumFn::DynMatmul(dyn_matmul) => {
                         panic!("DynMatmul not supported in BinarymapAccum yet");
-                    },
+                    }
                 };
 
                 // println!("BinarymapAccum: Matmul weight transposed? {}", accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap());
@@ -348,31 +388,43 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     vec![input_channel1, input_channel2],
                     intermediate_channel,
                     TypelessFunction {
-                        operations: vec![(crate::hwsim::graph::function::Operation::Matmul(
-                            BaseOp::Variable(0, ValueType::Float),
-                            BaseOp::Variable(1, ValueType::Float)
-                        ), vec![])],
+                        operations: vec![(
+                            crate::hwsim::graph::function::Operation::Matmul(
+                                BaseOp::Variable(0, ValueType::Float),
+                                BaseOp::Variable(1, ValueType::Float),
+                            ),
+                            vec![],
+                        )],
                         n_inputs: 2,
                         n_outputs: 1,
-                    }
+                    },
                 )));
 
                 // Create an Accum node for BinarymapAccum
                 let func = TypelessFunction {
-                    operations: vec![(crate::hwsim::graph::function::Operation::Add(
-                        crate::hwsim::graph::function::BaseOp::Variable(0, crate::hwsim::graph::function::ValueType::Float),
-                        crate::hwsim::graph::function::BaseOp::Variable(1, crate::hwsim::graph::function::ValueType::Float)
-                    ), vec![])],
+                    operations: vec![(
+                        crate::hwsim::graph::function::Operation::Add(
+                            crate::hwsim::graph::function::BaseOp::Variable(
+                                0,
+                                crate::hwsim::graph::function::ValueType::Float,
+                            ),
+                            crate::hwsim::graph::function::BaseOp::Variable(
+                                1,
+                                crate::hwsim::graph::function::ValueType::Float,
+                            ),
+                        ),
+                        vec![],
+                    )],
                     n_inputs: 1,
                     n_outputs: 1,
                 };
-                
+
                 nodes.push(Box::new(Accum::new(
                     vec![intermediate_channel],
                     output_channel,
                     func,
                     accum.rank as usize,
-                    Scalar::FP32(0.0)
+                    Scalar::FP32(0.0),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::FlatPartition(partition)) => {
@@ -380,23 +432,25 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 let input_channel = get_or_create_input!(partition.input_id);
                 let sel_channel = get_or_create_input!(partition.control_id);
                 // Output channel
-                let output_channels = (0..partition.num_consumers).map(
-                    |_| {
-                        get_or_create_output!(operation.id)
-                    }
-                ).collect::<Vec<_>>();
+                let output_channels = (0..partition.num_consumers)
+                    .map(|_| get_or_create_output!(operation.id))
+                    .collect::<Vec<_>>();
 
                 // Create a Partition node
                 nodes.push(Box::new(Partition::new(
                     input_channel,
                     sel_channel,
                     output_channels,
-                    partition.partition_rank as usize
+                    partition.partition_rank as usize,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::FlatReassemble(reassemble)) => {
                 // Input channels (use first input from list)
-                let input_channels = reassemble.input_id_list.iter().map(|id| get_or_create_input!(*id)).collect::<Vec<_>>();
+                let input_channels = reassemble
+                    .input_id_list
+                    .iter()
+                    .map(|id| get_or_create_input!(*id))
+                    .collect::<Vec<_>>();
                 let select_channel = get_or_create_input!(reassemble.control_id);
                 let output_channel = get_or_create_output!(operation.id);
 
@@ -405,7 +459,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     input_channels,
                     select_channel,
                     output_channel,
-                    reassemble.reassemble_rank as usize
+                    reassemble.reassemble_rank as usize,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Streamify(streamify)) => {
@@ -415,10 +469,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 let output_channel = get_or_create_output!(operation.id);
 
                 // Create a Streamify node
-                nodes.push(Box::new(Streamify::new(
-                    input_channel,
-                    output_channel
-                )))
+                nodes.push(Box::new(Streamify::new(input_channel, output_channel)))
             }
             Some(step_perf_ir_proto::operation::OpType::DynStreamify(dyn_streamify)) => {
                 // Input channel
@@ -427,10 +478,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 let output_channel = get_or_create_output!(operation.id);
 
                 // Create a Streamify node
-                nodes.push(Box::new(Streamify::new(
-                    input_channel,
-                    output_channel
-                )))
+                nodes.push(Box::new(Streamify::new(input_channel, output_channel)))
             }
             Some(step_perf_ir_proto::operation::OpType::PrinterContext(printer)) => {
                 // Input channel
@@ -438,37 +486,55 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
 
                 // Create a simple Map node for PrinterContext (just pass through)
                 let func = TypelessFunction {
-                    operations: vec![(crate::hwsim::graph::function::Operation::Add(
-                        crate::hwsim::graph::function::BaseOp::Variable(0, crate::hwsim::graph::function::ValueType::Float),
-                        crate::hwsim::graph::function::BaseOp::Variable(0, crate::hwsim::graph::function::ValueType::Float)
-                    ), vec![])],
+                    operations: vec![(
+                        crate::hwsim::graph::function::Operation::Add(
+                            crate::hwsim::graph::function::BaseOp::Variable(
+                                0,
+                                crate::hwsim::graph::function::ValueType::Float,
+                            ),
+                            crate::hwsim::graph::function::BaseOp::Variable(
+                                0,
+                                crate::hwsim::graph::function::ValueType::Float,
+                            ),
+                        ),
+                        vec![],
+                    )],
                     n_inputs: 1,
                     n_outputs: 1,
                 };
-                // TODO: tf? 
+                // TODO: tf?
                 nodes.push(Box::new(Map::new(
                     vec![input_channel],
                     ChannelID::new(), // Dummy output
-                    func
+                    func,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::ConsumerContext(consumer)) => {
                 let input_channel = get_or_create_input!(consumer.input_id);
-            
+
                 // Create a simple Map node for ConsumerContext (just pass through)
                 let func = TypelessFunction {
-                    operations: vec![(crate::hwsim::graph::function::Operation::Add(
-                        crate::hwsim::graph::function::BaseOp::Variable(0, crate::hwsim::graph::function::ValueType::Float),
-                        crate::hwsim::graph::function::BaseOp::Variable(0, crate::hwsim::graph::function::ValueType::Float)
-                    ), vec![])],
+                    operations: vec![(
+                        crate::hwsim::graph::function::Operation::Add(
+                            crate::hwsim::graph::function::BaseOp::Variable(
+                                0,
+                                crate::hwsim::graph::function::ValueType::Float,
+                            ),
+                            crate::hwsim::graph::function::BaseOp::Variable(
+                                0,
+                                crate::hwsim::graph::function::ValueType::Float,
+                            ),
+                        ),
+                        vec![],
+                    )],
                     n_inputs: 1,
                     n_outputs: 1,
                 };
-                
+
                 nodes.push(Box::new(Map::new(
                     vec![input_channel],
                     ChannelID::new(), // Dummy output
-                    func
+                    func,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::SelectGen(select_gen)) => {
@@ -477,12 +543,9 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 let output_channel = get_or_create_output!(operation.id);
 
                 // Create a SelectGen node
-                nodes.push(Box::new(SelectGen::new(
-                    ChannelID::new(),
-                    output_channel
-                )))
+                nodes.push(Box::new(SelectGen::new(ChannelID::new(), output_channel)))
             }
-            Some(step_perf_ir_proto::operation::OpType::DynOffChipLoad(dyn_load)) => {
+            Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoadRef(dyn_load)) => {
                 // Output channel
                 let input_channel = get_or_create_input!(dyn_load.ref_id);
                 let output_channel = get_or_create_output!(operation.id);
@@ -490,7 +553,6 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 // dyn_load.stride;
                 // dyn_load.tensor_shape_tiled;
                 // dyn_load.par_dispatch; // TODO: How many parallel requests between memory & hbm are allowed (probably can disregard this for now)
-                
 
                 // Create an AddressReader node for DynOffChipLoad
                 nodes.push(Box::new(DynOffChipLoad::new_with_tile_size(
@@ -498,8 +560,12 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     output_channel,
                     next_id(),
                     [dyn_load.tile_row as usize, dyn_load.tile_col as usize],
-                    dyn_load.tensor_shape_tiled.iter().map(|&dim| dim as usize).collect::<Vec<_>>(),
-                    0
+                    dyn_load
+                        .tensor_shape_tiled
+                        .iter()
+                        .map(|&dim| dim as usize)
+                        .collect::<Vec<_>>(),
+                    0,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile_streamify)) => {
@@ -513,7 +579,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     input_channel,
                     output_channel,
                     retile_streamify.split_row,
-                    retile_streamify.filter_mask
+                    retile_streamify.filter_mask,
                 )))
             }
             _ => {
@@ -521,7 +587,7 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
             }
         }
     }
-    
+
     nodes
 }
 
@@ -529,10 +595,17 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
 mod test {
     use std::fs;
 
-    use crate::hwsim::passes::{broadcast_to_tree::BroadcastToTreePass, contract_experts::ContractExperts, convert_to_static_bluespec_pass::{self, ConvertToStaticBluespecPass}, determine_tile_size::DetermineTileSize, downtiler::Downtiler, push_transpose::PushTranspose};
+    use crate::hwsim::passes::{
+        broadcast_to_tree::BroadcastToTreePass,
+        contract_experts::ContractExperts,
+        convert_to_static_bluespec_pass::{self, ConvertToStaticBluespecPass},
+        determine_tile_size::DetermineTileSize,
+        downtiler::Downtiler,
+        push_transpose::PushTranspose,
+    };
 
     use super::*;
-    
+
     #[test]
     fn parse_and_compile_qwen_d128_i48_b64_tileN64_tileF24() {
         let file_name = "qwen_d128_i48_b64_tileN64_tileF24.pb";
@@ -551,7 +624,11 @@ mod test {
         // Read the protobuf file
         let file_contents = match fs::read(file_name) {
             Ok(contents) => {
-                println!("✓ Successfully read {} ({} bytes)", file_name, contents.len());
+                println!(
+                    "✓ Successfully read {} ({} bytes)",
+                    file_name,
+                    contents.len()
+                );
                 contents
             }
             Err(e) => {
@@ -575,7 +652,7 @@ mod test {
         };
 
         // Parse to nodes graph
-        let mut nodes= parse_to_nodes_graph(&program_graph);
+        let mut nodes = parse_to_nodes_graph(&program_graph);
         println!("✓ Successfully parsed to {} nodes", nodes.len());
 
         {
@@ -584,8 +661,14 @@ mod test {
             dot_gen.generate_dot_graph(&nodes, None);
             let dot_content = dot_gen.to_string();
             match fs::write(format!("{}_original.dot", file_name), dot_content) {
-                Ok(_) => println!("✓ Successfully wrote {}.dot (before shape annotation)", file_name),
-                Err(e) => eprintln!("✗ Failed to write {}.dot (before shape annotation): {}", file_name, e),
+                Ok(_) => println!(
+                    "✓ Successfully wrote {}.dot (before shape annotation)",
+                    file_name
+                ),
+                Err(e) => eprintln!(
+                    "✗ Failed to write {}.dot (before shape annotation): {}",
+                    file_name, e
+                ),
             }
         }
 
@@ -603,20 +686,28 @@ mod test {
         }
 
         let determine_tile_size = DetermineTileSize::determine_tile_size(&mut nodes);
-        println!("✓ Successfully determined tile size: {:?}", determine_tile_size);
-        
+        println!(
+            "✓ Successfully determined tile size: {:?}",
+            determine_tile_size
+        );
+
         {
             use crate::hwsim::dot::graph_dot::DotGenerator;
             let mut dot_gen = DotGenerator::new(false);
             dot_gen.generate_dot_graph(&nodes, None);
             let dot_content = dot_gen.to_string();
             match fs::write(format!("{}_after_tile_size.dot", file_name), dot_content) {
-                Ok(_) => println!("✓ Successfully wrote {}_after_tile_size.dot (after shape annotation)", file_name),
-                Err(e) => eprintln!("✗ Failed to write {}_after_tile_size.dot (after shape annotation): {}", file_name, e),
+                Ok(_) => println!(
+                    "✓ Successfully wrote {}_after_tile_size.dot (after shape annotation)",
+                    file_name
+                ),
+                Err(e) => eprintln!(
+                    "✗ Failed to write {}_after_tile_size.dot (after shape annotation): {}",
+                    file_name, e
+                ),
             }
         }
 
-        
         // // Transform into hardware tile size
         let hardware_tile_size = 8;
         let nodes = Downtiler::downtile(nodes, hardware_tile_size);
@@ -628,13 +719,13 @@ mod test {
         // for (i, node) in nodes.iter().enumerate().take(5) {
         //     println!("  Node {}: {:?}", i, node);
         // }
-        
+
         // Generate dot graph
         use crate::hwsim::dot::graph_dot::DotGenerator;
         let mut dot_gen = DotGenerator::new(false);
         dot_gen.generate_dot_graph(&nodes, None);
         let dot_content = dot_gen.to_string();
-        
+
         // Write dot file
         match fs::write(format!("{}.dot", file_name), dot_content) {
             Ok(_) => println!("✓ Successfully wrote {}.dot", file_name),
@@ -651,19 +742,28 @@ mod test {
             let mut dot_gen = DotGenerator::new(false);
             dot_gen.generate_dot_graph(&nodes, None);
             let dot_content = dot_gen.to_string();
-            match fs::write(format!("{}_after_contract_experts.dot", file_name), dot_content) {
-                Ok(_) => println!("✓ Successfully wrote {}_after_contract_experts.dot", file_name),
-                Err(e) => eprintln!("✗ Failed to write {}_after_contract_experts.dot: {}", file_name, e),
+            match fs::write(
+                format!("{}_after_contract_experts.dot", file_name),
+                dot_content,
+            ) {
+                Ok(_) => println!(
+                    "✓ Successfully wrote {}_after_contract_experts.dot",
+                    file_name
+                ),
+                Err(e) => eprintln!(
+                    "✗ Failed to write {}_after_contract_experts.dot: {}",
+                    file_name, e
+                ),
             }
         }
 
-
         // Emit for static bluespec
-        let mut bluespec_pass = ConvertToStaticBluespecPass::new(hardware_tile_size, file_name.replace(".pb", "").to_string() + "/");
+        let mut bluespec_pass = ConvertToStaticBluespecPass::new(
+            hardware_tile_size,
+            file_name.replace(".pb", "").to_string() + "/",
+        );
         bluespec_pass.convert_to_bluespec(&nodes);
-        
-        
+
         println!("✅ Parser test completed successfully!");
     }
-
-} 
+}
