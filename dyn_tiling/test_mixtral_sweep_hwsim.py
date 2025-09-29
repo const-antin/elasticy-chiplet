@@ -248,7 +248,7 @@ def test_gemm_revet_sweep():
                 expert_indices,
                 model_config,
                 "full",
-                False,
+                True,
                 mock_bf16,
                 # logging=f"expert_par_gemm_n{tile_N}_f{tile_F}",
             )

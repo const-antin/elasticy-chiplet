@@ -41,14 +41,14 @@ def simulate(
     duration_ms = 0
     duration_s = 0
 
-    # result, cycles, duration_ms, duration_s = (
-    #     step_perf.run_graph(  # pylint: disable=no-member
-    #         protobuf_file, logging, hbm_config, sim_config, db_name
-    #     )
-    # )
-    # print(f"Result: {result}")
-    # print(f"Cycles: {cycles}")
-    # print(f"Duration: {duration_ms} ms, {duration_s} s")
+    result, cycles, duration_ms, duration_s = (
+        step_perf.run_graph(  # pylint: disable=no-member
+            protobuf_file, logging, hbm_config, sim_config, db_name
+        )
+    )
+    print(f"Result: {result}")
+    print(f"Cycles: {cycles}")
+    print(f"Duration: {duration_ms} ms, {duration_s} s")
 
     return cycles, duration_ms, duration_s
 
