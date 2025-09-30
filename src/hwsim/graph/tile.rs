@@ -1,0 +1,83 @@
+use crate::proto_driver::proto_headers::step_perf_ir_proto;
+use crate::proto_driver::proto_headers::step_perf_ir_proto::data_type::Type;
+use crate::proto_driver::proto_headers::step_perf_ir_proto::DataType;
+use symbolica::{atom::Atom, parse};
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum SymTileDim {
+    Dynamic(Atom),
+    Static(usize),
+}
+
+impl std::fmt::Display for SymTileDim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SymTileDim::Dynamic(atom) => write!(f, "{}", atom),
+            SymTileDim::Static(val) => write!(f, "{}", val),
+        }
+    }
+}
+
+impl std::hash::Hash for SymTileDim {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            SymTileDim::Dynamic(atom) => {
+                // Use string representation for hashing
+                atom.to_string().hash(state);
+            }
+            SymTileDim::Static(val) => val.hash(state),
+        }
+    }
+}
+
+pub fn to_symbolic(datatype_pb: &Option<DataType>) -> [SymTileDim; 2] {
+    match datatype_pb.clone().unwrap().r#type.clone().unwrap() {
+        Type::F32(f32_tile) => {
+            let symbolic_row_size = match f32_tile.row_size.clone().unwrap() {
+                step_perf_ir_proto::f32::RowSize::RowStatic(row_size) => {
+                    SymTileDim::Static(row_size as usize)
+                }
+                step_perf_ir_proto::f32::RowSize::RowDynamic(row_size) => {
+                    SymTileDim::Dynamic(parse!(&row_size))
+                }
+            };
+            let symbolic_col_size = match f32_tile.col_size.clone().unwrap() {
+                step_perf_ir_proto::f32::ColSize::ColStatic(col_size) => {
+                    SymTileDim::Static(col_size as usize)
+                }
+                step_perf_ir_proto::f32::ColSize::ColDynamic(col_size) => {
+                    SymTileDim::Dynamic(parse!(&col_size))
+                }
+            };
+            [symbolic_row_size, symbolic_col_size]
+        }
+        Type::Bool(bool_tile) => {
+            let symbolic_row_size = match bool_tile.row_size.clone().unwrap() {
+                step_perf_ir_proto::bool::RowSize::RowStatic(row_size) => {
+                    SymTileDim::Static(row_size as usize)
+                }
+                step_perf_ir_proto::bool::RowSize::RowDynamic(row_size) => {
+                    SymTileDim::Dynamic(parse!(&row_size))
+                }
+            };
+            let symbolic_col_size = match bool_tile.col_size.clone().unwrap() {
+                step_perf_ir_proto::bool::ColSize::ColStatic(col_size) => {
+                    SymTileDim::Static(col_size as usize)
+                }
+                step_perf_ir_proto::bool::ColSize::ColDynamic(col_size) => {
+                    SymTileDim::Dynamic(parse!(&col_size))
+                }
+            };
+            [symbolic_row_size, symbolic_col_size]
+        }
+        Type::MultiHot(multi_hot) => [
+            SymTileDim::Static(1),
+            SymTileDim::Static(multi_hot.width as usize),
+        ],
+        Type::Index(index) => [
+            SymTileDim::Static(1),
+            SymTileDim::Static(index.width as usize),
+        ],
+        _ => panic!("Unsupported data type: {:?}", datatype_pb),
+    }
+}

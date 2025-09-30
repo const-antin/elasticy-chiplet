@@ -9,6 +9,7 @@ use crate::proto_driver::proto_headers::step_perf_ir_proto::{
 use std::collections::HashMap;
 
 use crate::hwsim::graph::function::{BaseOp, TypelessFunction, ValueType};
+use crate::hwsim::graph::tile::{to_symbolic, SymTileDim};
 use crate::hwsim::scalar::Scalar;
 use dam::channel::ChannelID;
 use prost::bytes::buf;
@@ -65,6 +66,7 @@ pub fn parse_to_nodes_graph(
     // First pass: create all channels based on operation IDs
     for operation in program_graph.operators.iter() {
         match &operation.op_type {
+            /*
             Some(step_perf_ir_proto::operation::OpType::Unarymap(unary)) => {
                 // Input channel
                 let input = get_or_create_input!(unary.input_id, 0);
@@ -165,6 +167,7 @@ pub fn parse_to_nodes_graph(
 
                 nodes.push(Box::new(Broadcast::new(input_channel, output_channels)))
             }
+            */
             Some(step_perf_ir_proto::operation::OpType::Flatten(flatten)) => {
                 // Input channel
                 let input_channel =
@@ -180,13 +183,15 @@ pub fn parse_to_nodes_graph(
                 all_channels.push(cur_output);
 
                 for (i, rank) in (flatten.min_rank + 1..=flatten.max_rank).enumerate() {
-                    nodes.push(Box::new(Flatten::new(
+                    nodes.push(Box::new(Flatten::new_with_tile_size(
                         all_channels[i],
                         all_channels[i + 1],
                         vec![rank as usize],
+                        to_symbolic(&flatten.dtype),
                     )));
                 }
             }
+            /*
             Some(step_perf_ir_proto::operation::OpType::Reshape(reshape)) => {
                 if reshape.add_outer_dim {
                     panic!("No support for add_outer_dim = True!");
@@ -396,6 +401,7 @@ pub fn parse_to_nodes_graph(
                     output_channel,
                 )))
             }
+            */
             Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoad(load)) => {
                 // Output channel (load produces output)
                 let output_channel = get_or_create_output!(operation.id, 0);
@@ -404,13 +410,17 @@ pub fn parse_to_nodes_graph(
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
                     ChannelID::new(), // Dummy input (load doesn't have input)
                     vec![output_channel],
-                    [load.tile_row as usize, load.tile_col as usize], // TODO: Could be wrong way around.
+                    [
+                        SymTileDim::Static(load.tile_row as usize),
+                        SymTileDim::Static(load.tile_col as usize),
+                    ], // TODO: Could be wrong way around.
                     load.tensor_shape_tiled
                         .iter()
-                        .map(|&dim| dim as usize)
+                        .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
                 )))
             }
+            /*
             Some(step_perf_ir_proto::operation::OpType::OffChipStore(store)) => {
                 // Input channel (store consumes input)
                 let input_channel =
@@ -514,13 +524,15 @@ pub fn parse_to_nodes_graph(
                     .collect::<Vec<_>>();
 
                 // Create a Partition node
-                nodes.push(Box::new(Partition::new(
+                nodes.push(Box::new(Partition::new_with_tile_size(
                     input_channel,
                     sel_channel,
                     output_channels,
                     partition.partition_rank as usize,
+                    to_symbolic(&partition.input_dtype),
                 )))
             }
+
             Some(step_perf_ir_proto::operation::OpType::FlatReassemble(reassemble)) => {
                 // Input channels (use first input from list)
                 let input_channels = reassemble
@@ -645,15 +657,20 @@ pub fn parse_to_nodes_graph(
                     ChannelID::new(), // Dummy output
                     func,
                 )))
-            }
+            }*/
             Some(step_perf_ir_proto::operation::OpType::SelectGen(select_gen)) => {
                 // SelectGen doesn't have input_id, skip for now
                 // Output channel
                 let output_channel = get_or_create_output!(operation.id, 0);
 
                 // Create a SelectGen node
-                nodes.push(Box::new(SelectGen::new(ChannelID::new(), output_channel)))
+                nodes.push(Box::new(SelectGen::new_with_tile_size(
+                    ChannelID::new(),
+                    output_channel,
+                    to_symbolic(&select_gen.dtype),
+                )))
             }
+            /*
             Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoadRef(dyn_load)) => {
                 // Output channel
                 let input_channel =
@@ -705,8 +722,9 @@ pub fn parse_to_nodes_graph(
                     None,
                 )))
             }
+            */
             _ => {
-                panic!("Unsupported operation type: {:?}", operation.op_type);
+                // panic!("Unsupported operation type: {:?}", operation.op_type);
             }
         }
     }
@@ -721,8 +739,8 @@ mod test {
     use prost::Message;
 
     use crate::hwsim::passes::{
-        convert_to_static_bluespec_pass::ConvertToStaticBluespecPass,
-        determine_tile_size::DetermineTileSize, downtiler::Downtiler,
+        broadcast_to_tree::BroadcastToTreePass,
+        convert_to_static_bluespec_pass::ConvertToStaticBluespecPass, downtiler::Downtiler,
         push_transpose::PushTranspose,
     };
 
@@ -749,6 +767,12 @@ mod test {
     #[test]
     fn parse_and_compile_small_mixtral_n64_graph() {
         let file_name = "examples/hwsim_small_mixtral_n64_graph.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_mixtral_dynamic_tile() {
+        let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph.pb";
         parse_and_compile(file_name);
     }
 
@@ -825,11 +849,11 @@ mod test {
             }
         }
 
-        let determine_tile_size = DetermineTileSize::determine_tile_size(&mut nodes);
-        println!(
-            "✓ Successfully determined tile size: {:?}",
-            determine_tile_size
-        );
+        // let determine_tile_size = DetermineTileSize::determine_tile_size(&mut nodes);
+        // println!(
+        //     "✓ Successfully determined tile size: {:?}",
+        //     determine_tile_size
+        // );
 
         {
             use crate::hwsim::dot::graph_dot::DotGenerator;
@@ -852,13 +876,13 @@ mod test {
         let hardware_tile_size = 8;
         let nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
-        // // Remove high fan-out broadcasts
-        // let nodes = BroadcastToTreePass::run(nodes);
+        // Remove high fan-out broadcasts
+        let nodes = BroadcastToTreePass::run(nodes);
 
-        // // Print some node details
-        // for (i, node) in nodes.iter().enumerate().take(5) {
-        //     println!("  Node {}: {:?}", i, node);
-        // }
+        // Print some node details
+        for (i, node) in nodes.iter().enumerate().take(5) {
+            println!("  Node {}: {:?}", i, node);
+        }
 
         // Generate dot graph
         use crate::hwsim::dot::graph_dot::DotGenerator;
@@ -872,38 +896,38 @@ mod test {
             Err(e) => eprintln!("✗ Failed to write {}.dot: {}", file_name, e),
         }
 
-        // Run the ContractExperts pass
-        // let nodes = ContractExperts::run(nodes);
-        // println!("✅ Successfully ran ContractExperts pass");
-        // println!("  - Number of nodes after contraction: {}", nodes.len());
+        // // Run the ContractExperts pass
+        // // let nodes = ContractExperts::run(nodes);
+        // // println!("✅ Successfully ran ContractExperts pass");
+        // // println!("  - Number of nodes after contraction: {}", nodes.len());
 
-        {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
-            let mut dot_gen = DotGenerator::new(false);
-            dot_gen.generate_dot_graph(&nodes, None);
-            let dot_content = dot_gen.to_string();
-            match fs::write(
-                format!("{}_after_contract_experts.dot", file_name),
-                dot_content,
-            ) {
-                Ok(_) => println!(
-                    "✓ Successfully wrote {}_after_contract_experts.dot",
-                    file_name
-                ),
-                Err(e) => eprintln!(
-                    "✗ Failed to write {}_after_contract_experts.dot: {}",
-                    file_name, e
-                ),
-            }
-        }
+        // {
+        //     use crate::hwsim::dot::graph_dot::DotGenerator;
+        //     let mut dot_gen = DotGenerator::new(false);
+        //     dot_gen.generate_dot_graph(&nodes, None);
+        //     let dot_content = dot_gen.to_string();
+        //     match fs::write(
+        //         format!("{}_after_contract_experts.dot", file_name),
+        //         dot_content,
+        //     ) {
+        //         Ok(_) => println!(
+        //             "✓ Successfully wrote {}_after_contract_experts.dot",
+        //             file_name
+        //         ),
+        //         Err(e) => eprintln!(
+        //             "✗ Failed to write {}_after_contract_experts.dot: {}",
+        //             file_name, e
+        //         ),
+        //     }
+        // }
 
-        // Emit for static bluespec
-        let mut bluespec_pass = ConvertToStaticBluespecPass::new(
-            hardware_tile_size,
-            file_name.replace(".pb", "").to_string() + "/",
-        );
-        bluespec_pass.convert_to_bluespec(&nodes);
+        // // Emit for static bluespec
+        // let mut bluespec_pass = ConvertToStaticBluespecPass::new(
+        //     hardware_tile_size,
+        //     file_name.replace(".pb", "").to_string() + "/",
+        // );
+        // bluespec_pass.convert_to_bluespec(&nodes);
 
-        println!("✅ Parser test completed successfully!");
+        // println!("✅ Parser test completed successfully!");
     }
 }

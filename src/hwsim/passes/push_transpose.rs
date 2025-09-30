@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
 
+use crate::hwsim::graph::tile::SymTileDim;
 use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::Node};
-
 pub struct PushTranspose<'a> {
     channels_to_transpose: HashMap<ChannelID, usize>,
     input_to_node: HashMap<ChannelID, &'a Box<dyn Node>>,
@@ -13,7 +13,12 @@ pub struct PushTranspose<'a> {
 
 impl<'a> PushTranspose<'a> {
     pub fn push_transpose(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
-        let mut push_transpose = PushTranspose { channels_to_transpose: HashMap::new(), input_to_node: HashMap::new(), output_to_node: HashMap::new(), cur_transpose_id: 0 };
+        let mut push_transpose = PushTranspose {
+            channels_to_transpose: HashMap::new(),
+            input_to_node: HashMap::new(),
+            output_to_node: HashMap::new(),
+            cur_transpose_id: 0,
+        };
 
         for node in nodes.iter() {
             for input in node.get_inputs().iter() {
@@ -26,19 +31,37 @@ impl<'a> PushTranspose<'a> {
 
         let mut q = std::collections::VecDeque::new();
         for node in nodes.iter() {
-            if let Some(map_node) = node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Map>() {
+            if let Some(map_node) = node
+                .as_any()
+                .downcast_ref::<crate::hwsim::graph::nodes::Map>()
+            {
                 if let Some(op) = map_node.func.operations.first() {
                     if let Operation::Matmul(_, _) = op.0 {
                         let input_to_transpose = node.get_inputs()[1];
                         let id = push_transpose.next_transpose_id();
-                        push_transpose.channels_to_transpose.insert(input_to_transpose, id);
-                        q.push_back(*push_transpose.output_to_node.get(&input_to_transpose).unwrap_or_else(|| panic!("Output not associated with any node: {:?}", input_to_transpose)));
+                        push_transpose
+                            .channels_to_transpose
+                            .insert(input_to_transpose, id);
+                        q.push_back(
+                            *push_transpose
+                                .output_to_node
+                                .get(&input_to_transpose)
+                                .unwrap_or_else(|| {
+                                    panic!(
+                                        "Output not associated with any node: {:?}",
+                                        input_to_transpose
+                                    )
+                                }),
+                        );
                     }
                 }
             }
         }
 
-        println!("Nodes that need to be replaced with their transposed version: {:?}", q);
+        println!(
+            "Nodes that need to be replaced with their transposed version: {:?}",
+            q
+        );
 
         // Fix-Point: Let changes propagate through the graph.
         while let Some(node) = q.pop_front() {
@@ -47,7 +70,9 @@ impl<'a> PushTranspose<'a> {
                 if *changed {
                     println!("Node {:?} pushed a change up the graph", node);
                     for input in node.get_inputs().iter() {
-                        q.push_back(*push_transpose.output_to_node.get(input).unwrap_or_else(|| panic!("Output not associated with any node: {:?}", input)));
+                        q.push_back(*push_transpose.output_to_node.get(input).unwrap_or_else(
+                            || panic!("Output not associated with any node: {:?}", input),
+                        ));
                     }
                 } else {
                     println!("Node {:?} did not push a change up the graph", node);
@@ -57,39 +82,63 @@ impl<'a> PushTranspose<'a> {
 
         let mut channels_to_transpose = push_transpose.channels_to_transpose;
         let mut transposed_ids = HashSet::new();
-        let transposed_nodes = nodes.into_iter().map(|mut node| {
-            let output = node.get_outputs()[0];
+        let transposed_nodes = nodes
+            .into_iter()
+            .map(|mut node| {
+                let output = node.get_outputs()[0];
 
-            // Remove all matmul nodes with their transposed counterpart.
-            if let Some(node) = node.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::Map>() {
-                if let Some(op) = node.func.operations.first() {
-                    if let Operation::Matmul(a, b) = &op.0 {
-                        node.func.operations[0].0 = Operation::MatmulT(a.clone(), b.clone());
+                // Remove all matmul nodes with their transposed counterpart.
+                if let Some(node) = node
+                    .as_any_mut()
+                    .downcast_mut::<crate::hwsim::graph::nodes::Map>()
+                {
+                    if let Some(op) = node.func.operations.first() {
+                        if let Operation::Matmul(a, b) = &op.0 {
+                            node.func.operations[0].0 = Operation::MatmulT(a.clone(), b.clone());
+                        }
                     }
                 }
-            }
 
-            // Set all inputs that fed into matmul nodes to be transposed.
-            if channels_to_transpose.contains_key(&output) {
-                if let Some(node) = node.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::DynOffChipLoad>() {
-                    node.transposed_read = true;
-                    node.tile_size = Some([node.tile_size.unwrap()[1], node.tile_size.unwrap()[0]]);
-                    transposed_ids.insert(channels_to_transpose.get(&output).unwrap_or_else(|| panic!("Internal error.")).clone());
-                    println!("New node: {:?}", node);
-                    Box::new(node.clone())
-                } else if let Some(node) = node.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::AddressReader>() {
-                    node.transposed_read = true;
-                    node.tile_size = Some([node.tile_size.unwrap()[1], node.tile_size.unwrap()[0]]);
-                    transposed_ids.insert(channels_to_transpose.get(&output).unwrap_or_else(|| panic!("Internal error.")).clone());
-                    println!("New node: {:?}", node);
-                    Box::new(node.clone())
+                // Set all inputs that fed into matmul nodes to be transposed.
+                if channels_to_transpose.contains_key(&output) {
+                    if let Some(node) = node
+                        .as_any_mut()
+                        .downcast_mut::<crate::hwsim::graph::nodes::DynOffChipLoad>()
+                    {
+                        node.transposed_read = true;
+                        let tile_size = node.tile_size.clone().unwrap();
+                        node.tile_size = Some([tile_size[1].clone(), tile_size[0].clone()]);
+                        transposed_ids.insert(
+                            channels_to_transpose
+                                .get(&output)
+                                .unwrap_or_else(|| panic!("Internal error."))
+                                .clone(),
+                        );
+                        println!("New node: {:?}", node);
+                        Box::new(node.clone())
+                    } else if let Some(node) =
+                        node.as_any_mut()
+                            .downcast_mut::<crate::hwsim::graph::nodes::AddressReader>()
+                    {
+                        node.transposed_read = true;
+                        let tile_size = node.tile_size.clone().unwrap();
+                        node.tile_size = Some([tile_size[1].clone(), tile_size[0].clone()]);
+                        transposed_ids.insert(
+                            channels_to_transpose
+                                .get(&output)
+                                .unwrap_or_else(|| panic!("Internal error."))
+                                .clone(),
+                        );
+                        println!("New node: {:?}", node);
+                        Box::new(node.clone())
+                    } else {
+                        node
+                    }
                 } else {
                     node
                 }
-            } else {
-                node
-            }
-        }).collect::<Vec<_>>();
+            })
+            .collect::<Vec<_>>();
 
         for (channel, id) in channels_to_transpose.iter() {
             if !transposed_ids.contains(id) {
@@ -110,18 +159,31 @@ macro_rules! propagate_up {
     ($self:ident, $input:expr, $output:expr) => {
         if $self.channels_to_transpose.contains_key(&$output) {
             if $self.channels_to_transpose.contains_key(&$input) {
-                println!("No transpose needed for {:?} -> {:?}. Input already has a transpose.", $input, $output);
+                println!(
+                    "No transpose needed for {:?} -> {:?}. Input already has a transpose.",
+                    $input, $output
+                );
                 false
             } else {
                 println!("Pushing transpose for {:?} -> {:?}", $input, $output);
-                $self.channels_to_transpose.insert($input, $self.channels_to_transpose.get(&$output).unwrap_or_else(|| panic!("Internal error.")).clone());
+                $self.channels_to_transpose.insert(
+                    $input,
+                    $self
+                        .channels_to_transpose
+                        .get(&$output)
+                        .unwrap_or_else(|| panic!("Internal error."))
+                        .clone(),
+                );
                 true
             }
         } else {
-            println!("No transpose needed for {:?} -> {:?}. Output does not have a transpose.", $input, $output);
+            println!(
+                "No transpose needed for {:?} -> {:?}. Output does not have a transpose.",
+                $input, $output
+            );
             false
         }
-    }
+    };
 }
 
 impl<'a> NodeVisitor for PushTranspose<'a> {
@@ -133,89 +195,176 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         Box::new(propagate_up!(self, node.inputs[0], node.output))
     }
 
-    fn visit_accum_big_tile(&mut self, node: &crate::hwsim::graph::nodes::AccumBigTile) -> Box<dyn std::any::Any> {
+    fn visit_accum_big_tile(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::AccumBigTile,
+    ) -> Box<dyn std::any::Any> {
         Box::new(propagate_up!(self, node.input_in, node.sum))
     }
 
-    fn visit_address_reader(&mut self, node: &crate::hwsim::graph::nodes::AddressReader) -> Box<dyn std::any::Any> {
-        println!("Address reader {:?} will have to read in a tranposed way.", node);
+    fn visit_address_reader(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::AddressReader,
+    ) -> Box<dyn std::any::Any> {
+        println!(
+            "Address reader {:?} will have to read in a tranposed way.",
+            node
+        );
         Box::new(false)
     }
 
-    fn visit_address_writer(&mut self, node: &crate::hwsim::graph::nodes::AddressWriter) -> Box<dyn std::any::Any> {
+    fn visit_address_writer(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::AddressWriter,
+    ) -> Box<dyn std::any::Any> {
         panic!("Write to address is not supported.")
     }
 
-    fn visit_broadcast(&mut self, node: &crate::hwsim::graph::nodes::Broadcast) -> Box<dyn std::any::Any> {
-        Box::new(node.outputs.iter().map(|output| {
-            propagate_up!(self, node.input, *output)
-        }).collect::<Vec<_>>().into_iter().any(|changed| changed))
+    fn visit_broadcast(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Broadcast,
+    ) -> Box<dyn std::any::Any> {
+        Box::new(
+            node.outputs
+                .iter()
+                .map(|output| propagate_up!(self, node.input, *output))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .any(|changed| changed),
+        )
     }
 
-    fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) -> Box<dyn std::any::Any> {
-        Box::new(node.data_inputs.iter().zip(node.data_outputs.iter()).map(|(input, output)| {
-            propagate_up!(self, *input, *output)
-        }).collect::<Vec<_>>().into_iter().any(|changed| changed))
+    fn visit_bufferize(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Bufferize,
+    ) -> Box<dyn std::any::Any> {
+        Box::new(
+            node.data_inputs
+                .iter()
+                .zip(node.data_outputs.iter())
+                .map(|(input, output)| propagate_up!(self, *input, *output))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .any(|changed| changed),
+        )
     }
 
-    fn visit_concatenate(&mut self, node: &crate::hwsim::graph::nodes::Concatenate) -> Box<dyn std::any::Any> {
-        Box::new(node.inputs.iter().map(|input| {
-            propagate_up!(self, *input, node.output)
-        }).collect::<Vec<_>>().into_iter().any(|changed| changed))
+    fn visit_concatenate(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Concatenate,
+    ) -> Box<dyn std::any::Any> {
+        Box::new(
+            node.inputs
+                .iter()
+                .map(|input| propagate_up!(self, *input, node.output))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .any(|changed| changed),
+        )
     }
 
-    fn visit_dyn_off_chip_load(&mut self, node: &crate::hwsim::graph::nodes::DynOffChipLoad) -> Box<dyn std::any::Any> {
-        println!("Dyn off chip load {:?} will have to read in a tranposed way.", node);
+    fn visit_dyn_off_chip_load(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::DynOffChipLoad,
+    ) -> Box<dyn std::any::Any> {
+        println!(
+            "Dyn off chip load {:?} will have to read in a tranposed way.",
+            node
+        );
         return Box::new(false);
     }
 
-    fn visit_enumerate(&mut self, node: &crate::hwsim::graph::nodes::Enumerate) -> Box<dyn std::any::Any> {
-        Box::new(propagate_up!(self, node.inputs[0], node.outputs[0]) || propagate_up!(self, node.inputs[0], node.outputs[1]))
+    fn visit_enumerate(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Enumerate,
+    ) -> Box<dyn std::any::Any> {
+        Box::new(
+            propagate_up!(self, node.inputs[0], node.outputs[0])
+                || propagate_up!(self, node.inputs[0], node.outputs[1]),
+        )
     }
 
-    fn visit_filter(&mut self, node: &crate::hwsim::graph::nodes::Filter) -> Box<dyn std::any::Any> {
-        Box::new(node.inputs.iter().map(|input| {
-            propagate_up!(self, *input, node.output)
-        }).collect::<Vec<_>>().into_iter().any(|changed| changed))
+    fn visit_filter(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Filter,
+    ) -> Box<dyn std::any::Any> {
+        Box::new(
+            node.inputs
+                .iter()
+                .map(|input| propagate_up!(self, *input, node.output))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .any(|changed| changed),
+        )
     }
 
-    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) -> Box<dyn std::any::Any> {
+    fn visit_flatmap(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::FlatMap,
+    ) -> Box<dyn std::any::Any> {
         Box::new(propagate_up!(self, node.fn_rcv, node.out_stream))
     }
 
-    fn visit_flatten(&mut self, node: &crate::hwsim::graph::nodes::Flatten) -> Box<dyn std::any::Any> {
+    fn visit_flatten(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Flatten,
+    ) -> Box<dyn std::any::Any> {
         Box::new(propagate_up!(self, node.input, node.output))
     }
 
-    fn visit_fnblock(&mut self, node: &crate::hwsim::graph::nodes::FnBlock) -> Box<dyn std::any::Any> {
+    fn visit_fnblock(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::FnBlock,
+    ) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
 
-    fn visit_matmul_t(&mut self, node: &crate::hwsim::graph::nodes::MatmulT) -> Box<dyn std::any::Any> {
+    fn visit_matmul_t(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::MatmulT,
+    ) -> Box<dyn std::any::Any> {
         panic!("A transpose was requested from a matmul_t node, which is not supported.")
     }
 
-    fn visit_parallelize(&mut self, node: &crate::hwsim::graph::nodes::Parallelize) -> Box<dyn std::any::Any> {
+    fn visit_parallelize(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Parallelize,
+    ) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
 
-    fn visit_partition(&mut self, node: &crate::hwsim::graph::nodes::Partition) -> Box<dyn std::any::Any> {
+    fn visit_partition(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Partition,
+    ) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
 
-    fn visit_promote(&mut self, node: &crate::hwsim::graph::nodes::Promote) -> Box<dyn std::any::Any> {
+    fn visit_promote(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Promote,
+    ) -> Box<dyn std::any::Any> {
         Box::new(propagate_up!(self, node.input, node.output))
     }
 
-    fn visit_reassemble(&mut self, node: &crate::hwsim::graph::nodes::Reassemble) -> Box<dyn std::any::Any> {
+    fn visit_reassemble(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Reassemble,
+    ) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
 
-    fn visit_reshape(&mut self, node: &crate::hwsim::graph::nodes::Reshape) -> Box<dyn std::any::Any> {
-        Box::new(propagate_up!(self, node.input, node.output))        
+    fn visit_reshape(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::Reshape,
+    ) -> Box<dyn std::any::Any> {
+        Box::new(propagate_up!(self, node.input, node.output))
     }
 
-    fn visit_retile_streamify(&mut self, node: &crate::hwsim::graph::nodes::RetileStreamify) -> Box<dyn std::any::Any> {
+    fn visit_retile_streamify(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::RetileStreamify,
+    ) -> Box<dyn std::any::Any> {
         Box::new(propagate_up!(self, node.input, node.output))
     }
 
