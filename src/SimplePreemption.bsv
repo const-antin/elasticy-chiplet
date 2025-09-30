@@ -6,13 +6,13 @@ import FShow::*;
 import Vector::*;
 
 interface Allocator_IFC;
-    method Action get_allocation(UInt#(32) id);
+    method ActionValue#(UInt#(32)) get_allocation(UInt#(32) id);
 endinterface
 
 typedef 1 NUM_RESOURCES;
 
 module mkAllocator#(
-    Vector#(NUM_RESOURCES, function Action allocate(UInt#(32) id)) allocation_functions
+    Vector#(NUM_RESOURCES, Wire#(UInt#(32))) allocation_functions
 ) (Allocator_IFC);    
     Reg#(Vector#(NUM_RESOURCES, Maybe#(UInt#(32)))) allocation <- mkReg(replicate(tagged Invalid));
 
@@ -24,7 +24,9 @@ module mkAllocator#(
         return z;
     endfunction 
     
-    function findAllocated(x) = findIndex(x, allocation);
+    function findAllocated(Int#(32) x);
+        return findIndex(equal(x), allocation);
+    endfunction 
 
     function is_invalid(x);
         Bool z = False;
@@ -36,34 +38,41 @@ module mkAllocator#(
 
     function findFree(x) = findIndex(is_invalid, allocation);
 
-    function find_to_preempt(x) = 0; // TODO: Find a more sophisticated solution.
+    function UInt#(TLog#(NUM_RESOURCES)) find_to_preempt(x) = tagged Valid 0; // TODO: Find a more sophisticated solution.
 
-    method Action get_allocation(UInt#(32) id);
+    method ActionValue#(UInt#(32)) get_allocation(UInt#(32) id);
         UInt#(32) allocated;
         if (findAllocated(id) matches tagged Valid .x) begin 
-            allocated = x;
-        end else if (allocateFree(id) matches tagged Valid .x) begin 
+            allocated = extend(x);
+            $display("Already allocated: %d to %d", id, x);
+        end else if (findFree(id) matches tagged Valid .x) begin 
+            allocated = extend(x);
+            allocation[x] <= tagged Valid id;
+            $display("Free slot allocated: %d to %d", id, x);
+        end else if (find_to_preempt(id) matches tagged Valid .x) begin 
+            allocation_functions[x] <= id;// (id);
             allocated = x;
             allocation[x] <= tagged Valid id;
-        end else if (findToPreempt(id) matches tagged Valid .x) begin 
-            allocate_functions[x].allocate(id);
-            allocated = x;
-            allocation[x] <= tagged Valid id;
+            $display("Allocation through preemption: %d to %d", id, x);
         end 
+        return allocated;
     endmethod
 endmodule 
 
 module mkAllocatorTest (Empty);
-    function allocate(x) = $display("Allocate ", x);
-    Vector#(NUM_RESOURCES, function Action allocate(Int#(32) id)) allocates <- replicate(allocate);
-
-    let allocator <- mkAllocator(allocates);
+    Wire#(UInt#(32)) allocate <- mkWire;
+    
+    let allocator <- mkAllocator(cons(allocate, nil));
 
     mkAutoFSM (seq 
-        action get_allocation(0); endaction 
-        action get_allocation(1); endaction 
-        action get_allocation(2); endaction 
+        action let x <- allocator.get_allocation(0); endaction 
+        action let x <- allocator.get_allocation(1); endaction 
+        action let x <- allocator.get_allocation(2); endaction 
     endseq);
+
+    rule p_wire;
+        $display("Allocate ", allocate);
+    endrule 
 endmodule
 
 typedef struct {
