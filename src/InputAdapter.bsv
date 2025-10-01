@@ -1,0 +1,176 @@
+import FIFO::*;
+import FIFOF::*;
+import StmtFSM::*;
+import FShow::*;
+import GetPut::*;
+
+typedef UInt#(32) StreamID;
+
+typedef union tagged {
+    UInt#(4) Tag_Data;
+} ChannelMessageBody deriving(Bits, Eq, FShow);
+
+typedef struct {
+    ChannelMessageBody body;
+    UInt#(32) id;
+} ChannelMessage deriving(Bits, Eq, FShow);
+
+typedef union tagged {
+    ChannelMessage Tag_Storing;
+    UInt#(32) Tag_Drained;
+} IntoPreemptMessage deriving (Bits, Eq, FShow);
+
+typedef union tagged {
+    ChannelMessage Tag_Loading;
+    UInt#(32) Tag_Drained;
+} FromPreemptMessage deriving (Bits, Eq, FShow);
+
+interface InputAdapter_IFC;
+    interface Get#(ChannelMessage) get;
+    method Action configure(StreamID sid);
+endinterface
+
+typedef enum {
+    STORE_IDLE,
+    STORE_CONFIGURED,
+    STORE_PREEMPT
+} StoreState deriving(Bits, Eq, FShow);
+
+typedef enum {
+    LOAD_IDLE,
+    LOAD_PREEMPT_REQUEST,
+    LOAD_PREEMPT,
+    LOAD_CONFIGURED
+} LoadState deriving(Bits, Eq, FShow);
+
+module mkInputAdapter#(
+    FIFO#(ChannelMessage) frominterconnect,
+    Put#(StreamID) preempt_request,
+    GetS#(FromPreemptMessage) frompreempt,
+    Put#(IntoPreemptMessage) topreempt
+) (InputAdapter_IFC);
+
+    Reg#(LoadState)  load_state  <- mkReg(LOAD_IDLE);
+    Reg#(StoreState) store_state <- mkReg(STORE_IDLE);
+    
+    Reg#(StreamID) sid <- mkReg(0);
+    Reg#(StreamID) old_sid <- mkReg(0);
+
+    Wire#(ChannelMessage) next <- mkWire;
+    Wire#(Bool) do_deq <- mkWire;
+
+    rule next_from_ic if (load_state == LOAD_CONFIGURED && store_state == STORE_CONFIGURED);
+        next <= frominterconnect.first;
+    endrule
+
+    rule preempt_handle_drain if (load_state == LOAD_PREEMPT &&& frompreempt.first matches tagged Tag_Drained .x);
+        load_state <= LOAD_CONFIGURED;
+        frompreempt.deq;
+    endrule 
+
+    rule next_from_preempt if (load_state == LOAD_PREEMPT &&& frompreempt.first matches tagged Tag_Loading .l);
+        next <= l;
+    endrule
+
+    rule deq_from_ic if (do_deq && load_state == LOAD_CONFIGURED);
+        frominterconnect.deq;
+    endrule
+
+    rule deq_from_preempt if (do_deq && load_state == LOAD_PREEMPT);
+        frompreempt.deq;
+    endrule
+
+    rule store_preempt if (store_state == STORE_PREEMPT);
+        if (frominterconnect.first.id == sid) begin // We're finally getting data for the new configuration
+            store_state <= STORE_CONFIGURED;
+            topreempt.put(tagged Tag_Drained old_sid); // Insert divider to finish data stored to preemption table.
+        end else begin
+            topreempt.put(tagged Tag_Storing frominterconnect.first);
+            frominterconnect.deq;
+        end
+    endrule
+
+    rule load_preempt if (load_state == LOAD_PREEMPT_REQUEST); // TODO: We could technically combine the last store and the first load.. 
+        preempt_request.put(sid);
+        load_state <= LOAD_PREEMPT;
+    endrule 
+
+    interface Get get;
+        method ActionValue#(ChannelMessage) get if (load_state == LOAD_CONFIGURED || load_state == LOAD_PREEMPT);
+            do_deq <= True;
+            return next;
+        endmethod
+    endinterface
+
+    method Action configure(StreamID sid_) if ((load_state == LOAD_CONFIGURED || load_state == LOAD_IDLE) && (store_state == STORE_CONFIGURED) || (store_state == STORE_IDLE));
+        sid <= sid_;
+        old_sid <= sid;
+        if (store_state == STORE_IDLE && load_state == LOAD_IDLE) begin
+            store_state <= STORE_CONFIGURED;
+            load_state <= LOAD_PREEMPT_REQUEST;
+        end else begin
+            store_state <= STORE_PREEMPT;
+            load_state <= LOAD_PREEMPT_REQUEST;
+        end
+    endmethod
+endmodule
+
+module mkInputAdapterTest (Empty);
+    FIFO#(ChannelMessage) interconnect <- mkFIFO();
+    FIFO#(IntoPreemptMessage) into_preempt <- mkSizedFIFO(10);
+    FIFO#(FromPreemptMessage) from_preempt <- mkSizedFIFO(10);
+    FIFO#(StreamID) preemptrequest <- mkFIFO();
+
+    function Action enq_to_ic(ChannelMessage x) = action
+        interconnect.enq(x);
+    endaction;
+
+    let input_adapter <- mkInputAdapter(interconnect, toPut(preemptrequest), fifoToGetS(from_preempt), toPut(into_preempt));
+
+    mkAutoFSM (
+        par
+            seq
+                input_adapter.configure(0);
+                enq_to_ic(ChannelMessage {id: 0, body: tagged Tag_Data 0});
+                enq_to_ic(ChannelMessage {id: 0, body: tagged Tag_Data 1});
+                enq_to_ic(ChannelMessage {id: 0, body: tagged Tag_Data 2});
+                input_adapter.configure(1);
+                enq_to_ic(ChannelMessage {id: 0, body: tagged Tag_Data 3});
+                enq_to_ic(ChannelMessage {id: 0, body: tagged Tag_Data 4});
+                enq_to_ic(ChannelMessage {id: 1, body: tagged Tag_Data 5});
+                enq_to_ic(ChannelMessage {id: 1, body: tagged Tag_Data 6});
+                enq_to_ic(ChannelMessage {id: 1, body: tagged Tag_Data 7});
+                enq_to_ic(ChannelMessage {id: 1, body: tagged Tag_Data 8});
+                enq_to_ic(ChannelMessage {id: 1, body: tagged Tag_Data 9});
+                input_adapter.configure(0);
+            endseq
+            seq
+                while (True) action
+                    let x <- input_adapter.get.get();
+                    $display("Got x: ", fshow(x));
+                endaction
+            endseq
+            seq 
+                $display("Preemptrequest: ", fshow(preemptrequest.first));
+                preemptrequest.deq();
+                from_preempt.enq(tagged Tag_Drained 0);
+                $display("Preemptrequest: ", fshow(preemptrequest.first));
+                preemptrequest.deq();
+                from_preempt.enq(tagged Tag_Drained 1);
+                $display("Preemptrequest: ", fshow(preemptrequest.first));
+                preemptrequest.deq();
+                while (True) action 
+                    let x = into_preempt.first;
+                    if (x matches tagged Tag_Storing .v) begin
+                        from_preempt.enq(tagged Tag_Loading v);
+                    end else if (x matches tagged Tag_Drained .z) begin 
+                        $display("Received a drained tag for ", z);
+                        from_preempt.enq(tagged Tag_Drained z);
+                    end else begin 
+                    end 
+                    into_preempt.deq;
+                endaction 
+            endseq 
+        endpar
+    );
+endmodule
