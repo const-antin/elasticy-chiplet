@@ -2097,6 +2097,66 @@ impl Node for RepeatStatic {
     }
 }
 
+/// expand_rank = number of the inner dimensions with size 1 that will be expanded
+#[derive(Debug, Clone)]
+pub struct ExpandRef {
+    pub input: EdgeID,
+    pub input_ref: EdgeID,
+    pub output: EdgeID,
+    pub expand_rank: usize,
+    pub id: usize,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl ExpandRef {
+    pub fn new(input: EdgeID, input_ref: EdgeID, expand_rank: usize, output: EdgeID) -> Self {
+        Self {
+            input,
+            input_ref,
+            expand_rank,
+            output,
+            id: next_id(),
+            tile_size: None,
+        }
+    }
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        input_ref: EdgeID,
+        expand_rank: usize,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input,
+            input_ref,
+            expand_rank,
+            output,
+            id: next_id(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for ExpandRef {
+    impl_default_functions!(visit_expand_ref);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input, self.input_ref]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+            || rewrite_port!(self.input_ref, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SelectGen {
     pub input: EdgeID,

@@ -1,9 +1,22 @@
-use std::{any, collections::{HashMap, HashSet}};
+use std::{
+    any,
+    collections::{HashMap, HashSet},
+};
 
 use dam::channel::ChannelID;
 use itertools::Itertools;
 
-use crate::{hwsim::{graph::{function::{Operation, TypelessFunction}, node_visitor::NodeVisitor, nodes::{self, Node}}, scalar::Scalar}, test::tensor_to_step::tiled_tensor_to_step};
+use crate::{
+    hwsim::{
+        graph::{
+            function::{Operation, TypelessFunction},
+            node_visitor::NodeVisitor,
+            nodes::{self, Node},
+        },
+        scalar::Scalar,
+    },
+    test::tensor_to_step::tiled_tensor_to_step,
+};
 
 pub struct ConvertToStaticBluespecPass {
     hypernodes: String,
@@ -46,25 +59,29 @@ impl ConvertToStaticBluespecPass {
     }
 
     pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>) {
-        let outputs = nodes.iter()
+        let outputs = nodes
+            .iter()
             .flat_map(|node| node.get_outputs())
             .collect::<HashSet<_>>();
-        let inputs = nodes.iter()
+        let inputs = nodes
+            .iter()
             .flat_map(|node| node.get_inputs())
             .collect::<HashSet<_>>();
-        let all_channels = inputs.union(&outputs)
-            .cloned()
-            .collect::<HashSet<_>>();
+        let all_channels = inputs.union(&outputs).cloned().collect::<HashSet<_>>();
 
-        self.channel_map = all_channels.iter()
+        self.channel_map = all_channels
+            .iter()
             .enumerate()
             .map(|(i, channel)| (channel.clone(), i as i32))
             .collect::<HashMap<_, _>>();
-        let fifo_code = format!("    Vector#({}, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);\n", all_channels.len());
+        let fifo_code = format!(
+            "    Vector#({}, FIFO#(ChannelMessage)) fifos <- replicateM(mkFIFO);\n",
+            all_channels.len()
+        );
         // let fifo_code = String::new();
-        
 
-        self.bluespec_code.push_str(format!("\nmodule mkStep(Empty);\n").as_str());
+        self.bluespec_code
+            .push_str(format!("\nmodule mkStep(Empty);\n").as_str());
         self.bluespec_code.push_str(fifo_code.as_str());
         for node in nodes {
             // self.bluespec_code.push_str(format!("\nmodule mkStep_{}(Empty);\n", node.get_id()).as_str());
@@ -107,9 +124,7 @@ impl ConvertToStaticBluespecPass {
                 // "endmodule\n",
                 "endpackage\n"
             ),
-            self.hypernodes,
-            ramulator_string,
-            self.bluespec_code
+            self.hypernodes, ramulator_string, self.bluespec_code
         )
     }
 
@@ -119,7 +134,10 @@ impl ConvertToStaticBluespecPass {
     }
 
     fn match_function_to_bluespec_function(&self, function: &TypelessFunction) -> String {
-        assert!(function.operations.len() == 1, "We only support single operation accumulators for now.");
+        assert!(
+            function.operations.len() == 1,
+            "We only support single operation accumulators for now."
+        );
         match &function.operations[0].0 {
             Operation::Add(base_op, _base_op1) => "add_tile",
             Operation::Sub(base_op, _base_op1) => "sub_tile",
@@ -144,10 +162,15 @@ impl ConvertToStaticBluespecPass {
             Operation::MatmulT(_base_op, _base_op1) => "matmul_t_tile",
             Operation::RepeatStatic(_repeat_static) => "repeat_static_tile",
             Operation::ExpandStatic(_base_op, _hash_map) => "expand_static_tile",
-            Operation::Permute { op: _, permute: _, transpose: _ } => "permute_tile",
+            Operation::Permute {
+                op: _,
+                permute: _,
+                transpose: _,
+            } => "permute_tile",
             Operation::RetileRow(_base_op) => "retile_row_tile",
             Operation::RetileCol(_base_op) => "retile_col_tile",
-        }.to_string()
+        }
+        .to_string()
     }
 
     fn handle_hypernode(&mut self, node_id: usize, node: &nodes::Hypernode) {
@@ -158,10 +181,13 @@ impl ConvertToStaticBluespecPass {
         let all_inputs = node.get_inputs();
         let all_outputs = node.get_outputs();
 
-        self.bluespec_code.push_str(format!(
-            "(* synthesize *)\nmodule mkHypernode_{id} (Empty);\n",
-            id = node_id,
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "(* synthesize *)\nmodule mkHypernode_{id} (Empty);\n",
+                id = node_id,
+            )
+            .as_str(),
+        );
 
         for node in &node.nodes {
             node.accept(self);
@@ -203,15 +229,24 @@ impl ConvertToStaticBluespecPass {
         self.bluespec_code.push_str("endmodule\n");
 
         println!("Hypernode is {:?}", self.bluespec_code);
-        self.hypernodes.push_str(std::mem::take(&mut self.bluespec_code).as_str());
+        self.hypernodes
+            .push_str(std::mem::take(&mut self.bluespec_code).as_str());
         self.bluespec_code.push_str(&other_code);
         self.channel_map = other_map;
     }
 
-    fn make_port_code(&mut self, inputs: &Vec<ChannelID>, outputs: &Vec<ChannelID>) -> (String, String) {
+    fn make_port_code(
+        &mut self,
+        inputs: &Vec<ChannelID>,
+        outputs: &Vec<ChannelID>,
+    ) -> (String, String) {
         // Convert the inputs and outputs into Cons(x0, Cons(x1, Nil)) form
         fn to_cons_form<T: std::fmt::Display>(items: &[T], isList: bool) -> String {
-            let mut s = if isList {String::from("Nil")} else {String::from("nil")};
+            let mut s = if isList {
+                String::from("Nil")
+            } else {
+                String::from("nil")
+            };
             let cons = if isList { "Cons" } else { "cons" };
             for item in items.iter().rev() {
                 s = format!("{cons}({}, {})", item, s);
@@ -222,27 +257,49 @@ impl ConvertToStaticBluespecPass {
         let mut instantiations = String::new();
         for port in inputs.iter().chain(outputs.iter()).unique() {
             let channel_id = self.channel_map.get(port).unwrap();
-            instantiations.push_str(format!("    FIFO#(ChannelMessage) fifos[{}] <- mkFIFO;\n", channel_id).as_str());
+            instantiations.push_str(
+                format!(
+                    "    FIFO#(ChannelMessage) fifos[{}] <- mkFIFO;\n",
+                    channel_id
+                )
+                .as_str(),
+            );
         }
 
-        let external_inputs: HashSet<_> = inputs.iter().collect::<HashSet<_>>().difference(&outputs.iter().collect::<HashSet<_>>()).cloned().collect();
-        let external_outputs: HashSet<_> = outputs.iter().collect::<HashSet<_>>().difference(&inputs.iter().collect::<HashSet<_>>()).cloned().collect();
+        let external_inputs: HashSet<_> = inputs
+            .iter()
+            .collect::<HashSet<_>>()
+            .difference(&outputs.iter().collect::<HashSet<_>>())
+            .cloned()
+            .collect();
+        let external_outputs: HashSet<_> = outputs
+            .iter()
+            .collect::<HashSet<_>>()
+            .difference(&inputs.iter().collect::<HashSet<_>>())
+            .cloned()
+            .collect();
 
-        let input_ports = inputs.iter().map(|channel| {
-            let channel_id = self.channel_map.get(channel).unwrap();
-            if external_inputs.contains(channel) {
-                // instantiations.push_str(format!("    Initializable receiver_{channel_id} <- mkReceiveFromPipe(toPut(fifo_{channel_id}), {channel_id});\n").as_str());
-            }
-            format!("fifoToGetS(fifos[{}])", channel_id)
-        }).collect::<Vec<_>>();
+        let input_ports = inputs
+            .iter()
+            .map(|channel| {
+                let channel_id = self.channel_map.get(channel).unwrap();
+                if external_inputs.contains(channel) {
+                    // instantiations.push_str(format!("    Initializable receiver_{channel_id} <- mkReceiveFromPipe(toPut(fifo_{channel_id}), {channel_id});\n").as_str());
+                }
+                format!("fifoToGetS(fifos[{}])", channel_id)
+            })
+            .collect::<Vec<_>>();
 
-        let output_ports = outputs.iter().map(|channel| {
-            let channel_id = self.channel_map.get(channel).unwrap();
-            if external_outputs.contains(channel) {
-                // instantiations.push_str(format!("    Initializable sender_{channel_id} <- mkSendIntoPipe(toGet(fifo_{channel_id}), {channel_id});\n").as_str());
-            }
-            format!("toPut(fifos[{}])", channel_id)
-        }).collect::<Vec<_>>();
+        let output_ports = outputs
+            .iter()
+            .map(|channel| {
+                let channel_id = self.channel_map.get(channel).unwrap();
+                if external_outputs.contains(channel) {
+                    // instantiations.push_str(format!("    Initializable sender_{channel_id} <- mkSendIntoPipe(toGet(fifo_{channel_id}), {channel_id});\n").as_str());
+                }
+                format!("toPut(fifos[{}])", channel_id)
+            })
+            .collect::<Vec<_>>();
 
         // let init_receivers = external_inputs
         //     .iter()
@@ -252,7 +309,7 @@ impl ConvertToStaticBluespecPass {
         //     })
         //     .collect::<Vec<_>>()
         //     .join("\n");
-// 
+        //
         // let init_senders = external_outputs
         //     .iter()
         //     .map(|channel| {
@@ -270,7 +327,7 @@ impl ConvertToStaticBluespecPass {
         let joined = format!(
             "{}, {}",
             to_cons_form(&input_ports, false),
-            to_cons_form(&output_ports, false),            
+            to_cons_form(&output_ports, false),
         );
 
         return (joined, init_code);
@@ -295,9 +352,10 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
             };
             println!("Shape: {} for input: {:?}", shape, node.shape);
             let (ports, rules) = self.make_port_code(&vec![], &node.get_outputs());
-            self.bluespec_code.push_str(format!(
-                "    Empty {name} <- mkRandomOffChipLoad({id}, {shape},{ports});\n"
-            ).as_str());
+            self.bluespec_code.push_str(
+                format!("    Empty {name} <- mkRandomOffChipLoad({id}, {shape},{ports});\n")
+                    .as_str(),
+            );
             self.bluespec_code.push_str(rules.as_str());
             return Box::new(());
         }
@@ -310,7 +368,10 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         self.num_tile_readers += 1;
 
         if node.data.is_some() {
-            let data = tiled_tensor_to_step(node.data.as_ref().unwrap().view(), node.get_id().to_string());
+            let data = tiled_tensor_to_step(
+                node.data.as_ref().unwrap().view(),
+                node.get_id().to_string(),
+            );
             // Unpack each element in data into a tile, and write the tile content into a hex file in form tile_element tile_element tile_element stop_token_value
 
             // We'll write to a file named after the node id, e.g., "address_reader_<id>.hex"
@@ -323,7 +384,11 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
             let mut writer = BufWriter::new(file);
 
             for msg in data {
-                if let crate::hwsim::types::ChannelMessage::Data(crate::hwsim::types::Data::Tile(tile), stop_token) = &msg {
+                if let crate::hwsim::types::ChannelMessage::Data(
+                    crate::hwsim::types::Data::Tile(tile),
+                    stop_token,
+                ) = &msg
+                {
                     let stop_token_value = format!("{:08X}", stop_token);
 
                     // Write each element in the tile (row-major order)
@@ -359,7 +424,7 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
             "    Operation_IFC {name}_inner <- mkTileReader({id}, {num_lines}, \"{file_name}\", {tile_reader_id}, ramulator_arbiter.ports);\n    Operation_IFC {name} <- mkDebugOperation({name}_inner, \"{name}\");\n",
             num_lines = num_elements / self.tile_size / self.tile_size,
         ).as_str());
-        
+
         return Box::new(name);
     }
 
@@ -368,16 +433,16 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         self.num_tile_readers += 1;
 
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
-        // TODO: Don't just emit a printer, but this here: 
+        // TODO: Don't just emit a printer, but this here:
         // self.bluespec_code.push_str(format!(
         //     "    Operation_IFC {name}_inner <- mkTileWriter({tile_reader_id}, ramulator_arbiter.ports, {ports});\n",
         //     ports = self.make_port_code(&node.get_inputs(), &node.get_outputs())
         // ).as_str());
 
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &vec![]);
-        self.bluespec_code.push_str(format!(
-            "    Empty {name} <- mkPrinter({id}, \"Output\", {ports});\n"
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!("    Empty {name} <- mkPrinter({id}, \"Output\", {ports});\n").as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         return Box::new(name);
     }
@@ -387,10 +452,13 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
 
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name} <- mkAccum({id}, {function}, {rank}, {ports});\n",
-            rank = node.rank
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Empty {name} <- mkAccum({id}, {function}, {rank}, {ports});\n",
+                rank = node.rank
+            )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -400,10 +468,13 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
 
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name} <- mkAccumBigTile({id}, {function}, {rank}, {ports});\n",
-            rank = node.rank
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Empty {name} <- mkAccumBigTile({id}, {function}, {rank}, {ports});\n",
+                rank = node.rank
+            )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -411,27 +482,45 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
     fn visit_broadcast(&mut self, node: &nodes::Broadcast) -> Box<dyn any::Any> {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Broadcast_IFC#({len}) {name} <- mkBroadcast({id}, {len}, {ports});\n",
-            len = node.get_outputs().len()
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Broadcast_IFC#({len}) {name} <- mkBroadcast({id}, {len}, {ports});\n",
+                len = node.get_outputs().len()
+            )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
 
     fn visit_bufferize(&mut self, node: &nodes::Bufferize) -> Box<dyn any::Any> {
-        assert!(node.data_inputs.len() == 1, "We only support single data input bufferizes for now.");
-        assert!(node.token_requests.len() == 1, "We only support single token input bufferizes for now.");
-        assert!(node.token_outputs.len() == 1, "We only support single token output bufferizes for now.");
-        assert!(node.data_outputs.len() == 1, "We only support single data output bufferizes for now.");
+        assert!(
+            node.data_inputs.len() == 1,
+            "We only support single data input bufferizes for now."
+        );
+        assert!(
+            node.token_requests.len() == 1,
+            "We only support single token input bufferizes for now."
+        );
+        assert!(
+            node.token_outputs.len() == 1,
+            "We only support single token output bufferizes for now."
+        );
+        assert!(
+            node.data_outputs.len() == 1,
+            "We only support single data output bufferizes for now."
+        );
 
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
 
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name}_bufferize <- mkPMU({id}, {rank}, {ports});\n",
-            rank = node.rank
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Empty {name}_bufferize <- mkPMU({id}, {rank}, {ports});\n",
+                rank = node.rank
+            )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -450,12 +539,15 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
             }
             s
         };
-        
+
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
+        self.bluespec_code.push_str(
+            format!(
             "    Empty {name} <- mkDynamicRandomLoad({id}, {shape}, {ports}, {trigger_rank});\n",
             trigger_rank = node.trigger_rank
-        ).as_str());
+        )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -473,13 +565,21 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
     }
 
     fn visit_flatten(&mut self, node: &nodes::Flatten) -> Box<dyn any::Any> {
-        assert!(node.ranks.len() == 1, "We only support single rank flatten for now, but got {} ranks. ({:?})", node.ranks.len(), node.ranks);
+        assert!(
+            node.ranks.len() == 1,
+            "We only support single rank flatten for now, but got {} ranks. ({:?})",
+            node.ranks.len(),
+            node.ranks
+        );
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name} <- mkFlatten({id}, {rank}, {ports});\n",
-            rank = node.ranks[0]
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Empty {name} <- mkFlatten({id}, {rank}, {ports});\n",
+                rank = node.ranks[0]
+            )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -491,10 +591,13 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
     fn visit_hypernode(&mut self, node: &nodes::Hypernode) -> Box<dyn any::Any> {
         let (name, id_) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name}_inner <- mkHypernode_{id}({id_}, {ports});\n",
-            id = node.get_id()
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Empty {name}_inner <- mkHypernode_{id}({id_}, {ports});\n",
+                id = node.get_id()
+            )
+            .as_str(),
+        );
         self.handle_hypernode(node.get_id(), node);
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
@@ -510,11 +613,12 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
             3 => "mkTernaryMap",
             _ => panic!("Map with {} inputs not supported.", node.func.n_inputs),
         };
-        
+
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name}_inner <- {interface_name}({id_}, {function}, {ports});\n",
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!("    Empty {name}_inner <- {interface_name}({id_}, {function}, {ports});\n",)
+                .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -542,10 +646,13 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
     fn visit_promote(&mut self, node: &nodes::Promote) -> Box<dyn any::Any> {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name} <- mkPromote({id}, {rank}, {ports});\n",
-            rank = node.rank
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Empty {name} <- mkPromote({id}, {rank}, {ports});\n",
+                rank = node.rank
+            )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -572,10 +679,13 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
     fn visit_repeat_static(&mut self, node: &nodes::RepeatStatic) -> Box<dyn any::Any> {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name} <- mkRepeatStatic({id}, {count}, {ports});\n",
-            count = node.count
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Empty {name} <- mkRepeatStatic({id}, {count}, {ports});\n",
+                count = node.count
+            )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -597,7 +707,7 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         // Box::new(())
     }
 
-    fn visit_tiled_reshape(&mut self,node: &nodes::TiledReshape) -> Box<dyn any::Any> {
+    fn visit_tiled_reshape(&mut self, node: &nodes::TiledReshape) -> Box<dyn any::Any> {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
         self.bluespec_code.push_str(format!(
@@ -614,10 +724,13 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
     fn visit_retile_streamify(&mut self, node: &nodes::RetileStreamify) -> Box<dyn any::Any> {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name}_inner <- mkRetileStreamify({id}, {split_row}, {ports});\n",
-            split_row = node.split_row,
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Empty {name}_inner <- mkRetileStreamify({id}, {split_row}, {ports});\n",
+                split_row = node.split_row,
+            )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -630,10 +743,13 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
 
         let (ports, rules) = self.make_port_code(&vec![], &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name} <- mkRandomSelectGen({id}, {fanout}, {ports});\n",
-            fanout = "8 /*TODOFILLOUTTODO*/"
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Empty {name} <- mkRandomSelectGen({id}, {fanout}, {ports});\n",
+                fanout = "8 /*TODOFILLOUTTODO*/"
+            )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -646,13 +762,19 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
         panic!("Not implemented");
     }
 
-    fn visit_tiled_retile_streamify(&mut self,node: &nodes::TiledRetileStreamify) -> Box<dyn any::Any> {
+    fn visit_tiled_retile_streamify(
+        &mut self,
+        node: &nodes::TiledRetileStreamify,
+    ) -> Box<dyn any::Any> {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let (ports, rules) = self.make_port_code(&node.get_inputs(), &node.get_outputs());
-        self.bluespec_code.push_str(format!(
-            "    Empty {name}_inner <- mkTiledRetileStreamify({id}, {split_row}, {ports});\n",
-            split_row = if node.split_row {"True"} else {"False"}
-        ).as_str());
+        self.bluespec_code.push_str(
+            format!(
+                "    Empty {name}_inner <- mkTiledRetileStreamify({id}, {split_row}, {ports});\n",
+                split_row = if node.split_row { "True" } else { "False" }
+            )
+            .as_str(),
+        );
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())
     }
@@ -664,5 +786,4 @@ impl NodeVisitor for ConvertToStaticBluespecPass {
     fn visit_zip(&mut self, node: &nodes::Zip) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
-
 }

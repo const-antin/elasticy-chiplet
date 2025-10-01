@@ -46,12 +46,18 @@ impl<'a> Downtiler<'a> {
         retiled_graph
     }
 
+    /// Tiled input stream shape: \[Dn, ..., D0, LR, LC\] => \[Dn, ..., D0, LR // PR, LC // PC, PR, PC\]
+    /// - LR means logical row, PR means physical row
+    /// - The inner two dimensions are the physical tiling dimensions (=self.hardware_tile_size)
+    ///
+    /// Scalar input stream shape: [Dn, ..., D0, 1, 1] => [Dn, ..., D0, 1, 1, 1, 1]
+    /// - The inner two dimensions are not the hardware tile size as this can be processed through the scalar pipeline
     fn scale_shape(&self, shape: &[SymTileDim]) -> Vec<SymTileDim> {
         let row_size = &shape[shape.len() - 1];
         let col_size = &shape[shape.len() - 2];
 
-        // Helper function to calculate fold for a dimension
-        let calculate_fold = |dim: &SymTileDim| -> SymTileDim {
+        // Helper function to calculate fold for a dimension and the new inner dimension
+        let calculate_fold = |dim: &SymTileDim| -> (SymTileDim, usize) {
             match dim {
                 SymTileDim::Static(val) => {
                     // Check constraints only for static dimensions
@@ -59,28 +65,31 @@ impl<'a> Downtiler<'a> {
                         *val >= self.hardware_tile_size && *val % self.hardware_tile_size == 0
                             || *val == 1
                     );
-                    SymTileDim::Static(
-                        (*val + self.hardware_tile_size - 1) / self.hardware_tile_size,
-                    )
+
+                    let fold_dim = (*val + self.hardware_tile_size - 1) / self.hardware_tile_size;
+                    (SymTileDim::Static(fold_dim), *val / fold_dim)
                 }
                 SymTileDim::Dynamic(atom) => {
                     // If the tile is a dynamic size, we require the dynamic size will
                     // satisfy the conditions we checked for static dimensions
                     let numerator = atom.clone() + self.hardware_tile_size - 1;
-                    SymTileDim::Dynamic(numerator / self.hardware_tile_size)
+                    (
+                        SymTileDim::Dynamic(numerator / self.hardware_tile_size),
+                        self.hardware_tile_size,
+                    )
                 }
             }
         };
 
-        let row_fold = calculate_fold(row_size);
-        let col_fold = calculate_fold(col_size);
+        let (row_outer, row_inner) = calculate_fold(row_size);
+        let (col_outer, col_inner) = calculate_fold(col_size);
 
         let mut new_dim = shape[..shape.len() - 2].to_vec();
         new_dim.extend([
-            col_fold,
-            row_fold,
-            SymTileDim::Static(self.hardware_tile_size),
-            SymTileDim::Static(self.hardware_tile_size),
+            col_outer,
+            row_outer,
+            SymTileDim::Static(col_inner),
+            SymTileDim::Static(row_inner),
         ]);
 
         new_dim
@@ -146,167 +155,245 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_map(&mut self, node: &nodes::Map) -> Box<dyn std::any::Any> {
+        assert!(node.func.operations.len() == 1);
+        match &node.func.operations[0].0 {
+            Operation::Add(_, _)
+            | Operation::Sub(_, _)
+            | Operation::Mul(_, _)
+            | Operation::Div(_, _)
+            | Operation::Max(_, _)
+            | Operation::Min(_, _)
+            | Operation::Lt(_, _)
+            | Operation::Leq(_, _)
+            | Operation::Negate(_)
+            | Operation::ScaleAdd(_, _, _)
+            | Operation::Exp(_)
+            | Operation::Square(_)
+            | Operation::Pow(_, _)
+            | Operation::Sin(_)
+            | Operation::Cos(_)
+            | Operation::Tanh(_)
+            | Operation::Silu(_)
+            | Operation::Identity(_)
+            | Operation::Modulo(_, _) => {
+                /*
+                Tiling logic for Elementwise operations:
+                - If all the inputs are tiles:
+                    - Input tile size: [LR, LC] (LR means logical row, LC means logical column)
+                    - Output tile size: [LR // PR, LC // PC, PR, PC] (PR means physical row, PC means physical column)
+
+                - If at least one of the inputs is a scalar:
+                    - Input stream shape & tile size:
+                        - Scalar: [Dn, ..., D0, 1, 1] (tile size: [1,1])
+                        - Tile: [Dn, ..., D0] (tile size: [LR, LC])
+                    - After tiling the tiled inputs:
+                        - Scalar: [Dn, ..., D0, 1, 1] (tile size: [1,1])
+                        - Tile: [Dn, ..., D0, LR // PR, LC // PC] (tile size: [PR, PC])
+                    - To match the stream shape, we will either use RepeatStatic + Flatten or ExpandRef
+                        - Scalar: [Dn, ..., D0, LR // PR, LC // PC] (tile size: [1,1])
+                        - Tile: [Dn, ..., D0, LR // PR, LC // PC] (tile size: [PR, PC])
+                 */
+
+                // If both tile sizes are the same, we can just scale it for scalar operations.
+                // If one input is a scalar, we have to repeat by x_scaling_factor * y_scaling_factor
+
+                // Separate scalar and tiled inputs
+                let (scalar_inputs, tiled_inputs): (Vec<_>, Vec<_>) =
+                    node.get_inputs().into_iter().partition(|input| {
+                        self.get_original_shape_of_input(*input)
+                            == Some([SymTileDim::Static(1), SymTileDim::Static(1)])
+                    });
+
+                // For tiled inputs, we need to check if all the tiled inputs have the same shape
+                let first_tiled = tiled_inputs.first();
+                if let Some(first) = first_tiled {
+                    let first_shape = self.get_original_shape_of_input(*first);
+                    assert!(tiled_inputs.iter().all(|x| self.get_original_shape_of_input(*x) == first_shape), "Shape of all tiled inputs has to be equal for Map with Operator {:?}, but got shapes {:?}", node.func.operations[0], node.inputs.iter().map(|i| self.get_original_shape_of_input(*i)).collect::<Vec<_>>());
+                }
+
+                // Apply tiling to the map node
+                let old_dim = node.get_tile_size().unwrap(); // [LR, LC]
+                let new_dim = self.scale_shape(&old_dim); //  [LR // PR, LC // PC, PR, PC]
+                                                          // adds two new inner dimensions for the physical tiling
+                let mut my_map = node.clone();
+                my_map.tile_size = Some(Downtiler::crop_shape(&new_dim));
+
+                // Determine whether new nodes need to be created due to tiling
+                let mut new_nodes: Vec<Box<dyn Node>> = vec![];
+                for i in 0..node.inputs.len() {
+                    // Case 1: input is a mix of scalar and tile streams
+                    if scalar_inputs.contains(&node.inputs[i]) && tiled_inputs.len() > 0 {
+                        // Case 1.1: At least one input is a dynamic dimension - use ExpandRef
+                        if new_dim
+                            .iter()
+                            .any(|dim| matches!(dim, SymTileDim::Dynamic(_)))
+                        {
+                            let ref_stream = first_tiled.unwrap();
+
+                            let internal_a = ChannelID::new();
+
+                            new_nodes.push(Box::new(nodes::ExpandRef::new_with_tile_size(
+                                node.inputs[i],
+                                *ref_stream,
+                                2,
+                                internal_a,
+                                [SymTileDim::Static(1), SymTileDim::Static(1)],
+                            )));
+
+                            // Reroute the input to the map node with the output from the
+                            // newly added node for formatting
+                            my_map.inputs[i] = internal_a;
+                        }
+                        // Case 1.2: No dynamic dimension - use RepeatStatic + Flatten
+                        else {
+                            let (repeat_row, repeat_col) = match (&new_dim[0], &new_dim[1]) {
+                                (SymTileDim::Static(row_fold), SymTileDim::Static(col_fold)) => {
+                                    (*row_fold, *col_fold)
+                                }
+                                _ => panic!(
+                                    "Something went wrong while tiling the Map (fn: {:?}) (id: {})",
+                                    &node.func.operations[0].0, my_map.id
+                                ),
+                            };
+
+                            let internal_a = ChannelID::new();
+                            new_nodes.push(Box::new(nodes::Flatten::new_with_tile_size(
+                                node.inputs[i],
+                                internal_a,
+                                vec![1, 2],
+                                [SymTileDim::Static(1), SymTileDim::Static(1)],
+                            )));
+
+                            // Broadcast Row
+                            // [Dn, ..., D0] => [Dn, ..., D0, LR // PR]
+                            let internal_b = ChannelID::new();
+                            new_nodes.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                                internal_a,
+                                repeat_row,
+                                internal_b,
+                                [SymTileDim::Static(1), SymTileDim::Static(1)],
+                            )));
+
+                            // Broadcast Row
+                            // [Dn, ..., D0, LR // PR] => [Dn, ..., D0, LR // PR, LC // PC]
+                            let internal_c = ChannelID::new();
+                            new_nodes.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                                internal_b,
+                                repeat_col,
+                                internal_c,
+                                [SymTileDim::Static(1), SymTileDim::Static(1)],
+                            )));
+
+                            // Reroute the input to the map node with the output from the
+                            // newly added node for formatting
+                            my_map.inputs[i] = internal_c;
+                        }
+                    }
+                    // Case 2: all the inputs are tiles or all the inputs are scalars
+                }
+
+                new_nodes.push(Box::new(my_map));
+                return Box::new(new_nodes);
+            }
+            Operation::Matmul(_base_op, _base_op1) => {
+                panic!("Cannot tile a matmul without transposing things")
+            }
+            Operation::MatmulT(_base_op, _base_op1) => {
+                todo!()
+                // // println!("Old dim: {:?}", node.get_tile_size().unwrap());
+                // let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+                // // println!("New dim: {new_dim:?}");
+
+                // let a_shape = self.get_scaled_shape_of_input(node.inputs[0]).unwrap();
+                // let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
+                // println!("A shape: {a_shape:?}, B shape: {b_shape:?}");
+
+                // let a_in = node.inputs[0];
+                // let a_buf_tok_out = ChannelID::new();
+                // let a_buf_tok_rcv = ChannelID::new();
+                // let a_rpt_out = ChannelID::new();
+                // let a_buf = nodes::Bufferize::new_inlined_streamify(
+                //     vec![a_in],
+                //     vec![a_buf_tok_out],
+                //     vec![a_buf_tok_rcv],
+                //     vec![a_rpt_out],
+                //     1,
+                //     vec![],
+                //     false,
+                //     Some(a_shape[a_shape.len() - 3]),
+                //     next_id(),
+                // );
+
+                // let a_rpt = nodes::RepeatStatic::new(
+                //     a_buf_tok_out,
+                //     b_shape[b_shape.len() - 4],
+                //     a_buf_tok_rcv,
+                // );
+
+                // let b_in = node.inputs[1];
+                // let b_tkn_out = ChannelID::new();
+                // let b_tkn_in = ChannelID::new();
+                // let b_rpt = ChannelID::new();
+
+                // let b_buf = nodes::Bufferize::new_inlined_streamify(
+                //     vec![b_in],
+                //     vec![b_tkn_out],
+                //     vec![b_tkn_in],
+                //     vec![b_rpt],
+                //     2,
+                //     vec![],
+                //     false,
+                //     Some(b_shape[b_shape.len() - 4] * b_shape[b_shape.len() - 3]),
+                //     next_id(),
+                // );
+
+                // let b_buf_rpt =
+                //     nodes::RepeatStatic::new(b_tkn_out, a_shape[a_shape.len() - 4], b_tkn_in);
+
+                // let matmul_to_acc = ChannelID::new();
+                // let mut matmul = node.clone();
+                // matmul.tile_size = Some(Downtiler::crop_shape(&new_dim));
+                // matmul.inputs = vec![a_rpt_out, b_rpt];
+                // let out = matmul.output;
+                // matmul.output = matmul_to_acc;
+
+                // let acc = nodes::Accum::new(
+                //     vec![matmul_to_acc],
+                //     out,
+                //     TypelessFunction {
+                //         operations: vec![(
+                //             Operation::Add(
+                //                 BaseOp::Variable(0, ValueType::Float),
+                //                 BaseOp::Variable(1, ValueType::Float),
+                //             ),
+                //             vec![0],
+                //         )],
+                //         n_inputs: 2,
+                //         n_outputs: 1,
+                //     },
+                //     1,
+                //     Scalar::FP32(0.0),
+                // );
+
+                // Box::new(vec![
+                //     Box::new(a_rpt) as Box<dyn Node>,
+                //     Box::new(a_buf) as Box<dyn Node>,
+                //     Box::new(b_buf_rpt) as Box<dyn Node>,
+                //     Box::new(b_buf) as Box<dyn Node>,
+                //     Box::new(matmul) as Box<dyn Node>,
+                //     Box::new(acc) as Box<dyn Node>,
+                // ])
+            }
+            Operation::RepeatStatic(..) => todo!(),
+            Operation::ExpandStatic(..) => todo!(),
+            Operation::Permute { .. } => todo!(),
+            Operation::RetileRow(_base_op) => panic!("RetileRow is not supported"),
+            Operation::RetileCol(_base_op) => panic!("RetileCol is not supported"),
+        }
+    }
+
+    fn visit_expand_ref(&mut self, node: &nodes::ExpandRef) -> Box<dyn std::any::Any> {
         todo!()
-        // assert!(node.func.operations.len() == 1);
-        // match &node.func.operations[0].0 {
-        //     Operation::Add(_, _)
-        //     | Operation::Sub(_, _)
-        //     | Operation::Mul(_, _)
-        //     | Operation::Div(_, _)
-        //     | Operation::Max(_, _)
-        //     | Operation::Min(_, _)
-        //     | Operation::Lt(_, _)
-        //     | Operation::Leq(_, _)
-        //     | Operation::Negate(_)
-        //     | Operation::ScaleAdd(_, _, _)
-        //     | Operation::Exp(_)
-        //     | Operation::Square(_)
-        //     | Operation::Pow(_, _)
-        //     | Operation::Sin(_)
-        //     | Operation::Cos(_)
-        //     | Operation::Tanh(_)
-        //     | Operation::Silu(_)
-        //     | Operation::Identity(_)
-        //     | Operation::Modulo(_, _) => {
-        //         // If both tile sizes are the same, we can just scale it for scalar operations.
-        //         // If one input is a scalar, we have to repeat by x_scaling_factor * y_scaling_factor
-        //         let (scalar_inputs, tiled_inputs): (Vec<_>, Vec<_>) = node
-        //             .get_inputs()
-        //             .into_iter()
-        //             .partition(|input| self.get_original_shape_of_input(*input) == Some([1, 1]));
-        //         let first_tiled = tiled_inputs.first();
-        //         if let Some(first) = first_tiled {
-        //             let first_shape = self.get_original_shape_of_input(*first);
-        //             assert!(tiled_inputs.iter().all(|x| self.get_original_shape_of_input(*x) == first_shape), "Shape of all tiled inputs has to be equal for Map with Operator {:?}, but got shapes {:?}", node.func.operations[0], node.inputs.iter().map(|i| self.get_original_shape_of_input(*i)).collect::<Vec<_>>());
-        //         }
-        //         let old_dim = node.get_tile_size().unwrap();
-        //         let new_dim = self.scale_shape(&old_dim);
-
-        //         let repeat_factor: usize = new_dim[0..new_dim.len() - 2].iter().product();
-
-        //         let mut my_map = node.clone();
-        //         my_map.tile_size = Some(Downtiler::crop_shape(&new_dim));
-
-        //         let mut new_nodes: Vec<Box<dyn Node>> = vec![];
-        //         if repeat_factor > 1 {
-        //             for i in 0..node.inputs.len() {
-        //                 if scalar_inputs.contains(&node.inputs[i]) {
-        //                     let internal_a = ChannelID::new();
-        //                     let internal_b = ChannelID::new();
-        //                     my_map.inputs[i] = internal_b;
-        //                     new_nodes.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
-        //                         node.inputs[i],
-        //                         repeat_factor,
-        //                         internal_a,
-        //                         [1, 1],
-        //                     )));
-        //                     new_nodes.push(Box::new(nodes::Flatten::new_with_tile_size(
-        //                         internal_a,
-        //                         internal_b,
-        //                         vec![1],
-        //                         [1, 1],
-        //                     )))
-        //                 }
-        //             }
-        //         }
-
-        //         new_nodes.push(Box::new(my_map));
-        //         return Box::new(new_nodes);
-        //     }
-        //     Operation::Matmul(_base_op, _base_op1) => {
-        //         panic!("Cannot tile a matmul without transposing things")
-        //     }
-        //     Operation::MatmulT(_base_op, _base_op1) => {
-        //         // println!("Old dim: {:?}", node.get_tile_size().unwrap());
-        //         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-        //         // println!("New dim: {new_dim:?}");
-
-        //         let a_shape = self.get_scaled_shape_of_input(node.inputs[0]).unwrap();
-        //         let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
-        //         println!("A shape: {a_shape:?}, B shape: {b_shape:?}");
-
-        //         let a_in = node.inputs[0];
-        //         let a_buf_tok_out = ChannelID::new();
-        //         let a_buf_tok_rcv = ChannelID::new();
-        //         let a_rpt_out = ChannelID::new();
-        //         let a_buf = nodes::Bufferize::new_inlined_streamify(
-        //             vec![a_in],
-        //             vec![a_buf_tok_out],
-        //             vec![a_buf_tok_rcv],
-        //             vec![a_rpt_out],
-        //             1,
-        //             vec![],
-        //             false,
-        //             Some(a_shape[a_shape.len() - 3]),
-        //             next_id(),
-        //         );
-
-        //         let a_rpt = nodes::RepeatStatic::new(
-        //             a_buf_tok_out,
-        //             b_shape[b_shape.len() - 4],
-        //             a_buf_tok_rcv,
-        //         );
-
-        //         let b_in = node.inputs[1];
-        //         let b_tkn_out = ChannelID::new();
-        //         let b_tkn_in = ChannelID::new();
-        //         let b_rpt = ChannelID::new();
-
-        //         let b_buf = nodes::Bufferize::new_inlined_streamify(
-        //             vec![b_in],
-        //             vec![b_tkn_out],
-        //             vec![b_tkn_in],
-        //             vec![b_rpt],
-        //             2,
-        //             vec![],
-        //             false,
-        //             Some(b_shape[b_shape.len() - 4] * b_shape[b_shape.len() - 3]),
-        //             next_id(),
-        //         );
-
-        //         let b_buf_rpt =
-        //             nodes::RepeatStatic::new(b_tkn_out, a_shape[a_shape.len() - 4], b_tkn_in);
-
-        //         let matmul_to_acc = ChannelID::new();
-        //         let mut matmul = node.clone();
-        //         matmul.tile_size = Some(Downtiler::crop_shape(&new_dim));
-        //         matmul.inputs = vec![a_rpt_out, b_rpt];
-        //         let out = matmul.output;
-        //         matmul.output = matmul_to_acc;
-
-        //         let acc = nodes::Accum::new(
-        //             vec![matmul_to_acc],
-        //             out,
-        //             TypelessFunction {
-        //                 operations: vec![(
-        //                     Operation::Add(
-        //                         BaseOp::Variable(0, ValueType::Float),
-        //                         BaseOp::Variable(1, ValueType::Float),
-        //                     ),
-        //                     vec![0],
-        //                 )],
-        //                 n_inputs: 2,
-        //                 n_outputs: 1,
-        //             },
-        //             1,
-        //             Scalar::FP32(0.0),
-        //         );
-
-        //         Box::new(vec![
-        //             Box::new(a_rpt) as Box<dyn Node>,
-        //             Box::new(a_buf) as Box<dyn Node>,
-        //             Box::new(b_buf_rpt) as Box<dyn Node>,
-        //             Box::new(b_buf) as Box<dyn Node>,
-        //             Box::new(matmul) as Box<dyn Node>,
-        //             Box::new(acc) as Box<dyn Node>,
-        //         ])
-        //     }
-        //     Operation::RepeatStatic(..) => todo!(),
-        //     Operation::ExpandStatic(..) => todo!(),
-        //     Operation::Permute { .. } => todo!(),
-        //     Operation::RetileRow(_base_op) => panic!("RetileRow is not supported"),
-        //     Operation::RetileCol(_base_op) => panic!("RetileCol is not supported"),
-        // }
     }
 
     fn visit_accum(&mut self, node: &nodes::Accum) -> Box<dyn std::any::Any> {

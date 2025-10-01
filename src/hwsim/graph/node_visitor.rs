@@ -24,6 +24,7 @@ pub trait NodeVisitor {
         visit_concatenate => Concatenate,
         visit_dyn_off_chip_load => DynOffChipLoad,
         visit_enumerate   => Enumerate,
+        visit_expand_ref  => ExpandRef,
         visit_flatmap     => FlatMap,
         visit_flatten     => Flatten,
         visit_fnblock     => FnBlock,
