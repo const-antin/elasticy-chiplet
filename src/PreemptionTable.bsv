@@ -1,164 +1,157 @@
+import Vector::*;
 import FIFO::*;
-import FIFOF::*;
+import GetPut::*;
+import InputAdapter::*;
+import StmtFSM::*;
 
-typedef union tagged {
-    void Tag_Drained,
-    UInt#(1) Tag_Data
-} ChannelMessageBody;
+interface PreemptionTable_IFC#(
+    numeric type num_entries, 
+    numeric type depth,
+    numeric type num_ports
+    );
 
-typedef struct {
-    ChannelMessageBody body;
-    UInt#(32) id; 
-} ChannelMessage;
+endinterface
 
-typedef struct {
-    UInt#(32) opcode;
-} Configuration;
+module mkPreemptionTable#(
+    Vector#(num_ports, Get#(IntoPreemptMessage)) into_preempt,
+    Vector#(num_ports, Put#(FromPreemptMessage)) from_preempt,
+    Vector#(num_ports, Get#(GlobalPortID)) preempt_request
+) (PreemptionTable_IFC#(num_entries, depth, num_ports));
 
-typedef 1 NUM_RESOURCES;
-typedef TLog#(NUM_RESOURCES) RESOURCE_ID_T;
-typedef 5 NUM_STREAMS;
-typedef 4 NUM_INPUTS;
-typedef 4 NUM_OUTPUTS;
+    Vector#(num_entries, FIFO#(IntoPreemptMessage)) storage <- replicateM(mkSizedFIFO(valueOf(depth)));
+    Vector#(num_entries, Reg#(Maybe#(GlobalPortID))) active_read <- replicateM(mkReg(tagged Invalid));
 
-module mkInterconnect#(
-    Vector#(NUM_RESOURCES, Vector#(NUM_OUTPUTS, ChannelMessage)) outputs,
-    Vector#(NUM_RESOURCES, Vector#(NUM_INPUTS, ChannelMessage)) inputs,
-    Scheduler_IFC#(NUM_RESOURCES) scheduler
-);
-    rule mkAutoFSM ( 
-        while (True) par 
-            for (Int#(32) i = 0; i < NUM_RESOURCES; i = i + 1) begin 
-                for (Int#(32) j = 0; j < NUM_INPUTS; i = i + 1) begin
-                    let input = inputs[i][j].first;
-                    let target = scheduler.request_node(i.id);
-                    outputs[target][j].enq(input);
-                    input.deq;
-                end
+    Reg#(Bool) init <- mkReg(False);
+
+    rule init_myself if (!init);
+        init <= True;
+        for (UInt#(SizeOf#(GlobalPortID)) i = 0; i < fromInteger(valueOf(num_entries)); i = i + 1) begin 
+            GlobalPortID pid = GlobalPortID {sid: truncate(i / fromInteger(valueOf(num_ports))), pid: truncate(i % fromInteger(valueOf(num_ports)))};
+            IntoPreemptMessage msg = tagged Tag_Drained pid;
+            storage[i].enq(msg);
+        end 
+    endrule 
+
+    function getid(x);
+        GlobalPortID id;
+        if (x matches tagged Tag_Storing .ts) begin 
+            id = ts.id;
+        end else begin 
+            id = x.Tag_Drained;
+        end 
+        return id;
+    endfunction 
+
+    function UInt#(SizeOf#(GlobalPortID)) idToStorageLocation(x);
+        UInt#(SizeOf#(GlobalPortID)) pid = extend(x.pid);
+        UInt#(SizeOf#(GlobalPortID)) sid = extend(x.sid);
+        return fromInteger(valueOf(num_ports)) * sid + pid;
+    endfunction 
+
+    for (Int#(32) i = 0; i < fromInteger(valueOf(num_ports)); i = i + 1) begin 
+        rule into;
+            let in <- into_preempt[i].get();
+            let id = getid(in);
+            storage[idToStorageLocation(id)].enq(in);
+            // $display("Storing %s into slot %id", fshow(in), id);
+        endrule 
+
+        rule outof if (active_read[i] matches tagged Valid .read_from);
+            let next <- toGet(storage[idToStorageLocation(read_from)]).get();
+            // $display("Sending out of %d", i, fshow(next));
+            from_preempt[i].put(unpack(pack(next)));
+            if (next matches tagged Tag_Drained .div) begin 
+                // $display("Done reading for port %d", i);
+                active_read[i] <= tagged Invalid;
             end 
-        endpar 
-    )
-endmodule 
+        endrule
 
-interface Scheduler_IFC#(numeric type num_resources);
-    method ActionValue#(ResourceID) request_node(StreamID sid); 
-endinterface 
-
-module mkScheduler#(
-) (Scheduler_IFC#(num_resources));
-
-    Reg#(Vector#(num_resources, Maybe#(StreamID))) allocation <- replicate(mkReg(tagged Invalid));
-    
-    function is_empty(x) = x matches tagged Invalid; 
-
-    function matches_sid(x, y) begin 
-        Bool m = False;
-        if (y matches tagged Valid .yy) begin 
-            m |= x == yy;
-        end 
-        return m;
+        rule handle_request;
+            if (active_read[i] matches tagged Invalid) begin 
+                let req <- preempt_request[i].get();
+                // $display("Got preempt request from %d for ", i, fshow(req));
+                active_read[i] <= tagged Valid req;
+            end else begin 
+                // $display("Coludn't handle request because pending one is active.");
+            end 
+        endrule 
     end 
-
-    method ActionValue#(ResourceID) request_node(StreamID sid); 
-        Reg#(Vector#(num_resources, Maybe#(StreamID))) allocation <- replicate(mkReg(tagged Invalid));
-        if (map(matches_sid(sid), allocation) matches tagged Valid .idx) begin 
-            return idx;
-        end else if (map(is_empty, allocation) matches tagged Valid .idx) begin 
-            allocation[idx] <= tagged Valid sid;
-            nodes[idx].allocate(sid);
-            return idx;
-        end else begin 
-            // Default strategy: kill the first node.
-            nodes[idx].allocate(sid);
-            allocation[idx] <= tagged Valid sid;
-        end 
-    endmethod 
 endmodule 
 
+module mkPreemptionTableTest();
+    Vector#(2, FIFO#(IntoPreemptMessage)) into_preempt <- replicateM(mkFIFO);
+    Vector#(2, FIFO#(FromPreemptMessage)) from_preempt <- replicateM(mkFIFO);
+    Vector#(2, FIFO#(GlobalPortID)) preempt_request <- replicateM(mkFIFO);
 
-module mkBinaryMap#(
-    FIFO#(ChannelMessage) a,
-    FIFO#(ChannelMessage) b,
-    FIFO#(ChannelMessage) out,
-    FIFO#(ChannelMessage) topreempt,
-    FIFO#(ChannelMessage) frompreempt,
-    Wire#(Bool) active,
-) (BinaryMap_IFC);
-    Reg#(State) state <- mkReg(FIRST_IDLE);
-    Reg#(Maybe#(UInt#(32))) my_id <- mkReg(tagged Invalid);
-    Reg#(Bool) sent_preempt_divider <- mkReg(tagged Invalid); 
+    GlobalPortID sid0pid0 = GlobalPortID {sid: 0, pid: 0};
+    GlobalPortID sid1pid0 = GlobalPortID {sid: 1, pid: 0};
+    IntoPreemptMessage drained = tagged Tag_Drained sid0pid0;
+    ChannelMessage cmsg = ChannelMessage {body: tagged Tag_Data 4, id: GlobalPortID {sid: 0, pid: 0}};
+    ChannelMessage cmsg2 = ChannelMessage {body: tagged Tag_Data 5, id: GlobalPortID {sid: 1, pid: 0}};
 
-    (* preempts = "compute, idle" *)
-    rule compute if (my_id matches tagged Valid .id &&& in.first.id == id && state == CONFIGURED);
-        out.enq(in.first);
-        in.deq;
-        active <= True;
-    endrule 
+    PreemptionTable_IFC#(5, 2, 2) pt <- mkPreemptionTable(
+        map(toGet, into_preempt), map(toPut, from_preempt), map(toGet, preempt_request)
+    );
 
-    rule idle;
-        active <= False;
-    endrule 
-
-    rule topreempt if (state == STORE_PREEMPT);
-        if (in.first.sid != my_id) begin 
-            topreempt.enq(in.first);
-            in.deq;
-        end else begin 
-            state <= CONFIGURED;
-        end
-    endrule 
-
-    rule frompreempt if (state == LOAD_PREEMPT);
-        if (frompreempt.first.body matches Tag_Data) begin 
-            
-        end 
-    endrule 
-
-    method Action allocate(UInt#(32) id);
-        my_id <= tagged Valid id;
-        if (my_id matches tagged Valid .v) begin 
-            preempt.switch(my_id, my_config);
-        end 
-    endmethod
-endmodule 
-
-
-module Preemption_Module#(
-    FIFO#(Tuple3#(SID, PID, ChannelMessage)) from_flush_input, 
-    FIFO#(Tuple3#(SID, PID, ChannelMessage)) from_flush_output,
-);
-    Vector#(NUM_STREAMS, Vector#(NUM_INPUTS, FIFOF#(ChannelMessage))) preemption_input_buffer <- replicateM(mkFIFO);
-    // Vector#(NUM_STREAMS, Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))) preemption_output_buffer <- replicateM(mkFIFO);
-    Vector#(NUM_STERAMS, Reg#(Maybe#(Configuration))) configurations <- replicateM(mkReg(tagged Invalid));
-
-    method ActionValue#(Configuration) switch (SID streamID, Configuration cfg); 
-        configurations[cfg.sid] = tagged Valid cfg;
-        return configurations[streamID];
-    endmethod
-
-    rule flush_input;
-        preemption_input_buffer[tpl_1(from_flush_input.first)][tpl_2(from_flush_input.first)].enq(tpl_3(from_flush_input.first))
-        from_flush_input.deq;
-    endrule 
-
-    // rule flush_output;
-    //     preemption_output_buffer[tpl_1(from_flush_output.first)][tpl_2(from_flush_input.first)].enq(tpl_3(from_flush_output.first))
-    //     from_flush_output.deq;
-    // endrule
-
-    function isFull(x) = !x.notFull
-    function anyFull(x) = fold(||, False, isFull);
-
-    rule get_full_stream; // Returns the stream that should be rescheduled next
-        let full_stream = findIndex(anyFull, from_flush_input);
-    endrule 
-
-    function isNonEmpty(x) = !x.notFull
-    function anyNonempty(x) = fold(||, False, isNonEmpty);
-
-    rule get_nonempty_stream;
-
-    endrule 
-
-    
+    mkAutoFSM (
+        seq 
+            par 
+                seq 
+                    preempt_request[0].enq(sid0pid0);
+                    action 
+                        if (from_preempt[0].first != tagged Tag_Drained sid0pid0) begin 
+                            $display("ERROR");
+                            $finish(-1);
+                        end 
+                    endaction
+                    from_preempt[0].deq();
+                    into_preempt[0].enq(tagged Tag_Storing cmsg);
+                    into_preempt[0].enq(tagged Tag_Drained sid0pid0);
+                    preempt_request[0].enq(sid0pid0);
+                    action 
+                        if (from_preempt[0].first != tagged Tag_Loading cmsg) begin 
+                                $display("ERROR");
+                                $finish(-1);
+                        end 
+                    endaction 
+                    from_preempt[0].deq();
+                    action 
+                        if (from_preempt[0].first != tagged Tag_Drained sid0pid0) begin 
+                                $display("ERROR");
+                                $finish(-1);
+                        end 
+                    endaction 
+                    from_preempt[0].deq();
+                endseq 
+                seq 
+                    preempt_request[1].enq(sid1pid0);
+                    action 
+                        if (from_preempt[1].first != tagged Tag_Drained sid1pid0) begin 
+                            $display("ERROR");
+                            $finish(-1);
+                        end 
+                    endaction
+                    from_preempt[1].deq();
+                    into_preempt[1].enq(tagged Tag_Storing cmsg2);
+                    into_preempt[1].enq(tagged Tag_Drained sid1pid0);
+                    preempt_request[1].enq(sid1pid0);
+                    action 
+                        if (from_preempt[1].first != tagged Tag_Loading cmsg2) begin 
+                                $display("ERROR, received ", fshow(from_preempt[0].first));
+                                $finish(-1);
+                        end 
+                    endaction 
+                    from_preempt[1].deq();
+                    action 
+                        if (from_preempt[1].first != tagged Tag_Drained sid1pid0) begin 
+                            $display("ERROR");
+                            $finish(-1);
+                        end 
+                    endaction
+                    from_preempt[1].deq();
+                endseq 
+            endpar 
+            $display("SUCCESS");
+        endseq 
+    );
 endmodule 

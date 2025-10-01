@@ -5,24 +5,31 @@ import FShow::*;
 import GetPut::*;
 
 typedef UInt#(32) StreamID;
+typedef 2 NUM_PORTS;
+typedef UInt#(TLog#(NUM_PORTS)) PortID;
+
+typedef struct {
+    StreamID sid;
+    PortID pid;
+} GlobalPortID deriving (Bits, Eq, FShow);
 
 typedef union tagged {
-    UInt#(4) Tag_Data;
+    UInt#(8) Tag_Data;
 } ChannelMessageBody deriving(Bits, Eq, FShow);
 
 typedef struct {
     ChannelMessageBody body;
-    UInt#(32) id;
+    GlobalPortID id;
 } ChannelMessage deriving(Bits, Eq, FShow);
 
 typedef union tagged {
     ChannelMessage Tag_Storing;
-    UInt#(32) Tag_Drained;
+    GlobalPortID Tag_Drained;
 } IntoPreemptMessage deriving (Bits, Eq, FShow);
 
 typedef union tagged {
     ChannelMessage Tag_Loading;
-    UInt#(32) Tag_Drained;
+    GlobalPortID Tag_Drained;
 } FromPreemptMessage deriving (Bits, Eq, FShow);
 
 interface InputAdapter_IFC;
@@ -45,9 +52,11 @@ typedef enum {
 
 module mkInputAdapter#(
     FIFO#(ChannelMessage) frominterconnect,
-    Put#(StreamID) preempt_request,
+    Put#(GlobalPortID) preempt_request,
     GetS#(FromPreemptMessage) frompreempt,
-    Put#(IntoPreemptMessage) topreempt
+    Put#(IntoPreemptMessage) topreempt,
+    PortID pid,
+    String name
 ) (InputAdapter_IFC);
 
     Reg#(LoadState)  load_state  <- mkReg(LOAD_IDLE);
@@ -59,11 +68,17 @@ module mkInputAdapter#(
     Wire#(ChannelMessage) next <- mkWire;
     Wire#(Bool) do_deq <- mkWire;
 
-    rule next_from_ic if (load_state == LOAD_CONFIGURED && store_state == STORE_CONFIGURED);
+    // rule display_state;
+    //     $display("%s, Load_state: ", name, fshow(load_state));
+    //     $display("%s, Load_state: ", name, fshow(store_state));
+    // endrule 
+
+    rule next_from_ic if (load_state == LOAD_CONFIGURED && store_state == STORE_CONFIGURED && frominterconnect.first.id.sid == sid);
         next <= frominterconnect.first;
     endrule
 
     rule preempt_handle_drain if (load_state == LOAD_PREEMPT &&& frompreempt.first matches tagged Tag_Drained .x);
+        // $display("PID %d, LOAD_PREEMPT -> LOAD_CONFIGURED", pid);
         load_state <= LOAD_CONFIGURED;
         frompreempt.deq;
     endrule 
@@ -73,36 +88,53 @@ module mkInputAdapter#(
     endrule
 
     rule deq_from_ic if (do_deq && load_state == LOAD_CONFIGURED);
+        // $display("Doing deq from ic at (%d, %d)", sid, pid);
         frominterconnect.deq;
     endrule
 
     rule deq_from_preempt if (do_deq && load_state == LOAD_PREEMPT);
+        // $display("Doing deq from preempt at (%d, %d)", sid, pid);
         frompreempt.deq;
     endrule
 
     rule store_preempt if (store_state == STORE_PREEMPT);
-        if (frominterconnect.first.id == sid) begin // We're finally getting data for the new configuration
+        if (frominterconnect.first.id.sid == sid) begin // We're finally getting data for the new configuration
+            // $display("PID %d, STORE_PREEMPT -> STORE_CONFIGURED", pid);
             store_state <= STORE_CONFIGURED;
-            topreempt.put(tagged Tag_Drained old_sid); // Insert divider to finish data stored to preemption table.
+            topreempt.put(tagged Tag_Drained GlobalPortID {sid: old_sid, pid: pid}); // Insert divider to finish data stored to preemption table.
         end else begin
             topreempt.put(tagged Tag_Storing frominterconnect.first);
             frominterconnect.deq;
         end
     endrule
 
+    rule store_preempt_but_blocked if (store_state == STORE_PREEMPT);
+        if (frominterconnect.first.id.sid == sid) begin // We're finally getting data for the new configuration
+            // $display("PID %d, STORE_PREEMPT -> STORE_CONFIGURED but BLOCKED", pid);
+        end else begin 
+            let sid_ = frominterconnect.first.id.sid;
+            // $display("PID %d, STORE_PREEMPT -> STORE_CONFIGURED has different SID: ", pid, fshow(frominterconnect.first));
+        end 
+    endrule 
+
     rule load_preempt if (load_state == LOAD_PREEMPT_REQUEST); // TODO: We could technically combine the last store and the first load.. 
-        preempt_request.put(sid);
+        let addr = GlobalPortID {sid:sid, pid:pid};
+        // $display("Putting preempt request for ", fshow(addr));
+        preempt_request.put(addr);
         load_state <= LOAD_PREEMPT;
+        // $display("PID %d, LOAD_PREEMPT_REQUEST -> LOAD_PREEMPT", pid);
     endrule 
 
     interface Get get;
         method ActionValue#(ChannelMessage) get if (load_state == LOAD_CONFIGURED || load_state == LOAD_PREEMPT);
+            // $display("Getting ", fshow(next));
             do_deq <= True;
             return next;
         endmethod
     endinterface
 
-    method Action configure(StreamID sid_) if ((load_state == LOAD_CONFIGURED || load_state == LOAD_IDLE) && (store_state == STORE_CONFIGURED) || (store_state == STORE_IDLE));
+    method Action configure(StreamID sid_) if ((load_state == LOAD_CONFIGURED || load_state == LOAD_IDLE) && ((store_state == STORE_CONFIGURED) || (store_state == STORE_IDLE)));
+        // $display("%s: Configuring input to %d", name, sid_);
         sid <= sid_;
         old_sid <= sid;
         if (store_state == STORE_IDLE && load_state == LOAD_IDLE) begin
@@ -119,29 +151,29 @@ module mkInputAdapterTest (Empty);
     FIFO#(ChannelMessage) interconnect <- mkFIFO();
     FIFO#(IntoPreemptMessage) into_preempt <- mkSizedFIFO(10);
     FIFO#(FromPreemptMessage) from_preempt <- mkSizedFIFO(10);
-    FIFO#(StreamID) preemptrequest <- mkFIFO();
+    FIFO#(GlobalPortID) preemptrequest <- mkFIFO();
 
     function Action enq_to_ic(ChannelMessage x) = action
         interconnect.enq(x);
     endaction;
 
-    let input_adapter <- mkInputAdapter(interconnect, toPut(preemptrequest), fifoToGetS(from_preempt), toPut(into_preempt));
+    let input_adapter <- mkInputAdapter(interconnect, toPut(preemptrequest), fifoToGetS(from_preempt), toPut(into_preempt), 0, "adapter");
 
     mkAutoFSM (
         par
             seq
                 input_adapter.configure(0);
-                enq_to_ic(ChannelMessage {id: 0, body: tagged Tag_Data 0});
-                enq_to_ic(ChannelMessage {id: 0, body: tagged Tag_Data 1});
-                enq_to_ic(ChannelMessage {id: 0, body: tagged Tag_Data 2});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data 0});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data 1});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data 2});
                 input_adapter.configure(1);
-                enq_to_ic(ChannelMessage {id: 0, body: tagged Tag_Data 3});
-                enq_to_ic(ChannelMessage {id: 0, body: tagged Tag_Data 4});
-                enq_to_ic(ChannelMessage {id: 1, body: tagged Tag_Data 5});
-                enq_to_ic(ChannelMessage {id: 1, body: tagged Tag_Data 6});
-                enq_to_ic(ChannelMessage {id: 1, body: tagged Tag_Data 7});
-                enq_to_ic(ChannelMessage {id: 1, body: tagged Tag_Data 8});
-                enq_to_ic(ChannelMessage {id: 1, body: tagged Tag_Data 9});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data 3});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data 4});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data 5});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data 6});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data 7});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data 8});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data 9});
                 input_adapter.configure(0);
             endseq
             seq
@@ -153,10 +185,10 @@ module mkInputAdapterTest (Empty);
             seq 
                 $display("Preemptrequest: ", fshow(preemptrequest.first));
                 preemptrequest.deq();
-                from_preempt.enq(tagged Tag_Drained 0);
+                from_preempt.enq(tagged Tag_Drained GlobalPortID {sid: 0, pid: 0});
                 $display("Preemptrequest: ", fshow(preemptrequest.first));
                 preemptrequest.deq();
-                from_preempt.enq(tagged Tag_Drained 1);
+                from_preempt.enq(tagged Tag_Drained GlobalPortID {sid: 1, pid: 0});
                 $display("Preemptrequest: ", fshow(preemptrequest.first));
                 preemptrequest.deq();
                 while (True) action 
