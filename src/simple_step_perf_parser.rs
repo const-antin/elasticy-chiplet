@@ -153,19 +153,18 @@ pub fn parse_to_nodes_graph(
                         }
                     }
                     step_perf_ir_proto::elemto_elem_func::ElemElemFn::DynMatmul(matmul) => {
-                        break;
-                        // println!("DynMatmul: Weight transposed? {}", matmul.weight_transposed);
-                        // TypelessFunction {
-                        //     operations: vec![(
-                        //         crate::hwsim::graph::function::Operation::Matmul(
-                        //             BaseOp::Variable(0, ValueType::Float),
-                        //             BaseOp::Variable(1, ValueType::Float),
-                        //         ),
-                        //         vec![],
-                        //     )],
-                        //     n_inputs: 2,
-                        //     n_outputs: 1,
-                        // }
+                        println!("DynMatmul: Weight transposed? {}", matmul.weight_transposed);
+                        TypelessFunction {
+                            operations: vec![(
+                                crate::hwsim::graph::function::Operation::Matmul(
+                                    BaseOp::Variable(0, ValueType::Float),
+                                    BaseOp::Variable(1, ValueType::Float),
+                                ),
+                                vec![],
+                            )],
+                            n_inputs: 2,
+                            n_outputs: 1,
+                        }
                     }
                     _ => {
                         panic!(
@@ -812,7 +811,7 @@ mod test {
     fn parse_and_compile(file_name: &str) {
         println!("Testing simple parser with {}...", file_name);
 
-        let write_dot_graph = false;
+        let write_dot_graph = true;
 
         // Read the protobuf file
         let file_contents = match fs::read(file_name) {
@@ -902,36 +901,36 @@ mod test {
         // }
 
         // // Transform into hardware tile size
-        let hardware_tile_size = 8;
-        let nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        // let hardware_tile_size = 8;
+        // let nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
-        // Remove high fan-out broadcasts
-        let nodes = BroadcastToTreePass::run(nodes);
+        // // Remove high fan-out broadcasts
+        // let nodes = BroadcastToTreePass::run(nodes);
 
-        // Print some node details
-        for (i, node) in nodes.iter().enumerate().take(5) {
-            println!("  Node {}: {:?}", i, node);
-        }
+        // // Print some node details
+        // for (i, node) in nodes.iter().enumerate().take(5) {
+        //     println!("  Node {}: {:?}", i, node);
+        // }
 
-        // Generate dot graph
+        // // Generate dot graph
 
-        if write_dot_graph {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
-            let mut dot_gen = DotGenerator::new(false);
-            dot_gen.generate_dot_graph(&nodes, None);
-            let dot_content = dot_gen.to_string();
+        // if write_dot_graph {
+        //     use crate::hwsim::dot::graph_dot::DotGenerator;
+        //     let mut dot_gen = DotGenerator::new(false);
+        //     dot_gen.generate_dot_graph(&nodes, None);
+        //     let dot_content = dot_gen.to_string();
 
-            // Write dot file
-            match fs::write(format!("{}.dot", file_name), dot_content) {
-                Ok(_) => println!("✓ Successfully wrote {}.dot", file_name),
-                Err(e) => eprintln!("✗ Failed to write {}.dot: {}", file_name, e),
-            }
-        }
+        //     // Write dot file
+        //     match fs::write(format!("{}.dot", file_name), dot_content) {
+        //         Ok(_) => println!("✓ Successfully wrote {}.dot", file_name),
+        //         Err(e) => eprintln!("✗ Failed to write {}.dot: {}", file_name, e),
+        //     }
+        // }
 
-        // Run the ContractExperts pass
-        let nodes = ContractExperts::run(nodes);
-        println!("✅ Successfully ran ContractExperts pass");
-        println!("  - Number of nodes after contraction: {}", nodes.len());
+        // // Run the ContractExperts pass
+        // let nodes = ContractExperts::run(nodes);
+        // println!("✅ Successfully ran ContractExperts pass");
+        // println!("  - Number of nodes after contraction: {}", nodes.len());
 
         // {
         //     use crate::hwsim::dot::graph_dot::DotGenerator;

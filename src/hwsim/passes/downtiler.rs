@@ -113,6 +113,7 @@ impl<'a> Downtiler<'a> {
         node.get_tile_size().map(|s| self.scale_shape(&s))
     }
 
+    /// Crop the shape to the last two dimensions
     pub fn crop_shape(shape: &[SymTileDim]) -> [SymTileDim; 2] {
         [
             shape[shape.len() - 2].clone(),
@@ -299,90 +300,203 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 panic!("Cannot tile a matmul without transposing things")
             }
             Operation::MatmulT(_base_op, _base_op1) => {
-                todo!()
-                // // println!("Old dim: {:?}", node.get_tile_size().unwrap());
-                // let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-                // // println!("New dim: {new_dim:?}");
+                /*
+                Tiling logic for matmul operations:
+                - Input stream tile size (L means logical and I use M,K,N to identify the dimensions):
+                    - Input: [LM, LK]
+                    - Weight: [LN, LK]
 
-                // let a_shape = self.get_scaled_shape_of_input(node.inputs[0]).unwrap();
-                // let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
-                // println!("A shape: {a_shape:?}, B shape: {b_shape:?}");
+                - Stream shape and tile size after tiling (P means physical)
+                  (Note that this is a shape of the substream that corresponds to one tile not the entire stream)
+                    - Input:  [LM // PM, LK // PK] (tile size: [PM, PK])
+                    - Weight: [LN // PN, LK // PK] (tile size: [PN, PK])
 
-                // let a_in = node.inputs[0];
-                // let a_buf_tok_out = ChannelID::new();
-                // let a_buf_tok_rcv = ChannelID::new();
-                // let a_rpt_out = ChannelID::new();
-                // let a_buf = nodes::Bufferize::new_inlined_streamify(
-                //     vec![a_in],
-                //     vec![a_buf_tok_out],
-                //     vec![a_buf_tok_rcv],
-                //     vec![a_rpt_out],
-                //     1,
-                //     vec![],
-                //     false,
-                //     Some(a_shape[a_shape.len() - 3]),
-                //     next_id(),
-                // );
+                - Final stream shape and tile size we need:
+                    - Input:  [LM // PM, LN // PN, LK // PK] (tile size: [PM, PK])
+                    - Weight: [LM // PM, LN // PN, LK // PK] (tile size: [PN, PK])
 
-                // let a_rpt = nodes::RepeatStatic::new(
-                //     a_buf_tok_out,
-                //     b_shape[b_shape.len() - 4],
-                //     a_buf_tok_rcv,
-                // );
+                - To match the input stream shape:
+                    - Input:          [LM // PM, LK // PK] (tile size: [PM, PK])
+                    - Bufferize (1D): [LM // PM]           (buffer shape: [LK // PK], tile size: [PM, PK])
+                    - RepeatStatic or (Reshape + ExpandRef):
+                                      [LM // PM, LN // PN] (buffer shape: [LK // PK], tile size: [PM, PK])
+                    - Streamify:      [LM // PM, LN // PN, LK // PK] (tile size: [PM, PK])
 
-                // let b_in = node.inputs[1];
-                // let b_tkn_out = ChannelID::new();
-                // let b_tkn_in = ChannelID::new();
-                // let b_rpt = ChannelID::new();
+                - To match the weight stream shape:
+                    - Weight:         [LN // PN, LK // PK] (tile size: [PN, PK])
+                    - Bufferize (2D): []                   (buffer shape: [LM // PM, LN // PN], tile size: [PN, PK])
+                    - RepeatStatic or (Reshape + ExpandRef):
+                                      [1] (if we do reshape)
+                                      [LM // PM]           (buffer shape: [LM // PM, LN // PN], tile size: [PN, PK])
+                                                           (for the Ref stream for ExpandRef, we will use the output of Bufferize for the input (a))
+                    - Streamify:      [LM // PM, LN // PN, LK // PK] (tile size: [PN, PK])
+                 */
 
-                // let b_buf = nodes::Bufferize::new_inlined_streamify(
-                //     vec![b_in],
-                //     vec![b_tkn_out],
-                //     vec![b_tkn_in],
-                //     vec![b_rpt],
-                //     2,
-                //     vec![],
-                //     false,
-                //     Some(b_shape[b_shape.len() - 4] * b_shape[b_shape.len() - 3]),
-                //     next_id(),
-                // );
+                // ---- Tile the input & output streams ----
+                // println!("Old dim: {:?}", node.get_tile_size().unwrap());
+                let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+                // println!("New dim: {new_dim:?}");
 
-                // let b_buf_rpt =
-                //     nodes::RepeatStatic::new(b_tkn_out, a_shape[a_shape.len() - 4], b_tkn_in);
+                let a_shape = self.get_scaled_shape_of_input(node.inputs[0]).unwrap();
+                let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
+                println!("A shape: {a_shape:?}, B shape: {b_shape:?}");
 
-                // let matmul_to_acc = ChannelID::new();
-                // let mut matmul = node.clone();
-                // matmul.tile_size = Some(Downtiler::crop_shape(&new_dim));
-                // matmul.inputs = vec![a_rpt_out, b_rpt];
-                // let out = matmul.output;
-                // matmul.output = matmul_to_acc;
+                // ---- Format the input stream ----
+                let mut a_formatting_nodes: Vec<Box<dyn Node>> = vec![];
 
-                // let acc = nodes::Accum::new(
-                //     vec![matmul_to_acc],
-                //     out,
-                //     TypelessFunction {
-                //         operations: vec![(
-                //             Operation::Add(
-                //                 BaseOp::Variable(0, ValueType::Float),
-                //                 BaseOp::Variable(1, ValueType::Float),
-                //             ),
-                //             vec![0],
-                //         )],
-                //         n_inputs: 2,
-                //         n_outputs: 1,
-                //     },
-                //     1,
-                //     Scalar::FP32(0.0),
-                // );
+                let a_in = node.inputs[0];
+                let a_buf_tok_out = ChannelID::new();
+                let a_buf_tok_rcv = ChannelID::new();
+                let a_rpt_out = ChannelID::new();
+                let a_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                    vec![a_in],
+                    vec![a_buf_tok_out],
+                    vec![a_buf_tok_rcv],
+                    vec![a_rpt_out],
+                    1,
+                    vec![],
+                    false,
+                    None, // Some(a_shape[a_shape.len() - 3]),
+                    next_id(),
+                    Downtiler::crop_shape(&a_shape),
+                );
+                a_formatting_nodes.push(Box::new(a_buf) as Box<dyn Node>);
 
-                // Box::new(vec![
-                //     Box::new(a_rpt) as Box<dyn Node>,
-                //     Box::new(a_buf) as Box<dyn Node>,
-                //     Box::new(b_buf_rpt) as Box<dyn Node>,
-                //     Box::new(b_buf) as Box<dyn Node>,
-                //     Box::new(matmul) as Box<dyn Node>,
-                //     Box::new(acc) as Box<dyn Node>,
-                // ])
+                let repeat_n = &b_shape[b_shape.len() - 4];
+                let repeat_m = &a_shape[a_shape.len() - 4];
+
+                let (a_buf_tok_out1, a_buf_tok_out2) = match repeat_m {
+                    SymTileDim::Static(m) => (a_buf_tok_out, None),
+                    SymTileDim::Dynamic(_) => {
+                        // add broadcasting node
+                        let broadcast_a_buf_tok_out1 = ChannelID::new();
+                        let broadcast_a_buf_tok_out2 = ChannelID::new();
+                        let a_broadcast = nodes::Broadcast::new_with_tile_size(
+                            a_buf_tok_out,
+                            vec![broadcast_a_buf_tok_out1, broadcast_a_buf_tok_out2],
+                            Downtiler::crop_shape(&a_shape),
+                        );
+                        a_formatting_nodes.push(Box::new(a_broadcast) as Box<dyn Node>);
+                        (broadcast_a_buf_tok_out1, Some(broadcast_a_buf_tok_out2))
+                    }
+                };
+
+                match repeat_n {
+                    SymTileDim::Static(n) => {
+                        let a_rpt = nodes::RepeatStatic::new_with_tile_size(
+                            a_buf_tok_out1,
+                            *n,
+                            a_buf_tok_rcv,
+                            Downtiler::crop_shape(&a_shape),
+                        );
+                        a_formatting_nodes.push(Box::new(a_rpt) as Box<dyn Node>);
+                    }
+                    SymTileDim::Dynamic(_) => {
+                        panic!(
+                            "We don't support dynamically sized weights for now.
+                         However, if necessary, this can be supoprted with Reshape + ExpandRef"
+                        );
+                    }
+                }
+
+                // ---- Format the weight stream ----
+                let mut b_formatting_nodes: Vec<Box<dyn Node>> = vec![];
+
+                let b_in = node.inputs[1];
+                let b_tkn_out = ChannelID::new();
+                let b_tkn_in = ChannelID::new();
+                let b_rpt: ChannelID = ChannelID::new();
+
+                let b_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                    vec![b_in],
+                    vec![b_tkn_out],
+                    vec![b_tkn_in],
+                    vec![b_rpt],
+                    2,
+                    vec![],
+                    false,
+                    None, //Some(b_shape[b_shape.len() - 4] * b_shape[b_shape.len() - 3]),
+                    next_id(),
+                    Downtiler::crop_shape(&b_shape),
+                );
+                b_formatting_nodes.push(Box::new(b_buf) as Box<dyn Node>);
+
+                match repeat_m {
+                    SymTileDim::Static(m) => {
+                        let b_buf_rpt = nodes::RepeatStatic::new_with_tile_size(
+                            b_tkn_out,
+                            *m,
+                            b_tkn_in,
+                            Downtiler::crop_shape(&b_shape),
+                        );
+                        b_formatting_nodes.push(Box::new(b_buf_rpt) as Box<dyn Node>);
+                    }
+                    SymTileDim::Dynamic(_) => {
+                        // b_tkn_out => [Reshape] => b_reshape_out => [ExpandRef] => b_tkn_in
+                        let b_reshape_out = ChannelID::new();
+
+                        let b_reshape = nodes::Reshape::new_with_tile_size(
+                            b_tkn_out,
+                            b_reshape_out,
+                            None,
+                            vec![0],
+                            vec![1],
+                            None,
+                            Downtiler::crop_shape(&b_shape),
+                        );
+                        b_formatting_nodes.push(Box::new(b_reshape) as Box<dyn Node>);
+
+                        let b_expand_ref = nodes::ExpandRef::new_with_tile_size(
+                            b_reshape_out,
+                            a_buf_tok_out2.unwrap(),
+                            1,
+                            b_tkn_in,
+                            Downtiler::crop_shape(&b_shape),
+                        );
+                        b_formatting_nodes.push(Box::new(b_expand_ref) as Box<dyn Node>);
+                    }
+                }
+
+                // ---- Tile the nodes that do the computation ----
+                let matmul_to_acc = ChannelID::new();
+                let mut matmul = node.clone();
+                matmul.tile_size = Some(Downtiler::crop_shape(&new_dim));
+                matmul.inputs = vec![a_rpt_out, b_rpt];
+                let out = matmul.output;
+                matmul.output = matmul_to_acc;
+
+                let acc = nodes::Accum::new_with_tile_size(
+                    vec![matmul_to_acc],
+                    out,
+                    TypelessFunction {
+                        operations: vec![(
+                            Operation::Add(
+                                BaseOp::Variable(0, ValueType::Float),
+                                BaseOp::Variable(1, ValueType::Float),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 2,
+                        n_outputs: 1,
+                    },
+                    1,
+                    Scalar::FP32(0.0),
+                    Downtiler::crop_shape(&new_dim),
+                );
+
+                Box::new(
+                    vec![
+                        a_formatting_nodes,
+                        b_formatting_nodes,
+                        vec![
+                            Box::new(matmul) as Box<dyn Node>,
+                            Box::new(acc) as Box<dyn Node>,
+                        ],
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<Box<dyn Node>>>(),
+                )
             }
             Operation::RepeatStatic(..) => todo!(),
             Operation::ExpandStatic(..) => todo!(),
