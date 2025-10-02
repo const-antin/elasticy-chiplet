@@ -68,14 +68,14 @@ impl<'a> PushTranspose<'a> {
             let changed = node.accept(&mut push_transpose);
             if let Some(changed) = changed.downcast_ref::<bool>() {
                 if *changed {
-                    println!("Node {:?} pushed a change up the graph", node);
+                    // println!("Node {:?} pushed a change up the graph", node);
                     for input in node.get_inputs().iter() {
                         q.push_back(*push_transpose.output_to_node.get(input).unwrap_or_else(
                             || panic!("Output not associated with any node: {:?}", input),
                         ));
                     }
                 } else {
-                    println!("Node {:?} did not push a change up the graph", node);
+                    // println!("Node {:?} did not push a change up the graph", node);
                 }
             }
         }
@@ -114,7 +114,7 @@ impl<'a> PushTranspose<'a> {
                                 .unwrap_or_else(|| panic!("Internal error."))
                                 .clone(),
                         );
-                        println!("New node: {:?}", node);
+                        // println!("New node: {:?}", node);
                         Box::new(node.clone())
                     } else if let Some(node) =
                         node.as_any_mut()
@@ -129,7 +129,7 @@ impl<'a> PushTranspose<'a> {
                                 .unwrap_or_else(|| panic!("Internal error."))
                                 .clone(),
                         );
-                        println!("New node: {:?}", node);
+                        // println!("New node: {:?}", node);
                         Box::new(node.clone())
                     } else {
                         node
@@ -267,10 +267,10 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         &mut self,
         node: &crate::hwsim::graph::nodes::DynOffChipLoad,
     ) -> Box<dyn std::any::Any> {
-        println!(
-            "Dyn off chip load {:?} will have to read in a tranposed way.",
-            node
-        );
+        // println!(
+        //     "Dyn off chip load {:?} will have to read in a tranposed way.",
+        //     node
+        // );
         return Box::new(false);
     }
 

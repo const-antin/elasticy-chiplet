@@ -702,6 +702,13 @@ impl Node for Concatenate {
     }
 }
 
+/// This corresponds to the `LinearOffChipLoadRef` in the new step_perf_ir.
+/// We remove the `Dyn` prefix because the shape of the tensor being read in known statically.
+/// Instead, to specify the repeat factor is data-dependent, we use a `Ref` postfixed name.
+/// Since the underlying tensor is known statically, we keep the `shape` field's type as `Vec<usize>`.
+/// However, as we support dynamic tile sizes, the `tile_size` field;s type is changed to be
+/// consistent with other operators and enabling reading dynamically shaped tiles from offchip
+/// in the future.
 #[derive(Debug, Clone)]
 pub struct DynOffChipLoad {
     pub input: EdgeID,
@@ -1897,6 +1904,22 @@ impl RetileStreamify {
             filter_mask,
             id: next_id(),
             tile_size: None,
+        }
+    }
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        output: EdgeID,
+        split_row: bool,
+        filter_mask: Option<ChannelID>,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input,
+            output,
+            split_row,
+            filter_mask,
+            id: next_id(),
+            tile_size: Some(tile_size),
         }
     }
 }

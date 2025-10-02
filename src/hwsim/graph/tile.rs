@@ -30,6 +30,30 @@ impl std::hash::Hash for SymTileDim {
     }
 }
 
+impl std::ops::Mul for SymTileDim {
+    type Output = SymTileDim;
+
+    fn mul(self, rhs: Self) -> Self::Output {
+        match (self, rhs) {
+            (SymTileDim::Static(a), SymTileDim::Static(b)) => SymTileDim::Static(a * b),
+            (SymTileDim::Dynamic(a), SymTileDim::Static(b)) => SymTileDim::Dynamic(a * b),
+            (SymTileDim::Static(a), SymTileDim::Dynamic(b)) => SymTileDim::Dynamic(b * a),
+            (SymTileDim::Dynamic(a), SymTileDim::Dynamic(b)) => SymTileDim::Dynamic(a * b),
+        }
+    }
+}
+
+impl std::ops::Mul<usize> for SymTileDim {
+    type Output = SymTileDim;
+
+    fn mul(self, rhs: usize) -> Self::Output {
+        match self {
+            SymTileDim::Static(val) => SymTileDim::Static(val * rhs),
+            SymTileDim::Dynamic(atom) => SymTileDim::Dynamic(atom * rhs),
+        }
+    }
+}
+
 pub fn to_symbolic(datatype_pb: &Option<DataType>) -> [SymTileDim; 2] {
     match datatype_pb.clone().unwrap().r#type.clone().unwrap() {
         Type::F32(f32_tile) => {

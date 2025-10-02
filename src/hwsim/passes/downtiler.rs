@@ -337,6 +337,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
                 // println!("New dim: {new_dim:?}");
 
+                println!("node.inputs[0]: {:?}", node.inputs[0]);
+                println!("node.inputs[1]: {:?}", node.inputs[1]);
                 let a_shape = self.get_scaled_shape_of_input(node.inputs[0]).unwrap();
                 let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
                 println!("A shape: {a_shape:?}, B shape: {b_shape:?}");
@@ -511,96 +513,95 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_accum(&mut self, node: &nodes::Accum) -> Box<dyn std::any::Any> {
-        todo!()
-        // // This node actually requires state now, since we're accumulating over a matrix
-        // // and not just a hardware tile.
+        // This node actually requires state now, since we're accumulating over a matrix
+        // and not just a hardware tile.
 
-        // // This becomes a memory unit -> repeat_static scheme.
-        // let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        // This becomes a memory unit -> repeat_static scheme.
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         // println!("Accum: New dim: {:?}", new_dim);
 
-        // assert_eq!(new_dim.len(), node.get_tile_size().unwrap().len() + 2);
+        assert_eq!(new_dim.len(), node.get_tile_size().unwrap().len() + 2);
 
-        // let feedback_loop = ChannelID::new();
-        // let intermediate = ChannelID::new();
+        let feedback_loop = ChannelID::new();
+        let intermediate = ChannelID::new();
 
-        // let reshape_first_then_flatten = match &node.fold.operations[0].0 {
-        //     Operation::RetileRow(base_op) | Operation::RetileCol(base_op) => true,
-        //     _ => false,
-        // };
+        let reshape_first_then_flatten = match &node.fold.operations[0].0 {
+            Operation::RetileRow(base_op) | Operation::RetileCol(base_op) => true,
+            _ => false,
+        };
 
-        // let reshape_input_shape_orig = self.get_original_shape_of_input(node.inputs[0]).unwrap();
-        // let reshape_scaled = self.scale_shape(&reshape_input_shape_orig);
+        let reshape_input_shape_orig = self.get_original_shape_of_input(node.inputs[0]).unwrap();
+        let reshape_scaled = self.scale_shape(&reshape_input_shape_orig);
 
-        // let reshape_inter = ChannelID::new();
-        // let rank_1_dim = reshape_scaled[1];
-        // let rank_2_dim = reshape_scaled[0];
-        // let reshape = nodes::TiledReshape::new_with_tile_size(
-        //     node.inputs[0],
-        //     None,
-        //     reshape_inter,
-        //     self.hardware_tile_size,
-        //     Some(Scalar::I32(0)),
-        //     rank_1_dim,
-        //     rank_2_dim,
-        //     Downtiler::crop_shape(&reshape_scaled),
-        // );
-        // let flatten_inter = ChannelID::new();
-        // let flatten = nodes::Flatten::new_with_tile_size(
-        //     flatten_inter,
-        //     node.output,
-        //     vec![2],
-        //     Downtiler::crop_shape(&new_dim),
-        // );
+        let reshape_inter = ChannelID::new();
+        let rank_1_dim = reshape_scaled[1].clone();
+        let rank_2_dim = reshape_scaled[0].clone();
+        let reshape = nodes::TiledReshape::new_with_tile_size(
+            node.inputs[0],
+            None,
+            reshape_inter,
+            self.hardware_tile_size,
+            Some(Scalar::I32(0)),
+            rank_1_dim,
+            rank_2_dim,
+            Downtiler::crop_shape(&reshape_scaled),
+        );
+        let flatten_inter = ChannelID::new();
+        let flatten = nodes::Flatten::new_with_tile_size(
+            flatten_inter,
+            node.output,
+            vec![2],
+            Downtiler::crop_shape(&new_dim),
+        );
 
-        // let accumulator = nodes::AccumBigTile::new_with_tile_size(
-        //     if !reshape_first_then_flatten {
-        //         node.inputs[0]
-        //     } else {
-        //         reshape_inter
-        //     },
-        //     feedback_loop,
-        //     intermediate,
-        //     if !reshape_first_then_flatten {
-        //         node.output
-        //     } else {
-        //         flatten_inter
-        //     },
-        //     node.fold.clone(),
-        //     node.rank + 2,
-        //     Downtiler::crop_shape(&new_dim),
-        // );
+        let accumulator = nodes::AccumBigTile::new_with_tile_size(
+            if !reshape_first_then_flatten {
+                node.inputs[0]
+            } else {
+                reshape_inter
+            },
+            feedback_loop,
+            intermediate,
+            if !reshape_first_then_flatten {
+                node.output
+            } else {
+                flatten_inter
+            },
+            node.fold.clone(),
+            node.rank + 2,
+            Downtiler::crop_shape(&new_dim),
+        );
 
-        // let bufferize_loop = ChannelID::new();
-        // let partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-        //     vec![intermediate],
-        //     vec![bufferize_loop],
-        //     vec![bufferize_loop],
-        //     vec![feedback_loop],
-        //     2,
-        //     vec![],
-        //     false,
-        //     Some(new_dim[new_dim.len() - 3] * new_dim[new_dim.len() - 4]),
-        //     next_id(),
-        //     [
-        //         new_dim[new_dim.len() - 2] * new_dim[new_dim.len() - 1],
-        //         self.hardware_tile_size,
-        //     ],
-        // );
+        let bufferize_loop = ChannelID::new();
+        let partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+            vec![intermediate],
+            vec![bufferize_loop],
+            vec![bufferize_loop],
+            vec![feedback_loop],
+            2,
+            vec![],
+            false,
+            None, //Some(new_dim[new_dim.len() - 3] * new_dim[new_dim.len() - 4]),
+            next_id(),
+            [
+                new_dim[new_dim.len() - 2].clone() * new_dim[new_dim.len() - 1].clone(),
+                SymTileDim::Static(self.hardware_tile_size),
+            ],
+        );
 
-        // if reshape_first_then_flatten {
-        //     Box::new(vec![
-        //         Box::new(partial_sum) as Box<dyn Node>,
-        //         Box::new(accumulator) as Box<dyn Node>,
-        //         Box::new(reshape) as Box<dyn Node>,
-        //         Box::new(flatten) as Box<dyn Node>,
-        //     ])
-        // } else {
-        //     Box::new(vec![
-        //         Box::new(accumulator) as Box<dyn Node>,
-        //         Box::new(partial_sum) as Box<dyn Node>,
-        //     ])
-        // }
+        if reshape_first_then_flatten {
+            Box::new(vec![
+                Box::new(partial_sum) as Box<dyn Node>,
+                Box::new(accumulator) as Box<dyn Node>,
+                Box::new(reshape) as Box<dyn Node>,
+                Box::new(flatten) as Box<dyn Node>,
+            ])
+        } else {
+            Box::new(vec![
+                Box::new(accumulator) as Box<dyn Node>,
+                Box::new(partial_sum) as Box<dyn Node>,
+            ])
+        }
     }
 
     fn visit_promote(&mut self, node: &nodes::Promote) -> Box<dyn std::any::Any> {
@@ -650,7 +651,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             "We don't support higher-rank reshapes yet."
         );
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-        println!("Reshape: new dim: {:?}", new_dim);
+        // println!("Reshape: new dim: {:?}", new_dim);
 
         let rank_2_elements = new_dim[0].clone();
         let rank_1_elements = new_dim[1].clone();
@@ -714,6 +715,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         };
 
         let sel_tile_size = self.get_scaled_shape_of_input(node.sel).unwrap();
+        assert!(sel_tile_size[0] == SymTileDim::Static(1));
+        assert!(sel_tile_size[1] == SymTileDim::Static(1));
+        // TODO: This wouldn't work if the hardware tile size is not same as the number of experts
 
         let repeat_y = repeat_dim(
             node.sel,
@@ -754,135 +758,170 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // 2. We need to repeat the bufferize stream repeat_static.count times
         // 3. Then we need to streamify the bufferize stream
 
-        todo!()
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
 
-        // let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-        // let dims_without_last_two = new_dim[..new_dim.len() - 2].to_vec();
+        let buf_to_rpt = ChannelID::new();
+        let rpt_to_buf = ChannelID::new();
 
-        // let buf_to_rpt = ChannelID::new();
-        // let rpt_to_buf = ChannelID::new();
+        let buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+            vec![node.input],
+            vec![buf_to_rpt],
+            vec![rpt_to_buf],
+            vec![node.output],
+            2,
+            vec![],
+            false,
+            None, // Some(dims_without_last_two.iter().product::<usize>()), // .. TODO: could be wrong
+            next_id(),
+            Downtiler::crop_shape(&new_dim),
+        );
+        let rpt = nodes::RepeatStatic::new_with_tile_size(
+            buf_to_rpt,
+            node.count,
+            rpt_to_buf,
+            Downtiler::crop_shape(&new_dim),
+        );
 
-        // let buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-        //     vec![node.input],
-        //     vec![buf_to_rpt],
-        //     vec![rpt_to_buf],
-        //     vec![node.output],
-        //     2,
-        //     vec![],
-        //     false,
-        //     Some(dims_without_last_two.iter().product::<usize>()), // .. TODO: could be wrong
-        //     next_id(),
-        //     Downtiler::crop_shape(&new_dim),
-        // );
-        // let rpt = nodes::RepeatStatic::new_with_tile_size(
-        //     buf_to_rpt,
-        //     node.count,
-        //     rpt_to_buf,
-        //     Downtiler::crop_shape(&new_dim),
-        // );
-
-        // Box::new(vec![
-        //     Box::new(buf) as Box<dyn Node>,
-        //     Box::new(rpt) as Box<dyn Node>,
-        // ])
+        Box::new(vec![
+            Box::new(buf) as Box<dyn Node>,
+            Box::new(rpt) as Box<dyn Node>,
+        ])
     }
 
     fn visit_dyn_off_chip_load(&mut self, node: &nodes::DynOffChipLoad) -> Box<dyn std::any::Any> {
-        todo!()
         // println!("Shape before downtiling: {:?}", node.shape);
 
-        // let mut my_dyn_off_chip_load = node.clone();
+        let mut my_dyn_off_chip_load = node.clone();
 
-        // let scaled = self.scale_shape(&my_dyn_off_chip_load.tile_size.unwrap());
-        // my_dyn_off_chip_load.shape.push(scaled[scaled.len() - 4]);
-        // my_dyn_off_chip_load.shape.push(scaled[scaled.len() - 3]);
+        let scaled = self.scale_shape(&my_dyn_off_chip_load.tile_size.unwrap());
+        match (&scaled[scaled.len() - 4], &scaled[scaled.len() - 3]) {
+            (SymTileDim::Static(dim1), SymTileDim::Static(dim2)) => {
+                my_dyn_off_chip_load.shape.push(*dim1);
+                my_dyn_off_chip_load.shape.push(*dim2);
+            }
+            _ => todo!(),
+        }
 
-        // my_dyn_off_chip_load.tile_size = Some(Downtiler::crop_shape(&scaled));
-        // my_dyn_off_chip_load.trigger_rank += 2; // TODO: Always increment by 2 or just sometimes?
+        my_dyn_off_chip_load.tile_size = Some(Downtiler::crop_shape(&scaled));
+        my_dyn_off_chip_load.trigger_rank += 2; // TODO: Always increment by 2 or just sometimes?
 
         // println!("Shape after downtiling: {:?}", my_dyn_off_chip_load.shape);
-        // Box::new(vec![Box::new(my_dyn_off_chip_load) as Box<dyn Node>])
+        Box::new(vec![Box::new(my_dyn_off_chip_load) as Box<dyn Node>])
     }
 
     fn visit_retile_streamify(&mut self, node: &nodes::RetileStreamify) -> Box<dyn std::any::Any> {
-        todo!()
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
 
-        // let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-        // let num_repeats = new_dim[new_dim.len() - 3];
+        let buf_to_flatten = ChannelID::new();
+        let flatten_to_retile = ChannelID::new();
+        let buf_to_repeat = ChannelID::new();
+        let repeat_to_buf = ChannelID::new();
 
-        // let buf_to_flatten = ChannelID::new();
-        // let flatten_to_retile = ChannelID::new();
-        // let buf_to_repeat = ChannelID::new();
-        // let repeat_to_buf = ChannelID::new();
+        assert!(node.split_row);
+        println!("Old dim: {:?}", node.get_tile_size().unwrap());
+        println!("New dim: {:?}", Downtiler::crop_shape(&new_dim));
 
-        // assert!(node.split_row);
-        // println!("Old dim: {:?}", node.get_tile_size().unwrap());
-        // println!("New dim: {:?}", Downtiler::crop_shape(&new_dim));
+        let bufferize = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+            vec![node.input],
+            vec![buf_to_repeat],
+            vec![repeat_to_buf],
+            vec![buf_to_flatten],
+            1,
+            vec![],
+            false,
+            None, //Some(new_dim[new_dim.len() - 3].clone()),
+            next_id(),
+            Downtiler::crop_shape(&new_dim),
+        );
 
-        // let bufferize = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-        //     vec![node.input],
-        //     vec![buf_to_repeat],
-        //     vec![repeat_to_buf],
-        //     vec![buf_to_flatten],
-        //     1,
-        //     vec![],
-        //     false,
-        //     Some(new_dim[new_dim.len() - 3]),
-        //     next_id(),
-        //     Downtiler::crop_shape(&new_dim),
-        // );
+        let repeat =
+            nodes::RepeatStatic::new(buf_to_repeat, self.hardware_tile_size, repeat_to_buf);
 
-        // let repeat =
-        //     nodes::RepeatStatic::new(buf_to_repeat, self.hardware_tile_size, repeat_to_buf);
+        let flatten = nodes::Flatten::new(buf_to_flatten, flatten_to_retile, vec![2]);
 
-        // let flatten = nodes::Flatten::new(buf_to_flatten, flatten_to_retile, vec![2]);
+        let tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(
+            flatten_to_retile,
+            node.output,
+            node.split_row,
+            node.filter_mask,
+            Downtiler::crop_shape(&new_dim),
+        );
 
-        // let tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(
-        //     flatten_to_retile,
-        //     node.output,
-        //     node.split_row,
-        //     node.filter_mask,
-        //     Downtiler::crop_shape(&new_dim),
-        // );
-
-        // Box::new(vec![
-        //     Box::new(tiled_retile_streamify) as Box<dyn Node>,
-        //     Box::new(repeat) as Box<dyn Node>,
-        //     Box::new(flatten) as Box<dyn Node>,
-        //     Box::new(bufferize) as Box<dyn Node>,
-        // ])
+        Box::new(vec![
+            Box::new(tiled_retile_streamify) as Box<dyn Node>,
+            Box::new(repeat) as Box<dyn Node>,
+            Box::new(flatten) as Box<dyn Node>,
+            Box::new(bufferize) as Box<dyn Node>,
+        ])
     }
 
     fn visit_reassemble(&mut self, node: &nodes::Reassemble) -> Box<dyn std::any::Any> {
         // Same as for partition. Repeat the select stream for (new_tiles_per_old_tile) times.
         // Then reassemble the stream.
 
-        todo!()
+        let old_tile_size = node.get_tile_size().unwrap();
+        let scaled = self.scale_shape(&old_tile_size);
+        let new_tile_size = Downtiler::crop_shape(&scaled);
+        let scale_y = &new_tile_size[0]; // LR // PR
+        let scale_x = &new_tile_size[1]; // LC // PC
+        let num_added_dims = new_tile_size.len() - old_tile_size.len();
 
-        // let old_tile_size = node.get_tile_size().unwrap();
-        // let scaled = self.scale_shape(&old_tile_size);
-        // let new_tile_size = Downtiler::crop_shape(&scaled);
-        // let new_tiles_per_old_tile =
-        //     old_tile_size.iter().product::<usize>() / new_tile_size.iter().product::<usize>();
-        // let num_added_dims = new_tile_size.len() - old_tile_size.len();
+        let mut formatting_nodes: Vec<Box<dyn Node>> = vec![];
 
-        // let repeated_select = ChannelID::new();
-        // let repeat = nodes::RepeatStatic::new_with_tile_size(
-        //     node.sel,
-        //     new_tiles_per_old_tile,
-        //     repeated_select,
-        //     Downtiler::crop_shape(&new_tile_size),
-        // );
+        let repeat_dim = |input_chan: ChannelID,
+                          dim: &SymTileDim,
+                          tile_size: [SymTileDim; 2],
+                          node_list: &mut Vec<Box<dyn Node>>|
+         -> ChannelID {
+            match dim {
+                SymTileDim::Static(scale_y_val) => {
+                    let repeated_select = ChannelID::new();
+                    node_list.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                        input_chan,
+                        *scale_y_val,
+                        repeated_select,
+                        tile_size,
+                    )) as Box<dyn Node>);
+                    repeated_select
+                }
+                SymTileDim::Dynamic(dim) => {
+                    todo!()
+                }
+            }
+        };
 
-        // let mut my_reassemble = node.clone();
-        // my_reassemble.tile_size = Some(new_tile_size);
-        // my_reassemble.sel = repeated_select;
-        // my_reassemble.in_stream_rank = my_reassemble.in_stream_rank + num_added_dims;
+        let sel_tile_size = self.get_scaled_shape_of_input(node.sel).unwrap();
+        assert!(sel_tile_size[0] == SymTileDim::Static(1));
+        assert!(sel_tile_size[1] == SymTileDim::Static(1));
+        // TODO: This wouldn't work if the hardware tile size is not same as the number of experts
 
-        // Box::new(vec![
-        //     Box::new(repeat) as Box<dyn Node>,
-        //     Box::new(my_reassemble) as Box<dyn Node>,
-        // ])
+        let repeat_y = repeat_dim(
+            node.sel,
+            scale_y,
+            Downtiler::crop_shape(&sel_tile_size),
+            &mut formatting_nodes,
+        );
+        let repeat_x = repeat_dim(
+            repeat_y,
+            scale_x,
+            Downtiler::crop_shape(&sel_tile_size),
+            &mut formatting_nodes,
+        );
+
+        let mut my_reassemble = node.clone();
+        my_reassemble.tile_size = Some(new_tile_size);
+        my_reassemble.sel = repeat_x;
+        my_reassemble.in_stream_rank = my_reassemble.in_stream_rank + num_added_dims;
+
+        Box::new(
+            vec![
+                formatting_nodes,
+                vec![Box::new(my_reassemble) as Box<dyn Node>],
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<Box<dyn Node>>>(),
+        )
     }
 
     fn default(&mut self, _node: &dyn Node) -> Box<dyn std::any::Any> {
