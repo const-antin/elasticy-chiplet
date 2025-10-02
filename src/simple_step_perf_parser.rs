@@ -377,31 +377,36 @@ pub fn parse_to_nodes_graph(
             accum.rank as usize,
             Scalar::FP32(0.0),
             )))
-            }
+            }*/
             Some(step_perf_ir_proto::operation::OpType::Promote(promote)) => {
-            // Input channel
-            let input_channel =
-            get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
-            // Output channel
-            let output_channel = get_or_create_output!(operation.id, 0);
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
 
-            // Create a Promote node
-            nodes.push(Box::new(Promote::new(
-            input_channel,
-            output_channel,
-            promote.promote_rank as usize,
-            )))
+                // Create a Promote node
+                nodes.push(Box::new(Promote::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    promote.promote_rank as usize,
+                    to_symbolic(&promote.dtype),
+                )))
             }
             Some(step_perf_ir_proto::operation::OpType::PromoteOuter(promote)) => {
-            // Input channel
-            let input_channel =
-            get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
-            // Output channel
-            let output_channel = get_or_create_output!(operation.id, 0);
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
 
-            // Create a Promote node
-            nodes.push(Box::new(PromoteOuter::new(input_channel, output_channel)))
-            }
+                // Create a Promote node
+                nodes.push(Box::new(PromoteOuter::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    to_symbolic(&promote.dtype),
+                )))
+            } /*
             Some(step_perf_ir_proto::operation::OpType::Bufferize(bufferize)) => {
             // Input channel
             let input_channel =
