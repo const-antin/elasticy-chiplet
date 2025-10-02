@@ -153,18 +153,19 @@ pub fn parse_to_nodes_graph(
                         }
                     }
                     step_perf_ir_proto::elemto_elem_func::ElemElemFn::DynMatmul(matmul) => {
-                        println!("DynMatmul: Weight transposed? {}", matmul.weight_transposed);
-                        TypelessFunction {
-                            operations: vec![(
-                                crate::hwsim::graph::function::Operation::Matmul(
-                                    BaseOp::Variable(0, ValueType::Float),
-                                    BaseOp::Variable(1, ValueType::Float),
-                                ),
-                                vec![],
-                            )],
-                            n_inputs: 2,
-                            n_outputs: 1,
-                        }
+                        break;
+                        // println!("DynMatmul: Weight transposed? {}", matmul.weight_transposed);
+                        // TypelessFunction {
+                        //     operations: vec![(
+                        //         crate::hwsim::graph::function::Operation::Matmul(
+                        //             BaseOp::Variable(0, ValueType::Float),
+                        //             BaseOp::Variable(1, ValueType::Float),
+                        //         ),
+                        //         vec![],
+                        //     )],
+                        //     n_inputs: 2,
+                        //     n_outputs: 1,
+                        // }
                     }
                     _ => {
                         panic!(
@@ -217,7 +218,6 @@ pub fn parse_to_nodes_graph(
                     )));
                 }
             }
-            /*
             Some(step_perf_ir_proto::operation::OpType::Reshape(reshape)) => {
                 if reshape.add_outer_dim {
                     panic!("No support for add_outer_dim = True!");
@@ -229,13 +229,14 @@ pub fn parse_to_nodes_graph(
                 // Output channel
                 let output_channel = get_or_create_output!(operation.id, 0);
 
-                let mut reshape_node = Reshape::new(
+                let mut reshape_node = Reshape::new_with_tile_size(
                     input_channel,
                     output_channel,
                     None,
                     vec![reshape.split_dim as usize],
                     vec![reshape.chunk_size as usize],
                     None,
+                    to_symbolic(&reshape.dtype),
                 );
 
                 if let Some(func) = reshape.pad_func.as_ref() {
@@ -259,13 +260,14 @@ pub fn parse_to_nodes_graph(
                     .as_ref()
                     .map(|_| get_or_create_output!(operation.id, 1));
 
-                let mut reshape_node = Reshape::new(
+                let mut reshape_node = Reshape::new_with_tile_size(
                     input_channel,
                     output_channel,
                     pad_channel,
                     vec![rs_pad.split_dim as usize],
                     vec![rs_pad.chunk_size as usize],
                     None,
+                    to_symbolic(&rs_pad.dtype),
                 );
 
                 if let Some(func) = rs_pad.pad_func.as_ref() {
@@ -286,148 +288,149 @@ pub fn parse_to_nodes_graph(
                 // Create a Reshape node
                 nodes.push(Box::new(reshape_node))
             }
+            /*
             Some(step_perf_ir_proto::operation::OpType::Accum(accum)) => {
-                // Input channel
-                let input_channel =
-                    get_or_create_input!(accum.input_id, accum.stream_idx.unwrap_or(0));
-                // Output channel
-                let output_channel = get_or_create_output!(operation.id, 0);
+            // Input channel
+            let input_channel =
+            get_or_create_input!(accum.input_id, accum.stream_idx.unwrap_or(0));
+            // Output channel
+            let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create an Accum node
-                let func = match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
-                    step_perf_ir_proto::accum_func::AccumFn::Add(add) => TypelessFunction {
-                        operations: vec![(
-                            crate::hwsim::graph::function::Operation::Add(
-                                BaseOp::Variable(0, ValueType::Float),
-                                BaseOp::Variable(1, ValueType::Float),
-                            ),
-                            vec![0],
-                        )],
-                        n_inputs: 1,
-                        n_outputs: 1,
-                    },
-                    step_perf_ir_proto::accum_func::AccumFn::Matmul(matmul) => {
-                        println!("Matmul: Weight transposed: {}", matmul.weight_transposed);
-                        TypelessFunction {
-                            operations: vec![(
-                                crate::hwsim::graph::function::Operation::Matmul(
-                                    BaseOp::Variable(0, ValueType::Float),
-                                    BaseOp::Variable(1, ValueType::Float),
-                                ),
-                                vec![0],
-                            )],
-                            n_inputs: 1,
-                            n_outputs: 1,
-                        }
-                    }
-                    step_perf_ir_proto::accum_func::AccumFn::Mul(mul) => TypelessFunction {
-                        operations: vec![(
-                            crate::hwsim::graph::function::Operation::Mul(
-                                BaseOp::Variable(0, ValueType::Float),
-                                BaseOp::Variable(1, ValueType::Float),
-                            ),
-                            vec![0],
-                        )],
-                        n_inputs: 1,
-                        n_outputs: 1,
-                    },
-                    step_perf_ir_proto::accum_func::AccumFn::RetileCol(retile_col) => {
-                        TypelessFunction {
-                            operations: vec![(
-                                crate::hwsim::graph::function::Operation::RetileCol(
-                                    BaseOp::Variable(0, ValueType::Float),
-                                ),
-                                vec![0],
-                            )],
-                            n_inputs: 1,
-                            n_outputs: 1,
-                        }
-                    }
-                    step_perf_ir_proto::accum_func::AccumFn::RetileRow(retile_row) => {
-                        println!(
-                            "Retiling: Tile/Row: {}, Tile/Col: {}",
-                            accum.tile_row, accum.tile_col
-                        );
-                        println!("Input: {:?}, Output: {:?}", accum.input_id, operation.id);
-                        TypelessFunction {
-                            operations: vec![(
-                                crate::hwsim::graph::function::Operation::RetileRow(
-                                    BaseOp::Variable(0, ValueType::Float),
-                                ),
-                                vec![0],
-                            )],
-                            n_inputs: 1,
-                            n_outputs: 1,
-                        }
-                    }
-                    _ => {
-                        panic!(
-                            "Unsupported accum operation: {:?}",
-                            accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap()
-                        );
-                    }
-                };
-                nodes.push(Box::new(Accum::new(
-                    vec![input_channel],
-                    output_channel,
-                    func,
-                    accum.rank as usize,
-                    Scalar::FP32(0.0),
-                )))
+            // Create an Accum node
+            let func = match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
+            step_perf_ir_proto::accum_func::AccumFn::Add(add) => TypelessFunction {
+            operations: vec![(
+            crate::hwsim::graph::function::Operation::Add(
+            BaseOp::Variable(0, ValueType::Float),
+            BaseOp::Variable(1, ValueType::Float),
+            ),
+            vec![0],
+            )],
+            n_inputs: 1,
+            n_outputs: 1,
+            },
+            step_perf_ir_proto::accum_func::AccumFn::Matmul(matmul) => {
+            println!("Matmul: Weight transposed: {}", matmul.weight_transposed);
+            TypelessFunction {
+            operations: vec![(
+            crate::hwsim::graph::function::Operation::Matmul(
+            BaseOp::Variable(0, ValueType::Float),
+            BaseOp::Variable(1, ValueType::Float),
+            ),
+            vec![0],
+            )],
+            n_inputs: 1,
+            n_outputs: 1,
+            }
+            }
+            step_perf_ir_proto::accum_func::AccumFn::Mul(mul) => TypelessFunction {
+            operations: vec![(
+            crate::hwsim::graph::function::Operation::Mul(
+            BaseOp::Variable(0, ValueType::Float),
+            BaseOp::Variable(1, ValueType::Float),
+            ),
+            vec![0],
+            )],
+            n_inputs: 1,
+            n_outputs: 1,
+            },
+            step_perf_ir_proto::accum_func::AccumFn::RetileCol(retile_col) => {
+            TypelessFunction {
+            operations: vec![(
+            crate::hwsim::graph::function::Operation::RetileCol(
+            BaseOp::Variable(0, ValueType::Float),
+            ),
+            vec![0],
+            )],
+            n_inputs: 1,
+            n_outputs: 1,
+            }
+            }
+            step_perf_ir_proto::accum_func::AccumFn::RetileRow(retile_row) => {
+            println!(
+            "Retiling: Tile/Row: {}, Tile/Col: {}",
+            accum.tile_row, accum.tile_col
+            );
+            println!("Input: {:?}, Output: {:?}", accum.input_id, operation.id);
+            TypelessFunction {
+            operations: vec![(
+            crate::hwsim::graph::function::Operation::RetileRow(
+            BaseOp::Variable(0, ValueType::Float),
+            ),
+            vec![0],
+            )],
+            n_inputs: 1,
+            n_outputs: 1,
+            }
+            }
+            _ => {
+            panic!(
+            "Unsupported accum operation: {:?}",
+            accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap()
+            );
+            }
+            };
+            nodes.push(Box::new(Accum::new(
+            vec![input_channel],
+            output_channel,
+            func,
+            accum.rank as usize,
+            Scalar::FP32(0.0),
+            )))
             }
             Some(step_perf_ir_proto::operation::OpType::Promote(promote)) => {
-                // Input channel
-                let input_channel =
-                    get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
-                // Output channel
-                let output_channel = get_or_create_output!(operation.id, 0);
+            // Input channel
+            let input_channel =
+            get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
+            // Output channel
+            let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create a Promote node
-                nodes.push(Box::new(Promote::new(
-                    input_channel,
-                    output_channel,
-                    promote.promote_rank as usize,
-                )))
+            // Create a Promote node
+            nodes.push(Box::new(Promote::new(
+            input_channel,
+            output_channel,
+            promote.promote_rank as usize,
+            )))
             }
             Some(step_perf_ir_proto::operation::OpType::PromoteOuter(promote)) => {
-                // Input channel
-                let input_channel =
-                    get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
-                // Output channel
-                let output_channel = get_or_create_output!(operation.id, 0);
+            // Input channel
+            let input_channel =
+            get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
+            // Output channel
+            let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create a Promote node
-                nodes.push(Box::new(PromoteOuter::new(input_channel, output_channel)))
+            // Create a Promote node
+            nodes.push(Box::new(PromoteOuter::new(input_channel, output_channel)))
             }
             Some(step_perf_ir_proto::operation::OpType::Bufferize(bufferize)) => {
-                // Input channel
-                let input_channel =
-                    get_or_create_input!(bufferize.input_id, bufferize.stream_idx.unwrap_or(0));
-                // Output channel
-                let output_channel = get_or_create_output!(operation.id, 0);
+            // Input channel
+            let input_channel =
+            get_or_create_input!(bufferize.input_id, bufferize.stream_idx.unwrap_or(0));
+            // Output channel
+            let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create a Bufferize node
-                nodes.push(Box::new(Bufferize::new(
-                    input_channel,
-                    output_channel,
-                    bufferize.rank as usize,
-                )))
+            // Create a Bufferize node
+            nodes.push(Box::new(Bufferize::new(
+            input_channel,
+            output_channel,
+            bufferize.rank as usize,
+            )))
             }
             Some(step_perf_ir_proto::operation::OpType::RepeatStatic(repeat)) => {
-                // Input channel
-                let input_channel =
-                    get_or_create_input!(repeat.input_id, repeat.stream_idx.unwrap_or(0));
-                // Output channel
-                let output_channel = get_or_create_output!(operation.id, 0);
+            // Input channel
+            let input_channel =
+            get_or_create_input!(repeat.input_id, repeat.stream_idx.unwrap_or(0));
+            // Output channel
+            let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create a RepeatStatic node
-                nodes.push(Box::new(RepeatStatic::new(
-                    input_channel,
-                    repeat.repeat_factor as usize,
-                    output_channel,
-                )))
+            // Create a RepeatStatic node
+            nodes.push(Box::new(RepeatStatic::new(
+            input_channel,
+            repeat.repeat_factor as usize,
+            output_channel,
+            )))
             }
-            */
+             */
             Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoad(load)) => {
                 // Output channel (load produces output)
                 let output_channel = get_or_create_output!(operation.id, 0);
@@ -534,6 +537,7 @@ pub fn parse_to_nodes_graph(
                     Scalar::FP32(0.0),
                 )))
             }
+             */
             Some(step_perf_ir_proto::operation::OpType::FlatPartition(partition)) => {
                 // Input channel
                 let input_channel = get_or_create_input!(
@@ -558,7 +562,7 @@ pub fn parse_to_nodes_graph(
                     to_symbolic(&partition.input_dtype),
                 )))
             }
-
+            /*
             Some(step_perf_ir_proto::operation::OpType::FlatReassemble(reassemble)) => {
                 // Input channels (use first input from list)
                 let input_channels = reassemble
@@ -900,37 +904,37 @@ mod test {
         //     }
         // }
 
-        // // Transform into hardware tile size
-        // let hardware_tile_size = 8;
-        // let nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        // Transform into hardware tile size
+        let hardware_tile_size = 8;
+        let nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
-        // // Remove high fan-out broadcasts
-        // let nodes = BroadcastToTreePass::run(nodes);
+        // Remove high fan-out broadcasts
+        let nodes = BroadcastToTreePass::run(nodes);
 
-        // // Print some node details
-        // for (i, node) in nodes.iter().enumerate().take(5) {
-        //     println!("  Node {}: {:?}", i, node);
-        // }
+        // Print some node details
+        for (i, node) in nodes.iter().enumerate().take(5) {
+            println!("  Node {}: {:?}", i, node);
+        }
 
-        // // Generate dot graph
+        // Generate dot graph
 
-        // if write_dot_graph {
-        //     use crate::hwsim::dot::graph_dot::DotGenerator;
-        //     let mut dot_gen = DotGenerator::new(false);
-        //     dot_gen.generate_dot_graph(&nodes, None);
-        //     let dot_content = dot_gen.to_string();
+        if write_dot_graph {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let mut dot_gen = DotGenerator::new(false);
+            dot_gen.generate_dot_graph(&nodes, None);
+            let dot_content = dot_gen.to_string();
 
-        //     // Write dot file
-        //     match fs::write(format!("{}.dot", file_name), dot_content) {
-        //         Ok(_) => println!("✓ Successfully wrote {}.dot", file_name),
-        //         Err(e) => eprintln!("✗ Failed to write {}.dot: {}", file_name, e),
-        //     }
-        // }
+            // Write dot file
+            match fs::write(format!("{}.dot", file_name), dot_content) {
+                Ok(_) => println!("✓ Successfully wrote {}.dot", file_name),
+                Err(e) => eprintln!("✗ Failed to write {}.dot: {}", file_name, e),
+            }
+        }
 
-        // // Run the ContractExperts pass
-        // let nodes = ContractExperts::run(nodes);
-        // println!("✅ Successfully ran ContractExperts pass");
-        // println!("  - Number of nodes after contraction: {}", nodes.len());
+        // Run the ContractExperts pass
+        let nodes = ContractExperts::run(nodes);
+        println!("✅ Successfully ran ContractExperts pass");
+        println!("  - Number of nodes after contraction: {}", nodes.len());
 
         // {
         //     use crate::hwsim::dot::graph_dot::DotGenerator;

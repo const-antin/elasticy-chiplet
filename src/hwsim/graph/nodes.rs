@@ -1799,8 +1799,8 @@ pub struct TiledReshape {
     pub pad_stream: Option<EdgeID>,
     pub chunk_size: usize,
     pub elem: Option<Scalar>,
-    pub rank_1_elements: usize,
-    pub rank_2_elements: usize,
+    pub rank_1_elements: SymTileDim,
+    pub rank_2_elements: SymTileDim,
     pub id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
@@ -1812,8 +1812,8 @@ impl TiledReshape {
         pad_stream: Option<EdgeID>,
         chunk_size: usize,
         elem: Option<Scalar>,
-        rank_1_elements: usize,
-        rank_2_elements: usize,
+        rank_1_elements: SymTileDim,
+        rank_2_elements: SymTileDim,
     ) -> Self {
         Self {
             input,
@@ -1833,8 +1833,8 @@ impl TiledReshape {
         output: EdgeID,
         chunk_size: usize,
         elem: Option<Scalar>,
-        rank_1_elements: usize,
-        rank_2_elements: usize,
+        rank_1_elements: SymTileDim,
+        rank_2_elements: SymTileDim,
         tile_size: [SymTileDim; 2],
     ) -> Self {
         Self {

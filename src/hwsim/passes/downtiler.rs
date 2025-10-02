@@ -635,30 +635,29 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_reshape(&mut self, node: &nodes::Reshape) -> Box<dyn std::any::Any> {
-        todo!()
-        // assert!(node.split_dims.len() == 1);
-        // assert!(node.chunk_sizes.len() == 1);
-        // assert!(
-        //     node.split_dims[0] == 0,
-        //     "We don't support higher-rank reshapes yet."
-        // );
-        // let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-        // println!("Reshape: new dim: {:?}", new_dim);
+        assert!(node.split_dims.len() == 1);
+        assert!(node.chunk_sizes.len() == 1);
+        assert!(
+            node.split_dims[0] == 0,
+            "We don't support higher-rank reshapes yet."
+        );
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        println!("Reshape: new dim: {:?}", new_dim);
 
-        // let rank_2_elements = new_dim[0];
-        // let rank_1_elements = new_dim[1];
+        let rank_2_elements = new_dim[0].clone();
+        let rank_1_elements = new_dim[1].clone();
 
-        // let tiled_reshape = nodes::TiledReshape::new_with_tile_size(
-        //     node.input,
-        //     node.pad_stream,
-        //     node.output,
-        //     node.chunk_sizes[0],
-        //     node.elem,
-        //     rank_1_elements,
-        //     rank_2_elements,
-        //     Downtiler::crop_shape(&new_dim),
-        // );
-        // Box::new(vec![Box::new(tiled_reshape) as Box<dyn Node>])
+        let tiled_reshape = nodes::TiledReshape::new_with_tile_size(
+            node.input,
+            node.pad_stream,
+            node.output,
+            node.chunk_sizes[0],
+            node.elem,
+            rank_1_elements,
+            rank_2_elements,
+            Downtiler::crop_shape(&new_dim),
+        );
+        Box::new(vec![Box::new(tiled_reshape) as Box<dyn Node>])
     }
 
     fn visit_partition(&mut self, node: &nodes::Partition) -> Box<dyn std::any::Any> {
@@ -666,35 +665,75 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // 2. RepeatStatic the select stream for (new_tiles_per_old_tile) times.
         // 3. Partition stays similar apart from that
 
-        todo!()
-        // let old_tile_size = node.get_tile_size().unwrap();
-        // let scaled = self.scale_shape(&old_tile_size);
-        // let new_tile_size = Downtiler::crop_shape(&scaled);
-        // let scale_y = old_tile_size[0] / new_tile_size[0];
-        // let scale_x = old_tile_size[1] / new_tile_size[1];
-        // let num_added_dims = new_tile_size.len() - old_tile_size.len();
+        // Input (data) stream shape & tile size: [Dn, ..., D0] (tile size: [LR, LC])
+        // Input (sel) stream shape & tile size: [Dn, ..., D0] (tile size: [1, E])
 
-        // let repeated_select_1 = ChannelID::new();
-        // let repeated_select_2 = ChannelID::new();
-        // let repeat_1 =
-        //     nodes::RepeatStatic::new_with_tile_size(node.sel, scale_y, repeated_select_1, [1, 1]);
-        // let repeat_2 = nodes::RepeatStatic::new_with_tile_size(
-        //     repeated_select_1,
-        //     scale_x,
-        //     repeated_select_2,
-        //     [1, 1],
-        // );
+        // After tiling data stream: [Dn, ..., D0, LR // PR, LC // PC] (tile size: [PR, PC])
 
-        // let mut my_partition = node.clone();
-        // my_partition.tile_size = Some(new_tile_size);
-        // my_partition.sel = repeated_select_2;
-        // my_partition.rank = my_partition.rank + num_added_dims;
+        let old_tile_size = node.get_tile_size().unwrap(); // [LR, LC]
+        let scaled = self.scale_shape(&old_tile_size);
+        let new_tile_size = Downtiler::crop_shape(&scaled); // [LR // PR, LC // PC, PR, PC]
+        let scale_y = &new_tile_size[0]; // LR // PR
+        let scale_x = &new_tile_size[1]; // LC // PC
+        let num_added_dims = new_tile_size.len() - old_tile_size.len();
 
-        // Box::new(vec![
-        //     Box::new(repeat_1) as Box<dyn Node>,
-        //     Box::new(repeat_2) as Box<dyn Node>,
-        //     Box::new(my_partition) as Box<dyn Node>,
-        // ])
+        // Input (sel) stream shape & tile size: [Dn, ..., D0] (tile size: [1, E])
+        // After applying the first repeat: [Dn, ..., D0, LR // PR] (tile size: [1, E])
+        // After applying the second repeat: [Dn, ..., D0, LR // PR, LC // PC] (tile size: [1, E])
+
+        let mut formatting_nodes: Vec<Box<dyn Node>> = vec![];
+
+        let repeat_dim = |input_chan: ChannelID,
+                          dim: &SymTileDim,
+                          tile_size: [SymTileDim; 2],
+                          node_list: &mut Vec<Box<dyn Node>>|
+         -> ChannelID {
+            match dim {
+                SymTileDim::Static(scale_y_val) => {
+                    let repeated_select = ChannelID::new();
+                    node_list.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                        input_chan,
+                        *scale_y_val,
+                        repeated_select,
+                        tile_size,
+                    )) as Box<dyn Node>);
+                    repeated_select
+                }
+                SymTileDim::Dynamic(dim) => {
+                    todo!()
+                }
+            }
+        };
+
+        let sel_tile_size = self.get_scaled_shape_of_input(node.sel).unwrap();
+
+        let repeat_y = repeat_dim(
+            node.sel,
+            scale_y,
+            Downtiler::crop_shape(&sel_tile_size),
+            &mut formatting_nodes,
+        );
+        let repeat_x = repeat_dim(
+            repeat_y,
+            scale_x,
+            Downtiler::crop_shape(&sel_tile_size),
+            &mut formatting_nodes,
+        );
+
+        let mut my_partition = node.clone();
+        my_partition.tile_size = Some(new_tile_size);
+        my_partition.sel = repeat_x;
+        my_partition.rank = my_partition.rank + num_added_dims;
+
+        Box::new(
+            vec![
+                formatting_nodes,
+                vec![Box::new(my_partition) as Box<dyn Node>],
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<Box<dyn Node>>>(),
+        )
     }
 
     fn visit_select_gen(&mut self, node: &nodes::SelectGen) -> Box<dyn std::any::Any> {
