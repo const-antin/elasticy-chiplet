@@ -1,5 +1,5 @@
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{ProgramGraph, self as step_perf_ir_proto};
-use crate::hwsim::graph::nodes::{next_id, Accum, AddressReader, AddressWriter, Broadcast, Bufferize, DynOffChipLoad, Flatten, Map, Partition, Promote, Reassemble, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify};
+use crate::hwsim::graph::nodes::{next_id, Accum, AddressReader, AddressWriter, Broadcast, Bufferize, DynOffChipLoad, Flatten, Map, Partition, Promote, PromoteOuter, Reassemble, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify};
 use crate::hwsim::graph::function::{BaseOp, TypelessFunction, ValueType};
 use crate::hwsim::scalar::Scalar;
 use dam::channel::ChannelID;
@@ -180,10 +180,6 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                 nodes.push(Box::new(reshape_node))
             }
             Some(step_perf_ir_proto::operation::OpType::ReshapePadStream(rs_pad)) => {
-                if rs_pad.add_outer_dim {
-                    panic!("No support for add_outer_dim = True!");
-                }
-
                 // Input channel
                 let input_channel = get_or_create_input!(rs_pad.input_id, rs_pad.stream_idx.unwrap_or(0));
                 // Output channel
@@ -300,6 +296,18 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     input_channel,
                     output_channel,
                     promote.promote_rank as usize
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::PromoteOuter(promote)) => {
+                // Input channel
+                let input_channel = get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a Promote node
+                nodes.push(Box::new(PromoteOuter::new(
+                    input_channel,
+                    output_channel
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Bufferize(bufferize)) => {

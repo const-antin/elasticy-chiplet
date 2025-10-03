@@ -993,6 +993,32 @@ impl Node for Promote {
     fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
 }
 
+#[derive(Debug, Clone, Hash, Eq, PartialEq)]
+pub struct PromoteOuter {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub tile_size: Option<[usize; 2]>,
+}
+
+impl PromoteOuter {
+    pub fn new(input: EdgeID, output: EdgeID) -> Self {
+        Self { input, output, id: next_id(), tile_size: None }
+    }
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, tile_size: [usize; 2]) -> Self {
+        Self { input, output, id: next_id(), tile_size: Some(tile_size) }
+    }
+}
+
+impl Node for PromoteOuter {
+    impl_default_functions!(visit_promote_outer);
+    fn get_inputs(&self) -> Vec<EdgeID> { vec![self.input] }
+    fn get_outputs(&self) -> Vec<EdgeID> { vec![self.output] }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool { rewrite_port!(self.input, old_source, new_sources) }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool { rewrite_port!(self.output, old_target, new_targets) }
+    fn get_tile_size(&self) -> Option<[usize; 2]> { self.tile_size.clone() }
+}
+
 #[derive(Debug, Clone)]
 pub struct Reassemble {
     pub inputs: Vec<EdgeID>,
