@@ -21,3 +21,8 @@
     X(StorageAddr, prev)                     \
     X(StorageAddr, next_free)                \
     X(StopToken, input_token_st)             \
+    X(bool, off_chip_in_progress)            \
+    X(bool, off_chip_ready)                  \
+    X(uint16_t, off_chip_load_num_read)      \
+    X(uint16_t, off_chip_load_num_total)     \
+    X(uint16_t, off_chip_latency_counter)    \
