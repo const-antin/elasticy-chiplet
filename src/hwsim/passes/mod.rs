@@ -15,6 +15,7 @@ pub mod push_transpose;
 pub mod broadcast_to_tree;
 pub mod contract_experts;
 pub mod nodetype;
+pub mod packing;
 
 use std::collections::HashMap;
 
