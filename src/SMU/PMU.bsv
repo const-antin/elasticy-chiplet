@@ -79,7 +79,7 @@ module mkPMU#(
     // storage chain logic
     RegFile#(TokID, Maybe#(StorageAddr)) first_entry <- mkRegFileWCF(0, fromInteger(valueOf(MAX_ENTRIES) - 1));    
     RegFile#(TokID, Bool) token_complete <- mkRegFileWCF(0, fromInteger(valueOf(MAX_ENTRIES) - 1));
-    Vector#(MAX_ENTRIES, ConfigReg#(Maybe#(StorageAddr))) next_table <- replicateM(mkConfigReg(tagged Invalid));
+    Vector#(SETS, ConfigReg#(Maybe#(StorageAddr))) next_table <- replicateM(mkConfigReg(tagged Invalid));
     Reg#(StorageAddr) prev_stored <- mkReg(StorageAddr { set: 0, frame: 0, coords: coords });
 
     // load and deallocate registers
@@ -242,11 +242,13 @@ module mkPMU#(
             let data = data_with_next.data;
             let loc = data_with_next.loc;
             mem.write(loc.set, loc.frame, data);
-            if (loc.frame > 0) begin
-                let old_loc = StorageAddr { set: loc.set, frame: loc.frame - 1, coords: loc.coords };
-                next_table[storageAddrToIndex(old_loc)] <= tagged Valid loc;
-            end
-            next_table[storageAddrToIndex(loc)] <= tagged Invalid;
+            // if (loc.frame > 0) begin
+            //     let old_loc = StorageAddr { set: loc.set, frame: loc.frame - 1, coords: loc.coords };
+            //     next_table[storageAddrToIndex(old_loc)] <= tagged Valid loc;
+            // end
+            // if (loc.frame == fromInteger(valueOf(FRAMES_PER_SET) - 1)) begin
+            //     next_table[loc.set] <= tagged Valid loc;
+            // end
             receive_send_data_round_robin_counter_store <= idx + 1;
         end
 
@@ -298,7 +300,7 @@ module mkPMU#(
         let req = tpl_1(req_tuple);
         let idx = tpl_2(req_tuple);
         let loc = req.loc;
-        let next = next_table[storageAddrToIndex(loc)];
+        let next = loc.frame == fromInteger(valueOf(FRAMES_PER_SET) - 1) ? next_table[loc.set] : tagged Valid StorageAddr {set: loc.set, frame: loc.frame + 1, coords: loc.coords};
         $display("Issued load for neighbor from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
         mem.readReq(loc.set, loc.frame);
         mem_rsp_src.enq(FromReq);
@@ -354,7 +356,7 @@ module mkPMU#(
         if (m_idx matches tagged Valid .idx) begin
             receive_send_update_pointer[idx].deq;
             let upd = receive_send_update_pointer[idx].first.Tag_Update_Next_Table;
-            next_table[storageAddrToIndex(upd.prev)] <= tagged Valid upd.next;
+            next_table[upd.prev.set] <= tagged Valid upd.next;
             receive_send_update_pointer_round_robin_counter <= idx + 1;
         end
     endrule
@@ -393,7 +395,9 @@ module mkPMU#(
                 usage_tracker.setFrame(set, zeroExtend(frame) + 1);
                 mem.write(set, frame, TaggedTile { t: tile, st: st });
                 $display("Issued self store from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
-                next_table[storageAddrToIndex(p)] <= tagged Invalid;
+                if (p.frame == fromInteger(valueOf(FRAMES_PER_SET) - 1)) begin
+                    next_table[p.set] <= tagged Invalid;
+                end
             end else begin 
                 send_data[neighIdx(coords, new_coords)].enq(tagged Tag_Store DataWithNext {data: TaggedTile { t: tile, st: st }, loc: p, next: new_loc}); // this is unguarded
                 $display("Issued neighbor store from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
@@ -403,8 +407,8 @@ module mkPMU#(
             if (first_entry.sub(token_counter) matches tagged Invalid) begin
                 first_entry.upd(token_counter, tagged Valid p);
             end else begin
-                if (prev_coords_local && prev_stored != p) begin // prev_stored != p is to prevent compiler complaint about 2 updates to same location in next_table
-                    next_table[storageAddrToIndex(prev_stored)] <= tagged Valid p;
+                if (prev_coords_local && prev_stored != p && prev_stored.frame == fromInteger(valueOf(FRAMES_PER_SET) - 1)) begin // prev_stored != p is to prevent compiler complaint about 2 updates to same location in next_table
+                    next_table[prev_stored.set] <= tagged Valid p;
                 end
                 // update pointer chain
                 if (!prev_coords_local && prev_stored.frame == fromInteger(valueOf(FRAMES_PER_SET) - 1)) begin
@@ -442,7 +446,7 @@ module mkPMU#(
         let orig_token = load_tk_val.orig_token;
 
         Bool token_is_complete = token_complete.sub(orig_token);
-        Maybe#(StorageAddr) has_next_piece = next_table[storageAddrToIndex(loc)];
+        Maybe#(StorageAddr) has_next_piece = loc.frame == fromInteger(valueOf(FRAMES_PER_SET) - 1) ? next_table[loc.set] : tagged Valid StorageAddr { set: loc.set, frame: loc.frame + 1, coords: loc.coords };
 
         if (token_is_complete || isValid(has_next_piece)) begin
             let set = loc.set;
