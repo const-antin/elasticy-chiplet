@@ -57,7 +57,7 @@ typedef struct {
   StorageAddr first_entry[MAX_ENTRIES]; // by construction no duplicate writes (vector)
   TaggedTile  mem[SETS][FRPS]; // write once guaranteed because either store from self or store from neighbor, not both
   bool        next_valid[SETS][FRPS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
-  StorageAddr next_ptr  [SETS][FRPS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
+  StorageAddr next_ptr  [SETS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
   bool        set_free[SETS]; // only set at init, used in space
   bool        has_nb[DIRS]; // only set at init
 } PMUMem;
