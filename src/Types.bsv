@@ -178,7 +178,7 @@ typedef UInt#(
                 NUM_SYSTEM_INPUTS)
         )
     )
-) PortIdx;
+) PortID;
 
 typedef enum {
     ComputeType_Output,
@@ -189,13 +189,25 @@ typedef enum {
 typedef struct {
     ComputeType compute_type;
     InstructionIdx instruction_idx;
-    PortIdx port_idx;
+    PortID port_idx;
 } Instruction_Ptr deriving (Bits, FShow, Eq);
+
+typedef InstructionIdx StreamID;
 
 typedef union tagged {
     Tuple2#(Data, StopToken) Tag_Data;
     Instruction_Ptr Tag_Instruction;
     void Tag_EndToken;
+} ChannelMessageBody deriving (Bits, FShow, Eq);
+
+typedef struct {
+    StreamID sid;
+    PortID pid;
+} GlobalPortID deriving (Bits, Eq, FShow);
+
+typedef struct { 
+    ChannelMessageBody body;
+    GlobalPortID id;
 } ChannelMessage deriving (Bits, FShow, Eq);
 
 typedef struct {

@@ -3,24 +3,9 @@ import FIFOF::*;
 import StmtFSM::*;
 import FShow::*;
 import GetPut::*;
+import Types::*;
 
-typedef UInt#(32) StreamID;
 typedef 2 NUM_PORTS;
-typedef UInt#(TLog#(NUM_PORTS)) PortID;
-
-typedef struct {
-    StreamID sid;
-    PortID pid;
-} GlobalPortID deriving (Bits, Eq, FShow);
-
-typedef union tagged {
-    UInt#(8) Tag_Data;
-} ChannelMessageBody deriving(Bits, Eq, FShow);
-
-typedef struct {
-    ChannelMessageBody body;
-    GlobalPortID id;
-} ChannelMessage deriving(Bits, Eq, FShow);
 
 typedef union tagged {
     ChannelMessage Tag_Storing;
@@ -34,6 +19,7 @@ typedef union tagged {
 
 interface InputAdapter_IFC;
     interface Get#(ChannelMessage) get;
+    interface GetS#(ChannelMessage) getS;
     method Action configure(StreamID sid);
 endinterface
 
@@ -133,6 +119,19 @@ module mkInputAdapter#(
         endmethod
     endinterface
 
+    interface GetS getS;
+        method Action deq if (load_state == LOAD_CONFIGURED || load_state == LOAD_PREEMPT);
+            // $display("Getting ", fshow(next));
+            do_deq <= True;
+            let t = next;
+        endmethod
+
+        method ChannelMessage first if (load_state == LOAD_CONFIGURED || load_state == LOAD_PREEMPT);
+            // $display("Getting ", fshow(next));
+            return next;
+        endmethod
+    endinterface
+
     method Action configure(StreamID sid_) if ((load_state == LOAD_CONFIGURED || load_state == LOAD_IDLE) && ((store_state == STORE_CONFIGURED) || (store_state == STORE_IDLE)));
         // $display("%s: Configuring input to %d", name, sid_);
         sid <= sid_;
@@ -163,17 +162,17 @@ module mkInputAdapterTest (Empty);
         par
             seq
                 input_adapter.configure(0);
-                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data 0});
-                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data 1});
-                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data 2});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0)});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0)});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0)});
                 input_adapter.configure(1);
-                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data 3});
-                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data 4});
-                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data 5});
-                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data 6});
-                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data 7});
-                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data 8});
-                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data 9});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 3, 0)});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 4, 0)});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 5, 0)});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 6, 0)});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 7, 0)});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 8, 0)});
+                enq_to_ic(ChannelMessage {id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 9, 0)});
                 input_adapter.configure(0);
             endseq
             seq

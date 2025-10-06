@@ -1,0 +1,1066 @@
+import Vector::*;
+import GetPut::*;
+import FIFOF::*;
+import FIFO::*;
+import Types::*;
+import Parameters::*;
+import InputAdapter::*;
+
+/// PCU Configuration
+typedef 4 NUM_INPUTS_PER_PCU;
+typedef 4 NUM_OUTPUTS_PER_PCU;
+
+typedef 4 ACCUM_NUM_INPUTS;
+typedef 4 ACCUM_NUM_OUTPUTS;
+typedef 4 REPEAT_STATIC_INPUTS;
+typedef 4 REPEAT_STATIC_OUTPUTS;
+typedef 4 BROADCAST_NUM_INPUTS;
+typedef 4 BROADCAST_NUM_OUTPUTS;
+typedef 4 FLATTEN_NUM_INPUTS;
+typedef 4 FLATTEN_NUM_OUTPUTS;
+typedef 4 UNARYMAP_NUM_INPUTS;
+typedef 4 UNARYMAP_NUM_OUTPUTS;
+typedef 4 BINARYMAP_NUM_INPUTS;
+typedef 4 BINARYMAP_NUM_OUTPUTS;
+typedef 4 PROMOTE_NUM_INPUTS;
+typedef 4 PROMOTE_NUM_OUTPUTS;
+typedef 4 PARTITION_NUM_INPUTS;
+typedef 4 PARTITION_NUM_OUTPUTS;
+typedef 4 ACCUM_BIG_TILE_NUM_INPUTS;
+typedef 4 ACCUM_BIG_TILE_NUM_OUTPUTS;
+typedef 4 ACCUM_RETILE_NUM_INPUTS;
+typedef 4 ACCUM_RETILE_NUM_OUTPUTS;
+typedef 4 ACCUM_TILED_RETILE_NUM_INPUTS;
+typedef 4 ACCUM_TILED_RETILE_NUM_OUTPUTS;
+typedef 4 TILED_RETILE_STREAMIFY_NUM_INPUTS;
+typedef 4 TILED_RETILE_STREAMIFY_NUM_OUTPUTS;
+typedef 4 REASSEMBLE_MAX_NUM_INPUTS;
+typedef 4 REASSEMBLE_MAX_NUM_OUTPUTS;
+typedef 4 NUM_INPUTS;
+typedef 4 NUM_OUTPUTS;
+
+function Action print_debug(UInt#(64) cycle_count, String module_name, UInt#(32) id);
+    return action 
+        if (valueOf(PRINT_DEBUG_OPERATION) == 1) begin 
+            $display("[Cycle %d, id: %d] Module %s active", cycle_count, id, module_name);
+        end 
+    endaction;
+endfunction
+
+function Bit#(m) resize(Bit#(n) x);
+    // TMax#(m,n) is a type‐level max(m,n)
+    Bit#(TMax#(m,n)) x_ext = zeroExtend(x);
+    Bit#(m)            y   = truncate(x_ext);
+    return y;
+endfunction
+
+function Action enq(Put#(ChannelMessage) x, ChannelMessageBody d, String m, UInt#(32) id, UInt#(64) cc, UInt#(32) port_, GlobalPortID target);
+    return action if (valueOf(PRINT_ENQUEUE) == 1) begin
+        if (d matches tagged Tag_Data .current) begin 
+            $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Tag_Data st: ", cc, id, m, port_, tpl_2(current));
+        end else begin
+            $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Data: ", cc, id, m, port_, fshow(d));
+        end
+    end
+    x.put(ChannelMessage{body: d, id: target});
+    endaction;
+endfunction
+
+// Definition of Meta-Node Configs
+typedef struct {
+    UInt#(32) id;
+    UInt#(32) rank;
+    Int#(32) input_idx;
+    Int#(32) output_idx;
+} AccumRetileConfig;
+
+typedef struct {
+    Int#(32) input_idx;
+    Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(Int#(32))) output_idx;
+    UInt#(32) id;
+} BroadcastConfig;
+
+typedef struct {
+    Int#(32) input_idx;
+    Int#(32) output_idx;
+    UInt#(32) id;
+    UInt#(32) rank;
+} FlattenConfig;
+
+typedef struct {
+    UInt#(32) id;
+    Int#(32) input_idx;
+    Int#(32) sel_idx;
+    Vector#(PARTITION_NUM_OUTPUTS, Maybe#(Int#(32))) output_idx;
+} PartitionConfig;
+
+typedef struct {
+    Int#(32) input_idx;
+    Int#(32) output_idx;
+    UInt#(32) id;
+    UInt#(32) rank;
+} PromoteConfig;
+
+typedef struct {
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, Int#(32)) input_idx;
+    Int#(32) output_idx;
+    UInt#(32) id;
+    UInt#(32) num_inputs;
+    Int#(32) sel_fifo_idx;
+} ReassembleConfig;
+
+typedef struct {
+    Int#(32) input_idx;
+    Int#(32) output_idx;
+    UInt#(32) id;
+    Int#(32) num_repeats;
+} RepeatStaticConfig;
+
+typedef struct {
+    UInt#(32) id;
+    Int#(32) chunk_size;
+    Int#(32) num_cols;
+    Int#(32) num_rows;
+    Maybe#(Scalar) pad_value;
+    Int#(32) input_idx;
+    Int#(32) output_idx;
+} TiledReshapeConfig;
+
+typedef struct {
+    UInt#(32) id;
+    Bool filter_mask;
+    Bool split_row;
+    Int#(32) input_idx;
+    Int#(32) output_idx;
+} TiledRetileStreamifyConfig;
+
+typedef union tagged {
+    AccumRetileConfig Tag_AccumRetile;
+    BroadcastConfig Tag_Broadcast;
+    FlattenConfig Tag_Flatten;
+    PartitionConfig Tag_Partition;
+    PromoteConfig Tag_Promote;
+    ReassembleConfig Tag_Reassemble;
+    RepeatStaticConfig Tag_RepeatStatic;
+    TiledReshapeConfig Tag_TiledReshape;
+    TiledRetileStreamifyConfig Tag_RetileStreamify;
+} ReconfigurableMetaUnitConfig;
+
+// Definition of Meta-Node State 
+typedef struct {
+    Tile acc;
+    UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1)) col_ptr;
+} AccumRetileState;
+
+typedef struct {} BroadcastState;
+
+typedef struct {} FlattenState;
+
+typedef struct {} PartitionState;
+
+typedef struct {} PromoteState;
+
+typedef struct {} ReassembleState;
+
+typedef struct {
+    Int#(32) count;
+} RepeatStaticState;
+
+typedef struct {
+    Int#(32) col_this_rank;
+    Int#(32) count_this_rank;
+    Int#(32) row_this_rank;
+    Bool started_padding;
+} TiledReshapeState;
+
+typedef struct {
+    UInt#(TAdd#(TLog#(TILE_SIZE), 1)) col_idx;
+} TiledRetileStreamifyState;
+
+typedef union tagged {
+    AccumRetileState Tag_AccumRetile;
+    BroadcastState Tag_Broadcast;
+    FlattenState Tag_Flatten;
+    PartitionState Tag_Partition;
+    PromoteState Tag_Promote;
+    ReassembleState Tag_Reassemble;
+    RepeatStaticState Tag_RepeatStatic;
+    TiledReshapeState Tag_TiledReshape;
+    TiledRetileStreamifyState Tag_RetileStreamify;
+} ReconfigurableMetaUnitState;
+
+// All data required to preempt/resume a meta-node
+typedef Tuple2#(Maybe#(ReconfigurableMetaUnitConfig), Maybe#(ReconfigurableMetaUnitState)) ReconfigurableMetaUnitSnapshot;
+
+// Definition of the actual meta-units 
+interface AccumRetile_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+endinterface
+
+// Accum-Retile
+module mkAccumRetile#(
+    Vector#(ACCUM_RETILE_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(ACCUM_RETILE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (AccumRetile_IFC);
+
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(UInt#(32)) rank <- mkReg(0);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+
+    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+
+    Reg#(Tile) acc <- mkReg(0);
+    Reg#(UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1))) col_ptr <- mkReg(0);
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
+
+    rule concat if (input_fifo.first.body matches tagged Tag_Data .current &&& allocated);
+        print_debug(cc, "mkAccumRetile", id);
+
+        input_fifo.deq;
+        let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
+        let novel = tpl_1(current).Tag_Tile << (fromInteger(shift) * col_ptr);
+        let newtile = acc | novel;
+
+        if (col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || tpl_2(current) >= rank) begin
+            // The tile is full, we def' have to emit it.
+            if (tpl_2(current) < rank) begin
+                $display("Received new tile to accumulate, but tile already is bigger than hardware tile size!");
+                $finish(-1);
+            end
+            col_ptr <= 0;
+            acc <= 0;
+            let out_rank = tpl_2(current) - rank;
+            enq(output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile newtile, out_rank), "mkAccumRetile", id, cc, 0, 
+                input_fifo.first.id // TODO: Change this
+            );
+        end else begin
+            col_ptr <= col_ptr + 1;
+            acc <= newtile;
+        end 
+    endrule
+
+    rule forward_end if (input_fifo.first.body matches tagged Tag_EndToken &&& allocated);
+        print_debug(cc, "mkAccumRetile", id);
+
+        input_fifo.deq;
+        enq(output_fifo, tagged Tag_EndToken, "mkAccumRetile", id, cc, 0,
+            input_fifo.first.id // TODO: Change this
+        );
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .x) begin 
+            id <= x.id; rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .s) begin 
+                acc <= s.acc;
+                col_ptr <= s.col_ptr;
+            end 
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_AccumRetile AccumRetileState {acc: acc, col_ptr: col_ptr};
+        end
+        return state;
+    endmethod
+endmodule
+
+// Broadcast
+interface Broadcast_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+endinterface
+
+module mkBroadcast#(
+    Vector#(BROADCAST_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(BROADCAST_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (Broadcast_IFC);
+
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(Int#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
+    Reg#(UInt#(32)) id <- mkReg(0);
+
+    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
+
+    rule do_broadcast if (allocated);
+        print_debug(cc, "mkBroadcast", id);
+
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(BROADCAST_NUM_OUTPUTS)); i = i + 1) begin 
+            if (output_idx[i] matches tagged Valid .v) begin 
+                enq(output_fifos[v], input_fifo.first.body, "mkBroadcast", id, cc, i, 
+                input_fifo.first.id // TODO: Change this
+                );
+            end
+        end 
+        input_fifo.deq;
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Broadcast .x) begin 
+            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_Broadcast BroadcastState {};
+        end
+        return state;
+    endmethod
+endmodule
+
+// Flatten
+interface Flatten_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+endinterface
+
+module mkFlatten#(Vector#(FLATTEN_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, Vector#(FLATTEN_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos) (Flatten_IFC);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(UInt#(32)) rank <- mkReg(0);
+
+    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
+
+    rule do_flatten if (allocated);
+        print_debug(cc, "mkFlatten", id);
+
+        let cur = input_fifo.first;
+        input_fifo.deq;
+        
+        if (cur.body matches tagged Tag_Data .current) begin
+            let data = tpl_1(current);
+            let st = tpl_2(current);
+            
+            StopToken out_st;
+            if (st == rank) begin
+                out_st = st - 1;
+            end else if (st > rank) begin
+                out_st = st - 1;
+            end else begin
+                out_st = st;
+            end
+
+            enq(output_fifo, tagged Tag_Data tuple2(data, out_st), "mkFlatten", id, cc, 0, 
+                cur.id // TODO: Change this
+            );
+        end else if (cur.body matches tagged Tag_EndToken) begin
+            enq(output_fifo, cur.body, "mkFlatten", id, cc, 0, 
+                cur.id // TODO: Change this
+            );
+        end
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Flatten .x) begin 
+            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank; allocated <= True;
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_Flatten FlattenState{};
+        end
+        return state;
+    endmethod
+endmodule
+
+// Partition
+interface Partition_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+endinterface
+
+// TODO: Subtract the stop token of the select stream from the partition stream. 
+module mkPartition#(
+    Vector#(PARTITION_NUM_INPUTS, GetS#(ChannelMessage)) input_and_sel_fifo, 
+    Vector#(PARTITION_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
+    ) (Partition_IFC);
+
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) sel_idx <- mkReg(0);
+    Reg#(Vector#(PARTITION_NUM_OUTPUTS, Maybe#(Int#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
+
+    let input_fifo = input_and_sel_fifo[input_idx];
+    let sel_fifo = input_and_sel_fifo[sel_idx];
+
+    Reg#(Int#(32)) count <- mkReg(0);
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
+
+    rule propagate_end if (input_fifo.first.body matches tagged Tag_EndToken &&& allocated);
+        print_debug(cc, "mkPartition", id);
+
+        input_fifo.deq;
+        if (sel_fifo.first.body matches tagged Tag_EndToken) begin
+            sel_fifo.deq;
+        end else begin
+            $error("Error: Expected end token in select FIFO, got", fshow(sel_fifo.first));
+            // $finish(-1);
+        end
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
+            if (output_idx[i] matches tagged Valid .v) begin 
+                enq(output_fifo[v], tagged Tag_EndToken, "mkPartition", id, cc, i, 
+                    input_fifo.first.id // TODO: Change this
+                );
+            end 
+        end
+    endrule
+
+    rule do_partition if (input_fifo.first.body matches tagged Tag_Data .current &&& sel_fifo.first.body matches tagged Tag_Data .selected &&& allocated);
+        print_debug(cc, "mkPartition", id);
+
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin    
+            if (tpl_1(selected).Tag_Selector[i] == 1) begin
+                let v = output_idx[i].Valid;
+                let st_floored = tpl_2(selected) <= 2 ? 0 : tpl_2(selected) - 2;
+                enq(output_fifo[v], tagged Tag_Data tuple2(tpl_1(current), tpl_2(current) - st_floored), "mkPartition", id, cc, i, 
+                    input_fifo.first.id // TODO: Change this
+                );
+            end
+        end
+        input_fifo.deq;
+        sel_fifo.deq;
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Partition .x) begin 
+            id <= x.id; input_idx <= x.input_idx; sel_idx <= x.sel_idx; output_idx <= x.output_idx; allocated <= True;
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_Flatten FlattenState {};
+        end
+        return state;
+    endmethod
+endmodule
+
+// Promote
+interface Promote_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+endinterface
+
+module mkPromote#(
+    Vector#(PROMOTE_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(PROMOTE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (Promote_IFC);
+
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(UInt#(32)) rank <- mkReg(0);
+
+    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
+
+    rule do_promote  if (allocated);
+        print_debug(cc, "mkPromote", id);
+
+        let cur = input_fifo.first;
+        input_fifo.deq;
+
+        if (cur.body matches tagged Tag_Data .current) begin
+            let data = tpl_1(current);
+            let st = tpl_2(current);
+            let st_out = (st >= rank) ? st + 1 : st;
+            enq(output_fifo, tagged Tag_Data tuple2(data, st_out), "mkPromote", id, cc, 0, 
+                input_fifo.first.id // TODO: Change this
+            );
+        end else begin
+            enq(output_fifo, cur.body, "mkPromote", id, cc, 0, 
+                input_fifo.first.id // TODO: Change this
+            );
+        end
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Promote .x) begin 
+            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank; allocated <= True;
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_Flatten FlattenState {};
+        end
+        return state;
+    endmethod
+endmodule
+
+// Reassemble
+interface Reassemble_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+endinterface
+
+module mkReassemble#(
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, GetS#(ChannelMessage)) input_and_sel_fifos, 
+    Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
+    ) (Reassemble_IFC);
+    
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Vector#(REASSEMBLE_MAX_NUM_INPUTS, Int#(32))) input_idx <- mkReg(replicate(0));
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(UInt#(32)) num_inputs <- mkReg(0);
+    Reg#(Int#(32)) sel_fifo_idx <- mkReg(0);
+
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkFIFOF);
+    Reg#(Selector) this_selector <- mkReg(0);
+
+    Wire#(UInt#(TLog#(REASSEMBLE_MAX_NUM_INPUTS))) first_to_dequeue <- mkWire;
+    Wire#(Selector) current_selector <- mkWire;
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
+
+    function has_data_and_is_selected(x) = (tpl_1(x).notEmpty && tpl_2(x) == 1);
+    function id_fn(x) = x;
+    function sel_fifo = input_and_sel_fifos[sel_fifo_idx];
+
+    for (Integer i = 0; i < valueOf(REASSEMBLE_MAX_NUM_INPUTS); i = i + 1)
+        rule fifo_fwd  if (allocated);
+            print_debug(cc, "mkReassemble fifo_fwd", id); // TODO: This here is still somewhat weird. Have a second look at this.
+
+            input_fifos[i].enq(input_and_sel_fifos[i].first);
+            input_and_sel_fifos[i].deq;
+        endrule
+
+    rule get_selector if (sel_fifo.first.body matches tagged Tag_Data .selected &&& this_selector == 0  && allocated);
+        print_debug(cc, "mkReassemble get_selector", id);
+
+
+        this_selector <= tpl_1(selected).Tag_Selector;
+        sel_fifo.deq;
+    endrule
+
+    rule find_reassemble if (this_selector != 0  && allocated);
+        let t = resize(pack(this_selector));
+        Vector#(num_inputs, Bit#(1)) select_as_vec = unpack(t);
+        let is_selected = map(has_data_and_is_selected, zip(input_fifos, select_as_vec));
+        let dequeue_idx = findIndex(id_fn, is_selected);
+        if (dequeue_idx matches tagged Valid .index) begin
+            first_to_dequeue <= index;
+        end
+    endrule
+
+    rule do_reassemble if (allocated);
+        print_debug(cc, "mkReassemble do_reassemble", id);
+        let this_selector_updated = this_selector;
+        this_selector_updated[first_to_dequeue] = 0; // Clear the selector for the dequeued input
+        this_selector <= this_selector_updated;
+
+        enq(output_fifo[output_idx], input_fifos[first_to_dequeue].first.body, "mkReassemble", id, cc, 0, 
+            input_fifos[first_to_dequeue].first.id // TODO: Change this
+        );
+        input_fifos[first_to_dequeue].deq;
+    endrule
+
+    rule do_end if (sel_fifo.first.body matches tagged Tag_EndToken &&& this_selector == 0 &&& allocated);
+        print_debug(cc, "mkReassemble do_end", id);
+        sel_fifo.deq;
+        for (Int#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin
+            input_fifos[input_idx[i]].deq;
+        end
+        enq(output_fifo[output_idx], tagged Tag_EndToken, "mkReassemble", id, cc, 0, 
+            input_fifos[first_to_dequeue].first.id // TODO: Change this
+        );
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Reassemble .x) begin 
+            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; sel_fifo_idx <= x.sel_fifo_idx; allocated <= True;
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_Reassemble ReassembleState {};
+        end
+        return state;
+    endmethod 
+endmodule
+
+// RepeatStatic
+interface RepeatStatic_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+endinterface
+
+module mkRepeatStatic#(Vector#(REPEAT_STATIC_INPUTS, GetS#(ChannelMessage)) input_fifos, Vector#(REPEAT_STATIC_OUTPUTS, Put#(ChannelMessage)) output_fifos) (RepeatStatic_IFC);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(Int#(32)) num_repeats <- mkReg(0); 
+
+    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+    Reg#(Int#(32)) count <- mkReg(0);
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
+
+    rule do_repeat if (count < num_repeats &&& allocated);
+        print_debug(cc, "mkRepeatStatic", id);
+
+        ChannelMessage cur = input_fifo.first;
+
+        if (cur.body matches tagged Tag_Data .current) begin
+            Data to_send = tpl_1(current);
+            if (count == num_repeats - 1) begin
+                if (to_send matches tagged Tag_Ref .r) begin
+                    to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
+                end
+                cur = ChannelMessage{body: tagged Tag_Data tuple2(to_send, tpl_2(current) + 1), id: input_fifo.first.id};
+            end else begin 
+                if (to_send matches tagged Tag_Ref .r) begin
+                    to_send = tagged Tag_Ref tuple2(tpl_1(r), False);
+                end
+                cur = ChannelMessage{body: tagged Tag_Data tuple2(to_send, 0), id: input_fifo.first.id}; // TODO: Change id
+            end
+        end
+
+        enq(output_fifo, cur.body, "mkRepeatStatic", id, cc, 0, 
+            input_fifo.first.id // TODO: Change this
+        );
+
+        if (cur.body matches tagged Tag_Data .current) begin // This if is necessary so deallocates are not repeated
+            count <= count + 1;
+        end else if (cur.body matches tagged Tag_EndToken) begin
+            count <= 0;
+            input_fifo.deq;
+        end
+    endrule
+
+    rule dequeue if (count == num_repeats &&& allocated);
+        input_fifo.deq;
+        count <= 0;
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .x) begin 
+            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .j) begin 
+                count <= j.count;
+            end 
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_RepeatStatic RepeatStaticState {count: count};
+        end
+        return state;
+    endmethod
+
+endmodule
+
+// TiledReshape
+interface TileReshape_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+endinterface
+// Reshape of Rank 3 with tile-size padding
+module mkTiledReshape#(
+    Vector#(ACCUM_TILED_RETILE_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(ACCUM_TILED_RETILE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (TileReshape_IFC);
+
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(Int#(32)) chunk_size <- mkReg(0);
+    Reg#(Int#(32)) num_cols <- mkReg(0);
+    Reg#(Int#(32)) num_rows <- mkReg(0);
+    Reg#(Maybe#(Scalar)) pad_value <- mkReg(tagged Invalid);
+
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+
+    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+
+    Reg#(Int#(32)) count_this_rank <- mkReg(0);
+    Reg#(Int#(32)) row_this_rank <- mkReg(0);
+    Reg#(Int#(32)) col_this_rank <- mkReg(0);
+    Reg#(Bool) started_padding <- mkReg(False);
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
+
+    rule reshape if (input_fifo.first.body matches tagged Tag_Data .current &&& allocated);
+        $display("Reshape: input: %s", fshow(current));
+        $display("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank);
+
+        let col = col_this_rank;
+        let row = row_this_rank;
+        let count = count_this_rank;
+        
+        print_debug(cc, "mkReshape", id);
+
+        let st = tpl_2(current);
+
+        if (st == 0) begin 
+            col_this_rank <= col_this_rank + 1;
+            if (col + 1 >= num_cols) begin 
+                $display("Col overflow");
+                $finish(-1);
+            end 
+        end else if (st == 1) begin
+            col_this_rank <= col_this_rank + 1;
+            row_this_rank <= row_this_rank + 1;
+            if (col != num_cols) begin 
+                $display("Reshape: Error: Tokens until rank 1 did not shape a tile.");
+                $finish(-1);
+            end
+            if ((row + 1) >= num_rows) begin 
+                $display("Reshape: Row overflow");
+                $finish(-1);
+            end 
+        end 
+        
+        if (st < 2) begin 
+            input_fifo.deq();
+            enq(output_fifo, input_fifo.first.body, "mkReshape", id, cc, 0, 
+                input_fifo.first.id // TODO: Change this
+            );
+        end else if (st == 2) begin 
+            input_fifo.deq();
+            if (col + 1 != num_cols || row + 1 != num_rows) begin 
+                $display("invalid st2");
+                $finish(-1);
+            end
+            row_this_rank <= 0;
+            col_this_rank <= 0;
+
+            let st_ = tpl_2(current);
+            if (count_this_rank + 1 == chunk_size) begin
+                st_ = st_ + 1;
+                count_this_rank <= 0;
+            end else begin 
+                count_this_rank <= count_this_rank + 1;
+            end 
+            enq(output_fifo, tagged Tag_Data tuple2(tpl_1(current), st_), "mkReshape", id, cc, 0, 
+                input_fifo.first.id // TODO: Change this
+            );
+        end else begin
+            let el = input_fifo.first.body.Tag_Data;
+            if (started_padding) begin 
+                if (pad_value matches tagged Valid .v) begin 
+                    let bv_packed = pack(replicate(pad_value.Valid));
+                    el = tuple2(tagged Tag_Tile bv_packed, 0);
+                end else begin 
+                    $display("Would have to pad, but don't have pad value");
+                    $finish(-1);
+                end 
+            end
+            if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
+                col_this_rank <= 0;
+                row_this_rank <= 0;
+                if (count + 1 == chunk_size) begin 
+                    enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), tpl_2(current) + 1), "mkReshape: Completed Padding", id, cc, 0, 
+                        input_fifo.first.id // TODO: Change this
+                    );
+                    count_this_rank <= 0;
+                    started_padding <= False;
+                    input_fifo.deq;
+                end else begin 
+                    enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 2), "mkReshape: Padding", id, cc, 0, 
+                        input_fifo.first.id // TODO: Change this
+                    );
+                    count_this_rank <= count + 1;
+                    started_padding <= True;
+                end 
+            end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
+                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 1), "mkReshape: Pad r1", id, cc, 0, 
+                    input_fifo.first.id // TODO: Change this
+                );
+                col_this_rank <= col_this_rank + 1;
+                row_this_rank <= row_this_rank + 1;
+                started_padding <= True;
+            end else if (col_this_rank + 1 < num_cols) begin 
+                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 0), "mkReshape: Pad r0", id, cc, 0, 
+                    input_fifo.first.id // TODO: Change this
+                );
+                col_this_rank <= col_this_rank + 1;
+                started_padding <= True;
+            end else begin 
+                $display("Reshape: Invalid case");
+                $finish(-1);
+            end 
+        end 
+    endrule
+
+    rule pad_from_end if (input_fifo.first.body matches tagged Tag_EndToken &&& count_this_rank >= 0  && allocated);
+        let count = count_this_rank;
+        let bv_packed = pack(replicate(pad_value.Valid));
+        let el = tuple2(tagged Tag_Tile bv_packed, 0);
+
+        if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
+            col_this_rank <= 0;
+            row_this_rank <= 0;
+            if (count + 1 == chunk_size) begin 
+                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 3), "mkReshape: Completed Padding", id, cc, 0, 
+                    input_fifo.first.id // TODO: Change this
+                );
+                count_this_rank <= 0;
+                input_fifo.deq;
+            end else begin 
+                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 2), "mkReshape: Padding", id, cc, 0, 
+                    input_fifo.first.id // TODO: Change this
+                );
+                count_this_rank <= count + 1;
+            end 
+        end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
+            enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 1), "mkReshape: Pad r1", id, cc, 0, 
+                input_fifo.first.id // TODO: Change this
+            );
+            col_this_rank <= col_this_rank + 1;
+            row_this_rank <= row_this_rank + 1;
+        end else if (col_this_rank + 1 < num_cols) begin 
+            enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 0), "mkReshape: Pad r0", id, cc, 0, 
+                input_fifo.first.id // TODO: Change this
+            );
+            col_this_rank <= col_this_rank + 1;
+        end else begin 
+            $display("Reshape: Invalid case");
+            $finish(-1);
+        end 
+    endrule
+
+    rule pass_end if (input_fifo.first.body matches tagged Tag_EndToken &&& count_this_rank == 0  && allocated);
+        print_debug(cc, "mkReshape", id);
+
+        input_fifo.deq;
+        enq(output_fifo, tagged Tag_EndToken, "mkReshape", id, cc, 0, 
+            input_fifo.first.id // TODO: Change this
+            );
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_TiledReshape .x) begin 
+            id <= x.id; chunk_size <= x.chunk_size; num_cols <= x.num_cols; num_rows <= x.num_rows; pad_value <= x.pad_value; allocated <= True;
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_TiledReshape .s) begin 
+                col_this_rank <= s.col_this_rank;
+                count_this_rank <= s.count_this_rank;
+                row_this_rank <= s.row_this_rank;
+                started_padding <= s.started_padding;
+            end 
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_TiledReshape TiledReshapeState {
+                col_this_rank: col_this_rank,
+                count_this_rank: count_this_rank,
+                row_this_rank: row_this_rank,
+                started_padding: started_padding
+            };
+        end
+        return state;
+    endmethod
+endmodule
+
+// TiledRetileStreamify
+interface TiledRetileStreamify_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+endinterface
+
+module mkTiledRetileStreamify#(
+    Vector#(TILED_RETILE_STREAMIFY_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
+    Vector#(TILED_RETILE_STREAMIFY_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    ) (TiledRetileStreamify_IFC);
+
+    Reg#(UInt#(32)) id <- mkReg(0);
+    Reg#(Bool) filter_mask <- mkReg(False);
+    Reg#(Bool) split_row <- mkReg(False);
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Int#(32)) input_idx <- mkReg(0);
+    Reg#(Int#(32)) output_idx <- mkReg(0);
+
+    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+
+    Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_idx <- mkReg(0);
+
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule incr_cycle;
+        cc <= cc + 1;
+    endrule
+
+    rule retile if (input_fifo.first.body matches tagged Tag_Data .current &&& allocated);
+
+        // col_idx is incremented if st_in == 1
+        // col_idx is zeroed if st_in == 2 or if it overflows (should be the same)
+        // if st >= 1 increment st by 1
+
+        print_debug(cc, "mkTiledRetileStreamify", id);
+
+        let st_in = tpl_2(current);
+        let st = st_in;
+
+        if (st_in >= 2) begin 
+            col_idx <= 0;
+            st = st; // this does not have to be promoted, since marker already says "this is end of tile"
+        end else if (st_in == 1) begin 
+            let next_col_idx = (col_idx + 1) % fromInteger(valueOf(TILE_SIZE));
+            col_idx <= next_col_idx;
+            st = st + 1; // promote a row to a tile
+        end
+
+        input_fifo.deq;
+
+        let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
+        UInt#(32) bits_hi = (extend(col_idx) + 1) * scalar_sz - 1;
+        UInt#(32) bits_lo = bits_hi - (scalar_sz - 1);
+        Tile in_tile = tpl_1(current).Tag_Tile;
+        Tile row = in_tile[bits_hi : bits_lo];
+        enq(output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile row, st), "mkTiledRetileStreamify", id, cc, 0,
+            input_fifo.first.id // TODO: Change this
+        );
+    endrule
+
+    rule pass_end if (input_fifo.first.body matches tagged Tag_EndToken &&& allocated);
+        print_debug(cc, "mkTiledRetileStreamify", id);
+
+        input_fifo.deq;
+        enq(output_fifo, tagged Tag_EndToken, "mkTiledRetileStreamify", id, cc, 0, 
+            input_fifo.first.id // TODO: Change this
+            );
+        col_idx <= 0;
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .x) begin 
+            id <= x.id; filter_mask <= x.filter_mask; split_row <= x.split_row; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .s) begin 
+                col_idx <= s.col_idx;
+            end 
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_RetileStreamify TiledRetileStreamifyState {col_idx: col_idx};
+        end
+        return state;
+    endmethod
+endmodule
+
+
+// Definition of encompassing unit 
+interface ReconfigurableMetaUnit_IFC#(numeric type num_inputs, numeric type num_outputs);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) configure(ReconfigurableMetaUnitSnapshot new_config);
+endinterface 
+
+module mkReconfigurableMetaUnit#(
+    Vector#(NUM_INPUTS, InputAdapter_IFC) inputs,
+    Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs
+) (ReconfigurableMetaUnit_IFC#(num_inputs, num_outputs));
+
+    function Get#(ChannelMessage) toGet(InputAdapter_IFC x) = x.get;
+    function GetS#(ChannelMessage) toGetS(InputAdapter_IFC x) = x.getS;
+
+    let retile <- mkAccumRetile(map(toGetS, inputs), outputs);
+    let broadcast <- mkBroadcast(map(toGetS, inputs), outputs);
+    let flatten <- mkFlatten(map(toGetS, inputs), outputs);
+    let partition <- mkPartition(map(toGetS, inputs), outputs);
+    let promote <- mkPromote(map(toGetS, inputs), outputs);
+    let reassemble <- mkReassemble(map(toGetS, inputs), outputs);
+    let repeat_static <- mkRepeatStatic(map(toGetS, inputs), outputs);
+    let tiledreshape <- mkTiledReshape(map(toGetS, inputs), outputs);
+    let tiledretilestreamify <- mkTiledRetileStreamify(map(toGetS, inputs), outputs);
+
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) configure(ReconfigurableMetaUnitSnapshot new_config);
+        let retile_old <- retile.allocate(new_config);
+        let broadcast_old <- broadcast.allocate(new_config);
+        let flatten_old <- flatten.allocate(new_config);
+        let partition_old <- partition.allocate(new_config);
+        let promote_old <- promote.allocate(new_config);
+        let reassemble_old <- reassemble.allocate(new_config);
+        let repeat_static_old <- repeat_static.allocate(new_config);
+        let tiledreshape_old <- tiledreshape.allocate(new_config);
+        let tiledretilestreamify_old <- tiledretilestreamify.allocate(new_config);
+
+        let c_to_store = tagged Invalid;
+        if (retile_old matches tagged Valid .c) begin 
+            c_to_store = retile_old;
+        end else if (broadcast_old matches tagged Valid .c) begin 
+            c_to_store = broadcast_old;
+        end else if (flatten_old matches tagged Valid .c) begin 
+            c_to_store = flatten_old;
+        end else if (partition_old matches tagged Valid .c) begin 
+            c_to_store = partition_old;
+        end else if (promote_old matches tagged Valid .c) begin 
+            c_to_store = promote_old;
+        end else if (reassemble_old matches tagged Valid .c) begin 
+            c_to_store = reassemble_old;
+        end else if (repeat_static_old matches tagged Valid .c) begin 
+            c_to_store = tiledreshape_old;
+        end else if (tiledreshape_old matches tagged Valid .c) begin 
+            c_to_store = tiledreshape_old;
+        end else if (tiledretilestreamify_old matches tagged Valid .c) begin 
+            c_to_store = tiledretilestreamify_old;
+        end
+
+        return c_to_store;
+    endmethod
+endmodule 
+
+module mkEmpty (Empty);
+endmodule
