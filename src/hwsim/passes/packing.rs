@@ -64,10 +64,9 @@ static COMPUTE_GROUP: [NodeType; 3] = [
     NodeType::Meta,
     NodeType::ElementWise,
 ];
-static COMPUTE_GROUP_CONNECTIONS : [(isize, isize, isize); 5] = [
+static COMPUTE_GROUP_CONNECTIONS : [(isize, isize, isize); 4] = [
     (-1, 0, 4), // 4 Connections into ElementWise block
     (0, 1, 4), // 4 Connections from ElementWise to Meta
-    (0, 2, 4), // 4 Connections from ElementWise to ElementWise
     (1, 2, 4), // 4 Connections from Meta to ElementWise
     (2, 3, 4), // 4 Connections from ElementWise to Output
 ];
