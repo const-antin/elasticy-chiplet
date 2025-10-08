@@ -3,6 +3,7 @@ import FIFO::*;
 import GetPut::*;
 import InputAdapter::*;
 import StmtFSM::*;
+import Types::*;
 
 interface PreemptionTable_IFC#(
     numeric type num_entries, 
@@ -28,6 +29,7 @@ module mkPreemptionTable#(
         for (UInt#(SizeOf#(GlobalPortID)) i = 0; i < fromInteger(valueOf(num_entries)); i = i + 1) begin 
             GlobalPortID pid = GlobalPortID {sid: truncate(i / fromInteger(valueOf(num_ports))), pid: truncate(i % fromInteger(valueOf(num_ports)))};
             IntoPreemptMessage msg = tagged Tag_Drained pid;
+            $display("Putting into storage: ", fshow(msg));
             storage[i].enq(msg);
         end 
     endrule 
@@ -53,15 +55,15 @@ module mkPreemptionTable#(
             let in <- into_preempt[i].get();
             let id = getid(in);
             storage[idToStorageLocation(id)].enq(in);
-            // $display("Storing %s into slot %id", fshow(in), id);
+            $display("Storing %s into slot %id", fshow(in), id);
         endrule 
 
         rule outof if (active_read[i] matches tagged Valid .read_from);
             let next <- toGet(storage[idToStorageLocation(read_from)]).get();
-            // $display("Sending out of %d", i, fshow(next));
+            $display("Sending out of %d", i, fshow(next));
             from_preempt[i].put(unpack(pack(next)));
             if (next matches tagged Tag_Drained .div) begin 
-                // $display("Done reading for port %d", i);
+                $display("Done reading for port %d", i);
                 active_read[i] <= tagged Invalid;
             end 
         endrule
@@ -69,7 +71,7 @@ module mkPreemptionTable#(
         rule handle_request;
             if (active_read[i] matches tagged Invalid) begin 
                 let req <- preempt_request[i].get();
-                // $display("Got preempt request from %d for ", i, fshow(req));
+                $display("Got preempt request from %d for ", i, fshow(req));
                 active_read[i] <= tagged Valid req;
             end else begin 
                 // $display("Coludn't handle request because pending one is active.");
@@ -86,8 +88,8 @@ module mkPreemptionTableTest();
     GlobalPortID sid0pid0 = GlobalPortID {sid: 0, pid: 0};
     GlobalPortID sid1pid0 = GlobalPortID {sid: 1, pid: 0};
     IntoPreemptMessage drained = tagged Tag_Drained sid0pid0;
-    ChannelMessage cmsg = ChannelMessage {body: tagged Tag_Data 4, id: GlobalPortID {sid: 0, pid: 0}};
-    ChannelMessage cmsg2 = ChannelMessage {body: tagged Tag_Data 5, id: GlobalPortID {sid: 1, pid: 0}};
+    ChannelMessage cmsg = ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 4, 0), id: GlobalPortID {sid: 0, pid: 0}};
+    ChannelMessage cmsg2 = ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 5, 0), id: GlobalPortID {sid: 1, pid: 0}};
 
     PreemptionTable_IFC#(5, 2, 2) pt <- mkPreemptionTable(
         map(toGet, into_preempt), map(toPut, from_preempt), map(toGet, preempt_request)
