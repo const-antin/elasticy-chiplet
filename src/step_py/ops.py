@@ -2767,6 +2767,7 @@ class ReshapePadStream(StepOps):
     write_back_mu: bool
     input_stream_rank: int
     _stream: List[Stream]  # data stream, pad stream
+    have_pad_stream: bool
 
     def __init__(
         self,
@@ -2776,6 +2777,7 @@ class ReshapePadStream(StepOps):
         reshape_rank: int,
         write_back_mu: bool,
         pad_fn: Optional[InitFn] = None,
+        have_pad_stream: bool = True,
     ):
         super().__init__()
         self._input = input
@@ -2784,6 +2786,7 @@ class ReshapePadStream(StepOps):
         self.num_consumers = 2
         self.pad_fn = pad_fn
         self.write_back_mu = write_back_mu
+        self.have_pad_stream = have_pad_stream
 
         in_stream: Stream = get_stream(input)
         self.input_stream_rank = in_stream.rank
@@ -2867,6 +2870,7 @@ class ReshapePadStream(StepOps):
         1: pad stream
         """
         assert idx in [0, 1], "Invalid stream index"
+        assert idx == 0 or self.have_pad_stream, "Pad stream is not available"
         return self._stream[idx]
 
     def data_stream(self) -> Stream:
@@ -2876,9 +2880,11 @@ class ReshapePadStream(StepOps):
         return (self, 0)
 
     def pad_tuple(self) -> Tuple[StepOps, int]:
+        assert self.have_pad_stream, "Pad stream is not available"
         return (self, 1)
 
     def pad_stream(self) -> Stream:
+        assert self.have_pad_stream, "Pad stream is not available"
         return self._stream[1]
 
     def __str__(self):

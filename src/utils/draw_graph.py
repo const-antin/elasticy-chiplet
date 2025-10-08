@@ -131,10 +131,10 @@ def save_graph_format(
         )
 
     if "png" in format:
-        output_file_path = f"{output_filename}_{time.strftime("%d%H%M%S")}.png"
+        output_file_path = f"{output_filename}_{time.strftime("%m%d%H%M%S")}.png"
         agraph.draw(output_file_path, prog="dot", format="png")
         print(f"finished writing the STEP GRAPH to {output_file_path}")
     if "svg" in format:
-        output_file_path = f"{output_filename}_{time.strftime("%d%H%M%S")}.svg"
+        output_file_path = f"{output_filename}_{time.strftime("%m%d%H%M%S")}.svg"
         agraph.draw(output_file_path, prog="dot", format="svg")
         print(f"finished writing the STEP GRAPH to {output_file_path}")

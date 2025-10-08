@@ -153,6 +153,8 @@ class Buffer:
 
 
 class Select(ABC):
+    total_n: int
+
     @abstractmethod
     def size_in_bytes(self) -> sympy.Expr:
         """Return the size of this select type in bytes."""
@@ -170,11 +172,11 @@ class MultiHot(Select):
 
 @dataclass
 class Index(Select):
-    active_n: int
-
+    total_n: int
+    
     def size_in_bytes(self) -> sympy.Expr:
         """Return the size of Index in bytes."""
-        return sympy.Integer(2 * self.active_n)
+        return sympy.Integer(2 * self.total_n)
 
 
 @dataclass

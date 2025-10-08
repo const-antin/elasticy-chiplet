@@ -304,10 +304,14 @@ def to_pb_datatype(
     elif isinstance(dtype, Select):
         dtype_pb = datatype_pb2.DataType()
         if isinstance(dtype, MultiHot):
-            dtype_pb.multi_hot.CopyFrom(datatype_pb2.MultiHot())
+            multihot_pb = datatype_pb2.MultiHot()
+            multihot_pb.width = dtype.total_n
+            dtype_pb.multi_hot.CopyFrom(multihot_pb)
             return dtype_pb
         if isinstance(dtype, Index):
-            dtype_pb.index.CopyFrom(datatype_pb2.Index())
+            index_pb = datatype_pb2.Index()
+            index_pb.width = dtype.total_n
+            dtype_pb.index.CopyFrom(index_pb)
             return dtype_pb
 
         raise ValueError(f"Unsupported Select datatype({dtype})")
@@ -961,6 +965,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             else:
                 reshape_pad_stream_pb.input_id = op.input.instance_id
 
+            reshape_pad_stream_pb.have_pad_stream = op.have_pad_stream
             reshape_pad_stream_pb.split_dim = op.reshape_rank
             reshape_pad_stream_pb.chunk_size = op.chunk_size
             reshape_pad_stream_pb.dtype.CopyFrom(
@@ -1024,6 +1029,8 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             selectgen_pb.npy_path = file_path
             np.save(file_path, op.underlying.detach().contiguous().numpy())
             print(f"Saved {str(op)} data to {file_path}")
+
+            selectgen_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             operator.select_gen.CopyFrom(selectgen_pb)
         elif isinstance(op, MetadataGen):
