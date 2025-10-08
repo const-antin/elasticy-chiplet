@@ -101,6 +101,23 @@ fn generate_compute_variants() -> Vec<GroupTemplate> {
             connections,
         });
     }
+
+    for num_metas in 1..=3 {
+        let mut types = vec![NodeType::ElementWise];
+        types.extend(vec![NodeType::Meta; num_metas]);
+        
+        let mut connections = vec![(-1, 0, 4)];
+        for i in 0..num_metas {
+            connections.push((i as isize, (i + 1) as isize, 4));
+        }
+        connections.push((num_metas as isize, (num_metas + 1) as isize, 4)); // To output
+        
+        variants.push(GroupTemplate {
+            name: format!("COMPUTE_{}META_NOEW", num_metas),
+            types,
+            connections,
+        });
+    }
     
     variants
 }
@@ -201,7 +218,7 @@ pub struct PackingMetrics {
 }
 
 impl PackingMetrics {
-    pub fn score(&self) -> f64 {
+    pub fn score(&self) -> f64 { // TODO: SCORING IS SUBJECTIVE, WHAT IS BEST??
         // Lower is better: prioritize packing more nodes, then fewer groups
         let pack_rate = self.packed_nodes as f64 / self.total_nodes as f64;
         let avg_utilization = self.utilization_by_template.values().sum::<f64>() 
@@ -209,7 +226,7 @@ impl PackingMetrics {
         
         // Score: maximize pack_rate and utilization, minimize groups
         // Negate because lower is better
-        -(pack_rate * 100.0 + avg_utilization * 10.0 - self.num_groups as f64 * 0.1)
+        -(pack_rate * 100.0 + avg_utilization * 10.0 - self.num_groups as f64 * 1.0)
     }
     
     pub fn print_report(&self) {
@@ -353,9 +370,10 @@ pub fn can_pack_with_positions(
 pub fn pack_graph_with_templates(
     graph: &Vec<Box<dyn Node>>,
     templates: &[GroupTemplate],
-) -> PackingMetrics {
+) -> (PackingMetrics, Vec<(Vec<usize>, Vec<NodeType>)>) {
     let mut packed = HashSet::new();
     let mut groups = Vec::new();
+    let mut groups_for_return = Vec::new();
     
     // Build dependency maps
     let mut channel_producers: HashMap<ChannelID, usize> = HashMap::new();
@@ -487,7 +505,8 @@ pub fn pack_graph_with_templates(
                     for &idx in &node_indices {
                         packed.insert(idx);
                     }
-                    groups.push((node_indices, template.name.clone(), template.types.len(), current_pack.len()));
+                    groups.push((node_indices.clone(), template.name.clone(), template.types.len(), current_pack.len()));
+                    groups_for_return.push((node_indices, template.types.clone()));
                     made_progress = true;
                     breaker = true;
                     break;
@@ -573,7 +592,7 @@ pub fn pack_graph_with_templates(
         }
     }
     
-    PackingMetrics {
+    (PackingMetrics {
         total_nodes: graph.len(),
         packed_nodes: packed.len(),
         num_groups: groups.len(),
@@ -582,8 +601,379 @@ pub fn pack_graph_with_templates(
         node_type_counts,
         packed_node_type_counts,
         node_type_utilization,
-    }
+    }, 
+    groups_for_return)
 }
+
+pub fn pack_graph_with_best_templates(
+    graph: Vec<Box<dyn Node>>,
+    templates: &[GroupTemplate],
+) -> (Vec<Box<dyn Node>>, Vec<(Vec<usize>, Vec<NodeType>)>) {
+    let (_, groups) = pack_graph_with_templates(&graph, templates);
+    (graph, groups)
+}
+
+// ============================================================================
+// FILE I/O FOR RESULTS
+// ============================================================================
+
+pub fn save_results_to_file(
+    results: &[(Vec<String>, PackingMetrics)],
+    filename: &str,
+) -> std::io::Result<()> {
+    use std::fs::File;
+    use std::io::Write;
+    
+    let mut file = File::create(filename)?;
+    
+    // Write header
+    writeln!(file, "=== TEMPLATE SWEEP RESULTS ===")?;
+    writeln!(file, "Total configurations: {}\n", results.len())?;
+    
+    for (rank, (template_names, metrics)) in results.iter().enumerate() {
+        writeln!(file, "----------------------------------------")?;
+        writeln!(file, "Rank: {}", rank + 1)?;
+        writeln!(file, "Score: {:.2}", -metrics.score())?;
+        writeln!(file, "Templates: {}", template_names.join(", "))?;
+        writeln!(file, "Total Nodes: {}", metrics.total_nodes)?;
+        writeln!(file, "Packed Nodes: {}", metrics.packed_nodes)?;
+        writeln!(file, "Pack Rate: {:.2}%", 100.0 * metrics.packed_nodes as f64 / metrics.total_nodes as f64)?;
+        writeln!(file, "Num Groups: {}", metrics.num_groups)?;
+        
+        writeln!(file, "\nNode Type Utilization:")?;
+        let mut node_types: Vec<_> = metrics.node_type_utilization.iter().collect();
+        node_types.sort_by_key(|(nt, _)| format!("{:?}", nt));
+        for (node_type, util) in node_types {
+            writeln!(file, "  {:?}: {:.2}%", node_type, util)?;
+        }
+        
+        writeln!(file, "\nTemplate Utilization:")?;
+        let mut templates: Vec<_> = metrics.utilization_by_template.iter().collect();
+        templates.sort_by_key(|(name, _)| name.as_str());
+        for (template_name, util) in templates {
+            let count = metrics.groups_by_template.get(template_name).copied().unwrap_or(0);
+            writeln!(file, "  {}: {} groups @ {:.2}%", template_name, count, util)?;
+        }
+        writeln!(file)?;
+    }
+    
+    Ok(())
+}
+
+pub fn save_results_to_csv(
+    results: &[(Vec<String>, PackingMetrics)],
+    filename: &str,
+) -> std::io::Result<()> {
+    use std::fs::File;
+    use std::io::Write;
+    
+    let mut file = File::create(filename)?;
+    
+    // Write header
+    writeln!(file, "Rank,Score,Templates,TotalNodes,PackedNodes,PackRate,NumGroups,AvgUtilization")?;
+    
+    for (rank, (template_names, metrics)) in results.iter().enumerate() {
+        let avg_util = metrics.utilization_by_template.values().sum::<f64>() 
+            / metrics.utilization_by_template.len().max(1) as f64;
+        let pack_rate = 100.0 * metrics.packed_nodes as f64 / metrics.total_nodes as f64;
+        
+        writeln!(
+            file,
+            "{},{:.2},\"{}\",{},{},{:.2},{},{:.2}",
+            rank + 1,
+            -metrics.score(),
+            template_names.join("|"),
+            metrics.total_nodes,
+            metrics.packed_nodes,
+            pack_rate,
+            metrics.num_groups,
+            avg_util
+        )?;
+    }
+    
+    Ok(())
+}
+
+pub fn save_detailed_csv(
+    results: &[(Vec<String>, PackingMetrics)],
+    filename: &str,
+) -> std::io::Result<()> {
+    use std::fs::File;
+    use std::io::Write;
+    
+    let mut file = File::create(filename)?;
+    
+    // Collect all unique node types and template names
+    let mut all_node_types = HashSet::new();
+    let mut all_template_names = HashSet::new();
+    
+    for (_, metrics) in results {
+        all_node_types.extend(metrics.node_type_utilization.keys());
+        all_template_names.extend(metrics.groups_by_template.keys().map(|s| s.as_str()));
+    }
+    
+    let mut node_types: Vec<_> = all_node_types.into_iter().collect();
+    node_types.sort_by_key(|nt| format!("{:?}", nt));
+    
+    let mut template_names: Vec<_> = all_template_names.into_iter().collect();
+    template_names.sort();
+    
+    // Write header
+    write!(file, "Rank,Score,Templates,TotalNodes,PackedNodes,PackRate,NumGroups")?;
+    for node_type in &node_types {
+        write!(file, ",{:?}_Util", node_type)?;
+    }
+    for template_name in &template_names {
+        write!(file, ",{}_Count,{}_Util", template_name, template_name)?;
+    }
+    writeln!(file)?;
+    
+    // Write data rows
+    for (rank, (config_templates, metrics)) in results.iter().enumerate() {
+        let pack_rate = 100.0 * metrics.packed_nodes as f64 / metrics.total_nodes as f64;
+        
+        write!(
+            file,
+            "{},{:.2},\"{}\",{},{},{:.2},{}",
+            rank + 1,
+            -metrics.score(),
+            config_templates.join("|"),
+            metrics.total_nodes,
+            metrics.packed_nodes,
+            pack_rate,
+            metrics.num_groups
+        )?;
+        
+        // Node type utilizations
+        for node_type in &node_types {
+            let util = metrics.node_type_utilization.get(node_type).copied().unwrap_or(0.0);
+            write!(file, ",{:.2}", util)?;
+        }
+        
+        // Template counts and utilizations
+        for template_name in &template_names {
+            let count = metrics.groups_by_template.get(*template_name).copied().unwrap_or(0);
+            let util = metrics.utilization_by_template.get(*template_name).copied().unwrap_or(0.0);
+            write!(file, ",{},{:.2}", count, util)?;
+        }
+        
+        writeln!(file)?;
+    }
+    
+    Ok(())
+}
+
+pub fn rescore_from_csv(csv_filename: &str) -> std::io::Result<Vec<(Vec<String>, PackingMetrics)>> {
+    use std::fs::File;
+    use std::io::{BufRead, BufReader};
+    
+    let file = File::open(csv_filename)?;
+    let reader = BufReader::new(file);
+    let mut lines = reader.lines();
+    
+    // Parse header
+    let header = lines.next().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "Empty CSV file")
+    })??;
+    
+    let headers: Vec<&str> = header.split(',').collect();
+    println!("CSV has {} columns", headers.len());
+    
+    // NodeType columns (exact names)
+    let node_type_column_map: HashMap<&str, NodeType> = [
+        ("PMU_Util", NodeType::PMU),
+        ("Meta_Util", NodeType::Meta),
+        ("ElementWise_Util", NodeType::ElementWise),
+        ("Matmul_Util", NodeType::Matmul),
+        ("IO_Util", NodeType::IO),
+    ].iter().cloned().collect();
+    
+    // Find template utilization column indices
+    let mut node_type_util_indices: HashMap<NodeType, usize> = HashMap::new();
+    let mut template_util_indices: HashMap<String, usize> = HashMap::new();
+    let mut template_count_indices: HashMap<String, usize> = HashMap::new();
+    
+    for (i, &header_name) in headers.iter().enumerate() {
+        if let Some(&node_type) = node_type_column_map.get(header_name) {
+            node_type_util_indices.insert(node_type, i);
+            println!("Found NodeType util column: {:?} at index {}", node_type, i);
+        } else if header_name.ends_with("_Util") && !node_type_column_map.contains_key(header_name) {
+            let template_name = header_name.trim_end_matches("_Util").to_string();
+            template_util_indices.insert(template_name.clone(), i);
+            println!("Found template util column: {} at index {}", template_name, i);
+        } else if header_name.ends_with("_Count") {
+            let template_name = header_name.trim_end_matches("_Count").to_string();
+            template_count_indices.insert(template_name.clone(), i);
+            println!("Found template count column: {} at index {}", template_name, i);
+        }
+    }
+    
+    println!("Found {} template util columns and {} count columns", 
+             template_util_indices.len(), template_count_indices.len());
+    
+    let mut results = Vec::new();
+    
+    // Parse data rows
+    for (line_num, line) in lines.enumerate() {
+        let line = line?;
+        
+        // Simple CSV parser: split by comma but handle quoted fields
+        let mut fields = Vec::new();
+        let mut current_field = String::new();
+        let mut in_quotes = false;
+        
+        for ch in line.chars() {
+            match ch {
+                '"' => in_quotes = !in_quotes,
+                ',' if !in_quotes => {
+                    fields.push(current_field.clone());
+                    current_field.clear();
+                }
+                _ => current_field.push(ch),
+            }
+        }
+        fields.push(current_field);
+        
+        if fields.len() < 7 {
+            continue;
+        }
+        
+        // Parse basic fields
+        let template_names: Vec<String> = fields[2].split('|').map(|s| s.to_string()).collect();
+        let total_nodes: usize = fields[3].parse().unwrap_or(0);
+        let packed_nodes: usize = fields[4].parse().unwrap_or(0);
+        let num_groups: usize = fields[6].parse().unwrap_or(0);
+
+        let mut node_type_utilization = HashMap::new();
+        let mut node_type_counts = HashMap::new();
+
+        for (&node_type, &idx) in &node_type_util_indices {
+            if idx < fields.len() {
+                if let Ok(util) = fields[idx].parse::<f64>() {
+                    node_type_utilization.insert(node_type, util);
+                    // We don't have actual counts in CSV, so just mark as 1 if utilized
+                    if util > 0.0 {
+                        node_type_counts.insert(node_type, 1);
+                    }
+                }
+            }
+        }
+        
+        // Parse template utilizations
+        let mut utilization_by_template = HashMap::new();
+        let mut groups_by_template = HashMap::new();
+        
+        // First pass: get counts
+        for (template_name, &idx) in &template_count_indices {
+            if idx < fields.len() {
+                if let Ok(count) = fields[idx].parse::<usize>() {
+                    if count > 0 {
+                        groups_by_template.insert(template_name.clone(), count);
+                    }
+                }
+            }
+        }
+        
+        // Second pass: only add utilizations for templates that were actually used
+        for (template_name, &idx) in &template_util_indices {
+            if groups_by_template.contains_key(template_name) && idx < fields.len() {
+                if let Ok(util) = fields[idx].parse::<f64>() {
+                    utilization_by_template.insert(template_name.clone(), util);
+                    if line_num == 0 {
+                        println!("  {} util = {} (count > 0)", template_name, util);
+                    }
+                }
+            }
+        }
+
+        if line_num == 0 {
+            println!("First row: {} templates with {} utilization entries", 
+                     template_names.len(), utilization_by_template.len());
+        }
+        
+        let metrics = PackingMetrics {
+            total_nodes,
+            packed_nodes,
+            num_groups,
+            groups_by_template,
+            utilization_by_template,
+            node_type_counts,
+            packed_node_type_counts: HashMap::new(),
+            node_type_utilization,
+        };
+        
+        results.push((template_names, metrics));
+    }
+    
+    println!("Parsed {} configurations", results.len());
+    Ok(results)
+}
+
+pub fn rescore_and_display(graph: Vec<Box<dyn Node>>, csv_filename: &str) -> (Vec<Box<dyn Node>>, Vec<(Vec<usize>, Vec<NodeType>)>) {
+    println!("📂 Reading results from {}...\n", csv_filename);
+    
+    let mut results = rescore_from_csv(csv_filename).expect("ERROR REREADING CSV");
+    
+    println!("✅ Loaded {} configurations\n", results.len());
+    println!("🔄 Re-scoring with current score function...\n");
+    
+    // Re-sort by new scores
+    results.sort_by(|a, b| a.1.score().partial_cmp(&b.1.score()).unwrap());
+    
+    // Save new results
+    println!("💾 Saving re-scored results...\n");
+    
+    match save_results_to_file(&results, "sweep_results_rescored.txt") {
+        Ok(_) => println!("✅ Saved to sweep_results_rescored.txt"),
+        Err(e) => eprintln!("❌ Failed to save: {}", e),
+    }
+    
+    match save_results_to_csv(&results, "sweep_results_rescored.csv") {
+        Ok(_) => println!("✅ Saved to sweep_results_rescored.csv"),
+        Err(e) => eprintln!("❌ Failed to save: {}", e),
+    }
+    
+    match save_detailed_csv(&results, "sweep_results_rescored_detailed.csv") {
+        Ok(_) => println!("✅ Saved to sweep_results_rescored_detailed.csv"),
+        Err(e) => eprintln!("❌ Failed to save: {}", e),
+    }
+    
+    println!("\n🏆 TOP 10 CONFIGURATIONS (with new scoring):\n");
+    
+    for (rank, (template_names, metrics)) in results.iter().take(10).enumerate() {
+        println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+        println!("Rank #{}: Score = {:.2}", rank + 1, -metrics.score());
+        println!("Templates: {}", template_names.join(", "));
+        println!("Total Nodes: {} | Packed: {} ({:.1}%) | Groups: {}", 
+            metrics.total_nodes,
+            metrics.packed_nodes,
+            100.0 * metrics.packed_nodes as f64 / metrics.total_nodes as f64,
+            metrics.num_groups
+        );
+        
+        let avg_util = metrics.utilization_by_template.values().sum::<f64>() 
+            / metrics.utilization_by_template.len().max(1) as f64;
+        println!("Avg Template Utilization: {:.1}%", avg_util);
+        metrics.print_report();
+        println!();
+    }
+
+    let (winning_template_names, _winning_metrics) = &results[0];
+    let all_variants = generate_all_template_variants();
+    
+    let winning_templates: Vec<GroupTemplate> = winning_template_names
+        .iter()
+        .map(|name| {
+            all_variants.iter()
+                .find(|t| &t.name == name)
+                .expect(&format!("Template {} not found", name))
+                .clone()
+        })
+        .collect();
+
+    pack_graph_with_best_templates(graph, &winning_templates)
+}
+
 
 // ============================================================================
 // TEMPLATE SWEEP
@@ -620,7 +1010,7 @@ pub fn sweep_template_combinations(graph: &Vec<Box<dyn Node>>) -> Vec<(Vec<Strin
                             all_variants.iter().find(|t| t.name == "PARTITION_BROADCAST").unwrap().clone(),
                         ];
                         
-                        let metrics = pack_graph_with_templates(graph, &templates);
+                        let (metrics, _) = pack_graph_with_templates(graph, &templates);
                         let names: Vec<String> = templates.iter().map(|t| t.name.clone()).collect();
                         results.push((names, metrics));
                     }
@@ -639,10 +1029,29 @@ pub fn sweep_template_combinations(graph: &Vec<Box<dyn Node>>) -> Vec<(Vec<Strin
     results
 }
 
-pub fn run_template_sweep(graph: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
+pub fn run_template_sweep(graph: Vec<Box<dyn Node>>) -> (Vec<Box<dyn Node>>, Vec<(Vec<usize>, Vec<NodeType>)>) {
     println!("🔍 Starting Template Configuration Sweep...\n");
     
     let results = sweep_template_combinations(&graph);
+
+    println!("\n💾 Saving results to files...\n");
+    
+    // ACTUALLY CALL THE SAVE FUNCTIONS HERE
+    match save_results_to_file(&results, "packing_sweep_results.txt") {
+        Ok(_) => println!("✅ Saved detailed results to packing_sweep_results.txt"),
+        Err(e) => eprintln!("❌ Failed to save results to file: {}", e),
+    }
+    
+    match save_results_to_csv(&results, "packing_sweep_results.csv") {
+        Ok(_) => println!("✅ Saved summary CSV to packing_sweep_results.csv"),
+        Err(e) => eprintln!("❌ Failed to save CSV: {}", e),
+    }
+
+    match save_detailed_csv(&results, "packing_sweep_results_detailed.csv") {
+        Ok(_) => println!("✅ Saved detailed CSV to packing_sweep_results_detailed.csv"),
+        Err(e) => eprintln!("❌ Failed to save detailed CSV: {}", e),
+    }
+    
     
     println!("\n🏆 TOP 10 CONFIGURATIONS:\n");
     
@@ -654,5 +1063,23 @@ pub fn run_template_sweep(graph: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
         println!();
     }
 
-    graph
+    let (winning_template_names, winning_metrics) = &results[0];
+    println!("\n🎯 Using winning configuration to pack graph:");
+    println!("   Templates: {}", winning_template_names.join(", "));
+    println!("   Score: {:.2}\n", -winning_metrics.score());
+
+    // Reconstruct the winning templates
+    let all_variants = generate_all_template_variants();
+    let winning_templates: Vec<GroupTemplate> = winning_template_names
+        .iter()
+        .map(|name| {
+            all_variants.iter()
+                .find(|t| &t.name == name)
+                .expect(&format!("Template {} not found", name))
+                .clone()
+        })
+        .collect();
+    
+    // Pack the graph with the winning templates
+    pack_graph_with_best_templates(graph, &winning_templates)
 }

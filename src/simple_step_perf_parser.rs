@@ -748,15 +748,22 @@ mod test {
         // TODO: Match graph to hardware groups
         // Run packing
         println!("Running pack_graph...");
-        use crate::hwsim::passes::packing::pack_graph;
-        let (nodes_after_packing, packed_groups) = pack_graph(nodes);
+        // use crate::hwsim::passes::packing_sweep::run_template_sweep;
+        // let (nodes, packed_groups) = run_template_sweep(nodes);
+
+        use crate::hwsim::passes::packing_sweep::rescore_and_display;
+        let (nodes, packed_groups) = rescore_and_display(nodes, "packing_sweep_results_detailed.csv");
+
+        // nodes = run_template_sweep(nodes);
+        // use crate::hwsim::passes::packing::pack_graph;
+        // let (nodes, packed_groups) = pack_graph(nodes);
 
         {
             use crate::hwsim::dot::graph_dot::DotGenerator;
             use std::collections::HashMap;
             
             let mut dot_gen = DotGenerator::new(false);
-            dot_gen.generate_dot_graph(&nodes_after_packing, None);
+            dot_gen.generate_dot_graph(&nodes, None);
             let mut dot_content = dot_gen.to_string();
             
             // Generate a unique color for each group using HSV color space
