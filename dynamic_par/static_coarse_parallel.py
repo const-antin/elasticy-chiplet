@@ -65,7 +65,7 @@ def build_static_coarse_par(
     load_q = [
         Flatten(
             graph=step_graph,
-            input=OffChipLoad(
+            input=LinearOffChipLoad(
                 underlying=query[i],
                 stride=(1, 1),
                 out_shape_tiled=(idx[i].shape[0], 1),
@@ -85,7 +85,7 @@ def build_static_coarse_par(
     load_k = [
         Flatten(
             graph=step_graph,
-            input=OffChipLoad(
+            input=LinearOffChipLoad(
                 underlying=key[i],
                 stride=(1, 1),
                 out_shape_tiled=(idx[i].shape[0], 1),
@@ -105,7 +105,7 @@ def build_static_coarse_par(
     load_v = [
         Flatten(
             graph=step_graph,
-            input=OffChipLoad(
+            input=LinearOffChipLoad(
                 underlying=value[i],
                 stride=(1, 1),
                 out_shape_tiled=(idx[i].shape[0], 1),
@@ -230,7 +230,7 @@ def run_static_coarse_par(
     check_gold: bool,
     save_graph: bool,
     logging: Optional[str] = None,
-):
+) -> Tuple[int, int, int]:
     channel_dict = {}
 
     par_factor = batch // 16
@@ -329,7 +329,7 @@ def run_static_coarse_par(
 
         print(simulated_output.shape)
 
-    return cycles
+    return (cycles, duration_ms, duration_s)
 
 
 def run_static_coarse_par_b80(
