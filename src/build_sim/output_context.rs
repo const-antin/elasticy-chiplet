@@ -33,17 +33,17 @@ use crate::hwsim::scalar::Scalar;
 #[context_macro]
 pub struct ToNumpy
 {
-    rank: usize,
+    // rank: usize,
     input: Receiver<Scalar>,
-    output_id: usize,
+    // output_id: usize,
 }
 
 impl ToNumpy {
-    pub fn new(input: Receiver<Scalar>, rank: usize, output_id: usize) -> Self {
+    pub fn new(input: Receiver<Scalar>, _rank: usize, _output_id: usize) -> Self {
         let new = Self {
-            rank,
+            // rank,
             input,
-            output_id,
+            // output_id,
             context_info: Default::default(),
         };
         new.input.attach_receiver(&new);
@@ -89,13 +89,13 @@ impl Context for ToNumpy
 
 #[cfg(test)]
 mod tests {
-    use dam::{simulation::ProgramBuilder, utility_contexts::*};
+    // use dam::simulation::ProgramBuilder;
 
-    use super::ToNumpy;
+    // use super::ToNumpy;
 
     #[test]
     fn bufferize_rank_3() {
-        let mut ctx = ProgramBuilder::default();
+        // let mut ctx = ProgramBuilder::default();
         // let arr = ArcArray::from_shape_fn((3, 3, 3), |(i, j, k)| (i + j + k) as u32).into_dyn();
         // println!("{:?}", arr);
 

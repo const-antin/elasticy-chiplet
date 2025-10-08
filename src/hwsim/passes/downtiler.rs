@@ -230,7 +230,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let intermediate = ChannelID::new();
 
         let reshape_first_then_flatten = match &node.fold.operations[0].0 {
-            Operation::RetileRow(base_op) | Operation::RetileCol(base_op) => {true},
+            Operation::RetileRow(_base_op) | Operation::RetileCol(_base_op) => {true},
             _ => {false}
         };
 
@@ -410,7 +410,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
     fn visit_retile_streamify(&mut self, node: &nodes::RetileStreamify) -> Box<dyn std::any::Any> {
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-        let num_repeats = new_dim[new_dim.len()-3];
+        let _num_repeats = new_dim[new_dim.len()-3];
 
         let buf_to_flatten = ChannelID::new();
         let flatten_to_retile = ChannelID::new();
@@ -498,14 +498,14 @@ mod tests {
         let tile_size = 1;
 
         let arr_a = ArrayD::from_shape_fn(vec![1, 512, 1, 2*tile_size, tile_size], |indices| {
-            let i = indices[0];
-            let j = indices[1];
+            let _i = indices[0];
+            let _j = indices[1];
             Scalar::FP32(1.0)
         });
         let arr_a_shape = arr_a.shape().to_vec();
         let arr_b = ArrayD::from_shape_fn(vec![1, 512, 1, 4*tile_size, tile_size], |indices| {
-            let i = indices[0];
-            let j = indices[1];
+            let _i = indices[0];
+            let _j = indices[1];
             Scalar::FP32(1.0)
         });
         let arr_b_shape = arr_b.shape().to_vec();
@@ -560,8 +560,8 @@ mod tests {
 
         let shape = vec![1, 1, 10, 4, 1, 2, 1*tile_size, 2*tile_size];
         let arr_a = ArrayD::from_shape_fn(shape.clone(), |indices| {
-            let i = indices[0];
-            let j = indices[1];
+            let _i = indices[0];
+            let _j = indices[1];
             Scalar::FP32(1.0)
         });
 
@@ -591,7 +591,7 @@ mod tests {
         std::fs::write("tile_accum_downtiled.dot", dot_gen_after.to_string()).unwrap();
 
         let program_builder = ProgramBuilder::default();
-        let (program_builder, instructions, senders, receivers) = to_hardware_and_simulate(program_builder, graph, tile_size);
+        let (program_builder, _instructions, _senders, _receivers) = to_hardware_and_simulate(program_builder, graph, tile_size);
 
         run_sim!(program_builder);
     }
@@ -602,8 +602,8 @@ mod tests {
 
         let shape = vec![1, 1, 1, 4, 1, 2, tile_size, tile_size];
         let arr_a = ArrayD::from_shape_fn(shape.clone(), |indices| {
-            let i = indices[0];
-            let j = indices[1];
+            let _i = indices[0];
+            let _j = indices[1];
             Scalar::FP32(1.0)
         });
 
@@ -627,7 +627,7 @@ mod tests {
         ];
 
         let program_builder = ProgramBuilder::default();
-        let (program_builder, instructions, senders, receivers) = to_hardware_and_simulate(program_builder, graph, tile_size);
+        let (program_builder, _instructions, _senders, _receivers) = to_hardware_and_simulate(program_builder, graph, tile_size);
 
         run_sim!(program_builder);
     }

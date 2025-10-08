@@ -55,7 +55,7 @@ impl<'a> PushTranspose<'a> {
             }
         }
 
-        let mut channels_to_transpose = push_transpose.channels_to_transpose;
+        let channels_to_transpose = push_transpose.channels_to_transpose;
         let mut transposed_ids = HashSet::new();
         let transposed_nodes = nodes.into_iter().map(|mut node| {
             let output = node.get_outputs()[0];
@@ -142,7 +142,7 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         Box::new(false)
     }
 
-    fn visit_address_writer(&mut self, node: &crate::hwsim::graph::nodes::AddressWriter) -> Box<dyn std::any::Any> {
+    fn visit_address_writer(&mut self, _node: &crate::hwsim::graph::nodes::AddressWriter) -> Box<dyn std::any::Any> {
         panic!("Write to address is not supported.")
     }
 
@@ -187,19 +187,19 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         Box::new(propagate_up!(self, node.input, node.output))
     }
 
-    fn visit_fnblock(&mut self, node: &crate::hwsim::graph::nodes::FnBlock) -> Box<dyn std::any::Any> {
+    fn visit_fnblock(&mut self, _node: &crate::hwsim::graph::nodes::FnBlock) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
 
-    fn visit_matmul_t(&mut self, node: &crate::hwsim::graph::nodes::MatmulT) -> Box<dyn std::any::Any> {
+    fn visit_matmul_t(&mut self, _node: &crate::hwsim::graph::nodes::MatmulT) -> Box<dyn std::any::Any> {
         panic!("A transpose was requested from a matmul_t node, which is not supported.")
     }
 
-    fn visit_parallelize(&mut self, node: &crate::hwsim::graph::nodes::Parallelize) -> Box<dyn std::any::Any> {
+    fn visit_parallelize(&mut self, _node: &crate::hwsim::graph::nodes::Parallelize) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
 
-    fn visit_partition(&mut self, node: &crate::hwsim::graph::nodes::Partition) -> Box<dyn std::any::Any> {
+    fn visit_partition(&mut self, _node: &crate::hwsim::graph::nodes::Partition) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
 
@@ -207,7 +207,7 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         Box::new(propagate_up!(self, node.input, node.output))
     }
 
-    fn visit_reassemble(&mut self, node: &crate::hwsim::graph::nodes::Reassemble) -> Box<dyn std::any::Any> {
+    fn visit_reassemble(&mut self, _node: &crate::hwsim::graph::nodes::Reassemble) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
 

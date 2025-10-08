@@ -30,7 +30,7 @@ mod tests {
         let drain = ConsumerContext::new(output_channels.remove(&add).unwrap());
         pgm.add_child(drain);
 
-        let ref_idx = [
+        let _ref_idx = [
             ChannelMessage::Data(Data::Scalar(Scalar::I32(0)), 0),
             ChannelMessage::Data(Data::Scalar(Scalar::I32(2)), 0),
             ChannelMessage::Data(Data::Scalar(Scalar::I32(1)), 0),

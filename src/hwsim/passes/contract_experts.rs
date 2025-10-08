@@ -85,7 +85,7 @@ impl ContractExperts {
             let hypernode = ContractExperts::turn_into_hypernode(submodule_nodes);
             nodes.push(hypernode);
         }
-        for (id, node) in id_to_node {
+        for (_id, node) in id_to_node {
             // If there are any nodes left that were not part of any submodule, add them as is
             println!("Node {:?} was not part of any submodule, adding it as is.", node);
             nodes.push(node);
@@ -167,7 +167,7 @@ impl NodeVisitor for ContractExperts {
         Box::new(())
     }
 
-    fn visit_address_reader(&mut self,node: &crate::hwsim::graph::nodes::AddressReader) -> Box<dyn std::any::Any> {
+    fn visit_address_reader(&mut self, _node: &crate::hwsim::graph::nodes::AddressReader) -> Box<dyn std::any::Any> {
         println!("Visiting AddressReader node, skipping it.");
         Box::new(())
     }

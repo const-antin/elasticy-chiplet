@@ -1,7 +1,7 @@
 use std::{any, collections::{HashMap, HashSet}};
 
 use dam::channel::ChannelID;
-use graphviz_rust::dot_structures::Edge;
+// use graphviz_rust::dot_structures::Edge;
 use itertools::Itertools;
 
 use crate::{hwsim::{graph::{function::{Operation, TypelessFunction}, node_visitor::NodeVisitor, nodes::{self, Node}}, passes::nodetype::{NodeType, NodeTypeVisitor}, scalar::Scalar}, test::tensor_to_step::tiled_tensor_to_step};
@@ -93,7 +93,7 @@ impl ConvertToDynamicBluespecPass {
             },
         );
 
-        let allocation_table_fifos = elements_per_type.iter().map(|(t, no_els)| {
+        let _allocation_table_fifos = elements_per_type.iter().map(|(t, no_els)| {
 format!("
     Vector#({no_els}, FIFOF#(Bool)) preempt_{x} <- replicateM(mkFIFOF);
     Vector#({no_els}, Reg#(Maybe#(CNodeID))) deallocate_{x} <- replicateM(mkReg(tagged Invalid));
@@ -102,7 +102,7 @@ format!("
     Vector#({no_els}, FIFOF#(CNodeID)) activate_{x} <- replicateM(mkFIFOF);
 ", no_els=no_els, x=t.name())});
 
-        let allocation_table = elements_per_type.iter().map(|(t, no_els)| {
+        let _allocation_table = elements_per_type.iter().map(|(t, no_els)| {
             format!(
 "    AllocationTable#({no_els}, {no_els}) allocator_{x} <- mkLRUAllocationTable(\
 preempt_{x},\
@@ -168,15 +168,15 @@ activate_{x}\
     fn match_function_to_bluespec_function(&self, function: &TypelessFunction) -> String {
         assert!(function.operations.len() == 1, "We only support single operation accumulators for now.");
         match &function.operations[0].0 {
-            Operation::Add(base_op, _base_op1) => "add_tile",
-            Operation::Sub(base_op, _base_op1) => "sub_tile",
-            Operation::Mul(base_op, _base_op1) => "mul_tile",
-            Operation::Div(base_op, _base_op1) => "div_tile",
-            Operation::Max(base_op, _base_op1) => "max_tile",
-            Operation::Min(base_op, _base_op1) => "min_tile",
-            Operation::Lt(base_op, _base_op1) => "lt_tile",
-            Operation::Leq(base_op, _base_op1) => "leq_tile",
-            Operation::ScaleAdd(base_op, base_op1, _base_op2) => "scale_add_tile",
+            Operation::Add(_base_op, _base_op1) => "add_tile",
+            Operation::Sub(_base_op, _base_op1) => "sub_tile",
+            Operation::Mul(_base_op, _base_op1) => "mul_tile",
+            Operation::Div(_base_op, _base_op1) => "div_tile",
+            Operation::Max(_base_op, _base_op1) => "max_tile",
+            Operation::Min(_base_op, _base_op1) => "min_tile",
+            Operation::Lt(_base_op, _base_op1) => "lt_tile",
+            Operation::Leq(_base_op, _base_op1) => "leq_tile",
+            Operation::ScaleAdd(_base_op, _base_op1, _base_op2) => "scale_add_tile",
             Operation::Negate(_base_op) => "neg_tile",
             Operation::Exp(_base_op) => "exp_tile",
             Operation::Square(_base_op) => "square_tile",
@@ -255,11 +255,11 @@ activate_{x}\
         self.channel_map = other_map;
     }
 
-    fn make_port_code(&mut self, node_id: usize, inputs: &Vec<ChannelID>, outputs: &Vec<ChannelID>) -> (String, String) {
+    fn make_port_code(&mut self, _node_id: usize, inputs: &Vec<ChannelID>, outputs: &Vec<ChannelID>) -> (String, String) {
         // Convert the inputs and outputs into Cons(x0, Cons(x1, Nil)) form
-        fn to_cons_form<T: std::fmt::Display>(items: &[T], isList: bool) -> String {
-            let mut s = if isList {String::from("Nil")} else {String::from("nil")};
-            let cons = if isList { "Cons" } else { "cons" };
+        fn to_cons_form<T: std::fmt::Display>(items: &[T], is_list: bool) -> String {
+            let mut s = if is_list {String::from("Nil")} else {String::from("nil")};
+            let cons = if is_list { "Cons" } else { "cons" };
             for item in items.iter().rev() {
                 s = format!("{cons}({}, {})", item, s);
             }
@@ -310,31 +310,32 @@ activate_{x}\
         //     .join("\n");
 
         // let init_code = format!("    rule init;\n{init_senders}\n{init_receivers}\n    endrule\n");
-        let xi = todo!(); // self.get_next_group_id;
+        // let _xi = todo!(); // self.get_next_group_id;
+        let _xi = 0;
+        let init_code = String::new();
 
-        let init_code =
-format!("AllocationWrapper_IFC#({num_inputs}, {num_outputs}) wrap_mod_{x}_{xi:?} <- mkAllocationWrapper ({module_id},
-        preempt_{x}[{xi:?}],
-        deallocate_{x}[{xi:?}], 
-        mark_active_{x}[{xi:?}],
-        allocate_{x}[{xi:?}],
-        activate_{x}[{xi:?}],
-        False, 
-        {input_in_cons}, 
-        {input_out_cons}, 
-        {output_in_cons}, 
-        {output_out_cons}
-    );", 
-    num_inputs = inputs.len(),
-    num_outputs = outputs.len(),
-    x = self.node_id_to_node_type.get(&node_id).unwrap().name(),
-    xi = xi,
-    module_id = node_id,
-    input_in_cons = todo!(), 
-    input_out_cons = todo!(), 
-    output_in_cons = todo!(), 
-    output_out_cons = todo!()
-);
+        // let init_code = format!("AllocationWrapper_IFC#({num_inputs}, {num_outputs}) wrap_mod_{x}_{xi:?} <- mkAllocationWrapper ({module_id},
+        //             preempt_{x}[{xi:?}],
+        //             deallocate_{x}[{xi:?}], 
+        //             mark_active_{x}[{xi:?}],
+        //             allocate_{x}[{xi:?}],
+        //             activate_{x}[{xi:?}],
+        //             False, 
+        //             {input_in_cons}, 
+        //             {input_out_cons}, 
+        //             {output_in_cons}, 
+        //             {output_out_cons}
+        //         );", 
+        //         num_inputs = inputs.len(),
+        //         num_outputs = outputs.len(),
+        //         x = self.node_id_to_node_type.get(&node_id).unwrap().name(),
+        //         xi = xi,
+        //         module_id = node_id,
+        //         input_in_cons = todo!(), 
+        //         input_out_cons = todo!(), 
+        //         output_in_cons = todo!(), 
+        //         output_out_cons = todo!()
+        //     );
 
         // self.bluespec_code.push_str(&instantiations);
 
@@ -435,7 +436,7 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
     }
 
     fn visit_address_writer(&mut self, node: &nodes::AddressWriter) -> Box<dyn any::Any> {
-        let tile_reader_id = self.num_tile_readers;
+        let _tile_reader_id = self.num_tile_readers;
         self.num_tile_readers += 1;
 
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
@@ -507,7 +508,7 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
         Box::new(())
     }
 
-    fn visit_concatenate(&mut self, node: &nodes::Concatenate) -> Box<dyn any::Any> {
+    fn visit_concatenate(&mut self, _node: &nodes::Concatenate) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
@@ -515,7 +516,7 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
         let (name, id) = self.get_next_module_name_and_id(node.get_id());
         let shape = {
             let mut s = String::from("Nil");
-            let mut shape = node.shape.clone();
+            let shape = node.shape.clone();
             for dim in shape.iter() {
                 s = format!("Cons({}, {})", dim, s);
             }
@@ -531,15 +532,15 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
         Box::new(())
     }
 
-    fn visit_enumerate(&mut self, node: &nodes::Enumerate) -> Box<dyn any::Any> {
+    fn visit_enumerate(&mut self, _node: &nodes::Enumerate) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
-    fn visit_filter(&mut self, node: &nodes::Filter) -> Box<dyn any::Any> {
+    fn visit_filter(&mut self, _node: &nodes::Filter) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
-    fn visit_flatmap(&mut self, node: &nodes::FlatMap) -> Box<dyn any::Any> {
+    fn visit_flatmap(&mut self, _node: &nodes::FlatMap) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
@@ -555,7 +556,7 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
         Box::new(())
     }
 
-    fn visit_fnblock(&mut self, node: &nodes::FnBlock) -> Box<dyn any::Any> {
+    fn visit_fnblock(&mut self, _node: &nodes::FnBlock) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
@@ -590,11 +591,11 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
         Box::new(())
     }
 
-    fn visit_matmul_t(&mut self, node: &nodes::MatmulT) -> Box<dyn any::Any> {
+    fn visit_matmul_t(&mut self, _node: &nodes::MatmulT) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
-    fn visit_parallelize(&mut self, node: &nodes::Parallelize) -> Box<dyn any::Any> {
+    fn visit_parallelize(&mut self, _node: &nodes::Parallelize) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
@@ -632,11 +633,11 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
         Box::new(())
     }
 
-    fn visit_repeat(&mut self, node: &nodes::Repeat) -> Box<dyn any::Any> {
+    fn visit_repeat(&mut self, _node: &nodes::Repeat) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
-    fn visit_repeat_ref(&mut self, node: &nodes::RepeatRef) -> Box<dyn any::Any> {
+    fn visit_repeat_ref(&mut self, _node: &nodes::RepeatRef) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
@@ -697,7 +698,7 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
         Box::new(())
     }
 
-    fn visit_rotate(&mut self, node: &nodes::Rotate) -> Box<dyn any::Any> {
+    fn visit_rotate(&mut self, _node: &nodes::Rotate) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
@@ -713,11 +714,11 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
         Box::new(())
     }
 
-    fn visit_scan(&mut self, node: &nodes::Scan) -> Box<dyn any::Any> {
+    fn visit_scan(&mut self, _node: &nodes::Scan) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
-    fn visit_streamify(&mut self, node: &nodes::Streamify) -> Box<dyn any::Any> {
+    fn visit_streamify(&mut self, _node: &nodes::Streamify) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
@@ -732,11 +733,11 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
         Box::new(())
     }
 
-    fn visit_unzip(&mut self, node: &nodes::Unzip) -> Box<dyn any::Any> {
+    fn visit_unzip(&mut self, _node: &nodes::Unzip) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 
-    fn visit_zip(&mut self, node: &nodes::Zip) -> Box<dyn any::Any> {
+    fn visit_zip(&mut self, _node: &nodes::Zip) -> Box<dyn any::Any> {
         panic!("Not implemented");
     }
 

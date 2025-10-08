@@ -66,10 +66,10 @@ static COMPUTE_GROUP: [NodeType; 3] = [
 ];
 static COMPUTE_GROUP_CONNECTIONS : [(isize, isize, isize); 5] = [
     (-1, 0, 4), // 4 Connections into ElementWise block
-    (0, 1, 4), // 4 Connections into ElementWise block
-    (1, 2, 4), // 4 Connections from ElementWise to Meta
-    (2, 3, 4), // 4 Connections from Meta to ElementWise
-    (3, 4, 4), // 4 Connections from ElementWise to Output
+    (0, 1, 4), // 4 Connections from ElementWise to Meta
+    (0, 2, 4), // 4 Connections from ElementWise to ElementWise
+    (1, 2, 4), // 4 Connections from Meta to ElementWise
+    (2, 3, 4), // 4 Connections from ElementWise to Output
 ];
 
 static MATMUL_GROUP: [NodeType; 4] = [
@@ -97,26 +97,36 @@ fn node_to_nodetype(node: &Box<dyn Node>) -> NodeType {
 // }
 
 // Helper function to check if a pack is valid (moved outside to avoid borrow issues)
-pub fn can_pack(
+pub fn can_pack_with_positions(
     graph: &Vec<Box<dyn Node>>,
-    indices: &Vec<usize>,
+    pack: &Vec<(usize, usize)>,
     group_types: &[NodeType],
     group_connections: &[(isize, isize, isize)]
 ) -> bool {
     use dam::channel::ChannelID;
+
+    if pack.is_empty() {
+        return false;
+    }
     
-    let node_refs: Vec<&Box<dyn Node>> = indices.iter().map(|&i| &graph[i]).collect();
+    // Position 0 must be filled
+    if !pack.iter().any(|(_, pos)| *pos == 0) {
+        return false;
+    }
+    
+    // Check node types match their template positions
+    for &(node_idx, template_pos) in pack {
+        let node = &graph[node_idx];
+        let node_type = node_to_nodetype(node);
+        if node_type != group_types[template_pos] {
+            return false;
+        }
+    }
+    
+    let node_refs: Vec<&Box<dyn Node>> = pack.iter().map(|(idx, _)| &graph[*idx]).collect();
     
     if node_refs.len() > group_types.len() {
         return false;
-    }
-
-    // Check node types
-    for (i, node) in node_refs.iter().enumerate() {
-        let node_type = node_to_nodetype(node);
-        if node_type != group_types[i] {
-            return false;
-        }
     }
 
     // Check connections
@@ -182,7 +192,7 @@ pub fn can_pack(
     true
 }
 
-pub fn pack_graph(graph: Vec<Box<dyn Node>>) -> Vec<(Vec<usize>, Vec<NodeType>)> {
+pub fn pack_graph(graph: Vec<Box<dyn Node>>) -> (Vec<Box<dyn Node>>, Vec<(Vec<usize>, Vec<NodeType>)>) {
     let mut packed = HashSet::new();
     let mut groups = Vec::new();
     
@@ -251,75 +261,88 @@ pub fn pack_graph(graph: Vec<Box<dyn Node>>) -> Vec<(Vec<usize>, Vec<NodeType>)>
                 
                 // Skip if start node doesn't match first node in group
                 if start_node_type != group_types[0] {
-                    // println!("Skipping node {}: expected {:?}, found {:?}", start_idx, group_types[0], start_node_type);
                     continue;
                 } 
-                println!("Starting pack with node {:?} of type {:?}", start_idx, start_node_type);
                 
-                // Greedy packing: start with seed node and try to grow
-                let mut current_pack = vec![start_idx];
+                // Greedy packing: start with seed node at position 0
+                let mut current_pack: Vec<(usize, usize)> = vec![(start_idx, 0)];
                 
                 // Try to add more nodes
                 let mut added = true;
-                println!("Current pack len: {:?}, group_types.len(): {:?}", current_pack.len(), group_types.len());
-                while added && current_pack.len() < group_types.len() {
+                while added {
                     added = false;
                     
-                    // Build list of candidates to add next 
-                    let mut next_candidates = Vec::new();
-                    for (i, node) in graph.iter().enumerate() {
-                        if packed.contains(&i) || current_pack.contains(&i) {
+                    // Find which template positions are already filled
+                    let filled_positions: HashSet<usize> = current_pack.iter()
+                        .map(|(_, pos)| *pos)
+                        .collect();
+                    
+                    // Collect all outputs from current pack
+                    let current_outputs: HashSet<ChannelID> = current_pack.iter()
+                        .flat_map(|&(idx, _)| graph[idx].get_outputs())
+                        .collect();
+                    
+                    // Try to fill any unfilled template position (starting from position 1)
+                    for template_pos in 1..group_types.len() {
+                        if filled_positions.contains(&template_pos) {
                             continue;
                         }
                         
-                        let deps_ok = node.get_inputs().iter().all(|input| {
-                            !channel_producers.contains_key(input) || 
-                            packed.contains(&channel_producers[input]) ||
-                            current_pack.contains(&channel_producers[input])
-                        });
+                        // Build list of candidates for this position
+                        let mut next_candidates = Vec::new();
                         
-                        let node_type = node_to_nodetype(node);
-                        if node_type == group_types[current_pack.len()] && deps_ok {
-                            next_candidates.push(i);
-                        }
-                    }
-                    
-                    // SECOND PASS: If no candidates with satisfied deps, try ALL matching nodes
-                    if next_candidates.is_empty() {
-                        println!("  No candidates with satisfied deps, trying all matching nodes");
                         for (i, node) in graph.iter().enumerate() {
-                            if packed.contains(&i) || current_pack.contains(&i) {
+                            if packed.contains(&i) || current_pack.iter().any(|(idx, _)| *idx == i) {
                                 continue;
                             }
                             
+                            // Check if this node is connected to current pack
+                            let is_connected = node.get_inputs().iter()
+                                .any(|input| current_outputs.contains(input));
+                            
+                            // Check if all dependencies are satisfied
+                            let deps_ok = node.get_inputs().iter().all(|input| {
+                                !channel_producers.contains_key(input) ||
+                                packed.contains(&channel_producers[input]) ||
+                                current_pack.iter().any(|(idx, _)| *idx == channel_producers[input])
+                            });
+                            
                             let node_type = node_to_nodetype(node);
-                            if node_type == group_types[current_pack.len()] {
+                            
+                            // Must be: connected AND right type AND dependencies satisfied
+                            if is_connected && node_type == group_types[template_pos] && deps_ok {
                                 next_candidates.push(i);
                             }
                         }
-                    }
-                    
-                    // Try each candidate
-                    for candidate_idx in next_candidates {
-                        let mut test_pack = current_pack.clone();
-                        test_pack.push(candidate_idx);
                         
-                        if can_pack(&graph, &test_pack, group_types, group_connections) {
-                            println!("Adding node {} to current pack", candidate_idx);
-                            current_pack.push(candidate_idx);
-                            added = true;
+                        // Try each candidate
+                        for candidate_idx in next_candidates {
+                            let mut test_pack = current_pack.clone();
+                            test_pack.push((candidate_idx, template_pos));
+                            
+                            if can_pack_with_positions(&graph, &test_pack, group_types, group_connections) {
+                                current_pack.push((candidate_idx, template_pos));
+                                added = true;
+                                break;
+                            }
+                        }
+                        
+                        if added {
                             break;
                         }
                     }
                 }
                 
                 // Check if the pack is valid and mark as packed
-                if can_pack(&graph, &current_pack, group_types, group_connections) {
-                    println!("Formed group with nodes {:?} of types {:?}", current_pack, group_types);
-                    for &idx in &current_pack {
+                if can_pack_with_positions(&graph, &current_pack, group_types, group_connections) {
+                    // Extract just the node indices for storage
+                    let node_indices: Vec<usize> = current_pack.iter().map(|(idx, _)| *idx).collect();
+                    
+                    println!("Formed group with nodes {:?} of types {:?}", node_indices, group_types);
+                    for &idx in &node_indices {
                         packed.insert(idx);
                     }
-                    groups.push((current_pack.clone(), group_types.to_vec()));
+                    groups.push((node_indices, group_types.to_vec()));
                     made_progress = true;
                     breaker = true;
                     break;
@@ -346,17 +369,6 @@ pub fn pack_graph(graph: Vec<Box<dyn Node>>) -> Vec<(Vec<usize>, Vec<NodeType>)>
     
     println!("Packed {} of {} nodes into {} groups", packed.len(), graph.len(), groups.len());
     
-    // Report unpacked nodes
-    let unpacked: Vec<usize> = (0..graph.len()).filter(|i| !packed.contains(i)).collect();
-    if !unpacked.is_empty() {
-        println!("Warning: {} nodes could not be packed: {:?}", unpacked.len(), unpacked);
-    }
-    
-    // Print group summary
-    for (i, (indices, types)) in groups.iter().enumerate() {
-        println!("Group {}: {:?} with {} nodes", i, types, indices.len());
-    }
-
     // Analyze unpacked nodes
     println!("\n=== Analyzing Unpacked Nodes ===");
     let unpacked: Vec<usize> = (0..graph.len()).filter(|i| !packed.contains(i)).collect();
@@ -372,43 +384,6 @@ pub fn pack_graph(graph: Vec<Box<dyn Node>>) -> Vec<(Vec<usize>, Vec<NodeType>)>
     for (node_type, indices) in unpacked_type_counts.iter() {
         println!("  {:?}: {} nodes (e.g., {:?})", node_type, indices.len(), &indices[..indices.len().min(5)]);
     }
-
-    // Check if unpacked nodes are candidates
-    let mut unpacked_candidates = 0;
-    for &idx in &unpacked {
-        if candidates.contains(&idx) {
-            unpacked_candidates += 1;
-        }
-    }
-    println!("\nUnpacked nodes in candidates list: {}", unpacked_candidates);
-
-    // Sample some unpacked nodes to see why they can't pack
-    println!("\nSample unpacked nodes analysis:");
-    for &idx in unpacked.iter().take(5) {
-        let node_type = node_to_nodetype(&graph[idx]);
-        let node = &graph[idx];
-        let inputs = node.get_inputs();
-        let outputs = node.get_outputs();
-        
-        // Check dependencies
-        let unsatisfied_deps: Vec<_> = inputs.iter()
-            .filter(|input| {
-                channel_producers.contains_key(input) && 
-                !packed.contains(&channel_producers[input])
-            })
-            .collect();
-        
-        println!("  Node {}: type={:?}, inputs={}, outputs={}, unsatisfied_deps={}", 
-                idx, node_type, inputs.len(), outputs.len(), unsatisfied_deps.len());
-        
-        if !unsatisfied_deps.is_empty() {
-            println!("    → Has unpacked dependencies, not a candidate");
-        } else if !candidates.contains(&idx) {
-            println!("    → Dependencies satisfied but not in candidates (should be added!)");
-        } else {
-            println!("    → Is a candidate but failed to pack with any template");
-        }
-    }
     
-    groups
+    (graph, groups)
 }

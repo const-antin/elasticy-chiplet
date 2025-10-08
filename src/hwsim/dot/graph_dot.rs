@@ -130,7 +130,7 @@ impl DotGenerator {
 #[cfg(test)]
 mod tests {
     use dam::channel::ChannelID;
-    use crate::hwsim::{graph::{function::TypelessFunction, nodes::{Accum, Broadcast}}, scalar::Scalar, types::Tile};
+    use crate::hwsim::{graph::{function::TypelessFunction, nodes::{Accum, Broadcast}}, scalar::Scalar};
     use crate::hwsim::graph::nodes::Node;
 
     use super::*;

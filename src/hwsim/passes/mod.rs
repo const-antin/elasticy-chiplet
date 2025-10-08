@@ -28,7 +28,7 @@ use push_concat::PushConcat;
 use hop_lower::Lowered;
 use rewrite_flatmap::RewriteFlatmap;
 use throughput_ilses::ThroughputIsles;
-use crate::{hwsim::{dot::graph_dot, graph::nodes::{AddressReader, AddressWriter, EdgeID, Node}}, test::tensor_to_step::{tensor_to_step, tiled_tensor_to_step}};
+use crate::{hwsim::{dot::graph_dot, graph::nodes::{AddressReader, AddressWriter, EdgeID, Node}}, test::tensor_to_step::tiled_tensor_to_step};
 
 use super::{hwlib::instruction_table::{InstructionIdx, PortIdx}, types::ChannelMessage};
 
@@ -40,7 +40,7 @@ use super::{hwlib::instruction_table::{InstructionIdx, PortIdx}, types::ChannelM
 //     a instruction, and then the golden data arrives afterwards. 
 pub fn run_all_passes<'a>(
     mut nodes: Vec<Box<dyn Node>>, 
-    mut program_builder: ProgramBuilder<'a>,
+    program_builder: ProgramBuilder<'a>,
     tile_size: usize,
     par_factor: usize,
     dot_path: Option<&str>) -> (ProgramBuilder<'a>, HashMap<EdgeID, (InstructionIdx, PortIdx)>, Vec<Sender<ChannelMessage>>, HashMap<EdgeID, Receiver<ChannelMessage>>) {

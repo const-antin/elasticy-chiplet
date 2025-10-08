@@ -166,7 +166,7 @@ mod step_paper {
 
         // TEMPORARY OUTPUT
         let output_8_out = ChannelID::new();
-        let output_8 = AddressWriter::new_with_tile_size(
+        let _output_8 = AddressWriter::new_with_tile_size(
             vec![promote_7_out],
             output_8_out,
             Downtiler::crop_shape(&vec![1, b / tile_b, 1, dim, tile_b])

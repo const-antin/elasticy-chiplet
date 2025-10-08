@@ -76,7 +76,7 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
             return Box::new(false);
         }
         match &node.fold.operations[0].0 {   
-            Operation::RetileRow(base_op) => {
+            Operation::RetileRow(_base_op) => {
                 println!("RetileRow: {:?}", node);
                 // TODO: This is somewhat of a hack. Does not work for every program. 
                 if !self.size_map.contains_key(&node.inputs[0]) {
@@ -100,9 +100,9 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
                     self.size_map.insert(node.output, new_shape);
                     return Box::new(true)
                 }
-                return Box::new(false);
+                // return Box::new(false);
             },
-            Operation::RetileCol(base_op) => {
+            Operation::RetileCol(_base_op) => {
                 // TODO: This is somewhat of a hack. Does not work for every program. 
                 if !self.size_map.contains_key(&node.inputs[0]) {
                     return Box::new(false);
@@ -124,7 +124,7 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
                     self.size_map.insert(node.output, new_shape);
                     return Box::new(true)
                 }
-                return Box::new(false)
+                // return Box::new(false)
             },
             _ => {
                 return Box::new(simple_propagation!(self, node.inputs[0], node.output))
