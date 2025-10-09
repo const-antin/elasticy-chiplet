@@ -51,37 +51,16 @@ module mkInputAdapter#(
     Reg#(StreamID) sid <- mkReg(0);
     Reg#(StreamID) old_sid <- mkReg(0);
 
-    Wire#(ChannelMessage) next <- mkWire;
-    Wire#(Bool) do_deq <- mkWire;
-
     // rule display_state;
     //     $display("%s, Load_state: ", name, fshow(load_state));
     //     $display("%s, Load_state: ", name, fshow(store_state));
     // endrule 
-
-    rule next_from_ic if (load_state == LOAD_CONFIGURED && store_state == STORE_CONFIGURED && frominterconnect.first.id.sid == sid);
-        next <= frominterconnect.first;
-    endrule
 
     rule preempt_handle_drain if (load_state == LOAD_PREEMPT &&& frompreempt.first matches tagged Tag_Drained .x);
         // $display("PID %d, LOAD_PREEMPT -> LOAD_CONFIGURED", pid);
         load_state <= LOAD_CONFIGURED;
         frompreempt.deq;
     endrule 
-
-    rule next_from_preempt if (load_state == LOAD_PREEMPT &&& frompreempt.first matches tagged Tag_Loading .l);
-        next <= l;
-    endrule
-
-    rule deq_from_ic if (do_deq && load_state == LOAD_CONFIGURED);
-        // $display("Doing deq from ic at (%d, %d)", sid, pid);
-        frominterconnect.deq;
-    endrule
-
-    rule deq_from_preempt if (do_deq && load_state == LOAD_PREEMPT);
-        // $display("Doing deq from preempt at (%d, %d)", sid, pid);
-        frompreempt.deq;
-    endrule
 
     rule store_preempt if (store_state == STORE_PREEMPT);
         if (frominterconnect.first.id.sid == sid) begin // We're finally getting data for the new configuration
@@ -112,23 +91,36 @@ module mkInputAdapter#(
     endrule 
 
     interface Get get;
-        method ActionValue#(ChannelMessage) get if (load_state == LOAD_CONFIGURED || load_state == LOAD_PREEMPT);
-            (* split *)
-            // $display("Getting ", fshow(next));
-            do_deq <= True;
+        method ActionValue#(ChannelMessage) get if (load_state == LOAD_CONFIGURED && store_state == STORE_CONFIGURED && frominterconnect.first.id.sid == sid || load_state == LOAD_PREEMPT);
+            ChannelMessage next; 
+            if (load_state == LOAD_PREEMPT &&& frompreempt.first matches tagged Tag_Loading .l) begin 
+                next = l;
+                frompreempt.deq;
+            end else begin 
+                next = frominterconnect.first;
+                frominterconnect.deq;
+            end
             return next;
         endmethod
     endinterface
 
     interface GetS getS;
-        method Action deq if (load_state == LOAD_CONFIGURED || load_state == LOAD_PREEMPT);
-            // $display("Getting ", fshow(next));
-            do_deq <= True;
-            let t = next;
+        method Action deq if (load_state == LOAD_CONFIGURED && store_state == STORE_CONFIGURED && frominterconnect.first.id.sid == sid || load_state == LOAD_PREEMPT);
+            ChannelMessage next; 
+            if (load_state == LOAD_PREEMPT &&& frompreempt.first matches tagged Tag_Loading .l) begin 
+                frompreempt.deq;
+            end else begin 
+                frominterconnect.deq;
+            end
         endmethod
 
-        method ChannelMessage first if (load_state == LOAD_CONFIGURED || load_state == LOAD_PREEMPT);
-            // $display("Getting ", fshow(next));
+        method ChannelMessage first if (load_state == LOAD_CONFIGURED && store_state == STORE_CONFIGURED && frominterconnect.first.id.sid == sid || load_state == LOAD_PREEMPT);
+            ChannelMessage next; 
+            if (load_state == LOAD_PREEMPT &&& frompreempt.first matches tagged Tag_Loading .l) begin 
+                next = l;
+            end else begin 
+                next = frominterconnect.first;
+            end
             return next;
         endmethod
     endinterface
