@@ -337,7 +337,7 @@ pub fn pack_graph(graph: Vec<Box<dyn Node>>) -> (Vec<Box<dyn Node>>, Vec<(Vec<us
                     // Extract just the node indices for storage
                     let node_indices: Vec<usize> = current_pack.iter().map(|(idx, _)| *idx).collect();
                     
-                    println!("Formed group with nodes {:?} of types {:?}", node_indices, group_types);
+                    // println!("Formed group with nodes {:?} of types {:?}", node_indices, group_types);
                     for &idx in &node_indices {
                         packed.insert(idx);
                     }

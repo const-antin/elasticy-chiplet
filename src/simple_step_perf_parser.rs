@@ -599,7 +599,7 @@ mod test {
 
     use prost::Message;
 
-    use crate::hwsim::passes::{determine_tile_size::DetermineTileSize, downtiler::Downtiler, push_transpose::PushTranspose};
+    use crate::hwsim::passes::{broadcast_to_tree::BroadcastToTreePass, determine_tile_size::DetermineTileSize, downtiler::Downtiler, push_transpose::PushTranspose};
 
     use super::*;
     
@@ -707,11 +707,9 @@ mod test {
         
         // // Transform into hardware tile size
         let hardware_tile_size = 8;
-        let nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
-        // // Remove high fan-out broadcasts
-        // let nodes = BroadcastToTreePass::run(nodes);
-
+        
         // // Print some node details
         // for (i, node) in nodes.iter().enumerate().take(5) {
         //     println!("  Node {}: {:?}", i, node);
@@ -733,7 +731,7 @@ mod test {
         // let nodes = ContractExperts::run(nodes);
         // println!("✅ Successfully ran ContractExperts pass");
         // println!("  - Number of nodes after contraction: {}", nodes.len());
-
+        
         {
             use crate::hwsim::dot::graph_dot::DotGenerator;
             let mut dot_gen = DotGenerator::new(false);
@@ -745,18 +743,19 @@ mod test {
             }
         }
 
-        // TODO: Match graph to hardware groups
+        // Remove high fan-out broadcasts
+        nodes = BroadcastToTreePass::run(nodes, 4);
+
         // Run packing
         println!("Running pack_graph...");
         // use crate::hwsim::passes::packing_sweep::run_template_sweep;
         // let (nodes, packed_groups) = run_template_sweep(nodes);
 
-        use crate::hwsim::passes::packing_sweep::rescore_and_display;
-        let (nodes, packed_groups) = rescore_and_display(nodes, "packing_sweep_results_detailed.csv");
+        // use crate::hwsim::passes::packing_sweep::rescore_and_display;
+        // let (nodes, packed_groups) = rescore_and_display(nodes, "packing_sweep_results_detailed.csv");
 
-        // nodes = run_template_sweep(nodes);
-        // use crate::hwsim::passes::packing::pack_graph;
-        // let (nodes, packed_groups) = pack_graph(nodes);
+        use crate::hwsim::passes::packing::pack_graph;
+        let (nodes, packed_groups) = pack_graph(nodes);
 
         {
             use crate::hwsim::dot::graph_dot::DotGenerator;

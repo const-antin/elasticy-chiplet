@@ -7,12 +7,12 @@ use crate::hwsim::graph::nodes::{Broadcast, Node};
 pub struct BroadcastToTreePass {}
 
 impl BroadcastToTreePass {
-    pub fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
+    pub fn run(nodes: Vec<Box<dyn Node>>, max_fanout: usize) -> Vec<Box<dyn Node>> {
         let mut new_nodes = Vec::new();
 
         for node in nodes {
             if let Some(bc) = node.as_any().downcast_ref::<Broadcast>() {
-                let tree = BroadcastToTreePass::make_tree(bc);
+                let tree = BroadcastToTreePass::make_tree(bc, max_fanout);
                 new_nodes.extend(tree);
             } else {
                 new_nodes.push(node);
@@ -21,25 +21,27 @@ impl BroadcastToTreePass {
         new_nodes
     }
 
-    fn make_tree(node: &Broadcast) -> Vec<Box<dyn Node>> {
+    fn make_tree(node: &Broadcast, max_fanout: usize) -> Vec<Box<dyn Node>> {
         let mut outputs = node.outputs.clone();
         let mut nodes_vec = Vec::new();
-        let mut input = node.input;
         let mut id_ctr = node.id;
         let tile_size = node.tile_size.clone();
+        let input = node.input;
 
-        while outputs.len() > 2 {
-            let out1 = outputs.pop().unwrap();
-            let out2 = outputs.pop().unwrap();
+        while outputs.len() > max_fanout {
+            println!("Breaking up broadcast with {} outputs, should be {}", outputs.len(), max_fanout);
+            let mut moved_outputs = Vec::new();
+            for _ in 0..max_fanout {
+                moved_outputs.push(outputs.remove(0));
+            }
             let intermediate = ChannelID::new();
+            outputs.push(intermediate);
             nodes_vec.push(Box::new(Broadcast {
-                input,
-                outputs: vec![out1, out2],
+                input: intermediate,
+                outputs: moved_outputs,
                 id: id_ctr,
                 tile_size: tile_size.clone(),
             }) as Box<dyn Node>);
-            input = intermediate;
-            outputs.insert(0, intermediate);
             id_ctr += 1;
         }
         nodes_vec.push(Box::new(Broadcast {
