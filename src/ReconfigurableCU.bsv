@@ -496,16 +496,14 @@ module mkAccumBigTile#(
 endmodule
 
 // Definition of encompassing unit 
-interface ReconfigurableComputeUnit_IFC#(numeric type num_inputs, numeric type num_outputs);
+interface ReconfigurableComputeUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) configure(ReconfigurableComputeUnitSnapshot new_config);
 endinterface 
 
 module mkReconfigurableComputeUnit#(
-    Vector#(NUM_INPUTS, InputAdapter_IFC) inputs,
+    Vector#(NUM_INPUTS, GetS#(ChannelMessage)) inputs,
     Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs
-) (ReconfigurableComputeUnit_IFC#(num_inputs, num_outputs));
-    function Get#(ChannelMessage) toGet(InputAdapter_IFC x) = x.get;
-    function GetS#(ChannelMessage) toGetS(InputAdapter_IFC x) = x.getS;
+) (ReconfigurableComputeUnit_IFC);
 
     let accum_to_alu <- replicateM(mkWire);
     let unarymap_to_alu <- replicateM(mkWire);
@@ -549,18 +547,11 @@ module mkReconfigurableComputeUnit#(
 
     // TODO: Actually insert ALU logic
 
-    let accum <- mkAccum(accum_to_alu, accum_to_alu_op, alu_result, map(toGetS, inputs), outputs);
-    let unarymap <- mkUnaryMap(unarymap_to_alu, unarymap_to_alu_op, alu_result, map(toGetS, inputs), outputs);
-    let binarymap <- mkBinaryMap(binarymap_to_alu, binarymap_to_alu_op, alu_result, map(toGetS, inputs), outputs);
-    let accumbigtile <- mkAccumBigTile(accumbigtile_to_alu, accumbigtile_to_alu_op, alu_result, map(toGetS, inputs), outputs);
+    let accum <- mkAccum(accum_to_alu, accum_to_alu_op, alu_result, inputs, outputs);
+    let unarymap <- mkUnaryMap(unarymap_to_alu, unarymap_to_alu_op, alu_result, inputs, outputs);
+    let binarymap <- mkBinaryMap(binarymap_to_alu, binarymap_to_alu_op, alu_result, inputs, outputs);
+    let accumbigtile <- mkAccumBigTile(accumbigtile_to_alu, accumbigtile_to_alu_op, alu_result, inputs, outputs);
     
-    function Action reconfigure_interface(StreamID sid, InputAdapter_IFC x);
-        action 
-            $display("Called reconfigure_interface for ", sid);
-            x.configure(sid);
-        endaction 
-    endfunction 
-
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) configure(ReconfigurableComputeUnitSnapshot new_config);
         Vector#(4, Maybe#(ReconfigurableComputeUnitState)) c_old;
         c_old[0] <- accum.allocate(new_config);
@@ -577,7 +568,6 @@ module mkReconfigurableComputeUnit#(
             $finish(-1);
         end 
         $display("SID for this one: ", sid);
-        mapM(reconfigure_interface(sid), inputs);
 
         Maybe#(ReconfigurableComputeUnitState) c_to_store = tagged Invalid;
         for (Int#(32) i = 0; i < 4; i = i + 1) begin 
@@ -607,14 +597,17 @@ module mkReconfigurableComputeUnitTest (Empty);
     endfunction 
 
     let inputs <- genWithM(create_input_adapter);
+    function GetS#(ChannelMessage) toGetS(InputAdapter_IFC x) = x.getS;
+
+    let inputs_in = map(toGetS, inputs);
     let outputs <- replicateM(mkFIFO());
 
     function to_put(x) = toPut(x);
     
     let output_ports = map(to_put, outputs);
 
-    ReconfigurableComputeUnit_IFC#(NUM_INPUTS, NUM_OUTPUTS) compute_unit <- mkReconfigurableComputeUnit(
-        inputs, 
+    ReconfigurableComputeUnit_IFC compute_unit <- mkReconfigurableComputeUnit(
+        inputs_in, 
         output_ports
     );
 

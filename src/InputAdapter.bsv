@@ -113,6 +113,7 @@ module mkInputAdapter#(
 
     interface Get get;
         method ActionValue#(ChannelMessage) get if (load_state == LOAD_CONFIGURED || load_state == LOAD_PREEMPT);
+            (* split *)
             // $display("Getting ", fshow(next));
             do_deq <= True;
             return next;

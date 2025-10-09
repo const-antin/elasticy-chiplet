@@ -161,32 +161,32 @@ endfunction
 typedef struct {
     Tile acc;
     UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1)) col_ptr;
-} AccumRetileState;
+} AccumRetileState deriving (Bits);
 
-typedef struct {} BroadcastState;
+typedef struct {} BroadcastState deriving (Bits);
 
-typedef struct {} FlattenState;
+typedef struct {} FlattenState deriving (Bits);
 
-typedef struct {} PartitionState;
+typedef struct {} PartitionState deriving (Bits);
 
-typedef struct {} PromoteState;
+typedef struct {} PromoteState deriving (Bits);
 
-typedef struct {} ReassembleState;
+typedef struct {} ReassembleState deriving (Bits);
 
 typedef struct {
     Int#(32) count;
-} RepeatStaticState;
+} RepeatStaticState deriving (Bits);
 
 typedef struct {
     Int#(32) col_this_rank;
     Int#(32) count_this_rank;
     Int#(32) row_this_rank;
     Bool started_padding;
-} TiledReshapeState;
+} TiledReshapeState deriving (Bits);
 
 typedef struct {
     UInt#(TAdd#(TLog#(TILE_SIZE), 1)) col_idx;
-} TiledRetileStreamifyState;
+} TiledRetileStreamifyState deriving (Bits);
 
 typedef union tagged {
     AccumRetileState Tag_AccumRetile;
@@ -198,7 +198,7 @@ typedef union tagged {
     RepeatStaticState Tag_RepeatStatic;
     TiledReshapeState Tag_TiledReshape;
     TiledRetileStreamifyState Tag_RetileStreamify;
-} ReconfigurableMetaUnitState;
+} ReconfigurableMetaUnitState deriving (Bits);
 
 // All data required to preempt/resume a meta-node
 typedef Tuple2#(Maybe#(ReconfigurableMetaUnitConfig), Maybe#(ReconfigurableMetaUnitState)) ReconfigurableMetaUnitSnapshot;
@@ -1027,28 +1027,26 @@ endmodule
 
 
 // Definition of encompassing unit 
-interface ReconfigurableMetaUnit_IFC#(numeric type num_inputs, numeric type num_outputs);
+interface ReconfigurableMetaUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) configure(ReconfigurableMetaUnitSnapshot new_config);
 endinterface 
 
 module mkReconfigurableMetaUnit#(
-    Vector#(NUM_INPUTS, InputAdapter_IFC) inputs,
+    Vector#(NUM_INPUTS, GetS#(ChannelMessage)) inputs,
     Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs
-) (ReconfigurableMetaUnit_IFC#(num_inputs, num_outputs));
+) (ReconfigurableMetaUnit_IFC);
     function Get#(ChannelMessage) toGet(InputAdapter_IFC x) = x.get;
     function GetS#(ChannelMessage) toGetS(InputAdapter_IFC x) = x.getS;
 
-    let retile <- mkAccumRetile(map(toGetS, inputs), outputs);
-    let broadcast <- mkBroadcast(map(toGetS, inputs), outputs);
-    let flatten <- mkFlatten(map(toGetS, inputs), outputs);
-    let partition <- mkPartition(map(toGetS, inputs), outputs);
-    let promote <- mkPromote(map(toGetS, inputs), outputs);
-    let reassemble <- mkReassemble(map(toGetS, inputs), outputs);
-    let repeat_static <- mkRepeatStatic(map(toGetS, inputs), outputs);
-    let tiledreshape <- mkTiledReshape(map(toGetS, inputs), outputs);
-    let tiledretilestreamify <- mkTiledRetileStreamify(map(toGetS, inputs), outputs);
-
-    function Action reconfigure_interface(StreamID sid, InputAdapter_IFC x) = x.configure(sid);
+    let retile <- mkAccumRetile(inputs, outputs);
+    let broadcast <- mkBroadcast(inputs, outputs);
+    let flatten <- mkFlatten(inputs, outputs);
+    let partition <- mkPartition(inputs, outputs);
+    let promote <- mkPromote(inputs, outputs);
+    let reassemble <- mkReassemble(inputs, outputs);
+    let repeat_static <- mkRepeatStatic(inputs, outputs);
+    let tiledreshape <- mkTiledReshape(inputs, outputs);
+    let tiledretilestreamify <- mkTiledRetileStreamify(inputs, outputs);
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) configure(ReconfigurableMetaUnitSnapshot new_config);
         let retile_old <- retile.allocate(new_config);
@@ -1062,7 +1060,6 @@ module mkReconfigurableMetaUnit#(
         let tiledretilestreamify_old <- tiledretilestreamify.allocate(new_config);
 
         let sid = getStreamID(tpl_1(new_config).Valid);
-        mapM(reconfigure_interface(sid), inputs);
 
         let c_to_store = tagged Invalid;
         if (retile_old matches tagged Valid .c) begin 
@@ -1109,12 +1106,12 @@ module mkReconfigurableMetaUnitTest (Empty);
     let outputs <- replicateM(mkFIFO());
 
     function to_put(x) = toPut(x);
-    
+    function GetS#(ChannelMessage) toGetS(InputAdapter_IFC x) = x.getS;
 
     let output_ports = map(to_put, outputs);
 
-    ReconfigurableMetaUnit_IFC#(NUM_INPUTS, NUM_OUTPUTS) meta_unit <- mkReconfigurableMetaUnit(
-        inputs, 
+    ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
+        map(toGetS, inputs), 
         output_ports
     );
 
