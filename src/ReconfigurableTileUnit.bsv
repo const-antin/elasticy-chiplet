@@ -8,6 +8,7 @@ import FIFO::*;
 import InputAdapter::*;
 import ReconfigurationFIFO::*;
 import StmtFSM::*;
+import PreemptionTable::*;
 
 // This is a reconfigurable compute unit with the content 
 // Tile compute unit -> Meta Unit -> Meta Unit -> Tile compute unit -> Meta unit -> Meta unit
@@ -26,7 +27,7 @@ typedef struct {
     ReconfigurableMetaUnitSnapshot mu6;
     StreamID id;
     Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;
-} ReconfigurableTileUnitSnapshot;
+} ReconfigurableTileUnitSnapshot deriving (Bits);
 
 typedef struct {
     Maybe#(ReconfigurableComputeUnitState) cu1;
@@ -92,6 +93,12 @@ module mkEmpty (Empty);
     Vector#(NUM_INPUTS, FIFO#(FromPreemptMessage)) frompreempt_fifo <- replicateM(mkFIFO());
     Vector#(NUM_INPUTS, FIFO#(IntoPreemptMessage)) topreempt_fifo <- replicateM(mkFIFO());
 
+    Reg#(int) i <- mkReg(0);
+
+    PreemptionTable_IFC#(8, 4, 4) pt <- mkPreemptionTable(
+        map(toGet, topreempt_fifo), map(toPut, frompreempt_fifo), map(toGet, preempt_fifo)
+    );
+
     function make_input(Integer i);
         return mkInputAdapter(
             ic_fifo[i],
@@ -114,7 +121,7 @@ module mkEmpty (Empty);
         tagged Valid tagged Tag_UnaryMap 
             UnaryMapConfig {
                 opc: NEGATE_FP32, 
-                id: 1, 
+                id: 0, 
                 input_idx: 0,
                 output_idx: 0
             }
@@ -126,8 +133,8 @@ module mkEmpty (Empty);
                 RepeatStaticConfig {
                     input_idx: 0,
                     output_idx: 0,
-                    id: 0,
-                    num_repeats: 1
+                    id: 1,
+                    num_repeats: 2
                 }
             
         , tagged Invalid 
@@ -137,8 +144,8 @@ module mkEmpty (Empty);
                 RepeatStaticConfig {
                     input_idx: 0,
                     output_idx: 0,
-                    id: 0,
-                    num_repeats: 1
+                    id: 2,
+                    num_repeats: 2
                 }
             
         , tagged Invalid 
@@ -147,7 +154,7 @@ module mkEmpty (Empty);
         tagged Valid tagged Tag_UnaryMap 
             UnaryMapConfig {
                 opc: NEGATE_FP32, 
-                id: 1, 
+                id: 3, 
                 input_idx: 0,
                 output_idx: 0
             }
@@ -159,8 +166,8 @@ module mkEmpty (Empty);
                 RepeatStaticConfig {
                     input_idx: 0,
                     output_idx: 0,
-                    id: 0,
-                    num_repeats: 1
+                    id: 4,
+                    num_repeats: 2
                 }
             
         , tagged Invalid 
@@ -170,8 +177,8 @@ module mkEmpty (Empty);
                 RepeatStaticConfig {
                     input_idx: 0,
                     output_idx: 0,
-                    id: 0,
-                    num_repeats: 1
+                    id: 5,
+                    num_repeats: 2
                 }
             
         , tagged Invalid 
@@ -186,13 +193,18 @@ module mkEmpty (Empty);
                     let r <- tileunit.reconfigure(config_1);
                 endaction 
 
-                action 
-                    ic_fifo[0].enq(
-                        ChannelMessage {
-                            id: GlobalPortID {sid: 0, pid: 0},
-                            body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0)
-                            });
-                endaction 
+                // repeat(100) noAction;
+
+                while (i < 1) 
+                    action 
+                        ic_fifo[0].enq(
+                            ChannelMessage {
+                                id: GlobalPortID {sid: 0, pid: 0},
+                                body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0)
+                                });
+                        $display("Enqueued input");
+                        i <= i + 1;
+                    endaction 
 
                 action 
 
@@ -201,7 +213,7 @@ module mkEmpty (Empty);
             seq 
                 while (True) 
                     action 
-                        $display("Got: ", outputs[0].first);
+                        $display("Got: ", fshow(outputs[0].first));
                         outputs[0].deq;
                     endaction 
             endseq 

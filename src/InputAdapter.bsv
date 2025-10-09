@@ -84,7 +84,7 @@ module mkInputAdapter#(
 
     rule load_preempt if (load_state == LOAD_PREEMPT_REQUEST); // TODO: We could technically combine the last store and the first load.. 
         let addr = GlobalPortID {sid:sid, pid:pid};
-        // $display("Putting preempt request for ", fshow(addr));
+        $display("Putting preempt request for ", fshow(addr));
         preempt_request.put(addr);
         load_state <= LOAD_PREEMPT;
         // $display("PID %d, LOAD_PREEMPT_REQUEST -> LOAD_PREEMPT", pid);
@@ -126,7 +126,7 @@ module mkInputAdapter#(
     endinterface
 
     method Action configure(StreamID sid_) if ((load_state == LOAD_CONFIGURED || load_state == LOAD_IDLE) && ((store_state == STORE_CONFIGURED) || (store_state == STORE_IDLE)));
-        // $display("%s: Configuring input to %d", name, sid_);
+        $display("%s: Configuring input to %d", name, sid_);
         sid <= sid_;
         old_sid <= sid;
         if (store_state == STORE_IDLE && load_state == LOAD_IDLE) begin

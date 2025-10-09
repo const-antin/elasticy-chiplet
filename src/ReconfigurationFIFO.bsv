@@ -18,7 +18,7 @@ interface ReconfigurationFIFO#(type t);
 endinterface
 
 module mkReconfigurationFIFO(ReconfigurationFIFO#(t)) provisos (Bits#(t, a__));
-    FIFOF#(t) f <- mkGLFIFOF(True, False);
+    FIFOF#(t) f <- mkGLFIFOF(False, True);
     PulseWire reconfigure <- mkPulseWire;
 
     interface GetS getS; 

@@ -58,6 +58,7 @@ module mkPreemptionTable#(
             $display("Storing %s into slot %id", fshow(in), id);
         endrule 
 
+        (*preempts = "outof, alt" *)
         rule outof if (active_read[i] matches tagged Valid .read_from);
             let next <- toGet(storage[idToStorageLocation(read_from)]).get();
             $display("Sending out of %d", i, fshow(next));
@@ -67,6 +68,13 @@ module mkPreemptionTable#(
                 active_read[i] <= tagged Invalid;
             end 
         endrule
+
+        rule alt if (active_read[i] matches tagged Valid .read_from);
+            $display("Alt for Active read[%d]: ", i, fshow(active_read[i]));
+            let next <- toGet(storage[idToStorageLocation(read_from)]).get();
+            $display("Not sending out of %d", i, fshow(next));
+
+        endrule 
 
         rule handle_request;
             if (active_read[i] matches tagged Invalid) begin 

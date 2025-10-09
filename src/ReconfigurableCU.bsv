@@ -258,6 +258,7 @@ module mkUnaryMap#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+        $display("Allocated UnaryMap.");
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_UnaryMap .x) begin 
             id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
         end else begin 
