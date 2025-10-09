@@ -1,4 +1,5 @@
-from typing import Dict
+from typing import Dict, List, Optional, Tuple, Union
+from torch import SymInt
 from torch.fx import Node
 from torch.fx.passes.shape_prop import TensorMetadata
 
@@ -9,6 +10,78 @@ from step_py.functions import map_accum_fn, map_fn, init_fn
 from step_py.ops import *
 
 TILE_SIZE = 16
+
+
+def determine_broadcasted_dim(
+    tensor_shape: List[Union[SymInt, int]],
+    broadcasted_shape: List[Union[SymInt, int]],
+) -> List[int]:
+    """
+    A helper function to determine which dimensions are broadcasted.
+    It returns the dimension being broadcasted.
+
+    For example:
+        - tensor_shape = [2, 4]
+        - broadcasted_shape = [2, 3, 4]
+        - return [1] (the vector (1D) dimension is broadcasted)
+
+        - tensor_shape = [4]
+        - broadcasted_shape = [2, 3, 4]
+        - return [1, 2] (the vector (1D) and matrix (2D) dimensions)
+
+    Intuitively, the return value is the index of the newly introduced dimensions
+    where the index is counted from the right starting from 0.
+    """
+    broadcasted_dims = []
+
+    # Iterate from the rightmost dimension
+    tensor_idx = len(tensor_shape) - 1
+
+    for i, dim in enumerate(reversed(broadcasted_shape)):
+        if tensor_idx >= 0:
+            # Check if dimensions match
+            if tensor_shape[tensor_idx] != dim:
+                raise ValueError(
+                    f"Shape mismatch at dimension {len(broadcasted_shape) - 1 - i} (from right): "
+                    f"tensor_shape has {tensor_shape[tensor_idx]} but broadcasted_shape has {dim}"
+                )
+            tensor_idx -= 1
+        else:
+            # This dimension doesn't exist in tensor_shape, so it's broadcasted
+            broadcasted_dims.append(i)
+
+    for broadcast_idx in range(len(broadcasted_shape) - 1, -1, -1):
+        if tensor_idx >= 0:
+            # Check if dimensions match
+            if tensor_shape[tensor_idx] != broadcasted_shape[broadcast_idx]:
+                raise ValueError(
+                    f"Shape mismatch at dimension {broadcast_idx} (from right): "
+                    f"tensor_shape has {tensor_shape[tensor_idx]} but broadcasted_shape has {broadcasted_shape[broadcast_idx]}"
+                )
+            tensor_idx -= 1
+        else:
+            # This dimension doesn't exist in tensor_shape, so it's broadcasted
+            # Index from the right starting at 0
+            dim_from_right = len(broadcasted_shape) - 1 - broadcast_idx
+            broadcasted_dims.append(dim_from_right)
+
+    return sorted(broadcasted_dims, reverse=True)
+
+
+def visit_input_placeholder(
+    node: Node,  # Input Placeholder
+    broadcast_shape: List[Union[SymInt, int]],
+    ref_stream: Optional[Union[StepOps, Tuple[StepOps, int]]],
+    index_vars: Dict[str, IndexVar],
+    par_config: Dict[IndexVar, int],
+    input_tensors: Dict[str, List[torch.Tensor]],
+    mock_bf16: bool,
+) -> Union[StepOps, Tuple[StepOps, int]]:
+    """
+    A visitor that's called when lowering ATen operators that have placeholder inputs.
+    """
+    assert node.op == "placeholder", f"[{node.name}] Expect a placeholder node"
+    pass
 
 
 def linear_dyn_batch(
@@ -203,19 +276,24 @@ def linear(
     input_tensors: Dict[str, List[torch.Tensor]],
     mock_bf16: bool,
 ):
+    """
+    - Input tensor shape: _ ... _ M K (Can contain dynamic dim)
+    - Weight tensor shape: N K
+    """
     # TODO: support bias & cases where both K and N are tiled
 
     # ============== Get input nodes and shapes ==============
-    input_aten_node = node.args[0]  # _ ... _ M K
-    weight_aten_node = node.args[1]  # N K
+    input_aten_node = node.args[0]
+    weight_aten_node = node.args[1]
 
     input_metadata: TensorMetadata = input_aten_node.meta["tensor_meta"]
-    input_node_shape_torch = list(input_metadata.shape)
+    input_tensor_shape = list(input_metadata.shape)  # _ ... _ M K
 
-    weight = input_tensors[weight_aten_node.name]
     weight_metadata: TensorMetadata = weight_aten_node.meta["tensor_meta"]
+    weight_tensor_shape = list(weight_metadata.shape)  # N K
 
     # ============== Get the parallelization factor ==============
+    weight = input_tensors[weight_aten_node.name]
     weight_k = weight_metadata.shape[-1]  # For linear, weight is stored as [N, K]
     weight_n = weight_metadata.shape[-2]
 

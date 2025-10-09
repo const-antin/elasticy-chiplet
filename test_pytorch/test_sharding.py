@@ -1,11 +1,29 @@
 #!/usr/bin/env python3
 
 import torch
-from backends.step_export_par import shard_static_weights, flattened_to_multi_index
+from backends.step_par.tensor_sharding import (
+    shard_static_weights,
+    flattened_to_multi_index,
+)
 from graph.dim import IndexVar
 
 
 def test_shard_static_weights():
+    """Test static weight tensor sharding with 2D parallelization.
+
+    Capability tested:
+        Tests the ability to shard a 2D tensor (32x128) into chunks based on
+        parallelization configuration along both dimensions. This verifies that
+        static weights can be correctly distributed across parallel processing
+        units.
+
+    Verification method:
+        1. Shards a 2D tensor using parallelization config (B=2, H=4) into 8 chunks
+        2. Verifies each chunk has the expected shape (16x32)
+        3. Reconstructs the original tensor by concatenating all chunks
+        4. Validates reconstruction matches the original using torch.allclose()
+        5. Spot-checks first chunk against expected slice of original tensor
+    """
     # Create index variables
     B = IndexVar("B")
     H = IndexVar("H")
@@ -65,7 +83,26 @@ def test_shard_static_weights():
 
 
 def test_multi_dimensional_sharding():
-    """Test sharding with different dimensional tensors"""
+    """Test sharding functionality across different tensor dimensionalities.
+
+    Capability tested:
+        Tests the generalizability of the sharding function to handle tensors
+        of varying dimensionality (1D and 3D). This verifies that the sharding
+        algorithm correctly handles edge cases beyond the common 2D tensor case.
+
+    Verification method:
+        1D case (tensor shape: 16):
+            - Shards tensor with parallelization factor B=4 into 4 chunks
+            - Verifies each chunk has shape (4,)
+            - Reconstructs original by concatenating all chunks along dim=0
+            - Validates reconstruction matches original using torch.allclose()
+
+        3D case (tensor shape: 8x16x32):
+            - Shards tensor with parallelization config (B=2, H=2, W=4) into 16 chunks
+            - Verifies each chunk has shape (4, 8, 8)
+            - Uses flattened_to_multi_index to map flat indices to 3D grid positions
+            - Validates all chunks have correct shapes
+    """
     print("\nTesting multi-dimensional sharding...")
 
     # Test 1D tensor

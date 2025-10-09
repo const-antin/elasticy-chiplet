@@ -9,7 +9,6 @@ import json
 import step_perf
 
 
-from backends.step_export import compile_step
 from graph.dim import IndexVar
 from graph.graph import StepGraph
 from rewrite.broadcast import infer_broadcast
