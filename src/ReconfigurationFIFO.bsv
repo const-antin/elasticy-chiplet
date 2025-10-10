@@ -18,31 +18,29 @@ interface ReconfigurationFIFO#(type t);
 endinterface
 
 module mkReconfigurationFIFO(ReconfigurationFIFO#(t)) provisos (Bits#(t, a__));
-    FIFOF#(t) f <- mkGLFIFOF(False, True);
-    PulseWire reconfigure <- mkPulseWire;
+    FIFOF#(t) f <- mkGLFIFOF(False, True); // Its important that this is a 1-state FIFO
 
     interface GetS getS; 
-        method Action deq() if (f.notEmpty && !reconfigure);
+        method Action deq() if (f.notEmpty);
             f.deq;
         endmethod 
 
-        method t first() if (f.notEmpty && !reconfigure);
+        method t first() if (f.notEmpty);
             return f.first;
         endmethod 
     endinterface
 
     interface Put put;
-        method Action put(t m) if (!reconfigure);
+        method Action put(t m);
             f.enq(m);
         endmethod 
     endinterface 
 
     method ActionValue#(Maybe#(t)) get_reconfigure();
-        reconfigure.send();
+        f.clear();
         Maybe#(t) r;
         if (f.notEmpty) begin 
             r = tagged Valid f.first;
-            f.deq;
         end else begin 
             r = tagged Invalid;
         end 

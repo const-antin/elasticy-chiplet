@@ -37,24 +37,24 @@ module mkInputAdapter#(
     Reg#(MessageCtr) ctr <- mkReg(0);
 
     rule loop if (frompreempt.first.id.sid != sid);
-        // $display("Looping");
+        $display("Looping");
         topreempt.put(frompreempt.first);
         frompreempt.deq;
     endrule 
 
     rule loop2 if (frominterconnect.first.id.sid != sid); 
-        // $display("Looping");
+        $display("Looping");
         topreempt.put(frominterconnect.first);
         frominterconnect.deq;
     endrule 
 
     // rule disp_queues;
-    //     $display("q1 first: ", frominterconnect.first);
+    //     $display("interconnect first: ", fshow(frominterconnect.first));
     //     $display(frominterconnect.first.ctr == ctr &&& frominterconnect.first.id.sid == sid);
     // endrule 
-// 
+// // 
     // rule disp_queues_2;
-    //     $display("q2 first: ", frompreempt.first);
+    //     $display("frompreempt first: ", fshow(frompreempt.first));
     // endrule 
 
     PulseWire deq1 <- mkPulseWire;
@@ -93,8 +93,8 @@ module mkInputAdapter#(
             ctr <= ctr + 1;
         endmethod
 
-        method ChannelMessage first if (frompreempt.first.ctr == ctr &&& frompreempt.first.id.sid == sid || frominterconnect.first.ctr == ctr &&& frominterconnect.first.id.sid == sid);
-            ChannelMessage next; 
+        method ChannelMessage first if (deq1 || deq2);
+            ChannelMessage next = unpack(0); 
             if (deq1) begin
                 next = frompreempt.first;
             end else if (deq2) begin 

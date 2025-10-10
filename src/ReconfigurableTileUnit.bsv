@@ -9,6 +9,7 @@ import InputAdapter::*;
 import ReconfigurationFIFO::*;
 import StmtFSM::*;
 import PreemptionTable::*;
+import OutputUnit::*;
 
 // This is a reconfigurable compute unit with the content 
 // Tile compute unit -> Meta Unit -> Meta Unit -> Tile compute unit -> Meta unit -> Meta unit
@@ -19,15 +20,15 @@ typedef 6 NUM_STAGES;
 // Idea: This contains all intermediate registers (pipelinefifo)
 // and also this contains all state from the intermediate nodes
 typedef struct {
-    ReconfigurableComputeUnitSnapshot cu1;
-    ReconfigurableMetaUnitSnapshot mu2;
-    ReconfigurableMetaUnitSnapshot mu3;
-    ReconfigurableComputeUnitSnapshot cu4;
-    ReconfigurableMetaUnitSnapshot mu5;
-    ReconfigurableMetaUnitSnapshot mu6;
+    Maybe#(ReconfigurableComputeUnitConfig) cu1;
+    Maybe#(ReconfigurableMetaUnitConfig) mu2;
+    Maybe#(ReconfigurableMetaUnitConfig) mu3;
+    Maybe#(ReconfigurableComputeUnitConfig) cu4;
+    Maybe#(ReconfigurableMetaUnitConfig) mu5;
+    Maybe#(ReconfigurableMetaUnitConfig) mu6;
     StreamID id;
-    Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;
-} ReconfigurableTileUnitSnapshot deriving (Bits);
+    Vector#(NUM_OUTPUTS, GlobalPortID) targets;
+} ReconfigurableTileUnitConfig deriving (Bits);
 
 typedef struct {
     Maybe#(ReconfigurableComputeUnitState) cu1;
@@ -36,9 +37,12 @@ typedef struct {
     Maybe#(ReconfigurableComputeUnitState) cu4;
     Maybe#(ReconfigurableMetaUnitState) mu5;
     Maybe#(ReconfigurableMetaUnitState) mu6;
-    StreamID id;
     Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;
+    Vector#(NUM_INPUTS, MessageCtr) input_counters;
+    Vector#(NUM_OUTPUTS, MessageCtr) output_counters;
 } ReconfigurableTileUnitState deriving (Bits);
+
+typedef Tuple2#(ReconfigurableTileUnitConfig, ReconfigurableTileUnitState) ReconfigurableTileUnitSnapshot;
 
 interface ReconfigurableTileUnit;
     method ActionValue#(ReconfigurableTileUnitState) reconfigure(ReconfigurableTileUnitSnapshot new_state);
@@ -55,45 +59,115 @@ module mkReconfigurableTileUnit#(
     Wire#(StreamID) set_new_state <- mkWire;
 
     Vector#(NUM_STAGES, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
+    Vector#(NUM_OUTPUTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, outputs);
 
     function GetS#(ChannelMessage) inputAdapterToGet(InputAdapter_IFC x) = x.getS();
     function GetS#(ChannelMessage) reconfigurationFIFOToGetS(ReconfigurationFIFO#(ChannelMessage) x) = x.getS();
     function Put#(ChannelMessage) reconfigurationFIFOToPut(ReconfigurationFIFO#(ChannelMessage) x) = x.put();
+    function Put#(ChannelMessage) outputUnitToPut(OutputUnit_IFC x) = x.put();
 
     let cu1 <- mkReconfigurableComputeUnit(map(inputAdapterToGet, inputs), map(reconfigurationFIFOToPut, internal_fifos[0]));
     let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[0]), map(reconfigurationFIFOToPut, internal_fifos[1]));
     let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[1]), map(reconfigurationFIFOToPut, internal_fifos[2]));
     let cu4 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToGetS, internal_fifos[2]), map(reconfigurationFIFOToPut, internal_fifos[3]));
     let mu5 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[3]), map(reconfigurationFIFOToPut, internal_fifos[4]));
-    let mu6 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[4]), outputs);
+    let mu6 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[4]), map(outputUnitToPut, output_units));
 
     function get_reconfigure(x) = x.get_reconfigure();
-    function Action configure_input(StreamID id, InputAdapter_IFC x) = x.configure(id);
+    function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
+    function ActionValue#(MessageCtr) configure_output(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
     method ActionValue#(ReconfigurableTileUnitState) reconfigure(ReconfigurableTileUnitSnapshot new_state);
         // ReconfigurableTileUnitState state;
         ReconfigurableTileUnitState state = unpack(0);
-        state.cu1 <- cu1.configure(new_state.cu1);
-        state.mu2 <- mu2.configure(new_state.mu2);
-        state.mu3 <- mu3.configure(new_state.mu3);
-        state.cu4 <- cu4.configure(new_state.cu4);
-        state.mu5 <- mu5.configure(new_state.mu5);
-        state.mu6 <- mu6.configure(new_state.mu6);
+        state.cu1 <- cu1.configure(tuple2(tpl_1(new_state).cu1, tpl_2(new_state).cu1));
+        state.mu2 <- mu2.configure(tuple2(tpl_1(new_state).mu2, tpl_2(new_state).mu2));
+        state.mu3 <- mu3.configure(tuple2(tpl_1(new_state).mu3, tpl_2(new_state).mu3));
+        state.cu4 <- cu4.configure(tuple2(tpl_1(new_state).cu4, tpl_2(new_state).cu4));
+        state.mu5 <- mu5.configure(tuple2(tpl_1(new_state).mu5, tpl_2(new_state).mu5));
+        state.mu6 <- mu6.configure(tuple2(tpl_1(new_state).mu6, tpl_2(new_state).mu6));
         state.fifo_state <- mapM(mapM(get_reconfigure), internal_fifos);
 
-        mapM(configure_input(new_state.id), inputs);
+        let in_counters <- mapM(configure_input(tpl_1(new_state).id), zip(tpl_2(new_state).input_counters, inputs));
+        let out_counters <- mapM(configure_output(tpl_1(new_state).id), zip3(tpl_2(new_state).output_counters, tpl_1(new_state).targets, output_units));
+        state.input_counters = in_counters;
+        state.output_counters = out_counters;
         return state;
     endmethod 
 endmodule 
+
+function ReconfigurableTileUnitSnapshot createSnapshot(Integer sid, Integer num_repeats);
+    ReconfigurableTileUnitState state_1;
+    ReconfigurableTileUnitConfig config_1;
+    config_1.id = fromInteger(sid);
+    config_1.cu1 = tagged Valid tagged Tag_UnaryMap 
+            UnaryMapConfig {
+                opc: NEGATE_FP32, 
+                id: 0, 
+                input_idx: 0,
+                output_idx: 0
+            };
+    config_1.mu2 = tagged Valid tagged Tag_RepeatStatic 
+            RepeatStaticConfig {
+                input_idx: 0,
+                output_idx: 0,
+                id: 1,
+                num_repeats: fromInteger(num_repeats)
+            };
+    config_1.mu3 = tagged Valid tagged Tag_RepeatStatic 
+                RepeatStaticConfig {
+                    input_idx: 0,
+                    output_idx: 0,
+                    id: 2,
+                    num_repeats: fromInteger(num_repeats)
+            };
+    config_1.cu4 = tagged Valid tagged Tag_UnaryMap 
+            UnaryMapConfig {
+                opc: NEGATE_FP32, 
+                id: 3, 
+                input_idx: 0,
+                output_idx: 0
+        };
+    config_1.mu5 = tagged Valid tagged Tag_RepeatStatic 
+                RepeatStaticConfig {
+                    input_idx: 0,
+                    output_idx: 0,
+                    id: 4,
+                    num_repeats: fromInteger(num_repeats)
+            };
+    config_1.mu6 = tagged Valid tagged Tag_RepeatStatic 
+                RepeatStaticConfig {
+                    input_idx: 0,
+                    output_idx: 0,
+                    id: 5,
+                    num_repeats: fromInteger(num_repeats)
+            };
+    let nullid = GlobalPortID {sid: 0, pid: 0};
+    config_1.targets = cons(nullid, cons(nullid, cons(nullid, cons(nullid, nil))));
+
+    state_1.fifo_state = replicate(replicate(tagged Invalid));
+    state_1.input_counters = unpack(0);
+    state_1.output_counters = unpack(0);
+    state_1.cu1 = tagged Invalid;
+    state_1.mu2 = tagged Invalid;
+    state_1.mu3 = tagged Invalid;
+    state_1.cu4 = tagged Invalid;
+    state_1.mu5 = tagged Invalid;
+    state_1.mu6 = tagged Invalid;
+    
+    ReconfigurableTileUnitSnapshot snap = tuple2(config_1, state_1);
+
+    return snap;
+endfunction 
 
 module mkEmpty (Empty);
 
     Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) ic_fifo <- replicateM(mkFIFO());
     Vector#(NUM_INPUTS, FIFO#(GlobalPortID)) preempt_fifo <- replicateM(mkFIFO());
-    Vector#(NUM_INPUTS, FIFO#(FromPreemptMessage)) frompreempt_fifo <- replicateM(mkFIFO());
-    Vector#(NUM_INPUTS, FIFO#(IntoPreemptMessage)) topreempt_fifo <- replicateM(mkFIFO());
+    Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) topreempt_fifo <- replicateM(mkFIFO());
+    Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) frompreempt_fifo <- replicateM(mkFIFO());
 
-    Reg#(int) i <- mkReg(0);
+    Reg#(UInt#(32)) i <- mkReg(0);
 
     PreemptionTable_IFC#(8, 4, 4) pt <- mkPreemptionTable(
         map(toGet, topreempt_fifo), map(toPut, frompreempt_fifo), map(toGet, preempt_fifo)
@@ -115,76 +189,9 @@ module mkEmpty (Empty);
 
     let tileunit <- mkReconfigurableTileUnit(inputs, map(toPut, outputs));
 
-    ReconfigurableTileUnitSnapshot config_1; 
-    config_1.id = 0;
-    config_1.cu1 = tuple2(
-        tagged Valid tagged Tag_UnaryMap 
-            UnaryMapConfig {
-                opc: NEGATE_FP32, 
-                id: 0, 
-                input_idx: 0,
-                output_idx: 0
-            }
-        
-        , tagged Invalid
-    );
-    config_1.mu2 = tuple2(
-        tagged Valid tagged Tag_RepeatStatic 
-                RepeatStaticConfig {
-                    input_idx: 0,
-                    output_idx: 0,
-                    id: 1,
-                    num_repeats: 2
-                }
-            
-        , tagged Invalid 
-    );
-    config_1.mu3 = tuple2(
-        tagged Valid tagged Tag_RepeatStatic 
-                RepeatStaticConfig {
-                    input_idx: 0,
-                    output_idx: 0,
-                    id: 2,
-                    num_repeats: 2
-                }
-            
-        , tagged Invalid 
-    );
-    config_1.cu4 = tuple2(
-        tagged Valid tagged Tag_UnaryMap 
-            UnaryMapConfig {
-                opc: NEGATE_FP32, 
-                id: 3, 
-                input_idx: 0,
-                output_idx: 0
-            }
-        
-        , tagged Invalid
-    );
-    config_1.mu5 = tuple2(
-        tagged Valid tagged Tag_RepeatStatic 
-                RepeatStaticConfig {
-                    input_idx: 0,
-                    output_idx: 0,
-                    id: 4,
-                    num_repeats: 2
-                }
-            
-        , tagged Invalid 
-    );
-    config_1.mu6 = tuple2(
-        tagged Valid tagged Tag_RepeatStatic 
-                RepeatStaticConfig {
-                    input_idx: 0,
-                    output_idx: 0,
-                    id: 5,
-                    num_repeats: 2
-                }
-            
-        , tagged Invalid 
-    );
-    config_1.fifo_state = replicate(replicate(tagged Invalid));
-
+    let config_1 = createSnapshot(0, 2);
+    let config_2 = createSnapshot(1, 1);
+    Reg#(ReconfigurableTileUnitState) inter <- mkRegU;
 
     let fsm <- mkAutoFSM(
         par 
@@ -200,14 +207,37 @@ module mkEmpty (Empty);
                         ic_fifo[0].enq(
                             ChannelMessage {
                                 id: GlobalPortID {sid: 0, pid: 0},
-                                body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0)
+                                body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
+                                ctr: truncate(i)
                                 });
                         $display("Enqueued input");
                         i <= i + 1;
                     endaction 
 
-                action 
 
+                repeat(5) noAction;
+
+                action 
+                    let t <- tileunit.reconfigure(config_2);
+                    inter <= t;
+                endaction 
+
+                while (i < 2) 
+                    action 
+                        ic_fifo[0].enq(
+                            ChannelMessage {
+                                id: GlobalPortID {sid: 1, pid: 0},
+                                body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
+                                ctr: truncate(i)
+                                });
+                        $display("Enqueued input");
+                        i <= i + 1;
+                    endaction 
+
+                repeat(100) noAction;
+
+                action 
+                    let t <- tileunit.reconfigure(tuple2(tpl_1(config_1), inter));
                 endaction 
             endseq 
             seq 

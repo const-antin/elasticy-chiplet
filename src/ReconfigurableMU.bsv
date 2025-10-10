@@ -1088,8 +1088,8 @@ endmodule
 
 module mkReconfigurableMetaUnitTest (Empty);
     Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) interconnect <- replicateM(mkFIFO());
-    Vector#(NUM_INPUTS, FIFO#(IntoPreemptMessage)) into_preempt <- replicateM(mkFIFO());
-    Vector#(NUM_INPUTS, FIFO#(FromPreemptMessage)) from_preempt <- replicateM(mkFIFO());
+    Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) into_preempt <- replicateM(mkFIFO());
+    Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) from_preempt <- replicateM(mkFIFO());
     Vector#(NUM_INPUTS, FIFO#(GlobalPortID)) preemptrequest <- replicateM(mkFIFO());
 
     function create_input_adapter(Integer i);

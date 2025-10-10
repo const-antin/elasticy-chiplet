@@ -205,9 +205,12 @@ typedef struct {
     PortID pid;
 } GlobalPortID deriving (Bits, Eq, FShow);
 
+typedef UInt#(8) MessageCtr;
+
 typedef struct { 
     ChannelMessageBody body;
     GlobalPortID id;
+    MessageCtr ctr;
 } ChannelMessage deriving (Bits, FShow, Eq);
 
 typedef struct {
