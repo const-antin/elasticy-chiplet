@@ -29,7 +29,6 @@ impl BroadcastToTreePass {
         let input = node.input;
 
         while outputs.len() > max_fanout {
-            println!("Breaking up broadcast with {} outputs, should be {}", outputs.len(), max_fanout);
             let mut moved_outputs = Vec::new();
             for _ in 0..max_fanout {
                 moved_outputs.push(outputs.remove(0));

@@ -599,7 +599,7 @@ mod test {
 
     use prost::Message;
 
-    use crate::hwsim::passes::{broadcast_to_tree::BroadcastToTreePass, determine_tile_size::DetermineTileSize, downtiler::Downtiler, push_transpose::PushTranspose};
+    use crate::hwsim::passes::{partition_to_tree::PartitionToTreePass, broadcast_to_tree::BroadcastToTreePass, determine_tile_size::DetermineTileSize, downtiler::Downtiler, push_transpose::PushTranspose};
 
     use super::*;
     
@@ -743,8 +743,11 @@ mod test {
             }
         }
 
+        // Remove high fan-out partitions
+        let max_fan = 4;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
         // Remove high fan-out broadcasts
-        nodes = BroadcastToTreePass::run(nodes, 4);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
 
         // Run packing
         println!("Running pack_graph...");
