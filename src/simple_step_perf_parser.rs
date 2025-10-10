@@ -599,7 +599,7 @@ mod test {
 
     use prost::Message;
 
-    use crate::hwsim::passes::{partition_to_tree::PartitionToTreePass, broadcast_to_tree::BroadcastToTreePass, determine_tile_size::DetermineTileSize, downtiler::Downtiler, push_transpose::PushTranspose};
+    use crate::hwsim::passes::{broadcast_to_tree::BroadcastToTreePass, determine_tile_size::DetermineTileSize, downtiler::Downtiler, partition_to_tree::PartitionToTreePass, push_transpose::PushTranspose, reassemble_to_tree::ReassembleToTreePass};
 
     use super::*;
     
@@ -744,8 +744,10 @@ mod test {
         }
 
         // Remove high fan-out partitions
-        let max_fan = 4;
+        let max_fan = 4; // can't be this big if I want to only have 4 connections in and out of a packed group -> would need 5 (selector wire)
         nodes = PartitionToTreePass::run(nodes, max_fan);
+        // Remove high fan-in reassembles
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
         // Remove high fan-out broadcasts
         nodes = BroadcastToTreePass::run(nodes, max_fan);
 
