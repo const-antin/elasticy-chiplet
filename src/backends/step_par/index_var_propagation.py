@@ -3,6 +3,7 @@
 from typing import Dict, List
 from graph.dim import IndexVar
 from torch import Node
+import torch
 
 
 class IndexVarPropagation:
@@ -37,6 +38,16 @@ class IndexVarPropagation:
     def is_propagated(self, node_name: str) -> bool:
         """Check if index variables have been propagated for a given node."""
         return node_name in self.index_vars
+
+    def propagate(self, node: Node):
+        """Propagate index variables through the given node based on its operation type."""
+        match node.target:
+            case torch.ops.aten.linear.default:
+                self.linear_default(node)
+            case torch.ops.aten.mul.Tensor:
+                self._broadcastable_binary(node)
+            case torch.ops.aten.silu.default:
+                self._unary_elementwise(node)
 
     def _broadcastable_binary(self, node: Node):
         """TODO: support broadcasting (for now, we assume the shapes are the same)
@@ -81,11 +92,3 @@ class IndexVarPropagation:
         self.index_vars[node.name] = self.index_vars[in_name][:-1] + [
             self.index_vars[w_name][-2]
         ]
-
-    def mul_tensor(self, node: Node):
-        """torch.ops.aten.mul.Tensor"""
-        self._broadcastable_binary(node)
-
-    def silu_default(self, node: Node):
-        """torch.ops.aten.silu.default"""
-        self._unary_elementwise(node)

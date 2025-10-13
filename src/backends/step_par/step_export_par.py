@@ -2,7 +2,7 @@ from typing import Dict, Set, Tuple, List
 
 import torch
 from torch import Node
-from backends.step_par import aten_to_step_par as aten_to_step
+from backends.step_par.aten_to_step_par import AtenToStepLowering
 from backends.step_par.tensor_sharding import shard_static_weights
 from backends.step_par.index_var_propagation import IndexVarPropagation
 from graph.dim import IndexVar
@@ -46,49 +46,31 @@ def compile_step(
         input_tensors, placeholder_index_vars, par_config
     )
 
-    # Create a graph
-    step_graph = StepGraph()
+    # Create the index variable propagation visitor
     index_var_propagator = IndexVarPropagation(placeholder_index_vars)
 
+    # Create the lowering visitor with all necessary state
+    lowering = AtenToStepLowering(
+        index_vars=index_var_propagator.index_vars,
+        par_config=par_config,
+        input_tensors=sharded_input_tensors,
+        mock_bf16=mock_bf16,
+        tile_size=TILE_SIZE,
+    )
+
+    # Propagate index variables first
     for node in gm.graph.nodes:
         node: Node
-        sub_g = SubGraph()
-        match node.op:
-            case "placeholder":
-                # Input will be instantiated by the op consuming it
-                pass
-            case "call_function":
-                match node.target:
-                    case torch.ops.aten.linear.default:
-                        # TODO: support bias
+        if node.op == "call_function" and not index_var_propagator.is_propagated(
+            node.name
+        ):
+            index_var_propagator.propagate(node)
 
-                        if not index_var_propagator.is_propagated(node.name):
-                            # propagate index vars for the intermediate tensor
-                            # produced by this node
-                            index_var_propagator.linear_default(node)
+    # Lower the ATen graph to a STeP graph with paralleization and tiling schedule
+    for node in gm.graph.nodes:
+        node: Node
 
-                        # aten_to_step.linear(
-                        #     node,
-                        #     step_graph,
-                        #     sub_g,
-                        #     index_vars,
-                        #     par_config,
-                        #     sharded_input_tensors,  # pass input_tensors as this ATen op uses weights
-                        #     mock_bf16,
-                        # )
-                    case torch.ops.aten.mul.Tensor:
-                        if not index_var_propagator.is_propagated(node.name):
-                            index_var_propagator.mul_tensor(node)
-                    case torch.ops.aten.silu.default:
-                        if not index_var_propagator.is_propagated(node.name):
-                            index_var_propagator.silu_default(node)
-                    case _:
-                        raise ValueError(f"Unsupported operation: {node.target}")
-            case "output":
-                pass
-            case _:
-                raise ValueError(
-                    f"Unsupported operation: {node.op} (only placeholder, call_function, output supported)"
-                )
+        # Lower the node using the visitor
+        lowering.lower_node(node)
 
-    return step_graph
+    return lowering.step_graph
