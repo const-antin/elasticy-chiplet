@@ -42,6 +42,34 @@ typedef struct {
     Vector#(NUM_OUTPUTS, MessageCtr) output_counters;
 } ReconfigurableTileUnitState deriving (Bits, FShow);
 
+function ReconfigurableTileUnitConfig createEmptyReconfigurableTileUnitConfig(StreamID id);
+    return ReconfigurableTileUnitConfig {
+        cu1: tagged Invalid,
+        mu2: tagged Invalid,
+        mu3: tagged Invalid,
+        cu4: tagged Invalid,
+        mu5: tagged Invalid,
+        mu6: tagged Invalid,
+        id: id,
+        targets: replicate(GlobalPortID {sid: 0, pid: 0})
+    };
+endfunction 
+
+
+function ReconfigurableTileUnitState createEmptyReconfigurableTileUnitState();
+    return ReconfigurableTileUnitState {
+        cu1: tagged Invalid,
+        mu2: tagged Invalid,
+        mu3: tagged Invalid,
+        cu4: tagged Invalid,
+        mu5: tagged Invalid,
+        mu6: tagged Invalid,
+        fifo_state: replicate(replicate(tagged Invalid)),
+        input_counters: replicate(0),
+        output_counters: replicate(0)
+    };
+endfunction 
+
 typedef Tuple2#(ReconfigurableTileUnitConfig, ReconfigurableTileUnitState) ReconfigurableTileUnitSnapshot;
 
 interface ReconfigurableTileUnit;

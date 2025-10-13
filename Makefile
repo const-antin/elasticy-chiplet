@@ -7,7 +7,7 @@
 BDPI_C_SRC ?= dpi/matmul_tile.c dpi/pmu.cpp # dpi/getput.cpp
 
 # Add SMU directory to search path
-BSC_PATH1 = src/SMU:src/Interconnect:src/OffChip:src/SCU:
+BSC_PATH1 = src/SMU:src/Interconnect:src/OffChip:src/SCU:src/SCU/Packs:src/SCU/Elements:
 
 # ================================================================
 # Ramulator flags for linking
