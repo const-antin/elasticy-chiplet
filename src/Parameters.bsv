@@ -2,6 +2,8 @@ package Parameters;
 
 typedef 128 NUM_PCU_INSTRUCTIONS;
 typedef 128 NUM_PMU_INSTRUCTIONS;
+typedef 8 NUM_PCUS;
+typedef 4 NUM_PMUS; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
 
 typedef 2 NUM_PCUS;
 typedef 2 NUM_PMUS;
@@ -28,8 +30,9 @@ typedef TLog#(FRAMES_PER_SET) FRAMES_PER_SET_LOG;
 typedef Bit#(FRAMES_PER_SET_LOG) FRAME_INDEX;
 typedef 16 SETS;
 typedef TLog#(SETS) SETS_LOG;
-typedef Bit#(SETS_LOG) SET_INDEX;
+typedef UInt#(SETS_LOG) SET_INDEX;
 typedef TMul#(FRAMES_PER_SET, SETS) MAX_ENTRIES;
+typedef Bit#(TLog#(MAX_ENTRIES)) TokID;
 
 // The ramulator context does not return requests in order. Therefore, we need a reorder buffer
 // 

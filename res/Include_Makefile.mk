@@ -1,7 +1,6 @@
 # ================================================================
 # BSV/Verilog build environment - Generic build infrastructure
 # ================================================================
-
 TUTORIAL ?= .
 RESOURCES_DIR ?= $(TUTORIAL)/res
 TOPLANG ?= BSV
@@ -9,15 +8,18 @@ TOPLANG ?= BSV
 # ================================================================
 # Determine source extension
 ifeq ($(TOPLANG),BSV)
-  SRC_EXT=bsv
+SRC_EXT=bsv
 else ifeq ($(TOPLANG),BH)
-  SRC_EXT=bs
+SRC_EXT=bs
 else
-  SRC_EXT=TOPLANG_NOT_DEFINED
+SRC_EXT=TOPLANG_NOT_DEFINED
 endif
+
+CC ?= clang
 
 TOPFILE ?= src/Top.$(SRC_EXT)
 TOPMODULE ?= mkTop
+NPROC := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
 # ================================================================
 # Safe build directories (per TOPFILE/TOPMODULE)
@@ -70,11 +72,13 @@ b_all: b_compile b_link b_sim
 b_compile:
 	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
 	@echo Compiling for Bluesim ...
-	bsc -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
+	bsc -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
 	@echo Compiling for Bluesim finished
 
+BSC_LD_OBJS := $(foreach o,$(BDPI_OBJS),-Xl $(o))
+
 .PHONY: b_link
-b_link: $(BDPI_OBJ)
+b_link: $(BDPI_OBJS)
 	@echo Linking for Bluesim ...
 	bsc -e $(TOPMODULE) -sim \
 		-o $(B_SIM_EXE) \

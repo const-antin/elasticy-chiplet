@@ -1,0 +1,234 @@
+package CPMUGrid;
+import Types::*; import PMU::*; import Vector::*; import Parameters::*; import Operation::*;
+
+// --- Port wire format used only at the C boundary ---
+typedef enum { C_DATA, C_TOKEN, C_END } CTag deriving (Bits, Eq);
+
+typedef struct {
+    Bit#(32)   tag;
+    Int#(32)   st;         // DATA/TOKEN
+    Bit#(32)   id;         // TOKEN
+    Bit#(8)    dealloc;    // TOKEN
+    Bit#(24)   pad;
+    Tile       tile;       // used when tag==C_DATA
+    // CTag       tag;        // few bits
+} CPortMsg deriving (Bits, Eq);
+
+typedef 640 CmsgBitsWidth;// TODO: Change this to be dynamically sized
+
+typedef Bit#(CmsgBitsWidth) CMsgBits; 
+
+// --------- pack/unpack ----------
+function CPortMsg ch2c(ChannelMessage m);
+  case (m) matches
+    tagged Tag_Data .pair: begin
+      let d  = tpl_1(pair);
+      let st = tpl_2(pair);
+      case (d) matches
+        tagged Tag_Tile   .t: return CPortMsg {
+          tag:      zeroExtend(pack(C_DATA)), st:st,
+          id:0,     dealloc:0,                 pad:0,  tile:t
+        };
+        tagged Tag_Ref    .r: return CPortMsg {
+          tag:      zeroExtend(pack(C_TOKEN)), st:st,
+          id:       tpl_1(r),
+          dealloc:  zeroExtend(pack(tpl_2(r))), // Bool -> Bit#(8)
+          pad:0, tile:0
+        };
+        tagged Tag_Scalar .*: return CPortMsg {
+          tag:      zeroExtend(pack(C_END)), st:0,
+          id:0,     dealloc:0,                 pad:0,   tile:0
+        };
+      endcase
+    end
+    tagged Tag_Instruction .*: return CPortMsg {
+      tag:zeroExtend(pack(C_END)), st:0, id:0, dealloc:0, pad:0, tile:0
+    };
+    tagged Tag_EndToken   .*: begin
+        return CPortMsg {
+            tag:zeroExtend(pack(C_END)), st:0, id:0, dealloc:0, pad:0, tile:0
+        };
+    end
+  endcase
+endfunction
+
+function ChannelMessage c2ch(CMsgBits bits);
+    Bit#(32) tag_bits = bits[31:0];        // word[0]: tag
+    Int#(32) st_bits = unpack(bits[63:32]); // word[1]: st (as signed int)  
+    Bit#(32) id_bits = bits[95:64];       // word[2]: id
+    Bit#(8) dealloc_bits = bits[103:96];  // word[3] low byte: dealloc
+    Bit#(512) tile_bits = bits[639:128];  // words[4-19]: tile
+    
+    // Convert tag to CTag enum
+    Bit#(2) tag_truncated = truncate(tag_bits);
+    CTag t = unpack(tag_truncated);
+    
+    // $display("BSV: c2ch_raw - tag_bits=0x%08x, t=%0d, st=%0d, id=0x%08x, dealloc=%0d", 
+    //          tag_bits, t, st_bits, id_bits, dealloc_bits);
+    
+    case (t)
+        C_DATA: begin
+            Tile tile_unpacked = unpack(tile_bits);
+            StopToken st = st_bits; // st_bits is already Int#(32) which matches StopToken
+            return tagged Tag_Data tuple2(tagged Tag_Tile tile_unpacked, st);
+        end
+        C_TOKEN: begin
+            Bit#(32) id_truncated = truncate(id_bits);
+            Bool deallocate = (dealloc_bits != 0);
+            StopToken st = st_bits;
+            return tagged Tag_Data tuple2(tagged Tag_Ref tuple2(id_truncated, deallocate), st);
+        end
+        C_END: begin
+            return tagged Tag_EndToken (?);
+        end
+    endcase
+endfunction
+
+// BDPI using fixed bitvector
+import "BDPI" function int      c_grid_create       (int w, int h);
+import "BDPI" function Action   c_grid_tick_compute ();
+import "BDPI" function Action   c_grid_tick_commit  ();
+import "BDPI" function Action   c_grid_put_bits(Bit#(32) x, Bit#(32) y, Bit#(32) port, Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Tile tile);
+import "BDPI" function Bool     c_grid_can_get      (int x,int y,int port);
+import "BDPI" function Bool     c_grid_can_put      (int x,int y,int port);
+import "BDPI" function Bit#(CmsgBitsWidth) c_grid_get_bits (int x,int y,int port);
+import "BDPI" function Action   c_grid_tick();
+import "BDPI" function Action   c_grid_set_pmu_rank (int y, int x, int rank);
+
+// One proxy cell (unchanged API)
+module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
+  interface Operation_IFC operation;
+    method Action put(Int#(32) i, ChannelMessage m);
+        let pm = ch2c(m);
+        if (i == 0) begin
+            c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+        end else begin
+            c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+        end
+    endmethod
+    method ActionValue#(ChannelMessage) get(Int#(32) i);
+        if (i == 0) begin
+            CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 0);
+            return c2ch(bits);
+        end else begin
+            CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 1);
+            return c2ch(bits);
+        end
+    endmethod
+  endinterface
+
+  method Action put_data(ChannelMessage m) if (c_grid_can_put(fromInteger(x), fromInteger(y), 0));
+    case (m) matches
+      tagged Tag_Data .pair: begin
+        let d  = tpl_1(pair);
+        let st = tpl_2(pair);
+        $display("PMU %0d,%0d put data with stop token %d", x, y, st);
+      end
+      tagged Tag_EndToken .pair: begin
+        $display("PMU %0d,%0d put end token", x, y);
+      end
+      default: begin
+        $display("PMU %0d,%0d put data (not Tag_Data)", x, y);
+      end
+    endcase
+    let pm = ch2c(m);
+    c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+  endmethod
+  method ActionValue#(ChannelMessage) get_token() if (c_grid_can_get(fromInteger(x), fromInteger(y), 0));
+    CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 0);
+    
+    // Debug: Show what we received
+    $display("BSV: Raw words received:");
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        Bit#(32) word = bits[31+i*32:i*32];
+        $display("  word[%0d] = 0x%08x", i, word);
+    end
+    
+    // Skip the problematic unpack() and work directly with raw bits
+    let result = c2ch(bits);
+    
+    // Debug: Show what we extracted
+    case (result) matches
+        tagged Tag_Data .pair: begin
+            let d = tpl_1(pair);
+            let st = tpl_2(pair);
+            case (d) matches
+                tagged Tag_Ref .r: begin
+                    $display("SUCCESS: Extracted TOKEN - id=%0d, dealloc=%0d, st=%0d", 
+                             tpl_1(r), tpl_2(r), st);
+                end
+                tagged Tag_Tile .t: begin
+                    $display("SUCCESS: Extracted DATA - st=%0d", st);
+                end
+                default: begin
+                    $display("SUCCESS: Extracted other data type");
+                end
+            endcase
+        end
+        tagged Tag_EndToken .*: begin
+            $display("SUCCESS: Extracted END token");
+        end
+        default: begin
+            $display("SUCCESS: Extracted other message type");
+        end
+    endcase
+    
+    return result;
+  endmethod
+  method Action put_token(ChannelMessage m) if (c_grid_can_put(fromInteger(x), fromInteger(y), 1));
+    // case (m) matches
+    //   tagged Tag_Data .pair: begin
+    //     let d  = tpl_1(pair);
+    //     case (d) matches
+    //         tagged Tag_Ref .r: begin
+    //             $display("PMU %0d,%0d put token %d", x, y, r);
+    //         end
+    //         default: begin
+    //             $display("PMU %0d,%0d put token (not Tag_Ref)", x, y);
+    //         end
+    //     endcase
+    //   end
+    //   tagged Tag_EndToken .pair: begin
+    //     $display("PMU %0d,%0d put token end token", x, y);
+    //   end
+    //   default: begin
+    //     $display("PMU %0d,%0d put token (not Tag_Data)", x, y);
+    //   end
+    // endcase
+    let pm = ch2c(m);
+    c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+  endmethod
+  method ActionValue#(ChannelMessage) get_data() if (c_grid_can_get(fromInteger(x), fromInteger(y), 1));
+    CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 1);
+    return c2ch(bits);  // Use raw bits instead of unpack(bits)
+  endmethod
+
+  method Int#(32) get_cycle_count(); return 0; endmethod
+endmodule
+
+
+// Whole-grid constructor: drop-in for mkPMUGrid
+module mkCPMUGrid(Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)));
+  Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)) pmus = newVector;
+
+  let _ = c_grid_create(fromInteger(valueOf(NUM_PMUS)), fromInteger(valueOf(NUM_PMUS)));
+
+  // 2D vector of cells - created during elaboration when C grid exists
+  for (Integer y = 0; y < valueOf(NUM_PMUS); y = y + 1) begin
+    pmus[y] = newVector;
+    for (Integer x = 0; x < valueOf(NUM_PMUS); x = x + 1) begin
+      pmus[y][x] <- mkCPMUCell(x, y);
+    end
+  end
+
+  // one global tick per cycle (compute then commit)
+  (* fire_when_enabled, no_implicit_conditions *)
+  rule tick_grid;
+    c_grid_tick_compute();
+    c_grid_tick_commit();
+    c_grid_tick();
+  endrule
+
+  return pmus;
+endmodule
+endpackage
