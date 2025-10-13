@@ -276,6 +276,7 @@ endmodule
 
 interface BinaryMap_IFC;
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(BinaryMapState)) allocate_raw(Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) new_config);
 endinterface
 
 module mkBinaryMap#(
@@ -348,6 +349,18 @@ module mkBinaryMap#(
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
         if (allocated) begin 
             state = tagged Valid tagged Tag_BinaryMap BinaryMapState {};
+        end
+        return state;
+    endmethod 
+
+    method ActionValue#(Maybe#(BinaryMapState)) allocate_raw(Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) new_config);
+        if (tpl_1(new_config) matches tagged Valid .x) begin 
+            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
+        end
+        
+        Maybe#(BinaryMapState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid BinaryMapState {};
         end
         return state;
     endmethod 

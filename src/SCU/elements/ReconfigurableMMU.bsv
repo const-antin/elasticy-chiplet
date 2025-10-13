@@ -1,70 +1,56 @@
-typedef 4 RECONFIGURABLE_MMU_META_NODES;
+import Types::*;
+import InputAdapter::*;
+import Vector::*;
+import Parameters::*;
+import GetPut::*;
+import FIFO::*;
+import ReconfigurableMU::*;
+import ReconfigurableCU::*;
+import PreemptionTable::*;
+import StmtFSM::*;
 
-interface MMUConfigStorage;
-    // Returns prior configuration for units, and stores the current one.
-    method MMUConfiguration getConfig(StreamID sid);
-    method MMUConfiguration storeConfig(StreamID old_sid, MMUConfiguration)
+typedef 4 BINARYMAP_NUM_INPUTS;
+typedef 4 BINARYMAP_NUM_OUTPUTS;
+
+typedef Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) ReconfigurableMMUSnapshot;
+typedef BinaryMapState ReconfigurableMMUState;
+typedef BinaryMapConfig ReconfigurableMMUConfig;
+
+// Definition of encompassing unit 
+interface ReconfigurableMatmulUnit_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMMUState)) configure(ReconfigurableMMUSnapshot new_config);
 endinterface 
 
-interface ReconfigurableMMU;
-    method Action configure(StreamID sid);
-endinterface
-
-typedef struct {
-
-} SomeReconfigurableMMUState;
-
-typedef union tagged {
-    void Tag_Idle;
-    SomeReconfigurableMMUState Tag_Snapshot;
-} ReconfigurableMMUState
-
 module mkReconfigurableMMU#(
-    Vector#(NUM_INPUTS, InputAdapter_IFC) inputs, 
-    Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs,
-    MMUConfigStorage configs
-) (ReconfigurableMMU);
+    Vector#(NUM_INPUTS, GetS#(ChannelMessage)) inputs,
+    Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs
+) (ReconfigurableMatmulUnit_IFC);
+    let binarymap_to_alu <- replicateM(mkWire);
+    let binarymap_to_alu_op <- mkWire;
+    let alu_result <- mkWire();
+
+    rule binary_r;
+        let x = binarymap_to_alu[0];
+        let y = binarymap_to_alu[1];
+        let z = binarymap_to_alu_op;
+        alu_result <= x;
+    endrule
+
+    // TODO: Actually insert ALU logic
+    let binarymap <- mkBinaryMap(binarymap_to_alu, binarymap_to_alu_op, alu_result, inputs, outputs);
     
-    Vector#(2, Wire#(Tile)) inputs_to_alu;
-    Wire#(Opcode) opcode_to_alu;
-    Wire#(Tile) from_alu;
+    method ActionValue#(Maybe#(ReconfigurableMMUState)) configure(ReconfigurableMMUSnapshot new_config);
+        let c_to_store <- binarymap.allocate_raw(new_config);
 
-    function toGet(x) = x.get;
+        let sid = 0;
+        if (tpl_1(new_config) matches tagged Valid .v) begin 
+            $display("The StreamID is ", fshow(v));
+        end else begin 
+            $display("Error at configure of RCU.");
+            $finish(-1);
+        end 
+        $display("SID for this one: ", sid);
 
-    PipelineFIFO#(ChannelMessage) mmu_to_special <- mkPipelineFIFO;
-    let mmu <- mkBinaryMap(
-        inputs_to_alu,
-        opcode_to_alu,
-        from_alu,
-        map(toGet, inputs),
-        toPut(mmu_to_special)
-    );
-
-    PipelineFIFO#(ChannelMessage) meta_to_scalar <- mkPipelineFIFO;
-    let meta_unit <- mkMetaUnit(
-        mmu_to_special,
-        meta_to_scalar
-    );
-
-    PipelineFIFO#(ChannelMessage) scalar_to_out <- mkPipelineFIFO;
-    let scalar_unit <- mkScalarUnit(
-        meta_to_scalar,
-        scalar_to_out 
-    );
-
-    function conf_input(x, in) = in.configure(x)
-
-    method Action configure(StreamID new_sid);
-        let configuration <- mmu.getConfig(new_sid);
-        let old_config_mmu <- mmu.configure(configuration.mmu);
-        let old_config_met <- meta_unit.configure(configuration.meta);
-        let old_config_sca <- scalar_unit.configure(configuration.scalar);
-        let old_configuration = MMUConfiguration {
-            mmu: old_config_mmu,
-            meta: old_config_met, 
-            scalar: old_config_sca
-        };
-        let new_config configs.storeConfig(sid, old_configuration);
-        map(conf_input(sid), inputs);
-    endmethod 
+        return c_to_store;
+    endmethod
 endmodule 
