@@ -574,9 +574,6 @@ module mkPMU#(
             return msg;
         endmethod
     endinterface
-
-        enq(data_out, tagged Tag_Data tuple2(tagged Tag_Tile pack(tile_bits), st), "PMU get_data_from_cpp", id, 0, 1);
-    endrule
 endmodule
 
 endpackage

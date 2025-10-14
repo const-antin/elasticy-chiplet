@@ -5,9 +5,6 @@ typedef 128 NUM_PMU_INSTRUCTIONS;
 typedef 8 NUM_PCUS;
 typedef 4 NUM_PMUS; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
 
-typedef 2 NUM_PCUS;
-typedef 2 NUM_PMUS;
-
 typedef 2 NUM_INPUTS_PER_STAGE;
 typedef 2 NUM_OUTPUTS_PER_STAGE;
 typedef 2 NUM_INPUTS_PER_PMU;

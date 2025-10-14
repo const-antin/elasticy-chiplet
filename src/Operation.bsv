@@ -10,6 +10,7 @@ import RamulatorArbiter::*;
 import StmtFSM::*;
 import Parameters::*;
 import GetPut::*;
+import ReconfigurableCU::*;
 
 function Action print_debug(UInt#(64) cycle_count, String module_name, UInt#(32) id);
     return action 
@@ -46,7 +47,6 @@ module mkPrinter#(UInt#(32) id, parameter String name, Vector#(1, GetS#(ChannelM
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(Int#(32)) input_idx <- mkReg(0);
     Reg#(Int#(32)) output_idx <- mkReg(0);
-    Reg#(Opcode) opc <- mkReg(ADD_FP32);
 
     Reg#(UInt#(64)) cc <- mkReg(0);
 

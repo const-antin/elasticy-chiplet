@@ -22,6 +22,7 @@ endinterface
 
 module mkScheduler#(
     Get#(StreamID) unblock_token_in, // This comes from compute units that received unblock tokens
+    Put#(UInt#(TLog#(num_resources))) unblock_token_out,
 
     Vector#(num_resources, Wire#(NodeState)) activity_in, // Is a compute unit active rn? If no, why not?
     Vector#(num_resources, function ActionValue#(ReconfigurableTileUnitState) configure(ReconfigurableTileUnitSnapshot s)) allocate, // Methods to change allocation on the compute units
@@ -62,6 +63,7 @@ module mkScheduler#(
             if (last_blocked[v]) begin 
                 $display("Prior node %d is seen as blocked", v);
                 blocked.upd(truncate(v), True);
+                unblock_token_out.enq(idx)
             end else begin 
                 $display("Prior node is seen as idling");
             end 

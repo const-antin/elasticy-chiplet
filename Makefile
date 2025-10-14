@@ -4,7 +4,7 @@
 # ================================================================
 
 # Optional: override default BDPI C source
-BDPI_C_SRC ?= dpi/matmul_tile.c dpi/pmu.cpp # dpi/getput.cpp
+# BDPI_C_SRC ?= # dpi/getput.cpp dpi/matmul_tile.c dpi/pmu.cpp
 
 # Add SMU directory to search path
 BSC_PATH1 = src/SMU:src/Interconnect:src/OffChip:src/SCU:src/SCU/Packs:src/SCU/Elements:
