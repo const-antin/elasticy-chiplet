@@ -94,6 +94,11 @@ def to_pb_elem_to_elem_func(
         map_fn_pb = func_pb2.CacheWriteAddrGen()
         map_fn_pb.offset_per_idx = op_fn.row_offset
         func_pb.cache_write_addr_gen.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.MaskRow):
+        map_fn_pb = func_pb2.MaskRow()
+        map_fn_pb.row = op_fn.tile.shape[0]
+        map_fn_pb.col = 1  # op_fn.tile.shape[1]
+        func_pb.mask_row.CopyFrom(map_fn_pb)
     else:
         raise NotImplementedError(
             f"Function {op_fn} is not implemented for serialization."
@@ -571,7 +576,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             unarymap_pb = ops_pb2.UnaryMap()
 
             if isinstance(op.input, Tuple):
-                input_node, idx = op.innput
+                input_node, idx = op.input
                 unarymap_pb.stream_idx = idx
                 unarymap_pb.input_id = input_node.instance_id
                 unarymap_pb.dtype_a.CopyFrom(
