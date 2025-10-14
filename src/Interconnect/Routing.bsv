@@ -109,6 +109,22 @@ module mkRoutingNode#(
             end
         endaction;
     endfunction
+
+    function Maybe#(UInt#(TLog#(TAdd#(4, NUM_COMPUTE_TYPES)))) get_enq_idx(pkt);
+        RouteDirection dir = route_packet(my_coords, pkt.dst, pkt.local_dest);
+        Maybe#(UInt#(TLog#(TAdd#(4, NUM_COMPUTE_TYPES)))) r = tagged Invalid;
+        if (can_route_to(dir)) begin
+            case (dir)
+                LOCAL_PCU_0: r = tagged Valid 0;
+                LOCAL_PMU: r = tagged Valid 1;
+                SOUTH: r = tagged Valid 2;
+                EAST: r = tagged Valid 3;
+                WEST: r = tagged Valid 4;
+                NORTH: r = tagged Valid 5;
+            endcase
+        end
+        return r;
+    endfunction 
     
     // Main routing rule - handles packets from all mesh inputs
     rule route_packets;
@@ -123,44 +139,80 @@ module mkRoutingNode#(
         end
     endrule
     
-    for (Integer i = 0; i < valueOf(NUM_COMPUTE_TYPES); i = i + 1) begin 
-        // Handle outgoing packets from xCUs
-        rule send_from_xcu if (xcu_out[i].notEmpty);
-            let msg = xcu_out[i].first();
-
-            // Determine routing destination (same logic as PMU)
-            Maybe#(Entry) routing_info = tagged Invalid;
-            
-            // If matching entry exists, great. 
-            // If no entry exists, request. 
-            // If response for request is there and it matches, use it.
-            if (store_targets[i] matches tagged Tag_Entry .e &&& e.sid == msg.id.sid) begin 
-                routing_info = tagged Valid e;
-            end else if (store_targets[i] matches tagged Tag_Requested .tr &&& tr == msg.id.sid) begin 
-                if (tpl_1(lookup_responses.first) == msg.id.sid) begin 
-                    routing_info = tagged Valid Entry {sid: msg.id.sid, coords: tpl_2(lookup_responses.first), compute_type: tpl_3(lookup_responses.first)};
-                    store_targets[i] <= tagged Tag_Entry routing_info.Valid;
-                    lookup_responses.deq;
-                end 
-            end else begin 
-                lookup_requests.put(msg.id.sid);
-            end 
-            
-            // Route the packet
-            if (routing_info matches tagged Valid .dest_info) begin
-                let target = dest_info.coords;
-                let local_dest = dest_info.compute_type;
-                
-                let pkt = RoutingPacket {
-                    dst: target,
-                    local_dest: local_dest,
-                    payload: msg
-                };
-                
-                process_input_direction(pkt, xcu_out[i].deq);
+    function Action enqueue_if_router(Maybe#(RoutingPacket) x, FIFOF#(RoutingPacket) y);
+        return action 
+            if (x matches tagged Valid .v) begin 
+                y.enq(v);
             end
-        endrule
-    end 
+        endaction;
+    endfunction 
+
+    function Action enqueue_if_xcu(Maybe#(RoutingPacket) x, FIFOF#(ChannelMessage) y);
+        return action 
+            if (x matches tagged Valid .v) begin 
+                y.enq(v.payload);
+            end
+        endaction;
+    endfunction 
+
+    // Handle outgoing packets from xCUs
+    rule send_from_xcu;
+        Bool put = False;
+        Bool dequeued_response = False;
+
+        Vector#(TAdd#(4, NUM_COMPUTE_TYPES), Maybe#(RoutingPacket)) to_enq = replicate(tagged Invalid);
+
+        for (Integer i = 0; i < valueOf(NUM_COMPUTE_TYPES); i = i + 1) begin 
+            if (xcu_out[i].notEmpty) begin 
+                let msg = xcu_out[i].first();
+
+                // Determine routing destination (same logic as PMU)
+                Maybe#(Entry) routing_info = tagged Invalid;
+                
+                // If matching entry exists, great. 
+                // If no entry exists, request. 
+                // If response for request is there and it matches, use it.
+                if (store_targets[i] matches tagged Tag_Entry .e &&& e.sid == msg.id.sid) begin 
+                    routing_info = tagged Valid e;
+                end else if (store_targets[i] matches tagged Tag_Requested .tr &&& tr == msg.id.sid) begin 
+                    if (!dequeued_response &&& tpl_1(lookup_responses.first) == msg.id.sid) begin 
+                        routing_info = tagged Valid Entry {sid: msg.id.sid, coords: tpl_2(lookup_responses.first), compute_type: tpl_3(lookup_responses.first)};
+                        store_targets[i] <= tagged Tag_Entry routing_info.Valid;
+                        lookup_responses.deq;
+                        dequeued_response = True;
+                    end 
+                end else if (!put) begin 
+                    lookup_requests.put(msg.id.sid);
+                    store_targets[i] <= tagged Tag_Requested msg.id.sid;
+                    put = True;
+                end 
+                
+                // Route the packet
+                if (routing_info matches tagged Valid .dest_info) begin
+                    let target = dest_info.coords;
+                    let local_dest = dest_info.compute_type;
+                    
+                    let pkt = RoutingPacket {
+                        dst: target,
+                        local_dest: local_dest,
+                        payload: msg
+                    };
+                    
+                    if (get_enq_idx(pkt) matches tagged Valid .idx &&& to_enq[idx] matches tagged Invalid) begin 
+                        to_enq[idx] = tagged Valid pkt;
+                        xcu_out[i].deq;
+                    end
+                end
+            end
+        end
+
+        enqueue_if_xcu(to_enq[0], xcu_in[0]);
+        enqueue_if_xcu(to_enq[1], xcu_in[1]);
+        enqueue_if_router(to_enq[2], south_out);
+        enqueue_if_router(to_enq[3], east_out);
+        enqueue_if_router(to_enq[4], west_out);
+        enqueue_if_router(to_enq[5], north_out);
+    endrule
 
     Vector#(NUM_COMPUTE_TYPES, Put#(ChannelMessage)) xcu_inputs_impl = newVector;
     Vector#(NUM_COMPUTE_TYPES, Get#(ChannelMessage)) xcu_outputs_impl = newVector;
