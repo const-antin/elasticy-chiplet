@@ -28,7 +28,7 @@ typedef struct {
     Maybe#(ReconfigurableMetaUnitConfig) mu6;
     StreamID id;
     Vector#(NUM_OUTPUTS, GlobalPortID) targets;
-} ReconfigurableTileUnitConfig deriving (Bits);
+} ReconfigurableTileUnitConfig deriving (Bits, FShow);
 
 typedef struct {
     Maybe#(ReconfigurableComputeUnitState) cu1;
@@ -40,7 +40,7 @@ typedef struct {
     Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;
     Vector#(NUM_INPUTS, MessageCtr) input_counters;
     Vector#(NUM_OUTPUTS, MessageCtr) output_counters;
-} ReconfigurableTileUnitState deriving (Bits);
+} ReconfigurableTileUnitState deriving (Bits, FShow);
 
 typedef Tuple2#(ReconfigurableTileUnitConfig, ReconfigurableTileUnitState) ReconfigurableTileUnitSnapshot;
 
@@ -73,7 +73,7 @@ module mkReconfigurableTileUnit#(
     let mu5 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[3]), map(reconfigurationFIFOToPut, internal_fifos[4]));
     let mu6 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[4]), map(outputUnitToPut, output_units));
 
-    function get_reconfigure(x) = x.get_reconfigure();
+    function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
     function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
     function ActionValue#(MessageCtr) configure_output(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
@@ -86,7 +86,13 @@ module mkReconfigurableTileUnit#(
         state.cu4 <- cu4.configure(tuple2(tpl_1(new_state).cu4, tpl_2(new_state).cu4));
         state.mu5 <- mu5.configure(tuple2(tpl_1(new_state).mu5, tpl_2(new_state).mu5));
         state.mu6 <- mu6.configure(tuple2(tpl_1(new_state).mu6, tpl_2(new_state).mu6));
-        state.fifo_state <- mapM(mapM(get_reconfigure), internal_fifos);
+
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_STAGES)); i = i + 1) begin // TODO: Rewrite this into a map 
+            for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_INPUTS)); j = j + 1) begin 
+                state.fifo_state[i][j] <- internal_fifos[i][j].get_reconfigure(tpl_2(new_state).fifo_state[i][j]);
+            end 
+        end 
+        // state.fifo_state <- mapM(mapM(get_reconfigure), internal_fifos, new_state.fifo_state));
 
         let in_counters <- mapM(configure_input(tpl_1(new_state).id), zip(tpl_2(new_state).input_counters, inputs));
         let out_counters <- mapM(configure_output(tpl_1(new_state).id), zip3(tpl_2(new_state).output_counters, tpl_1(new_state).targets, output_units));
@@ -197,6 +203,7 @@ module mkEmpty (Empty);
         par 
             seq 
                 action 
+                    $display("Reconfiguring to config 1");
                     let r <- tileunit.reconfigure(config_1);
                 endaction 
 
@@ -214,11 +221,11 @@ module mkEmpty (Empty);
                         i <= i + 1;
                     endaction 
 
-
-                repeat(5) noAction;
-
+                repeat(10) noAction;
                 action 
+                    $display("Reconfiguring to config 2");
                     let t <- tileunit.reconfigure(config_2);
+                    $display("Received configuration: ", fshow(t));
                     inter <= t;
                 endaction 
 
@@ -227,16 +234,17 @@ module mkEmpty (Empty);
                         ic_fifo[0].enq(
                             ChannelMessage {
                                 id: GlobalPortID {sid: 1, pid: 0},
-                                body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
-                                ctr: truncate(i)
+                                body: tagged Tag_Data tuple2(tagged Tag_Tile 5, 0),
+                                ctr: truncate(i-1)
                                 });
                         $display("Enqueued input");
                         i <= i + 1;
                     endaction 
-
+// 
                 repeat(100) noAction;
-
+// 
                 action 
+                    $display("Reconfiguring to config 1");
                     let t <- tileunit.reconfigure(tuple2(tpl_1(config_1), inter));
                 endaction 
             endseq 

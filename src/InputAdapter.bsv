@@ -33,43 +33,50 @@ module mkInputAdapter#(
     String name
 ) (InputAdapter_IFC);
 
-    Reg#(StreamID) sid <- mkReg(0);
-    Reg#(MessageCtr) ctr <- mkReg(0);
+    Reg#(UInt#(64)) cc <- mkReg(0);
 
-    rule loop if (frompreempt.first.id.sid != sid);
+    Reg#(StreamID) sid[2] <- mkCReg(2, 0);
+    Reg#(MessageCtr) ctr[2] <- mkCReg(2, 0);
+
+    rule cc_plus;
+        cc <= cc + 1;
+    endrule
+
+    rule loop if (frompreempt.first.id.sid != sid[1]);
         $display("Looping");
         topreempt.put(frompreempt.first);
         frompreempt.deq;
     endrule 
 
-    rule loop2 if (frominterconnect.first.id.sid != sid); 
+    rule loop2 if (frominterconnect.first.id.sid != sid[1]); 
         $display("Looping");
         topreempt.put(frominterconnect.first);
         frominterconnect.deq;
     endrule 
 
-    // rule disp_queues;
-    //     $display("interconnect first: ", fshow(frominterconnect.first));
-    //     $display(frominterconnect.first.ctr == ctr &&& frominterconnect.first.id.sid == sid);
-    // endrule 
-// // 
-    // rule disp_queues_2;
-    //     $display("frompreempt first: ", fshow(frompreempt.first));
-    // endrule 
+    rule disp_queues;
+        $display("interconnect first: ", fshow(frominterconnect.first));
+        $display(frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]);
+    endrule 
+// 
+    rule disp_queues_2;
+        $display("frompreempt first: ", fshow(frompreempt.first));
+    endrule 
 
     PulseWire deq1 <- mkPulseWire;
     PulseWire deq2 <- mkPulseWire;
 
-    rule deq1_ if (frompreempt.first.ctr == ctr &&& frompreempt.first.id.sid == sid);
+    rule deq1_ if (frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]);
         deq1.send();
     endrule 
 
-    rule deq2_ if (frominterconnect.first.ctr == ctr &&& frominterconnect.first.id.sid == sid);
+    rule deq2_ if (frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]);
         deq2.send();
     endrule 
 
     interface Get get;
         method ActionValue#(ChannelMessage) get if (deq1 || deq2);
+            $display("[CC: %2.2d] Get", cc);
             ChannelMessage x = unpack(0); 
             if (deq1) begin 
                 x = frompreempt.first;
@@ -78,19 +85,20 @@ module mkInputAdapter#(
                 x = frominterconnect.first;
                 frominterconnect.deq;
             end 
-            ctr <= ctr + 1;
+            ctr[1] <= ctr[1] + 1;
             return x;  
         endmethod
     endinterface
 
     interface GetS getS;
         method Action deq if (deq1 || deq2);
+            $display("[CC: %2.2d] Dequeue", cc);
             if (deq1) begin
                 frompreempt.deq;
             end else if (deq2) begin 
                 frominterconnect.deq;
             end 
-            ctr <= ctr + 1;
+            ctr[1] <= ctr[1] + 1;
         endmethod
 
         method ChannelMessage first if (deq1 || deq2);
@@ -105,11 +113,11 @@ module mkInputAdapter#(
     endinterface
 
     method ActionValue#(MessageCtr) configure(StreamID sid_, MessageCtr ctr_);
-        $display("Configured input to sid %d and ctr: %d, currently at %d", sid_, ctr_, ctr);
-        sid <= sid_;
-        ctr <= ctr_;
+        $display("[CC: %2.2d] Configured input to sid %d and ctr: %d, currently at %d", cc, sid_, ctr_, ctr[0]);
+        sid[0] <= sid_;
+        ctr[0] <= ctr_;
         preempt_request.put(GlobalPortID {sid: sid_, pid: pid});
-        return ctr;
+        return ctr[0];
     endmethod
 endmodule
 

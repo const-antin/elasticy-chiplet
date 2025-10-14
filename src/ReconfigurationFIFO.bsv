@@ -14,37 +14,33 @@ interface ReconfigurationFIFO#(type t);
     interface GetS#(t) getS;
     interface Put#(t) put;
 
-    method ActionValue#(Maybe#(t)) get_reconfigure();
+    method ActionValue#(Maybe#(t)) get_reconfigure(Maybe#(t) a);
 endinterface
 
-module mkReconfigurationFIFO(ReconfigurationFIFO#(t)) provisos (Bits#(t, a__));
-    FIFOF#(t) f <- mkGLFIFOF(False, True); // Its important that this is a 1-state FIFO
+module mkReconfigurationFIFO(ReconfigurationFIFO#(t)) provisos (Bits#(t, a__), FShow#(t));
+    PulseWire written <- mkPulseWire;
+    Reg#(Maybe#(t)) r[3] <- mkCReg(3, tagged Invalid);
 
     interface GetS getS; 
-        method Action deq() if (f.notEmpty);
-            f.deq;
+        method Action deq() if (r[1] matches tagged Valid .v &&& !written);
+            r[1] <= tagged Invalid; 
         endmethod 
 
-        method t first() if (f.notEmpty);
-            return f.first;
+        method t first() if (r[1] matches tagged Valid .v &&& !written);
+            return v;
         endmethod 
     endinterface
 
     interface Put put;
-        method Action put(t m);
-            f.enq(m);
+        method Action put(t m) if (r[2] matches tagged Invalid &&& !written);
+            r[2] <= tagged Valid m;
         endmethod 
     endinterface 
 
-    method ActionValue#(Maybe#(t)) get_reconfigure();
-        f.clear();
-        Maybe#(t) r;
-        if (f.notEmpty) begin 
-            r = tagged Valid f.first;
-        end else begin 
-            r = tagged Invalid;
-        end 
-        return r;
+    method ActionValue#(Maybe#(t)) get_reconfigure(Maybe#(t) a);
+        written.send();
+        r[0] <= a;
+        return r[0];
     endmethod
 endmodule
 
