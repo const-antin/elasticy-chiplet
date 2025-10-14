@@ -198,6 +198,7 @@ typedef union tagged {
     Tuple2#(Data, StopToken) Tag_Data;
     Instruction_Ptr Tag_Instruction;
     void Tag_EndToken;
+    void Tag_Unblock;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 
 typedef struct {

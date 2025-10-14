@@ -25,107 +25,101 @@ typedef enum {
 } LoadState deriving(Bits, Eq, FShow);
 
 module mkInputAdapter#(
-    FIFO#(ChannelMessage) frominterconnect,
-    Put#(GlobalPortID) preempt_request,
-    GetS#(ChannelMessage) frompreempt,
-    Put#(ChannelMessage) topreempt,
+    FIFOF#(ChannelMessage) frominterconnect,
+    FIFOF#(GlobalPortID) preempt_request,
+    FIFOF#(ChannelMessage) frompreempt,
+    FIFOF#(ChannelMessage) topreempt,
+    FIFOF#(StreamID) unblock_token_out,
     PortID pid,
     String name
 ) (InputAdapter_IFC);
-
-    Reg#(UInt#(64)) cc <- mkReg(0);
-
     Reg#(StreamID) sid[2] <- mkCReg(2, 0);
     Reg#(MessageCtr) ctr[2] <- mkCReg(2, 0);
+    Wire#(Bool) w <- mkDWire(True);
 
-    rule cc_plus;
-        cc <= cc + 1;
+    let can_deq = (frompreempt.notEmpty &&& frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]) || 
+                (frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]);
+
+    rule loop if (w);
+        if (frompreempt.notEmpty &&& topreempt.notFull) begin 
+            if (frompreempt.first.id.sid != sid[1]) begin 
+                frompreempt.deq;
+                topreempt.enq(frompreempt.first);
+            end else if (frompreempt.first.id.sid == sid[1] &&& frompreempt.first.body matches tagged Tag_Unblock) begin 
+                frompreempt.deq;
+                unblock_token_out.enq(frompreempt.first.id.sid);
+            end 
+        end else if (frominterconnect.notEmpty &&& topreempt.notFull) begin
+            if (frominterconnect.first.id.sid != sid[1]) begin 
+                frominterconnect.deq;
+                topreempt.enq(frominterconnect.first);
+            end else if (frominterconnect.first.id.sid == sid[1] &&& frominterconnect.first.body matches tagged Tag_Unblock) begin 
+                frominterconnect.deq;
+                unblock_token_out.enq(frominterconnect.first.id.sid);
+            end 
+        end
     endrule
 
-    rule loop if (frompreempt.first.id.sid != sid[1]);
-        $display("Looping");
-        topreempt.put(frompreempt.first);
-        frompreempt.deq;
-    endrule 
-
-    rule loop2 if (frominterconnect.first.id.sid != sid[1]); 
-        $display("Looping");
-        topreempt.put(frominterconnect.first);
-        frominterconnect.deq;
-    endrule 
-
-    rule disp_queues;
-        $display("interconnect first: ", fshow(frominterconnect.first));
-        $display(frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]);
-    endrule 
-// 
-    rule disp_queues_2;
-        $display("frompreempt first: ", fshow(frompreempt.first));
-    endrule 
-
-    PulseWire deq1 <- mkPulseWire;
-    PulseWire deq2 <- mkPulseWire;
-
-    rule deq1_ if (frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]);
-        deq1.send();
-    endrule 
-
-    rule deq2_ if (frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]);
-        deq2.send();
-    endrule 
-
     interface Get get;
-        method ActionValue#(ChannelMessage) get if (deq1 || deq2);
-            $display("[CC: %2.2d] Get", cc);
+        method ActionValue#(ChannelMessage) get if (can_deq);
+            w <= False;
             ChannelMessage x = unpack(0); 
-            if (deq1) begin 
-                x = frompreempt.first;
-                frompreempt.deq;
-            end else if (deq2) begin 
+            if (frompreempt.notEmpty) begin 
+                if (frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]) begin
+                    x = frompreempt.first;
+                    frompreempt.deq;
+                end 
+            end else if (frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]) begin 
                 x = frominterconnect.first;
                 frominterconnect.deq;
-            end 
+            end
             ctr[1] <= ctr[1] + 1;
             return x;  
         endmethod
     endinterface
 
     interface GetS getS;
-        method Action deq if (deq1 || deq2);
-            $display("[CC: %2.2d] Dequeue", cc);
-            if (deq1) begin
-                frompreempt.deq;
-            end else if (deq2) begin 
+        method Action deq if (can_deq);
+            w <= False;
+            ChannelMessage x = unpack(0); 
+            if (frompreempt.notEmpty) begin 
+                if (frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]) begin
+                    frompreempt.deq;
+                end 
+            end else if (frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]) begin 
                 frominterconnect.deq;
-            end 
+            end
             ctr[1] <= ctr[1] + 1;
         endmethod
 
-        method ChannelMessage first if (deq1 || deq2);
-            ChannelMessage next = unpack(0); 
-            if (deq1) begin
-                next = frompreempt.first;
-            end else if (deq2) begin 
-                next = frominterconnect.first;
-            end 
-            return next;
+        method ChannelMessage first if (can_deq);
+            ChannelMessage x = unpack(0); 
+            if (frompreempt.notEmpty) begin 
+                if (frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]) begin
+                    x = frompreempt.first;
+                end 
+            end else if (frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]) begin 
+                x = frominterconnect.first;
+            end
+            return x;  
         endmethod
     endinterface
 
     method ActionValue#(MessageCtr) configure(StreamID sid_, MessageCtr ctr_);
-        $display("[CC: %2.2d] Configured input to sid %d and ctr: %d, currently at %d", cc, sid_, ctr_, ctr[0]);
+        $display("Configured input to sid %d and ctr: %d, currently at %d", sid_, ctr_, ctr[0]);
         sid[0] <= sid_;
         ctr[0] <= ctr_;
-        preempt_request.put(GlobalPortID {sid: sid_, pid: pid});
+        preempt_request.enq(GlobalPortID {sid: sid_, pid: pid});
         return ctr[0];
     endmethod
 endmodule
 
 module mkInputAdapterTest (Empty);
-    FIFO#(ChannelMessage) interconnect <- mkFIFO();
-    FIFO#(ChannelMessage) into_preempt <- mkSizedFIFO(10);
-    FIFO#(ChannelMessage) from_preempt <- mkSizedFIFO(10);
-    FIFO#(GlobalPortID) preemptrequest <- mkFIFO();
+    FIFOF#(ChannelMessage) interconnect <- mkFIFOF();
+    FIFOF#(ChannelMessage) into_preempt <- mkSizedFIFOF(10);
+    FIFOF#(ChannelMessage) from_preempt <- mkSizedFIFOF(10);
+    FIFOF#(GlobalPortID) preemptrequest <- mkFIFOF();
+    let unblocked <- mkFIFOF();
 
     Reg#(MessageCtr) t0 <- mkRegU;
     Reg#(MessageCtr) t1 <- mkRegU;
@@ -134,7 +128,7 @@ module mkInputAdapterTest (Empty);
         interconnect.enq(x);
     endaction;
 
-    let input_adapter <- mkInputAdapter(interconnect, toPut(preemptrequest), fifoToGetS(from_preempt), toPut(into_preempt), 0, "adapter");
+    let input_adapter <- mkInputAdapter(interconnect, preemptrequest, from_preempt, into_preempt, unblocked, 0, "adapter");
 
     mkAutoFSM (
         par
