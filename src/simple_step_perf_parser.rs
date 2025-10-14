@@ -456,6 +456,8 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     reassemble.reassemble_rank as usize, 
                     4, 
                     vec![1, 2, 3],
+                    0, 
+                    3
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Streamify(streamify)) => {

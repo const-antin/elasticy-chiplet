@@ -40,6 +40,7 @@ impl ReassembleToTreePass {
         fn build_layer(
             inputs: Vec<ChannelID>,
             start_idx: usize,  // Index in the original input array
+            end_idx: usize,
             depth: usize,      // Depth in the tree (0 = bottom, processing original inputs)
             max_fanout: usize,
             output: ChannelID,
@@ -74,6 +75,8 @@ impl ReassembleToTreePass {
                     tile_size: tile_size.clone(),
                     max_fanin: max_fanout,
                     partition_indices,
+                    idx_lo: start_idx,
+                    idx_hi: end_idx,
                 }) as Box<dyn Node>);
                 *id_ctr += 1;
             } else {
@@ -87,6 +90,7 @@ impl ReassembleToTreePass {
                     build_layer(
                         chunk.to_vec(),
                         chunk_start_idx,
+                        chunk_start_idx + (chunk.len() * stride) - 1,
                         depth,  // Same depth - we're processing the same level
                         max_fanout,
                         intermediate_output,
@@ -103,6 +107,7 @@ impl ReassembleToTreePass {
                 build_layer(
                     intermediate_outputs,
                     start_idx,
+                    end_idx,
                     depth + 1,  // Move up one level in the tree
                     max_fanout,
                     output,
@@ -119,6 +124,7 @@ impl ReassembleToTreePass {
         build_layer(
             node.inputs.clone(),
             0,
+            node.inputs.len() - 1,
             0,  // depth 0 = bottom layer
             max_fanout,
             node.output,

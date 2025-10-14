@@ -406,7 +406,7 @@ mod tests {
         let nodes: Vec<Box<dyn Node>> = vec![
             Box::new(Bufferize::new(cids[0].clone(), cids[2].clone(), 0)),
             Box::new(Bufferize::new(cids[1].clone(), cids[3].clone(), 0)),
-            Box::new(Reassemble::new(vec![cids[2], cids[3]], cids[4], cids[5], 1, 4, vec![1, 2, 3])),
+            Box::new(Reassemble::new(vec![cids[2], cids[3]], cids[4], cids[5], 1, 4, vec![1, 2, 3], 0, 3)),
             Box::new(Streamify::new(cids[5].clone(), cids[6].clone()))
         ];
 
@@ -437,7 +437,7 @@ mod tests {
         let nodes: Vec<Box<dyn Node>> = vec![
             Box::new(Bufferize::new(cids[0].clone(), cids[2].clone(), 0)),
             Box::new(Bufferize::new(cids[1].clone(), cids[3].clone(), 0)),
-            Box::new(Reassemble::new(vec![cids[2], cids[3]], cids[4], cids[5], 1, 4, vec![1, 2, 3])),
+            Box::new(Reassemble::new(vec![cids[2], cids[3]], cids[4], cids[5], 1, 4, vec![1, 2, 3], 0, 3)),
             Box::new(Partition::new(cids[5], cids[8].clone(), vec![cids[6].clone(), cids[7].clone()], 1, 0)),
             Box::new(Streamify::new(cids[6].clone(), cids[9].clone())),
             Box::new(Streamify::new(cids[7].clone(), cids[10].clone()))
