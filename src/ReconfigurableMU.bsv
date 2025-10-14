@@ -33,6 +33,8 @@ typedef 4 TILED_RETILE_STREAMIFY_NUM_OUTPUTS;
 typedef 4 REASSEMBLE_MAX_NUM_INPUTS;
 typedef 4 REASSEMBLE_MAX_NUM_OUTPUTS;
 
+typedef 4 MAX_FANIN;
+
 
 function Action print_debug(UInt#(64) cycle_count, String module_name, StreamID id);
     return action 
@@ -87,6 +89,7 @@ typedef struct {
     UInt#(32) input_idx;
     UInt#(32) sel_idx;
     Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(32))) output_idx;
+    Int#(32) min_sel_idx;
 } PartitionConfig;
 
 typedef struct {
@@ -102,6 +105,9 @@ typedef struct {
     StreamID id;
     UInt#(32) num_inputs;
     UInt#(32) sel_fifo_idx;
+    UInt#(32) idx_lo;
+    UInt#(32) idx_hi;
+    Vector#(MAX_FANIN, Int#(32)) partition_indices;
 } ReassembleConfig;
 
 typedef struct {
@@ -410,7 +416,8 @@ endinterface
 // TODO: Subtract the stop token of the select stream from the partition stream. 
 module mkPartition#(
     Vector#(PARTITION_NUM_INPUTS, GetS#(ChannelMessage)) input_and_sel_fifo, 
-    Vector#(PARTITION_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
+    Vector#(PARTITION_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo, 
+    Int#(32) min_sel_idx
     ) (Partition_IFC);
 
     Reg#(StreamID) id <- mkReg(0);
@@ -463,7 +470,7 @@ module mkPartition#(
 
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin    
             let selector_idx = findElem(tagged Valid i, output_idx);
-            if (selector_idx matches tagged Valid .v &&& tpl_1(selected).Tag_Selector[v] == 1) begin 
+            if (selector_idx matches tagged Valid .v &&& tpl_1(selected).Tag_Selector[v + min_sel_idx] == 1) begin 
                 let st_floored = tpl_2(selected) <= 2 ? 0 : tpl_2(selected) - 2;
                 enq(output_fifo[i], tagged Tag_Data tuple2(tpl_1(current), tpl_2(current) - st_floored), "mkPartition", id, cc, i, 
                     input_fifo.first.id // TODO: Change this
@@ -476,7 +483,7 @@ module mkPartition#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Partition .x) begin 
-            id <= x.id; input_idx <= x.input_idx; sel_idx <= x.sel_idx; output_idx <= x.output_idx; allocated <= True;
+            id <= x.id; input_idx <= x.input_idx; sel_idx <= x.sel_idx; output_idx <= x.output_idx; allocated <= True; min_sel_idx <= x.min_sel_idx;
         end else begin 
             allocated <= False;
         end 
@@ -556,7 +563,10 @@ endinterface
 
 module mkReassemble#(
     Vector#(REASSEMBLE_MAX_NUM_INPUTS, GetS#(ChannelMessage)) input_and_sel_fifos, 
-    Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
+    Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo,
+    Int#(32) idx_lo,
+    Int#(32) idx_hi,
+    Vector#(MAX_FANIN, Int#(32)) partition_indices,
     ) (Reassemble_IFC);
     
     Reg#(Bool) allocated <- mkReg(False);
@@ -590,9 +600,8 @@ module mkReassemble#(
             input_and_sel_fifos[i].deq;
         endrule
 
-    rule get_selector if (sel_fifo.first.body matches tagged Tag_Data .selected &&& this_selector == 0  && allocated);
+    rule get_selector if (sel_fifo.first.body matches tagged Tag_Data .selected &&& this_selector == 0 && allocated);
         print_debug(cc, "mkReassemble get_selector", id);
-
 
         this_selector <= tpl_1(selected).Tag_Selector;
         sel_fifo.deq;
@@ -610,14 +619,30 @@ module mkReassemble#(
 
     rule do_reassemble if (allocated);
         print_debug(cc, "mkReassemble do_reassemble", id);
-        let this_selector_updated = this_selector;
-        this_selector_updated[first_to_dequeue] = 0; // Clear the selector for the dequeued input
-        this_selector <= this_selector_updated;
 
-        enq(output_fifo[output_idx], input_fifos[first_to_dequeue].first.body, "mkReassemble", id, cc, 0, 
-            input_fifos[first_to_dequeue].first.id // TODO: Change this
-        );
-        input_fifos[first_to_dequeue].deq;
+        let sel_val = this_selector; // or extract from the selector message as needed
+
+        if (sel_val >= idx_lo && sel_val <= idx_hi) begin
+            let local_idx = 0;
+            for (Integer i = 0; i < valueOf(MAX_FANIN); i = i + 1) begin
+                if (sel_val < partition_indices[i]) begin
+                    local_idx = i;
+                    break;
+                end
+                // If we reach the end, use the last index
+                if (i == valueOf(MAX_FANIN) - 1) begin
+                    local_idx = i;
+                end
+            end
+
+            if (input_fifos[local_idx].notEmpty) begin
+                enq(output_fifo[output_idx], input_fifos[local_idx].first.body, "mkReassemble", id, cc, 0, 
+                    input_fifos[local_idx].first.id // TODO: Change this
+                );
+                input_fifos[local_idx].deq;
+            end
+        end
+        this_selector[first_to_dequeue] <= 0; // Clear the selector for the dequeued input
     endrule
 
     rule do_end if (sel_fifo.first.body matches tagged Tag_EndToken &&& this_selector == 0 &&& allocated);
@@ -629,13 +654,13 @@ module mkReassemble#(
             end 
         end
         enq(output_fifo[output_idx], tagged Tag_EndToken, "mkReassemble", id, cc, 0, 
-            input_fifos[first_to_dequeue].first.id // TODO: Change this
+            input_fifos[sel_val % MAX_FANIN].first.id // TODO: Change this
         );
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Reassemble .x) begin 
-            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; sel_fifo_idx <= x.sel_fifo_idx; allocated <= True;
+            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; sel_fifo_idx <= x.sel_fifo_idx; allocated <= True; idx_lo <= x.idx_lo; idx_hi <= x.idx_hi; partition_indices <= x.partition_indices;
         end else begin 
             allocated <= False;
         end 
