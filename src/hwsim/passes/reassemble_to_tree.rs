@@ -32,63 +32,111 @@ impl ReassembleToTreePass {
         let sel = node.sel;
         let rank = node.in_stream_rank;
 
-        let mut intermediate_outputs = Vec::new();
-        let mut reassemble_selectors = Vec::new();
+        // Collect all selector wires for the broadcast at the end
+        let mut selector_wires = Vec::new();
 
-        // split inputs into groups of at most max_fanout
-        for chunk in node.inputs.chunks(max_fanout) {
-            let intermediate_output = ChannelID::new();
-            let intermediate_sel = ChannelID::new();
-            intermediate_outputs.push(intermediate_output);
-            reassemble_selectors.push(intermediate_sel);
-            nodes_vec.push(Box::new(Reassemble {
-                inputs: chunk.to_vec(),
-                sel: intermediate_sel,
-                output: intermediate_output,
-                in_stream_rank: rank,
-                id: id_ctr,
-                tile_size: tile_size.clone(),
-            }) as Box<dyn Node>);
-            id_ctr += 1;
-        }
+        // Helper to recursively build the tree
+        // depth: 0 = bottom layer (processing original inputs), increases going up
+        fn build_layer(
+            inputs: Vec<ChannelID>,
+            start_idx: usize,  // Index in the original input array
+            depth: usize,      // Depth in the tree (0 = bottom, processing original inputs)
+            max_fanout: usize,
+            output: ChannelID,
+            rank: usize,
+            id_ctr: &mut usize,
+            tile_size: Option<[usize; 2]>,
+            nodes_vec: &mut Vec<Box<dyn Node>>,
+            selector_wires: &mut Vec<ChannelID>,
+        ) {
+            let this_sel = ChannelID::new();
+            selector_wires.push(this_sel);
 
-        // broadcast original selector to all new reassembles
-        if reassemble_selectors.len() > 1 {
-            nodes_vec.push(Box::new(Broadcast {
-                input: sel,
-                outputs: reassemble_selectors.clone(),
-                id: id_ctr,
-                tile_size: tile_size.clone(),
-            }) as Box<dyn Node>);
-            id_ctr += 1;
-        }
+            // Stride: how many original elements each input represents
+            // At depth 0: each input is 1 original element
+            // At depth 1: each input represents max_fanout original elements
+            // At depth 2: each input represents max_fanout^2 original elements
+            let stride = max_fanout.pow(depth as u32);
 
-        // Collect outputs using a tree of reassembles
-        let mut current_outputs = intermediate_outputs;
-        while current_outputs.len() > 1 {
-            let mut next_outputs = Vec::new();
-            let mut next_selectors = Vec::new();
-            for chunk in current_outputs.chunks(max_fanout) {
-                let next_output = if current_outputs.len() <= max_fanout {
-                    node.output // Final output should match the original node's output
-                } else {
-                    ChannelID::new()
-                };
-                let next_sel = ChannelID::new();
-                next_outputs.push(next_output);
-                next_selectors.push(next_sel);
+            if inputs.len() <= max_fanout {
+                // Base case: create a single reassemble node
+                // Partition indices: where each subsequent input starts in the original array
+                let partition_indices: Vec<usize> = (1..inputs.len())
+                    .map(|i| start_idx + i * stride)
+                    .collect();
+                
                 nodes_vec.push(Box::new(Reassemble {
-                    inputs: chunk.to_vec(),
-                    sel: next_sel,
-                    output: next_output,
+                    inputs,
+                    sel: this_sel,
+                    output,
                     in_stream_rank: rank,
-                    id: id_ctr,
+                    id: *id_ctr,
                     tile_size: tile_size.clone(),
+                    max_fanin: max_fanout,
+                    partition_indices,
                 }) as Box<dyn Node>);
-                id_ctr += 1;
+                *id_ctr += 1;
+            } else {
+                // Recursive case: split inputs into chunks, process each chunk
+                let mut intermediate_outputs = Vec::new();
+                
+                for (i, chunk) in inputs.chunks(max_fanout).enumerate() {
+                    let intermediate_output = ChannelID::new();
+                    let chunk_start_idx = start_idx + i * max_fanout * stride;
+                    
+                    build_layer(
+                        chunk.to_vec(),
+                        chunk_start_idx,
+                        depth,  // Same depth - we're processing the same level
+                        max_fanout,
+                        intermediate_output,
+                        rank,
+                        id_ctr,
+                        tile_size.clone(),
+                        nodes_vec,
+                        selector_wires,
+                    );
+                    intermediate_outputs.push(intermediate_output);
+                }
+                
+                // Now combine the intermediate outputs at the next level up
+                build_layer(
+                    intermediate_outputs,
+                    start_idx,
+                    depth + 1,  // Move up one level in the tree
+                    max_fanout,
+                    output,
+                    rank,
+                    id_ctr,
+                    tile_size,
+                    nodes_vec,
+                    selector_wires,
+                );
             }
-            current_outputs = next_outputs;
         }
+
+        // Start building from depth 0 (bottom of tree, processing original inputs)
+        build_layer(
+            node.inputs.clone(),
+            0,
+            0,  // depth 0 = bottom layer
+            max_fanout,
+            node.output,
+            rank,
+            &mut id_ctr,
+            tile_size,
+            &mut nodes_vec,
+            &mut selector_wires,
+        );
+
+        // Add a single broadcast for the selector at the end
+        nodes_vec.push(Box::new(Broadcast {
+            input: sel,
+            outputs: selector_wires,
+            id: id_ctr,
+            tile_size,
+        }) as Box<dyn Node>);
+
         nodes_vec
     }
 }

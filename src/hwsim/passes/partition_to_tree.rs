@@ -37,7 +37,7 @@ impl PartitionToTreePass {
         // split outputs into groups of at most max_fanout
         let mut partition_inputs = Vec::new();
         let mut partition_selectors = Vec::new();
-        for chunk in outputs.chunks(max_fanout) {
+        for (i, chunk) in outputs.chunks(max_fanout).enumerate() {
             let intermediate_input = ChannelID::new();
             let intermediate_sel = ChannelID::new();
             partition_inputs.push(intermediate_input);
@@ -49,6 +49,7 @@ impl PartitionToTreePass {
                 rank,
                 id: id_ctr,
                 tile_size: tile_size.clone(),
+                min_sel_idx: i * max_fanout,
             }) as Box<dyn Node>);
             id_ctr += 1;
         }

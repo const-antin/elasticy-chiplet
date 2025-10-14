@@ -431,7 +431,8 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     input_channel,
                     sel_channel,
                     output_channels,
-                    partition.partition_rank as usize
+                    partition.partition_rank as usize,
+                    0 // min_sel_idx set to 0 for now
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::FlatReassemble(reassemble)) => {
@@ -452,7 +453,9 @@ pub fn parse_to_nodes_graph(program_graph: &ProgramGraph) -> Vec<Box<dyn crate::
                     input_channels,
                     select_channel,
                     output_channel,
-                    reassemble.reassemble_rank as usize
+                    reassemble.reassemble_rank as usize, 
+                    4, 
+                    vec![1, 2, 3],
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Streamify(streamify)) => {
@@ -744,7 +747,7 @@ mod test {
         }
 
         // Remove high fan-out partitions
-        let max_fan = 4; // can't be this big if I want to only have 4 connections in and out of a packed group -> would need 5 (selector wire)
+        let max_fan = 3; // can't be this big if I want to only have 4 connections in and out of a packed group -> would need 5 (selector wire)
         nodes = PartitionToTreePass::run(nodes, max_fan);
         // Remove high fan-in reassembles
         nodes = ReassembleToTreePass::run(nodes, max_fan);
