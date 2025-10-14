@@ -39,9 +39,6 @@ typedef enum {
 
 // Interface for routing node
 interface RoutingNode_IFC;
-    // Connections to PCUs (vector of interfaces)
-    interface Vector#(NUM_COMPUTE_TYPES, Put#(ChannelMessageWithID)) xcu_inputs;  // From PCUs
-    interface Vector#(NUM_COMPUTE_TYPES, Get#(ChannelMessageWithID)) xcu_outputs; // To PCUs
 endinterface
 
 module mkRoutingNode#(
@@ -55,13 +52,12 @@ module mkRoutingNode#(
     FIFOF#(RoutingPacket) south_out,  // Shared with southern neighbor  
     FIFOF#(RoutingPacket) east_out,   // Shared with eastern neighbor
     FIFOF#(RoutingPacket) west_out,    // Shared with western neighbor
+    Vector#(NUM_COMPUTE_TYPES, FIFOF#(ChannelMessage)) xcu_in,
+    Vector#(NUM_COMPUTE_TYPES, FIFOF#(ChannelMessage)) xcu_out,
     Put#(StreamID) lookup_requests,
     GetS#(Tuple3#(StreamID, Coords, ComputeType)) lookup_responses,
     Get#(StreamID) invalidate_target
 ) (RoutingNode_IFC);
-    // Local FIFOs for PMU and PCUs
-    Vector#(NUM_COMPUTE_TYPES, FIFOF#(ChannelMessage)) xcu_in <- replicateM(mkGFIFOF(True, True));   // To PCUs
-    Vector#(NUM_COMPUTE_TYPES, FIFOF#(ChannelMessage)) xcu_out <- replicateM(mkGFIFOF(True, True));  // From PCUs
     
     // Local target table (maps PCU index to target coordinates)
     Vector#(NUM_COMPUTE_TYPES, Reg#(InternalTableState)) store_targets <- replicateM(mkReg(tagged Tag_Invalid)); // previous from each direction, PMU, PCU0, PCU1, PCU2
@@ -254,6 +250,10 @@ module mkRoutingMesh (RoutingMesh_IFC);
     // East-to-West channels: NUM_PMUS x (NUM_PMUS+1) FIFOs
     Vector#(NUM_PMUS, Vector#(TAdd#(NUM_PMUS, 1), FIFOF#(RoutingPacket))) ew_channels <- replicateM(replicateM(mkGFIFOF(True, True)));
 
+    // Compute nodes
+    Vector#(NUM_PMUS, Vector#(TAdd#(NUM_PMUS, 1), Vector#(NUM_COMPUTE_TYPES, FIFOF#(ChannelMessage)))) xcu_in <- replicateM(replicateM(replicateM(mkGFIFOF(True, True))));
+    Vector#(NUM_PMUS, Vector#(TAdd#(NUM_PMUS, 1), Vector#(NUM_COMPUTE_TYPES, FIFOF#(ChannelMessage)))) xcu_out <- replicateM(replicateM(replicateM(mkGFIFOF(True, True))));
+
     // Create routing nodes with properly wired shared FIFOs
     Vector#(NUM_PMUS, Vector#(NUM_PMUS, RoutingNode_IFC)) routing_nodes = newVector;
 
@@ -281,6 +281,8 @@ module mkRoutingMesh (RoutingMesh_IFC);
                 ns_channels[y+1][x],     // south_out (to southern neighbor)
                 we_channels[y][x+1],     // east_out (to eastern neighbor)
                 ew_channels[y][x],       // west_out (to western neighbor)
+                xcu_in[y][x],
+                xcu_out[y][x],
                 toPut(lookup_requests),
                 fifoToGetS(lookup_responses),
                 toGet(invalidate_target)
