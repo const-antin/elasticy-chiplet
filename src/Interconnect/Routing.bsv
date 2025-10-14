@@ -122,19 +122,6 @@ module mkRoutingNode#(
         return r;
     endfunction 
     
-    // Main routing rule - handles packets from all mesh inputs
-    rule route_packets;
-        if (north_in.notEmpty) begin
-            process_input_direction(north_in.first, north_in.deq);
-        end else if (south_in.notEmpty) begin
-            process_input_direction(south_in.first, south_in.deq);
-        end else if (east_in.notEmpty) begin
-            process_input_direction(east_in.first, east_in.deq);
-        end else if (west_in.notEmpty) begin
-            process_input_direction(west_in.first, west_in.deq);
-        end
-    endrule
-    
     function Action enqueue_if_router(Maybe#(RoutingPacket) x, FIFOF#(RoutingPacket) y);
         return action 
             if (x matches tagged Valid .v) begin 
@@ -157,6 +144,28 @@ module mkRoutingNode#(
         Bool dequeued_response = False;
 
         Vector#(TAdd#(4, NUM_COMPUTE_TYPES), Maybe#(RoutingPacket)) to_enq = replicate(tagged Invalid);
+
+        if (north_in.notEmpty) begin
+            if (get_enq_idx(north_in.first) matches tagged Valid .idx &&& to_enq[idx] matches tagged Invalid) begin 
+                to_enq[idx] = tagged Valid north_in.first;
+                north_in.deq;
+            end 
+        end else if (south_in.notEmpty) begin
+            if (get_enq_idx(south_in.first) matches tagged Valid .idx &&& to_enq[idx] matches tagged Invalid) begin 
+                to_enq[idx] = tagged Valid south_in.first;
+                south_in.deq;
+            end 
+        end else if (east_in.notEmpty) begin
+            if (get_enq_idx(east_in.first) matches tagged Valid .idx &&& to_enq[idx] matches tagged Invalid) begin 
+                to_enq[idx] = tagged Valid east_in.first;
+                east_in.deq;
+            end 
+        end else if (west_in.notEmpty) begin
+            if (get_enq_idx(west_in.first) matches tagged Valid .idx &&& to_enq[idx] matches tagged Invalid) begin 
+                to_enq[idx] = tagged Valid west_in.first;
+                west_in.deq;
+            end 
+        end
 
         for (Integer i = 0; i < valueOf(NUM_COMPUTE_TYPES); i = i + 1) begin 
             if (xcu_out[i].notEmpty) begin 
