@@ -315,6 +315,29 @@ class Exp(MapFn):
             raise TypeError("Input to Exp must be of type Tile.")
 
 
+class MaskRow(MapFn):
+    """
+    A function that applies a mask to the input tile.
+
+    func signature: int -> Tile
+    """
+
+    tile: Tile
+
+    def __init__(self, tile: Tile):
+        super().__init__()
+        self.tile = tile
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 1:
+            raise ValueError("MaskRow requires exactly one input type.")
+
+        if isinstance(self.tile, Tile):
+            return Tile(tile_dtype=self.tile.tile_dtype, shape=(self.tile.shape[0], 1))
+        else:
+            raise TypeError("Input to MaskRow must be of type Tile | DynTile.")
+
+
 class SetOffset(MapFn):
     """
     A function that sets the offset of a specific tile.
