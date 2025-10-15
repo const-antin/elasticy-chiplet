@@ -138,7 +138,7 @@ def test_b64_static_coarse():
             seq_len=seq_len_tiled,
             offset=offset,
             compute_bw=compute_bw,
-            mock_bf16=True,
+            mock_bf16=False,
             simulate_rust=simulate_mode,  # "full", "timing", "serialize", None
             check_gold=False,
             save_graph=True,

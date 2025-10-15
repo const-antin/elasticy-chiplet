@@ -130,11 +130,11 @@ def build_flashattn_graph(
 
     # input shape:  [DynB] (tile: [1,1])
     # output shape: [DynB] (tile: [tileN,1])
-    partition_key.stream_idx(0).shape = offset_metadata.stream_list[0].shape
+    partition_key.stream_list[0].shape = offset_metadata.stream_list[0].shape
     gen_mask = UnaryMap(
         graph=step_graph,
         input=(offset_metadata, next(offset_counter)),
-        fn=map_fn.MaskRow(partition_key.stream_idx(0).stream_dtype),
+        fn=map_fn.MaskRow(partition_key.stream_list[0].stream_dtype),
         write_back_mu=False,
         compute_bw=0,
     )
