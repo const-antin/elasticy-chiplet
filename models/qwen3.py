@@ -80,6 +80,12 @@ class Qwen3MoeSparseMoeBlockOriginal(nn.Module):
 
 
 class Qwen3MoeSparseMoeBlockStaticLoop(nn.Module):
+    """
+    The num_experts and top_k are reduced to make the graph for comprehensible.
+    Originally it's 128 and 8 respectively.
+    Use this version for testing and development. Once we are stable, we will use the original values.
+    """
+
     def __init__(self, config):
         super().__init__()
         self.num_experts = 8  # config.num_experts
@@ -148,6 +154,12 @@ class Qwen3MoeSparseMoeBlockStaticLoop(nn.Module):
 
 
 class Qwen3MoeSparseMoeBlockCustomOp(nn.Module):
+    """
+    The num_experts and top_k are reduced to make the graph for comprehensible.
+    Originally it's 128 and 8 respectively.
+    Use this version for debugging and development. Once we are stable, we will use the original values.
+    """
+
     def __init__(self, config):
         super().__init__()
         self.num_experts = 8  # config.num_experts
