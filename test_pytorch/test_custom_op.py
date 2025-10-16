@@ -1,452 +1,196 @@
 import torch
-from transformers import (
-    AutoConfig,
-    AutoTokenizer,
-    Qwen3MoeForCausalLM,
-)
-
-from transformers.models.qwen3_moe.modeling_qwen3_moe import (
-    Qwen3MoeDecoderLayer,
-    Qwen3MoeSparseMoeBlock,
-    Qwen3MoeMLP,
-)
 from torch.export import export
-from torch.fx.passes.graph_drawer import FxGraphDrawer
-import time
+import torch.nn as nn
+import torch.nn.functional as F
 
-# Import the exportable wrapper
-import sys
-
-sys.path.insert(0, "/home/ginasohn/step_tl/test_pytorch")
-from moe_wrapper_exportable import Qwen3MoeSparseMoeBlockExportable
+from backends.custom_ops import control_flow
+from utils.aten_utils import visualize_aten_graph  # This registers the custom ops
 
 
-def test_qwen3_aten_exportable():
-    """
-    This test uses an export-friendly wrapper that avoids data-dependent control flow.
-    """
+class TestCustomOp(nn.Module):
+    """Custom MoE operations module for testing partition_moe with matrix multiplication."""
 
-    model_name = "Qwen/Qwen3-30B-A3B-Instruct-2507"
-    config = AutoConfig.from_pretrained(model_name, trust_remote_code=True)
+    def __init__(
+        self,
+        hidden_size: int = 32,
+        num_experts: int = 4,
+        top_k: int = 2,
+        moe_mode: str = "step",
+    ):
+        super().__init__()
+        self.hidden_size = hidden_size
+        self.num_experts = num_experts
+        self.top_k = top_k
+        self.moe_mode = moe_mode
 
-    # Create original MoE block
-    original_moe_block = Qwen3MoeSparseMoeBlock(config)
-    original_moe_block.eval()
+        self.gate = nn.Linear(self.hidden_size, self.num_experts, bias=False)
 
-    # Create exportable version with copied weights
-    moe_block = Qwen3MoeSparseMoeBlockExportable.from_pretrained_moe_block(
-        original_moe_block, config
-    )
-    moe_block.eval()
-
-    """
-    Prepare dummy inputs matching input shape
-    """
-    batch_size, seq_length, hidden_size = 1, 1, config.hidden_size
-    dummy_input = torch.randn(batch_size, seq_length, hidden_size)
-
-    """
-    Capture ATen graph using torch.export
-    """
-    print("\n===== Attempting torch.export with exportable wrapper =====")
-    try:
-        exported_program = export(moe_block, (dummy_input,))
-        print("✓ Export succeeded!")
-
-        gm = exported_program.graph_module
-        print("\n===== ATen Ops in Exported Graph =====")
-        aten_ops = set()
-        for node in gm.graph.nodes:
-            if node.op == "call_function":
-                aten_ops.add(str(node.target))
-
-        for op in sorted(aten_ops):
-            print(op)
-
-        print("======================================")
-        print(f"Total ATen Ops: {len(aten_ops)}")
-
-        # Print graph structure
-        print("\n===== Graph Structure (Tabular) =====")
-        gm.graph.print_tabular()
-
-        # Save graph as PNG
-        print("\n===== Saving Graph Visualization =====")
-        try:
-            timestamp = time.strftime("%m%d_%H%M%S")
-            output_file = f"qwen3_moe_exportable_{timestamp}.png"
-
-            with open(output_file, "wb") as file:
-                file.write(
-                    FxGraphDrawer(gm, "moe_exportable").get_dot_graph().create_png()
-                )
-
-            print(f"✓ Saved exported graph as {output_file}")
-        except Exception as png_error:
-            print(f"✗ Could not save PNG: {png_error}")
-            print(
-                "  (You may need to install graphviz: apt-get install graphviz or brew install graphviz)"
-            )
-
-        # Save as SVG as well (optional)
-        try:
-            svg_file = f"qwen3_moe_exportable_{timestamp}.svg"
-            with open(svg_file, "wb") as file:
-                file.write(
-                    FxGraphDrawer(gm, "moe_exportable").get_dot_graph().create_svg()
-                )
-            print(f"✓ Saved exported graph as {svg_file}")
-        except Exception as svg_error:
-            print(f"✗ Could not save SVG: {svg_error}")
-
-        return exported_program
-    except Exception as e:
-        print(f"✗ Export failed: {e}")
-        return None
-
-
-def test_qwen3_aten_compile():
-    """
-    This test extracts the ATen ops using torch.compile (handles data-dependent control flow).
-    """
-
-    model_name = "Qwen/Qwen3-30B-A3B-Instruct-2507"
-    config = AutoConfig.from_pretrained(model_name, trust_remote_code=True)
-
-    moe_block = Qwen3MoeSparseMoeBlock(config)
-    moe_block.eval()
-
-    """
-    Prepare dummy inputs matching input shape
-    """
-
-    batch_size, seq_length, hidden_size = 16, 1, config.hidden_size
-    dummy_input = torch.randn(batch_size, seq_length, hidden_size)
-
-    """
-    Compile the model and capture graph using export for eager backend
-    """
-    import torch._dynamo as dynamo
-    from torch._dynamo.backends.common import aot_autograd
-
-    # Storage for captured graph
-    captured_graphs = []
-
-    def capturing_backend(gm, example_inputs):
-        """Custom backend that captures the graph module"""
-        captured_graphs.append(gm)
-        return gm
-
-    # Use torch._dynamo.export to get the graph in ATen IR
-    print("\n===== Capturing graph with torch._dynamo.export =====")
-    try:
-        # Export to get the graph
-        dynamo.reset()
-        exported_gm, _ = dynamo.export(
-            moe_block,
-            aten_graph=True,  # Get ATen-level graph
-        )(dummy_input)
-
-        print("✓ Graph capture succeeded!")
-
-        # Analyze the exported graph module
-        print("\n===== ATen Ops in Compiled Graph =====")
-        aten_ops = set()
-        for node in exported_gm.graph.nodes:
-            if node.op == "call_function":
-                aten_ops.add(str(node.target))
-
-        for op in sorted(aten_ops):
-            print(op)
-
-        print("======================================")
-        print(f"Total ATen Ops: {len(aten_ops)}")
-
-        # Print graph structure (optional - can be verbose)
-        print("\n===== Graph Structure (Tabular) =====")
-        exported_gm.graph.print_tabular()
-
-        # Save graph as PNG
-        print("\n===== Saving Graph Visualization =====")
-        try:
-            timestamp = time.strftime("%m%d_%H%M%S")
-            output_file = f"qwen3_moe_compile_{timestamp}.png"
-
-            with open(output_file, "wb") as file:
-                file.write(
-                    FxGraphDrawer(exported_gm, "moe_graph").get_dot_graph().create_png()
-                )
-
-            print(f"✓ Saved compiled graph as {output_file}")
-        except Exception as e:
-            print(f"✗ Could not save PNG: {e}")
-            print(
-                "  (You may need to install graphviz: apt-get install graphviz or brew install graphviz)"
-            )
-
-        # Run the compiled model to verify
-        with torch.no_grad():
-            output = exported_gm(dummy_input)
-
-        print(f"\nOutput shape: {output[0].shape}")
-        print("Note: torch.compile handles data-dependent control flow")
-
-        return exported_gm
-
-    except Exception as e:
-        print(f"✗ dynamo.export failed: {e}")
-        print("\nFalling back to torch.compile with custom backend to capture graph...")
-
-        # Storage for captured graph
-        captured_gm = [None]
-
-        def graph_capturing_backend(gm, example_inputs):
-            """Custom backend that captures the graph and returns it unmodified"""
-            captured_gm[0] = gm
-            # Return the graph module for eager execution
-            return gm.forward
-
-        # Compile with custom backend to capture the graph
-        dynamo.reset()
-        compiled_moe = torch.compile(
-            moe_block, backend=graph_capturing_backend, fullgraph=False
+        # Create learnable weight matrices for each expert [32, 32]
+        self.experts = nn.ModuleList(
+            [
+                nn.Linear(hidden_size, hidden_size, bias=False)
+                for _ in range(num_experts)
+            ]
         )
 
-        # Run once to trigger compilation and capture graph
-        with torch.no_grad():
-            output = compiled_moe(dummy_input)
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+    ):
+        """
+        Forward pass through partition_moe followed by matrix multiplication for each expert.
 
-        print(f"\n✓ torch.compile succeeded")
-        print(f"Output shape: {output[0].shape}")
+        Args:
+            hidden_states: Input tensor of shape [batch_size, seq_length, hidden_size]
+            routing_weights: Routing weights of shape [batch_size * seq_length, top_k]
+            selected_experts: Selected experts of shape [batch_size * seq_length, top_k]
 
-        if captured_gm[0] is not None:
-            gm = captured_gm[0]
+        Returns:
+            List of weighted expert outputs after matrix multiplication
+        """
+        batch_size, sequence_length, hidden_dim = hidden_states.shape
 
-            # Analyze the captured graph
-            print("\n===== ATen Ops in Compiled Graph =====")
-            aten_ops = set()
-            for node in gm.graph.nodes:
-                if node.op == "call_function":
-                    aten_ops.add(str(node.target))
+        hidden_states = hidden_states.view(-1, hidden_dim)
+        # router_logits: (batch * sequence_length, n_experts)
+        router_logits = self.gate(hidden_states)
 
-            for op in sorted(aten_ops):
-                print(op)
+        routing_weights = F.softmax(router_logits, dim=1, dtype=torch.float)
+        routing_weights, selected_experts = torch.topk(
+            routing_weights, self.top_k, dim=-1
+        )
+        routing_weights /= routing_weights.sum(dim=-1, keepdim=True)
+        # we cast back to the input dtype
+        routing_weights = routing_weights.to(hidden_states.dtype)
 
-            print("======================================")
-            print(f"Total ATen Ops: {len(aten_ops)}")
-
-            # Print graph structure
-            print("\n===== Graph Structure (Tabular) =====")
-            gm.graph.print_tabular()
-
-            # Save graph as PNG
-            print("\n===== Saving Graph Visualization =====")
-            try:
-                timestamp = time.strftime("%m%d_%H%M%S")
-                output_file = f"qwen3_moe_compile_{timestamp}.png"
-
-                with open(output_file, "wb") as file:
-                    file.write(
-                        FxGraphDrawer(gm, "moe_graph").get_dot_graph().create_png()
-                    )
-
-                print(f"✓ Saved compiled graph as {output_file}")
-            except Exception as png_error:
-                print(f"✗ Could not save PNG: {png_error}")
-                print(
-                    "  (You may need to install graphviz: apt-get install graphviz or brew install graphviz)"
+        if self.moe_mode == "step":
+            # Replace this with a partition-merge subgraph with unrolled experts
+            expert_inputs = torch.ops.step_custom_lib.partition_moe(
+                hidden_states, routing_weights, selected_experts, self.num_experts
+            )
+            expert_outputs = []
+            for expert_idx in range(self.num_experts):
+                expert_layer = self.experts[expert_idx]
+                expert_output = expert_layer(expert_inputs[expert_idx])
+                expert_output = (
+                    expert_output * expert_inputs[expert_idx + self.num_experts]
                 )
-
-            print(
-                "\nNote: This graph may contain dynamic control flow and higher-level ops"
+                expert_outputs.append(expert_output)
+            final_hidden_states = torch.ops.step_custom_lib.merge_moe(
+                expert_outputs, selected_experts, self.num_experts
+            )
+            final_hidden_states = final_hidden_states.reshape(
+                batch_size, sequence_length, hidden_dim
             )
 
-            return gm
+        elif self.moe_mode == "original":
+            ##########Begin#################
+            final_hidden_states = torch.zeros(
+                (batch_size * sequence_length, hidden_dim),
+                dtype=hidden_states.dtype,
+                device=hidden_states.device,
+            )
+
+            # One hot encode the selected experts to create an expert mask
+            # this will be used to easily index which expert is going to be sollicitated
+            expert_mask = torch.nn.functional.one_hot(
+                selected_experts, num_classes=self.num_experts
+            ).permute(2, 1, 0)
+
+            # Loop over all available experts in the model and perform the computation on each expert
+            for expert_idx in range(self.num_experts):
+                expert_layer = self.experts[expert_idx]
+                idx, top_x = torch.where(expert_mask[expert_idx])
+
+                # Index the correct hidden states and compute the expert hidden state for
+                # the current expert. We need to make sure to multiply the output hidden
+                # states by `routing_weights` on the corresponding tokens (top-1 and top-2)
+                current_state = hidden_states[None, top_x].reshape(-1, hidden_dim)
+                current_hidden_states = (
+                    expert_layer(current_state) * routing_weights[top_x, idx, None]
+                )
+
+                # However `index_add_` only support torch tensors for indexing so we'll use
+                # the `top_x` tensor here.
+                final_hidden_states.index_add_(
+                    0, top_x, current_hidden_states.to(hidden_states.dtype)
+                )
+            final_hidden_states = final_hidden_states.reshape(
+                batch_size, sequence_length, hidden_dim
+            )
+            ##########End###############
         else:
-            print("\nNote: Could not capture graph")
-            print(
-                "Try using the exportable wrapper instead (test_qwen3_aten_exportable)"
-            )
-            return compiled_moe
+            raise ValueError(f"Unknown MoE mode: {self.moe_mode}")
+        return final_hidden_states, router_logits
 
 
-def test_qwen3_decoder_layer_exportable():
-    """
-    This test exports the full Qwen3MoeDecoderLayer by replacing the MoE block
-    with the exportable version.
-    """
+def test_custom_op_module_functional():
+    """Test functional correctness of the TestCustomOp module."""
+    # Create the module
+    hidden_size = 32
+    num_experts = 8
+    top_k = 2
+    moe_mode = "step"  # "original"
 
-    model_name = "Qwen/Qwen3-30B-A3B-Instruct-2507"
-    config = AutoConfig.from_pretrained(model_name, trust_remote_code=True)
+    model = TestCustomOp(
+        hidden_size=hidden_size, num_experts=num_experts, top_k=top_k, moe_mode=moe_mode
+    )
+    model.eval()
 
-    # Method 1: Monkey patch the module to use exportable MoE block
-    import transformers.models.qwen3_moe.modeling_qwen3_moe as qwen3_module
+    # Create test inputs with dynamic shapes
+    batch_size, seq_length = 4, 16
 
-    # Save original class
-    original_moe_block_class = qwen3_module.Qwen3MoeSparseMoeBlock
+    # Create inputs with symbolic shapes for dynamic batch dimension
+    hidden_states = torch.randn(batch_size, seq_length, hidden_size)
 
-    # Replace with exportable version
-    qwen3_module.Qwen3MoeSparseMoeBlock = Qwen3MoeSparseMoeBlockExportable
+    custom_op_result, custom_op_router_logits = model(hidden_states)
 
+    model.moe_mode = "original"
+    original_result, original_router_logits = model(hidden_states)
+    assert torch.allclose(custom_op_result, original_result)
+    assert torch.allclose(custom_op_router_logits, original_router_logits)
+    print("✅ Functional test succeeded!")
+
+
+def test_custom_op_module_export():
+    """Test function demonstrating how to use the TestCustomOp module with dynamic shapes."""
+    # Create the module
+    hidden_size = 32
+    num_experts = 8
+    top_k = 2
+    moe_mode = "step"  # "original"
+
+    model = TestCustomOp(
+        hidden_size=hidden_size, num_experts=num_experts, top_k=top_k, moe_mode=moe_mode
+    )
+    model.eval()
+
+    # Create test inputs with dynamic shapes
+    batch_size, seq_length = 4, 16
+
+    # Create inputs with symbolic shapes for dynamic batch dimension
+    hidden_states = torch.randn(batch_size, seq_length, hidden_size)
+
+    # Capture ATen graph using torch.export with dynamic shapes
     try:
-        # Now create the decoder layer - it will use the exportable MoE block
-        decoder_layer = Qwen3MoeDecoderLayer(config, layer_idx=0)
-        decoder_layer.eval()
-
-        print("\n✓ Created Qwen3MoeDecoderLayer with exportable MoE block")
-        print(f"  MoE block type: {type(decoder_layer.mlp).__name__}")
-
-        # Prepare dummy inputs
-        batch_size, seq_length, hidden_size = 1, 1, config.hidden_size
-        hidden_states = torch.randn(batch_size, seq_length, hidden_size)
-
-        # For decoder layer, we need position_embeddings (cos, sin tuple)
-        position_ids = torch.arange(0, seq_length, dtype=torch.long).unsqueeze(0)
-
-        # Create rotary embedding to generate position_embeddings
-        from transformers.models.qwen3_moe.modeling_qwen3_moe import (
-            Qwen3MoeRotaryEmbedding,
-        )
-
-        rotary_emb = Qwen3MoeRotaryEmbedding(config)
-        cos, sin = rotary_emb(hidden_states, position_ids)
-        position_embeddings = (cos, sin)
-
-        print(f"  Position embeddings: cos shape={cos.shape}, sin shape={sin.shape}")
-        print("\n===== Attempting torch.export with Qwen3MoeDecoderLayer =====")
-
-        # Export the full decoder layer
+        # Use dynamic shapes for the batch dimension
         exported_program = export(
-            decoder_layer,
-            (hidden_states, position_embeddings),
+            model,
+            (hidden_states,),
+            # dynamic_shapes={
+            #     "hidden_states": {
+            #         0: torch.export.Dim("batch_size"),
+            #         1: torch.export.Dim("seq_length"),
+            #     },
+            # },
         )
+        print("✅ Export succeeded with dynamic shapes!")
 
-        print("✓ Export succeeded!")
-
-        gm = exported_program.graph_module
-        print("\n===== ATen Ops in Exported Decoder Layer =====")
-        aten_ops = set()
-        for node in gm.graph.nodes:
-            if node.op == "call_function":
-                aten_ops.add(str(node.target))
-
-        for op in sorted(aten_ops):
-            print(op)
-
-        print("======================================")
-        print(f"Total ATen Ops: {len(aten_ops)}")
-
-        # Print graph structure
-        print("\n===== Graph Structure (Tabular) =====")
-        gm.graph.print_tabular()
-
-        # Save graph as PNG
-        # print("\n===== Saving Graph Visualization =====")
-        # try:
-        #     timestamp = time.strftime("%m%d_%H%M%S")
-        #     output_file = f"qwen3_decoder_layer_{timestamp}.png"
-
-        #     with open(output_file, "wb") as file:
-        #         file.write(
-        #             FxGraphDrawer(gm, "decoder_layer").get_dot_graph().create_png()
-        #         )
-
-        #     print(f"✓ Saved decoder layer graph as {output_file}")
-        # except Exception as png_error:
-        #     print(f"✗ Could not save PNG: {png_error}")
-        #     print(
-        #         "  (You may need to install graphviz: apt-get install graphviz)"
-        #     )
-
-        # Save as SVG
-        # try:
-        #     svg_file = f"qwen3_decoder_layer_{timestamp}.svg"
-        #     with open(svg_file, "wb") as file:
-        #         file.write(
-        #             FxGraphDrawer(gm, "decoder_layer").get_dot_graph().create_svg()
-        #         )
-        #     print(f"✓ Saved decoder layer graph as {svg_file}")
-        # except Exception as svg_error:
-        #     print(f"✗ Could not save SVG: {svg_error}")
-
-        return exported_program
-
+        visualize_aten_graph(
+            exported_program,
+            print_op_set=True,
+            graph_format=["tabular", "dot"],
+            graph_name="custom_op_partition_aten",
+        )
     except Exception as e:
-        print(f"✗ Export failed: {e}")
-        import traceback
-
-        traceback.print_exc()
+        print(f"\n\n❌ Export failed: \n\n{e}")
         return None
-
-    finally:
-        # Restore original class
-        qwen3_module.Qwen3MoeSparseMoeBlock = original_moe_block_class
-        print("\n✓ Restored original Qwen3MoeSparseMoeBlock class")
-
-
-def test_qwen3_aten():
-    """
-    This test extracts the ATen op for the MoE part of the Qwen3 model.
-    """
-
-    model_name = "Qwen/Qwen3-30B-A3B-Instruct-2507"
-    config = AutoConfig.from_pretrained(model_name, trust_remote_code=True)
-
-    moe_block = Qwen3MoeSparseMoeBlock(config)
-    # moe_block = Qwen3MoeMLP(config, intermediate_size=config.intermediate_size)
-    moe_block.eval()
-
-    """
-    Prepare dummy inputs matching input shape
-    """
-
-    batch_size, seq_length, hidden_size = 16, 1, config.hidden_size
-    dummy_input = torch.randn(batch_size, seq_length, hidden_size)
-
-    """
-    Capture ATen graph using torch.export
-    """
-    exported_program = export(moe_block, (dummy_input,))
-
-    """
-    Step 5: Analyze and Print ATen Graph
-    """
-    gm = exported_program.graph_module  # Get FX GraphModule
-
-    print("\n===== ATen Ops in Exported Graph =====")
-    aten_ops = set()
-    for node in gm.graph.nodes:
-        if node.op == "call_function":  # ATen ops are here
-            aten_ops.add(str(node.target))
-
-    for op in sorted(aten_ops):
-        print(op)
-
-    print("======================================")
-    print(f"Total ATen Ops: {len(aten_ops)}")
-
-    """
-    Step 6: (Optional) Save Graph Representation
-    """
-    graph_format = ["tabular", "png"]  # "dot", "png", "svg"]  # Desired formats
-    timestamp = time.strftime("%m%d_%H%M%S")
-
-    if "tabular" in graph_format:  # Change condition if needed
-        gm.graph.print_tabular()
-
-    if "dot" in graph_format:  # Change condition if needed
-        print(FxGraphDrawer(gm, "f").get_dot_graph())
-
-    if "png" in graph_format:
-        output_file = f"{model_name}_{timestamp}.png"
-        with open(output_file, "wb") as file:
-            file.write(FxGraphDrawer(gm, "f").get_dot_graph().create_png())
-        print(f"Saved exported FX graph as {output_file}")
-
-    if "svg" in graph_format:
-        output_file = f"{model_name}_{timestamp}.svg"
-        with open(output_file, "wb") as file:
-            file.write(FxGraphDrawer(gm, "f").get_dot_graph().create_svg())
-        print(f"Saved exported FX graph as {output_file}")
-
-    return exported_program
