@@ -230,7 +230,7 @@ pub fn pack_graph(graph: Vec<Box<dyn Node>>) -> (Vec<Box<dyn Node>>, Vec<(Vec<us
         (&COMPUTE_GROUP[..], &COMPUTE_GROUP_CONNECTIONS[..]),
         (&MATMUL_GROUP[..], &MATMUL_GROUP_CONNECTIONS[..]),
         (&META_GROUP[..], &META_GROUP_CONNECTIONS[..]),
-        (&PARTITION_OR_BROADCAST_GROUP[..], &PARTITION_OR_BROADCAST_GROUP_CONNECTIONS[..]),
+        // (&PARTITION_OR_BROADCAST_GROUP[..], &PARTITION_OR_BROADCAST_GROUP_CONNECTIONS[..]),
     ];
     
     // Main packing loop

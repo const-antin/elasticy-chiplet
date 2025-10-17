@@ -218,7 +218,7 @@ pub struct PackingMetrics {
 }
 
 impl PackingMetrics {
-    pub fn score(&self) -> f64 { // TODO: SCORING IS SUBJECTIVE, WHAT IS BEST??
+    pub fn score(&self) -> f64 { // TODO: SCORING IS SUBJECTIVE, WHAT IS BEST?? -> score based on area, make it parameterizable based on size of units, somehow mix in utilization
         // Lower is better: prioritize packing more nodes, then fewer groups
         let pack_rate = self.packed_nodes as f64 / self.total_nodes as f64;
         let avg_utilization = self.utilization_by_template.values().sum::<f64>() 
