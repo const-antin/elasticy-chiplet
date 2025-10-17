@@ -15,6 +15,189 @@ use crate::hwsim::{
     passes::nodetype::NodeType,
 };
 
+#[derive(Clone, Copy)] enum SK { CU, MU, IO }
+#[derive(Clone)] struct Stage { name: String, field: String, kind: SK, must_valid: bool }
+
+fn build_stages(node_types: &[NodeType]) -> Vec<Stage> {
+    let (mut cu, mut mu, mut io) = (1,1,1);
+    let mut v = Vec::new();
+    for nt in node_types {
+        match nt {
+            NodeType::PMU | NodeType::ElementWise | NodeType::Matmul => {
+                let n = format!("cu{}", cu); cu += 1;
+                v.push(Stage{ name:n.clone(), field:n, kind:SK::CU, must_valid:false });
+            }
+            NodeType::Meta => {
+                let n = format!("mu{}", mu); mu += 1;
+                v.push(Stage{ name:n.clone(), field:n, kind:SK::MU, must_valid:false });
+            }
+            NodeType::IO => {
+                let n = format!("io{}", io); io += 1;
+                v.push(Stage{ name:n.clone(), field:n, kind:SK::IO, must_valid:false });
+            }
+        }
+    }
+    if let Some(first) = v.first_mut() { first.must_valid = true; } // stage 0 must be used
+    v
+}
+
+fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> String {
+    let T = template.replace('-', "_");
+    let stages = build_stages(node_types);
+    let nst = stages.len().max(1);
+    let npipe = nst.saturating_sub(1);
+
+    // instantiate stage modules: inputs = stage_in[s]; outputs = stage_out[s]
+    let stage_insts = stages.iter().enumerate().map(|(s, st)| {
+        let inp = format!("map(qGet,  stage_in[{s}])");
+        let outp= format!("map(qPut,  stage_out[{s}])");
+        let call = match st.kind {
+            SK::CU => "mkReconfigurableComputeUnit",
+            SK::MU => "mkReconfigurableMetaUnit",
+            SK::IO => "mkReconfigurableIOUnit",
+        };
+        format!("let {n} <- {call}({inp}, {outp});", n=st.name, call=call, inp=inp, outp=outp)
+    }).collect::<Vec<_>>().join("\n  ");
+
+    // per-stage demux (edge_in -> stage_in or bypass) and select (stage_out or bypass -> edge_out)
+    let per_stage_edges = stages.iter().enumerate().map(|(s, st)| {
+        // edge_in(s)
+        let edge_in = if s==0 {
+            "map(inGet, inputs)".to_string()
+        } else {
+            format!("map(qGet, pipe[{prev}])", prev=s-1)
+        };
+        // edge_out(s)
+        let edge_out = if s==nst-1 {
+            "map(oPut, out_units)".to_string()
+        } else {
+            format!("map(qPut, pipe[{idx}])", idx=s)
+        };
+        // unique rule name stems
+        let demux_b = format!("dmux_{}_byp", s);
+        let demux_s = format!("dmux_{}_stg", s);
+        let sel_s   = format!("sel_{}_stg",  s);
+        let sel_b   = format!("sel_{}_byp",  s);
+
+        format!(r#"
+// ---- Stage {s}: demux & select (explicit bypass FIFO)
+for (Integer i = 0; i < valueOf(NUM_INPUTS); i = i + 1) begin
+  rule {demux_s} (use_stage[{s}]);
+    let x <- {edge_in}[i].get;
+    stage_in[{s}][i].put(x);
+  endrule
+  rule {demux_b} (!use_stage[{s}]);
+    let x <- {edge_in}[i].get;
+    bypass_q[{s}][i].put(x);
+  endrule
+
+  rule {sel_s} (use_stage[{s}]);
+    let y <- stage_out[{s}][i].getS.get;
+    {edge_out}[i].put(y);
+  endrule
+  rule {sel_b} (!use_stage[{s}]);
+    let y <- bypass_q[{s}][i].getS.get;
+    {edge_out}[i].put(y);
+  endrule
+end
+"#,
+            s=s, edge_in=edge_in, edge_out=edge_out,
+            demux_s=demux_s, demux_b=demux_b, sel_s=sel_s, sel_b=sel_b)
+    }).collect::<Vec<_>>().join("\n");
+
+    // configure lines & use_stage bits
+    let cfg_apply = stages.iter().map(|st|
+        format!("st.{f} <- {n}.configure(tuple2(tpl_1(ns).{f}, tpl_2(ns).{f}));",
+                f=&st.field, n=&st.name)
+    ).collect::<Vec<_>>().join("\n    ");
+    let set_use = stages.iter().enumerate().map(|(s, st)| {
+        if st.must_valid {
+            format!(r#"if (!isValid(tpl_1(ns).{f})) $fatal(1, "{f} must be Valid");
+    use_stage[{s}] <= True;"#, f=&st.field, s=s)
+        } else {
+            format!(r#"use_stage[{s}] <= isValid(tpl_1(ns).{f});"#, s=s, f=&st.field)
+        }
+    }).collect::<Vec<_>>().join("\n    ");
+
+    format!(r#"
+typedef {NST} NUM_STAGES;
+typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
+
+interface {T}_IFC;
+  method ActionValue#(Reconfigurable{T}_State)
+    reconfigure(Tuple2#(Reconfigurable{T}_Config, Reconfigurable{T}_State) ns);
+endinterface
+
+module mk{T}#(
+  Vector#(NUM_INPUTS,  InputAdapter_IFC) inputs,
+  Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs
+) ({T}_IFC);
+
+  // Banks between stages (edge outputs)
+  Vector#(NUM_PIPE, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage)))
+    pipe <- replicateM(replicateM(mkReconfigurationFIFO));
+
+  // Per-stage banks:
+  Vector#(NUM_STAGES, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage)))
+    stage_in  <- replicateM(replicateM(mkReconfigurationFIFO));
+  Vector#(NUM_STAGES, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage)))
+    stage_out <- replicateM(replicateM(mkReconfigurationFIFO));
+  Vector#(NUM_STAGES, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage)))
+    bypass_q  <- replicateM(replicateM(mkReconfigurationFIFO));
+
+  Vector#(NUM_OUTPUTS, OutputUnit_IFC) out_units <- mapM(mkOutputUnit, outputs);
+
+  function GetS#(ChannelMessage) inGet (InputAdapter_IFC x) = x.getS();
+  function GetS#(ChannelMessage) qGet  (ReconfigurationFIFO#(ChannelMessage) x) = x.getS();
+  function Put#(ChannelMessage) qPut  (ReconfigurationFIFO#(ChannelMessage) x) = x.put();
+  function Put#(ChannelMessage) oPut  (OutputUnit_IFC x) = x.put();
+
+  // Stages (always instantiated)
+  {stage_insts}
+
+  // Runtime select: stage vs bypass (per stage)
+  Vector#(NUM_STAGES, Reg#(Bool)) use_stage <- replicateM(mkReg(False));
+
+  // Demux + Select per stage (explicit bypass)
+  {per_stage_edges}
+
+  function ActionValue#(MessageCtr) cfg_in (StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) t)
+    = tpl_2(t).configure(id, tpl_1(t));
+  function ActionValue#(MessageCtr) cfg_out(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) t)
+    = tpl_3(t).configure(id, tpl_1(t), tpl_2(t));
+
+  method ActionValue#(Reconfigurable{T}_State) reconfigure(Tuple2#(Reconfigurable{T}_Config, Reconfigurable{T}_State) ns);
+    Reconfigurable{T}_State st = unpack(0);
+
+    // set which path to use (stage 0 must be valid)
+    {set_use}
+
+    // configure stages (state + cfg)
+    {cfg_apply}
+
+    // snapshot main inter-stage banks (pipe)
+    for (Integer i = 0; i < valueOf(NUM_PIPE); i = i + 1)
+      for (Integer j = 0; j < valueOf(NUM_INPUTS); j = j + 1)
+        st.fifo_state[i][j] <- pipe[i][j].get_reconfigure(tpl_2(ns).fifo_state[i][j]);
+
+    // counters + targets
+    let ins  <- mapM(cfg_in (tpl_1(ns).id),  zip (tpl_2(ns).input_counters,  inputs));
+    let outs <- mapM(cfg_out(tpl_1(ns).id), zip3(tpl_2(ns).output_counters, tpl_1(ns).targets, out_units));
+    st.input_counters  = ins;
+    st.output_counters = outs;
+
+    return st;
+  endmethod
+endmodule
+"#,
+        T=T, NST=nst,
+        stage_insts=stage_insts,
+        per_stage_edges=per_stage_edges,
+        set_use=set_use,
+        cfg_apply=cfg_apply)
+}
+
+
 // -------------------- Meta CFG --------------------
 #[derive(Clone, Debug)]
 pub enum MetaCfg {
@@ -402,6 +585,30 @@ impl ConvertPackedToDynamicBluespecPass {
         format!("// Configuration for {}\ntypedef struct {{\n{}\n}} Reconfigurable{}_Config deriving (Bits, FShow);\n\ntypedef struct {{\n{}\n}} Reconfigurable{}_State deriving (Bits, FShow);\n", template_name, config_fields.join("\n"), template_name.replace('-', "_"), state_fields.join("\n"), template_name.replace('-', "_"))
     }
 
+    pub fn emit_package_for_template(&self, template: &str, nts: &[NodeType]) -> String {
+        let t = template.replace('-', "_");
+        let nst = nts.len().max(1);
+
+        // Reuse your existing typedef emitter, but give it NUM_STAGES inside this package.
+        let typedefs = format!("{}",
+            self.emit_typedef_for_template(template, nts)
+        );
+
+        // Your existing “unit module” emitter (with explicit bypass FIFOs if you chose that version)
+        let unit = emit_unit_module_for_template(template, nts); // <- from earlier message
+
+        format!(
+            "package Reconfigurable_{T};\n\n\
+            import Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\n\
+            import ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\n\
+            import InputAdapter::*;\nimport ReconfigurationFIFO::*;\nimport OutputUnit::*;\nimport FIFO::*; import FIFOF::*; import GetPut::*;\n\n\
+            {typedefs}\n\
+            {unit}\n\
+            endpackage\n",
+            T=t, typedefs=typedefs, unit=unit
+        )
+    }
+
     // --------- node classifiers for per-type slots ---------
     fn is_meta(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::RepeatStatic>().is_some() || n.as_any().downcast_ref::<nodes::Broadcast>().is_some() || n.as_any().downcast_ref::<nodes::Flatten>().is_some() || n.as_any().downcast_ref::<nodes::Partition>().is_some() || n.as_any().downcast_ref::<nodes::Promote>().is_some() || n.as_any().downcast_ref::<nodes::Reassemble>().is_some() || n.as_any().downcast_ref::<nodes::TiledReshape>().is_some() || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some() || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some() }
     fn is_compute(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Map>().is_some() || n.as_any().downcast_ref::<nodes::Accum>().is_some() || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some() }
@@ -411,12 +618,34 @@ impl ConvertPackedToDynamicBluespecPass {
     pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>, groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>) {
         // header
         let mut pkg = String::new();
-        pkg.push_str("package PackedConfigs;\nimport Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n\n");
-        self.emit_vec_from_list_pad_helper(&mut pkg);
-
+        pkg.push_str("package PackedConfigs;\nimport Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n");
+        
+        // let mut template_nts: HashMap<String, Vec<NodeType>> = HashMap::new();
+        
         // typedefs
         let mut seen = HashSet::new();
-        for (gname, _, nts) in groups { if seen.insert(gname.clone()) { pkg.push_str(&self.emit_typedef_for_template(gname, nts)); pkg.push_str("\n"); } }
+        let mut to_import: Vec<String> = Vec::new();
+        for (gname, _, nts) in groups { 
+            if seen.insert(gname.clone()) { 
+                // pkg.push_str(&self.emit_typedef_for_template(gname, nts)); 
+                let pkg_src = self.emit_package_for_template(gname, nts);
+                std::fs::write(
+                    format!("{}/Reconfigurable_{}.bsv", self.name, gname.replace('-', "_")),
+                    pkg_src
+                ).unwrap();
+                to_import.push(gname.replace('-', "_"));
+            } 
+        }
+
+        for t in &to_import {
+            pkg.push_str(&format!("import Reconfigurable_{}::*;\n", t));
+        }
+        
+        self.emit_vec_from_list_pad_helper(&mut pkg);
+        // for (t, nts) in template_nts {
+        //     let bsv = emit_unit_module_for_template(&t, &nts);
+        //     std::fs::write(format!("{}/Reconfigurable_{}.bsv", self.name, t.replace('-', "_")), bsv).unwrap();
+        // }
 
         // channels universe
         let outs: HashSet<ChannelID> = nodes.iter().flat_map(|n| n.get_outputs()).collect();
@@ -513,7 +742,9 @@ impl ConvertPackedToDynamicBluespecPass {
 
         // smoke
         pkg.push_str("\n(* synthesize *)\nmodule mkPackedConfigsSmoke(Empty);\n");
-        for i in 0..groups.len() { pkg.push_str(&format!("    let _c{} = config_{};\n", i, i)); }
+        pkg.push_str("    mkAutoFSM (\n        seq\n");
+        // for i in 0..groups.len() { pkg.push_str(&format!("            let _c{} = config_{};\n", i, i)); } \\ TODO: replace with "scheduler_type.add(config)" -> gotta get type info for group
+        pkg.push_str("            par\n                scheduler_type.start();\n            endpar\n        endseq\n    );\n");
         pkg.push_str(&format!("    rule done; $display(\"PackedConfigs: touched all configs (0..{})\"); $finish(0); endrule\nendmodule\n", groups.len()));
         pkg.push_str("\nendpackage\n");
 

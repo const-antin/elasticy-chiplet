@@ -19,6 +19,7 @@ pub mod packing;
 pub mod packing_sweep;
 pub mod partition_to_tree;
 pub mod reassemble_to_tree;
+pub mod packed_codegen;
 
 use std::collections::HashMap;
 

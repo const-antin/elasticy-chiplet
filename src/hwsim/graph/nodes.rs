@@ -929,15 +929,16 @@ pub struct Partition {
     pub rank: usize,
     pub id: usize,
     pub tile_size: Option<[usize; 2]>,
+    pub min_sel_idx: usize,
 }
 
 impl Partition {
-    pub fn new(input: EdgeID, sel: EdgeID, outputs: Vec<EdgeID>, rank: usize) -> Self {
-        Self { input, sel, outputs, rank, id: next_id(), tile_size: None }
+    pub fn new(input: EdgeID, sel: EdgeID, outputs: Vec<EdgeID>, rank: usize, min_sel_idx: usize) -> Self {
+        Self { input, sel, outputs, rank, id: next_id(), tile_size: None, min_sel_idx }
     }
 
-    pub fn new_with_tile_size(input: EdgeID, sel: EdgeID, outputs: Vec<EdgeID>, rank: usize, tile_size: [usize; 2]) -> Self {
-        Self { input, sel, outputs, rank, id: next_id(), tile_size: Some(tile_size) }
+    pub fn new_with_tile_size(input: EdgeID, sel: EdgeID, outputs: Vec<EdgeID>, rank: usize, tile_size: [usize; 2], min_sel_idx: usize) -> Self {
+        Self { input, sel, outputs, rank, id: next_id(), tile_size: Some(tile_size), min_sel_idx }
     }
 }
 
@@ -1027,14 +1028,18 @@ pub struct Reassemble {
     pub in_stream_rank: usize,
     pub id: usize,
     pub tile_size: Option<[usize; 2]>,
+    pub max_fanin: usize,
+    pub partition_indices: Vec<usize>,
+    pub idx_lo: usize,
+    pub idx_hi: usize,
 }
 
 impl Reassemble {
-    pub fn new(inputs: Vec<EdgeID>, sel: EdgeID, output: EdgeID, in_stream_rank: usize) -> Self {
-        Self { inputs, sel, output, in_stream_rank, id: next_id(), tile_size: None }
+    pub fn new(inputs: Vec<EdgeID>, sel: EdgeID, output: EdgeID, in_stream_rank: usize, max_fanin: usize, partition_indices: Vec<usize>, idx_lo: usize, idx_hi: usize) -> Self {
+        Self { inputs, sel, output, in_stream_rank, id: next_id(), tile_size: None, max_fanin, partition_indices, idx_lo, idx_hi }
     }
-    pub fn new_with_tile_size(inputs: Vec<EdgeID>, sel: EdgeID, output: EdgeID, in_stream_rank: usize, tile_size: [usize; 2]) -> Self {
-        Self { inputs, sel, output, in_stream_rank, id: next_id(), tile_size: Some(tile_size) }
+    pub fn new_with_tile_size(inputs: Vec<EdgeID>, sel: EdgeID, output: EdgeID, in_stream_rank: usize, tile_size: [usize; 2], max_fanin: usize, partition_indices: Vec<usize>, idx_lo: usize, idx_hi: usize) -> Self {
+        Self { inputs, sel, output, in_stream_rank, id: next_id(), tile_size: Some(tile_size), max_fanin, partition_indices, idx_lo, idx_hi }
     }
 }
 
