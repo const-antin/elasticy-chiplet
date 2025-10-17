@@ -604,7 +604,7 @@ mod test {
 
     use prost::Message;
 
-    use crate::hwsim::passes::{broadcast_to_tree::BroadcastToTreePass, determine_tile_size::DetermineTileSize, downtiler::Downtiler, partition_to_tree::PartitionToTreePass, push_transpose::PushTranspose, reassemble_to_tree::ReassembleToTreePass};
+    use crate::hwsim::passes::{broadcast_to_tree::BroadcastToTreePass, packed_codegen::ConvertPackedToDynamicBluespecPass, determine_tile_size::DetermineTileSize, downtiler::Downtiler, partition_to_tree::PartitionToTreePass, push_transpose::PushTranspose, reassemble_to_tree::ReassembleToTreePass};
 
     use super::*;
     
@@ -761,11 +761,11 @@ mod test {
         // use crate::hwsim::passes::packing_sweep::run_template_sweep;
         // let (nodes, packed_groups) = run_template_sweep(nodes);
 
-        // use crate::hwsim::passes::packing_sweep::rescore_and_display;
-        // let (nodes, packed_groups) = rescore_and_display(nodes, "packing_sweep_results_detailed.csv");
+        use crate::hwsim::passes::packing_sweep::rescore_and_display;
+        let (nodes, packed_groups) = rescore_and_display(nodes, "packing_sweep_results_detailed.csv");
 
-        use crate::hwsim::passes::packing::pack_graph;
-        let (nodes, packed_groups) = pack_graph(nodes);
+        // use crate::hwsim::passes::packing::pack_graph;
+        // let (nodes, packed_groups) = pack_graph(nodes);
 
         {
             use crate::hwsim::dot::graph_dot::DotGenerator;
@@ -827,7 +827,7 @@ mod test {
             
             // Create a map of node_idx -> (group_idx, group_size, group_types)
             let mut node_to_group: HashMap<usize, (usize, usize, String)> = HashMap::new();
-            for (group_idx, (indices, types)) in packed_groups.iter().enumerate() {
+            for (group_idx, (_name, indices, types)) in packed_groups.iter().enumerate() {
                 let type_str = format!("{:?}", types);
                 let group_size = indices.len();
                 for &idx in indices {
@@ -840,7 +840,7 @@ mod test {
             // Count non-singleton groups for color generation
             let non_singleton_groups: Vec<usize> = packed_groups.iter()
                 .enumerate()
-                .filter(|(_, (indices, _))| indices.len() > 1)
+                .filter(|(_, (_name, indices, _))| indices.len() > 1)
                 .map(|(idx, _)| idx)
                 .collect();
             
@@ -889,26 +889,29 @@ mod test {
             }
         }
 
+        
         // // Print packing results
         // println!("\n=== Packing Results ===");
         // println!("Total groups: {}", packed_groups.len());
         // for (group_idx, (indices, types)) in packed_groups.iter().enumerate() {
-        //     println!("Group {}: {:?}", group_idx, types);
-        //     println!("  {} nodes: {:?}", indices.len(), indices);
-        // }
-
-        // Optionally write to a file
-        let packing_summary = packed_groups.iter().enumerate()
-            .map(|(idx, (indices, types))| format!("Group {}: {:?}\n  Nodes: {:?}", idx, types, indices))
+            //     println!("Group {}: {:?}", group_idx, types);
+            //     println!("  {} nodes: {:?}", indices.len(), indices);
+            // }
+            
+            // Optionally write to a file
+            let packing_summary = packed_groups.iter().enumerate()
+            .map(|(idx, (_name, indices, types))| format!("Group {}: {:?}\n  Nodes: {:?}", idx, types, indices))
             .collect::<Vec<_>>()
             .join("\n\n");
-            
+        
         match fs::write(format!("{}_packing.txt", file_name), packing_summary) {
             Ok(_) => println!("✓ Successfully wrote {}_packing.txt", file_name),
             Err(e) => eprintln!("✗ Failed to write {}_packing.txt: {}", file_name, e),
         }
-
-
+        
+        let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(hardware_tile_size, file_name.replace(".pb", "").to_string() + "/");
+        packed_pass.convert_to_bluespec(&nodes, &packed_groups);
+        
         // Emit for static bluespec
         // let mut bluespec_pass = ConvertToDynamicBluespecPass::new(hardware_tile_size, file_name.replace(".pb", "").to_string() + "/");
         // bluespec_pass.convert_to_bluespec(&nodes);

@@ -1,0 +1,522 @@
+//! Packed→Dynamic Bluespec codegen, end-to-end.
+//! Drop this in your pass module; call `convert_to_bluespec(&nodes, &groups)`.
+//! It emits PackedConfigs.bsv with:
+//! - typedefs for templates
+//! - per-group config_N with real Meta + Compute union values
+//! - targets as Vector#(NUM_OUTPUTS, GlobalPortID)
+//! - mkPackedConfigsSmoke that touches all configs
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use dam::channel::ChannelID;
+use crate::hwsim::{
+    graph::{nodes, nodes::Node},
+    passes::nodetype::NodeType,
+};
+
+// -------------------- Meta CFG --------------------
+#[derive(Clone, Debug)]
+pub enum MetaCfg {
+    AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
+    Broadcast   { input_idx: i32, output_idx: Vec<Option<u32>> },
+    Flatten     { input_idx: i32, output_idx: i32, rank: u32 },
+    Partition   { input_idx: u32, sel_idx: u32, output_idx: Vec<Option<u32>>, min_sel_idx: i32 },
+    Promote     { input_idx: i32, output_idx: i32, rank: u32 },
+    Reassemble  { input_idx: Vec<Option<u32>>, output_idx: u32, num_inputs: u32,
+                  sel_fifo_idx: u32, idx_lo: u32, idx_hi: u32, partition_indices: Vec<i32> },
+    RepeatStatic{ input_idx: i32, output_idx: i32, num_repeats: i32 },
+    TiledReshape{ chunk_size: i32, num_cols: i32, num_rows: i32, pad_value: Option<i64>, input_idx: i32, output_idx: i32 },
+    RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
+}
+
+pub fn collect_meta_cfg_for_group(
+    nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
+    group_local_in: &HashMap<ChannelID,u32>, group_local_out: &HashMap<ChannelID,u32>,
+) -> HashMap<usize, MetaCfg> {
+    let mut m = HashMap::new();
+    for &idx in node_ids {
+        let n  = &nodes[idx];
+        let id = n.get_id();
+
+        if let Some(rt) = n.as_any().downcast_ref::<nodes::RepeatStatic>() {
+            let ii = *group_local_in.get(&rt.get_inputs()[0]).unwrap_or(&0);
+            let oo = *group_local_out.get(&rt.get_outputs()[0]).unwrap_or(&0);
+            m.insert(id, MetaCfg::RepeatStatic{ input_idx: ii as i32, output_idx: oo as i32, num_repeats: rt.count as i32 });
+            continue;
+        }
+        if let Some(bc) = n.as_any().downcast_ref::<nodes::Broadcast>() {
+            let ii = *group_local_in.get(&bc.get_inputs()[0]).unwrap_or(&0);
+            let outs = bc.get_outputs().iter().map(|ch| group_local_out.get(ch).cloned().map(|v| v as u32)).collect();
+            m.insert(id, MetaCfg::Broadcast{ input_idx: ii as i32, output_idx: outs });
+            continue;
+        }
+        if let Some(fl) = n.as_any().downcast_ref::<nodes::Flatten>() {
+            let ii = *group_local_in.get(&fl.get_inputs()[0]).unwrap_or(&0);
+            let oo = *group_local_out.get(&fl.get_outputs()[0]).unwrap_or(&0);
+            m.insert(id, MetaCfg::Flatten{ input_idx: ii as i32, output_idx: oo as i32, rank: fl.ranks[0] as u32 });
+            continue;
+        }
+        if let Some(pm) = n.as_any().downcast_ref::<nodes::Promote>() {
+            let ii = *group_local_in.get(&pm.get_inputs()[0]).unwrap_or(&0);
+            let oo = *group_local_out.get(&pm.get_outputs()[0]).unwrap_or(&0);
+            m.insert(id, MetaCfg::Promote{ input_idx: ii as i32, output_idx: oo as i32, rank: pm.rank as u32 });
+            continue;
+        }
+        if let Some(pt) = n.as_any().downcast_ref::<nodes::Partition>() {
+            let ii = *group_local_in.get(&pt.get_inputs()[0]).unwrap_or(&0) as u32;
+            let ss = *group_local_in.get(&pt.get_inputs()[1]).unwrap_or(&0) as u32;
+            let outs = pt.get_outputs().iter().map(|ch| group_local_out.get(ch).cloned().map(|v| v as u32)).collect();
+            m.insert(id, MetaCfg::Partition{ input_idx: ii, sel_idx: ss, output_idx: outs, min_sel_idx: pt.min_sel_idx as i32 });
+            continue;
+        }
+        if let Some(ra) = n.as_any().downcast_ref::<nodes::Reassemble>() {
+            let inputs  = ra.get_inputs().iter().map(|ch| group_local_in.get(ch).cloned().map(|v| v as u32)).collect();
+            let out_idx = *group_local_out.get(&ra.get_outputs()[0]).unwrap_or(&0) as u32;
+            m.insert(id, MetaCfg::Reassemble{
+                input_idx: inputs,
+                output_idx: out_idx,
+                num_inputs: ra.inputs.len() as u32,
+                sel_fifo_idx: (ra.inputs.len()-1) as u32,
+                idx_lo: ra.idx_lo as u32,
+                idx_hi: ra.idx_hi as u32,
+                partition_indices: ra.partition_indices.iter().map(|&x| x as i32).collect(),
+            });
+            continue;
+        }
+        if let Some(tr) = n.as_any().downcast_ref::<nodes::TiledReshape>() {
+            let ii = *group_local_in.get(&tr.get_inputs()[0]).unwrap_or(&0);
+            let oo = *group_local_out.get(&tr.get_outputs()[0]).unwrap_or(&0);
+            let pad = match tr.elem { Some(crate::hwsim::scalar::Scalar::I32(v)) => Some(v as i64), _ => None };
+            m.insert(id, MetaCfg::TiledReshape{
+                chunk_size: tr.chunk_size as i32,
+                num_cols: tr.rank_1_elements as i32,
+                num_rows: tr.rank_2_elements as i32,
+                pad_value: pad, input_idx: ii as i32, output_idx: oo as i32
+            });
+            continue;
+        }
+        if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
+            let ii = *group_local_in.get(&rs.get_inputs()[0]).unwrap_or(&0);
+            let oo = *group_local_out.get(&rs.get_outputs()[0]).unwrap_or(&0);
+            m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
+            continue;
+        }
+        if let Some(rs) = n.as_any().downcast_ref::<nodes::RetileStreamify>() {
+            let ii = *group_local_in.get(&rs.get_inputs()[0]).unwrap_or(&0);
+            let oo = *group_local_out.get(&rs.get_outputs()[0]).unwrap_or(&0);
+            m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
+            continue;
+        }
+        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
+            let ii = *group_local_in.get(&ar.get_inputs()[0]).unwrap_or(&0);
+            let oo = *group_local_out.get(&ar.get_outputs()[0]).unwrap_or(&0);
+            m.insert(id, MetaCfg::AccumRetile{ rank: ar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
+            continue;
+        }
+    }
+    m
+}
+
+// -------------------- IO CFG --------------------
+#[derive(Clone, Debug)]
+pub enum IOCfg {
+    AddressReader  { input_idx: i32, output_idx: i32, rank: u32, target_sid: u32, target_pid: u32 },
+    AddressWriter  { input_idx: i32, output_idx: i32, target_sid: u32, target_pid: u32 },
+    DynOffChipLoad { input_idx: i32, output_idx: i32, target_sid: u32, target_pid: u32 },
+    SelectGen      { input_idx: i32, output_idx: i32, rank: u32, target_sid: u32, target_pid: u32 },
+}
+
+pub fn collect_io_cfg_for_group(
+    nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
+    in_idx: &HashMap<dam::channel::ChannelID,u32>,
+    out_idx: &HashMap<dam::channel::ChannelID,u32>,
+    ch_to_dst: &HashMap<dam::channel::ChannelID,(usize,u32)>,   // (group_sid, port)
+    this_sid: usize,
+) -> HashMap<usize, IOCfg> {
+    let mut m = HashMap::new();
+
+    // helper: choose a cross-group target for the node's 0-th output (fallback to self:0)
+    let pick_target = |n: &Box<dyn Node>| -> (u32,u32) {
+        let outs = n.get_outputs();
+        if outs.is_empty() { return (this_sid as u32, 0); }
+        if let Some(&(sid, pid)) = ch_to_dst.get(&outs[0]) {
+            // if it points inside same group, still OK to send there
+            (sid as u32, pid)
+        } else {
+            (this_sid as u32, 0)
+        }
+    };
+
+    for &ix in node_ids {
+        let n  = &nodes[ix];
+        let id = n.get_id();
+
+        if let Some(ar) = n.as_any().downcast_ref::<nodes::AddressReader>() {
+            let ii = *in_idx.get(&ar.get_inputs()[0]).unwrap_or(&0) as i32;
+            let oo = *out_idx.get(&ar.get_outputs()[0]).unwrap_or(&0) as i32;
+            let (tsid,tp) = pick_target(n);
+            // rank: if AR carries rank in your IR, pull it; else 0
+            let rank = 0u32;
+            m.insert(id, IOCfg::AddressReader{ input_idx: ii, output_idx: oo, rank, target_sid: tsid, target_pid: tp });
+            continue;
+        }
+        if let Some(aw) = n.as_any().downcast_ref::<nodes::AddressWriter>() {
+            let ii = *in_idx.get(&aw.get_inputs()[0]).unwrap_or(&0) as i32;
+            let oo = *out_idx.get(&aw.get_outputs()[0]).unwrap_or(&0) as i32;
+            let (tsid,tp) = pick_target(n);
+            m.insert(id, IOCfg::AddressWriter{ input_idx: ii, output_idx: oo, target_sid: tsid, target_pid: tp });
+            continue;
+        }
+        if let Some(dl) = n.as_any().downcast_ref::<nodes::DynOffChipLoad>() {
+            let ii = *in_idx.get(&dl.get_inputs()[0]).unwrap_or(&0) as i32;
+            let oo = *out_idx.get(&dl.get_outputs()[0]).unwrap_or(&0) as i32;
+            let (tsid,tp) = pick_target(n);
+            m.insert(id, IOCfg::DynOffChipLoad{ input_idx: ii, output_idx: oo, target_sid: tsid, target_pid: tp });
+            continue;
+        }
+        if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
+            let ii = *in_idx.get(&sg.get_inputs()[0]).unwrap_or(&0) as i32;
+            let oo = *out_idx.get(&sg.get_outputs()[0]).unwrap_or(&0) as i32;
+            let (tsid,tp) = pick_target(n);
+            let rank = 0u32;
+            m.insert(id, IOCfg::SelectGen{ input_idx: ii, output_idx: oo, rank, target_sid: tsid, target_pid: tp });
+            continue;
+        }
+    }
+    m
+}
+
+// -------------------- Compute CFG --------------------
+#[derive(Clone, Debug)]
+pub enum ComputeCfg {
+    UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32 },
+    BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32 },
+    Accum    { opc_tok: String, rank: u32, input_idx: i32, output_idx: i32 },
+    AccumBigTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
+}
+
+fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str {
+    use crate::hwsim::graph::function::Operation::*;
+    match op {
+        Add(..) => "ADD_FP32", Sub(..)=>"SUB_FP32", Mul(..)=>"MUL_FP32", Div(..)=>"DIV_FP32",
+        Lt(..)=>"LT_FP32", Leq(..)=>"LEQ_FP32", Max(..)=>"MAX_FP32", Min(..)=>"MIN_FP32",
+        Exp(..)=>"EXP_FP32", Pow(..)=>"POW_FP32", Cos(..)=>"COS_FP32", Sin(..)=>"SIN_FP32",
+        Tanh(..)=>"TANH_FP32", Silu(..)=>"SILU_FP32", Identity(..)=>"ID", Square(..)=>"SQUARE_FP32",
+        Matmul(..)=>"MATMUL_FP32", MatmulT(..)=>"MATMUL_T_FP32", ScaleAdd(..)=>"SCALE_ADD_FP32",
+        _ => "ID",
+    }
+}
+
+pub fn collect_compute_cfg_for_group(
+    nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
+    in_idx: &HashMap<ChannelID,u32>, out_idx: &HashMap<ChannelID,u32>,
+) -> HashMap<usize, ComputeCfg> {
+    let mut m = HashMap::new();
+    for &idx in node_ids {
+        let n  = &nodes[idx];
+        let id = n.get_id();
+
+        if let Some(u) = n.as_any().downcast_ref::<nodes::Map>() {
+            let opc = opcode_tok(&u.func.operations[0].0).to_string();
+            if u.func.n_inputs == 1 {
+                let ii = *in_idx.get(&u.get_inputs()[0]).unwrap_or(&0) as i32;
+                let oo = *out_idx.get(&u.get_outputs()[0]).unwrap_or(&0) as i32;
+                m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo });
+                continue;
+            } else if u.func.n_inputs == 2 {
+                let i0 = *in_idx.get(&u.get_inputs()[0]).unwrap_or(&0) as i32;
+                let i1 = *in_idx.get(&u.get_inputs()[1]).unwrap_or(&0) as i32;
+                let oo = *out_idx.get(&u.get_outputs()[0]).unwrap_or(&0) as i32;
+                m.insert(id, ComputeCfg::BinaryMap{ opc_tok: opc, input_idx: [i0,i1], output_idx: oo });
+                continue;
+            }
+        }
+        if let Some(a) = n.as_any().downcast_ref::<nodes::Accum>() {
+            let ii = *in_idx.get(&a.get_inputs()[0]).unwrap_or(&0) as i32;
+            let oo = *out_idx.get(&a.get_outputs()[0]).unwrap_or(&0) as i32;
+            let opc = opcode_tok(&a.fold.operations[0].0).to_string();
+            m.insert(id, ComputeCfg::Accum{ opc_tok: opc, rank: a.rank as u32, input_idx: ii, output_idx: oo });
+            continue;
+        }
+        if let Some(abt) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
+            let main_i = *in_idx.get(&abt.get_inputs()[0]).unwrap_or(&0) as i32;
+            let part_i = *in_idx.get(&abt.get_inputs()[1]).unwrap_or(&0) as i32;
+            let opc = opcode_tok(&abt.fold.operations[0].0).to_string();
+            m.insert(id, ComputeCfg::AccumBigTile{
+                opc_tok: opc, rank: abt.rank as u32,
+                input_idx: main_i, partial_input_idx: part_i,
+                partial_output_idx: 0, output_idx: 1
+            });
+            continue;
+        }
+    }
+    m
+}
+
+
+// -------------------- Pass --------------------
+pub struct ConvertPackedToDynamicBluespecPass {
+    pub bluespec_code: String,
+    pub tile_size: usize,
+    pub name: String,
+    pub channel_map: HashMap<ChannelID, i32>,
+}
+
+impl ConvertPackedToDynamicBluespecPass {
+    pub fn new(tile_size: usize, name: String) -> Self {
+        let gen_bsv_path = Path::new(&name);
+        if gen_bsv_path.exists() {
+            for entry in std::fs::read_dir(gen_bsv_path).unwrap() {
+                let entry = entry.unwrap(); let path = entry.path();
+                if path.is_file() { let _ = std::fs::remove_file(path); } else if path.is_dir() { let _ = std::fs::remove_dir_all(path); }
+            }
+        } else { std::fs::create_dir(gen_bsv_path).unwrap(); }
+        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new() }
+    }
+
+    // --------- helpers to build indices/targets ---------
+    fn build_group_local_io(nodes: &[Box<dyn Node>], node_ids: &[usize]) -> (HashMap<ChannelID,u32>, HashMap<ChannelID,u32>) {
+        let mut in_map = HashMap::new(); let mut out_map = HashMap::new();
+        let mut ins: Vec<ChannelID> = Vec::new(); let mut outs: Vec<ChannelID> = Vec::new();
+        for &nid in node_ids { for ch in nodes[nid].get_inputs() { if !ins.contains(&ch) { ins.push(ch.clone()); } } for ch in nodes[nid].get_outputs() { if !outs.contains(&ch) { outs.push(ch.clone()); } } }
+        for (i,ch) in ins.into_iter().enumerate() { in_map.insert(ch, i as u32); }
+        for (i,ch) in outs.into_iter().enumerate() { out_map.insert(ch, i as u32); }
+        (in_map, out_map)
+    }
+    fn build_ch_to_dst(nodes: &[Box<dyn Node>], groups: &[(String, Vec<usize>, Vec<NodeType>)]) -> HashMap<ChannelID,(usize,u32)> {
+        let mut m = HashMap::new();
+        for (gid, (_gname, node_ids, _)) in groups.iter().enumerate() {
+            let mut order: Vec<ChannelID> = Vec::new();
+            for &nid in node_ids { for ch in nodes[nid].get_inputs() { if !order.contains(&ch) { order.push(ch.clone()); } } }
+            for (i, ch) in order.into_iter().enumerate() { m.insert(ch, (gid, i as u32)); }
+        }
+        m
+    }
+
+    // --------- BSV literal helpers ---------
+    fn bsv_i32(x: i32) -> String { format!("fromInteger({})", x) }
+    fn bsv_u32(x: u32) -> String { format!("fromInteger({})", x) }
+    fn bsv_bool(b: bool) -> String { if b { "True".into() } else { "False".into() } }
+    fn bsv_maybe_u32(x: Option<u32>) -> String { match x { Some(v)=>format!("tagged Valid {}", Self::bsv_u32(v)), None=>"tagged Invalid".into() } }
+    fn bsv_list(items: &[String]) -> String { items.iter().rev().fold("Nil".to_string(), |acc,s| format!("Cons({}, {})", s, acc)) }
+    fn bsv_gp_list(items: &[(usize,u32)]) -> String { items.iter().rev().fold("Nil".to_string(), |acc,(sid,pid)| format!("Cons(GlobalPortID{{sid:{}, pid:{}}}, {})", sid, pid, acc)) }
+    fn emit_vec_from_list_pad_helper(&mut self, pkg: &mut String) {
+        pkg.push_str(
+            "function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)\n\
+            \x20 provisos (Bits#(t, _));\n\
+            \n\
+            \x20 function Vector#(n, t) fill(Integer i, List#(t) lst, Vector#(n, t) acc);\n\
+            \x20   Vector#(n, t) out;\n\
+            \x20   if (i >= valueOf(n)) begin\n\
+            \x20     out = acc;\n\
+            \x20   end else begin\n\
+            \x20     case (lst) matches\n\
+            \x20       tagged Nil: begin\n\
+            \x20         out = acc;\n\
+            \x20       end\n\
+            \x20       default: begin\n\
+            \x20         let h    = List::head(lst);\n\
+            \x20         let rest = List::tail(lst);\n\
+            \x20         Vector#(n, t) tmp = acc;\n\
+            \x20         tmp[i] = h;\n\
+            \x20         out = fill(i + 1, rest, tmp);\n\
+            \x20       end\n\
+            \x20     endcase\n\
+            \x20   end\n\
+            \x20   return out;\n\
+            \x20 endfunction\n\
+            \n\
+            \x20 return fill(0, xs, replicate(pad));\n\
+            endfunction\n\n",
+        );
+    }
+
+    // --------- emit unions ---------
+    fn emit_meta_union(&self, meta: &MetaCfg, stream_id: usize) -> String {
+        let sid = Self::bsv_u32(stream_id as u32);
+        match meta {
+            MetaCfg::AccumRetile{rank,input_idx,output_idx} => format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ id: {}, rank: {}, input_idx: {}, output_idx: {} }})", sid, Self::bsv_u32(*rank), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
+            MetaCfg::Broadcast{input_idx,output_idx} => { let lst = Self::bsv_list(&output_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>()); format!("tagged Valid (tagged Tag_Broadcast BroadcastConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), id: {} }})", Self::bsv_i32(*input_idx), lst, sid) }
+            MetaCfg::Flatten{input_idx,output_idx,rank} => format!("tagged Valid (tagged Tag_Flatten FlattenConfig {{ input_idx: {}, output_idx: {}, id: {}, rank: {} }})", Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid, Self::bsv_u32(*rank)),
+            MetaCfg::Partition{input_idx, sel_idx, output_idx, min_sel_idx} => { let lst = Self::bsv_list(&output_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>()); format!("tagged Valid (tagged Tag_Partition PartitionConfig {{ id: {}, input_idx: {}, sel_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), min_sel_idx: {} }})", sid, Self::bsv_u32(*input_idx), Self::bsv_u32(*sel_idx), lst, Self::bsv_i32(*min_sel_idx)) }
+            MetaCfg::Promote{input_idx,output_idx,rank} => format!("tagged Valid (tagged Tag_Promote PromoteConfig {{ input_idx: {}, output_idx: {}, id: {}, rank: {} }})", Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid, Self::bsv_u32(*rank)),
+            MetaCfg::Reassemble{input_idx, output_idx, num_inputs, sel_fifo_idx, idx_lo, idx_hi, partition_indices} => { let in_lst = Self::bsv_list(&input_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>()); let part_lst= Self::bsv_list(&partition_indices.iter().map(|v| Self::bsv_i32(*v)).collect::<Vec<_>>()); format!("tagged Valid (tagged Tag_Reassemble ReassembleConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {}, id: {}, num_inputs: {}, sel_fifo_idx: {}, idx_lo: {}, idx_hi: {}, partition_indices: vecFromListPad({}, 0) }})", in_lst, Self::bsv_u32(*output_idx), sid, Self::bsv_u32(*num_inputs), Self::bsv_u32(*sel_fifo_idx), Self::bsv_u32(*idx_lo), Self::bsv_u32(*idx_hi), part_lst) }
+            MetaCfg::RepeatStatic{input_idx,output_idx,num_repeats} => format!("tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig {{ input_idx: {}, output_idx: {}, id: {}, num_repeats: {} }})", Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid, Self::bsv_i32(*num_repeats)),
+            MetaCfg::TiledReshape{chunk_size, num_cols, num_rows, pad_value, input_idx, output_idx} => { let pad = match pad_value { Some(v)=>format!("tagged Valid fromInteger({})", v), None=>"tagged Invalid".into() }; format!("tagged Valid (tagged Tag_TiledReshape TiledReshapeConfig {{ id: {}, chunk_size: {}, num_cols: {}, num_rows: {}, pad_value: {}, input_idx: {}, output_idx: {} }})", sid, Self::bsv_i32(*chunk_size), Self::bsv_i32(*num_cols), Self::bsv_i32(*num_rows), pad, Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)) }
+            MetaCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} => format!("tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ id: {}, filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})", sid, Self::bsv_bool(*filter_mask), Self::bsv_bool(*split_row), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
+        }
+    }
+    fn emit_compute_union(&self, c: &ComputeCfg, stream_id: usize) -> String {
+        let sid = Self::bsv_u32(stream_id as u32);
+        match c {
+            ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx} => format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, id: {}, input_idx: {}, output_idx: {} }})", opc_tok, sid, Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
+            ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx} => { let lst = Self::bsv_list(&[Self::bsv_i32(input_idx[0]), Self::bsv_i32(input_idx[1])]); format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, id: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})", opc_tok, sid, lst, Self::bsv_i32(*output_idx)) }
+            ComputeCfg::Accum{opc_tok,rank,input_idx,output_idx} => format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: fromInteger(0), id: {}, input_idx: {}, output_idx: {} }})", opc_tok, Self::bsv_u32(*rank), sid, Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
+            ComputeCfg::AccumBigTile{opc_tok,rank,input_idx,partial_input_idx,partial_output_idx,output_idx} => format!("tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig {{ opc: {}, rank: {}, id: {}, input_idx: {}, partial_input_idx: {}, partial_output_idx: {}, output_idx: {} }})", opc_tok, Self::bsv_u32(*rank), sid, Self::bsv_i32(*input_idx), Self::bsv_i32(*partial_input_idx), Self::bsv_i32(*partial_output_idx), Self::bsv_i32(*output_idx)),
+        }
+    }
+    fn emit_io_union(&self, c: &IOCfg, stream_id: usize) -> String {
+        let sid = Self::bsv_u32(stream_id as u32);
+        match c {
+            IOCfg::AddressReader{input_idx,output_idx,rank,target_sid,target_pid} =>
+                format!(
+                "tagged Valid (tagged Tag_AddressReader AddressReaderConfig {{ \
+                input_idx: {}, output_idx: {}, id: {}, rank: {}, target_sid: {}, target_pid: {} }})",
+                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
+                Self::bsv_u32(*rank), Self::bsv_u32(*target_sid), Self::bsv_u32(*target_pid)
+                ),
+            IOCfg::AddressWriter{input_idx,output_idx,target_sid,target_pid} =>
+                format!(
+                "tagged Valid (tagged Tag_AddressWriter AddressWriterConfig {{ \
+                input_idx: {}, output_idx: {}, id: {}, target_sid: {}, target_pid: {} }})",
+                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
+                Self::bsv_u32(*target_sid), Self::bsv_u32(*target_pid)
+                ),
+            IOCfg::DynOffChipLoad{input_idx,output_idx,target_sid,target_pid} =>
+                format!(
+                "tagged Valid (tagged Tag_DynOffChipLoad DynOffChipLoadConfig {{ \
+                input_idx: {}, output_idx: {}, id: {}, target_sid: {}, target_pid: {} }})",
+                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
+                Self::bsv_u32(*target_sid), Self::bsv_u32(*target_pid)
+                ),
+            IOCfg::SelectGen{input_idx,output_idx,rank,target_sid,target_pid} =>
+                format!(
+                "tagged Valid (tagged Tag_SelectGen SelectGenConfig {{ \
+                input_idx: {}, output_idx: {}, id: {}, rank: {}, target_sid: {}, target_pid: {} }})",
+                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
+                Self::bsv_u32(*rank), Self::bsv_u32(*target_sid), Self::bsv_u32(*target_pid)
+                ),
+        }
+    }
+
+    // --------- template typedef ---------
+    pub fn emit_typedef_for_template(&self, template_name: &str, node_types: &[NodeType]) -> String {
+        let mut config_fields = Vec::new(); let mut state_fields = Vec::new();
+        let (mut cu_counter, mut mu_counter, mut io_counter) = (1,1,1);
+        for nt in node_types { let (name, cfg, st) = match nt { NodeType::PMU|NodeType::ElementWise|NodeType::Matmul => { let n=format!("cu{}", cu_counter); cu_counter+=1; (n, "Maybe#(ReconfigurableComputeUnitConfig)", "Maybe#(ReconfigurableComputeUnitState)") } NodeType::Meta => { let n=format!("mu{}", mu_counter); mu_counter+=1; (n, "Maybe#(ReconfigurableMetaUnitConfig)", "Maybe#(ReconfigurableMetaUnitState)") } NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }}; config_fields.push(format!("    {} {};", cfg, name)); state_fields.push(format!("    {} {};", st, name)); }
+        config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_OUTPUTS, GlobalPortID) targets;".into());
+        state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;".into());
+        state_fields.push("    Vector#(NUM_INPUTS, MessageCtr) input_counters;".into());
+        state_fields.push("    Vector#(NUM_OUTPUTS, MessageCtr) output_counters;".into());
+        format!("// Configuration for {}\ntypedef struct {{\n{}\n}} Reconfigurable{}_Config deriving (Bits, FShow);\n\ntypedef struct {{\n{}\n}} Reconfigurable{}_State deriving (Bits, FShow);\n", template_name, config_fields.join("\n"), template_name.replace('-', "_"), state_fields.join("\n"), template_name.replace('-', "_"))
+    }
+
+    // --------- node classifiers for per-type slots ---------
+    fn is_meta(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::RepeatStatic>().is_some() || n.as_any().downcast_ref::<nodes::Broadcast>().is_some() || n.as_any().downcast_ref::<nodes::Flatten>().is_some() || n.as_any().downcast_ref::<nodes::Partition>().is_some() || n.as_any().downcast_ref::<nodes::Promote>().is_some() || n.as_any().downcast_ref::<nodes::Reassemble>().is_some() || n.as_any().downcast_ref::<nodes::TiledReshape>().is_some() || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some() || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some() }
+    fn is_compute(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Map>().is_some() || n.as_any().downcast_ref::<nodes::Accum>().is_some() || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some() }
+    fn is_io(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::AddressReader>().is_some() || n.as_any().downcast_ref::<nodes::AddressWriter>().is_some() || n.as_any().downcast_ref::<nodes::DynOffChipLoad>().is_some() || n.as_any().downcast_ref::<nodes::SelectGen>().is_some() }
+
+    // --------- main entry ---------
+    pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>, groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>) {
+        // header
+        let mut pkg = String::new();
+        pkg.push_str("package PackedConfigs;\nimport Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n\n");
+        self.emit_vec_from_list_pad_helper(&mut pkg);
+
+        // typedefs
+        let mut seen = HashSet::new();
+        for (gname, _, nts) in groups { if seen.insert(gname.clone()) { pkg.push_str(&self.emit_typedef_for_template(gname, nts)); pkg.push_str("\n"); } }
+
+        // channels universe
+        let outs: HashSet<ChannelID> = nodes.iter().flat_map(|n| n.get_outputs()).collect();
+        let ins:  HashSet<ChannelID> = nodes.iter().flat_map(|n| n.get_inputs()).collect();
+        let all: HashSet<ChannelID> = ins.union(&outs).cloned().collect();
+        self.channel_map = all.iter().enumerate().map(|(i,ch)| (ch.clone(), i as i32)).collect();
+        let ch_to_dst = Self::build_ch_to_dst(nodes, groups);
+
+        // configs
+        pkg.push_str("\n// Group Configurations\n");
+        for (sid, (gname, node_ids, nts)) in groups.iter().enumerate() {
+            let (in_idx, out_idx) = Self::build_group_local_io(nodes, node_ids);
+            let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &in_idx, &out_idx);
+            let comp_by = collect_compute_cfg_for_group(nodes, node_ids, &in_idx, &out_idx);
+            let io_by = collect_io_cfg_for_group(nodes, node_ids, &in_idx, &out_idx, &ch_to_dst, sid);
+            let q_io: Vec<usize> = node_ids.iter().copied()
+                .filter(|&ix| Self::is_io(&nodes[ix])).collect();
+
+            // per-type id streams
+            let mut ids_meta = Vec::new(); let mut ids_cu = Vec::new(); let mut ids_io = Vec::new();
+            for &nid in node_ids { let n=&nodes[nid]; if Self::is_meta(n){ids_meta.push(n.get_id());} else if Self::is_compute(n){ids_cu.push(n.get_id());} else if Self::is_io(n){ids_io.push(n.get_id());} }
+
+            // targets
+            let mut tg: BTreeSet<(usize,u32)> = BTreeSet::new();
+            for &nid in node_ids { for ch in nodes[nid].get_outputs() { if let Some(&(dg,dp)) = ch_to_dst.get(&ch) { if dg != sid { tg.insert((dg,dp)); } } } }
+            let targets: Vec<(usize,u32)> = tg.into_iter().collect();
+
+            // queues built from THIS group's indices
+            let q_meta: Vec<usize> = node_ids.iter().copied()
+                .filter(|&ix| Self::is_meta(&nodes[ix])).collect();
+            let q_cu: Vec<usize> = node_ids.iter().copied()
+                .filter(|&ix| Self::is_compute(&nodes[ix])).collect();
+
+            let (mut i_meta, mut i_cu, mut i_io) = (0usize, 0usize, 0usize);
+
+            let mut fields: Vec<String> = Vec::new();
+            let (mut cu_ctr, mut mu_ctr, mut io_ctr) = (1, 1, 1);
+
+            for nt in nts {
+                match nt {
+                    NodeType::Meta => {
+                        let name = format!("mu{}", mu_ctr); mu_ctr += 1;
+                        if i_meta < q_meta.len() {
+                            let idx = q_meta[i_meta]; i_meta += 1;
+                            let id  = nodes[idx].get_id();
+                            let cfg = if let Some(meta) = meta_by.get(&id) {
+                                self.emit_meta_union(meta, sid)
+                            } else {
+                                format!("tagged Invalid /* missing meta cfg id {} */", id)
+                            };
+                            fields.push(format!("    {}: {},", name, cfg));
+                        } else {
+                            fields.push(format!("    {}: tagged Invalid /* no meta node in group */,", name));
+                        }
+                    }
+
+                    NodeType::PMU | NodeType::ElementWise | NodeType::Matmul => {
+                        let name = format!("cu{}", cu_ctr); cu_ctr += 1;
+                        if i_cu < q_cu.len() {
+                            let idx = q_cu[i_cu]; i_cu += 1;
+                            let id  = nodes[idx].get_id();
+                            let cfg = if let Some(cc) = comp_by.get(&id) {
+                                self.emit_compute_union(cc, sid)
+                            } else {
+                                format!("tagged Invalid /* missing compute cfg id {} */", id)
+                            };
+                            fields.push(format!("    {}: {},", name, cfg));
+                        } else {
+                            fields.push(format!("    {}: tagged Invalid /* no compute node in group */,", name));
+                        }
+                    }
+
+                    NodeType::IO => {
+                        let name = format!("io{}", io_ctr); io_ctr += 1;
+                        if i_io < q_io.len() {
+                            let idx = q_io[i_io]; i_io += 1;
+                            let id  = nodes[idx].get_id();
+                            let cfg = if let Some(ic) = io_by.get(&id) {
+                                self.emit_io_union(ic, sid)
+                            } else {
+                                format!("tagged Invalid /* missing IO cfg id {} */", id)
+                            };
+                            fields.push(format!("    {}: {},", name, cfg));
+                        } else {
+                            fields.push(format!("    {}: tagged Invalid /* no IO node in group */,", name));
+                        }
+                    }
+                }
+            }
+            fields.push(format!("    id: {},", sid));
+            fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})", Self::bsv_gp_list(&targets)));
+            pkg.push_str(&format!("Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n", gname.replace('-', "_"), sid, gname.replace('-', "_"), fields.join("\n")));
+        }
+
+        // smoke
+        pkg.push_str("\n(* synthesize *)\nmodule mkPackedConfigsSmoke(Empty);\n");
+        for i in 0..groups.len() { pkg.push_str(&format!("    let _c{} = config_{};\n", i, i)); }
+        pkg.push_str(&format!("    rule done; $display(\"PackedConfigs: touched all configs (0..{})\"); $finish(0); endrule\nendmodule\n", groups.len()));
+        pkg.push_str("\nendpackage\n");
+
+        std::fs::write(format!("{}/PackedConfigs.bsv", self.name), pkg).unwrap();
+    }
+}

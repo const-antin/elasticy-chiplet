@@ -127,7 +127,7 @@ fn generate_matmul_variants() -> Vec<GroupTemplate> {
     let mut variants = Vec::new();
     
     // Matmul -> N Metas -> ElementWise -> M Metas
-    for pre_metas in 1..=2 {
+    for pre_metas in 0..=2 {
         for post_metas in 0..=2 {
             let mut types = vec![NodeType::Matmul];
             types.extend(vec![NodeType::Meta; pre_metas]);
@@ -175,18 +175,18 @@ fn generate_meta_variants() -> Vec<GroupTemplate> {
 }
 
 /// Generate partition/broadcast variants
-fn generate_partition_variants() -> Vec<GroupTemplate> {
-    vec![
-        GroupTemplate {
-            name: "PARTITION_BROADCAST".to_string(),
-            types: vec![NodeType::Meta],
-            connections: vec![
-                (-1, 0, 16),
-                (0, 1, 16),
-            ],
-        }
-    ]
-}
+// fn generate_partition_variants() -> Vec<GroupTemplate> {
+//     vec![
+//         GroupTemplate {
+//             name: "PARTITION_BROADCAST".to_string(),
+//             types: vec![NodeType::Meta],
+//             connections: vec![
+//                 (-1, 0, 16),
+//                 (0, 1, 16),
+//             ],
+//         }
+//     ]
+// }
 
 pub fn generate_all_template_variants() -> Vec<GroupTemplate> {
     let mut all_variants = Vec::new();
@@ -196,7 +196,7 @@ pub fn generate_all_template_variants() -> Vec<GroupTemplate> {
     all_variants.extend(generate_compute_variants());
     all_variants.extend(generate_matmul_variants());
     all_variants.extend(generate_meta_variants());
-    all_variants.extend(generate_partition_variants());
+    // all_variants.extend(generate_partition_variants());
     
     all_variants
 }
@@ -370,7 +370,7 @@ pub fn can_pack_with_positions(
 pub fn pack_graph_with_templates(
     graph: &Vec<Box<dyn Node>>,
     templates: &[GroupTemplate],
-) -> (PackingMetrics, Vec<(Vec<usize>, Vec<NodeType>)>) {
+) -> (PackingMetrics, Vec<(String, Vec<usize>, Vec<NodeType>)>) {
     let mut packed = HashSet::new();
     let mut groups = Vec::new();
     let mut groups_for_return = Vec::new();
@@ -506,7 +506,7 @@ pub fn pack_graph_with_templates(
                         packed.insert(idx);
                     }
                     groups.push((node_indices.clone(), template.name.clone(), template.types.len(), current_pack.len()));
-                    groups_for_return.push((node_indices, template.types.clone()));
+                    groups_for_return.push((template.name.clone(), node_indices, template.types.clone()));
                     made_progress = true;
                     breaker = true;
                     break;
@@ -608,7 +608,7 @@ pub fn pack_graph_with_templates(
 pub fn pack_graph_with_best_templates(
     graph: Vec<Box<dyn Node>>,
     templates: &[GroupTemplate],
-) -> (Vec<Box<dyn Node>>, Vec<(Vec<usize>, Vec<NodeType>)>) {
+) -> (Vec<Box<dyn Node>>, Vec<(String, Vec<usize>, Vec<NodeType>)>) {
     let (_, groups) = pack_graph_with_templates(&graph, templates);
     (graph, groups)
 }
@@ -909,7 +909,7 @@ pub fn rescore_from_csv(csv_filename: &str) -> std::io::Result<Vec<(Vec<String>,
     Ok(results)
 }
 
-pub fn rescore_and_display(graph: Vec<Box<dyn Node>>, csv_filename: &str) -> (Vec<Box<dyn Node>>, Vec<(Vec<usize>, Vec<NodeType>)>) {
+pub fn rescore_and_display(graph: Vec<Box<dyn Node>>, csv_filename: &str) -> (Vec<Box<dyn Node>>, Vec<(String, Vec<usize>, Vec<NodeType>)>) {
     println!("📂 Reading results from {}...\n", csv_filename);
     
     let mut results = rescore_from_csv(csv_filename).expect("ERROR REREADING CSV");
@@ -1007,7 +1007,7 @@ pub fn sweep_template_combinations(graph: &Vec<Box<dyn Node>>) -> Vec<(Vec<Strin
                             (*compute).clone(),
                             (*matmul).clone(),
                             (*meta).clone(),
-                            all_variants.iter().find(|t| t.name == "PARTITION_BROADCAST").unwrap().clone(),
+                            // all_variants.iter().find(|t| t.name == "PARTITION_BROADCAST").unwrap().clone(),
                         ];
                         
                         let (metrics, _) = pack_graph_with_templates(graph, &templates);
@@ -1029,7 +1029,7 @@ pub fn sweep_template_combinations(graph: &Vec<Box<dyn Node>>) -> Vec<(Vec<Strin
     results
 }
 
-pub fn run_template_sweep(graph: Vec<Box<dyn Node>>) -> (Vec<Box<dyn Node>>, Vec<(Vec<usize>, Vec<NodeType>)>) {
+pub fn run_template_sweep(graph: Vec<Box<dyn Node>>) -> (Vec<Box<dyn Node>>, Vec<(String, Vec<usize>, Vec<NodeType>)>) {
     println!("🔍 Starting Template Configuration Sweep...\n");
     
     let results = sweep_template_combinations(&graph);
