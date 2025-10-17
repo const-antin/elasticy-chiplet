@@ -10,6 +10,7 @@ import RamulatorArbiter::*;
 import StmtFSM::*;
 import Parameters::*;
 import GetPut::*;
+import ReconfigurableCU::*;
 
 function Action print_debug(UInt#(64) cycle_count, String module_name, UInt#(32) id);
     return action 
@@ -28,7 +29,7 @@ endfunction
 
 function Action enq(Put#(ChannelMessage) x, ChannelMessage d, String m, UInt#(32) id, UInt#(64) cc, UInt#(32) port_);
     return action if (valueOf(PRINT_ENQUEUE) == 1) begin
-        if (d matches tagged Tag_Data .current) begin 
+        if (d.body matches tagged Tag_Data .current) begin 
             $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Tag_Data st: ", cc, id, m, port_, tpl_2(current));
         end else begin
             $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Data: ", cc, id, m, port_, fshow(d));
@@ -58,7 +59,7 @@ module mkPrinter#(UInt#(32) id, parameter String name, Vector#(1, GetS#(ChannelM
         
         $display("[cycle %d] %s (ID %d): ", cc, name, id, fshow(cur));
 
-        if (tpl_2(cur.Tag_Data) == 5) begin // Hardcoded for Gina's application.
+        if (tpl_2(cur.body.Tag_Data) == 5) begin // Hardcoded for Gina's application.
             $display("Finished at cycle %d", cc);
             $finish;
         end
