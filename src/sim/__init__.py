@@ -440,7 +440,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                 to_pb_datatype(op.stream.stream_dtype)
             )
 
-            if functional:
+            if functional or op.save_npy:
                 file_path = f"{str(op)}.npy"
                 linear_off_chip_load_pb.npy_path = file_path
                 np.save(file_path, op.underlying.detach().contiguous().numpy())

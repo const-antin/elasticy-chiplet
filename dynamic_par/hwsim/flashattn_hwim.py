@@ -103,17 +103,14 @@ def build_flashattn_graph(
     )
     k_cache_addr_repeat = ExpandRef(
         graph=step_graph,
-        input=(
-            ReshapePadStream(
-                graph=step_graph,
-                input=k_cache_load_mul_offset,
-                chunk_size=1,
-                reshape_rank=0,
-                write_back_mu=False,
-                pad_fn=None,
-                have_pad_stream=False,
-            ),
-            0,
+        input=ReshapePadStream(
+            graph=step_graph,
+            input=k_cache_load_mul_offset,
+            chunk_size=1,
+            reshape_rank=0,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
         ),
         ref=k_cache_load_couter,
         expand_rank=1,
@@ -147,17 +144,14 @@ def build_flashattn_graph(
     )
     seq_len_expaned_for_partition_key = ExpandRef(
         graph=step_graph,
-        input=(
-            ReshapePadStream(
-                graph=step_graph,
-                input=(seq_len_metadata, next(seq_len_counter)),
-                chunk_size=1,
-                reshape_rank=0,
-                write_back_mu=False,
-                pad_fn=None,
-                have_pad_stream=False,
-            ),
-            0,
+        input=ReshapePadStream(
+            graph=step_graph,
+            input=(seq_len_metadata, next(seq_len_counter)),
+            chunk_size=1,
+            reshape_rank=0,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
         ),
         ref=counter_for_partition_key,
         expand_rank=1,
@@ -212,8 +206,8 @@ def build_flashattn_graph(
         compute_bw=0,
     )
 
-    # input1 shape:  [DynB] (tile: [tileN,1])
-    # input2 shape:  [DynB] (tile: [1,D])
+    # input1 (gen_mask) shape:  [DynB] (tile: [tileN,1])
+    # input2 (key) shape:  [DynB] (tile: [1,D])
     # output shape:  [DynB] (tile: [tileN,D])
     set_position = BinaryMap(
         graph=step_graph,
@@ -226,7 +220,7 @@ def build_flashattn_graph(
         ),
         fn=map_fn.Matmul(),
         write_back_mu=False,
-        compute_bw=compute_bw["intra_tile_rowsum"],
+        compute_bw=compute_bw["decompose"],
     )
 
     # input1 shape:  [DynB] (tile: [tileN,D])
@@ -340,17 +334,14 @@ def build_flashattn_graph(
     )
     v_cache_addr_repeat = ExpandRef(
         graph=step_graph,
-        input=(
-            ReshapePadStream(
-                graph=step_graph,
-                input=v_cache_load_mul_offset,
-                chunk_size=1,
-                reshape_rank=0,
-                write_back_mu=False,
-                pad_fn=None,
-                have_pad_stream=False,
-            ),
-            0,
+        input=ReshapePadStream(
+            graph=step_graph,
+            input=v_cache_load_mul_offset,
+            chunk_size=1,
+            reshape_rank=0,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
         ),
         ref=v_cache_load_couter,
         expand_rank=1,
@@ -388,17 +379,14 @@ def build_flashattn_graph(
     )
     seq_len_expaned_for_partition_value = ExpandRef(
         graph=step_graph,
-        input=(
-            ReshapePadStream(
-                graph=step_graph,
-                input=(seq_len_metadata, next(seq_len_counter)),
-                chunk_size=1,
-                reshape_rank=0,
-                write_back_mu=False,
-                pad_fn=None,
-                have_pad_stream=False,
-            ),
-            0,
+        input=ReshapePadStream(
+            graph=step_graph,
+            input=(seq_len_metadata, next(seq_len_counter)),
+            chunk_size=1,
+            reshape_rank=0,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
         ),
         ref=counter_for_partition_value,
         expand_rank=1,
@@ -431,7 +419,7 @@ def build_flashattn_graph(
     # input shape: [DynB, DynN] (tile: [tileN,D])
     # control shape: [DynB, DynN] (dtype: multihot)
     # output shape: [DynB] (tile: [tileN,D])
-    #               [DynB * (DynN - 1)] (tile: [DynN,D])
+    #               [DynB * (DynN - 1)] (tile: [tileN,D])
     partition_value = FlatPartition(
         graph=step_graph,
         input=v_cache,
@@ -441,33 +429,81 @@ def build_flashattn_graph(
         write_back_mu=False,
         num_consumers=2,
     )
+    partition_value.stream_list[0].shape = offset_metadata.stream_list[0].shape
 
-    set_offset_v = BinaryMap(
+    # -------- Decomposed version (start) --------
+    # input shape:  [DynB] (tile: [1,1])
+    # output shape: [DynB] (tile: [tileN,1])
+    gen_mask_val = UnaryMap(
         graph=step_graph,
-        in1=(partition_value, 0),
-        in2=(offset_metadata, next(offset_counter)),
-        fn=map_fn.SetOffset(),
+        input=(offset_metadata, next(offset_counter)),
+        fn=map_fn.MaskRow(partition_value.stream_list[0].stream_dtype),
         write_back_mu=False,
         compute_bw=0,
     )
 
+    # input1 (gen_mask_val) shape:  [DynB] (tile: [tileN,1])
+    # input2 (value) shape:  [DynB] (tile: [1,D])
+    # output shape:  [DynB] (tile: [tileN,D])
+    set_position_val = BinaryMap(
+        graph=step_graph,
+        in1=gen_mask_val,
+        in2=Flatten(
+            graph=step_graph,
+            input=value,  # [DynB, 1] (tile: [1,D])
+            min_rank=0,
+            max_rank=1,
+        ),
+        fn=map_fn.Matmul(),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
+    )
+
+    # input1 (set_position) shape:  [DynB] (tile: [tileN,D])
+    # input2 (partition_value) shape:  [DynB] (tile: [tileN,D])
+    # output shape:  [DynB] (tile: [tileN,D])
     append_v = Broadcast(
         graph=step_graph,
         input=BinaryMap(
             graph=step_graph,
-            in1=set_offset_v,
-            in2=Flatten(
-                graph=step_graph,
-                input=value,
-                min_rank=0,
-                max_rank=1,
-            ),
-            fn=map_fn.RowWiseAppend(),
+            in1=set_position_val,
+            in2=(partition_value, 0),
+            fn=map_fn.Add(),
             write_back_mu=False,
-            compute_bw=0,
+            compute_bw=compute_bw["decompose"],
         ),
         num_consumers=2,
     )
+    # -------- Decomposed version (end) --------
+
+    # -------- Original version (start) --------
+    # set_offset_v = BinaryMap(
+    #     graph=step_graph,
+    #     in1=(partition_value, 0),
+    #     in2=(offset_metadata, next(offset_counter)),
+    #     fn=map_fn.SetOffset(),
+    #     write_back_mu=False,
+    #     compute_bw=0,
+    # )
+
+    # append_v = Broadcast(
+    #     graph=step_graph,
+    #     input=BinaryMap(
+    #         graph=step_graph,
+    #         in1=set_offset_v,
+    #         in2=Flatten(
+    #             graph=step_graph,
+    #             input=value,
+    #             min_rank=0,
+    #             max_rank=1,
+    #         ),
+    #         fn=map_fn.RowWiseAppend(),
+    #         write_back_mu=False,
+    #         compute_bw=0,
+    #     ),
+    #     num_consumers=2,
+    # )
+    # -------- Original version (end) --------
 
     appended_v_cache = FlatReassemble(
         graph=step_graph,

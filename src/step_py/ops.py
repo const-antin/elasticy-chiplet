@@ -512,6 +512,7 @@ class LinearOffChipLoad(StepOps):
     n_byte: int
     par_dispatch: int
     _stream: Stream
+    save_npy: bool
 
     def __init__(
         self,
@@ -522,6 +523,7 @@ class LinearOffChipLoad(StepOps):
         tile_col: int,
         par_dispatch: int,
         mock_bf16: bool = False,
+        save_npy: bool = False,
     ):
         super().__init__()
 
@@ -538,6 +540,7 @@ class LinearOffChipLoad(StepOps):
         self.tile_row = tile_row
         self.tile_col = tile_col
         self.par_dispatch = par_dispatch
+        self.save_npy = save_npy
 
         if underlying.dtype == torch.float32:
             if mock_bf16:
@@ -2858,13 +2861,19 @@ class ReshapePadStream(StepOps):
 
     @property
     def stream(self) -> Stream:
-        raise NotImplementedError(
-            "This property shouldn't be used for nodes with multiple output streams"
-        )
+        if self.have_pad_stream:
+            raise NotImplementedError(
+                "This property shouldn't be used for nodes with multiple output streams"
+            )
+        else:
+            return self._stream[0]
 
     @property
     def stream_list(self) -> List[Stream]:
-        return self._stream
+        if self.have_pad_stream:
+            return self._stream
+        else:
+            return [self._stream[0]]
 
     @property
     def input(self) -> Union["StepOps", Tuple["StepOps", int]]:

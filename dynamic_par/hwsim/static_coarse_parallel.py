@@ -136,6 +136,7 @@ def build_static_coarse_par(
                 tile_col=1,
                 par_dispatch=par_dispatch,
                 mock_bf16=False,
+                save_npy=True,
             ),
             min_rank=0,
             max_rank=2,
@@ -159,6 +160,7 @@ def build_static_coarse_par(
                 tile_col=1,
                 par_dispatch=par_dispatch,
                 mock_bf16=False,
+                save_npy=True,
             ),
             min_rank=0,
             max_rank=2,
@@ -182,6 +184,7 @@ def build_static_coarse_par(
                 tile_col=1,
                 par_dispatch=par_dispatch,
                 mock_bf16=False,
+                save_npy=True,
             ),
             min_rank=0,
             max_rank=2,
@@ -318,7 +321,7 @@ def run_static_coarse_par(
     step_graph = infer_broadcast(step_graph)
 
     if save_graph:
-        OUTPUT_FILENAME = "static_coarse_par"
+        OUTPUT_FILENAME = "dynamic_par/hwsim/static_coarse/static_coarse_par_decomp"
         save_graph_format(step_graph, OUTPUT_FILENAME, ["svg"])
 
     # Run simulation
@@ -329,7 +332,7 @@ def run_static_coarse_par(
     if simulate_rust in ["full", "timing"]:
         hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
         sim_config = SimConfig(
-            channel_depth=1,
+            channel_depth=64,
             functional_sim=simulate_rust == "full",
             mock_bf16=mock_bf16,
             config_dict=channel_dict,

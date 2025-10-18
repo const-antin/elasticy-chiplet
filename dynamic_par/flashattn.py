@@ -128,6 +128,9 @@ def build_flashattn_graph(
         num_consumers=2,
     )
 
+    # partition_key: [DynB] (tile: [tileN,D])
+    # offset_metadata: [DynB] (tile: [1,1])
+    # output: [DynB] (tile: [tileN,D])
     set_offset_k = BinaryMap(
         graph=step_graph,
         in1=(partition_key, 0),
@@ -137,6 +140,9 @@ def build_flashattn_graph(
         compute_bw=0,
     )
 
+    # key: [DynB,1]    (tile: [1,D])
+    # set_offset_k: [DynB] (tile: [tileN,D])
+    # output: [DynB] (tile: [tileN,D])
     append_k = Broadcast(
         graph=step_graph,
         input=BinaryMap(

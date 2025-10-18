@@ -1,10 +1,7 @@
 import csv
 from dynamic_par.hwsim.static_coarse_parallel import (
     run_static_coarse_par,
-    run_static_coarse_par_b80,
 )
-from dynamic_par.static_parallel import run_static_par
-from dynamic_par.dynamic_parallel import run_dynmic_par
 from dataclasses import dataclass
 import torch
 import numpy as np
@@ -50,7 +47,8 @@ def test_b64_static_coarse():
     }
 
     # ====== Cache config ======
-    maxN = 6464
+    # maxN = 6464
+    maxN = 2752
     tile_N = 32
     cache_row_offset_tiled = maxN // tile_N
 
@@ -70,22 +68,22 @@ def test_b64_static_coarse():
         # {"start": 961, "end": 1024, "stdev": 1457},
         # {"start": 3239, "end": 3302, "stdev": 1374},
         # {"start": 1727, "end": 1790, "stdev": 1370},
-        # batch with medium_high stdev
-        {"start": 3897, "end": 3960, "stdev": 1226},
+        # # batch with medium_high stdev
+        # {"start": 3897, "end": 3960, "stdev": 1226},
         # {"start": 881, "end": 944, "stdev": 1226},
         # {"start": 1013, "end": 1076, "stdev": 1226},
-        # # batch with similar stdev
+        # # # batch with similar stdev
         # {"start": 4007, "end": 4070, "stdev": 996},
         # {"start": 3123, "end": 3186, "stdev": 995},
         # {"start": 733, "end": 796, "stdev": 995},
-        # # batch with medium_low stdev
+        # # # batch with medium_low stdev
         # {"start": 1505, "end": 1568, "stdev": 754},
         # {"start": 355, "end": 418, "stdev": 754},
-        # {"start": 181, "end": 244, "stdev": 754},
+        # {"start": 181, "end": 244, "stdev": 754}, # maxN: 4082
         # # batch with lowest stdev
-        # {"start": 2019, "end": 2082, "stdev": 508},
-        # {"start": 4185, "end": 4248, "stdev": 484},
-        # {"start": 271, "end": 334, "stdev": 477},
+        {"start": 2019, "end": 2082, "stdev": 508},  # maxN: 2739
+        # {"start": 4185, "end": 4248, "stdev": 484}, # maxN: 2740
+        # {"start": 271, "end": 334, "stdev": 477}, # maxN: 2522
     ]
 
     results = []
@@ -144,7 +142,7 @@ def test_b64_static_coarse():
             mock_bf16=False,
             simulate_rust=simulate_mode,  # "full", "timing", "serialize", None
             check_gold=False,
-            save_graph=False,
+            save_graph=True,
         )
         # with open(
         #     f"/home/ginasohn/step_tl/dynamic_par/static_coarse_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.txt",
@@ -161,7 +159,7 @@ def test_b64_static_coarse():
 
     if simulate_mode == "full" or simulate_mode == "timing":
         # save results to csv
-        out_file = f"/home/ginasohn/step_tl/dynamic_par/hwsim/static_coarse/batch64_static_coarse_{time.strftime('%d%H%M%S')}.csv"
+        out_file = f"/home/ginasohn/step_tl/dynamic_par/hwsim/static_coarse/batch64_static_coarse_decomp_{time.strftime('%d%H%M%S')}.csv"
         try:
             with open(out_file, "w", newline="", encoding="utf-8") as csvfile:
                 fieldnames = [
