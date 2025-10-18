@@ -83,11 +83,48 @@ def build_flashattn_graph(
     # input shape (idx): [DynB] (tile: [1,1])
     # input shape (seq_len): [DynB] (tile: [1,1])
     # output shape: [DynB, DynN] (tile: [1,1])
-    k_cache_load_addr = CacheReadAddrGen(
+
+    # k_cache_load_addr = CacheReadAddrGen(
+    #     graph=step_graph,
+    #     idx=(idx_metadata, next(idx_len_counter)),
+    #     seq_len=(seq_len_metadata, next(seq_len_counter)),
+    #     row_offset=cache_row_offset_tiled,
+    # )
+    k_cache_load_couter = FlatmapCounter(
         graph=step_graph,
-        idx=(idx_metadata, next(idx_len_counter)),
-        seq_len=(seq_len_metadata, next(seq_len_counter)),
-        row_offset=cache_row_offset_tiled,
+        input=(seq_len_metadata, next(seq_len_counter)),
+    )
+    k_cache_load_mul_offset = UnaryMap(
+        graph=step_graph,
+        input=(idx_metadata, next(idx_len_counter)),
+        fn=map_fn.MulImmediate(constant=cache_row_offset_tiled),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
+    )
+    k_cache_addr_repeat = ExpandRef(
+        graph=step_graph,
+        input=(
+            ReshapePadStream(
+                graph=step_graph,
+                input=k_cache_load_mul_offset,
+                chunk_size=1,
+                reshape_rank=0,
+                write_back_mu=False,
+                pad_fn=None,
+                have_pad_stream=False,
+            ),
+            0,
+        ),
+        ref=k_cache_load_couter,
+        expand_rank=1,
+    )
+    k_cache_load_addr = BinaryMap(
+        graph=step_graph,
+        in1=k_cache_addr_repeat,
+        in2=k_cache_load_couter,
+        fn=map_fn.Add(),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
     )
 
     # input shape: [DynB, DynN] (tile: [1,1])
@@ -104,10 +141,46 @@ def build_flashattn_graph(
     )
 
     # ------------ Stage 2: Append the new key to the last tile ------------
-    control_for_partition_key = FilterLastTile(
+    counter_for_partition_key = FlatmapCounter(
         graph=step_graph,
         input=(seq_len_metadata, next(seq_len_counter)),
     )
+    seq_len_expaned_for_partition_key = ExpandRef(
+        graph=step_graph,
+        input=(
+            ReshapePadStream(
+                graph=step_graph,
+                input=(seq_len_metadata, next(seq_len_counter)),
+                chunk_size=1,
+                reshape_rank=0,
+                write_back_mu=False,
+                pad_fn=None,
+                have_pad_stream=False,
+            ),
+            0,
+        ),
+        ref=counter_for_partition_key,
+        expand_rank=1,
+    )
+    get_last_tile_idx_for_partition_key = UnaryMap(
+        graph=step_graph,
+        input=seq_len_expaned_for_partition_key,
+        fn=map_fn.SubImmediate(constant=1),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
+    )
+    control_for_partition_key = BinaryMap(
+        graph=step_graph,
+        in1=get_last_tile_idx_for_partition_key,
+        in2=counter_for_partition_key,
+        fn=map_fn.IsEqual(),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
+    )
+    # control_for_partition_key = FilterLastTile(
+    #     graph=step_graph,
+    #     input=(seq_len_metadata, next(seq_len_counter)),
+    # )
 
     # replace the dyn dim in the control stream based on the info we already know
     control_for_partition_key.stream.shape = control_for_partition_key.stream.shape[
@@ -195,13 +268,28 @@ def build_flashattn_graph(
     )
 
     # ------------ Stage 3: Wrte back the last tile with the new key and value appended to the KV cache ------------
+    # k_cache_write_back_addr = BinaryMap(
+    #     graph=step_graph,
+    #     in1=(idx_metadata, next(idx_len_counter)),
+    #     in2=(seq_len_metadata, next(seq_len_counter)),
+    #     fn=map_fn.CacheWriteAddrGen(row_offset=cache_row_offset_tiled),
+    #     write_back_mu=False,
+    #     compute_bw=0,
+    # )
+    k_cache_write_back_base_addr = UnaryMap(
+        graph=step_graph,
+        input=(idx_metadata, next(idx_len_counter)),
+        fn=map_fn.MulImmediate(constant=cache_row_offset_tiled),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
+    )
     k_cache_write_back_addr = BinaryMap(
         graph=step_graph,
-        in1=(idx_metadata, next(idx_len_counter)),
+        in1=k_cache_write_back_base_addr,
         in2=(seq_len_metadata, next(seq_len_counter)),
-        fn=map_fn.CacheWriteAddrGen(row_offset=cache_row_offset_tiled),
+        fn=map_fn.Add(),
         write_back_mu=False,
-        compute_bw=0,
+        compute_bw=compute_bw["decompose"],
     )
 
     k_cache_to_write_back = Broadcast(
@@ -233,12 +321,49 @@ def build_flashattn_graph(
     # input shape (idx): [DynB] (tile: [1,1])
     # input shape (seq_len): [DynB] (tile: [1,1])
     # output shape: [DynB, DynN] (tile: [1,1])
-    v_cache_load_addr = CacheReadAddrGen(
+    # v_cache_load_addr = CacheReadAddrGen(
+    #     graph=step_graph,
+    #     idx=(idx_metadata, next(idx_len_counter)),
+    #     seq_len=(seq_len_metadata, next(seq_len_counter)),
+    #     row_offset=cache_row_offset_tiled,
+    # )
+    v_cache_load_couter = FlatmapCounter(
         graph=step_graph,
-        idx=(idx_metadata, next(idx_len_counter)),
-        seq_len=(seq_len_metadata, next(seq_len_counter)),
-        row_offset=cache_row_offset_tiled,
+        input=(seq_len_metadata, next(seq_len_counter)),
     )
+    v_cache_load_mul_offset = UnaryMap(
+        graph=step_graph,
+        input=(idx_metadata, next(idx_len_counter)),
+        fn=map_fn.MulImmediate(constant=cache_row_offset_tiled),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
+    )
+    v_cache_addr_repeat = ExpandRef(
+        graph=step_graph,
+        input=(
+            ReshapePadStream(
+                graph=step_graph,
+                input=v_cache_load_mul_offset,
+                chunk_size=1,
+                reshape_rank=0,
+                write_back_mu=False,
+                pad_fn=None,
+                have_pad_stream=False,
+            ),
+            0,
+        ),
+        ref=v_cache_load_couter,
+        expand_rank=1,
+    )
+    v_cache_load_addr = BinaryMap(
+        graph=step_graph,
+        in1=v_cache_addr_repeat,
+        in2=v_cache_load_couter,
+        fn=map_fn.Add(),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
+    )
+
     v_cache_load_addr.stream.shape = k_cache_load_addr.stream.shape
 
     # input shape: [DynB, DynN] (tile: [1,1])
@@ -257,10 +382,46 @@ def build_flashattn_graph(
     # ------------ Stage 5: Append the new value to the last tile ------------
     # input shape:  [DynB,] (tile: [1,1])
     # output shape: [DynB, DynN] (dtype: multihot)
-    control_for_partition_value = FilterLastTile(
+    counter_for_partition_value = FlatmapCounter(
         graph=step_graph,
         input=(seq_len_metadata, next(seq_len_counter)),
     )
+    seq_len_expaned_for_partition_value = ExpandRef(
+        graph=step_graph,
+        input=(
+            ReshapePadStream(
+                graph=step_graph,
+                input=(seq_len_metadata, next(seq_len_counter)),
+                chunk_size=1,
+                reshape_rank=0,
+                write_back_mu=False,
+                pad_fn=None,
+                have_pad_stream=False,
+            ),
+            0,
+        ),
+        ref=counter_for_partition_value,
+        expand_rank=1,
+    )
+    get_last_tile_idx_for_partition_value = UnaryMap(
+        graph=step_graph,
+        input=seq_len_expaned_for_partition_value,
+        fn=map_fn.SubImmediate(constant=1),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
+    )
+    control_for_partition_value = BinaryMap(
+        graph=step_graph,
+        in1=get_last_tile_idx_for_partition_value,
+        in2=counter_for_partition_value,
+        fn=map_fn.IsEqual(),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
+    )
+    # control_for_partition_value = FilterLastTile(
+    #     graph=step_graph,
+    #     input=(seq_len_metadata, next(seq_len_counter)),
+    # )
 
     # replace the dyn dim in the control stream based on the info we already know
     control_for_partition_value.stream.shape = control_for_partition_value.stream.shape[
@@ -331,13 +492,28 @@ def build_flashattn_graph(
     )
 
     # ------------ Stage 6: Wrte back the last tile with the new value appended to the KV cache ------------
+    # v_cache_write_back_addr = BinaryMap(
+    #     graph=step_graph,
+    #     in1=(idx_metadata, next(idx_len_counter)),
+    #     in2=(seq_len_metadata, next(seq_len_counter)),
+    #     fn=map_fn.CacheWriteAddrGen(row_offset=cache_row_offset_tiled),
+    #     write_back_mu=False,
+    #     compute_bw=0,
+    # )
+    v_cache_write_back_base_addr = UnaryMap(
+        graph=step_graph,
+        input=(idx_metadata, next(idx_len_counter)),
+        fn=map_fn.MulImmediate(constant=cache_row_offset_tiled),
+        write_back_mu=False,
+        compute_bw=compute_bw["decompose"],
+    )
     v_cache_write_back_addr = BinaryMap(
         graph=step_graph,
-        in1=(idx_metadata, next(idx_len_counter)),
+        in1=v_cache_write_back_base_addr,
         in2=(seq_len_metadata, next(seq_len_counter)),
-        fn=map_fn.CacheWriteAddrGen(row_offset=cache_row_offset_tiled),
+        fn=map_fn.Add(),
         write_back_mu=False,
-        compute_bw=0,
+        compute_bw=compute_bw["decompose"],
     )
 
     v_cache_to_write_back = Broadcast(

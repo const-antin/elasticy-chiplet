@@ -99,6 +99,36 @@ def to_pb_elem_to_elem_func(
         map_fn_pb.row = op_fn.tile.shape[0]
         map_fn_pb.col = 1  # op_fn.tile.shape[1]
         func_pb.mask_row.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.MulImmediate):
+        map_fn_pb = func_pb2.MulConstant()
+        if isinstance(op_fn.constant, int):
+            map_fn_pb.constant = op_fn.constant
+        elif isinstance(op_fn.constant, float):
+            map_fn_pb.constant_float = op_fn.constant
+        else:
+            raise ValueError(f"Unsupported constant type: {type(op_fn.constant)}")
+        func_pb.mul_constant.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.AddImmediate):
+        map_fn_pb = func_pb2.AddConstant()
+        if isinstance(op_fn.constant, int):
+            map_fn_pb.constant = op_fn.constant
+        elif isinstance(op_fn.constant, float):
+            map_fn_pb.constant_float = op_fn.constant
+        else:
+            raise ValueError(f"Unsupported constant type: {type(op_fn.constant)}")
+        func_pb.add_constant.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.SubImmediate):
+        map_fn_pb = func_pb2.SubConstant()
+        if isinstance(op_fn.constant, int):
+            map_fn_pb.constant = op_fn.constant
+        elif isinstance(op_fn.constant, float):
+            map_fn_pb.constant_float = op_fn.constant
+        else:
+            raise ValueError(f"Unsupported constant type: {type(op_fn.constant)}")
+        func_pb.sub_constant.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.IsEqual):
+        map_fn_pb = func_pb2.IsEqual()
+        func_pb.is_equal.CopyFrom(map_fn_pb)
     else:
         raise NotImplementedError(
             f"Function {op_fn} is not implemented for serialization."
@@ -1025,6 +1055,19 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             operator.flatmap_filter_row_streamify.CopyFrom(
                 flatmap_filter_row_streamify_pb
             )
+        elif isinstance(op, FlatmapCounter):
+            flatmap_counter_pb = ops_pb2.FlatmapCounter()
+
+            if isinstance(op.input, Tuple):
+                input_node, idx = op.input
+                flatmap_counter_pb.stream_idx = idx
+                flatmap_counter_pb.input_id = input_node.instance_id
+            else:
+                flatmap_counter_pb.input_id = op.input.instance_id
+
+            flatmap_counter_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+
+            operator.flatmap_counter.CopyFrom(flatmap_counter_pb)
         elif isinstance(op, SelectGen):
             selectgen_pb = ops_pb2.SelectGen()
 

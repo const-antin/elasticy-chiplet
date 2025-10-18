@@ -43,9 +43,9 @@ def build_static_coarse_par(
     k_cache: torch.Tensor,  # [B * N, D]
     v_cache: torch.Tensor,  # [B * N, D]
     output_underlying: torch.Tensor,  # [B * query_per_kvhead, D]
-    idx: torch.Tensor,  # [16] x par_factor
-    seq_len: torch.Tensor,  # [16] x par_factor
-    offset: torch.Tensor,  # [16] x par_factor
+    idx: List[torch.Tensor],  # [16] x par_factor
+    seq_len: List[torch.Tensor],  # [16] x par_factor
+    offset: List[torch.Tensor],  # [16] x par_factor
     par_factor: int,
     metadata_fifo_depth: int,
     cache_write_back_fifo_depth: int,
@@ -120,44 +120,71 @@ def build_static_coarse_par(
         for i in range(par_factor)
     ]
 
-    # output shape: [1, 16] x par_factor (tile: [1,1])
+    # output shape: [1, 1, 16] x par_factor (tile: [1,1])
     # (after flatten): [16] x par_factor
     load_idx = [
         Flatten(
             graph=step_graph,
-            input=MetadataGen(
-                tensor=idx[i],
+            # input=MetadataGen(
+            #     tensor=idx[i],
+            # ),
+            input=LinearOffChipLoad(
+                underlying=idx[i].unsqueeze(0),
+                stride=(16, 1),
+                out_shape_tiled=(1, 16),
+                tile_row=1,
+                tile_col=1,
+                par_dispatch=par_dispatch,
+                mock_bf16=False,
             ),
             min_rank=0,
-            max_rank=1,
+            max_rank=2,
         )
         for i in range(par_factor)
     ]
 
-    # output shape: [1, 16] x par_factor (tile: [1,1])
+    # output shape: [1, 1, 16] x par_factor (tile: [1,1])
     # (after flatten): [16] x par_factor
     load_seq_len = [
         Flatten(
             graph=step_graph,
-            input=MetadataGen(
-                tensor=seq_len[i],
+            # input=MetadataGen(
+            #     tensor=seq_len[i],
+            # ),
+            input=LinearOffChipLoad(
+                underlying=seq_len[i].unsqueeze(0),
+                stride=(16, 1),
+                out_shape_tiled=(1, 16),
+                tile_row=1,
+                tile_col=1,
+                par_dispatch=par_dispatch,
+                mock_bf16=False,
             ),
             min_rank=0,
-            max_rank=1,
+            max_rank=2,
         )
         for i in range(par_factor)
     ]
 
-    # output shape: [1, 16] x par_factor (tile: [1,1])
+    # output shape: [1, 1, 16] x par_factor (tile: [1,1])
     # (after flatten): [16] x par_factor
     load_offset = [
         Flatten(
             graph=step_graph,
-            input=MetadataGen(
-                tensor=offset[i],
+            # input=MetadataGen(
+            #     tensor=offset[i],
+            # ),
+            input=LinearOffChipLoad(
+                underlying=offset[i].unsqueeze(0),
+                stride=(16, 1),
+                out_shape_tiled=(1, 16),
+                tile_row=1,
+                tile_col=1,
+                par_dispatch=par_dispatch,
+                mock_bf16=False,
             ),
             min_rank=0,
-            max_rank=1,
+            max_rank=2,
         )
         for i in range(par_factor)
     ]
@@ -171,7 +198,7 @@ def build_static_coarse_par(
         for i in range(par_factor)
     ]
     broadcast_seq_len_list = [
-        Broadcast(graph=step_graph, input=load_seq_len[i], num_consumers=6)
+        Broadcast(graph=step_graph, input=load_seq_len[i], num_consumers=8)
         for i in range(par_factor)
     ]
     broadcast_offset_list = [
@@ -225,6 +252,8 @@ def run_static_coarse_par(
     seq_len: torch.Tensor,
     offset: torch.Tensor,
     compute_bw: Dict[str, int],
+    num_token_list: List[int],
+    maxN: int,
     mock_bf16: bool,
     simulate_rust: Optional[str],
     check_gold: bool,
@@ -233,15 +262,22 @@ def run_static_coarse_par(
 ) -> Tuple[int, int, int]:
     channel_dict = {}
 
-    par_factor = batch // 16
+    per_region_batch = 16
+    par_factor = batch // per_region_batch
 
     # ----------- Create input ------------------
     query = [
-        torch.randn(16 * model_config.query_per_kvhead, model_config.head_dim)
+        torch.randn(
+            per_region_batch * model_config.query_per_kvhead, model_config.head_dim
+        )
         for i in range(par_factor)
     ]
-    key = [torch.randn(16, model_config.head_dim) for i in range(par_factor)]
-    value = [torch.randn(16, model_config.head_dim) for i in range(par_factor)]
+    key = [
+        torch.randn(per_region_batch, model_config.head_dim) for i in range(par_factor)
+    ]
+    value = [
+        torch.randn(per_region_batch, model_config.head_dim) for i in range(par_factor)
+    ]
 
     # Build graph
     step_graph = MultiDiGraph()
@@ -254,13 +290,20 @@ def run_static_coarse_par(
         k_cache=k_cache,
         v_cache=v_cache,
         output_underlying=output_underlying,
-        idx=[torch.arange(i * 16, (i + 1) * 16) for i in range(par_factor)],
+        idx=[
+            torch.arange(
+                i * per_region_batch, (i + 1) * per_region_batch, dtype=torch.int64
+            ).to(torch.uint64)
+            for i in range(par_factor)
+        ],
         seq_len=[
-            seq_len[i * 16 : (i + 1) * 16] for i in range(par_factor)
-        ],  # [16] x par_factor
+            seq_len[i * per_region_batch : (i + 1) * per_region_batch]
+            for i in range(par_factor)
+        ],  # [per_region_batch] x par_factor
         offset=[
-            offset[i * 16 : (i + 1) * 16] for i in range(par_factor)
-        ],  # [16] x par_factor
+            offset[i * per_region_batch : (i + 1) * per_region_batch]
+            for i in range(par_factor)
+        ],  # [per_region_batch] x par_factor
         par_factor=par_factor,
         metadata_fifo_depth=metadata_fifo_depth,
         cache_write_back_fifo_depth=cache_write_back_fifo_depth,
@@ -314,20 +357,82 @@ def run_static_coarse_par(
 
     # Gold check
     if check_gold:
-        # Q: [B * query_per_kvhead, head_dim] -> [B, query_per_kvhead, head_dim]
+        # query: [per_region_batch * query_per_kvhead, head_dim] x par_factor
+        # k_cache: [batch * maxN, head_dim]
+        # v_cache: [batch * maxN, head_dim]
+        # key: [per_region_batch, head_dim] x par_factor
+        # value: [per_region_batch, head_dim] x par_factor
 
-        # Create K cache:
-        # - [B, head_dim] -> [B, 1, head_dim]
-        # - [B * maxN, head_dim]
+        # Write the key and value to the right position based on num_token_list
+        for i in range(par_factor):
+            for b in range(per_region_batch):
+                k_cache[
+                    (i * per_region_batch + b) * maxN
+                    + num_token_list[i * per_region_batch + b]
+                ] = key[i][b]
+                v_cache[
+                    (i * per_region_batch + b) * maxN
+                    + num_token_list[i * per_region_batch + b]
+                ] = value[i][b]
+
+        # query * k_cache^T (k_cache is broadcasted as it's a GQA)
+        # query: [per_region_batch * query_per_kvhead, head_dim] x par_factor
+        # => [per_region_batch, query_per_kvhead, head_dim] x par_factor
+        # => [per_region_batch, query_per_kvhead, 1, head_dim] x par_factor
+        # => [batch, query_per_kvhead, 1, head_dim]
+        reshaped_query_list = [
+            query[i]
+            .reshape(
+                per_region_batch, model_config.query_per_kvhead, model_config.head_dim
+            )
+            .unsqueeze(2)
+            for i in range(par_factor)
+        ]
+        full_query = torch.cat(reshaped_query_list, dim=0)
+
+        # k_cache: [batch * maxN, head_dim]
+        # => [batch, maxN, head_dim]
+        # => [batch, 1, maxN, head_dim]
+        # => [batch, 1, head_dim, maxN]
+        full_k_cache = (
+            k_cache.reshape(batch, maxN, model_config.head_dim)
+            .unsqueeze(1)
+            .transpose(-2, -1)
+        )
+
+        # [batch, query_per_kvhead, 1, head_dim] x [batch, 1, head_dim, maxN]
+        # => [batch, query_per_kvhead, 1, maxN]
+        qkt = full_query @ full_k_cache
+
+        # Softmax the result
+        p = torch.softmax(qkt, dim=-1)
+
+        # Multiply with V
+        # v_cahce: [batch * maxN, head_dim]
+        # => [batch, maxN, head_dim]
+        # => [batch, 1, maxN, head_dim]
+        full_v_cache = v_cache.reshape(batch, maxN, model_config.head_dim).unsqueeze(1)
+        # [batch, query_per_kvhead, 1, maxN] x [batch, 1, maxN, head_dim]
+        # => [batch, query_per_kvhead, 1, head_dim]
+        output = p @ full_v_cache
+
+        gold = (
+            output.view(batch * model_config.query_per_kvhead, model_config.head_dim)
+            .detach()
+            .contiguous()
+        )
 
         simulated_output = torch.zeros(
             (batch * model_config.query_per_kvhead, model_config.head_dim),
             dtype=torch.float32,
         )
         for output in output_list:
+            # [batch * query_per_kvhead, head_dim]
             simulated_output += reconstruct_numpy(output.store_file_name)
 
         print(simulated_output.shape)
+        print(gold.shape)
+        print(torch.allclose(gold, simulated_output))
 
     return (cycles, duration_ms, duration_s)
 

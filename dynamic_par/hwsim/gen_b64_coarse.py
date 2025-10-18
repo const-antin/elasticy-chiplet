@@ -46,6 +46,7 @@ def test_b64_static_coarse():
         "tile_wise_rowsum": 2048,
         "intra_tile_rowsum": 2048,
         "softmax_div": 2048,
+        "decompose": 2048,
     }
 
     # ====== Cache config ======
@@ -105,10 +106,10 @@ def test_b64_static_coarse():
         print(f"num_token_list: {num_token_list}")
 
         seq_len_tiled = torch.tensor(
-            [(x + 1 + tile_N - 1) // tile_N for x in num_token_list]
+            [(x + 1 + tile_N - 1) // tile_N for x in num_token_list], dtype=torch.uint64
         )
 
-        offset = torch.tensor([x % tile_N for x in num_token_list])
+        offset = torch.tensor([x % tile_N for x in num_token_list], dtype=torch.uint64)
 
         # ====== Initialize KV cache ======
         # k_cache: [batch, maxN, head_dim]
@@ -121,7 +122,7 @@ def test_b64_static_coarse():
                 num_token_list[i], model_config.head_dim
             )
 
-        simulate_mode = "serialize"  # "full", "timing", "serialize", None
+        simulate_mode = "timing"  # "full", "timing", "serialize", None
         static_coarse_cycles, duration_ms, duration_s = run_static_coarse_par(
             batch=batch,
             cache_row_offset_tiled=cache_row_offset_tiled,
@@ -138,10 +139,12 @@ def test_b64_static_coarse():
             seq_len=seq_len_tiled,
             offset=offset,
             compute_bw=compute_bw,
+            num_token_list=num_token_list,
+            maxN=maxN,
             mock_bf16=False,
             simulate_rust=simulate_mode,  # "full", "timing", "serialize", None
             check_gold=False,
-            save_graph=True,
+            save_graph=False,
         )
         # with open(
         #     f"/home/ginasohn/step_tl/dynamic_par/static_coarse_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.txt",
