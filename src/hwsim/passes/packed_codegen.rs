@@ -15,17 +15,25 @@ use crate::hwsim::{
     passes::nodetype::NodeType,
 };
 
-#[derive(Clone, Copy)] enum SK { CU, MU, IO }
+#[derive(Clone, Copy)] enum SK { CU, MU, IO, MMU, PMU }
 #[derive(Clone)] struct Stage { name: String, field: String, kind: SK, must_valid: bool }
 
 fn build_stages(node_types: &[NodeType]) -> Vec<Stage> {
-    let (mut cu, mut mu, mut io) = (1,1,1);
+    let (mut cu, mut mu, mut io, mut mmu, mut pmu) = (1,1,1,1,1);
     let mut v = Vec::new();
     for nt in node_types {
         match nt {
-            NodeType::PMU | NodeType::ElementWise | NodeType::Matmul => {
+            NodeType::PMU => {
+                let n = format!("pmu{}", pmu); pmu += 1;
+                v.push(Stage{ name:n.clone(), field:n, kind:SK::PMU, must_valid:false });
+            }
+            NodeType::ElementWise => {
                 let n = format!("cu{}", cu); cu += 1;
                 v.push(Stage{ name:n.clone(), field:n, kind:SK::CU, must_valid:false });
+            }
+            NodeType::Matmul => {
+                let n = format!("mmu{}", mmu); mmu += 1;
+                v.push(Stage{ name:n.clone(), field:n, kind:SK::MMU, must_valid:false });
             }
             NodeType::Meta => {
                 let n = format!("mu{}", mu); mu += 1;
@@ -42,10 +50,9 @@ fn build_stages(node_types: &[NodeType]) -> Vec<Stage> {
 }
 
 fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> String {
-    let T = template.replace('-', "_");
+    let t = template.replace('-', "_");
     let stages = build_stages(node_types);
     let nst = stages.len().max(1);
-    let npipe = nst.saturating_sub(1);
 
     // instantiate stage modules: inputs = stage_in[s]; outputs = stage_out[s]
     let stage_insts = stages.iter().enumerate().map(|(s, st)| {
@@ -55,55 +62,73 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
             SK::CU => "mkReconfigurableComputeUnit",
             SK::MU => "mkReconfigurableMetaUnit",
             SK::IO => "mkReconfigurableIOUnit",
+            SK::MMU => "mkReconfigurableMMUUnit",
+            SK::PMU => "mkReconfigurablePMUUnit",
         };
         format!("let {n} <- {call}({inp}, {outp});", n=st.name, call=call, inp=inp, outp=outp)
     }).collect::<Vec<_>>().join("\n  ");
 
     // per-stage demux (edge_in -> stage_in or bypass) and select (stage_out or bypass -> edge_out)
-    let per_stage_edges = stages.iter().enumerate().map(|(s, st)| {
-        // edge_in(s)
-        let edge_in = if s==0 {
-            "map(inGet, inputs)".to_string()
-        } else {
-            format!("map(qGet, pipe[{prev}])", prev=s-1)
-        };
-        // edge_out(s)
-        let edge_out = if s==nst-1 {
-            "map(oPut, out_units)".to_string()
-        } else {
-            format!("map(qPut, pipe[{idx}])", idx=s)
-        };
-        // unique rule name stems
-        let demux_b = format!("dmux_{}_byp", s);
-        let demux_s = format!("dmux_{}_stg", s);
-        let sel_s   = format!("sel_{}_stg",  s);
-        let sel_b   = format!("sel_{}_byp",  s);
+// Replace your per_stage_edges builder with this:
+let per_stage_edges = stages.iter().enumerate().map(|(s, _st)| {
+    // where to READ from for this stage
+    let in_get = if s == 0 {
+        "map(inGet, inputs)[i]".to_string()         // InputAdapter_IFC -> GetS
+    } else {
+        format!("map(qGet, pipe[{prev}])[i]", prev = s - 1) // pipe prev -> GetS
+    };
+    // where to WRITE to after select at this stage
+    let out_put = if s == nst - 1 {
+        "map(oPut, out_units)[i]".to_string()       // final: OutputUnit_IFC -> Put
+    } else {
+        format!("map(qPut, pipe[{idx}])[i]", idx = s) // intermediate: pipe s -> Put
+    };
 
-        format!(r#"
+    // unique names
+    let demux_b = format!("dmux_{}_byp", s);
+    let demux_s = format!("dmux_{}_stg", s);
+    let sel_s   = format!("sel_{}_stg",  s);
+    let sel_b   = format!("sel_{}_byp",  s);
+
+    format!(r#"
 // ---- Stage {s}: demux & select (explicit bypass FIFO)
 for (Integer i = 0; i < valueOf(NUM_INPUTS); i = i + 1) begin
   rule {demux_s} (use_stage[{s}]);
-    let x <- {edge_in}[i].get;
-    stage_in[{s}][i].put(x);
+    // peek input, put into stage FIFO, then consume the input
+    let x = {in_get}.first;
+    let _ <- map(qPut, stage_in[{s}])[i].put(x);
+    {in_get}.deq;
   endrule
+
   rule {demux_b} (!use_stage[{s}]);
-    let x <- {edge_in}[i].get;
-    bypass_q[{s}][i].put(x);
+    let x = {in_get}.first;
+    let _ <- map(qPut, bypass_q[{s}])[i].put(x);
+    {in_get}.deq;
   endrule
 
   rule {sel_s} (use_stage[{s}]);
-    let y <- stage_out[{s}][i].getS.get;
-    {edge_out}[i].put(y);
+    // read from stage_out[{s}] (GetS#), forward to next edge, then dequeue stage_out
+    let y = map(qGet, stage_out[{s}])[i].first;
+    let _ <- {out_put}.put(y);
+    map(qGet, stage_out[{s}])[i].deq;
   endrule
+
   rule {sel_b} (!use_stage[{s}]);
-    let y <- bypass_q[{s}][i].getS.get;
-    {edge_out}[i].put(y);
+    let y = map(qGet, bypass_q[{s}])[i].first;
+    let _ <- {out_put}.put(y);
+    map(qGet, bypass_q[{s}])[i].deq;
   endrule
 end
 "#,
-            s=s, edge_in=edge_in, edge_out=edge_out,
-            demux_s=demux_s, demux_b=demux_b, sel_s=sel_s, sel_b=sel_b)
-    }).collect::<Vec<_>>().join("\n");
+        s = s,
+        in_get = in_get,
+        out_put = out_put,
+        demux_s = demux_s,
+        demux_b = demux_b,
+        sel_s   = sel_s,
+        sel_b   = sel_b
+    )
+}).collect::<Vec<_>>().join("\n");
 
     // configure lines & use_stage bits
     let cfg_apply = stages.iter().map(|st|
@@ -123,15 +148,15 @@ end
 typedef {NST} NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
-interface {T}_IFC;
-  method ActionValue#(Reconfigurable{T}_State)
-    reconfigure(Tuple2#(Reconfigurable{T}_Config, Reconfigurable{T}_State) ns);
+interface {t}_IFC;
+  method ActionValue#(Reconfigurable{t}_State)
+    reconfigure(Tuple2#(Reconfigurable{t}_Config, Reconfigurable{t}_State) ns);
 endinterface
 
-module mk{T}#(
+module mk{t}#(
   Vector#(NUM_INPUTS,  InputAdapter_IFC) inputs,
   Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs
-) ({T}_IFC);
+) ({t}_IFC);
 
   // Banks between stages (edge outputs)
   Vector#(NUM_PIPE, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage)))
@@ -166,8 +191,8 @@ module mk{T}#(
   function ActionValue#(MessageCtr) cfg_out(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) t)
     = tpl_3(t).configure(id, tpl_1(t), tpl_2(t));
 
-  method ActionValue#(Reconfigurable{T}_State) reconfigure(Tuple2#(Reconfigurable{T}_Config, Reconfigurable{T}_State) ns);
-    Reconfigurable{T}_State st = unpack(0);
+  method ActionValue#(Reconfigurable{t}_State) reconfigure(Tuple2#(Reconfigurable{t}_Config, Reconfigurable{t}_State) ns);
+    Reconfigurable{t}_State st = unpack(0);
 
     // set which path to use (stage 0 must be valid)
     {set_use}
@@ -190,7 +215,7 @@ module mk{T}#(
   endmethod
 endmodule
 "#,
-        T=T, NST=nst,
+        t=t, NST=nst,
         stage_insts=stage_insts,
         per_stage_edges=per_stage_edges,
         set_use=set_use,
@@ -437,6 +462,89 @@ pub fn collect_compute_cfg_for_group(
     m
 }
 
+// -------------------- PMU CFG --------------------
+    #[derive(Clone, Debug)]
+pub enum PMUCfg {
+    Bufferize {
+        data_input_idx:  i32,
+        data_output_idx: i32,
+        token_input_idx: i32,
+        token_output_idx:i32,
+        rank:            u32,
+    },
+}
+
+// -------------------- MMU (Matmul) CFG --------------------
+#[derive(Clone, Debug)]
+pub enum MMUCfg {
+    // Generic matmul; support transpose flags (cover Matmul / MatmulT)
+    Matmul { lhs_idx: i32, rhs_idx: i32, out_idx: i32 },
+}
+
+pub fn collect_pmu_cfg_for_group(
+    nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
+    in_idx: &HashMap<ChannelID,u32>, out_idx: &HashMap<ChannelID,u32>, _sid: usize,
+) -> HashMap<usize, PMUCfg> {
+    let mut m = HashMap::new();
+    for &idx in node_ids {
+        let n = &nodes[idx];
+        let id = n.get_id();
+        if let Some(b) = n.as_any().downcast_ref::<nodes::Bufferize>() {
+            let di = *in_idx.get(&b.get_inputs()[0]).unwrap_or(&0) as i32;
+            let do_ = *out_idx.get(&b.get_outputs()[0]).unwrap_or(&0) as i32;
+
+            // TODO: derive these properly from your IR when available
+            let ti = 1;                 // token input fifo index (placeholder)
+            let to = 1;                 // token output fifo index (placeholder)
+            let rk = b.rank as u32;              // StopToken rank (placeholder)
+
+            m.insert(id, PMUCfg::Bufferize{
+                data_input_idx: di,
+                data_output_idx: do_,
+                token_input_idx: ti,
+                token_output_idx: to,
+                rank: rk,
+            });
+        }
+    }
+    m
+}
+
+pub fn collect_mmu_cfg_for_group(
+    nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
+    in_idx: &HashMap<ChannelID,u32>, out_idx: &HashMap<ChannelID,u32>, _sid: usize,
+) -> HashMap<usize, MMUCfg> {
+    let mut m = HashMap::new();
+
+    for &idx in node_ids {
+        let n = &nodes[idx];
+        let id = n.get_id();
+
+        // Direct MatmulT node
+        if let Some(mm) = n.as_any().downcast_ref::<nodes::MatmulT>() {
+            let lhs = *in_idx.get(&mm.get_inputs()[0]).unwrap_or(&0) as i32;
+            let rhs = *in_idx.get(&mm.get_inputs()[1]).unwrap_or(&0) as i32;
+            let out = *out_idx.get(&mm.get_outputs()[0]).unwrap_or(&0) as i32;
+            // If your MatmulT means RHS^T, set flags accordingly (tweak if your IR says LHS^T).
+            m.insert(id, MMUCfg::Matmul { lhs_idx: lhs, rhs_idx: rhs, out_idx: out });
+            continue;
+        }
+
+        // Map wrapping a Matmul / MatmulT op
+        if let Some(map) = n.as_any().downcast_ref::<nodes::Map>() {
+            if map.func.n_inputs == 2 && !map.func.operations.is_empty() {
+                let lhs = *in_idx.get(&map.get_inputs()[0]).unwrap_or(&0) as i32;
+                let rhs = *in_idx.get(&map.get_inputs()[1]).unwrap_or(&0) as i32;
+                let out = *out_idx.get(&map.get_outputs()[0]).unwrap_or(&0) as i32;
+                m.insert(id, MMUCfg::Matmul { lhs_idx: lhs, rhs_idx: rhs, out_idx: out });
+                continue;
+            }
+        }
+    }
+    m
+}
+
+
 
 // -------------------- Pass --------------------
 pub struct ConvertPackedToDynamicBluespecPass {
@@ -573,11 +681,52 @@ impl ConvertPackedToDynamicBluespecPass {
         }
     }
 
+    fn emit_pmu_union(&self, c: &PMUCfg, stream_id: usize) -> String {
+        let sid = Self::bsv_u32(stream_id as u32);
+        match c {
+            PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank } =>
+                format!(
+                    "tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
+                    id: {sid}, rank: {rk}, \
+                    data_input_idx: {di}, token_output_idx: {to}, \
+                    token_input_idx: {ti}, data_output_idx: {do_} }})",
+                    sid = sid,
+                    rk  = Self::bsv_u32(*rank),
+                    di  = Self::bsv_i32(*data_input_idx),
+                    to  = Self::bsv_i32(*token_output_idx),
+                    ti  = Self::bsv_i32(*token_input_idx),
+                    do_ = Self::bsv_i32(*data_output_idx)
+                ),
+        }
+    }
+
+    fn emit_mmu_union(&self, c: &MMUCfg, stream_id: usize) -> String {
+        let sid = Self::bsv_u32(stream_id as u32);
+        match c {
+            MMUCfg::Matmul { lhs_idx, rhs_idx, out_idx } => {
+                let ins = Self::bsv_list(&[Self::bsv_i32(*lhs_idx), Self::bsv_i32(*rhs_idx)]);
+                format!(
+                    "tagged Valid (tagged Tag_Matmul MatmulConfig {{ \
+                    id: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})",
+                    sid, ins, Self::bsv_i32(*out_idx)
+                )
+            }
+        }
+    }
+
+
     // --------- template typedef ---------
     pub fn emit_typedef_for_template(&self, template_name: &str, node_types: &[NodeType]) -> String {
         let mut config_fields = Vec::new(); let mut state_fields = Vec::new();
-        let (mut cu_counter, mut mu_counter, mut io_counter) = (1,1,1);
-        for nt in node_types { let (name, cfg, st) = match nt { NodeType::PMU|NodeType::ElementWise|NodeType::Matmul => { let n=format!("cu{}", cu_counter); cu_counter+=1; (n, "Maybe#(ReconfigurableComputeUnitConfig)", "Maybe#(ReconfigurableComputeUnitState)") } NodeType::Meta => { let n=format!("mu{}", mu_counter); mu_counter+=1; (n, "Maybe#(ReconfigurableMetaUnitConfig)", "Maybe#(ReconfigurableMetaUnitState)") } NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }}; config_fields.push(format!("    {} {};", cfg, name)); state_fields.push(format!("    {} {};", st, name)); }
+        let (mut cu_counter, mut mu_counter, mut io_counter, mut pmu_counter, mut mmu_counter) = (1,1,1,1,1);
+        for nt in node_types { let (name, cfg, st) = match nt { 
+            NodeType::ElementWise => { let n=format!("cu{}", cu_counter); cu_counter+=1; (n, "Maybe#(ReconfigurableComputeUnitConfig)", "Maybe#(ReconfigurableComputeUnitState)") } 
+            NodeType::PMU => { let n=format!("pmu{}", pmu_counter); pmu_counter+=1; (n, "Maybe#(ReconfigurablePMUConfig)", "Maybe#(ReconfigurablePMUState)") } 
+            NodeType::Matmul => { let n=format!("mmu{}", mmu_counter); mmu_counter+=1; (n, "Maybe#(ReconfigurableMatmulConfig)", "Maybe#(ReconfigurableMatmulState)") } 
+            NodeType::Meta => { let n=format!("mu{}", mu_counter); mu_counter+=1; (n, "Maybe#(ReconfigurableMetaUnitConfig)", "Maybe#(ReconfigurableMetaUnitState)") } 
+            NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }
+        }; 
+        config_fields.push(format!("    {} {};", cfg, name)); state_fields.push(format!("    {} {};", st, name)); }
         config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_OUTPUTS, GlobalPortID) targets;".into());
         state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;".into());
         state_fields.push("    Vector#(NUM_INPUTS, MessageCtr) input_counters;".into());
@@ -587,7 +736,6 @@ impl ConvertPackedToDynamicBluespecPass {
 
     pub fn emit_package_for_template(&self, template: &str, nts: &[NodeType]) -> String {
         let t = template.replace('-', "_");
-        let nst = nts.len().max(1);
 
         // Reuse your existing typedef emitter, but give it NUM_STAGES inside this package.
         let typedefs = format!("{}",
@@ -600,7 +748,7 @@ impl ConvertPackedToDynamicBluespecPass {
         format!(
             "package Reconfigurable_{T};\n\n\
             import Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\n\
-            import ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\n\
+            import ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurablePMUUnit::*;\n\
             import InputAdapter::*;\nimport ReconfigurationFIFO::*;\nimport OutputUnit::*;\nimport FIFO::*; import FIFOF::*; import GetPut::*;\n\n\
             {typedefs}\n\
             {unit}\n\
@@ -613,13 +761,31 @@ impl ConvertPackedToDynamicBluespecPass {
     fn is_meta(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::RepeatStatic>().is_some() || n.as_any().downcast_ref::<nodes::Broadcast>().is_some() || n.as_any().downcast_ref::<nodes::Flatten>().is_some() || n.as_any().downcast_ref::<nodes::Partition>().is_some() || n.as_any().downcast_ref::<nodes::Promote>().is_some() || n.as_any().downcast_ref::<nodes::Reassemble>().is_some() || n.as_any().downcast_ref::<nodes::TiledReshape>().is_some() || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some() || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some() }
     fn is_compute(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Map>().is_some() || n.as_any().downcast_ref::<nodes::Accum>().is_some() || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some() }
     fn is_io(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::AddressReader>().is_some() || n.as_any().downcast_ref::<nodes::AddressWriter>().is_some() || n.as_any().downcast_ref::<nodes::DynOffChipLoad>().is_some() || n.as_any().downcast_ref::<nodes::SelectGen>().is_some() }
+    fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() }
+    fn is_matmul(n:&Box<dyn Node>)->bool{
+        // direct Matmul node
+        if n.as_any().downcast_ref::<nodes::MatmulT>().is_some() {
+            return true;
+        }
+        // Map that wraps a Matmul/MatmulT operation
+        if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() {
+            if !m.func.operations.is_empty() {
+                use crate::hwsim::graph::function::Operation::*;
+                match &m.func.operations[0].0 {
+                    Matmul(..) | MatmulT(..) => return true,
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
 
     // --------- main entry ---------
     pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>, groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>) {
         // header
         let mut pkg = String::new();
-        pkg.push_str("package PackedConfigs;\nimport Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n");
-        
+        pkg.push_str("package PackedConfigs;\nimport Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport StmtFSM::*;\nimport ReconfigurablePMUUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n");
+
         // let mut template_nts: HashMap<String, Vec<NodeType>> = HashMap::new();
         
         // typedefs
@@ -642,10 +808,6 @@ impl ConvertPackedToDynamicBluespecPass {
         }
         
         self.emit_vec_from_list_pad_helper(&mut pkg);
-        // for (t, nts) in template_nts {
-        //     let bsv = emit_unit_module_for_template(&t, &nts);
-        //     std::fs::write(format!("{}/Reconfigurable_{}.bsv", self.name, t.replace('-', "_")), bsv).unwrap();
-        // }
 
         // channels universe
         let outs: HashSet<ChannelID> = nodes.iter().flat_map(|n| n.get_outputs()).collect();
@@ -661,28 +823,34 @@ impl ConvertPackedToDynamicBluespecPass {
             let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &in_idx, &out_idx);
             let comp_by = collect_compute_cfg_for_group(nodes, node_ids, &in_idx, &out_idx);
             let io_by = collect_io_cfg_for_group(nodes, node_ids, &in_idx, &out_idx, &ch_to_dst, sid);
-            let q_io: Vec<usize> = node_ids.iter().copied()
-                .filter(|&ix| Self::is_io(&nodes[ix])).collect();
-
+            let pmu_by = collect_pmu_cfg_for_group(nodes, node_ids, &in_idx, &out_idx, sid);
+            let mmu_by = collect_mmu_cfg_for_group(nodes, node_ids, &in_idx, &out_idx, sid);
+            
             // per-type id streams
             let mut ids_meta = Vec::new(); let mut ids_cu = Vec::new(); let mut ids_io = Vec::new();
             for &nid in node_ids { let n=&nodes[nid]; if Self::is_meta(n){ids_meta.push(n.get_id());} else if Self::is_compute(n){ids_cu.push(n.get_id());} else if Self::is_io(n){ids_io.push(n.get_id());} }
-
+            
             // targets
             let mut tg: BTreeSet<(usize,u32)> = BTreeSet::new();
             for &nid in node_ids { for ch in nodes[nid].get_outputs() { if let Some(&(dg,dp)) = ch_to_dst.get(&ch) { if dg != sid { tg.insert((dg,dp)); } } } }
             let targets: Vec<(usize,u32)> = tg.into_iter().collect();
-
+            
             // queues built from THIS group's indices
+            let q_io: Vec<usize> = node_ids.iter().copied()
+                .filter(|&ix| Self::is_io(&nodes[ix])).collect();
             let q_meta: Vec<usize> = node_ids.iter().copied()
                 .filter(|&ix| Self::is_meta(&nodes[ix])).collect();
             let q_cu: Vec<usize> = node_ids.iter().copied()
                 .filter(|&ix| Self::is_compute(&nodes[ix])).collect();
+            let q_pmu: Vec<usize> = node_ids.iter().copied()
+                .filter(|&ix| Self::is_pmu(&nodes[ix])).collect();
+            let q_mmu: Vec<usize> = node_ids.iter().copied()
+                .filter(|&ix| Self::is_matmul(&nodes[ix])).collect();
 
-            let (mut i_meta, mut i_cu, mut i_io) = (0usize, 0usize, 0usize);
+            let (mut i_meta, mut i_cu, mut i_io, mut i_pmu, mut i_mmu) = (0usize, 0usize, 0usize, 0usize, 0usize);
 
             let mut fields: Vec<String> = Vec::new();
-            let (mut cu_ctr, mut mu_ctr, mut io_ctr) = (1, 1, 1);
+            let (mut cu_ctr, mut mu_ctr, mut io_ctr, mut pmu_ctr, mut mmu_ctr) = (1, 1, 1, 1, 1);
 
             for nt in nts {
                 match nt {
@@ -702,7 +870,7 @@ impl ConvertPackedToDynamicBluespecPass {
                         }
                     }
 
-                    NodeType::PMU | NodeType::ElementWise | NodeType::Matmul => {
+                    NodeType::ElementWise => {
                         let name = format!("cu{}", cu_ctr); cu_ctr += 1;
                         if i_cu < q_cu.len() {
                             let idx = q_cu[i_cu]; i_cu += 1;
@@ -715,6 +883,38 @@ impl ConvertPackedToDynamicBluespecPass {
                             fields.push(format!("    {}: {},", name, cfg));
                         } else {
                             fields.push(format!("    {}: tagged Invalid /* no compute node in group */,", name));
+                        }
+                    }
+
+                    NodeType::PMU => {
+                        let name = format!("pmu{}", pmu_ctr); pmu_ctr += 1;
+                        if i_pmu < q_pmu.len() {
+                            let idx = q_pmu[i_pmu]; i_pmu += 1;
+                            let id  = nodes[idx].get_id();
+                            let cfg = if let Some(cc) = pmu_by.get(&id) {
+                                self.emit_pmu_union(cc, sid)
+                            } else {
+                                format!("tagged Invalid /* missing pmu cfg id {} */", id)
+                            };
+                            fields.push(format!("    {}: {},", name, cfg));
+                        } else {
+                            fields.push(format!("    {}: tagged Invalid /* no pmu node in group */,", name));
+                        }
+                    }
+
+                    NodeType::Matmul => {
+                        let name = format!("mmu{}", mmu_ctr); mmu_ctr += 1;
+                        if i_mmu < q_mmu.len() {
+                            let idx = q_mmu[i_mmu]; i_mmu += 1;
+                            let id  = nodes[idx].get_id();
+                            let cfg = if let Some(cc) = mmu_by.get(&id) {
+                                self.emit_mmu_union(cc, sid)
+                            } else {
+                                format!("tagged Invalid /* missing mmu cfg id {} */", id)
+                            };
+                            fields.push(format!("    {}: {},", name, cfg));
+                        } else {
+                            fields.push(format!("    {}: tagged Invalid /* no mmu node in group */,", name));
                         }
                     }
 
@@ -744,7 +944,27 @@ impl ConvertPackedToDynamicBluespecPass {
         pkg.push_str("\n(* synthesize *)\nmodule mkPackedConfigsSmoke(Empty);\n");
         pkg.push_str("    mkAutoFSM (\n        seq\n");
         // for i in 0..groups.len() { pkg.push_str(&format!("            let _c{} = config_{};\n", i, i)); } \\ TODO: replace with "scheduler_type.add(config)" -> gotta get type info for group
-        pkg.push_str("            par\n                scheduler_type.start();\n            endpar\n        endseq\n    );\n");
+        // pkg.push_str("            par\n                scheduler_type.start();\n            endpar\n        endseq\n    );\n");
+        let mut sched_calls = String::new();
+        for (sid, (_gname, _node_ids, nts)) in groups.iter().enumerate() {
+            let sched = if nts.iter().any(|nt| *nt == NodeType::IO) {
+                "scheduler_io"
+            } else if nts.iter().any(|nt| *nt == NodeType::Matmul) {
+                "scheduler_matmul"
+            } else if nts.iter().any(|nt| *nt == NodeType::PMU) {
+                "scheduler_pmu"
+            } else if nts.iter().any(|nt| *nt == NodeType::ElementWise) {
+                "scheduler_compute"
+            } else {
+                "scheduler_meta"
+            };
+            let cfg_name = format!("config_{}", sid);
+            sched_calls.push_str(&format!("            {}.add_config({});\n", sched, cfg_name));
+        }
+        pkg.push_str(&format!(
+            "{calls}            par\n                scheduler_io.start();\n                scheduler_meta.start();\n                scheduler_pmu.start();\n                scheduler_matmul.start();\n                scheduler_compute.start();\n            endpar\n        endseq\n    );\n",
+            calls = sched_calls
+        ));
         pkg.push_str(&format!("    rule done; $display(\"PackedConfigs: touched all configs (0..{})\"); $finish(0); endrule\nendmodule\n", groups.len()));
         pkg.push_str("\nendpackage\n");
 
