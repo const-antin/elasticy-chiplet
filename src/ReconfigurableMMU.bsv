@@ -1,70 +1,97 @@
-typedef 4 RECONFIGURABLE_MMU_META_NODES;
+package ReconfigurableMMU;
 
-interface MMUConfigStorage;
-    // Returns prior configuration for units, and stores the current one.
-    method MMUConfiguration getConfig(StreamID sid);
-    method MMUConfiguration storeConfig(StreamID old_sid, MMUConfiguration)
-endinterface 
+import Vector::*;
+import List::*;
+import GetPut::*;
+import FIFO::*;
+import FIFOF::*;
+import SpecialFIFOs::*;
+import StmtFSM::*;
+import Types::*;
+import Parameters::*;
+import Operation::*;                 // for MATMUL_FP32
+import ReconfigurableCU::*;          // CU config/state + mkReconfigurableComputeUnit
 
-interface ReconfigurableMMU;
-    method Action configure(StreamID sid);
-endinterface
+// -----------------------------------------------------------------------------
+// External sizing comes from the enclosing template (same as your compute files)
+typedef 4 NUM_INPUTS;
+typedef 4 NUM_OUTPUTS;
 
+// -----------------------------------------------------------------------------
+// Matmul config/state (mirrors how your generator emits Reconfigurable* unions)
 typedef struct {
-
-} SomeReconfigurableMMUState;
+  StreamID                 id;
+  Vector#(2, Int#(32))     input_idx;   // [lhs, rhs]
+  Int#(32)                 output_idx;  // output fifo index
+} MatmulConfig deriving (Bits, FShow);
 
 typedef union tagged {
-    void Tag_Idle;
-    SomeReconfigurableMMUState Tag_Snapshot;
-} ReconfigurableMMUState
+  MatmulConfig Tag_Matmul;
+} ReconfigurableMatmulConfig deriving (Bits, FShow);
 
-module mkReconfigurableMMU#(
-    Vector#(NUM_INPUTS, InputAdapter_IFC) inputs, 
-    Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs,
-    MMUConfigStorage configs
-) (ReconfigurableMMU);
-    
-    Vector#(2, Wire#(Tile)) inputs_to_alu;
-    Wire#(Opcode) opcode_to_alu;
-    Wire#(Tile) from_alu;
+// Keep state lightweight; you can expand later (e.g., FIFO snapshots)
+typedef struct {
+  // reserved
+} ReconfigurableMatmulState deriving (Bits, FShow);
 
-    function toGet(x) = x.get;
+// -----------------------------------------------------------------------------
+// Unit IFACE (matches your compute unit style)
+interface ReconfigurableMMUUnit_IFC;
+  method ActionValue#(Maybe#(ReconfigurableMatmulState))
+    configure(Tuple2#(Maybe#(ReconfigurableMatmulConfig), Maybe#(ReconfigurableMatmulState)) ns);
+endinterface
 
-    PipelineFIFO#(ChannelMessage) mmu_to_special <- mkPipelineFIFO;
-    let mmu <- mkBinaryMap(
-        inputs_to_alu,
-        opcode_to_alu,
-        from_alu,
-        map(toGet, inputs),
-        toPut(mmu_to_special)
-    );
+// -----------------------------------------------------------------------------
+// Implementation: thin wrapper over the CU that programs BinaryMap(MATMUL_FP32)
+module mkReconfigurableMMUUnit#(
+  // NOTE: callers pass map(qGet, stage_in[s]) and map(qPut, stage_out[s])
+  Vector#(NUM_INPUTS,  GetS#(ChannelMessage)) inputs,
+  Vector#(NUM_INPUTS,  Put#(ChannelMessage)) outputs
+) (ReconfigurableMMUUnit_IFC);
 
-    PipelineFIFO#(ChannelMessage) meta_to_scalar <- mkPipelineFIFO;
-    let meta_unit <- mkMetaUnit(
-        mmu_to_special,
-        meta_to_scalar
-    );
+  // Reuse the proven CU datapath; we'll just translate MatmulConfig -> BinaryMapConfig
+  ReconfigurableComputeUnit_IFC cu <- mkReconfigurableComputeUnit(inputs, outputs);
 
-    PipelineFIFO#(ChannelMessage) scalar_to_out <- mkPipelineFIFO;
-    let scalar_unit <- mkScalarUnit(
-        meta_to_scalar,
-        scalar_to_out 
-    );
+  // Helper: CU cfg wrapper
+  function ReconfigurableComputeUnitConfig bmCfgFromMatmul(MatmulConfig mc);
+    // If your BinaryMapConfig expects a different Vector length, adjust here.
+    // Using the indices directly keeps it consistent with your generator.
+    let bm = BinaryMapConfig {
+      opc:        MATMUL_FP32,
+      id:         mc.id,
+      input_idx:  mc.input_idx,     // Vector#(2, Int#(32)) -> CU’s expected vector
+      output_idx: mc.output_idx
+    };
+    return tagged Tag_BinaryMap bm;
+  endfunction
 
-    function conf_input(x, in) = in.configure(x)
+  method ActionValue#(Maybe#(ReconfigurableMatmulState))
+  configure(Tuple2#(Maybe#(ReconfigurableMatmulConfig),
+                    Maybe#(ReconfigurableMatmulState)) ns);
 
-    method Action configure(StreamID new_sid);
-        let configuration <- mmu.getConfig(new_sid);
-        let old_config_mmu <- mmu.configure(configuration.mmu);
-        let old_config_met <- meta_unit.configure(configuration.meta);
-        let old_config_sca <- scalar_unit.configure(configuration.scalar);
-        let old_configuration = MMUConfiguration {
-            mmu: old_config_mmu,
-            meta: old_config_met, 
-            scalar: old_config_sca
-        };
-        let new_config configs.storeConfig(sid, old_configuration);
-        map(conf_input(sid), inputs);
-    endmethod 
-endmodule 
+    let m_cfg  = tpl_1(ns);
+    let m_s_in = tpl_2(ns);
+
+    case (m_cfg) matches
+      // Valid config -> program CU
+      tagged Valid .cfg: case (cfg) matches
+        tagged Tag_Matmul .mc: begin
+          let cu_cfg = bmCfgFromMatmul(mc);
+          // CU expects Maybe cfg/state
+          let _old <- cu.configure(tuple2(tagged Valid cu_cfg, tagged Invalid));
+        end
+      endcase
+
+      // No new config -> leave CU as-is
+      tagged Invalid: begin
+        let _ <- cu.configure(tuple2(tagged Invalid, tagged Invalid));
+      end
+    endcase
+
+    // Propagate PMM state as-is (or Invalid if none)
+    return m_s_in;
+  endmethod
+
+endmodule
+
+endpackage

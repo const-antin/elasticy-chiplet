@@ -105,8 +105,8 @@ typedef struct {
     StreamID id;
     UInt#(32) num_inputs;
     UInt#(32) sel_fifo_idx;
-    UInt#(32) idx_lo;
-    UInt#(32) idx_hi;
+    UInt#(8) idx_lo;
+    UInt#(8) idx_hi;
     Vector#(MAX_FANIN, Int#(32)) partition_indices;
 } ReassembleConfig deriving (Bits, FShow);
 
@@ -419,8 +419,7 @@ endinterface
 // TODO: Subtract the stop token of the select stream from the partition stream. 
 module mkPartition#(
     Vector#(PARTITION_NUM_INPUTS, GetS#(ChannelMessage)) input_and_sel_fifo, 
-    Vector#(PARTITION_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo, 
-    Int#(32) min_sel_idx
+    Vector#(PARTITION_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
     ) (Partition_IFC);
 
     Reg#(StreamID) id <- mkReg(0);
@@ -428,6 +427,7 @@ module mkPartition#(
     Reg#(UInt#(32)) input_idx <- mkReg(0);
     Reg#(UInt#(32)) sel_idx <- mkReg(0);
     Reg#(Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
+    Reg#(Int#(32)) min_sel_idx <- mkReg(0);
 
     let input_fifo = input_and_sel_fifo[input_idx];
     let sel_fifo = input_and_sel_fifo[sel_idx];
@@ -473,7 +473,7 @@ module mkPartition#(
 
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin    
             let selector_idx = findElem(tagged Valid i, output_idx);
-            if (selector_idx matches tagged Valid .v &&& tpl_1(selected).Tag_Selector[v + min_sel_idx] == 1) begin 
+            if (selector_idx matches tagged Valid .v &&& tpl_1(selected).Tag_Selector[zeroExtend(v) + unpack(pack(min_sel_idx))] == 1) begin 
                 let st_floored = tpl_2(selected) <= 2 ? 0 : tpl_2(selected) - 2;
                 enq(output_fifo[i], tagged Tag_Data tuple2(tpl_1(current), tpl_2(current) - st_floored), "mkPartition", id, cc, i, 
                     input_fifo.first.id // TODO: Change this
@@ -566,10 +566,7 @@ endinterface
 
 module mkReassemble#(
     Vector#(REASSEMBLE_MAX_NUM_INPUTS, GetS#(ChannelMessage)) input_and_sel_fifos, 
-    Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo,
-    Int#(32) idx_lo,
-    Int#(32) idx_hi,
-    Vector#(MAX_FANIN, Int#(32)) partition_indices,
+    Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
     ) (Reassemble_IFC);
     
     Reg#(Bool) allocated <- mkReg(False);
@@ -578,6 +575,9 @@ module mkReassemble#(
     Reg#(StreamID) id <- mkReg(0);
     Reg#(UInt#(32)) num_inputs <- mkReg(0);
     Reg#(UInt#(32)) sel_fifo_idx <- mkReg(0);
+    Reg#(UInt#(8)) idx_lo <- mkReg(0);
+    Reg#(UInt#(8)) idx_hi <- mkReg(0);
+    Reg#(Vector#(MAX_FANIN, Int#(32))) partition_indices <- mkReg(replicate(0));
 
     Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkFIFOF);
     Reg#(Selector) this_selector <- mkReg(0);
@@ -624,17 +624,22 @@ module mkReassemble#(
         print_debug(cc, "mkReassemble do_reassemble", id);
 
         let sel_val = this_selector; // or extract from the selector message as needed
+        Bit#(128) sel_val_128 = resize(pack(sel_val));
+        UInt#(8) sel_idx = countZerosMSB(sel_val_128);
 
-        if (sel_val >= idx_lo && sel_val <= idx_hi) begin
-            let local_idx = 0;
+        if (sel_idx >= idx_lo && sel_idx <= idx_hi) begin
+            Int#(32) local_idx = 0;
+            Bool picked = False;
             for (Integer i = 0; i < valueOf(MAX_FANIN); i = i + 1) begin
-                if (sel_val < partition_indices[i]) begin
-                    local_idx = i;
-                    break;
+                UInt#(32) pivot_u = unpack(pack(partition_indices[i])); // Int32 -> UInt32
+                UInt#(32) sel_u   = extend(sel_idx);
+                if (!picked && sel_u < pivot_u) begin
+                    local_idx = fromInteger(i);
+                    picked = True;
                 end
                 // If we reach the end, use the last index
-                if (i == valueOf(MAX_FANIN) - 1) begin
-                    local_idx = i;
+                if (!picked && i == valueOf(MAX_FANIN) - 1) begin
+                    local_idx = fromInteger(i);
                 end
             end
 
@@ -656,8 +661,11 @@ module mkReassemble#(
                 input_fifos[i].deq;
             end 
         end
+        let sel_val = this_selector; // or extract from the selector message as needed
+        Bit#(128) sel_val_128 = resize(pack(sel_val));
+        UInt#(8) sel_idx = countZerosMSB(sel_val_128);
         enq(output_fifo[output_idx], tagged Tag_EndToken, "mkReassemble", id, cc, 0, 
-            input_fifos[sel_val % MAX_FANIN].first.id // TODO: Change this
+            input_fifos[sel_idx % fromInteger(valueOf(MAX_FANIN))].first.id // TODO: Change this
         );
     endrule
 
