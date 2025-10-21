@@ -236,17 +236,4 @@ typedef struct {
   Bit#(TLog#(MAX_ENTRIES)) orig_token;
 } LoadMeta deriving (Bits, Eq);
 
-typedef UInt#(8) XCoord;
-typedef UInt#(8) YCoord;
-
-typedef struct {
-    ChannelMessage channel_message;
-    Maybe#(Coords) target; // For routing purposes
-} ChannelMessageWithID deriving (Bits, FShow, Eq);
-
-typedef struct {
-    XCoord x;
-    YCoord y;
-} Coords deriving(Bits, Eq, FShow);
-
 endpackage
