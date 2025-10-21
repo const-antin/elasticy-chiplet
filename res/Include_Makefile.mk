@@ -34,7 +34,7 @@ OBJ_DIR         = $(BUILD_DIR)/obj_$(TOPDIR_SAFE)
 BSC_COMP_FLAGS += -keep-fires -aggressive-conditions -no-warn-action-shadowing -check-assert -cpp \
 	+RTS -K3G -RTS -show-range-conflict -show-schedule -Xc "lm" -steps-max-intervals 10000000 -v -show-stats -sched-dot
 BSC_LINK_FLAGS += -keep-fires -Xc "lm" -show-stats +RTS -K3G -RTS
-BSC_PATHS = -p $(BSC_PATH1)src:$(RESOURCES_DIR):+
+BSC_PATHS = -p $(BSC_PATH1)src:src/hwsim_small_mixtral_n16_graph:$(RESOURCES_DIR):+
 V_SIM ?= verilator
 
 # ================================================================

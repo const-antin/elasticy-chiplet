@@ -52,7 +52,9 @@ endinterface
 
 module mkPMU#(
   Vector#(NUM_INPUTS,  GetS#(ChannelMessage)) input_fifos,
-  Vector#(NUM_OUTPUTS, Put#(ChannelMessage))  output_fifos
+  Vector#(NUM_OUTPUTS, Put#(ChannelMessage))  output_fifos, 
+  Integer x, 
+  Integer y
 ) (PMUUnit_IFC);
 
   // avoid shadowing
@@ -71,7 +73,7 @@ module mkPMU#(
 
   method ActionValue#(Maybe#(ReconfigurablePMUState))
   allocate(ReconfigurablePMUSnapshot snapshot);
-    Maybe#(ReconfigurablePMUState) st = tagged Invalid;
+    Maybe#(ReconfigurablePMUState) state = tagged Invalid;
 
     // If a valid config is provided, latch it and return a valid (empty) state
     if (tpl_1(snapshot) matches tagged Valid .cfg) begin
@@ -84,16 +86,16 @@ module mkPMU#(
           rg_token_out_idx<= x.token_output_idx;
           rg_data_out_idx <= x.data_output_idx;
           rg_allocated    <= True;
-          st              = tagged Valid ReconfigurablePMUState{}; // ✅ state, not config
+          state            = tagged Valid ReconfigurablePMUState{}; 
         end
       endcase
     end
     else begin
       rg_allocated <= False;
-      st           = tagged Invalid;
+      state           = tagged Invalid;
     end
 
-    return st;
+    return state;
   endmethod
 endmodule
 
@@ -105,17 +107,17 @@ endinterface
 
 module mkReconfigurablePMUUnit#(
   Vector#(NUM_INPUTS,  GetS#(ChannelMessage)) inputs,
-  Vector#(NUM_OUTPUTS, Put#(ChannelMessage))  outputs
+  Vector#(NUM_OUTPUTS, Put#(ChannelMessage))  outputs,
+  Integer x,
+  Integer y
 ) (ReconfigurablePMUUnit_IFC);
 
-  let pmu <- mkPMU(inputs, outputs);
+  let pmu <- mkPMU(inputs, outputs, x, y);
 
   method ActionValue#(Maybe#(ReconfigurablePMUState))
   configure(ReconfigurablePMUSnapshot ns);
-    // If you need the StreamID for logging, you can extract it safely:
-    // if (tpl_1(ns) matches tagged Valid .cfg) $display("PMU cfg sid=%0d", getStreamID(cfg));
-    let st <- pmu.allocate(ns);  // ✅ delegate; types align
-    return st;
+    let state <- pmu.allocate(ns); 
+    return state;
   endmethod
 endmodule
 
