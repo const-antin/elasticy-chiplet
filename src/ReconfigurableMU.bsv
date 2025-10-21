@@ -247,7 +247,7 @@ module mkAccumRetile#(
         let newtile = acc | novel;
 
         if (col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || tpl_2(current) >= rank) begin
-            // The tile is full, we def' have to emit it.
+            // The tile is full, we def have to emit it.
             if (tpl_2(current) < rank) begin
                 $display("Received new tile to accumulate, but tile already is bigger than hardware tile size!");
                 $finish(-1);
@@ -865,7 +865,7 @@ module mkTiledReshape#(
                     let bv_packed = pack(replicate(pad_value.Valid));
                     el = tuple2(tagged Tag_Tile bv_packed, 0);
                 end else begin 
-                    $display("Would have to pad, but don't have pad value");
+                    $display("Would have to pad, but dont have pad value");
                     $finish(-1);
                 end 
             end

@@ -11,6 +11,7 @@ import Types::*;
 import Parameters::*;
 import Operation::*;
 import ReconfigurableCU::*;
+import CPMUGrid::*;
 
 // -----------------------------------------------------------------------------
 // Defaults (may be overridden by enclosing package)
@@ -25,6 +26,7 @@ typedef struct {
   Int#(32)  token_output_idx;
   Int#(32)  token_input_idx;
   Int#(32)  data_output_idx;
+  Maybe#(StorageAddr) prevLocation;
 } BufferizeConfig deriving (Bits, FShow);
 
 typedef union tagged {
@@ -65,6 +67,7 @@ module mkPMU#(
   Reg#(Int#(32))   rg_token_in_idx    <- mkReg(1);
   Reg#(Int#(32))   rg_token_out_idx   <- mkReg(0);
   Reg#(Int#(32))   rg_data_out_idx    <- mkReg(1);
+  Reg#(Maybe#(StorageAddr)) rg_prev_location  <- mkReg(tagged Invalid);
 
   // NOTE: Do not index vectors with runtime Int#(32) here (illegal). When you
   // actually use the FIFOs, select via case/mux on the indices.
@@ -79,6 +82,7 @@ module mkPMU#(
     if (tpl_1(snapshot) matches tagged Valid .cfg) begin
       case (cfg) matches
         tagged Tag_Bufferize .x: begin
+          c_grid_set_pmu_rank(y, x, x.rank);
           rg_id           <= x.id;
           rg_rank         <= x.rank;
           rg_data_in_idx  <= x.data_input_idx;
@@ -86,7 +90,8 @@ module mkPMU#(
           rg_token_out_idx<= x.token_output_idx;
           rg_data_out_idx <= x.data_output_idx;
           rg_allocated    <= True;
-          state            = tagged Valid ReconfigurablePMUState{}; 
+          state            = tagged Valid ReconfigurablePMUState{};
+          rg_prev_location  <= x.prevLocation;
         end
       endcase
     end

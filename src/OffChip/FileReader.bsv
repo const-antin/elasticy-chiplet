@@ -42,7 +42,7 @@ module mkFileReader#(
         ramulator_response.enq(extend(response));
     endrule
 
-    // There is a new response, but we don't have enough data for the next tile yet.
+    // There is a new response, but we dont have enough data for the next tile yet.
     rule dequeue_response if (ramulator_response.first * 8 + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) < entry_idx * fromInteger(valueOf(TaggedTileSize)));
         ramulator_response.deq;
     endrule
@@ -52,7 +52,7 @@ module mkFileReader#(
         entry_idx <= new_entry_idx;
         output_fifo.enq(unpack(entry_regfile.sub(pack(entry_idx))));
 
-        // If we don't have enought data for the tile afterwards this one, dequeue the response
+        // If we dont have enought data for the tile afterwards this one, dequeue the response
         if (ramulator_response.first * 8 + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) < new_entry_idx * fromInteger(valueOf(TaggedTileSize))) begin
             ramulator_response.deq;
         end

@@ -59,7 +59,7 @@ module mkPrinter#(UInt#(32) id, parameter String name, Vector#(1, GetS#(ChannelM
         
         $display("[cycle %d] %s (ID %d): ", cc, name, id, fshow(cur));
 
-        if (tpl_2(cur.body.Tag_Data) == 5) begin // Hardcoded for Gina's application.
+        if (tpl_2(cur.body.Tag_Data) == 5) begin // Hardcoded for Ginas application.
             $display("Finished at cycle %d", cc);
             $finish;
         end

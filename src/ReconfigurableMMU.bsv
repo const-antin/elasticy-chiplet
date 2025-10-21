@@ -49,7 +49,7 @@ module mkReconfigurableMMUUnit#(
   Vector#(NUM_INPUTS,  Put#(ChannelMessage)) outputs
 ) (ReconfigurableMMUUnit_IFC);
 
-  // Reuse the proven CU datapath; we'll just translate MatmulConfig -> BinaryMapConfig
+  // Reuse the proven CU datapath; well just translate MatmulConfig -> BinaryMapConfig
   ReconfigurableComputeUnit_IFC cu <- mkReconfigurableComputeUnit(inputs, outputs);
 
   // Helper: CU cfg wrapper

@@ -6,7 +6,7 @@ import GetPut::*;
 
 // My special required fifo
 // 1. Store exactly one element 
-// 2. if reconfigure(), don't store anything 
+// 2. if reconfigure(), dont store anything 
 // 3. if reconfigure(), get the current thing inside and move it outside 
 // 4. if reconfigure(), the deq() has to happen from the reconfigure not the other thing 
 
