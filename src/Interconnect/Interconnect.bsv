@@ -5,33 +5,8 @@ import SpecialFIFOs::*;
 import FShow::*;
 import GetPut::*;
 import StmtFSM::*;
-
-typedef Bit#(8) Data;
-typedef 5 IC_MAX_WIDTH;
-typedef 5 IC_MAX_HEIGHT;
-typedef UInt#(4) CreditCount;
-
-typedef UInt#(TLog#(IC_MAX_WIDTH)) XLoc;
-typedef UInt#(TLog#(IC_MAX_HEIGHT)) YLoc;
-
-typedef struct {
-    XLoc x;
-    YLoc y;
-    Data data;
-} DataWithTarget deriving (Bits, FShow);
-
-typedef struct {
-    XLoc src_x;
-    YLoc src_y;
-    XLoc x;
-    YLoc y;
-    data_t data;
-} Flit#(type data_t) deriving (Bits, FShow);
-
-typedef void Credit;
-
-typedef Flit#(Data) DataFlit;
-typedef Flit#(Credit) CreditFlit;
+import InterconnectTypes::*;
+import Types::*;
 
 interface Router#(type data_t);
     method ActionValue#(Flit#(data_t)) into_top();
@@ -203,13 +178,13 @@ endmodule
 interface OutputUnitIfc;
     method Action put_next(DataFlit data);
     method ActionValue#(CreditFlit) get_credit();
-    interface Get#(Data) get;
+    interface Get#(ChannelMessage) get;
 endinterface
 
 module mkOutputUnit#(Integer x, Integer y) (OutputUnitIfc);
     FIFOF#(CreditFlit) credit_fifo <- mkFIFOF;
     Reg#(UInt#(64)) counter <- mkReg(0);
-    FIFOF#(Data) data_out <- mkPipelineFIFOF();
+    FIFOF#(ChannelMessage) data_out <- mkPipelineFIFOF();
 
     method Action put_next(DataFlit data);
         data_out.enq(data.data);
@@ -233,7 +208,7 @@ endmodule
 
 interface InterconnectIfc#(numeric type width, numeric type height);
     interface Vector#(height, Vector#(width, Put#(DataWithTarget))) put;
-    interface Vector#(height, Vector#(width, Get#(Data))) get;
+    interface Vector#(height, Vector#(width, Get#(ChannelMessage))) get;
 endinterface
 
 module mkInterconnect#(
@@ -241,7 +216,7 @@ module mkInterconnect#(
 ) (InterconnectIfc#(width, height));
     Vector#(height, Vector#(width, InputUnitIfc)) input_units = newVector;
     Vector#(height, Vector#(width, OutputUnitIfc)) output_units = newVector;
-    Vector#(height, Vector#(width, Router#(Data))) data_routers = newVector;
+    Vector#(height, Vector#(width, Router#(ChannelMessage))) data_routers = newVector;
     Vector#(height, Vector#(width, Router#(Credit))) credit_routers = newVector;
 
     // xy == top left
@@ -284,7 +259,7 @@ module mkInterconnect#(
     end
 
     function Put#(DataWithTarget) do_put(InputUnitIfc x) = x.put;
-    function Get#(Data) do_get(OutputUnitIfc x) = x.get;
+    function Get#(ChannelMessage) do_get(OutputUnitIfc x) = x.get;
 
     interface put = map(map(do_put), input_units);
     interface get = map(map(do_get), output_units);
@@ -295,7 +270,7 @@ module mkTestbench(Empty);
     InterconnectIfc#(3, 3) interconnect <- mkInterconnect(2);
 
     let fsm <- mkAutoFSM(seq
-        interconnect.put[0][0].put(DataWithTarget { data: 0, x: 1, y: 1 });    
+        interconnect.put[0][0].put(DataWithTarget { data: unpack(0), x: 1, y: 1 });    
         action 
             let x <- interconnect.get[1][1].get();
         endaction 
