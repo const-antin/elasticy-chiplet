@@ -6,7 +6,9 @@
 //! - targets as Vector#(NUM_OUTPUTS, GlobalPortID)
 //! - mkPackedConfigsSmoke that touches all configs
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+const MAX_PORTS: u32 = 4;
+
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use dam::channel::ChannelID;
@@ -240,7 +242,7 @@ pub enum MetaCfg {
 
 pub fn collect_meta_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
-    group_local_in: &HashMap<ChannelID,u32>, group_local_out: &HashMap<ChannelID,u32>,
+    ch_k: &HashMap<ChannelID,u32>,
 ) -> HashMap<usize, MetaCfg> {
     let mut m = HashMap::new();
     for &idx in node_ids {
@@ -248,39 +250,39 @@ pub fn collect_meta_cfg_for_group(
         let id = n.get_id();
 
         if let Some(rt) = n.as_any().downcast_ref::<nodes::RepeatStatic>() {
-            let ii = *group_local_in.get(&rt.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&rt.get_outputs()[0]).unwrap_or(&0);
+            let ii = *ch_k.get(&rt.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&rt.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::RepeatStatic{ input_idx: ii as i32, output_idx: oo as i32, num_repeats: rt.count as i32 });
             continue;
         }
         if let Some(bc) = n.as_any().downcast_ref::<nodes::Broadcast>() {
-            let ii = *group_local_in.get(&bc.get_inputs()[0]).unwrap_or(&0);
-            let outs = bc.get_outputs().iter().map(|ch| group_local_out.get(ch).cloned().map(|v| v as u32)).collect();
+            let ii = *ch_k.get(&bc.get_inputs()[0]).unwrap_or(&0) as i32;
+            let outs = bc.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             m.insert(id, MetaCfg::Broadcast{ input_idx: ii as i32, output_idx: outs });
             continue;
         }
         if let Some(fl) = n.as_any().downcast_ref::<nodes::Flatten>() {
-            let ii = *group_local_in.get(&fl.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&fl.get_outputs()[0]).unwrap_or(&0);
+            let ii = *ch_k.get(&fl.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&fl.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::Flatten{ input_idx: ii as i32, output_idx: oo as i32, rank: fl.ranks[0] as u32 });
             continue;
         }
         if let Some(pm) = n.as_any().downcast_ref::<nodes::Promote>() {
-            let ii = *group_local_in.get(&pm.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&pm.get_outputs()[0]).unwrap_or(&0);
+            let ii = *ch_k.get(&pm.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&pm.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::Promote{ input_idx: ii as i32, output_idx: oo as i32, rank: pm.rank as u32 });
             continue;
         }
         if let Some(pt) = n.as_any().downcast_ref::<nodes::Partition>() {
-            let ii = *group_local_in.get(&pt.get_inputs()[0]).unwrap_or(&0) as u32;
-            let ss = *group_local_in.get(&pt.get_inputs()[1]).unwrap_or(&0) as u32;
-            let outs = pt.get_outputs().iter().map(|ch| group_local_out.get(ch).cloned().map(|v| v as u32)).collect();
+            let ii = *ch_k.get(&pt.get_inputs()[0]).expect("port missing") as u32;
+            let ss = *ch_k.get(&pt.get_inputs()[1]).expect("port missing") as u32;
+            let outs = pt.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             m.insert(id, MetaCfg::Partition{ input_idx: ii, sel_idx: ss, output_idx: outs, min_sel_idx: pt.min_sel_idx as i32 });
             continue;
         }
         if let Some(ra) = n.as_any().downcast_ref::<nodes::Reassemble>() {
-            let inputs  = ra.get_inputs().iter().map(|ch| group_local_in.get(ch).cloned().map(|v| v as u32)).collect();
-            let out_idx = *group_local_out.get(&ra.get_outputs()[0]).unwrap_or(&0) as u32;
+            let inputs  = ra.get_inputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let out_idx = *ch_k.get(&ra.get_outputs()[0]).unwrap_or(&0) as u32;
             m.insert(id, MetaCfg::Reassemble{
                 input_idx: inputs,
                 output_idx: out_idx,
@@ -293,8 +295,8 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
         if let Some(tr) = n.as_any().downcast_ref::<nodes::TiledReshape>() {
-            let ii = *group_local_in.get(&tr.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&tr.get_outputs()[0]).unwrap_or(&0);
+            let ii = *ch_k.get(&tr.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&tr.get_outputs()[0]).expect("port missing") as i32;
             let pad = match tr.elem { Some(crate::hwsim::scalar::Scalar::I32(v)) => Some(v as i64), _ => None };
             m.insert(id, MetaCfg::TiledReshape{
                 chunk_size: tr.chunk_size as i32,
@@ -305,20 +307,20 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
-            let ii = *group_local_in.get(&rs.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&rs.get_outputs()[0]).unwrap_or(&0);
+            let ii = *ch_k.get(&rs.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::RetileStreamify>() {
-            let ii = *group_local_in.get(&rs.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&rs.get_outputs()[0]).unwrap_or(&0);
+            let ii = *ch_k.get(&rs.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
             continue;
         }
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
-            let ii = *group_local_in.get(&ar.get_inputs()[0]).unwrap_or(&0);
-            let oo = *group_local_out.get(&ar.get_outputs()[0]).unwrap_or(&0);
+            let ii = *ch_k.get(&ar.get_inputs()[0]).expect("port missing") as u32;
+            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
             m.insert(id, MetaCfg::AccumRetile{ rank: ar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
             continue;
         }
@@ -337,8 +339,7 @@ pub enum IOCfg {
 
 pub fn collect_io_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
-    in_idx: &HashMap<dam::channel::ChannelID,u32>,
-    out_idx: &HashMap<dam::channel::ChannelID,u32>,
+    ch_k: &HashMap<ChannelID,u32>,
     ch_to_dst: &HashMap<dam::channel::ChannelID,(usize,u32)>,   // (group_sid, port)
     this_sid: usize,
 ) -> HashMap<usize, IOCfg> {
@@ -361,8 +362,8 @@ pub fn collect_io_cfg_for_group(
         let id = n.get_id();
 
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AddressReader>() {
-            let ii = *in_idx.get(&ar.get_inputs()[0]).unwrap_or(&0) as i32;
-            let oo = *out_idx.get(&ar.get_outputs()[0]).unwrap_or(&0) as i32;
+            let ii = *ch_k.get(&ar.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as i32;
             let (tsid,tp) = pick_target(n);
             // rank: if AR carries rank in your IR, pull it; else 0
             let rank = 0u32;
@@ -370,22 +371,22 @@ pub fn collect_io_cfg_for_group(
             continue;
         }
         if let Some(aw) = n.as_any().downcast_ref::<nodes::AddressWriter>() {
-            let ii = *in_idx.get(&aw.get_inputs()[0]).unwrap_or(&0) as i32;
-            let oo = *out_idx.get(&aw.get_outputs()[0]).unwrap_or(&0) as i32;
+            let ii = *ch_k.get(&aw.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&aw.get_outputs()[0]).expect("port missing") as i32;
             let (tsid,tp) = pick_target(n);
             m.insert(id, IOCfg::AddressWriter{ input_idx: ii, output_idx: oo, target_sid: tsid, target_pid: tp });
             continue;
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::DynOffChipLoad>() {
-            let ii = *in_idx.get(&dl.get_inputs()[0]).unwrap_or(&0) as i32;
-            let oo = *out_idx.get(&dl.get_outputs()[0]).unwrap_or(&0) as i32;
+            let ii = *ch_k.get(&dl.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&dl.get_outputs()[0]).expect("port missing") as i32;
             let (tsid,tp) = pick_target(n);
             m.insert(id, IOCfg::DynOffChipLoad{ input_idx: ii, output_idx: oo, target_sid: tsid, target_pid: tp });
             continue;
         }
         if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
-            let ii = *in_idx.get(&sg.get_inputs()[0]).unwrap_or(&0) as i32;
-            let oo = *out_idx.get(&sg.get_outputs()[0]).unwrap_or(&0) as i32;
+            let ii = *ch_k.get(&sg.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&sg.get_outputs()[0]).expect("port missing") as i32;
             let (tsid,tp) = pick_target(n);
             let rank = 0u32;
             m.insert(id, IOCfg::SelectGen{ input_idx: ii, output_idx: oo, rank, target_sid: tsid, target_pid: tp });
@@ -418,7 +419,7 @@ fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str {
 
 pub fn collect_compute_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
-    in_idx: &HashMap<ChannelID,u32>, out_idx: &HashMap<ChannelID,u32>,
+    ch_k: &HashMap<ChannelID,u32>,
 ) -> HashMap<usize, ComputeCfg> {
     let mut m = HashMap::new();
     for &idx in node_ids {
@@ -428,28 +429,28 @@ pub fn collect_compute_cfg_for_group(
         if let Some(u) = n.as_any().downcast_ref::<nodes::Map>() {
             let opc = opcode_tok(&u.func.operations[0].0).to_string();
             if u.func.n_inputs == 1 {
-                let ii = *in_idx.get(&u.get_inputs()[0]).unwrap_or(&0) as i32;
-                let oo = *out_idx.get(&u.get_outputs()[0]).unwrap_or(&0) as i32;
+                let ii = *ch_k.get(&u.get_inputs()[0]).expect("port missing") as i32;
+                let oo = *ch_k.get(&u.get_outputs()[0]).expect("port missing") as i32;
                 m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo });
                 continue;
             } else if u.func.n_inputs == 2 {
-                let i0 = *in_idx.get(&u.get_inputs()[0]).unwrap_or(&0) as i32;
-                let i1 = *in_idx.get(&u.get_inputs()[1]).unwrap_or(&0) as i32;
-                let oo = *out_idx.get(&u.get_outputs()[0]).unwrap_or(&0) as i32;
+                let i0 = *ch_k.get(&u.get_inputs()[0]).expect("port missing") as i32;
+                let i1 = *ch_k.get(&u.get_inputs()[1]).expect("port missing") as i32;
+                let oo = *ch_k.get(&u.get_outputs()[0]).expect("port missing") as i32;
                 m.insert(id, ComputeCfg::BinaryMap{ opc_tok: opc, input_idx: [i0,i1], output_idx: oo });
                 continue;
             }
         }
         if let Some(a) = n.as_any().downcast_ref::<nodes::Accum>() {
-            let ii = *in_idx.get(&a.get_inputs()[0]).unwrap_or(&0) as i32;
-            let oo = *out_idx.get(&a.get_outputs()[0]).unwrap_or(&0) as i32;
+            let ii = *ch_k.get(&a.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&a.get_outputs()[0]).expect("port missing") as i32;
             let opc = opcode_tok(&a.fold.operations[0].0).to_string();
             m.insert(id, ComputeCfg::Accum{ opc_tok: opc, rank: a.rank as u32, input_idx: ii, output_idx: oo });
             continue;
         }
         if let Some(abt) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
-            let main_i = *in_idx.get(&abt.get_inputs()[0]).unwrap_or(&0) as i32;
-            let part_i = *in_idx.get(&abt.get_inputs()[1]).unwrap_or(&0) as i32;
+            let main_i = *ch_k.get(&abt.get_inputs()[0]).expect("port missing") as i32;
+            let part_i = *ch_k.get(&abt.get_inputs()[1]).expect("port missing") as i32;
             let opc = opcode_tok(&abt.fold.operations[0].0).to_string();
             m.insert(id, ComputeCfg::AccumBigTile{
                 opc_tok: opc, rank: abt.rank as u32,
@@ -483,15 +484,15 @@ pub enum MMUCfg {
 
 pub fn collect_pmu_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
-    in_idx: &HashMap<ChannelID,u32>, out_idx: &HashMap<ChannelID,u32>, _sid: usize,
+    ch_k: &HashMap<ChannelID,u32>, _sid: usize,
 ) -> HashMap<usize, PMUCfg> {
     let mut m = HashMap::new();
     for &idx in node_ids {
         let n = &nodes[idx];
         let id = n.get_id();
         if let Some(b) = n.as_any().downcast_ref::<nodes::Bufferize>() {
-            let di = *in_idx.get(&b.get_inputs()[0]).unwrap_or(&0) as i32;
-            let do_ = *out_idx.get(&b.get_outputs()[0]).unwrap_or(&0) as i32;
+            let di = *ch_k.get(&b.get_inputs()[0]).expect("port missing") as i32;
+            let do_ = *ch_k.get(&b.get_outputs()[0]).expect("port missing") as i32;
 
             // TODO: derive these properly from your IR when available
             let ti = 1;                 // token input fifo index (placeholder)
@@ -510,9 +511,245 @@ pub fn collect_pmu_cfg_for_group(
     m
 }
 
+#[derive(Clone, Copy, Debug)]
+struct End { prod: Option<usize>, cons: Option<usize> }
+
+/// Build channel endpoints (producer, consumer), preserving self-loops and single-ended edges.
+fn build_ends(
+    nodes: &[Box<dyn Node>],
+    node_ids_all: &[usize],
+) -> HashMap<ChannelID, End> {
+    let mut ends: HashMap<ChannelID, End> = HashMap::new();
+
+    for &nid in node_ids_all {
+        let n = &nodes[nid];
+        // producers
+        for ch in n.get_outputs() {
+            ends.entry(ch.clone())
+                .and_modify(|e| e.prod = Some(nid))
+                .or_insert(End { prod: Some(nid), cons: None });
+        }
+        // consumers
+        for ch in n.get_inputs() {
+            ends.entry(ch.clone())
+                .and_modify(|e| e.cons = Some(nid))
+                .or_insert(End { prod: None, cons: Some(nid) });
+        }
+    }
+    // keep all: self-loop => (Some(x), Some(x)); single-ended => one None
+    ends
+}
+
+/// Assign ports for Reassemble inputs first, then Partition outputs.
+/// Uses bitmask per node for speed.
+fn seed_specials(
+    nodes: &[Box<dyn Node>],
+    node_ids_all: &[usize],
+    ends: &HashMap<ChannelID, End>,
+    max_ports: u32,
+    used_out: &mut HashMap<usize,u32>,
+    used_in:  &mut HashMap<usize,u32>,
+    ch_k: &mut HashMap<ChannelID,u32>,
+) {
+    // Reassemble: reserve [0..m-1] on producer/RA-input side
+    for &nid in node_ids_all {
+        if let Some(ra) = nodes[nid].as_any().downcast_ref::<nodes::Reassemble>() {
+            let m = ra.get_inputs().len() as u32;
+            assert!(m <= max_ports, "Reassemble needs {} ports (> MAX_PORTS={})", m, max_ports);
+            let reserved: Vec<u32> = (0..m).collect();
+            for ch in ra.get_inputs() {
+                let other = ends.get(&ch).and_then(|e| e.prod).expect("Reassemble input must have a producer inside set");
+                let mut chosen = None;
+                for &k in &reserved {
+                    let bit = 1u32 << k;
+                    let out_m = used_out.entry(other).or_insert(0);
+                    let in_m  = used_in .entry(nid  ).or_insert(0);
+                    if (*out_m & bit)==0 && (*in_m & bit)==0 {
+                        *out_m |= bit; *in_m |= bit; chosen = Some(k); break;
+                    }
+                }
+                if let Some(k) = chosen {
+                    ch_k.insert(ch.clone(), k);
+                } else {
+                    // last-resort: free lowest reserved k on RA input side
+                    let k0 = reserved[0];
+                    let bit0 = 1u32 << k0;
+                    *used_in.entry(nid).or_insert(0) &= !bit0;
+                    let out_m = used_out.entry(other).or_insert(0);
+                    if (*out_m & bit0)==0 {
+                        *out_m |= bit0; *used_in.entry(nid).or_insert(0) |= bit0;
+                        ch_k.insert(ch.clone(), k0);
+                    } else {
+                        panic!("Reassemble seeding failed to free a reserved port");
+                    }
+                }
+            }
+        }
+    }
+
+    // Partition: reserve [0..m-1] on PT output/consumer side
+    for &nid in node_ids_all {
+        if let Some(pt) = nodes[nid].as_any().downcast_ref::<nodes::Partition>() {
+            let m = pt.get_outputs().len() as u32;
+            assert!(m <= max_ports, "Partition needs {} ports (> MAX_PORTS={})", m, max_ports);
+            let reserved: Vec<u32> = (0..m).collect();
+            for ch in pt.get_outputs() {
+                let other = ends.get(&ch).and_then(|e| e.cons).expect("Partition output must have a consumer inside set");
+                let mut chosen = None;
+                for &k in &reserved {
+                    let bit = 1u32 << k;
+                    let out_m = used_out.entry(nid ).or_insert(0);
+                    let in_m  = used_in .entry(other).or_insert(0);
+                    if (*out_m & bit)==0 && (*in_m & bit)==0 {
+                        *out_m |= bit; *in_m |= bit; chosen = Some(k); break;
+                    }
+                }
+                if let Some(k) = chosen {
+                    ch_k.insert(ch.clone(), k);
+                } else {
+                    // last-resort: free lowest reserved k on PT node
+                    let k0 = reserved[0];
+                    let bit0 = 1u32 << k0;
+                    *used_out.entry(nid).or_insert(0) &= !bit0;
+                    let in_m = used_in.entry(other).or_insert(0);
+                    if (*in_m & bit0)==0 {
+                        *used_out.entry(nid).or_insert(0) |= bit0; *in_m |= bit0;
+                        ch_k.insert(ch.clone(), k0);
+                    } else {
+                        panic!("Partition seeding failed to free a reserved port");
+                    }
+                }
+            }
+        }
+    }
+}
+/// Assign ports to channels that have only one endpoint inside node_ids_all.
+fn finalize_single_ended(
+    ends: &HashMap<ChannelID, End>,
+    max_ports: u32,
+    used_out: &mut HashMap<usize,u32>,
+    used_in:  &mut HashMap<usize,u32>,
+    ch_k: &mut HashMap<ChannelID,u32>,
+) {
+    for (ch, e) in ends {
+        if ch_k.contains_key(ch) { continue; }
+        match (e.prod, e.cons) {
+            (Some(p), None) => {
+                // try assigning a free output port on producer 'p'
+                let mut assigned = false;
+                for k in 0..max_ports {
+                    let bit = 1u32 << k;
+                    let out_mask = *used_out.get(&p).unwrap_or(&0);
+                    if (out_mask & bit) != 0 { continue; }
+                    used_out.entry(p).and_modify(|m| *m |= bit).or_insert(bit);
+                    ch_k.insert(ch.clone(), k);
+                    assigned = true;
+                    break;
+                }
+                if !assigned {
+                    panic!("No free port on single-ended producer node {} for {:?}", p, ch);
+                }
+            }
+            (None, Some(c)) => {
+                // try assigning a free input port on consumer 'c'
+                let mut assigned = false;
+                for k in 0..max_ports {
+                    let bit = 1u32 << k;
+                    let in_mask = *used_in.get(&c).unwrap_or(&0);
+                    if (in_mask & bit) != 0 { continue; }
+                    used_in.entry(c).and_modify(|m| *m |= bit).or_insert(bit);
+                    ch_k.insert(ch.clone(), k);
+                    assigned = true;
+                    break;
+                }
+                if !assigned {
+                    panic!("No free port on single-ended consumer node {} for {:?}", c, ch);
+                }
+            }
+            _ => { /* bi-ended handled elsewhere; (None,None) should not happen */ }
+        }
+    }
+}
+
+pub fn assign_edge_ports(
+    nodes: &[Box<dyn Node>],
+    node_ids_all: &[usize],
+    max_ports: u32,
+) -> HashMap<ChannelID,u32> {
+    use std::cmp::Reverse;
+
+    let ends = build_ends(nodes, node_ids_all);
+
+    let mut used_out: HashMap<usize,u32> = HashMap::new(); // bitmasks
+    let mut used_in : HashMap<usize,u32> = HashMap::new();
+    let mut ch_k: HashMap<ChannelID,u32> = HashMap::new();
+
+    // A) seed hard nodes (Reassemble / Partition)
+    seed_specials(nodes, node_ids_all, &ends, max_ports, &mut used_out, &mut used_in, &mut ch_k);
+
+    // B) greedy for remaining bi-ended edges (incl. self-loops), high-degree-first
+    let mut bi_edges: Vec<_> = ends.iter()
+        .filter_map(|(ch, e)| if e.prod.is_some() && e.cons.is_some() && !ch_k.contains_key(ch) { Some(ch.clone()) } else { None })
+        .collect();
+
+    bi_edges.sort_by_key(|ch| {
+        let e = &ends[ch];
+        let p = e.prod.unwrap();
+        let c = e.cons.unwrap();
+        Reverse(
+            nodes[p].get_inputs().len() + nodes[p].get_outputs().len()
+          + nodes[c].get_inputs().len() + nodes[c].get_outputs().len()
+        )
+    });
+
+    for ch in bi_edges {
+        let e = ends.get(&ch).unwrap();
+        let p = e.prod.unwrap();
+        let c = e.cons.unwrap();
+
+        let out_m = used_out.entry(p).or_insert(0);
+        let in_m  = used_in .entry(c).or_insert(0);
+
+        let mut placed = None;
+        for k in 0..max_ports {
+            let bit = 1u32 << k;
+            if (*out_m & bit)==0 && (*in_m & bit)==0 { *out_m|=bit; *in_m|=bit; placed=Some(k); break; }
+        }
+        if let Some(k)=placed { ch_k.insert(ch, k); }
+        else {
+            // minimal local reassignment near producer
+            let k0 = 0u32;
+            let bit0 = 1u32 << k0;
+            *out_m &= !bit0;
+            if (*in_m & bit0)==0 {
+                *out_m |= bit0; *in_m |= bit0; ch_k.insert(ch, k0);
+            } else {
+                panic!("Need > {} ports at (prod={}, cons={})", max_ports, p, c);
+            }
+        }
+    }
+
+    // C) single-ended edges (one endpoint inside the set)
+    finalize_single_ended(&ends, max_ports, &mut used_out, &mut used_in, &mut ch_k);
+
+    // D) guarantee: every end has a port
+    debug_assert_eq!(ch_k.len(), ends.len(), "Every channel end must be assigned a port");
+    if ch_k.len() != ends.len() {
+        // find first missing and panic with details
+        for ch in ends.keys() {
+            if !ch_k.contains_key(ch) {
+                let e = ends.get(ch).unwrap();
+                panic!("Unassigned channel {:?} with endpoints prod={:?} cons={:?}", ch, e.prod, e.cons);
+            }
+        }
+    }
+
+    ch_k
+}
+
 pub fn collect_mmu_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
-    in_idx: &HashMap<ChannelID,u32>, out_idx: &HashMap<ChannelID,u32>, _sid: usize,
+    ch_k: &HashMap<ChannelID,u32>, _sid: usize,
 ) -> HashMap<usize, MMUCfg> {
     let mut m = HashMap::new();
 
@@ -522,9 +759,9 @@ pub fn collect_mmu_cfg_for_group(
 
         // Direct MatmulT node
         if let Some(mm) = n.as_any().downcast_ref::<nodes::MatmulT>() {
-            let lhs = *in_idx.get(&mm.get_inputs()[0]).unwrap_or(&0) as i32;
-            let rhs = *in_idx.get(&mm.get_inputs()[1]).unwrap_or(&0) as i32;
-            let out = *out_idx.get(&mm.get_outputs()[0]).unwrap_or(&0) as i32;
+            let lhs = *ch_k.get(&mm.get_inputs()[0]).expect("port missing") as i32;
+            let rhs = *ch_k.get(&mm.get_inputs()[1]).expect("port missing") as i32;
+            let out = *ch_k.get(&mm.get_outputs()[0]).expect("port missing") as i32;
             // If your MatmulT means RHS^T, set flags accordingly (tweak if your IR says LHS^T).
             m.insert(id, MMUCfg::Matmul { lhs_idx: lhs, rhs_idx: rhs, out_idx: out });
             continue;
@@ -533,9 +770,9 @@ pub fn collect_mmu_cfg_for_group(
         // Map wrapping a Matmul / MatmulT op
         if let Some(map) = n.as_any().downcast_ref::<nodes::Map>() {
             if map.func.n_inputs == 2 && !map.func.operations.is_empty() {
-                let lhs = *in_idx.get(&map.get_inputs()[0]).unwrap_or(&0) as i32;
-                let rhs = *in_idx.get(&map.get_inputs()[1]).unwrap_or(&0) as i32;
-                let out = *out_idx.get(&map.get_outputs()[0]).unwrap_or(&0) as i32;
+                let lhs = *ch_k.get(&map.get_inputs()[0]).expect("port missing") as i32;
+                let rhs = *ch_k.get(&map.get_inputs()[1]).expect("port missing") as i32;
+                let out = *ch_k.get(&map.get_outputs()[0]).expect("port missing") as i32;
                 m.insert(id, MMUCfg::Matmul { lhs_idx: lhs, rhs_idx: rhs, out_idx: out });
                 continue;
             }
@@ -566,21 +803,24 @@ impl ConvertPackedToDynamicBluespecPass {
         Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new() }
     }
 
-    // --------- helpers to build indices/targets ---------
-    fn build_group_local_io(nodes: &[Box<dyn Node>], node_ids: &[usize]) -> (HashMap<ChannelID,u32>, HashMap<ChannelID,u32>) {
-        let mut in_map = HashMap::new(); let mut out_map = HashMap::new();
-        let mut ins: Vec<ChannelID> = Vec::new(); let mut outs: Vec<ChannelID> = Vec::new();
-        for &nid in node_ids { for ch in nodes[nid].get_inputs() { if !ins.contains(&ch) { ins.push(ch.clone()); } } for ch in nodes[nid].get_outputs() { if !outs.contains(&ch) { outs.push(ch.clone()); } } }
-        for (i,ch) in ins.into_iter().enumerate() { in_map.insert(ch, i as u32); }
-        for (i,ch) in outs.into_iter().enumerate() { out_map.insert(ch, i as u32); }
-        (in_map, out_map)
-    }
     fn build_ch_to_dst(nodes: &[Box<dyn Node>], groups: &[(String, Vec<usize>, Vec<NodeType>)]) -> HashMap<ChannelID,(usize,u32)> {
-        let mut m = HashMap::new();
+        // map node id -> (group id)
+        let mut node_to_gid = HashMap::new();
         for (gid, (_gname, node_ids, _)) in groups.iter().enumerate() {
-            let mut order: Vec<ChannelID> = Vec::new();
-            for &nid in node_ids { for ch in nodes[nid].get_inputs() { if !order.contains(&ch) { order.push(ch.clone()); } } }
-            for (i, ch) in order.into_iter().enumerate() { m.insert(ch, (gid, i as u32)); }
+            for &nid in node_ids {
+                node_to_gid.insert(nid, gid);
+            }
+        }
+
+        let mut m = HashMap::new();
+        // For every consumer input (edge), record (dest_group, input_port_idx)
+        for (gid, (_gname, node_ids, _)) in groups.iter().enumerate() {
+            for &nid in node_ids {
+                let n = &nodes[nid];
+                for (i, ch) in n.get_inputs().iter().enumerate() {
+                    m.insert(ch.clone(), (gid, i as u32));
+                }
+            }
         }
         m
     }
@@ -591,7 +831,7 @@ impl ConvertPackedToDynamicBluespecPass {
     fn bsv_bool(b: bool) -> String { if b { "True".into() } else { "False".into() } }
     fn bsv_maybe_u32(x: Option<u32>) -> String { match x { Some(v)=>format!("tagged Valid {}", Self::bsv_u32(v)), None=>"tagged Invalid".into() } }
     fn bsv_list(items: &[String]) -> String { items.iter().rev().fold("Nil".to_string(), |acc,s| format!("Cons({}, {})", s, acc)) }
-    fn bsv_gp_list(items: &[(usize,u32)]) -> String { items.iter().rev().fold("Nil".to_string(), |acc,(sid,pid)| format!("Cons(GlobalPortID{{sid:{}, pid:{}}}, {})", sid, pid, acc)) }
+    // fn bsv_gp_list(items: &[(usize,u32)]) -> String { items.iter().rev().fold("Nil".to_string(), |acc,(sid,pid)| format!("Cons(GlobalPortID{{sid:{}, pid:{}}}, {})", sid, pid, acc)) }
     fn emit_vec_from_list_pad_helper(&mut self, pkg: &mut String) {
         pkg.push_str(
             "function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)\n\
@@ -782,6 +1022,9 @@ impl ConvertPackedToDynamicBluespecPass {
 
     // --------- main entry ---------
     pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>, groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>) {
+        let all_node_ids: Vec<usize> = groups.iter().flat_map(|(_, ids, _)| ids.clone()).collect();
+        let ch_k = assign_edge_ports(nodes, &all_node_ids, MAX_PORTS);
+
         // header
         let mut pkg = String::new();
         pkg.push_str("package PackedConfigs;\nimport Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport StmtFSM::*;\nimport ReconfigurablePMUUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n");
@@ -819,21 +1062,37 @@ impl ConvertPackedToDynamicBluespecPass {
         // configs
         pkg.push_str("\n// Group Configurations\n");
         for (sid, (gname, node_ids, nts)) in groups.iter().enumerate() {
-            let (in_idx, out_idx) = Self::build_group_local_io(nodes, node_ids);
-            let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &in_idx, &out_idx);
-            let comp_by = collect_compute_cfg_for_group(nodes, node_ids, &in_idx, &out_idx);
-            let io_by = collect_io_cfg_for_group(nodes, node_ids, &in_idx, &out_idx, &ch_to_dst, sid);
-            let pmu_by = collect_pmu_cfg_for_group(nodes, node_ids, &in_idx, &out_idx, sid);
-            let mmu_by = collect_mmu_cfg_for_group(nodes, node_ids, &in_idx, &out_idx, sid);
+            let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &ch_k);
+            let comp_by = collect_compute_cfg_for_group(nodes, node_ids, &ch_k);
+            let io_by = collect_io_cfg_for_group(nodes, node_ids, &ch_k, &ch_to_dst, sid);
+            let pmu_by = collect_pmu_cfg_for_group(nodes, node_ids, &ch_k, sid);
+            let mmu_by = collect_mmu_cfg_for_group(nodes, node_ids, &ch_k, sid);
             
             // per-type id streams
             let mut ids_meta = Vec::new(); let mut ids_cu = Vec::new(); let mut ids_io = Vec::new();
             for &nid in node_ids { let n=&nodes[nid]; if Self::is_meta(n){ids_meta.push(n.get_id());} else if Self::is_compute(n){ids_cu.push(n.get_id());} else if Self::is_io(n){ids_io.push(n.get_id());} }
             
             // targets
-            let mut tg: BTreeSet<(usize,u32)> = BTreeSet::new();
-            for &nid in node_ids { for ch in nodes[nid].get_outputs() { if let Some(&(dg,dp)) = ch_to_dst.get(&ch) { if dg != sid { tg.insert((dg,dp)); } } } }
-            let targets: Vec<(usize,u32)> = tg.into_iter().collect();
+            // let mut tg: BTreeSet<(usize,u32)> = BTreeSet::new();
+            let mut targets_slots = vec!["GlobalPortID{sid:0, pid:0}".to_string(); MAX_PORTS as usize];
+            for &nid in node_ids { 
+                for ch in nodes[nid].get_outputs() { 
+                    if let Some(&(dg, _dp)) = ch_to_dst.get(&ch) { 
+                        if dg != sid { 
+                            // tg.insert((dg,dp)); 
+                            let k = *ch_k.get(&ch).expect("missing k") as usize;
+                            targets_slots[k] = format!("GlobalPortID{{sid:{}, pid:{}}}", dg, k);
+                        } 
+                    } 
+                } 
+            }
+            let targets_list = targets_slots.iter().rev()
+                .fold("Nil".to_string(), |acc, s| format!("Cons({}, {})", s, acc));
+            // fields.push(format!(
+            //     "    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})",
+            //     targets_list
+            // ));
+            // let targets: Vec<(usize,u32)> = tg.into_iter().collect();
             
             // queues built from THIS group's indices
             let q_io: Vec<usize> = node_ids.iter().copied()
@@ -936,7 +1195,8 @@ impl ConvertPackedToDynamicBluespecPass {
                 }
             }
             fields.push(format!("    id: {},", sid));
-            fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})", Self::bsv_gp_list(&targets)));
+            // fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})", Self::bsv_gp_list(&targets)));
+            fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})", targets_list));
             pkg.push_str(&format!("Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n", gname.replace('-', "_"), sid, gname.replace('-', "_"), fields.join("\n")));
         }
 
