@@ -968,7 +968,7 @@ impl ConvertPackedToDynamicBluespecPass {
         for nt in node_types { let (name, cfg, st) = match nt { 
             NodeType::ElementWise => { let n=format!("cu{}", cu_counter); cu_counter+=1; (n, "Maybe#(ReconfigurableComputeUnitConfig)", "Maybe#(ReconfigurableComputeUnitState)") } 
             NodeType::PMU => { let n=format!("pmu{}", pmu_counter); pmu_counter+=1; (n, "Maybe#(ReconfigurablePMUConfig)", "Maybe#(ReconfigurablePMUState)") } 
-            NodeType::Matmul => { let n=format!("mmu{}", mmu_counter); mmu_counter+=1; (n, "Maybe#(ReconfigurableMatmulConfig)", "Maybe#(ReconfigurableMatmulState)") } 
+            NodeType::Matmul => { let n=format!("mmu{}", mmu_counter); mmu_counter+=1; (n, "Maybe#(ReconfigurableMMUConfig)", "Maybe#(ReconfigurableMMUState)") } 
             NodeType::Meta => { let n=format!("mu{}", mu_counter); mu_counter+=1; (n, "Maybe#(ReconfigurableMetaUnitConfig)", "Maybe#(ReconfigurableMetaUnitState)") } 
             NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }
         }; 
@@ -1225,7 +1225,7 @@ impl ConvertPackedToDynamicBluespecPass {
                 "scheduler_meta"
             };
             let cfg_name = format!("config_{}", sid);
-            sched_calls.push_str(&format!("            {}.add_config({});\n", sched, cfg_name));
+            sched_calls.push_str(&format!("            {}.write_config({});\n", sched, cfg_name));
         }
         pkg.push_str(&format!(
             "{calls}            par\n                scheduler_io.start();\n                scheduler_meta.start();\n                scheduler_pmu.start();\n                scheduler_matmul.start();\n                scheduler_compute.start();\n            endpar\n        endseq\n    );\n",
