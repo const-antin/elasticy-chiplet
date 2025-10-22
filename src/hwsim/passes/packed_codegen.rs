@@ -193,9 +193,9 @@ module mk{t}#(
   // Demux + Select per stage (explicit bypass)
   {per_stage_edges}
 
-  function ActionValue#(MessageCtr) cfg_in (StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) t)
+  function ActionValue#(MessageCtr) cfg_in (SubUnitID id, Tuple2#(MessageCtr, InputAdapter_IFC) t)
     = tpl_2(t).configure(id, tpl_1(t));
-  function ActionValue#(MessageCtr) cfg_out(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) t)
+  function ActionValue#(MessageCtr) cfg_out(SubUnitID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) t)
     = tpl_3(t).configure(id, tpl_1(t), tpl_2(t));
 
   method ActionValue#(Reconfigurable{t}_State) reconfigure(Tuple2#(Reconfigurable{t}_Config, Reconfigurable{t}_State) ns);
@@ -337,10 +337,10 @@ pub fn collect_meta_cfg_for_group(
 // -------------------- IO CFG --------------------
 #[derive(Clone, Debug)]
 pub enum IOCfg {
-    AddressReader  { input_idx: i32, output_idx: i32, rank: u32, target_sid: u32, target_pid: u32 },
-    AddressWriter  { input_idx: i32, output_idx: i32, target_sid: u32, target_pid: u32 },
-    DynOffChipLoad { input_idx: i32, output_idx: i32, target_sid: u32, target_pid: u32 },
-    SelectGen      { input_idx: i32, output_idx: i32, rank: u32, target_sid: u32, target_pid: u32 },
+    AddressReader  { input_idx: i32, output_idx: i32, rank: u32, target_pid: u32 },
+    AddressWriter  { input_idx: i32, output_idx: i32, target_pid: u32 },
+    DynOffChipLoad { input_idx: i32, output_idx: i32, target_pid: u32 },
+    SelectGen      { input_idx: i32, output_idx: i32, rank: u32, target_pid: u32 },
 }
 
 pub fn collect_io_cfg_for_group(
@@ -370,32 +370,32 @@ pub fn collect_io_cfg_for_group(
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AddressReader>() {
             let ii = *ch_k.get(&ar.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as i32;
-            let (tsid,tp) = pick_target(n);
+            let (_tsid,tp) = pick_target(n);
             // rank: if AR carries rank in your IR, pull it; else 0
             let rank = 0u32;
-            m.insert(id, IOCfg::AddressReader{ input_idx: ii, output_idx: oo, rank, target_sid: tsid, target_pid: tp });
+            m.insert(id, IOCfg::AddressReader{ input_idx: ii, output_idx: oo, rank, target_pid: tp });
             continue;
         }
         if let Some(aw) = n.as_any().downcast_ref::<nodes::AddressWriter>() {
             let ii = *ch_k.get(&aw.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&aw.get_outputs()[0]).expect("port missing") as i32;
-            let (tsid,tp) = pick_target(n);
-            m.insert(id, IOCfg::AddressWriter{ input_idx: ii, output_idx: oo, target_sid: tsid, target_pid: tp });
+            let (_tsid,tp) = pick_target(n);
+            m.insert(id, IOCfg::AddressWriter{ input_idx: ii, output_idx: oo, target_pid: tp });
             continue;
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::DynOffChipLoad>() {
             let ii = *ch_k.get(&dl.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&dl.get_outputs()[0]).expect("port missing") as i32;
-            let (tsid,tp) = pick_target(n);
-            m.insert(id, IOCfg::DynOffChipLoad{ input_idx: ii, output_idx: oo, target_sid: tsid, target_pid: tp });
+            let (_tsid,tp) = pick_target(n);
+            m.insert(id, IOCfg::DynOffChipLoad{ input_idx: ii, output_idx: oo, target_pid: tp });
             continue;
         }
         if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
             let ii = *ch_k.get(&sg.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&sg.get_outputs()[0]).expect("port missing") as i32;
-            let (tsid,tp) = pick_target(n);
+            let (_tsid,tp) = pick_target(n);
             let rank = 0u32;
-            m.insert(id, IOCfg::SelectGen{ input_idx: ii, output_idx: oo, rank, target_sid: tsid, target_pid: tp });
+            m.insert(id, IOCfg::SelectGen{ input_idx: ii, output_idx: oo, rank, target_pid: tp });
             continue;
         }
     }
@@ -807,6 +807,7 @@ pub struct ConvertPackedToDynamicBluespecPass {
 }
 
 impl ConvertPackedToDynamicBluespecPass {
+    
     pub fn new(tile_size: usize, name: String) -> Self {
         let gen_bsv_path = Path::new(&name);
         if gen_bsv_path.exists() {
@@ -905,33 +906,33 @@ impl ConvertPackedToDynamicBluespecPass {
     fn emit_io_union(&self, c: &IOCfg, stream_id: usize) -> String {
         let sid = Self::bsv_u32(stream_id as u32);
         match c {
-            IOCfg::AddressReader{input_idx,output_idx,rank,target_sid,target_pid} =>
+            IOCfg::AddressReader{input_idx,output_idx,rank,target_pid} =>
                 format!(
                 "tagged Valid (tagged Tag_AddressReader AddressReaderConfig {{ \
-                input_idx: {}, output_idx: {}, id: {}, rank: {}, target_sid: {}, target_pid: {} }})",
+                input_idx: {}, output_idx: {}, id: {}, rank: {}, target_pid: {} }})",
                 Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
-                Self::bsv_u32(*rank), Self::bsv_u32(*target_sid), Self::bsv_u32(*target_pid)
+                Self::bsv_u32(*rank), Self::bsv_u32(*target_pid)
                 ),
-            IOCfg::AddressWriter{input_idx,output_idx,target_sid,target_pid} =>
+            IOCfg::AddressWriter{input_idx,output_idx, target_pid} =>
                 format!(
                 "tagged Valid (tagged Tag_AddressWriter AddressWriterConfig {{ \
-                input_idx: {}, output_idx: {}, id: {}, target_sid: {}, target_pid: {} }})",
+                input_idx: {}, output_idx: {}, id: {}, target_pid: {} }})",
                 Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
-                Self::bsv_u32(*target_sid), Self::bsv_u32(*target_pid)
+                Self::bsv_u32(*target_pid)
                 ),
-            IOCfg::DynOffChipLoad{input_idx,output_idx,target_sid,target_pid} =>
+            IOCfg::DynOffChipLoad{input_idx,output_idx,target_pid} =>
                 format!(
                 "tagged Valid (tagged Tag_DynOffChipLoad DynOffChipLoadConfig {{ \
-                input_idx: {}, output_idx: {}, id: {}, target_sid: {}, target_pid: {} }})",
+                input_idx: {}, output_idx: {}, id: {}, target_pid: {} }})",
                 Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
-                Self::bsv_u32(*target_sid), Self::bsv_u32(*target_pid)
+                Self::bsv_u32(*target_pid)
                 ),
-            IOCfg::SelectGen{input_idx,output_idx,rank,target_sid,target_pid} =>
+            IOCfg::SelectGen{input_idx,output_idx,rank,target_pid} =>
                 format!(
                 "tagged Valid (tagged Tag_SelectGen SelectGenConfig {{ \
-                input_idx: {}, output_idx: {}, id: {}, rank: {}, target_sid: {}, target_pid: {} }})",
+                input_idx: {}, output_idx: {}, id: {}, rank: {}, target_pid: {} }})",
                 Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
-                Self::bsv_u32(*rank), Self::bsv_u32(*target_sid), Self::bsv_u32(*target_pid)
+                Self::bsv_u32(*rank), Self::bsv_u32(*target_pid)
                 ),
         }
     }
@@ -982,7 +983,7 @@ impl ConvertPackedToDynamicBluespecPass {
             NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }
         }; 
         config_fields.push(format!("    {} {};", cfg, name)); state_fields.push(format!("    {} {};", st, name)); }
-        config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_OUTPUTS, GlobalPortID) targets;".into());
+        config_fields.push("    SubUnit id;".into()); config_fields.push("    Vector#(NUM_OUTPUTS, GlobalPortID) targets;".into());
         state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;".into());
         state_fields.push("    Vector#(NUM_INPUTS, MessageCtr) input_counters;".into());
         state_fields.push("    Vector#(NUM_OUTPUTS, MessageCtr) output_counters;".into());
@@ -1037,6 +1038,22 @@ impl ConvertPackedToDynamicBluespecPass {
         let all_node_ids: Vec<usize> = groups.iter().flat_map(|(_, ids, _)| ids.clone()).collect();
         let ch_k = assign_edge_ports(nodes, &all_node_ids, MAX_PORTS);
 
+        // Compute primary compute type token for each group (for InstructionIdx.compute_type)
+        let group_ctoks: Vec<String> = groups.iter().map(|(_, _, nts)| {
+            let ct = if nts.iter().any(|n| matches!(n, NodeType::IO)) {
+                "ComputeType_IO"
+            } else if nts.iter().any(|n| matches!(n, NodeType::Matmul)) {
+                "ComputeType_MMU"
+            } else if nts.iter().any(|n| matches!(n, NodeType::PMU)) {
+                "ComputeType_PMU"
+            } else if nts.iter().any(|n| matches!(n, NodeType::ElementWise)) {
+                "ComputeType_CU"
+            } else {
+                "ComputeType_MU"
+            };
+            ct.to_string()
+        }).collect();
+
         // header
         let mut pkg = String::new();
         pkg.push_str("package PackedConfigs;\nimport Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport StmtFSM::*;\nimport ReconfigurablePMUUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n");
@@ -1079,6 +1096,8 @@ impl ConvertPackedToDynamicBluespecPass {
             let io_by = collect_io_cfg_for_group(nodes, node_ids, &ch_k, &ch_to_dst, sid);
             let pmu_by = collect_pmu_cfg_for_group(nodes, node_ids, &ch_k, sid);
             let mmu_by = collect_mmu_cfg_for_group(nodes, node_ids, &ch_k, sid);
+
+            let mut subunit_id = 0;
             
             // per-type id streams
             let mut ids_meta = Vec::new(); let mut ids_cu = Vec::new(); let mut ids_io = Vec::new();
@@ -1086,20 +1105,25 @@ impl ConvertPackedToDynamicBluespecPass {
             
             // targets
             // let mut tg: BTreeSet<(usize,u32)> = BTreeSet::new();
-            let mut targets_slots = vec!["GlobalPortID{sid:0, pid:0}".to_string(); MAX_PORTS as usize];
-            for &nid in node_ids { 
-                for ch in nodes[nid].get_outputs() { 
-                    if let Some(&(dg, _dp)) = ch_to_dst.get(&ch) { 
-                        if dg != sid { 
-                            // tg.insert((dg,dp)); 
+            // let mut targets_slots = vec![format!("InstructionIdx{{ id:0, compute_type:{} }}", group_ctoks[sid]); MAX_PORTS as usize];
+            let mut targets_elems: Vec<(usize, String)> = Vec::new();
+            for &nid in node_ids {
+                for ch in nodes[nid].get_outputs() {
+                    if let Some(&(dg, _dp)) = ch_to_dst.get(&ch) {
+                        if dg != sid {
                             let k = *ch_k.get(&ch).expect("missing k") as usize;
-                            targets_slots[k] = format!("GlobalPortID{{sid:{}, pid:{}}}", dg, k);
-                        } 
-                    } 
-                } 
+                            targets_elems.push((
+                                k,
+                                format!("InstructionIdx{{ id:{}, compute_type:{} }}", dg, group_ctoks[dg])
+                            ));
+                        }
+                    }
+                }
             }
-            let targets_list = targets_slots.iter().rev()
-                .fold("Nil".to_string(), |acc, s| format!("Cons({}, {})", s, acc));
+            // emit only actual elems, sorted by port index
+            targets_elems.sort_by_key(|(k, _)| *k);
+            let targets_list = targets_elems.iter().rev()
+                .fold("Nil".to_string(), |acc, (_k, s)| format!("Cons({}, {})", s, acc));
             // fields.push(format!(
             //     "    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})",
             //     targets_list
@@ -1131,7 +1155,9 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_meta[i_meta]; i_meta += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(meta) = meta_by.get(&id) {
-                                self.emit_meta_union(meta, sid)
+                                let __cfg = self.emit_meta_union(meta, subunit_id as usize);
+                                subunit_id += 1;
+                                __cfg
                             } else {
                                 format!("tagged Invalid /* missing meta cfg id {} */", id)
                             };
@@ -1147,7 +1173,9 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_cu[i_cu]; i_cu += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = comp_by.get(&id) {
-                                self.emit_compute_union(cc, sid)
+                                let __cfg = self.emit_compute_union(cc, subunit_id as usize);
+                                subunit_id += 1;
+                                __cfg
                             } else {
                                 format!("tagged Invalid /* missing compute cfg id {} */", id)
                             };
@@ -1163,7 +1191,9 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_pmu[i_pmu]; i_pmu += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = pmu_by.get(&id) {
-                                self.emit_pmu_union(cc, sid)
+                                let __cfg = self.emit_pmu_union(cc, subunit_id as usize);
+                                subunit_id += 1;
+                                __cfg
                             } else {
                                 format!("tagged Invalid /* missing pmu cfg id {} */", id)
                             };
@@ -1179,7 +1209,9 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_mmu[i_mmu]; i_mmu += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = mmu_by.get(&id) {
-                                self.emit_mmu_union(cc, sid)
+                                let __cfg = self.emit_mmu_union(cc, subunit_id as usize);
+                                subunit_id += 1;
+                                __cfg
                             } else {
                                 format!("tagged Invalid /* missing mmu cfg id {} */", id)
                             };
@@ -1195,7 +1227,9 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_io[i_io]; i_io += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(ic) = io_by.get(&id) {
-                                self.emit_io_union(ic, sid)
+                                let __cfg = self.emit_io_union(ic, subunit_id as usize);
+                                subunit_id += 1;
+                                __cfg
                             } else {
                                 format!("tagged Invalid /* missing IO cfg id {} */", id)
                             };
@@ -1208,7 +1242,7 @@ impl ConvertPackedToDynamicBluespecPass {
             }
             fields.push(format!("    id: {},", sid));
             // fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})", Self::bsv_gp_list(&targets)));
-            fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})", targets_list));
+            fields.push(format!("    targets: vecFromListPad({}, InstructionIdx{{ id:0, compute_type: {} }})", targets_list, group_ctoks[sid]));
             pkg.push_str(&format!("Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n", gname.replace('-', "_"), sid, gname.replace('-', "_"), fields.join("\n")));
         }
 
