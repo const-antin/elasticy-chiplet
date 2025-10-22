@@ -56,6 +56,11 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
     let stages = build_stages(node_types);
     let nst = stages.len().max(1);
 
+    // detect if any PMU stage exists -> we need extra Int#(32) x,y params
+    let has_pmu = stages.iter().any(|st| matches!(st.kind, SK::PMU));
+    let extra_params_sig = if has_pmu { ",\n  Int#(32) x,\n  Int#(32) y" } else { "" };
+    let extra_params_inst = if has_pmu { ", x, y" } else { "" };
+
     // instantiate stage modules: inputs = stage_in[s]; outputs = stage_out[s]
     let stage_insts = stages.iter().enumerate().map(|(s, st)| {
         let inp = format!("map(qGet,  stage_in[{s}])");
@@ -67,7 +72,7 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
             SK::MMU => "mkReconfigurableMMUUnit",
             SK::PMU => "mkReconfigurablePMUUnit",
         };
-        format!("let {n} <- {call}({inp}, {outp});", n=st.name, call=call, inp=inp, outp=outp)
+        format!("let {n} <- {call}({inp}, {outp}{extra});", n=st.name, call=call, inp=inp, outp=outp, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
     }).collect::<Vec<_>>().join("\n  ");
 
     // per-stage demux (edge_in -> stage_in or bypass) and select (stage_out or bypass -> edge_out)
@@ -157,7 +162,7 @@ endinterface
 
 module mk{t}#(
   Vector#(NUM_INPUTS,  InputAdapter_IFC) inputs,
-  Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs
+  Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs{extra_sig}
 ) ({t}_IFC);
 
   // Banks between stages (edge outputs)
@@ -221,7 +226,8 @@ endmodule
         stage_insts=stage_insts,
         per_stage_edges=per_stage_edges,
         set_use=set_use,
-        cfg_apply=cfg_apply)
+        cfg_apply=cfg_apply, 
+        extra_sig = extra_params_sig)
 }
 
 
