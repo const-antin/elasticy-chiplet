@@ -497,6 +497,7 @@ module mkReconfigurableComputeUnit#(
 ) (ReconfigurableComputeUnit_IFC);
 
     ALU alu <- mkALU();
+    Reg#(Bool) any <- mkReg(False);
 
     // TODO: Actually insert ALU logic
 
@@ -504,8 +505,19 @@ module mkReconfigurableComputeUnit#(
     let unarymap <- mkUnaryMap(alu.compute_unary, inputs, outputs);
     let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs);
     let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs);
+
+    rule pass_none if (!any);
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            if (inputs[i].notEmpty &&& outputs[i].notFull) begin
+                outputs[i].enq(inputs[i].first);
+                inputs[i].deq;
+            end
+        end     
+    endrule 
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) configure(ReconfigurableComputeUnitSnapshot new_config);
+        any <= False;
+
         Vector#(4, Maybe#(ReconfigurableComputeUnitState)) c_old;
         c_old[0] <- accum.allocate(new_config);
         c_old[1] <- unarymap.allocate(new_config);
@@ -514,6 +526,7 @@ module mkReconfigurableComputeUnit#(
 
         let sid = 0;
         if (tpl_1(new_config) matches tagged Valid .v) begin 
+            any <= True;
             $display("The StreamID is ", fshow(v));
             sid = getStreamID(tpl_1(new_config).Valid);
         end else begin 
