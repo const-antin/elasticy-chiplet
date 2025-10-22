@@ -78,7 +78,7 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_accum_big_tile(&mut self, _node: &nodes::AccumBigTile) -> Box<dyn Any>{
-        Box::new(NodeType::Meta)
+        Box::new(NodeType::ElementWise)
     }
 
     fn visit_broadcast(&mut self, _node: &nodes::Broadcast) -> Box<dyn Any>{

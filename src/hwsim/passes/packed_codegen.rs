@@ -193,9 +193,9 @@ module mk{t}#(
   // Demux + Select per stage (explicit bypass)
   {per_stage_edges}
 
-  function ActionValue#(MessageCtr) cfg_in (SubUnitID id, Tuple2#(MessageCtr, InputAdapter_IFC) t)
+  function ActionValue#(MessageCtr) cfg_in (StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) t)
     = tpl_2(t).configure(id, tpl_1(t));
-  function ActionValue#(MessageCtr) cfg_out(SubUnitID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) t)
+  function ActionValue#(MessageCtr) cfg_out(StreamID id, Tuple3#(MessageCtr, StreamID, OutputUnit_IFC) t)
     = tpl_3(t).configure(id, tpl_1(t), tpl_2(t));
 
   method ActionValue#(Reconfigurable{t}_State) reconfigure(Tuple2#(Reconfigurable{t}_Config, Reconfigurable{t}_State) ns);
@@ -983,7 +983,7 @@ impl ConvertPackedToDynamicBluespecPass {
             NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }
         }; 
         config_fields.push(format!("    {} {};", cfg, name)); state_fields.push(format!("    {} {};", st, name)); }
-        config_fields.push("    SubUnit id;".into()); config_fields.push("    Vector#(NUM_OUTPUTS, GlobalPortID) targets;".into());
+        config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_OUTPUTS, StreamID) targets;".into());
         state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;".into());
         state_fields.push("    Vector#(NUM_INPUTS, MessageCtr) input_counters;".into());
         state_fields.push("    Vector#(NUM_OUTPUTS, MessageCtr) output_counters;".into());
@@ -1240,7 +1240,7 @@ impl ConvertPackedToDynamicBluespecPass {
                     }
                 }
             }
-            fields.push(format!("    id: {},", sid));
+            fields.push(format!("    id: InstructionIdx{{ id:{}, compute_type: {} }},", sid, group_ctoks[sid]));
             // fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})", Self::bsv_gp_list(&targets)));
             fields.push(format!("    targets: vecFromListPad({}, InstructionIdx{{ id:0, compute_type: {} }})", targets_list, group_ctoks[sid]));
             pkg.push_str(&format!("Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n", gname.replace('-', "_"), sid, gname.replace('-', "_"), fields.join("\n")));

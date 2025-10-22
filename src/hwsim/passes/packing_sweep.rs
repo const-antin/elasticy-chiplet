@@ -35,6 +35,29 @@ fn generate_pmu_variants() -> Vec<GroupTemplate> {
             connections,
         });
     }
+
+    // PMU with 1 Meta and compute nodes
+    for num_metas in 1..=3 {
+        let mut types = vec![NodeType::PMU];
+        types.extend(vec![NodeType::Meta; num_metas]);
+        // append a compute node after the metas
+        types.push(NodeType::ElementWise);
+
+        let mut connections = vec![(-1, 0, 4)]; // External to PMU
+        for i in 0..types.len() - 1 {
+            connections.push((i as isize, (i + 1) as isize, 4));
+        }
+        // to output
+        connections.push(((types.len() - 1) as isize, types.len() as isize, 4));
+        // backward connection (PMU -> first meta)
+        connections.push((1, 0, 1));
+
+        variants.push(GroupTemplate {
+            name: format!("PMU_{}META_COMPUTE", num_metas),
+            types,
+            connections,
+        });
+    }
     
     variants
 }
