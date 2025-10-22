@@ -13,12 +13,16 @@ import Interconnect::*;
 import InputAdapter::*;
 import Connectable::*;
 import InterconnectTypes::*;
+import PreemptionTable::*;
+import ReconfigurableCU::*;
+import StmtFSM::*;
 
 module mkReconfigurableFabric (Empty);
     Vector#(NUM_PORTS, InterconnectIfc#(NUM_PCUS, NUM_PCUS)) interconnects <- replicateM(mkInterconnect(1));
-    Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(GlobalPortID)))) preempt_request <- replicateM(replicateM(replicateM(mkFIFOF)));
-    Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(ChannelMessage)))) frompreempt <- replicateM(replicateM(replicateM(mkFIFOF)));
-    Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(ChannelMessage)))) topreempt <- replicateM(replicateM(replicateM(mkFIFOF)));
+    Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(GlobalPortID)) preempt_request <- replicateM(mkFIFOF);
+    Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(ChannelMessage)) frompreempt <- replicateM(mkFIFOF);
+    Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(ChannelMessage)) topreempt <- replicateM(mkFIFOF);
+    Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, Put#(ChannelMessage)))) outputs = newVector;
     Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, InputAdapter_IFC))) input_adapters = newVector;
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), ReconfigurableTileUnit) tile_units = newVector;
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), Wire#(NodeState)) active = newVector;
@@ -32,7 +36,6 @@ module mkReconfigurableFabric (Empty);
     // Build all Reconfigurable Tile Units
     for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PCUS)); i = i + 1) begin 
         for (UInt#(32) j = 0; j < fromInteger(valueOf(NUM_PCUS)); j = j + 1) begin 
-            Vector#(NUM_PORTS, Put#(ChannelMessage)) out = newVector();
 
             for (UInt#(32) k = 0; k < fromInteger(valueOf(NUM_PORTS)); k = k + 1) begin 
 
@@ -45,22 +48,22 @@ module mkReconfigurableFabric (Empty);
 
                 input_adapters[i][j][k] <- mkInputAdapter(
                     f_in,
-                    preempt_request[i][j][k],
-                    frompreempt[i][j][k],
-                    topreempt[i][j][k],
+                    preempt_request[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
+                    frompreempt[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
+                    topreempt[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
                     unblock_token,
                     truncate(k),
                     "InputAdapter"
                 );
 
-                out[k] = out_translator.put;
+                outputs[i][j][k] = out_translator.put;
                 mkConnection(out_translator.get, interconnects[k].put[i][j]);
                 mkConnection(interconnects[k].get[i][j], toPut(f_in));
             end
 
             tile_units[i * fromInteger(valueOf(NUM_PCUS)) + j] <- mkReconfigurableTileUnit(
                 input_adapters[i][j],
-                out
+                outputs[i][j]
             );
         end 
     end 
@@ -80,23 +83,22 @@ module mkReconfigurableFabric (Empty);
     PreemptionTable_IFC#(
         64, 
         5, 
-        TMul#(TMul#(NUM_PCUS, NUM_PCUS), NUM_PORTS)
+            TMul#(TMul#(NUM_PCUS, NUM_PCUS), NUM_PORTS)
         ) p_table <- mkPreemptionTable(
-            unpack(pack(into_preempt)),
-            unpack(pack(from_preempt))
-            unpack(pack(preempt_request))
+            map(toGet, topreempt),
+            map(toPut, frompreempt),
+            map(toGet, preempt_request)
     );
 
     function ReconfigurableTileUnitConfig make_config(in_sid, target_sid);
         return ReconfigurableTileUnitConfig {
-            cu1: tagged Valid (
-                tagged Tag_UnaryMap {
+            cu1: tagged Valid 
+                tagged Tag_UnaryMap UnaryMapConfig {
                     opc: NEGATE_FP32, 
                     id: 1, 
                     input_idx: 0,
                     output_idx: 0
-                }
-            ),
+                },
             mu2: tagged Invalid,
             mu3: tagged Invalid,
             cu4: tagged Invalid, 
@@ -113,11 +115,14 @@ module mkReconfigurableFabric (Empty);
             scheduler.write_config(make_config(1, 2));
             scheduler.write_config(make_config(2, 3));
             scheduler.start();
-            interconnects[0].put[0][0](ChannelMessage {
-                id: GlobalPortID{sid: 0, pid: 0},
-                data: tagged Tag_Data Tuple2(tagged Tag_Tile 0, 1)
-            });
+            action 
+                outputs[0][0][0].put(ChannelMessage {
+                    id: GlobalPortID{sid: 0, pid: 0},
+                    body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 1),
+                    ctr: 0
+                });
+            endaction
         endseq 
-    )
+    );
 
 endmodule

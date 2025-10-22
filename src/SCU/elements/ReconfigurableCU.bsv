@@ -4,10 +4,10 @@ import Vector::*;
 import Parameters::*;
 import GetPut::*;
 import FIFO::*;
+import FIFOF::*;
 import ReconfigurableMU::*;
 import PreemptionTable::*;
 import StmtFSM::*;
-import FIFOF::*;
 
 typedef 4 ACCUM_NUM_INPUTS;
 typedef 4 ACCUM_NUM_OUTPUTS;
@@ -493,7 +493,7 @@ module mkAccumBigTile#(
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .x) begin 
-            id <= x.id; rank <= x.rank; input_idx <= {cons(x.input_idx, cons(x.partial_input_idx, nil))}; output_idx <= {cons(x.partial_output_idx, cons(x.output_idx, nil))}; opc <= x.opc; allocated <= True;
+            id <= x.id; rank <= x.rank; input_idx <= cons(x.input_idx, cons(x.partial_input_idx, nil)); output_idx <= cons(x.partial_output_idx, cons(x.output_idx, nil)); opc <= x.opc; allocated <= True;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .s) begin 
                 state <= s;
             end 
@@ -514,46 +514,6 @@ endmodule
 interface ReconfigurableComputeUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) configure(ReconfigurableComputeUnitSnapshot new_config);
 endinterface 
-
-function Vector#(NUM_PORTS, Bool) get_passthrough_ports(ReconfigurableComputeUnitConfig cfg); 
-
-    Vector#(NUM_PORTS, Bool) selected_inputs = replicate(False);
-    Vector#(NUM_PORTS, Bool) selected_outputs = replicate(False);
-
-    case (cfg) matches 
-        tagged Tag_UnaryMap .m: begin 
-            selected_inputs[m.input_idx] = True; 
-            selected_outputs[m.output_idx] = True; end 
-        tagged Tag_BinaryMap .m: begin 
-            selected_inputs[m.input_idx[0]] = True; 
-            selected_inputs[m.input_idx[1]] = True; 
-            selected_outputs[m.output_idx] = True; 
-            end 
-        tagged Tag_AccumBigTile .m: begin 
-            selected_inputs[m.input_idx[0]] = True; 
-            selected_inputs[m.input_idx[1]] = True; 
-            selected_outputs[m.output_idx[0]] = True; 
-            selected_outputs[m.output_idx[1]] = True; 
-            end 
-        tagged Tag_Accum .m: begin 
-            selected_inputs[m.input_idx] = True; 
-            selected_outputs[m.output_idx] = True; 
-            end 
-        default: begin 
-            let x = $display("Error at get_passthrough_ports of RCU.");
-            let y = $finish(-1);
-        end 
-    endcase 
-    return (~selected_inputs & ~selected_outputs);
-endfunction 
-
-module ALUInterface; 
-
-endmodule
-
-module mkALU(ALUInterface);
-
-endmodule 
 
 module mkReconfigurableComputeUnit#(
     Vector#(NUM_PORTS, GetS#(ChannelMessage)) inputs,
@@ -606,7 +566,7 @@ module mkReconfigurableComputeUnit#(
     let unarymap <- mkUnaryMap(unarymap_to_alu, unarymap_to_alu_op, alu_result, inputs, outputs);
     let binarymap <- mkBinaryMap(binarymap_to_alu, binarymap_to_alu_op, alu_result, inputs, outputs);
     let accumbigtile <- mkAccumBigTile(accumbigtile_to_alu, accumbigtile_to_alu_op, alu_result, inputs, outputs);
-
+    
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) configure(ReconfigurableComputeUnitSnapshot new_config);
         Vector#(4, Maybe#(ReconfigurableComputeUnitState)) c_old;
         c_old[0] <- accum.allocate(new_config);
@@ -640,7 +600,7 @@ module mkReconfigurableComputeUnitTest (Empty);
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) into_preempt <- replicateM(mkFIFOF());
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) from_preempt <- replicateM(mkFIFOF());
     Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) preemptrequest <- replicateM(mkFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(StreamID))     streamid       <- replicateM(mkFIFOF());
+    FIFOF#(StreamID) unblock_token <- mkFIFOF();
 
     function create_input_adapter(Integer i);
         return mkInputAdapter(
@@ -648,7 +608,7 @@ module mkReconfigurableComputeUnitTest (Empty);
             preemptrequest[i], 
             from_preempt[i], 
             into_preempt[i], 
-            streamid[i],
+            unblock_token,
             fromInteger(i), 
             "adapter");
     endfunction 
