@@ -33,7 +33,7 @@ module mkRouter#(
     FIFOF#(Flit#(data_t)) left_in <- mkPipelineFIFOF;
     FIFOF#(Flit#(data_t)) right_in <- mkPipelineFIFOF;
     FIFOF#(Flit#(data_t)) top_in <- mkPipelineFIFOF;
-    FIFOF#(Flit#(data_t)) ext_in <- mkPipelineFIFOF; 
+    FIFOF#(Flit#(data_t)) ext_in <- mkPipelineFIFOF;
 
     method ActionValue#(Flit#(data_t)) into_top() if (
         (left_in.notEmpty &&& left_in.first.x == x_loc &&& left_in.first.y < y_loc) ||
@@ -156,7 +156,7 @@ module mkInputUnit#(
     Integer x, Integer y
 ) (InputUnitIfc);
 
-    FIFOF#(DataWithTarget) data_in <- mkPipelineFIFOF;
+    FIFOF#(DataWithTarget) data_in <- mkFIFOF;
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
     Reg#(Int#(8)) counter <- mkReg(0);
 
@@ -182,7 +182,7 @@ interface OutputUnitIfc;
 endinterface
 
 module mkOutputUnit#(Integer x, Integer y) (OutputUnitIfc);
-    FIFOF#(CreditFlit) credit_fifo <- mkFIFOF;
+    FIFOF#(CreditFlit) credit_fifo <- mkPipelineFIFOF;
     Reg#(UInt#(64)) counter <- mkReg(0);
     FIFOF#(ChannelMessage) data_out <- mkPipelineFIFOF();
 

@@ -29,11 +29,17 @@ typedef union tagged {
     void Tag_Invalid;
 } InternalTableState deriving (Bits, Eq, FShow);
 
+interface RoutingTranslator;
+    interface Get#(DataWithTarget) get;
+    interface Put#(ChannelMessage) put;
+endinterface 
+
 module mkRoutingTranslator#(
-    FIFOF#(ChannelMessage) in,
     FIFOF#(StreamID) lookup_request,
     RWire#(Entry) lookup_response,
-    RWire#(StreamID) invalidate_target) (Get#(DataWithTarget));
+    RWire#(StreamID) invalidate_target) (RoutingTranslator);
+
+    FIFOF#(ChannelMessage) in <- mkPipelineFIFOF;
 
     Reg#(InternalTableState) store_target <- mkReg(tagged Tag_Invalid); // previous from each direction, PMU, PCU0, PCU1, PCU2
 
@@ -88,20 +94,26 @@ module mkRoutingTranslator#(
         end 
     endrule 
 
-    method ActionValue#(DataWithTarget) get if (store_target matches tagged Tag_Entry .e &&& e.sid == in.first.id.sid);
-        in.deq;
-        return DataWithTarget {data: in.first, x: e.x, y: e.y};
-    endmethod 
+    interface Get get;
+        method ActionValue#(DataWithTarget) get if (store_target matches tagged Tag_Entry .e &&& e.sid == in.first.id.sid);
+            in.deq;
+            return DataWithTarget {data: in.first, x: e.x, y: e.y};
+        endmethod 
+    endinterface 
+
+    interface Put put;
+        method Action put(ChannelMessage msg);
+            in.enq(msg);
+        endmethod
+    endinterface 
 endmodule
 
 module mkRoutingTranslatorTest (Empty);
-    let in <- mkPipelineFIFOF();
     let request <- mkPipelineFIFOF();
     let response <- mkRWire();
     let invalidate <- mkRWire();
 
     let trans <- mkRoutingTranslator(
-        in,
         request, 
         response,
         invalidate
@@ -110,7 +122,7 @@ module mkRoutingTranslatorTest (Empty);
     mkAutoFSM(
         seq 
             action 
-                in.enq(ChannelMessage {
+                trans.put.put(ChannelMessage {
                     id: GlobalPortID {sid: 1, pid: 2}
                 });
                 $display("Enqueued");
@@ -125,7 +137,7 @@ module mkRoutingTranslatorTest (Empty);
                 $display("Set response");
             endaction 
             action 
-                let x <- trans.get();
+                let x <- trans.get.get();
                 $display("Translator: ", fshow(x));
             endaction 
             action 

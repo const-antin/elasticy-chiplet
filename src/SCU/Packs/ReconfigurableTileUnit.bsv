@@ -10,6 +10,7 @@ import ReconfigurationFIFO::*;
 import StmtFSM::*;
 import PreemptionTable::*;
 import OutputUnit::*;
+import Parameters::*;
 
 // This is a reconfigurable compute unit with the content 
 // Tile compute unit -> Meta Unit -> Meta Unit -> Tile compute unit -> Meta unit -> Meta unit
@@ -27,7 +28,7 @@ typedef struct {
     Maybe#(ReconfigurableMetaUnitConfig) mu5;
     Maybe#(ReconfigurableMetaUnitConfig) mu6;
     StreamID id;
-    Vector#(NUM_OUTPUTS, GlobalPortID) targets;
+    Vector#(NUM_PORTS, GlobalPortID) targets;
 } ReconfigurableTileUnitConfig deriving (Bits, FShow);
 
 typedef struct {
@@ -37,9 +38,9 @@ typedef struct {
     Maybe#(ReconfigurableComputeUnitState) cu4;
     Maybe#(ReconfigurableMetaUnitState) mu5;
     Maybe#(ReconfigurableMetaUnitState) mu6;
-    Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;
-    Vector#(NUM_INPUTS, MessageCtr) input_counters;
-    Vector#(NUM_OUTPUTS, MessageCtr) output_counters;
+    Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;
+    Vector#(NUM_PORTS, MessageCtr) input_counters;
+    Vector#(NUM_PORTS, MessageCtr) output_counters;
 } ReconfigurableTileUnitState deriving (Bits, FShow);
 
 function ReconfigurableTileUnitConfig createEmptyReconfigurableTileUnitConfig(StreamID id);
@@ -77,8 +78,8 @@ interface ReconfigurableTileUnit;
 endinterface 
 
 module mkReconfigurableTileUnit#(
-    Vector#(NUM_INPUTS, InputAdapter_IFC) inputs,
-    Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs
+    Vector#(NUM_PORTS, InputAdapter_IFC) inputs,
+    Vector#(NUM_PORTS, Put#(ChannelMessage)) outputs
 ) (ReconfigurableTileUnit);
 
     // Idea: We need to change the inputadapter_ifc.
@@ -86,8 +87,8 @@ module mkReconfigurableTileUnit#(
     // we also want the nodes to switch instead of dequeueing.
     Wire#(StreamID) set_new_state <- mkWire;
 
-    Vector#(NUM_STAGES, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
-    Vector#(NUM_OUTPUTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, outputs);
+    Vector#(NUM_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
+    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, outputs);
 
     function GetS#(ChannelMessage) inputAdapterToGet(InputAdapter_IFC x) = x.getS();
     function GetS#(ChannelMessage) reconfigurationFIFOToGetS(ReconfigurationFIFO#(ChannelMessage) x) = x.getS();
@@ -116,7 +117,7 @@ module mkReconfigurableTileUnit#(
         state.mu6 <- mu6.configure(tuple2(tpl_1(new_state).mu6, tpl_2(new_state).mu6));
 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_STAGES)); i = i + 1) begin // TODO: Rewrite this into a map 
-            for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_INPUTS)); j = j + 1) begin 
+            for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
                 state.fifo_state[i][j] <- internal_fifos[i][j].get_reconfigure(tpl_2(new_state).fifo_state[i][j]);
             end 
         end 
@@ -196,10 +197,11 @@ endfunction
 
 module mkEmpty (Empty);
 
-    Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) ic_fifo <- replicateM(mkFIFO());
-    Vector#(NUM_INPUTS, FIFO#(GlobalPortID)) preempt_fifo <- replicateM(mkFIFO());
-    Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) topreempt_fifo <- replicateM(mkFIFO());
-    Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) frompreempt_fifo <- replicateM(mkFIFO());
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_fifo <- replicateM(mkFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) preempt_fifo <- replicateM(mkFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) topreempt_fifo <- replicateM(mkFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) frompreempt_fifo <- replicateM(mkFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(StreamID)) resume <- replicateM(mkFIFOF());
 
     Reg#(UInt#(32)) i <- mkReg(0);
 
@@ -210,9 +212,10 @@ module mkEmpty (Empty);
     function make_input(Integer i);
         return mkInputAdapter(
             ic_fifo[i],
-            toPut(preempt_fifo[i]), 
-            fifoToGetS(frompreempt_fifo[i]),
-            toPut(topreempt_fifo[i]),
+            preempt_fifo[i], 
+            frompreempt_fifo[i],
+            topreempt_fifo[i],
+            resume[i],
             fromInteger(i),
             "no"
         );

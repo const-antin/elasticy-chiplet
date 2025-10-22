@@ -148,6 +148,13 @@ function Tile matmul_tile (Tile a, Tile b);
 endfunction
 */
 
+function Bit#(m) resize(Bit#(n) x);
+    // TMax#(m,n) is a type‐level max(m,n)
+    Bit#(TMax#(m,n)) x_ext = zeroExtend(x);
+    Bit#(m)            y   = truncate(x_ext);
+    return y;
+endfunction
+
 typedef Bit#(32) Ref_Inner;
 typedef Tuple2#(Ref_Inner, Bool) Ref; // Reference, deallocate
 

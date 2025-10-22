@@ -20,13 +20,6 @@ function Action print_debug(UInt#(64) cycle_count, String module_name, UInt#(32)
     endaction;
 endfunction
 
-function Bit#(m) resize(Bit#(n) x);
-    // TMax#(m,n) is a type‐level max(m,n)
-    Bit#(TMax#(m,n)) x_ext = zeroExtend(x);
-    Bit#(m)            y   = truncate(x_ext);
-    return y;
-endfunction
-
 function Action enq(Put#(ChannelMessage) x, ChannelMessage d, String m, UInt#(32) id, UInt#(64) cc, UInt#(32) port_);
     return action if (valueOf(PRINT_ENQUEUE) == 1) begin
         if (d matches tagged Tag_Data .current) begin 

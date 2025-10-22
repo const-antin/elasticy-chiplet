@@ -8,12 +8,6 @@ import InputAdapter::*;
 import StmtFSM::*;
 import PreemptionTable::*;
 
-/// PCU Configuration
-typedef 4 NUM_INPUTS_PER_PCU;
-typedef 4 NUM_OUTPUTS_PER_PCU;
-typedef 4 NUM_INPUTS;
-typedef 4 NUM_OUTPUTS;
-
 typedef 4 REPEAT_STATIC_INPUTS;
 typedef 4 REPEAT_STATIC_OUTPUTS;
 typedef 4 BROADCAST_NUM_INPUTS;
@@ -232,39 +226,39 @@ module mkAccumRetile#(
         cc <= cc + 1;
     endrule
 
-    rule concat if (input_fifo.first.body matches tagged Tag_Data .current &&& allocated);
-        print_debug(cc, "mkAccumRetile", id);
+    rule concat;
+        if (input_fifo.first.body matches tagged Tag_Data .current &&& allocated) begin 
+            print_debug(cc, "mkAccumRetile", id);
 
-        input_fifo.deq;
-        let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
-        let novel = tpl_1(current).Tag_Tile << (fromInteger(shift) * col_ptr);
-        let newtile = acc | novel;
+            input_fifo.deq;
+            let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
+            let novel = tpl_1(current).Tag_Tile << (fromInteger(shift) * col_ptr);
+            let newtile = acc | novel;
 
-        if (col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || tpl_2(current) >= rank) begin
-            // The tile is full, we def' have to emit it.
-            if (tpl_2(current) < rank) begin
-                $display("Received new tile to accumulate, but tile already is bigger than hardware tile size!");
-                $finish(-1);
+            if (col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || tpl_2(current) >= rank) begin
+                // The tile is full, we def' have to emit it.
+                if (tpl_2(current) < rank) begin
+                    $display("Received new tile to accumulate, but tile already is bigger than hardware tile size!");
+                    $finish(-1);
+                end
+                col_ptr <= 0;
+                acc <= 0;
+                let out_rank = tpl_2(current) - rank;
+                enq(output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile newtile, out_rank), "mkAccumRetile", id, cc, 0, 
+                    input_fifo.first.id // TODO: Change this
+                );
+            end else begin
+                col_ptr <= col_ptr + 1;
+                acc <= newtile;
             end
-            col_ptr <= 0;
-            acc <= 0;
-            let out_rank = tpl_2(current) - rank;
-            enq(output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile newtile, out_rank), "mkAccumRetile", id, cc, 0, 
+        end else if (input_fifo.first.body matches tagged Tag_EndToken &&& allocated) begin 
+            print_debug(cc, "mkAccumRetile", id);
+
+            input_fifo.deq;
+            enq(output_fifo, tagged Tag_EndToken, "mkAccumRetile", id, cc, 0,
                 input_fifo.first.id // TODO: Change this
             );
-        end else begin
-            col_ptr <= col_ptr + 1;
-            acc <= newtile;
         end 
-    endrule
-
-    rule forward_end if (input_fifo.first.body matches tagged Tag_EndToken &&& allocated);
-        print_debug(cc, "mkAccumRetile", id);
-
-        input_fifo.deq;
-        enq(output_fifo, tagged Tag_EndToken, "mkAccumRetile", id, cc, 0,
-            input_fifo.first.id // TODO: Change this
-        );
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -593,7 +587,7 @@ module mkReassemble#(
             input_and_sel_fifos[i].deq;
         endrule
 
-    rule get_selector if (sel_fifo.first.body matches tagged Tag_Data .selected &&& this_selector == 0  && allocated);
+    rule get_selector if (sel_fifo.first.body matches tagged Tag_Data .selected &&& this_selector == 0 && allocated);
         print_debug(cc, "mkReassemble get_selector", id);
 
 
@@ -1047,8 +1041,8 @@ interface ReconfigurableMetaUnit_IFC;
 endinterface 
 
 module mkReconfigurableMetaUnit#(
-    Vector#(NUM_INPUTS, GetS#(ChannelMessage)) inputs,
-    Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs
+    Vector#(NUM_PORTS, GetS#(ChannelMessage)) inputs,
+    Vector#(NUM_PORTS, Put#(ChannelMessage)) outputs
 ) (ReconfigurableMetaUnit_IFC);
     function Get#(ChannelMessage) toGet(InputAdapter_IFC x) = x.get;
     function GetS#(ChannelMessage) toGetS(InputAdapter_IFC x) = x.getS;
@@ -1102,17 +1096,19 @@ module mkReconfigurableMetaUnit#(
 endmodule 
 
 module mkReconfigurableMetaUnitTest (Empty);
-    Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) interconnect <- replicateM(mkFIFO());
-    Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) into_preempt <- replicateM(mkFIFO());
-    Vector#(NUM_INPUTS, FIFO#(ChannelMessage)) from_preempt <- replicateM(mkFIFO());
-    Vector#(NUM_INPUTS, FIFO#(GlobalPortID)) preemptrequest <- replicateM(mkFIFO());
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) interconnect <- replicateM(mkFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) into_preempt <- replicateM(mkFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) from_preempt <- replicateM(mkFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) preemptrequest <- replicateM(mkFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(StreamID)) resume <- replicateM(mkFIFOF());
 
     function create_input_adapter(Integer i);
         return mkInputAdapter(
             interconnect[i], 
-            toPut(preemptrequest[i]), 
-            fifoToGetS(from_preempt[i]), 
-            toPut(into_preempt[i]), 
+            preemptrequest[i], 
+            from_preempt[i], 
+            into_preempt[i],
+            resume[i], 
             fromInteger(i), 
             "adapter");
     endfunction 
@@ -1130,7 +1126,7 @@ module mkReconfigurableMetaUnitTest (Empty);
         output_ports
     );
 
-    PreemptionTable_IFC#(5, 5, NUM_INPUTS) preemption_table <- mkPreemptionTable(
+    PreemptionTable_IFC#(5, 5, NUM_PORTS) preemption_table <- mkPreemptionTable(
         map(toGet, into_preempt),
         map(toPut, from_preempt),
         map(toGet, preemptrequest)

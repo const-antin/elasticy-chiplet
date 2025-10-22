@@ -5,6 +5,9 @@ import GetPut::*;
 import RegFile::*;
 import Types::*;
 import StmtFSM::*;
+import Parameters::*;
+import Routing::*;
+import InterconnectTypes::*;
 
 typedef enum {
     Active,  // Is computing something.
@@ -22,20 +25,25 @@ endinterface
 
 module mkScheduler#(
     Get#(StreamID) unblock_token_in, // This comes from compute units that received unblock tokens
-    Put#(UInt#(TLog#(num_resources))) unblock_token_out,
+    Put#(Tuple2#(XLoc, YLoc)) block_token_out,
 
     Vector#(num_resources, Wire#(NodeState)) activity_in, // Is a compute unit active rn? If no, why not?
     Vector#(num_resources, function ActionValue#(ReconfigurableTileUnitState) configure(ReconfigurableTileUnitSnapshot s)) allocate, // Methods to change allocation on the compute units
     
     Get#(StreamID) request_from_ic, // Interconnect enqueues lookup requests here
-    Put#(Tuple2#(StreamID, UInt#(TLog#(num_resources)))) response_to_ic // This is where to route the packages to. This one has to be combinational on the other side!
+    Put#(Entry) response_to_ic // This is where to route the packages to. This one has to be combinational on the other side!
 ) (Scheduler#(num_resources, num_slots)) provisos (Add#(a__, TLog#(num_slots), SizeOf#(StreamID)));
+
+    function linearToEntry(sid, id) = Entry { sid: sid, 
+    x: unpack(resize(pack(id / fromInteger(valueOf(NUM_PCUS))))), 
+    y: unpack(resize(pack(id % fromInteger(valueOf(NUM_PCUS))))) };
+    function UInt#(TLog#(num_resources)) entryToLinear(Entry entry) = unpack(resize(pack(entry.x * fromInteger(valueOf(NUM_PCUS)) + entry.y)));
 
     Reg#(Bool) started <- mkReg(False);
 
-    RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitConfig) configs <- mkRegFile(0, fromInteger(valueOf(num_slots)));
-    RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitState) states  <- mkRegFile(0, fromInteger(valueOf(num_slots)));
-    RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)));
+    RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitConfig) configs <- mkRegFile(0, fromInteger(valueOf(num_slots)-1));
+    RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitState) states  <- mkRegFile(0, fromInteger(valueOf(num_slots)-1));
+    RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)-1));
 
     FIFO#(StreamID) ready <- mkSizedFIFO(valueOf(num_slots));
 
@@ -63,13 +71,13 @@ module mkScheduler#(
             if (last_blocked[v]) begin 
                 $display("Prior node %d is seen as blocked", v);
                 blocked.upd(truncate(v), True);
-                unblock_token_out.enq(idx)
+                block_token_out.put(unpack(resize(pack(idx))));
             end else begin 
                 $display("Prior node is seen as idling");
             end 
         end 
         
-        response_to_ic.put(tuple2(next_node, idx));
+        response_to_ic.put(linearToEntry(next_node, idx));
         w_new <= tagged Valid idx;
     endrule
 
@@ -173,6 +181,8 @@ endmodule
 module mkSchedulerTest (Empty); 
 
     Wire#(StreamID) unblock_token_in <- mkWire();
+    let block_token_out <- mkRWire();
+
     Vector#(NUM_RESOURCES_TEST, Wire#(NodeState)) activity_in <- replicateM(mkWire);
 
     function testHelperHelper(i) = mkTestHelper(activity_in[i], i % 2 == 0, i);
@@ -180,12 +190,12 @@ module mkSchedulerTest (Empty);
     Vector#(NUM_RESOURCES_TEST, TestHelper) allocate <- genWithM(testHelperHelper);
     
     FIFO#(StreamID) request_from_ic <- mkFIFO;
-    RWire#(Tuple2#(StreamID, UInt#(TLog#(NUM_RESOURCES_TEST)))) response_to_ic <- mkRWire;
+    let response_to_ic <- mkRWire;
 
     function m_configure(x, y) = x.configure(y);
 
     Scheduler#(NUM_RESOURCES_TEST, NUM_SLOTS_TEST) scheduler <- mkScheduler(
-        toGet(unblock_token_in), activity_in, map(m_configure, allocate), toGet(request_from_ic), toPut(response_to_ic)
+        toGet(unblock_token_in), toPut(block_token_out), activity_in, map(m_configure, allocate), toGet(request_from_ic), toPut(response_to_ic)
     );
     
     mkAutoFSM(
