@@ -10,7 +10,7 @@ import FIFOF::*;
 // ============================================================================
 
 // Process stop token
-function Tuple2#(StopToken, Bool) processStopToken(StopToken st, Int#(32) rank); // returns new stop token and whether to emit the token
+function Tuple2#(StopToken, Bool) processStopToken(StopToken st, StopToken rank); // returns new stop token and whether to emit the token
     if (st >= rank) begin
         return tuple2(st - rank, True);
     end else begin

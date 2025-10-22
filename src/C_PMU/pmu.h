@@ -5,6 +5,7 @@
 #include <assert.h>
 #include "fifo.h"
 #include "policy.h"
+#include <stdlib.h>
 
 #ifndef PMU_LOG_LEVEL
 #define PMU_LOG_LEVEL 1
@@ -56,7 +57,7 @@ typedef struct {
   StorageAddr first_entry[MAX_ENTRIES]; // by construction no duplicate writes (vector)
   TaggedTile  mem[SETS][FRPS]; // write once guaranteed because either store from self or store from neighbor, not both
   bool        next_valid[SETS][FRPS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
-  StorageAddr next_ptr  [SETS][FRPS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
+  StorageAddr next_ptr  [SETS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
   bool        set_free[SETS]; // only set at init, used in space
   bool        has_nb[DIRS]; // only set at init
 } PMUMem;
@@ -68,6 +69,7 @@ typedef struct { // ephemeral scratch per tick (combinational temps)
   int num_space_reqs;
   bool input_from_neighbor_used;
   bool data_req_in_flight;
+  int off_chip_latency_counter;
 } PMUWires;
 
 typedef struct {
@@ -77,7 +79,27 @@ typedef struct {
     bool num_space_reqs;
     bool input_from_neighbor_used;
     bool data_req_in_flight;
+    bool off_chip_latency_counter;
 } PMU_WiresValid;
+
+#define NUM_OFF_CHIP_PIPELINED 10
+typedef struct {
+    TaggedTile out[NUM_OFF_CHIP_PIPELINED];
+    bool next_valid[NUM_OFF_CHIP_PIPELINED];
+    StorageAddr next_ptr[NUM_OFF_CHIP_PIPELINED];
+} PipelineReadResult;
+
+#define OFFCHIP_LATENCY 100
+#define BUFFER_SIZE 8192
+
+typedef struct {
+    TaggedTile data[BUFFER_SIZE]; // Can be bigger, just a fixed size for compilation
+    bool        next_valid[BUFFER_SIZE]; 
+    StorageAddr next_ptr  [BUFFER_SIZE];
+    int next_unread;
+    int next_free;
+    int count; // number of elements in the buffer
+} OffChipBuffer;
 
 typedef struct {
   // IDs / policies
@@ -99,6 +121,9 @@ typedef struct {
   // Resources (once-per-cycle)
   MemReadPort mp;
   MetaWriteBuf upd;   // staged next_valid/next_ptr writes
+
+  PipelineReadResult offchip_read_result;
+  OffChipBuffer buf;
 } PMU;
 
 // ---- Write-once to regs ----

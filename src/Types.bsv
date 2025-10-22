@@ -4,9 +4,9 @@ import Parameters::*;
 import Vector::*;
 
 typedef UInt#(32) StopToken;
-typedef UInt#(2) Scalar;
+typedef Int#(16) Scalar;
 
-typedef 8 TILE_SIZE;
+typedef 4 TILE_SIZE;
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Selector;
@@ -15,6 +15,11 @@ function Tile scalar_to_tile(Scalar s);
     Vector#(TMul#(TILE_SIZE, TILE_SIZE), Scalar) v = replicate(s);
     return unpack(pack(v));
 endfunction
+
+typedef 32 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
+typedef 32 STOPTOKEN_W;    // bits in StopToken
+
+typedef Bit#(2) Dir;
 
 /*
 function Tile add_tile (Tile a, Tile b);
@@ -71,17 +76,16 @@ function Tile matmul_t_tile(Tile a, Tile b);
 endfunction
 */
 
-typedef TMul#(TMul#(TILE_SIZE, TILE_SIZE), 2) TileBits;
-import "BDPI" function Bit#(TileBits) matmul_t_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
-import "BDPI" function Bit#(TileBits) add_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
-import "BDPI" function Bit#(TileBits) sub_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
-import "BDPI" function Bit#(TileBits) mul_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
-import "BDPI" function Bit#(TileBits) div_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
-import "BDPI" function Bit#(TileBits) silu_tile_c(Bit#(TileBits) a, Int#(32) tile_size);
+// import "BDPI" function Tile matmul_t_tile_c(Tile a, Tile b, Int#(32) tile_size);
+// import "BDPI" function Tile add_tile_c(Tile a, Tile b, Int#(32) tile_size);
+// import "BDPI" function Tile sub_tile_c(Tile a, Tile b, Int#(32) tile_size);
+// import "BDPI" function Tile mul_tile_c(Tile a, Tile b, Int#(32) tile_size);
+// import "BDPI" function Tile div_tile_c(Tile a, Tile b, Int#(32) tile_size);
+// import "BDPI" function Tile silu_tile_c(Tile a, Int#(32) tile_size);
 
 function Tile matmul_t_tile(Tile a, Tile b);
-    Bit#(TileBits) a_packed = pack(a);
-    Bit#(TileBits) b_packed = pack(b);
+    Tile a_packed = pack(a);
+    Tile b_packed = pack(b);
 
     // let v = matmul_t_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
@@ -89,8 +93,8 @@ function Tile matmul_t_tile(Tile a, Tile b);
 endfunction
 
 function Tile add_tile(Tile a, Tile b);
-    Bit#(TileBits) a_packed = pack(a);
-    Bit#(TileBits) b_packed = pack(b);
+    Tile a_packed = pack(a);
+    Tile b_packed = pack(b);
 
     // let v = add_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
@@ -98,8 +102,8 @@ function Tile add_tile(Tile a, Tile b);
 endfunction
 
 function Tile sub_tile(Tile a, Tile b);
-    Bit#(TileBits) a_packed = pack(a);
-    Bit#(TileBits) b_packed = pack(b);
+    Tile a_packed = pack(a);
+    Tile b_packed = pack(b);
 
     // let v = sub_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
@@ -107,8 +111,8 @@ function Tile sub_tile(Tile a, Tile b);
 endfunction
 
 function Tile mul_tile(Tile a, Tile b);
-    Bit#(TileBits) a_packed = pack(a);
-    Bit#(TileBits) b_packed = pack(b);
+    Tile a_packed = pack(a);
+    Tile b_packed = pack(b);
 
     // let v = mul_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
@@ -116,8 +120,8 @@ function Tile mul_tile(Tile a, Tile b);
 endfunction
 
 function Tile div_tile(Tile a, Tile b);
-    Bit#(TileBits) a_packed = pack(a);
-    Bit#(TileBits) b_packed = pack(b);
+    Tile a_packed = pack(a);
+    Tile b_packed = pack(b);
 
     // let v = div_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
@@ -125,7 +129,7 @@ function Tile div_tile(Tile a, Tile b);
 endfunction
 
 function Tile silu_tile(Tile a);
-    Bit#(TileBits) a_packed = pack(a);
+    Tile a_packed = pack(a);
     // let v = silu_tile_c(a_packed, fromInteger(valueOf(TILE_SIZE)));
     return a;
 endfunction
@@ -169,7 +173,7 @@ typedef union tagged {
     Tile Tag_Tile;
     Ref Tag_Ref;
     Scalar Tag_Scalar;
-    Bit#(128) Tag_Selector;
+    Selector Tag_Selector;
 } Data deriving (Bits, FShow, Eq);
 
 typedef UInt#(16) InstructionIdx;
@@ -201,12 +205,93 @@ typedef struct {
 
 typedef InstructionIdx StreamID;
 
+// typedef Bit#(0) EndToken;
+
 typedef union tagged {
     Tuple2#(Data, StopToken) Tag_Data;
     Instruction_Ptr Tag_Instruction;
     void Tag_EndToken;
     void Tag_Unblock;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
+
+typedef struct {
+    ChannelMessage channel_message;
+    Maybe#(StreamID) stream_id;
+    Maybe#(Coords) target; // For routing purposes
+} ChannelMessageWithID deriving (Bits, FShow, Eq);
+
+typedef UInt#(TLog#(NUM_PMUS)) CoordType;
+
+typedef struct {
+    UInt#(TLog#(SETS)) set;
+    FRAME_INDEX frame;
+    Coords coords;
+} StorageAddr deriving(Bits, Eq, FShow);
+
+
+typedef struct {
+    StorageAddr loc;
+    Bool deallocate;
+    StopToken st;
+    Bit#(TLog#(MAX_ENTRIES)) orig_token;
+} LoadState deriving(Bits, Eq);
+
+typedef enum {
+    North, 
+    South, 
+    East, 
+    West
+} Direction deriving(Bits, Eq, FShow);
+
+typedef struct {
+    CoordType x;
+    CoordType y;
+} Coords deriving(Bits, Eq, FShow);
+
+typedef struct {
+    TaggedTile data;
+    StorageAddr loc;
+    Maybe#(StorageAddr) next;
+} DataWithNext deriving(Bits, Eq, FShow);
+
+typedef struct {
+    StorageAddr loc;
+    Bool deallocate;
+} RequestStorageAddr deriving(Bits, Eq, FShow);
+
+typedef struct {
+    StorageAddr prev;
+    StorageAddr next;
+} PrevToNextTag deriving(Bits, Eq, FShow);
+
+typedef union tagged {
+    // TODO: Add message types like free space no, free space request, request_data, maybe others?
+    StorageAddr Tag_FreeSpaceYes;
+    void Tag_FreeSpaceNo;
+    DataWithNext Tag_Store;
+    DataWithNext Tag_Load;
+    void Tag_EndToken;
+    StorageAddr Tag_Deallocate;
+    RequestStorageAddr Tag_Request_Data;
+    PrevToNextTag Tag_Update_Next_Table;
+} MessageType deriving(Bits, Eq, FShow);
+
+typedef enum { FromReq, FromLoad } RespTag deriving (Bits, Eq);
+
+typedef struct {
+  Dir                 idx;
+  StorageAddr         loc;
+  Maybe#(StorageAddr) next;
+  Bool                deallocate;
+} PendingReq deriving (Bits, Eq);
+
+typedef struct {
+  StorageAddr         loc;
+  Maybe#(StorageAddr) next;
+  Bool                deallocate;
+  StopToken           st;
+  TokID               orig_token;
+} LoadMeta deriving (Bits, Eq);
 
 typedef struct {
     StreamID sid;
@@ -226,21 +311,5 @@ typedef struct {
     FRAME_INDEX frame;
     Bool valid;
 } StorageLocation deriving(Bits, Eq);
-
-typedef UInt#(TAdd#(TLog#(SETS), TLog#(FRAMES_PER_SET))) StorageAddr;
-
-typedef struct {
-    StorageAddr loc;
-    Bool deallocate;
-    StopToken st;
-    Bit#(TLog#(MAX_ENTRIES)) orig_token;
-} LoadState deriving(Bits, Eq);
-
-typedef struct {
-  StorageAddr loc;
-  Bool deallocate;
-  StopToken st;
-  Bit#(TLog#(MAX_ENTRIES)) orig_token;
-} LoadMeta deriving (Bits, Eq);
 
 endpackage

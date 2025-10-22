@@ -9,7 +9,7 @@
 #define MAX_ENTRIES (SETS*FRPS)
 #define NUM_PMUS 4
 #define TILE_SIZE 4
-#define BFS_DEPTH 2
+#define BFS_DEPTH 1
 #define ST_VAL(stop) ((stop).st)
 
 #define PMU_PREFIX "[PMU %d, %d] "
@@ -20,7 +20,7 @@ enum { N=0, S=1, W=2, E=3, DIRS=4, DIR_NONE=-1 };
 typedef uint32_t TokID;
 
 typedef struct { int x, y; } Coords;
-typedef struct { uint16_t set, frame; Coords coords; } StorageAddr;
+typedef struct { int16_t set, frame; Coords coords; } StorageAddr;
 
 typedef enum {
   MSG_DATA, MSG_TOKEN, MSG_END,

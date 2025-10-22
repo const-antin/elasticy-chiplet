@@ -1,12 +1,10 @@
 # ================================================================
-# BSV/Verilog build environment - Generic build infrastructure
+# BSV/Verilog build environment with optional BDPI support
+# FAST BUILD VERSION
 # ================================================================
 TUTORIAL ?= .
 RESOURCES_DIR ?= $(TUTORIAL)/res
 TOPLANG ?= BSV
-
-# ================================================================
-# Determine source extension
 ifeq ($(TOPLANG),BSV)
 SRC_EXT=bsv
 else ifeq ($(TOPLANG),BH)
@@ -21,49 +19,108 @@ TOPFILE ?= src/Top.$(SRC_EXT)
 TOPMODULE ?= mkTop
 NPROC := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
-# ================================================================
-# Safe build directories (per TOPFILE/TOPMODULE)
-TOPDIR_SAFE = $(subst /,_,$(TOPFILE)_$(TOPMODULE))
+# ---------- BDPI toggle ----------
+BDPI ?= 0                  # set to 1 to enable fast C backend
+BDPI_C_SRC ?=              # e.g. src/BankedMemory/c_mem.c
+BDPI_OBJ ?=                # e.g. c_mem.o
 
-BUILD_DIR = build
-B_SIM_BUILD_DIR = $(BUILD_DIR)/bluesim_$(TOPDIR_SAFE)
-V_BUILD_DIR     = $(BUILD_DIR)/verilog_$(TOPDIR_SAFE)
-BIN_DIR         = $(BUILD_DIR)/bin_$(TOPDIR_SAFE)
-OBJ_DIR         = $(BUILD_DIR)/obj_$(TOPDIR_SAFE)
+BDPI := 1
+BDPI_SRCS := src/C_PMU/grid.c src/C_PMU/pmu.c src/C_PMU/policy_rr_firstfree.c dpi/matmul_tile.c
+BDPI_OBJS := $(patsubst %.c,build_b_sim/%.o,$(BDPI_SRCS))
+BDPI_CFLAGS ?= -fPIC -O3 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU
 
-# ================================================================
-# Compiler flags
-BSC_COMP_FLAGS += -keep-fires -aggressive-conditions -no-warn-action-shadowing -check-assert -cpp \
-	+RTS -K3G -RTS -show-range-conflict -show-schedule -Xc "lm" -steps-max-intervals 10000000 -v -show-stats -sched-dot
-BSC_LINK_FLAGS += -keep-fires -Xc "lm" -show-stats +RTS -K3G -RTS
-BSC_PATHS = -p $(BSC_PATH1)src:$(RESOURCES_DIR):+
-V_SIM ?= verilator
+# Extra defs passed to bsc compile/link (for -D BDPI_MEM)
+BSC_DEFS :=
 
-# ================================================================
-# BDPI Support (static object compilation)
-BDPI_OBJ = $(patsubst dpi/%.c,$(OBJ_DIR)/%.o,$(filter %.c,$(BDPI_C_SRC))) \
-           $(patsubst dpi/%.cpp,$(OBJ_DIR)/%.o,$(filter %.cpp,$(BDPI_C_SRC)))
-
-ifeq ($(BDPI_C_SRC),)
-# No BDPI C source specified
-else
-$(OBJ_DIR)/%.o: dpi/%.c
-	@echo Compiling $< to $@...
-	mkdir -p $(OBJ_DIR)
-	gcc -fPIC -c $< -o $@
-	@echo Built: $@
-
-$(OBJ_DIR)/%.o: dpi/%.cpp
-	@echo Compiling $< to $@...
-	mkdir -p $(OBJ_DIR)
-	cd ramulator2/src && g++ -fPIC -c ../../$< -I. -I../ext/spdlog/include -I../ext/yaml-cpp/include -std=c++17 -o ../../$@
-	@echo Built: $@
+# ifeq ($(BDPI),1)
+#   ifeq ($(BDPI_C_SRC),)
+#     $(error When BDPI=1 you must set BDPI_C_SRC=path/to/c_mem.c and BDPI_OBJ=object.o)
+#   endif
+#   ifeq ($(BDPI_OBJ),)
+#     $(error When BDPI=1 you must set BDPI_OBJ=name.o)
+#   endif
+#   $(info Using C Memory)
+#   BSC_DEFS += -D BDPI_MEM
+#   BDPI_INCLUDE ?= $(BLUESPECDIR)/Include
+#   BDPI_CFLAGS  ?= -fPIC -O3 -I$(BDPI_INCLUDE)
+# endif
+ifeq ($(BDPI),1)
+build_b_sim/%.o : %.c
+	@mkdir -p $(dir $@)
+	$(CC) -c $(BDPI_CFLAGS) $< -o $@
+endif
+ifneq ($(BDPI),1)
+  $(info Using BlueSpec Memory)
 endif
 
 # ================================================================
+# BUILD MODE CONFIGURATIONS
+# ================================================================
+
+# FASTEST MODE (for rapid iteration)
+BSC_COMP_FLAGS_FASTEST = -aggressive-conditions -no-warn-action-shadowing -show-range-conflict \
+	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "-lm" \
+	-steps-max-intervals 10000000
+
+BSC_LINK_FLAGS_FASTEST = -Xc "-lm" -Xl "-fuse-ld=lld" +RTS -K2G -RTS
+
+# FAST MODE (recommended for development)
+BSC_COMP_FLAGS_FAST = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
+	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "-lm" \
+	-steps-max-intervals 10000000
+
+BSC_LINK_FLAGS_FAST = -keep-fires -Xc "-lm" -Xl "-fuse-ld=lld"
+
+# DEBUG MODE (your original flags - slow but full featured)
+BSC_COMP_FLAGS_DEBUG = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
+	-check-assert -parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS \
+	-show-range-conflict -show-schedule -Xc "-lm" -steps-max-intervals 10000000 \
+	-v -show-stats -sched-dot
+
+BSC_LINK_FLAGS_DEBUG = -keep-fires -Xc "-lm" -show-stats -Xl "-fuse-ld=lld"
+
+# DEFAULT TO FAST MODE
+BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_FAST)
+BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FAST)
+
+BSC_PATHS = -p src:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
+V_SIM ?= iverilog
+
+# ================================================================
+# QUICK BUILD TARGETS
+# ================================================================
+
+.PHONY: lightning
+lightning: BSC_COMP_FLAGS = $(BSC_COMP_FLAGS_FASTEST)
+lightning: BSC_LINK_FLAGS = $(BSC_LINK_FLAGS_FASTEST)
+lightning: $(info === LIGHTNING MODE: Ultra-fast build ===)
+lightning: b_all
+
+.PHONY: dev  
+dev: BSC_COMP_FLAGS = $(BSC_COMP_FLAGS_FAST)
+dev: BSC_LINK_FLAGS = $(BSC_LINK_FLAGS_FAST)
+dev: $(info === DEV MODE: Fast development build ===)
+dev: b_all
+
+.PHONY: debug
+debug: BSC_COMP_FLAGS = $(BSC_COMP_FLAGS_DEBUG)
+debug: BSC_LINK_FLAGS = $(BSC_LINK_FLAGS_DEBUG)
+debug: $(info === DEBUG MODE: Full debugging (slow) ===)
+debug: b_all
+
+# Make 'dev' the default
+.PHONY: default
+default: dev
+
+# ================================================================
 # Bluesim
-B_SIM_DIRS = -simdir $(B_SIM_BUILD_DIR) -bdir $(B_SIM_BUILD_DIR) -info-dir $(B_SIM_BUILD_DIR)
-B_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_b_sim
+# ================================================================
+B_SIM_DIRS = -simdir build_b_sim -bdir build_b_sim -info-dir build_b_sim
+B_SIM_BUILD_DIR ?= build_b_sim
+V_BUILD_DIR ?= build_v
+BIN_DIR ?= bin
+BUILD_DIR ?= build_b_sim
+B_SIM_EXE = $(TOPMODULE)_b_sim
 
 .PHONY: b_all
 b_all: b_compile b_link b_sim
@@ -80,12 +137,8 @@ BSC_LD_OBJS := $(foreach o,$(BDPI_OBJS),-Xl $(o))
 .PHONY: b_link
 b_link: $(BDPI_OBJS)
 	@echo Linking for Bluesim ...
-	bsc -e $(TOPMODULE) -sim \
-		-o $(B_SIM_EXE) \
-		$(B_SIM_DIRS) \
-		$(BSC_LINK_FLAGS) \
-		$(BSC_PATHS) \
-		$(BDPI_OBJ)
+	bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) \
+	    $(BSC_LINK_FLAGS) $(BSC_DEFS) $(BSC_PATHS) $(BSC_LD_OBJS)
 	@echo Linking for Bluesim finished
 
 .PHONY: b_sim
@@ -101,9 +154,34 @@ b_sim_vcd:
 	@echo Bluesim simulation and dumping VCD in $(BUILD_DIR)/dump.vcd finished
 
 # ================================================================
+# CONVENIENCE TARGETS
+# ================================================================
+
+# Quick compile and run
+.PHONY: run
+run: dev
+
+# Ultra-quick test iteration
+.PHONY: test
+test: lightning
+
+# Build and run immediately  
+.PHONY: go
+go: lightning
+	@echo "Running simulation..."
+	LD_LIBRARY_PATH=. ./$(B_SIM_EXE)
+
+# Time the build to measure improvements
+.PHONY: time-build
+time-build:
+	@echo "Timing build..."
+	time $(MAKE) clean lightning
+
+# ================================================================
 # Verilog
-V_DIRS = -vdir $(V_BUILD_DIR)/rtl -bdir $(V_BUILD_DIR) -info-dir $(V_BUILD_DIR)
-V_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_v_sim
+# ================================================================
+V_DIRS = -vdir verilog_RTL -bdir build_v -info-dir build_v
+V_SIM_EXE = $(TOPMODULE)_v_sim
 
 .PHONY: v_all
 v_all: v_compile v_link v_sim
@@ -129,29 +207,63 @@ v_sim:
 
 .PHONY: v_sim_vcd
 v_sim_vcd:
-	@echo Verilog simulation and dumping VCD in $(BUILD_DIR)/dump.vcd ...
-	$(V_SIM_EXE) +bscvcd
-	@echo Verilog simulation and dumping VCD in $(BUILD_DIR)/dump.vcd finished
+	@echo Verilog simulation and dumping VCD in dump.vcd ...
+	./$(V_SIM_EXE) +bscvcd
+	@echo Verilog simulation and dumping VCD in dump.vcd finished
+
+# ================================================================
+# BDPI Support (static object compilation)
+# ================================================================
+ifeq ($(BDPI),1)
+$(BDPI_OBJ): $(BDPI_C_SRC)
+	@echo Compiling BDPI C source $(BDPI_C_SRC) to object $(BDPI_OBJ)...
+	$(CC) -c $(BDPI_CFLAGS) -I$(dir $(BDPI_C_SRC)) $(BDPI_C_SRC) -o $(BDPI_OBJ)
+	@echo BDPI object built: $(BDPI_OBJ)
+endif
 
 # ================================================================
 # Cleanup
+# ================================================================
 .PHONY: clean
 clean:
-	rm -rf $(B_SIM_BUILD_DIR)/* $(V_BUILD_DIR)/* $(OBJ_DIR)/* *~ src/*~ $(BDPI_OBJ)
+	rm -rf build_b_sim/* build_v/* *~ src/*~ $(BDPI_OBJ)
 
 .PHONY: full_clean
 full_clean:
-	rm -rf $(BUILD_DIR) *~ src/*~
-	rm -f *.vcd
+	rm -rf build_b_sim build_v verilog_RTL *~ src/*~ $(BDPI_OBJ)
+	rm -f *$(TOPMODULE)* *.vcd
 
-.PHONY: clean_build
-clean_build:
-	rm -rf $(BUILD_DIR)
-
-.PHONY: clean_bin
-clean_bin:
-	rm -rf $(BIN_DIR)
-
-.PHONY: clean_obj
-clean_obj:
-	rm -rf $(OBJ_DIR)
+# ================================================================
+# HELP
+# ================================================================
+.PHONY: help
+help:
+	@echo "Bluespec Build Targets (fastest to slowest):"
+	@echo ""
+	@echo "DEVELOPMENT (use these):"
+	@echo "  lightning    - Ultra-fast build (minimal features)"
+	@echo "  dev          - Fast development build (DEFAULT)"
+	@echo "  test         - Same as lightning"
+	@echo "  go           - Lightning build + run simulation"
+	@echo "  run          - Same as dev"
+	@echo ""
+	@echo "DEBUGGING:"
+	@echo "  debug        - Full debugging build (slow, all features)"
+	@echo ""  
+	@echo "ORIGINAL TARGETS:"
+	@echo "  b_all        - Full Bluesim build (uses current mode)"
+	@echo "  v_all        - Full Verilog build"
+	@echo "  b_sim        - Just run simulation"
+	@echo "  b_sim_vcd    - Run simulation with VCD dump"
+	@echo ""
+	@echo "UTILITIES:"
+	@echo "  time-build   - Time the build to measure performance"
+	@echo "  clean        - Clean build files"
+	@echo "  full_clean   - Clean everything"
+	@echo "  help         - Show this help"
+	@echo ""
+	@echo "EXAMPLES:"
+	@echo "  make              # Fast development build"
+	@echo "  make go           # Ultra-fast build and run"
+	@echo "  make debug        # When you need full debugging"
+	@echo "  make time-build   # Measure build performance"

@@ -16,7 +16,7 @@ import OutputUnit::*;
 
 typedef 6 NUM_STAGES;
 
-// Idea: We'll drain the inputs independent of this.
+// Idea: Well drain the inputs independent of this.
 // Idea: This contains all intermediate registers (pipelinefifo)
 // and also this contains all state from the intermediate nodes
 typedef struct {

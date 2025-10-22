@@ -21,5 +21,5 @@
 
 `define RULE_ORIGINAL_REQUEST_NEXT_FREE(i) \
     rule `PASTE2(next_free_, i) (send_request_space_wire[i]); \
-        request_space[i].enq(tagged Tag_EndToken 0); \
+        request_space[i].enq(tagged Tag_EndToken); \
     endrule
