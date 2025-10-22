@@ -204,8 +204,8 @@ endinterface
 
 // Accum-Retile
 module mkAccumRetile#(
-    Vector#(ACCUM_RETILE_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
-    Vector#(ACCUM_RETILE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    Vector#(ACCUM_RETILE_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
+    Vector#(ACCUM_RETILE_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
     ) (AccumRetile_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
@@ -214,28 +214,19 @@ module mkAccumRetile#(
     Reg#(Int#(32)) input_idx <- mkRegU;
     Reg#(Int#(32)) output_idx <- mkRegU;
 
-    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
     Reg#(Tile) acc <- mkReg(0);
     Reg#(UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1))) col_ptr <- mkReg(0);
 
-    Reg#(UInt#(64)) cc <- mkReg(0);
-
-    rule incr_cycle;
-        cc <= cc + 1;
-    endrule
-
-    rule concat;
-        if (input_fifo.first.body matches tagged Tag_Data .current &&& allocated) begin 
-            print_debug(cc, "mkAccumRetile", id);
-
-            input_fifo.deq;
+    rule concat if (allocated);
+        if (input_fifo.notEmpty &&& input_fifo.first.body matches tagged Tag_Data .current &&& allocated) begin 
             let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
             let novel = tpl_1(current).Tag_Tile << (fromInteger(shift) * col_ptr);
             let newtile = acc | novel;
 
-            if (col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || tpl_2(current) >= rank) begin
+            if (output_fifo.notFull &&& col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || tpl_2(current) >= rank) begin
                 // The tile is full, we def' have to emit it.
                 if (tpl_2(current) < rank) begin
                     $display("Received new tile to accumulate, but tile already is bigger than hardware tile size!");
@@ -244,20 +235,23 @@ module mkAccumRetile#(
                 col_ptr <= 0;
                 acc <= 0;
                 let out_rank = tpl_2(current) - rank;
-                enq(output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile newtile, out_rank), "mkAccumRetile", id, cc, 0, 
-                    input_fifo.first.id // TODO: Change this
-                );
+                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile newtile, out_rank), id: input_fifo.first.id});
+                input_fifo.deq;
             end else begin
+                input_fifo.deq;
                 col_ptr <= col_ptr + 1;
                 acc <= newtile;
             end
-        end else if (input_fifo.first.body matches tagged Tag_EndToken &&& allocated) begin 
-            print_debug(cc, "mkAccumRetile", id);
-
+        end else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken &&& allocated) begin 
             input_fifo.deq;
-            enq(output_fifo, tagged Tag_EndToken, "mkAccumRetile", id, cc, 0,
-                input_fifo.first.id // TODO: Change this
-            );
+            output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
+        end 
+
+        for (Int#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
+            if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+                output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+            end
         end 
     endrule
 
@@ -288,9 +282,9 @@ interface Broadcast_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
 endinterface
 
-module mkBroadcast#(
-    Vector#(BROADCAST_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
-    Vector#(BROADCAST_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+module mkBroadcast#( // TODO: Still do the broadcast 
+    Vector#(BROADCAST_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
+    Vector#(BROADCAST_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
     ) (Broadcast_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
@@ -298,25 +292,26 @@ module mkBroadcast#(
     Reg#(Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
     Reg#(StreamID) id <- mkReg(0);
 
-    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
-
-    Reg#(UInt#(64)) cc <- mkReg(0);
-
-    rule incr_cycle;
-        cc <= cc + 1;
-    endrule
-
     rule do_broadcast if (allocated);
-        print_debug(cc, "mkBroadcast", id);
+        Vector#(BROADCAST_NUM_OUTPUTS, Bool) enqueue_to = replicate(False);
+        Bool can_enqueue = True;
 
         for (UInt#(32) i = 0; i < fromInteger(valueOf(BROADCAST_NUM_OUTPUTS)); i = i + 1) begin 
             if (findElem(tagged Valid i, output_idx) matches tagged Valid .v) begin 
-                enq(output_fifos[i], input_fifo.first.body, "mkBroadcast", id, cc, i, 
-                    input_fifo.first.id // TODO: Change this
-                );
+                enqueue_to[i] = True;
+                can_enqueue = can_enqueue && output_fifos[i].notFull;
+            end
+        end
+
+        for (Int#(32) i = 0; i < fromInteger(valueOf(BROADCAST_NUM_OUTPUTS)); i = i + 1) begin 
+            if (can_enqueue &&& output_fifos[i].notFull &&& input_fifos[input_idx].notEmpty &&& enqueue_to[i]) begin // Broadcast
+                output_fifos[i].enq(input_fifos[input_idx].first);
             end 
-        end 
-        input_fifo.deq;
+            if (!enqueue_to[i] &&& output_fifos[i].notFull &&& input_fifos[i].notEmpty &&& i != input_idx) begin  // Forwarding of other signals
+                output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+            end 
+        end
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -339,49 +334,48 @@ interface Flatten_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
 endinterface
 
-module mkFlatten#(Vector#(FLATTEN_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, Vector#(FLATTEN_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos) (Flatten_IFC);
+module mkFlatten#(
+    Vector#(FLATTEN_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
+    Vector#(FLATTEN_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos) (Flatten_IFC);
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(Int#(32)) input_idx <- mkReg(0);
     Reg#(Int#(32)) output_idx <- mkReg(0);
     Reg#(StreamID) id <- mkReg(0);
     Reg#(UInt#(32)) rank <- mkReg(0);
 
-    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
-
-    Reg#(UInt#(64)) cc <- mkReg(0);
-
-    rule incr_cycle;
-        cc <= cc + 1;
-    endrule
+    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
     rule do_flatten if (allocated);
-        print_debug(cc, "mkFlatten", id);
-
-        let cur = input_fifo.first;
-        input_fifo.deq;
-        
-        if (cur.body matches tagged Tag_Data .current) begin
-            let data = tpl_1(current);
-            let st = tpl_2(current);
+        if (allocated &&& input_fifo.notEmpty &&& output_fifo.notFull) begin 
+            let cur = input_fifo.first;
+            input_fifo.deq;
             
-            StopToken out_st;
-            if (st == rank) begin
-                out_st = st - 1;
-            end else if (st > rank) begin
-                out_st = st - 1;
-            end else begin
-                out_st = st;
-            end
+            if (cur.body matches tagged Tag_Data .current) begin
+                let data = tpl_1(current);
+                let st = tpl_2(current);
+                
+                StopToken out_st;
+                if (st == rank) begin
+                    out_st = st - 1;
+                end else if (st > rank) begin
+                    out_st = st - 1;
+                end else begin
+                    out_st = st;
+                end
 
-            enq(output_fifo, tagged Tag_Data tuple2(data, out_st), "mkFlatten", id, cc, 0, 
-                cur.id // TODO: Change this
-            );
-        end else if (cur.body matches tagged Tag_EndToken) begin
-            enq(output_fifo, cur.body, "mkFlatten", id, cc, 0, 
-                cur.id // TODO: Change this
-            );
-        end
+                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(data, out_st), id: cur.id});
+            end else if (cur.body matches tagged Tag_EndToken) begin
+                output_fifo.enq(cur);
+            end
+        end 
+
+        for (Int#(32) i = 0; i < fromInteger(valueOf(FLATTEN_NUM_INPUTS)); i = i + 1) begin
+            if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+                output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+            end
+        end 
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -406,8 +400,8 @@ endinterface
 
 // TODO: Subtract the stop token of the select stream from the partition stream. 
 module mkPartition#(
-    Vector#(PARTITION_NUM_INPUTS, GetS#(ChannelMessage)) input_and_sel_fifo, 
-    Vector#(PARTITION_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
+    Vector#(PARTITION_NUM_INPUTS, FIFOF#(ChannelMessage)) input_and_sel_fifo, 
+    Vector#(PARTITION_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
     ) (Partition_IFC);
 
     Reg#(StreamID) id <- mkReg(0);
@@ -421,55 +415,65 @@ module mkPartition#(
 
     Reg#(Int#(32)) count <- mkReg(0);
 
-    Reg#(UInt#(64)) cc <- mkReg(0);
+    rule partition if (allocated &&& sel_idx != input_idx); 
+        Vector#(PARTITION_NUM_OUTPUTS, Bool) selected = replicate(False);
+        Vector#(PARTITION_NUM_OUTPUTS, Bool) can_enqueue_to = replicate(False);
+        Vector#(PARTITION_NUM_OUTPUTS, Bool) enqueue_input_to = replicate(False);
 
-    rule incr_cycle;
-        cc <= cc + 1;
-    endrule
-
-    rule propagate_end if (
-        input_fifo.first.body matches tagged Tag_EndToken &&& 
-        allocated &&& 
-        input_idx != sel_idx // This here is required to prevent method conflicts
-        );
-        print_debug(cc, "mkPartition", id);
-
-        input_fifo.deq;
-        if (sel_fifo.first.body matches tagged Tag_EndToken) begin
-            sel_fifo.deq;
-        end else begin
-            $error("Error: Expected end token in select FIFO, got", fshow(sel_fifo.first));
-            // $finish(-1);
-        end
+        UInt#(32) selected_count = 0;
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
-            if (findElem(tagged Valid i, output_idx) matches tagged Valid .v) begin 
-                enq(output_fifo[i], input_fifo.first.body, "mkPartition", id, cc, i, 
-                    input_fifo.first.id // TODO: Change this
-                );
+            if (output_idx[i] matches tagged Valid .v) begin 
+                selected[v] = True;
             end
+            can_enqueue_to[i] = output_fifos[i].notFull;
         end
-    endrule
 
-    rule do_partition if (
-        input_fifo.first.body matches tagged Tag_Data .current &&& 
-        sel_fifo.first.body matches tagged Tag_Data .selected &&& 
-        allocated &&&
-        input_idx != sel_idx // This here is required to prevent method conflicts 
-        );
-        print_debug(cc, "mkPartition", id);
+        // Partitioning
+        Bool can_partition = True;
+        // End Token handling
+        ChannelMessage output_message = ?; 
+        if (input_fifo.notEmpty &&& input_fifo.first.body matches tagged Tag_EndToken &&& sel_fifo.notEmpty &&& sel_fifo.first.body matches tagged Tag_EndToken &&& input_idx != sel_idx &&& allocated) begin 
+            output_message = ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id};
+            can_partition = True;
+            enqueue_input_to = selected;
+        end 
 
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin    
-            let selector_idx = findElem(tagged Valid i, output_idx);
-            if (selector_idx matches tagged Valid .v &&& tpl_1(selected).Tag_Selector[v] == 1) begin 
-                let st_floored = tpl_2(selected) <= 2 ? 0 : tpl_2(selected) - 2;
-                enq(output_fifo[i], tagged Tag_Data tuple2(tpl_1(current), tpl_2(current) - st_floored), "mkPartition", id, cc, i, 
-                    input_fifo.first.id // TODO: Change this
-                );
+        else if (
+            input_fifo.notEmpty &&& input_fifo.first.body matches tagged Tag_EndToken &&& sel_fifo.notEmpty &&& sel_fifo.first.body matches tagged Tag_Data .selected &&& allocated
+            &&& tpl_1(selected) matches tagged Tag_Selector .selector
+        ) begin 
+            enqueue_input_to = unpack(truncate(pack(selector)));
+            // TODO: Modify the stop tokens
+            output_message = ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(selected), tpl_2(sel_fifo.first.body.Tag_Data)), id: input_fifo.first.id};
+            can_partition = True;
+        end 
+
+        
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
+            if (enqueue_input_to[i]) begin 
+                can_partition = can_partition && output_fifos[i].notFull;
+            end
+        end 
+        
+        $display("Can partition: %b", can_partition);
+        $display("Can enqueue to: %s", fshow(can_enqueue_to));
+        $display("Enqueue input to: %s", fshow(enqueue_input_to));
+
+        // Passthrough and partitioning
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
+            if (selected[i] &&& output_fifos[i].notFull &&& can_partition) begin 
+                output_fifos[i].enq(output_message);
+            end 
+            else if (!selected[i] &&& output_fifos[i].notFull() &&& i != input_idx &&& i != sel_idx) begin 
+                output_fifos[i].enq(input_and_sel_fifo[i].first);
+                input_and_sel_fifo[i].deq;
             end 
         end
-        input_fifo.deq;
-        sel_fifo.deq;
-    endrule
+        if (can_partition) begin 
+            input_and_sel_fifo[sel_idx].deq;
+            input_and_sel_fifo[input_idx].deq;
+        end
+    endrule 
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Partition .x) begin 
@@ -486,14 +490,21 @@ module mkPartition#(
     endmethod
 endmodule
 
+module mkPartitionTest (Empty);
+    let in_fifos <- replicateM(mkFIFOF);
+    let out_fifos <- replicateM(mkFIFOF);
+    let partition <- mkPartition(in_fifos, out_fifos);
+
+endmodule
+
 // Promote
 interface Promote_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
 endinterface
 
 module mkPromote#(
-    Vector#(PROMOTE_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
-    Vector#(PROMOTE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    Vector#(PROMOTE_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
+    Vector#(PROMOTE_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
     ) (Promote_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
@@ -502,33 +513,30 @@ module mkPromote#(
     Reg#(StreamID) id <- mkReg(0);
     Reg#(UInt#(32)) rank <- mkReg(0);
 
-    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
-    Reg#(UInt#(64)) cc <- mkReg(0);
+    rule do_promote if (allocated);
+        if (allocated && input_fifo.notEmpty && output_fifo.notFull) begin 
+            let cur = input_fifo.first;
+            input_fifo.deq;
 
-    rule incr_cycle;
-        cc <= cc + 1;
-    endrule
+            if (cur.body matches tagged Tag_Data .current) begin
+                let data = tpl_1(current);
+                let st = tpl_2(current);
+                let st_out = (st >= rank) ? st + 1 : st;
+                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(data, st_out), id: input_fifo.first.id});
+            end else begin
+                output_fifo.enq(cur);
+            end
+        end 
 
-    rule do_promote  if (allocated);
-        print_debug(cc, "mkPromote", id);
-
-        let cur = input_fifo.first;
-        input_fifo.deq;
-
-        if (cur.body matches tagged Tag_Data .current) begin
-            let data = tpl_1(current);
-            let st = tpl_2(current);
-            let st_out = (st >= rank) ? st + 1 : st;
-            enq(output_fifo, tagged Tag_Data tuple2(data, st_out), "mkPromote", id, cc, 0, 
-                input_fifo.first.id // TODO: Change this
-            );
-        end else begin
-            enq(output_fifo, cur.body, "mkPromote", id, cc, 0, 
-                input_fifo.first.id // TODO: Change this
-            );
-        end
+        for (Int#(32) i = 0; i < fromInteger(valueOf(PROMOTE_NUM_INPUTS)); i = i + 1) begin
+            if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+                output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+            end
+        end 
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -552,8 +560,8 @@ interface Reassemble_IFC;
 endinterface
 
 module mkReassemble#(
-    Vector#(REASSEMBLE_MAX_NUM_INPUTS, GetS#(ChannelMessage)) input_and_sel_fifos, 
-    Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessage)) input_and_sel_fifos, 
+    Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
     ) (Reassemble_IFC);
     
     Reg#(Bool) allocated <- mkReg(False);
@@ -563,94 +571,75 @@ module mkReassemble#(
     Reg#(UInt#(32)) num_inputs <- mkReg(0);
     Reg#(UInt#(32)) sel_fifo_idx <- mkReg(0);
 
-    Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkFIFOF);
-    Reg#(Selector) this_selector <- mkReg(0);
-
-    Wire#(UInt#(TLog#(REASSEMBLE_MAX_NUM_INPUTS))) first_to_dequeue <- mkWire;
-    Wire#(Selector) current_selector <- mkWire;
-
-    Reg#(UInt#(64)) cc <- mkReg(0);
-
-    rule incr_cycle;
-        cc <= cc + 1;
-    endrule
-
-    function has_data_and_is_selected(x) = (tpl_1(x).notEmpty && tpl_2(x) == 1);
-    function id_fn(x) = x;
     function sel_fifo = input_and_sel_fifos[sel_fifo_idx];
 
-    for (Integer i = 0; i < valueOf(REASSEMBLE_MAX_NUM_INPUTS); i = i + 1)
-        rule fifo_fwd  if (allocated);
-            print_debug(cc, "mkReassemble fifo_fwd", id); // TODO: This here is still somewhat weird. Have a second look at this.
-
-            input_fifos[i].enq(input_and_sel_fifos[i].first);
-            input_and_sel_fifos[i].deq;
-        endrule
-
-    rule get_selector if (sel_fifo.first.body matches tagged Tag_Data .selected &&& this_selector == 0 && allocated);
-        print_debug(cc, "mkReassemble get_selector", id);
-
-
-        this_selector <= tpl_1(selected).Tag_Selector;
-        sel_fifo.deq;
-    endrule
-
-    rule find_reassemble if (this_selector != 0  && allocated);
-        let t = resize(pack(this_selector));
-        Vector#(num_inputs, Bit#(1)) select_as_vec = unpack(t);
-        let is_selected = map(has_data_and_is_selected, zip(input_fifos, select_as_vec));
-        let dequeue_idx = findIndex(id_fn, is_selected);
-        if (dequeue_idx matches tagged Valid .index) begin
-            first_to_dequeue <= index;
-        end
-    endrule
+    let input_fifos = input_and_sel_fifos;
 
     rule do_reassemble if (allocated);
-        print_debug(cc, "mkReassemble do_reassemble", id);
-        let this_selector_updated = this_selector;
-        this_selector_updated[first_to_dequeue] = 0; // Clear the selector for the dequeued input
-        this_selector <= this_selector_updated;
+        Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool) selected_inputs = replicate(False);
+        Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool) do_dequeue = replicate(False);
 
-        enq(output_fifo[output_idx], input_fifos[first_to_dequeue].first.body, "mkReassemble", id, cc, 0, 
-            input_fifos[first_to_dequeue].first.id // TODO: Change this
-        );
-        input_fifos[first_to_dequeue].deq;
-    endrule
-
-    rule do_end if (sel_fifo.first.body matches tagged Tag_EndToken &&& this_selector == 0 &&& allocated);
-        print_debug(cc, "mkReassemble do_end", id);
-        sel_fifo.deq;
         for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin
-            if (findElem(tagged Valid i, input_idx) matches tagged Valid .v) begin 
-                input_fifos[i].deq;
+            if (input_idx[i] matches tagged Valid .v) begin
+                selected_inputs[v] = True;
             end 
         end
-        enq(output_fifo[output_idx], tagged Tag_EndToken, "mkReassemble", id, cc, 0, 
-            input_fifos[first_to_dequeue].first.id // TODO: Change this
-        );
-    endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Reassemble .x) begin 
-            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; sel_fifo_idx <= x.sel_fifo_idx; allocated <= True;
-        end else begin 
-            allocated <= False;
+        // Actually do the reassemble
+        if (sel_fifo.notEmpty &&& sel_fifo.first.body matches tagged Tag_Data {.selected_pack, .st} &&& allocated) begin
+            Bit#(REASSEMBLE_MAX_NUM_INPUTS) selected = truncate(selected_pack.Tag_Selector);
+            if (input_fifos[input_idx[selected].Valid].notEmpty &&& input_fifos[input_idx[selected].Valid].first.body matches tagged Tag_Data .data &&& selected_inputs[input_idx[selected].Valid] &&& sel_fifo_idx != input_idx[selected].Valid) begin 
+                if (output_fifos[output_idx].notFull) begin 
+                    output_fifos[output_idx].enq(input_fifos[input_idx[selected].Valid].first);
+                    do_dequeue[input_idx[selected].Valid] = True;
+                    do_dequeue[sel_fifo_idx] = True;
+                end 
+            end 
         end 
 
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (allocated) begin 
-            state = tagged Valid tagged Tag_Reassemble ReassembleState {};
-        end
-        return state;
-    endmethod 
+        // End token handling
+        else if (sel_fifo.notEmpty &&& sel_fifo.first.body matches tagged Tag_EndToken &&& allocated) begin 
+            Bool can_dequeue = True;
+            for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin 
+                if (i != sel_fifo_idx &&& selected_inputs[i]) begin 
+                    can_dequeue = can_dequeue && input_fifos[i].notEmpty;
+                end 
+            end 
+            for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin 
+                if (i != sel_fifo_idx &&& can_dequeue &&& input_fifos[i].notEmpty) begin 
+                    do_dequeue[i] = True;
+                end 
+                do_dequeue[sel_fifo_idx] = True;
+            end 
+        end 
+
+        // Forwarding of non-selected inputs
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin 
+            if (!selected_inputs[i] &&& i != output_idx &&& i != sel_fifo_idx) begin 
+                output_fifos[i].enq(input_fifos[i].first);
+                output_fifos[i].deq;
+            end else if (do_dequeue[i]) begin
+                input_fifos[i].deq;
+            end 
+        end 
+        
+    endrule
 endmodule
 
+module mkReassembleTest (Empty);
+    let in_fifos <- replicateM(mkFIFOF);
+    let out_fifos <- replicateM(mkFIFOF);
+    let reassemble <- mkReassemble(in_fifos, out_fifos);
+endmodule
 // RepeatStatic
 interface RepeatStatic_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
 endinterface
 
-module mkRepeatStatic#(Vector#(REPEAT_STATIC_INPUTS, GetS#(ChannelMessage)) input_fifos, Vector#(REPEAT_STATIC_OUTPUTS, Put#(ChannelMessage)) output_fifos) (RepeatStatic_IFC);
+module mkRepeatStatic#(
+    Vector#(REPEAT_STATIC_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
+    Vector#(REPEAT_STATIC_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
+    ) (RepeatStatic_IFC);
     Reg#(Bool) allocated <- mkReg(False);
     
     Reg#(Int#(32)) input_idx <- mkRegU;
@@ -658,59 +647,59 @@ module mkRepeatStatic#(Vector#(REPEAT_STATIC_INPUTS, GetS#(ChannelMessage)) inpu
     Reg#(StreamID) id <- mkRegU;
     Reg#(Int#(32)) num_repeats <- mkRegU;
 
-    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
     Reg#(Int#(32)) count <- mkReg(0);
 
-    Reg#(UInt#(64)) cc <- mkReg(0);
+    rule do_repeat if (allocated);
+        // $display("Allocated: %d, Input_fifo not empty: %d, Output_fifo not full: %d", allocated, input_fifo.notEmpty, output_fifo.notFull);
+        if (allocated &&& input_fifo.notEmpty &&& output_fifo.notFull) begin 
+            //$display("Inner repeat!");
+            if  (count < num_repeats &&& allocated) begin 
+                // $display("Running repeat");
 
-    rule incr_cycle;
-        cc <= cc + 1;
-    endrule
+                ChannelMessage cur = input_fifo.first;
 
-    rule do_repeat if (count < num_repeats &&& allocated);
-        $display("Running repeat");
-        print_debug(cc, "mkRepeatStatic", id);
-
-        ChannelMessage cur = input_fifo.first;
-
-        if (cur.body matches tagged Tag_Data .current) begin
-            Data to_send = tpl_1(current);
-            if (count == num_repeats - 1) begin
-                if (to_send matches tagged Tag_Ref .r) begin
-                    to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
+                if (cur.body matches tagged Tag_Data .current) begin
+                    Data to_send = tpl_1(current);
+                    if (count == num_repeats - 1) begin
+                        if (to_send matches tagged Tag_Ref .r) begin
+                            to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
+                        end
+                        cur = ChannelMessage{body: tagged Tag_Data tuple2(to_send, tpl_2(current) + 1), id: input_fifo.first.id};
+                    end else begin 
+                        if (to_send matches tagged Tag_Ref .r) begin
+                            to_send = tagged Tag_Ref tuple2(tpl_1(r), False);
+                        end
+                        cur = ChannelMessage{body: tagged Tag_Data tuple2(to_send, 0), id: input_fifo.first.id};
+                    end
                 end
-                cur = ChannelMessage{body: tagged Tag_Data tuple2(to_send, tpl_2(current) + 1), id: input_fifo.first.id};
-            end else begin 
-                if (to_send matches tagged Tag_Ref .r) begin
-                    to_send = tagged Tag_Ref tuple2(tpl_1(r), False);
+
+                output_fifo.enq(cur);
+
+                if (cur.body matches tagged Tag_Data .current) begin // This if is necessary so deallocates are not repeated
+                    count <= count + 1;
+                end else if (cur.body matches tagged Tag_EndToken) begin
+                    count <= 0;
                 end
-                cur = ChannelMessage{body: tagged Tag_Data tuple2(to_send, 0), id: input_fifo.first.id}; // TODO: Change id
             end
-        end
+            if (count == num_repeats) begin 
+                input_fifo.deq;
+            end
+        end 
 
-        enq(output_fifo, cur.body, "mkRepeatStatic", id, cc, 0, 
-            input_fifo.first.id // TODO: Change this
-        );
-
-        if (cur.body matches tagged Tag_Data .current) begin // This if is necessary so deallocates are not repeated
-            count <= count + 1;
-        end else if (cur.body matches tagged Tag_EndToken) begin
-            count <= 0;
-            input_fifo.deq;
-        end
-    endrule
-
-    rule dequeue if (count == num_repeats &&& allocated);
-        input_fifo.deq;
-        count <= 0;
+        for (Int#(32) i = 0; i < fromInteger(valueOf(REPEAT_STATIC_INPUTS)); i = i + 1) begin
+            if (i != input_idx &&& i != output_idx &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull &&& allocated) begin 
+                output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+            end
+        end     
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .x) begin 
             id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True; num_repeats <= x.num_repeats;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .j) begin 
-                $display("[CC: %d] Re-allocating repeat static [id:%d]. Had num_repeats: %d, new num_repeats: %d, had count: %d, new count: %d", cc, id, num_repeats, x.num_repeats, count, j.count);
                 count <= j.count;
             end else begin 
                 count <= 0;
@@ -734,8 +723,8 @@ interface TileReshape_IFC;
 endinterface
 // Reshape of Rank 3 with tile-size padding
 module mkTiledReshape#(
-    Vector#(ACCUM_TILED_RETILE_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
-    Vector#(ACCUM_TILED_RETILE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    Vector#(ACCUM_TILED_RETILE_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
+    Vector#(ACCUM_TILED_RETILE_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
     ) (TileReshape_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
@@ -754,163 +743,137 @@ module mkTiledReshape#(
     Reg#(Int#(32)) col_this_rank <- mkRegU;
     Reg#(Bool) started_padding <- mkRegU;
 
-    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
+    rule reshape if (allocated);
+        if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_Data .current &&& allocated) begin
+            $display("Reshape: input: %s", fshow(current));
+            $display("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank);
 
-    Reg#(UInt#(64)) cc <- mkReg(0);
+            let col = col_this_rank;
+            let row = row_this_rank;
+            let count = count_this_rank;
+            
+            let st = tpl_2(current);
 
-    rule incr_cycle;
-        cc <= cc + 1;
-    endrule
-
-    rule reshape if (input_fifo.first.body matches tagged Tag_Data .current &&& allocated);
-        $display("Reshape: input: %s", fshow(current));
-        $display("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank);
-
-        let col = col_this_rank;
-        let row = row_this_rank;
-        let count = count_this_rank;
-        
-        print_debug(cc, "mkReshape", id);
-
-        let st = tpl_2(current);
-
-        if (st == 0) begin 
-            col_this_rank <= col_this_rank + 1;
-            if (col + 1 >= num_cols) begin 
-                $display("Col overflow");
-                $finish(-1);
-            end 
-        end else if (st == 1) begin
-            col_this_rank <= col_this_rank + 1;
-            row_this_rank <= row_this_rank + 1;
-            if (col != num_cols) begin 
-                $display("Reshape: Error: Tokens until rank 1 did not shape a tile.");
-                $finish(-1);
-            end
-            if ((row + 1) >= num_rows) begin 
-                $display("Reshape: Row overflow");
-                $finish(-1);
-            end 
-        end 
-        
-        if (st < 2) begin 
-            input_fifo.deq();
-            enq(output_fifo, input_fifo.first.body, "mkReshape", id, cc, 0, 
-                input_fifo.first.id // TODO: Change this
-            );
-        end else if (st == 2) begin 
-            input_fifo.deq();
-            if (col + 1 != num_cols || row + 1 != num_rows) begin 
-                $display("invalid st2");
-                $finish(-1);
-            end
-            row_this_rank <= 0;
-            col_this_rank <= 0;
-
-            let st_ = tpl_2(current);
-            if (count_this_rank + 1 == chunk_size) begin
-                st_ = st_ + 1;
-                count_this_rank <= 0;
-            end else begin 
-                count_this_rank <= count_this_rank + 1;
-            end 
-            enq(output_fifo, tagged Tag_Data tuple2(tpl_1(current), st_), "mkReshape", id, cc, 0, 
-                input_fifo.first.id // TODO: Change this
-            );
-        end else begin
-            let el = input_fifo.first.body.Tag_Data;
-            if (started_padding) begin 
-                if (pad_value matches tagged Valid .v) begin 
-                    let bv_packed = pack(replicate(pad_value.Valid));
-                    el = tuple2(tagged Tag_Tile bv_packed, 0);
-                end else begin 
-                    $display("Would have to pad, but don't have pad value");
+            if (st == 0) begin 
+                col_this_rank <= col_this_rank + 1;
+                if (col + 1 >= num_cols) begin 
+                    $display("Col overflow");
                     $finish(-1);
                 end 
-            end
+            end else if (st == 1) begin
+                col_this_rank <= col_this_rank + 1;
+                row_this_rank <= row_this_rank + 1;
+                if (col != num_cols) begin 
+                    $display("Reshape: Error: Tokens until rank 1 did not shape a tile.");
+                    $finish(-1);
+                end
+                if ((row + 1) >= num_rows) begin 
+                    $display("Reshape: Row overflow");
+                    $finish(-1);
+                end 
+            end 
+            
+            if (st < 2) begin 
+                input_fifo.deq();
+                output_fifo.enq(ChannelMessage {body: input_fifo.first.body, id: input_fifo.first.id});
+            end else if (st == 2) begin 
+                input_fifo.deq();
+                if (col + 1 != num_cols || row + 1 != num_rows) begin 
+                    $display("invalid st2");
+                    $finish(-1);
+                end
+                row_this_rank <= 0;
+                col_this_rank <= 0;
+
+                let st_ = tpl_2(current);
+                if (count_this_rank + 1 == chunk_size) begin
+                    st_ = st_ + 1;
+                    count_this_rank <= 0;
+                end else begin 
+                    count_this_rank <= count_this_rank + 1;
+                end 
+                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(current), st_), id: input_fifo.first.id});
+            end else begin
+                let el = input_fifo.first.body.Tag_Data;
+                if (started_padding) begin 
+                    if (pad_value matches tagged Valid .v) begin 
+                        let bv_packed = pack(replicate(pad_value.Valid));
+                        el = tuple2(tagged Tag_Tile bv_packed, 0);
+                    end else begin 
+                        $display("Would have to pad, but don't have pad value");
+                        $finish(-1);
+                    end 
+                end
+                if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
+                    col_this_rank <= 0;
+                    row_this_rank <= 0;
+                    if (count + 1 == chunk_size) begin 
+                        output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), tpl_2(current) + 1), id: input_fifo.first.id});
+                        count_this_rank <= 0;
+                        started_padding <= False;
+                        input_fifo.deq;
+                    end else begin 
+                        output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id});
+                        count_this_rank <= count + 1;
+                        started_padding <= True;
+                    end 
+                end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
+                    output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1), id: input_fifo.first.id});
+                    col_this_rank <= col_this_rank + 1;
+                    row_this_rank <= row_this_rank + 1;
+                    started_padding <= True;
+                end else if (col_this_rank + 1 < num_cols) begin 
+                    output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id});
+                    col_this_rank <= col_this_rank + 1;
+                    started_padding <= True;
+                end else begin 
+                    $display("Reshape: Invalid case");
+                    $finish(-1);
+                end 
+            end 
+        end
+        else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken &&& count_this_rank >= 0  && allocated) begin 
+            let count = count_this_rank;
+            let bv_packed = pack(replicate(pad_value.Valid));
+            let el = tuple2(tagged Tag_Tile bv_packed, 0);
+
             if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
                 col_this_rank <= 0;
                 row_this_rank <= 0;
                 if (count + 1 == chunk_size) begin 
-                    enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), tpl_2(current) + 1), "mkReshape: Completed Padding", id, cc, 0, 
-                        input_fifo.first.id // TODO: Change this
-                    );
+                    output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 3), id: input_fifo.first.id});
                     count_this_rank <= 0;
-                    started_padding <= False;
                     input_fifo.deq;
                 end else begin 
-                    enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 2), "mkReshape: Padding", id, cc, 0, 
-                        input_fifo.first.id // TODO: Change this
-                    );
+                    output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id});
                     count_this_rank <= count + 1;
-                    started_padding <= True;
                 end 
             end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
-                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 1), "mkReshape: Pad r1", id, cc, 0, 
-                    input_fifo.first.id // TODO: Change this
-                );
+                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1)});
                 col_this_rank <= col_this_rank + 1;
                 row_this_rank <= row_this_rank + 1;
-                started_padding <= True;
             end else if (col_this_rank + 1 < num_cols) begin 
-                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 0), "mkReshape: Pad r0", id, cc, 0, 
-                    input_fifo.first.id // TODO: Change this
-                );
+                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id});
                 col_this_rank <= col_this_rank + 1;
-                started_padding <= True;
             end else begin 
                 $display("Reshape: Invalid case");
                 $finish(-1);
             end 
         end 
-    endrule
-
-    rule pad_from_end if (input_fifo.first.body matches tagged Tag_EndToken &&& count_this_rank >= 0  && allocated);
-        let count = count_this_rank;
-        let bv_packed = pack(replicate(pad_value.Valid));
-        let el = tuple2(tagged Tag_Tile bv_packed, 0);
-
-        if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
-            col_this_rank <= 0;
-            row_this_rank <= 0;
-            if (count + 1 == chunk_size) begin 
-                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 3), "mkReshape: Completed Padding", id, cc, 0, 
-                    input_fifo.first.id // TODO: Change this
-                );
-                count_this_rank <= 0;
-                input_fifo.deq;
-            end else begin 
-                enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 2), "mkReshape: Padding", id, cc, 0, 
-                    input_fifo.first.id // TODO: Change this
-                );
-                count_this_rank <= count + 1;
-            end 
-        end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
-            enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 1), "mkReshape: Pad r1", id, cc, 0, 
-                input_fifo.first.id // TODO: Change this
-            );
-            col_this_rank <= col_this_rank + 1;
-            row_this_rank <= row_this_rank + 1;
-        end else if (col_this_rank + 1 < num_cols) begin 
-            enq(output_fifo, tagged Tag_Data tuple2(tpl_1(el), 0), "mkReshape: Pad r0", id, cc, 0, 
-                input_fifo.first.id // TODO: Change this
-            );
-            col_this_rank <= col_this_rank + 1;
-        end else begin 
-            $display("Reshape: Invalid case");
-            $finish(-1);
+        else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken &&& count_this_rank == 0  && allocated) begin 
+            input_fifo.deq;
+            output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
         end 
-    endrule
 
-    rule pass_end if (input_fifo.first.body matches tagged Tag_EndToken &&& count_this_rank == 0  && allocated);
-        print_debug(cc, "mkReshape", id);
-
-        input_fifo.deq;
-        enq(output_fifo, tagged Tag_EndToken, "mkReshape", id, cc, 0, 
-            input_fifo.first.id // TODO: Change this
-            );
+        for (Int#(32) i = 0; i < fromInteger(valueOf(ACCUM_TILED_RETILE_NUM_INPUTS)); i = i + 1) begin
+            if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+                output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+            end
+        end 
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -927,7 +890,7 @@ module mkTiledReshape#(
                 col_this_rank <= 0;
                 started_padding <= False;
             end 
-        end else begin 
+        end else begin
             allocated <= False;
         end 
 
@@ -944,14 +907,20 @@ module mkTiledReshape#(
     endmethod
 endmodule
 
+module mkTiledReshapeTest (Empty);
+    let in_fifos <- replicateM(mkFIFOF);
+    let out_fifos <- replicateM(mkFIFOF);
+    let tiledreshape <- mkTiledReshape(in_fifos, out_fifos);
+endmodule
+
 // TiledRetileStreamify
 interface TiledRetileStreamify_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
 endinterface
 
 module mkTiledRetileStreamify#(
-    Vector#(TILED_RETILE_STREAMIFY_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos, 
-    Vector#(TILED_RETILE_STREAMIFY_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
+    Vector#(TILED_RETILE_STREAMIFY_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
+    Vector#(TILED_RETILE_STREAMIFY_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
     ) (TiledRetileStreamify_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
@@ -961,57 +930,49 @@ module mkTiledRetileStreamify#(
     Reg#(Int#(32)) input_idx <- mkRegU;
     Reg#(Int#(32)) output_idx <- mkRegU;
 
-    GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    Put#(ChannelMessage) output_fifo = output_fifos[output_idx];
+    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
+    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
     Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_idx <- mkReg(0);
 
-    Reg#(UInt#(64)) cc <- mkReg(0);
+    rule retile if (allocated);
+        if (allocated &&& input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_Data .current) begin
+            // col_idx is incremented if st_in == 1
+            // col_idx is zeroed if st_in == 2 or if it overflows (should be the same)
+            // if st >= 1 increment st by 1
 
-    rule incr_cycle;
-        cc <= cc + 1;
-    endrule
+            let st_in = tpl_2(current);
+            let st = st_in;
 
-    rule retile if (input_fifo.first.body matches tagged Tag_Data .current &&& allocated);
+            if (st_in >= 2) begin 
+                col_idx <= 0;
+                st = st; // this does not have to be promoted, since marker already says "this is end of tile"
+            end else if (st_in == 1) begin 
+                let next_col_idx = (col_idx + 1) % fromInteger(valueOf(TILE_SIZE));
+                col_idx <= next_col_idx;
+                st = st + 1; // promote a row to a tile
+            end
 
-        // col_idx is incremented if st_in == 1
-        // col_idx is zeroed if st_in == 2 or if it overflows (should be the same)
-        // if st >= 1 increment st by 1
+            input_fifo.deq;
 
-        print_debug(cc, "mkTiledRetileStreamify", id);
-
-        let st_in = tpl_2(current);
-        let st = st_in;
-
-        if (st_in >= 2) begin 
+            let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
+            UInt#(32) bits_hi = (extend(col_idx) + 1) * scalar_sz - 1;
+            UInt#(32) bits_lo = bits_hi - (scalar_sz - 1);
+            Tile in_tile = tpl_1(current).Tag_Tile;
+            Tile row = in_tile[bits_hi : bits_lo];
+            output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile row, st), id: input_fifo.first.id});
+        end else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken &&& allocated) begin
+            input_fifo.deq;
+            output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
             col_idx <= 0;
-            st = st; // this does not have to be promoted, since marker already says "this is end of tile"
-        end else if (st_in == 1) begin 
-            let next_col_idx = (col_idx + 1) % fromInteger(valueOf(TILE_SIZE));
-            col_idx <= next_col_idx;
-            st = st + 1; // promote a row to a tile
-        end
+        end 
 
-        input_fifo.deq;
-
-        let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
-        UInt#(32) bits_hi = (extend(col_idx) + 1) * scalar_sz - 1;
-        UInt#(32) bits_lo = bits_hi - (scalar_sz - 1);
-        Tile in_tile = tpl_1(current).Tag_Tile;
-        Tile row = in_tile[bits_hi : bits_lo];
-        enq(output_fifo, tagged Tag_Data tuple2(tagged Tag_Tile row, st), "mkTiledRetileStreamify", id, cc, 0,
-            input_fifo.first.id // TODO: Change this
-        );
-    endrule
-
-    rule pass_end if (input_fifo.first.body matches tagged Tag_EndToken &&& allocated);
-        print_debug(cc, "mkTiledRetileStreamify", id);
-
-        input_fifo.deq;
-        enq(output_fifo, tagged Tag_EndToken, "mkTiledRetileStreamify", id, cc, 0, 
-            input_fifo.first.id // TODO: Change this
-            );
-        col_idx <= 0;
+        for (Int#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
+            if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+                output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+            end
+        end 
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -1041,9 +1002,11 @@ interface ReconfigurableMetaUnit_IFC;
 endinterface 
 
 module mkReconfigurableMetaUnit#(
-    Vector#(NUM_PORTS, GetS#(ChannelMessage)) inputs,
-    Vector#(NUM_PORTS, Put#(ChannelMessage)) outputs
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs
 ) (ReconfigurableMetaUnit_IFC);
+
+    Reg#(Bool) allocated <- mkReg(False);
 
     let retile <- mkAccumRetile(inputs, outputs);
     let broadcast <- mkBroadcast(inputs, outputs);
@@ -1055,7 +1018,18 @@ module mkReconfigurableMetaUnit#(
     let tiledreshape <- mkTiledReshape(inputs, outputs);
     let tiledretilestreamify <- mkTiledRetileStreamify(inputs, outputs);
 
+    rule pass_any if (!allocated);
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
+                outputs[i].enq(inputs[i].first);
+                inputs[i].deq;
+            end
+        end
+    endrule 
+
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) configure(ReconfigurableMetaUnitSnapshot new_config);
+        allocated <= isValid(tpl_1(new_config));
+        
         let retile_old <- retile.allocate(new_config);
         let broadcast_old <- broadcast.allocate(new_config);
         let flatten_old <- flatten.allocate(new_config);
@@ -1093,106 +1067,90 @@ module mkReconfigurableMetaUnit#(
     endmethod
 endmodule 
 
-// module mkReconfigurableMetaUnitTest (Empty);
-//     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) interconnect <- replicateM(mkFIFOF());
-//     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) into_preempt <- replicateM(mkFIFOF());
-//     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) from_preempt <- replicateM(mkFIFOF());
-//     Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) preemptrequest <- replicateM(mkFIFOF());
-//     Vector#(NUM_PORTS, FIFOF#(StreamID)) resume <- replicateM(mkFIFOF());
-// 
-//     function create_input_adapter(Integer i);
-//         return mkInputAdapter(
-//             interconnect[i], 
-//             preemptrequest[i], 
-//             from_preempt[i], 
-//             into_preempt[i],
-//             resume[i], 
-//             fromInteger(i), 
-//             "adapter");
-//     endfunction 
-// 
-//     let inputs <- genWithM(create_input_adapter);
-//     let outputs <- replicateM(mkFIFO());
-// 
-//     function to_put(x) = toPut(x);
-// 
-//     let output_ports = map(to_put, outputs);
-// 
-//     ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
-//         map(toGetS, inputs), 
-//         output_ports
-//     );
-// 
-//     PreemptionTable_IFC#(5, 5, NUM_PORTS) preemption_table <- mkPreemptionTable(
-//         map(toGet, into_preempt),
-//         map(toPut, from_preempt),
-//         map(toGet, preemptrequest)
-//     );
-// 
-//     ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
-//         tagged Valid tagged Tag_RepeatStatic 
-//                 RepeatStaticConfig {
-//                     input_idx: 0,
-//                     output_idx: 0,
-//                     id: 0,
-//                     num_repeats: 1
-//                 }
-//             
-//         , tagged Invalid 
-//     );
-//     ReconfigurableMetaUnitSnapshot cfg_b = tuple2(
-//         tagged Valid tagged Tag_RepeatStatic 
-//             RepeatStaticConfig {
-//                 input_idx: 0,
-//                 output_idx: 0,
-//                 id: 1,
-//                 num_repeats: 5
-//             }
-//         
-//         , tagged Invalid
-//     );
-// 
-//     let fsm <- mkAutoFSM (
-//         par 
-//             seq 
-//                 action 
-//                     let x <- meta_unit.configure(
-//                         cfg_a
-//                     );
-//                     $display("Configured (x)");
-//                 endaction 
-// 
-//                 action 
-//                     interconnect[0].enq(ChannelMessage{
-//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
-//                         id: GlobalPortID{sid: 0, pid:0}
-//                     });
-//                     $display("Sent input ");
-//                 endaction 
-// 
-//                 action 
-//                     let x <- meta_unit.configure(
-//                         cfg_b
-//                     );
-//                     $display("Configured (y)");
-//                 endaction 
-//                 
-//                 action 
-//                     interconnect[0].enq(ChannelMessage{
-//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0),
-//                         id: GlobalPortID{sid: 1, pid:0}
-//                     });
-//                     $display("Sent input (2)");
-//                 endaction
-//             endseq 
-// 
-//             seq 
-//                 while (True) seq 
-//                     $display("Output: ", fshow(outputs[0].first));
-//                     outputs[0].deq;
-//                 endseq
-//             endseq 
-//         endpar 
-//     );
-// 
-// endmodule
+module mkReconfigurableMetaUnitTest (Empty);
+    let inputs <- replicateM(mkFIFOF());
+    let outputs <- replicateM(mkFIFOF());
+
+    ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
+        inputs, 
+        outputs
+    );
+
+    ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
+        tagged Valid tagged Tag_RepeatStatic 
+                RepeatStaticConfig {
+                    input_idx: 0,
+                    output_idx: 0,
+                    id: 0,
+                    num_repeats: 1
+                }
+            
+        , tagged Invalid 
+    );
+    ReconfigurableMetaUnitSnapshot cfg_b = tuple2(
+        tagged Valid tagged Tag_RepeatStatic 
+            RepeatStaticConfig {
+                input_idx: 0,
+                output_idx: 0,
+                id: 1,
+                num_repeats: 5
+            }
+        
+        , tagged Invalid
+    );
+
+    let fsm <- mkAutoFSM (
+        par 
+            seq 
+                action 
+                    let x <- meta_unit.configure(
+                        cfg_a
+                    );
+                    $display("Configured (x)");
+                endaction 
+
+                action 
+                    inputs[0].enq(ChannelMessage{
+                        body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
+                        id: GlobalPortID{sid: 0, pid:0}
+                    });
+                    inputs[1].enq(ChannelMessage{
+                        body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0),
+                        id: GlobalPortID{sid: 0, pid:1}
+                    });
+                    $display("Sent input ");
+                endaction 
+
+                action 
+                    let x <- meta_unit.configure(
+                        cfg_b
+                    );
+                    $display("Configured (y)");
+                endaction 
+                
+                action 
+                    inputs[0].enq(ChannelMessage{
+                        body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0),
+                        id: GlobalPortID{sid: 1, pid:0}
+                    });
+                    $display("Sent input (2)");
+                endaction
+            endseq 
+
+            seq 
+                while (True) seq 
+                    $display("Output: [0]: ", fshow(outputs[0].first));
+                    outputs[0].deq;
+                endseq
+            endseq 
+
+            seq 
+                while (True) seq 
+                    $display("Output: [1]: ", fshow(outputs[1].first));
+                    outputs[1].deq;
+                endseq
+            endseq 
+        endpar 
+    );
+
+endmodule
