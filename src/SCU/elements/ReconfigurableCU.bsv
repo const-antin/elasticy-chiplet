@@ -45,14 +45,14 @@ typedef enum {
 
 typedef struct {
     Opcode opc;
-    StreamID id;
+    SubUnitID id;
     Int#(32) input_idx;
     Int#(32) output_idx;
 } UnaryMapConfig deriving (Bits, Eq, FShow);
 
 typedef struct {
     Opcode opc;
-    StreamID id;
+    SubUnitID id;
     Vector#(2, Int#(32)) input_idx;
     Int#(32) output_idx;
 } BinaryMapConfig deriving (Bits, Eq, FShow);
@@ -60,7 +60,7 @@ typedef struct {
 typedef struct {
     Opcode opc;
     StopToken rank;
-    StreamID id;
+    SubUnitID id;
     Int#(32) input_idx;
     Int#(32) partial_input_idx;
     Int#(32) partial_output_idx;
@@ -71,7 +71,7 @@ typedef struct {
     Opcode opc;
     StopToken rank;
     Scalar init;
-    StreamID id;
+    SubUnitID id;
     Int#(32) input_idx;
     Int#(32) output_idx;
 } AccumulateConfig deriving (Bits, Eq, FShow);
@@ -106,15 +106,15 @@ typedef union tagged {
     BinaryMapState Tag_BinaryMap;
 } ReconfigurableComputeUnitState deriving (Bits, Eq, FShow);
 
-function StreamID getStreamID(ReconfigurableComputeUnitConfig cfg);
-    StreamID id = 0;
+function SubUnitID getSubUnitID(ReconfigurableComputeUnitConfig cfg);
+    SubUnitID id;
     case (cfg) matches 
         tagged Tag_UnaryMap .c: id = c.id;
         tagged Tag_BinaryMap .c: id = c.id;
         tagged Tag_AccumBigTile .c: id = c.id;
         tagged Tag_Accum .c: id = c.id;
         default: begin 
-            let a = $display("Stream ID not found");
+            let a = $display("SubUnitID not found");
             let b = $finish();
         end 
     endcase 
@@ -139,7 +139,7 @@ module mkAccum#(
     Vector#(ACCUM_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
     ) (Accum_IFC);
 
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(UInt#(32)) rank <- mkReg(0);
     Reg#(Int#(32)) input_idx <- mkReg(0);
     Reg#(Int#(32)) output_idx <- mkReg(0);
@@ -234,7 +234,7 @@ module mkUnaryMap#(
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(Int#(32)) input_idx <- mkReg(0);
     Reg#(Int#(32)) output_idx <- mkReg(0);
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
 
     GetS#(ChannelMessage) input_fifo = input_fifos[0];
@@ -293,7 +293,7 @@ module mkBinaryMap#(
     Reg#(Vector#(2, (Int#(32)))) input_idx <- mkReg(replicate(0));
     Reg#(Int#(32)) output_idx <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(SubUnitID) id <- mkReg(0);
 
     let input_fifo1 = input_fifos[0];
     let input_fifo2 = input_fifos[1];
@@ -393,7 +393,7 @@ module mkAccumBigTile#(
     Vector#(ACCUM_BIG_TILE_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifos
     ) (AccumBigTile_IFC);
 
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(UInt#(32)) rank <- mkReg(0);
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(Vector#(2, Int#(32))) input_idx <- mkReg(replicate(0));
@@ -573,10 +573,10 @@ module mkReconfigurableComputeUnit#(
         c_old[2] <- binarymap.allocate(new_config);
         c_old[3] <- accumbigtile.allocate(new_config);
 
-        let sid = 0;
+        let sid;
         if (tpl_1(new_config) matches tagged Valid .v) begin 
-            $display("The StreamID is ", fshow(v));
-            sid = getStreamID(tpl_1(new_config).Valid);
+            $display("The SubUnitID is ", fshow(v));
+            sid = getSubUnitID(tpl_1(new_config).Valid);
         end else begin 
             $display("Error at configure of RCU.");
             $finish(-1);
@@ -697,11 +697,11 @@ module mkReconfigurableComputeUnitTest (Empty);
                 action 
                     interconnect[0].enq(ChannelMessage{
                         body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
-                        id: GlobalPortID{sid: 0, pid:0}
+                        id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_CU }, pid:0}
                     });
                     interconnect[1].enq(ChannelMessage{
                         body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0),
-                        id: GlobalPortID{sid: 0, pid:1}
+                        id: GlobalPortID{sid: InstructionIdx { id: 1, compute_type: ComputeType_CU }, pid:1}
                     });
                     $display("Sent input ");
                 endaction 
@@ -716,7 +716,7 @@ module mkReconfigurableComputeUnitTest (Empty);
                 action 
                     interconnect[0].enq(ChannelMessage{
                         body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0),
-                        id: GlobalPortID{sid: 1, pid:0}
+                        id: GlobalPortID{sid: InstructionIdx { id: 1, compute_type: ComputeType_CU }, pid:0}
                     });
                     $display("Sent input (2)");
                 endaction

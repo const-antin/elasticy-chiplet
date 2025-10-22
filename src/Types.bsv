@@ -176,7 +176,21 @@ typedef union tagged {
     Selector Tag_Selector;
 } Data deriving (Bits, FShow, Eq);
 
-typedef UInt#(16) InstructionIdx;
+typedef UInt#(16) SubUnitID;
+
+typedef enum {
+    ComputeType_IO, 
+    ComputeType_PMU, 
+    ComputeType_MMU, 
+    ComputeType_CU,
+    ComputeType_MU
+} ComputeType deriving (Bits, Eq, FShow);
+
+typedef struct {
+    UInt#(16) id;
+    ComputeType compute_type;
+} InstructionIdx deriving (Bits, FShow, Eq);
+
 typedef UInt#(
     TLog#(
         TMax#(
@@ -191,11 +205,11 @@ typedef UInt#(
     )
 ) PortID;
 
-typedef enum {
-    ComputeType_Output,
-    ComputeType_PCU,
-    ComputeType_PMU
-} ComputeType deriving (Bits, Eq, FShow);
+// typedef enum {
+//     ComputeType_Output,
+//     ComputeType_PCU,
+//     ComputeType_PMU
+// } ComputeType deriving (Bits, Eq, FShow);
 
 typedef struct {
     ComputeType compute_type;

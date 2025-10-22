@@ -33,7 +33,8 @@ module mkInputAdapter#(
     PortID pid,
     String name
 ) (InputAdapter_IFC);
-    Reg#(StreamID) sid[2] <- mkCReg(2, 0);
+    let sid_zero = InstructionIdx { id: 0, compute_type: ComputeType_IO };
+    Reg#(StreamID) sid[2] <- mkCReg(2, sid_zero);
     Reg#(MessageCtr) ctr[2] <- mkCReg(2, 0);
     Wire#(Bool) w <- mkDWire(True);
 
@@ -129,31 +130,34 @@ module mkInputAdapterTest (Empty);
     endaction;
 
     let input_adapter <- mkInputAdapter(interconnect, preemptrequest, from_preempt, into_preempt, unblocked, 0, "adapter");
+    let sid_zero = InstructionIdx { id: 0, compute_type: ComputeType_IO };
+    let sid_one = InstructionIdx { id: 1, compute_type: ComputeType_IO };
 
     mkAutoFSM (
         par
             seq
                 action 
-                    let t <-  input_adapter.configure(0, 0);
+                    
+                    let t <-  input_adapter.configure(sid_zero, 0);
                     t0 <= t;
                 endaction 
-                enq_to_ic(ChannelMessage {ctr: 0, id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0)});
-                enq_to_ic(ChannelMessage {ctr: 1, id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0)});
-                enq_to_ic(ChannelMessage {ctr: 2, id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0)});
+                enq_to_ic(ChannelMessage {ctr: 0, id: GlobalPortID {sid: sid_zero, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0)});
+                enq_to_ic(ChannelMessage {ctr: 1, id: GlobalPortID {sid: sid_zero, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0)});
+                enq_to_ic(ChannelMessage {ctr: 2, id: GlobalPortID {sid: sid_zero, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0)});
                 action 
-                    let t <- input_adapter.configure(1, 0);
+                    let t <- input_adapter.configure(sid_one, 0);
                     t1 <= t;
                 endaction 
-                enq_to_ic(ChannelMessage {ctr: 3, id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 3, 0)});
-                enq_to_ic(ChannelMessage {ctr: 4, id: GlobalPortID {sid: 0, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 4, 0)});
-                enq_to_ic(ChannelMessage {ctr: 0, id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 5, 0)});
-                enq_to_ic(ChannelMessage {ctr: 1, id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 6, 0)});
-                enq_to_ic(ChannelMessage {ctr: 2, id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 7, 0)});
-                enq_to_ic(ChannelMessage {ctr: 3, id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 8, 0)});
-                enq_to_ic(ChannelMessage {ctr: 4, id: GlobalPortID {sid: 1, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 9, 0)});
+                enq_to_ic(ChannelMessage {ctr: 3, id: GlobalPortID {sid: sid_zero, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 3, 0)});
+                enq_to_ic(ChannelMessage {ctr: 4, id: GlobalPortID {sid: sid_zero, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 4, 0)});
+                enq_to_ic(ChannelMessage {ctr: 0, id: GlobalPortID {sid: sid_one, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 5, 0)});
+                enq_to_ic(ChannelMessage {ctr: 1, id: GlobalPortID {sid: sid_one, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 6, 0)});
+                enq_to_ic(ChannelMessage {ctr: 2, id: GlobalPortID {sid: sid_one, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 7, 0)});
+                enq_to_ic(ChannelMessage {ctr: 3, id: GlobalPortID {sid: sid_one, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 8, 0)});
+                enq_to_ic(ChannelMessage {ctr: 4, id: GlobalPortID {sid: sid_one, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 9, 0)});
                 noAction();
                 action 
-                    let x <- input_adapter.configure(0, t1);
+                    let x <- input_adapter.configure(sid_zero, t1);
                 endaction 
             endseq
             seq

@@ -30,7 +30,7 @@ typedef 4 REASSEMBLE_MAX_NUM_OUTPUTS;
 typedef 4 MAX_FANIN;
 
 
-function Action print_debug(UInt#(64) cycle_count, String module_name, StreamID id);
+function Action print_debug(UInt#(64) cycle_count, String module_name, SubUnitID id);
     return action 
         if (valueOf(PRINT_DEBUG_OPERATION) == 1) begin 
             $display("[Cycle %d, id: %d] Module %s active", cycle_count, id, module_name);
@@ -45,7 +45,7 @@ function Bit#(m) resize(Bit#(n) x);
     return y;
 endfunction
 
-function Action enq(Put#(ChannelMessage) x, ChannelMessageBody d, String m, StreamID id, UInt#(64) cc, UInt#(32) port_, GlobalPortID target);
+function Action enq(Put#(ChannelMessage) x, ChannelMessageBody d, String m, SubUnitID id, UInt#(64) cc, UInt#(32) port_, GlobalPortID target);
     return action if (valueOf(PRINT_ENQUEUE) == 1) begin
         if (d matches tagged Tag_Data .current) begin 
             $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Data: ", cc, id, m, port_, fshow(current));
@@ -59,7 +59,7 @@ endfunction
 
 // Definition of Meta-Node Configs
 typedef struct {
-    StreamID id;
+    SubUnitID id;
     UInt#(32) rank;
     Int#(32) input_idx;
     Int#(32) output_idx;
@@ -68,18 +68,18 @@ typedef struct {
 typedef struct {
     Int#(32) input_idx;
     Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(32))) output_idx;
-    StreamID id;
+    SubUnitID id;
 } BroadcastConfig deriving (Bits, FShow);
 
 typedef struct {
     Int#(32) input_idx;
     Int#(32) output_idx;
-    StreamID id;
+    SubUnitID id;
     UInt#(32) rank;
 } FlattenConfig deriving (Bits, FShow);
 
 typedef struct {
-    StreamID id;
+    SubUnitID id;
     UInt#(32) input_idx;
     UInt#(32) sel_idx;
     Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(32))) output_idx;
@@ -89,14 +89,14 @@ typedef struct {
 typedef struct {
     Int#(32) input_idx;
     Int#(32) output_idx;
-    StreamID id;
+    SubUnitID id;
     UInt#(32) rank;
 } PromoteConfig deriving (Bits, FShow);
 
 typedef struct {
     Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(32))) input_idx;
     UInt#(32) output_idx;
-    StreamID id;
+    SubUnitID id;
     UInt#(32) num_inputs;
     UInt#(32) sel_fifo_idx;
     UInt#(8) idx_lo;
@@ -107,12 +107,12 @@ typedef struct {
 typedef struct {
     Int#(32) input_idx;
     Int#(32) output_idx;
-    StreamID id;
+    SubUnitID id;
     Int#(32) num_repeats;
 } RepeatStaticConfig deriving (Bits, FShow);
 
 typedef struct {
-    StreamID id;
+    SubUnitID id;
     Int#(32) chunk_size;
     Int#(32) num_cols;
     Int#(32) num_rows;
@@ -122,7 +122,7 @@ typedef struct {
 } TiledReshapeConfig deriving (Bits, FShow);
 
 typedef struct {
-    StreamID id;
+    SubUnitID id;
     Bool filter_mask;
     Bool split_row;
     Int#(32) input_idx;
@@ -141,8 +141,8 @@ typedef union tagged {
     TiledRetileStreamifyConfig Tag_RetileStreamify;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow);
 
-function StreamID getStreamID(ReconfigurableMetaUnitConfig cfg);
-    StreamID id;
+function SubUnitID getSubUnitID(ReconfigurableMetaUnitConfig cfg);
+    SubUnitID id;
     case (cfg) matches 
             tagged Tag_AccumRetile .c: id = c.id;
             tagged Tag_Broadcast .c: id = c.id;
@@ -215,7 +215,7 @@ module mkAccumRetile#(
     ) (AccumRetile_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(StreamID) id <- mkRegU;
+    Reg#(SubUnitID) id <- mkRegU;
     Reg#(UInt#(32)) rank <- mkRegU;
     Reg#(Int#(32)) input_idx <- mkRegU;
     Reg#(Int#(32)) output_idx <- mkRegU;
@@ -302,7 +302,7 @@ module mkBroadcast#(
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(Int#(32)) input_idx <- mkReg(0);
     Reg#(Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(SubUnitID) id <- mkReg(0);
 
     GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
 
@@ -349,7 +349,7 @@ module mkFlatten#(Vector#(FLATTEN_NUM_INPUTS, GetS#(ChannelMessage)) input_fifos
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(Int#(32)) input_idx <- mkReg(0);
     Reg#(Int#(32)) output_idx <- mkReg(0);
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(UInt#(32)) rank <- mkReg(0);
 
     GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
@@ -416,7 +416,7 @@ module mkPartition#(
     Vector#(PARTITION_NUM_OUTPUTS, Put#(ChannelMessage)) output_fifo
     ) (Partition_IFC);
 
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(UInt#(32)) input_idx <- mkReg(0);
     Reg#(UInt#(32)) sel_idx <- mkReg(0);
@@ -506,7 +506,7 @@ module mkPromote#(
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(Int#(32)) input_idx <- mkReg(0);
     Reg#(Int#(32)) output_idx <- mkReg(0);
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(UInt#(32)) rank <- mkReg(0);
 
     GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
@@ -566,7 +566,7 @@ module mkReassemble#(
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(32)))) input_idx <- mkReg(replicate(tagged Invalid));
     Reg#(UInt#(32)) output_idx <- mkReg(0);
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(UInt#(32)) num_inputs <- mkReg(0);
     Reg#(UInt#(32)) sel_fifo_idx <- mkReg(0);
     Reg#(UInt#(8)) idx_lo <- mkReg(0);
@@ -688,7 +688,7 @@ module mkRepeatStatic#(Vector#(REPEAT_STATIC_INPUTS, GetS#(ChannelMessage)) inpu
     
     Reg#(Int#(32)) input_idx <- mkRegU;
     Reg#(Int#(32)) output_idx <- mkRegU;
-    Reg#(StreamID) id <- mkRegU;
+    Reg#(SubUnitID) id <- mkRegU;
     Reg#(Int#(32)) num_repeats <- mkRegU;
 
     GetS#(ChannelMessage) input_fifo = input_fifos[input_idx];
@@ -773,7 +773,7 @@ module mkTiledReshape#(
 
     Reg#(Bool) allocated <- mkReg(False);
 
-    Reg#(StreamID) id <- mkRegU;
+    Reg#(SubUnitID) id <- mkRegU;
     Reg#(Int#(32)) chunk_size <- mkRegU;
     Reg#(Int#(32)) num_cols <- mkRegU;
     Reg#(Int#(32)) num_rows <- mkRegU;
@@ -988,7 +988,7 @@ module mkTiledRetileStreamify#(
     ) (TiledRetileStreamify_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(StreamID) id <- mkRegU;
+    Reg#(SubUnitID) id <- mkRegU;
     Reg#(Bool) filter_mask <- mkRegU;
     Reg#(Bool) split_row <- mkRegU;
     Reg#(Int#(32)) input_idx <- mkRegU;
@@ -1101,7 +1101,7 @@ module mkReconfigurableMetaUnit#(
         let tiledreshape_old <- tiledreshape.allocate(new_config);
         let tiledretilestreamify_old <- tiledretilestreamify.allocate(new_config);
 
-        let sid = getStreamID(tpl_1(new_config).Valid);
+        let sid = getSubUnitID(tpl_1(new_config).Valid);
 
         let c_to_store = tagged Invalid;
         if (retile_old matches tagged Valid .c) begin 
@@ -1201,7 +1201,7 @@ module mkReconfigurableMetaUnitTest (Empty);
                 action 
                     interconnect[0].enq(ChannelMessage{
                         body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
-                        id: GlobalPortID{sid: 0, pid:0}
+                        id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_MU }, pid:0}
                     });
                     $display("Sent input ");
                 endaction 
@@ -1216,7 +1216,7 @@ module mkReconfigurableMetaUnitTest (Empty);
                 action 
                     interconnect[0].enq(ChannelMessage{
                         body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0),
-                        id: GlobalPortID{sid: 1, pid:0}
+                        id: GlobalPortID{sid: InstructionIdx { id: 1, compute_type: ComputeType_MU }, pid:0}
                     });
                     $display("Sent input (2)");
                 endaction

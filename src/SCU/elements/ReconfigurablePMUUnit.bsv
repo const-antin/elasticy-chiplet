@@ -20,7 +20,7 @@ typedef 4 NUM_OUTPUTS;
 
 // -------------------- Config / State --------------------
 typedef struct {
-  StreamID  id;
+  SubUnitID  id;
   StopToken rank;
   Int#(32)  data_input_idx;
   Int#(32)  token_output_idx;
@@ -38,8 +38,8 @@ typedef struct { } ReconfigurablePMUState deriving (Bits, FShow);
 typedef Tuple2#(Maybe#(ReconfigurablePMUConfig), Maybe#(ReconfigurablePMUState))
   ReconfigurablePMUSnapshot;
 
-function StreamID getStreamID(ReconfigurablePMUConfig cfg);
-  StreamID sid = 0;
+function SubUnitID getSubUnitID(ReconfigurablePMUConfig cfg);
+  SubUnitID sid;
   case (cfg) matches
     tagged Tag_Bufferize .c: sid = c.id;
   endcase
@@ -60,7 +60,7 @@ module mkPMU#(
 ) (PMUUnit_IFC);
 
   // avoid shadowing
-  Reg#(StreamID)   rg_id              <- mkReg(0);
+  Reg#(SubUnitID)   rg_id             <- mkReg(0);
   Reg#(StopToken)  rg_rank            <- mkReg(1);
   Reg#(Bool)       rg_allocated       <- mkReg(False);
   Reg#(Int#(32))   rg_data_in_idx     <- mkReg(0);

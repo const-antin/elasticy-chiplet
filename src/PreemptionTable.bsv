@@ -26,7 +26,7 @@ module mkPreemptionTable#(
 
     function UInt#(SizeOf#(GlobalPortID)) idToStorageLocation(x);
         UInt#(SizeOf#(GlobalPortID)) pid = extend(x.pid);
-        UInt#(SizeOf#(GlobalPortID)) sid = extend(x.sid);
+        UInt#(SizeOf#(GlobalPortID)) sid = extend(x.sid.id);
         return fromInteger(valueOf(num_ports)) * sid + pid;
     endfunction 
 
@@ -57,10 +57,13 @@ module mkPreemptionTableTest();
     Vector#(2, FIFO#(ChannelMessage)) from_preempt <- replicateM(mkFIFO);
     Vector#(2, FIFO#(GlobalPortID)) preempt_request <- replicateM(mkFIFO);
 
-    GlobalPortID sid0pid0 = GlobalPortID {sid: 0, pid: 0};
-    GlobalPortID sid1pid0 = GlobalPortID {sid: 1, pid: 0};
-    ChannelMessage cmsg = ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 4, 0), id: GlobalPortID {sid: 0, pid: 0}, ctr: 0};
-    ChannelMessage cmsg2 = ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 5, 0), id: GlobalPortID {sid: 1, pid: 0}, ctr: 0};
+    let sid_zero = InstructionIdx { id: 0, compute_type: ComputeType_IO };
+    let sid_one = InstructionIdx { id: 1, compute_type: ComputeType_IO };
+
+    GlobalPortID sid0pid0 = GlobalPortID {sid: sid_zero, pid: 0};
+    GlobalPortID sid1pid0 = GlobalPortID {sid: sid_one, pid: 0};
+    ChannelMessage cmsg = ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 4, 0), id: GlobalPortID {sid: sid_zero, pid: 0}, ctr: 0};
+    ChannelMessage cmsg2 = ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 5, 0), id: GlobalPortID {sid: sid_one, pid: 0}, ctr: 0};
 
     PreemptionTable_IFC#(5, 2, 2) pt <- mkPreemptionTable(
         map(toGet, into_preempt), map(toPut, from_preempt), map(toGet, preempt_request)
