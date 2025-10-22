@@ -961,7 +961,7 @@ impl ConvertPackedToDynamicBluespecPass {
             MMUCfg::Matmul { lhs_idx, rhs_idx, out_idx } => {
                 let ins = Self::bsv_list(&[Self::bsv_i32(*lhs_idx), Self::bsv_i32(*rhs_idx)]);
                 format!(
-                    "tagged Valid (tagged Tag_Matmul MatmulConfig {{ \
+                    "tagged Valid (tagged Tag_Matmul BinaryMapConfig {{ \
                     id: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})",
                     sid, ins, Self::bsv_i32(*out_idx)
                 )
