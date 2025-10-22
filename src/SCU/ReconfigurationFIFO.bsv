@@ -11,8 +11,7 @@ import GetPut::*;
 // 4. if reconfigure(), the deq() has to happen from the reconfigure not the other thing 
 
 interface ReconfigurationFIFO#(type t);
-    interface GetS#(t) getS;
-    interface Put#(t) put;
+    interface FIFOF#(t) fifof;
 
     method ActionValue#(Maybe#(t)) get_reconfigure(Maybe#(t) a);
 endinterface
@@ -21,7 +20,7 @@ module mkReconfigurationFIFO(ReconfigurationFIFO#(t)) provisos (Bits#(t, a__), F
     PulseWire written <- mkPulseWire;
     Reg#(Maybe#(t)) r[3] <- mkCReg(3, tagged Invalid);
 
-    interface GetS getS; 
+    interface FIFOF fifof; 
         method Action deq() if (r[1] matches tagged Valid .v &&& !written);
             r[1] <= tagged Invalid; 
         endmethod 
@@ -29,13 +28,19 @@ module mkReconfigurationFIFO(ReconfigurationFIFO#(t)) provisos (Bits#(t, a__), F
         method t first() if (r[1] matches tagged Valid .v &&& !written);
             return v;
         endmethod 
-    endinterface
+        
+        method Bool notEmpty() if (r[1] matches tagged Valid .v &&& !written);
+            return True;
+        endmethod 
 
-    interface Put put;
-        method Action put(t m) if (r[2] matches tagged Invalid &&& !written);
+        method Bool notFull() if (r[2] matches tagged Valid .v &&& !written);
+            return True;
+        endmethod 
+
+        method Action enq(t m) if (r[2] matches tagged Invalid &&& !written);
             r[2] <= tagged Valid m;
         endmethod 
-    endinterface 
+    endinterface
 
     method ActionValue#(Maybe#(t)) get_reconfigure(Maybe#(t) a);
         written.send();
@@ -45,7 +50,7 @@ module mkReconfigurationFIFO(ReconfigurationFIFO#(t)) provisos (Bits#(t, a__), F
 endmodule
 
 module mkEmpty (Empty);
-    let fifo <- mkReconfigurationFIFO();
+    ReconfigurationFIFO#(ChannelMessage) fifo <- mkReconfigurationFIFO();
 
     ChannelMessage t = unpack(0);
 
@@ -56,7 +61,7 @@ module mkEmpty (Empty);
     endrule 
 
     rule enq;
-        fifo.put.put(t);
+        fifo.fifof.enq(t);
         $display("Send at %d", cc);
     endrule 
 
@@ -66,7 +71,7 @@ module mkEmpty (Empty);
     // endrule 
 // 
     rule do_deq;
-        fifo.getS.deq();
+        fifo.fifof.deq();
         $display("Deq at %d", cc);
     endrule 
 endmodule 
