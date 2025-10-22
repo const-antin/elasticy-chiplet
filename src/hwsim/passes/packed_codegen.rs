@@ -433,8 +433,9 @@ pub fn collect_compute_cfg_for_group(
         let id = n.get_id();
 
         if let Some(u) = n.as_any().downcast_ref::<nodes::Map>() {
+            if map_is_matmul(u) { continue; }
             let opc = opcode_tok(&u.func.operations[0].0).to_string();
-            if u.func.n_inputs == 1 {
+            if u.func.n_inputs == 1 {   
                 let ii = *ch_k.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let oo = *ch_k.get(&u.get_outputs()[0]).expect("port missing") as i32;
                 m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo });
@@ -753,6 +754,14 @@ pub fn assign_edge_ports(
     ch_k
 }
 
+fn op_is_matmul(op: &crate::hwsim::graph::function::Operation) -> bool {
+    matches!(op, crate::hwsim::graph::function::Operation::Matmul(..) | crate::hwsim::graph::function::Operation::MatmulT(..))
+}
+
+fn map_is_matmul(m: &nodes::Map) -> bool {
+    !m.func.operations.is_empty() && op_is_matmul(&m.func.operations[0].0)
+}
+
 pub fn collect_mmu_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
     ch_k: &HashMap<ChannelID,u32>, _sid: usize,
@@ -775,7 +784,7 @@ pub fn collect_mmu_cfg_for_group(
 
         // Map wrapping a Matmul / MatmulT op
         if let Some(map) = n.as_any().downcast_ref::<nodes::Map>() {
-            if map.func.n_inputs == 2 && !map.func.operations.is_empty() {
+            if map_is_matmul(map) && map.func.n_inputs == 2 && !map.func.operations.is_empty() {
                 let lhs = *ch_k.get(&map.get_inputs()[0]).expect("port missing") as i32;
                 let rhs = *ch_k.get(&map.get_inputs()[1]).expect("port missing") as i32;
                 let out = *ch_k.get(&map.get_outputs()[0]).expect("port missing") as i32;
@@ -1005,23 +1014,20 @@ impl ConvertPackedToDynamicBluespecPass {
 
     // --------- node classifiers for per-type slots ---------
     fn is_meta(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::RepeatStatic>().is_some() || n.as_any().downcast_ref::<nodes::Broadcast>().is_some() || n.as_any().downcast_ref::<nodes::Flatten>().is_some() || n.as_any().downcast_ref::<nodes::Partition>().is_some() || n.as_any().downcast_ref::<nodes::Promote>().is_some() || n.as_any().downcast_ref::<nodes::Reassemble>().is_some() || n.as_any().downcast_ref::<nodes::TiledReshape>().is_some() || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some() || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some() }
-    fn is_compute(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Map>().is_some() || n.as_any().downcast_ref::<nodes::Accum>().is_some() || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some() }
+    fn is_compute(n:&Box<dyn Node>)->bool{
+        if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() {
+            // Map wrapping matmul is NOT compute
+            return !map_is_matmul(m);
+        }
+        n.as_any().downcast_ref::<nodes::Accum>().is_some()
+            || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some()
+    }
     fn is_io(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::AddressReader>().is_some() || n.as_any().downcast_ref::<nodes::AddressWriter>().is_some() || n.as_any().downcast_ref::<nodes::DynOffChipLoad>().is_some() || n.as_any().downcast_ref::<nodes::SelectGen>().is_some() }
     fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() }
     fn is_matmul(n:&Box<dyn Node>)->bool{
-        // direct Matmul node
-        if n.as_any().downcast_ref::<nodes::MatmulT>().is_some() {
-            return true;
-        }
-        // Map that wraps a Matmul/MatmulT operation
+        if n.as_any().downcast_ref::<nodes::MatmulT>().is_some() { return true; }
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() {
-            if !m.func.operations.is_empty() {
-                use crate::hwsim::graph::function::Operation::*;
-                match &m.func.operations[0].0 {
-                    Matmul(..) | MatmulT(..) => return true,
-                    _ => {}
-                }
-            }
+            return map_is_matmul(m);
         }
         false
     }
