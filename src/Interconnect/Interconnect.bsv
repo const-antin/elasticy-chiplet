@@ -176,7 +176,7 @@ endmodule
 
 
 interface OutputUnitIfc;
-    method Action put_next(DataFlit data);
+    interface FIFOF#(DataFlit) put;
     method ActionValue#(CreditFlit) get_credit();
     interface Get#(ChannelMessage) get;
 endinterface
@@ -186,15 +186,31 @@ module mkOutputUnit#(Integer x, Integer y) (OutputUnitIfc);
     Reg#(UInt#(64)) counter <- mkReg(0);
     FIFOF#(ChannelMessage) data_out <- mkPipelineFIFOF();
 
-    method Action put_next(DataFlit data);
-        data_out.enq(data.data);
-        credit_fifo.enq(CreditFlit {
-            src_x: fromInteger(x),
-            src_y: fromInteger(y),
-            x: data.src_x,
-            y: data.src_y
-        });
-    endmethod
+    interface FIFOF put; 
+        method Action enq(DataFlit data);
+            data_out.enq(data.data);
+            credit_fifo.enq(CreditFlit {
+                src_x: fromInteger(x),
+                src_y: fromInteger(y),
+                x: data.src_x,
+                y: data.src_y
+            });
+        endmethod
+
+        method Bool notFull();
+            return data_out.notFull && credit_fifo.notFull;
+        endmethod
+
+        method DataFlit first();
+            $display("Not implemented");
+            $finish(-1);
+        endmethod
+
+        method Action deq();
+            $display("Not implemented");
+            $finish(-1);
+        endmethod
+    endinterface 
 
     method ActionValue#(CreditFlit) get_credit();
         let x = credit_fifo.first;

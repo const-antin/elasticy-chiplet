@@ -79,7 +79,7 @@ endinterface
 
 module mkReconfigurableTileUnit#(
     Vector#(NUM_PORTS, InputAdapter_IFC) inputs,
-    Vector#(NUM_PORTS, Put#(ChannelMessage)) outputs
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs
 ) (ReconfigurableTileUnit);
 
     // Idea: We need to change the inputadapter_ifc.
@@ -90,17 +90,16 @@ module mkReconfigurableTileUnit#(
     Vector#(NUM_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
     Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, outputs);
 
-    function GetS#(ChannelMessage) inputAdapterToGet(InputAdapter_IFC x) = x.getS();
-    function GetS#(ChannelMessage) reconfigurationFIFOToGetS(ReconfigurationFIFO#(ChannelMessage) x) = x.getS();
-    function Put#(ChannelMessage) reconfigurationFIFOToPut(ReconfigurationFIFO#(ChannelMessage) x) = x.put();
-    function Put#(ChannelMessage) outputUnitToPut(OutputUnit_IFC x) = x.put();
+    function FIFOF#(ChannelMessage) inputAdapterToFIFOF(InputAdapter_IFC x) = x.fifof;
+    function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
+    function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
 
-    let cu1 <- mkReconfigurableComputeUnit(map(inputAdapterToGet, inputs), map(reconfigurationFIFOToPut, internal_fifos[0]));
-    let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[0]), map(reconfigurationFIFOToPut, internal_fifos[1]));
-    let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[1]), map(reconfigurationFIFOToPut, internal_fifos[2]));
-    let cu4 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToGetS, internal_fifos[2]), map(reconfigurationFIFOToPut, internal_fifos[3]));
-    let mu5 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[3]), map(reconfigurationFIFOToPut, internal_fifos[4]));
-    let mu6 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToGetS, internal_fifos[4]), map(outputUnitToPut, output_units));
+    let cu1 <- mkReconfigurableComputeUnit(map(inputAdapterToFIFOF, inputs), map(reconfigurationFIFOToFIFOF, internal_fifos[0]));
+    let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]));
+    let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(reconfigurationFIFOToFIFOF, internal_fifos[2]));
+    let cu4 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[2]), map(reconfigurationFIFOToFIFOF, internal_fifos[3]));
+    let mu5 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[3]), map(reconfigurationFIFOToFIFOF, internal_fifos[4]));
+    let mu6 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[4]), map(outputUnitToFIFOF, output_units));
 
     function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
     function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
@@ -222,9 +221,9 @@ module mkEmpty (Empty);
     endfunction 
 
     let inputs <- genWithM(make_input);
-    let outputs <- replicateM(mkFIFO());
+    let outputs <- replicateM(mkFIFOF());
 
-    let tileunit <- mkReconfigurableTileUnit(inputs, map(toPut, outputs));
+    let tileunit <- mkReconfigurableTileUnit(inputs, outputs);
 
     let config_1 = createSnapshot(0, 2);
     let config_2 = createSnapshot(1, 1);

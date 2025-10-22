@@ -1013,7 +1013,7 @@ module mkReconfigurableMetaUnit#(
     let flatten <- mkFlatten(inputs, outputs);
     let partition <- mkPartition(inputs, outputs);
     let promote <- mkPromote(inputs, outputs);
-    let reassemble <- mkReassemble(inputs, outputs);
+    // let reassemble <- mkReassemble(inputs, outputs);
     let repeat_static <- mkRepeatStatic(inputs, outputs);
     let tiledreshape <- mkTiledReshape(inputs, outputs);
     let tiledretilestreamify <- mkTiledRetileStreamify(inputs, outputs);
@@ -1035,7 +1035,7 @@ module mkReconfigurableMetaUnit#(
         let flatten_old <- flatten.allocate(new_config);
         let partition_old <- partition.allocate(new_config);
         let promote_old <- promote.allocate(new_config);
-        let reassemble_old <- reassemble.allocate(new_config);
+        // let reassemble_old <- reassemble.allocate(new_config);
         let repeat_static_old <- repeat_static.allocate(new_config);
         let tiledreshape_old <- tiledreshape.allocate(new_config);
         let tiledretilestreamify_old <- tiledretilestreamify.allocate(new_config);
@@ -1053,8 +1053,8 @@ module mkReconfigurableMetaUnit#(
             c_to_store = partition_old;
         end else if (promote_old matches tagged Valid .c) begin 
             c_to_store = promote_old;
-        end else if (reassemble_old matches tagged Valid .c) begin 
-            c_to_store = reassemble_old;
+        // end else if (reassemble_old matches tagged Valid .c) begin 
+        //     c_to_store = reassemble_old;
         end else if (repeat_static_old matches tagged Valid .c) begin 
             c_to_store = repeat_static_old;
         end else if (tiledreshape_old matches tagged Valid .c) begin 

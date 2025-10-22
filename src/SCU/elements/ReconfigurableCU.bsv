@@ -516,7 +516,7 @@ module mkReconfigurableComputeUnit#(
     endrule 
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) configure(ReconfigurableComputeUnitSnapshot new_config);
-        any <= False;
+        Bool new_any = False;
 
         Vector#(4, Maybe#(ReconfigurableComputeUnitState)) c_old;
         c_old[0] <- accum.allocate(new_config);
@@ -526,7 +526,7 @@ module mkReconfigurableComputeUnit#(
 
         let sid = 0;
         if (tpl_1(new_config) matches tagged Valid .v) begin 
-            any <= True;
+            new_any = True;
             $display("The StreamID is ", fshow(v));
             sid = getStreamID(tpl_1(new_config).Valid);
         end else begin 
@@ -542,6 +542,7 @@ module mkReconfigurableComputeUnit#(
             end 
         end
 
+        any <= new_any;
         return c_to_store;
     endmethod
 endmodule 
