@@ -18,16 +18,16 @@ typedef struct {
     // CTag       tag;        // few bits
 } CPortMsg deriving (Bits, Eq);
 
-typedef 640 CmsgBitsWidth;// TODO: Change this to be dynamically sized
-
+typedef 384 CmsgBitsWidth;// TODO: Change this to be dynamically sized = 32 + 32 + 32 + 8 + 24 + TileBits
+// Seems to be some sort of error with using SizeOf#(Tile) directly here but its an error in BlueSpecs compiler
 typedef Bit#(CmsgBitsWidth) CMsgBits; 
 
 // --------- pack/unpack ----------
 function CPortMsg ch2c(ChannelMessage m);
-  case (m) matches
+  case (m.body) matches
     tagged Tag_Data .pair: begin
       let d  = tpl_1(pair);
-      let st = tpl_2(pair);
+      Int#(32) st = unpack(pack(tpl_2(pair)));
       case (d) matches
         tagged Tag_Tile   .t: return CPortMsg {
           tag:      zeroExtend(pack(C_DATA)), st:st,
@@ -48,7 +48,7 @@ function CPortMsg ch2c(ChannelMessage m);
     tagged Tag_Instruction .*: return CPortMsg {
       tag:zeroExtend(pack(C_END)), st:0, id:0, dealloc:0, pad:0, tile:0
     };
-    tagged Tag_EndToken   .*: begin
+    tagged Tag_EndToken: begin
         return CPortMsg {
             tag:zeroExtend(pack(C_END)), st:0, id:0, dealloc:0, pad:0, tile:0
         };
@@ -61,7 +61,7 @@ function ChannelMessage c2ch(CMsgBits bits);
     Int#(32) st_bits = unpack(bits[63:32]); // word[1]: st (as signed int)  
     Bit#(32) id_bits = bits[95:64];       // word[2]: id
     Bit#(8) dealloc_bits = bits[103:96];  // word[3] low byte: dealloc
-    Bit#(512) tile_bits = bits[639:128];  // words[4-19]: tile
+    Bit#(256) tile_bits = bits[383:128];  // words[4-19]: tile
     
     // Convert tag to CTag enum
     Bit#(2) tag_truncated = truncate(tag_bits);
@@ -73,17 +73,17 @@ function ChannelMessage c2ch(CMsgBits bits);
     case (t)
         C_DATA: begin
             Tile tile_unpacked = unpack(tile_bits);
-            StopToken st = st_bits; // st_bits is already Int#(32) which matches StopToken
-            return tagged Tag_Data tuple2(tagged Tag_Tile tile_unpacked, st);
+            StopToken st = unpack(pack(st_bits)); // st_bits is already Int#(32) which matches StopToken
+            return ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile tile_unpacked, st)};
         end
         C_TOKEN: begin
             Bit#(32) id_truncated = truncate(id_bits);
             Bool deallocate = (dealloc_bits != 0);
-            StopToken st = st_bits;
-            return tagged Tag_Data tuple2(tagged Tag_Ref tuple2(id_truncated, deallocate), st);
+            StopToken st = unpack(pack(st_bits));
+            return ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Ref tuple2(id_truncated, deallocate), st)};
         end
         C_END: begin
-            return tagged Tag_EndToken (?);
+            return ChannelMessage {body: tagged Tag_EndToken};
         end
     endcase
 endfunction
@@ -92,7 +92,7 @@ endfunction
 import "BDPI" function int      c_grid_create       (int w, int h);
 import "BDPI" function Action   c_grid_tick_compute ();
 import "BDPI" function Action   c_grid_tick_commit  ();
-import "BDPI" function Action   c_grid_put_bits(Bit#(32) x, Bit#(32) y, Bit#(32) port, Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Tile tile);
+import "BDPI" function Action   c_grid_put_bits(Bit#(32) x, Bit#(32) y, Bit#(32) port, Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Bit#(256) tile);
 import "BDPI" function Bool     c_grid_can_get      (int x,int y,int port);
 import "BDPI" function Bool     c_grid_can_put      (int x,int y,int port);
 import "BDPI" function Bit#(CmsgBitsWidth) c_grid_get_bits (int x,int y,int port);
@@ -105,9 +105,9 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     method Action put(Int#(32) i, ChannelMessage m);
         let pm = ch2c(m);
         if (i == 0) begin
-            c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+            c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, unpack(pack(pm.st)), pm.id, pm.dealloc, pm.tile);
         end else begin
-            c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+            c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, unpack(pack(pm.st)), pm.id, pm.dealloc, pm.tile);
         end
     endmethod
     method ActionValue#(ChannelMessage) get(Int#(32) i);
@@ -122,13 +122,13 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
   endinterface
 
   method Action put_data(ChannelMessage m) if (c_grid_can_put(fromInteger(x), fromInteger(y), 0));
-    case (m) matches
+    case (m.body) matches
       tagged Tag_Data .pair: begin
         let d  = tpl_1(pair);
         let st = tpl_2(pair);
         $display("PMU %0d,%0d put data with stop token %d", x, y, st);
       end
-      tagged Tag_EndToken .pair: begin
+      tagged Tag_EndToken: begin
         $display("PMU %0d,%0d put end token", x, y);
       end
       default: begin
@@ -136,7 +136,7 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
       end
     endcase
     let pm = ch2c(m);
-    c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+    c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, unpack(pack(pm.st)), pm.id, pm.dealloc, pm.tile);
   endmethod
   method ActionValue#(ChannelMessage) get_token() if (c_grid_can_get(fromInteger(x), fromInteger(y), 0));
     CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 0);
@@ -152,7 +152,7 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     let result = c2ch(bits);
     
     // Debug: Show what we extracted
-    case (result) matches
+    case (result.body) matches
         tagged Tag_Data .pair: begin
             let d = tpl_1(pair);
             let st = tpl_2(pair);
@@ -169,7 +169,7 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
                 end
             endcase
         end
-        tagged Tag_EndToken .*: begin
+        tagged Tag_EndToken: begin
             $display("SUCCESS: Extracted END token");
         end
         default: begin
@@ -200,7 +200,7 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     //   end
     // endcase
     let pm = ch2c(m);
-    c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, pm.st, pm.id, pm.dealloc, pm.tile);
+    c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, unpack(pack(pm.st)), pm.id, pm.dealloc, pm.tile);
   endmethod
   method ActionValue#(ChannelMessage) get_data() if (c_grid_can_get(fromInteger(x), fromInteger(y), 1));
     CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 1);

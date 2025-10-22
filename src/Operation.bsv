@@ -12,6 +12,11 @@ import Parameters::*;
 import GetPut::*;
 import ReconfigurableCU::*;
 
+interface Operation_IFC;
+    method Action put(Int#(32) input_port, ChannelMessage msg);
+    method ActionValue#(ChannelMessage) get(Int#(32) output_port);
+endinterface
+
 function Action print_debug(UInt#(64) cycle_count, String module_name, UInt#(32) id);
     return action 
         if (valueOf(PRINT_DEBUG_OPERATION) == 1) begin 

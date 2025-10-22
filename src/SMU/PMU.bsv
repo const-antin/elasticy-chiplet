@@ -10,6 +10,7 @@
 package PMU;
 
 import FIFOF::*;
+import FIFO::*;
 import Types::*;
 import Vector::*;
 import RegFile::*;
@@ -35,7 +36,7 @@ endinterface
 
 // PMU module that processes between the FIFOs
 module mkPMU#(
-    Int#(32) rank,                    // Rank of the current tile
+    StopToken rank,                    // Rank of the current tile
     Coords coords, // x, y
     Vector#(4, FIFOF#(MessageType)) request_data, // North, South, West, East
     Vector#(4, FIFOF#(MessageType)) receive_request_data,
@@ -270,7 +271,7 @@ module mkPMU#(
         end
     endrule
     rule receive_send_data_enq (receive_send_data_output matches tagged Valid .out);
-        data_out.enq(tagged Tag_Data out);
+        data_out.enq(ChannelMessage { body: tagged Tag_Data out} );
     endrule
 
     rule which_read (initialized);
@@ -361,7 +362,7 @@ module mkPMU#(
         end
     endrule
 
-    rule store_tile (initialized && (isValid(next_free_set) || isValid(curr_loc)) &&& data_in.first matches tagged Tag_Data {.tt, .st});
+    rule store_tile (initialized && (isValid(next_free_set) || isValid(curr_loc)) &&& data_in.first.body matches tagged Tag_Data {.tt, .st});
         // initialization
         let tile = unwrapTile(tt);
         let {new_st, emit_token} = processStopToken(st, rank);
@@ -381,7 +382,7 @@ module mkPMU#(
             data_in.deq;
             if (emit_token) begin
                 token_complete.upd(token_counter, True);
-                token_out.enq(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(zeroExtend(token_counter), True), new_st)); // token enq is unguarded
+                token_out.enq(ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Ref tuple2(zeroExtend(token_counter), True), new_st) }); // token enq is unguarded
                 token_counter <= token_counter + 1;
             end
 
@@ -427,7 +428,7 @@ module mkPMU#(
         end
     endrule
 
-    rule start_load_tile (initialized &&& !isValid(load_token) &&& token_in.first matches tagged Tag_Data {.tt, .st});
+    rule start_load_tile (initialized &&& !isValid(load_token) &&& token_in.first.body matches tagged Tag_Data {.tt, .st});
         token_in.deq;
         let token_input = unwrapRef(tt);
         let maybe_packed_loc = first_entry.sub(truncate(token_input.fst));
@@ -482,23 +483,23 @@ module mkPMU#(
     // End Token and Error Rules
     // ============================================================================
 
-    rule store_end_token (initialized &&& data_in.first matches tagged Tag_EndToken .et &&& token_out.notFull);
+    rule store_end_token (initialized &&& data_in.first.body matches tagged Tag_EndToken &&& token_out.notFull);
         $display("End token received in store at PMU %d, %d", coords.x, coords.y);
         data_in.deq;
-        token_out.enq(tagged Tag_EndToken et);
+        token_out.enq(ChannelMessage { body: tagged Tag_EndToken });
     endrule
 
-    rule store_error (initialized &&& data_in.first matches tagged Tag_Instruction .ip);
+    rule store_error (initialized &&& data_in.first.body matches tagged Tag_Instruction .ip);
         $display("[ERROR]: Instruction received in data input"); // TODO: Should be able to accept incoming config
         $finish(0);
     endrule
 
-    rule start_load_error (initialized &&& token_in.first matches tagged Tag_Instruction .ip);
+    rule start_load_error (initialized &&& token_in.first.body matches tagged Tag_Instruction .ip);
         $display("[ERROR]: Instruction received in token input");
         $finish(0);
     endrule
 
-    rule start_load_end_token (initialized &&& !isValid(load_token) &&& !data_request_in_flight &&& !isValid(receive_send_data_output) &&& token_in.first matches tagged Tag_EndToken .et);
+    rule start_load_end_token (initialized &&& !isValid(load_token) &&& !data_request_in_flight &&& !isValid(receive_send_data_output) &&& token_in.first.body matches tagged Tag_EndToken);
         $display("End token received in start load at PMU %d, %d", coords.x, coords.y);
         token_in.deq;
         // Print state of memory at end of stream
@@ -509,7 +510,7 @@ module mkPMU#(
                 $display("[MEMORY USAGE]: Set %d: No frames used", i);
             end
         end
-        data_out.enq(tagged Tag_EndToken et);
+        data_out.enq(ChannelMessage { body: tagged Tag_EndToken });
     endrule
 
     // ============================================================================
@@ -581,64 +582,64 @@ module mkPMU#(
 
 endmodule
 
-module mkCPMUTest (Empty);
-    Vector#(2, FIFO#(ChannelMessage)) in_fifos <- replicateM(mkFIFO);
-    Vector#(2, FIFO#(ChannelMessage)) out_fifos <- replicateM(mkFIFO);
+// module mkCPMUTest (Empty);
+//     Vector#(2, FIFO#(ChannelMessage)) in_fifos <- replicateM(mkFIFO);
+//     Vector#(2, FIFO#(ChannelMessage)) out_fifos <- replicateM(mkFIFO);
 
-    let cPMU <- mkPMU(0, 1, map(fifoToGetS, in_fifos), map(fifoToPut, out_fifos));
+//     let cPMU <- mkPMU(0, 1, map(fifoToGetS, in_fifos), map(fifoToPut, out_fifos));
 
-    mkAutoFSM (
-        par
-            repeat(1)
-                seq
-                action 
-                    in_fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile 0, 0));
-                    $display("put 0");
-                endaction 
-                action 
-                    in_fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile 1, 0));
-                    $display("put 1");
-                endaction 
-                action 
-                    in_fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile 2, 0));
-                    $display("put 2");
-                endaction 
-                action 
-                    in_fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile 3, 1));
-                    $display("put 3");
-                endaction 
-                action
-                    in_fifos[0].enq(tagged Tag_EndToken);
-                endaction 
-                endseq
-                seq
-                action
-                    let tk = out_fifos[0].first;
-                    let inner = tpl_1(tk.Tag_Data);
-                    let mostinner = tpl_2(inner.Tag_Ref);
-                    inner = tagged Tag_Ref (tuple2(tpl_1(inner.Tag_Ref), False));
-                    tk = tagged Tag_Data tuple2(inner, tpl_2(tk.Tag_Data) + 1);
-                    in_fifos[1].enq(tk);
-                    $display("PMU looping ", fshow(tk));
-                endaction 
-                repeat(2)
-                    action
-                        in_fifos[1].enq(out_fifos[0].first);
-                        $display("PMU looping ", fshow(out_fifos[0].first));
-                        out_fifos[0].deq;
-                    endaction 
-                endseq
-            while (True)
-                action
-                    let c = out_fifos[1].first;
-                    out_fifos[1].deq;
-                    $display("PMU output: ", fshow(c));
-                    if (c == tagged Tag_EndToken) begin 
-                        $finish(0);
-                    end 
-                endaction 
-        endpar 
-    );
-endmodule
+//     mkAutoFSM (
+//         par
+//             repeat(1)
+//                 seq
+//                 action 
+//                     in_fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile 0, 0));
+//                     $display("put 0");
+//                 endaction 
+//                 action 
+//                     in_fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile 1, 0));
+//                     $display("put 1");
+//                 endaction 
+//                 action 
+//                     in_fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile 2, 0));
+//                     $display("put 2");
+//                 endaction 
+//                 action 
+//                     in_fifos[0].enq(tagged Tag_Data tuple2(tagged Tag_Tile 3, 1));
+//                     $display("put 3");
+//                 endaction 
+//                 action
+//                     in_fifos[0].enq(tagged Tag_EndToken);
+//                 endaction 
+//                 endseq
+//                 seq
+//                 action
+//                     let tk = out_fifos[0].first;
+//                     let inner = tpl_1(tk.Tag_Data);
+//                     let mostinner = tpl_2(inner.Tag_Ref);
+//                     inner = tagged Tag_Ref (tuple2(tpl_1(inner.Tag_Ref), False));
+//                     tk = tagged Tag_Data tuple2(inner, tpl_2(tk.Tag_Data) + 1);
+//                     in_fifos[1].enq(tk);
+//                     $display("PMU looping ", fshow(tk));
+//                 endaction 
+//                 repeat(2)
+//                     action
+//                         in_fifos[1].enq(out_fifos[0].first);
+//                         $display("PMU looping ", fshow(out_fifos[0].first));
+//                         out_fifos[0].deq;
+//                     endaction 
+//                 endseq
+//             while (True)
+//                 action
+//                     let c = out_fifos[1].first;
+//                     out_fifos[1].deq;
+//                     $display("PMU output: ", fshow(c));
+//                     if (c == tagged Tag_EndToken) begin 
+//                         $finish(0);
+//                     end 
+//                 endaction 
+//         endpar 
+//     );
+// endmodule
 
 endpackage

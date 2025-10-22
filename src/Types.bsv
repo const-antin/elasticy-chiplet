@@ -4,7 +4,7 @@ import Parameters::*;
 import Vector::*;
 
 typedef UInt#(32) StopToken;
-typedef Int#(2) Scalar;
+typedef Int#(16) Scalar;
 
 typedef 4 TILE_SIZE;
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
@@ -28,17 +28,16 @@ typedef TMul#(TILE_ELEMS, SCALAR_W) TILE_W;
 // Packed (StopToken, Tile) total width
 typedef TAdd#(STOPTOKEN_W, TILE_W) ENTRY_W;
 
-typedef TMul#(TMul#(TILE_SIZE, TILE_SIZE), 2) TileBits;
-import "BDPI" function Bit#(TileBits) matmul_t_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
-import "BDPI" function Bit#(TileBits) add_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
-import "BDPI" function Bit#(TileBits) sub_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
-import "BDPI" function Bit#(TileBits) mul_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
-import "BDPI" function Bit#(TileBits) div_tile_c(Bit#(TileBits) a, Bit#(TileBits) b, Int#(32) tile_size);
-import "BDPI" function Bit#(TileBits) silu_tile_c(Bit#(TileBits) a, Int#(32) tile_size);
+// import "BDPI" function Tile matmul_t_tile_c(Tile a, Tile b, Int#(32) tile_size);
+// import "BDPI" function Tile add_tile_c(Tile a, Tile b, Int#(32) tile_size);
+// import "BDPI" function Tile sub_tile_c(Tile a, Tile b, Int#(32) tile_size);
+// import "BDPI" function Tile mul_tile_c(Tile a, Tile b, Int#(32) tile_size);
+// import "BDPI" function Tile div_tile_c(Tile a, Tile b, Int#(32) tile_size);
+// import "BDPI" function Tile silu_tile_c(Tile a, Int#(32) tile_size);
 
 function Tile matmul_t_tile(Tile a, Tile b);
-    Bit#(TileBits) a_packed = pack(a);
-    Bit#(TileBits) b_packed = pack(b);
+    Tile a_packed = pack(a);
+    Tile b_packed = pack(b);
 
     // let v = matmul_t_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
@@ -46,8 +45,8 @@ function Tile matmul_t_tile(Tile a, Tile b);
 endfunction
 
 function Tile add_tile(Tile a, Tile b);
-    Bit#(TileBits) a_packed = pack(a);
-    Bit#(TileBits) b_packed = pack(b);
+    Tile a_packed = pack(a);
+    Tile b_packed = pack(b);
 
     // let v = add_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
@@ -55,8 +54,8 @@ function Tile add_tile(Tile a, Tile b);
 endfunction
 
 function Tile sub_tile(Tile a, Tile b);
-    Bit#(TileBits) a_packed = pack(a);
-    Bit#(TileBits) b_packed = pack(b);
+    Tile a_packed = pack(a);
+    Tile b_packed = pack(b);
 
     // let v = sub_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
@@ -64,8 +63,8 @@ function Tile sub_tile(Tile a, Tile b);
 endfunction
 
 function Tile mul_tile(Tile a, Tile b);
-    Bit#(TileBits) a_packed = pack(a);
-    Bit#(TileBits) b_packed = pack(b);
+    Tile a_packed = pack(a);
+    Tile b_packed = pack(b);
 
     // let v = mul_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
@@ -73,8 +72,8 @@ function Tile mul_tile(Tile a, Tile b);
 endfunction
 
 function Tile div_tile(Tile a, Tile b);
-    Bit#(TileBits) a_packed = pack(a);
-    Bit#(TileBits) b_packed = pack(b);
+    Tile a_packed = pack(a);
+    Tile b_packed = pack(b);
 
     // let v = div_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
 
@@ -82,7 +81,7 @@ function Tile div_tile(Tile a, Tile b);
 endfunction
 
 function Tile silu_tile(Tile a);
-    Bit#(TileBits) a_packed = pack(a);
+    Tile a_packed = pack(a);
     // let v = silu_tile_c(a_packed, fromInteger(valueOf(TILE_SIZE)));
     return a;
 endfunction
