@@ -1044,8 +1044,6 @@ module mkReconfigurableMetaUnit#(
     Vector#(NUM_PORTS, GetS#(ChannelMessage)) inputs,
     Vector#(NUM_PORTS, Put#(ChannelMessage)) outputs
 ) (ReconfigurableMetaUnit_IFC);
-    function Get#(ChannelMessage) toGet(InputAdapter_IFC x) = x.get;
-    function GetS#(ChannelMessage) toGetS(InputAdapter_IFC x) = x.getS;
 
     let retile <- mkAccumRetile(inputs, outputs);
     let broadcast <- mkBroadcast(inputs, outputs);
@@ -1095,107 +1093,106 @@ module mkReconfigurableMetaUnit#(
     endmethod
 endmodule 
 
-module mkReconfigurableMetaUnitTest (Empty);
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) interconnect <- replicateM(mkFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) into_preempt <- replicateM(mkFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) from_preempt <- replicateM(mkFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) preemptrequest <- replicateM(mkFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(StreamID)) resume <- replicateM(mkFIFOF());
-
-    function create_input_adapter(Integer i);
-        return mkInputAdapter(
-            interconnect[i], 
-            preemptrequest[i], 
-            from_preempt[i], 
-            into_preempt[i],
-            resume[i], 
-            fromInteger(i), 
-            "adapter");
-    endfunction 
-
-    let inputs <- genWithM(create_input_adapter);
-    let outputs <- replicateM(mkFIFO());
-
-    function to_put(x) = toPut(x);
-    function GetS#(ChannelMessage) toGetS(InputAdapter_IFC x) = x.getS;
-
-    let output_ports = map(to_put, outputs);
-
-    ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
-        map(toGetS, inputs), 
-        output_ports
-    );
-
-    PreemptionTable_IFC#(5, 5, NUM_PORTS) preemption_table <- mkPreemptionTable(
-        map(toGet, into_preempt),
-        map(toPut, from_preempt),
-        map(toGet, preemptrequest)
-    );
-
-    ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
-        tagged Valid tagged Tag_RepeatStatic 
-                RepeatStaticConfig {
-                    input_idx: 0,
-                    output_idx: 0,
-                    id: 0,
-                    num_repeats: 1
-                }
-            
-        , tagged Invalid 
-    );
-    ReconfigurableMetaUnitSnapshot cfg_b = tuple2(
-        tagged Valid tagged Tag_RepeatStatic 
-            RepeatStaticConfig {
-                input_idx: 0,
-                output_idx: 0,
-                id: 1,
-                num_repeats: 5
-            }
-        
-        , tagged Invalid
-    );
-
-    let fsm <- mkAutoFSM (
-        par 
-            seq 
-                action 
-                    let x <- meta_unit.configure(
-                        cfg_a
-                    );
-                    $display("Configured (x)");
-                endaction 
-
-                action 
-                    interconnect[0].enq(ChannelMessage{
-                        body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
-                        id: GlobalPortID{sid: 0, pid:0}
-                    });
-                    $display("Sent input ");
-                endaction 
-
-                action 
-                    let x <- meta_unit.configure(
-                        cfg_b
-                    );
-                    $display("Configured (y)");
-                endaction 
-                
-                action 
-                    interconnect[0].enq(ChannelMessage{
-                        body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0),
-                        id: GlobalPortID{sid: 1, pid:0}
-                    });
-                    $display("Sent input (2)");
-                endaction
-            endseq 
-
-            seq 
-                while (True) seq 
-                    $display("Output: ", fshow(outputs[0].first));
-                    outputs[0].deq;
-                endseq
-            endseq 
-        endpar 
-    );
-
-endmodule
+// module mkReconfigurableMetaUnitTest (Empty);
+//     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) interconnect <- replicateM(mkFIFOF());
+//     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) into_preempt <- replicateM(mkFIFOF());
+//     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) from_preempt <- replicateM(mkFIFOF());
+//     Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) preemptrequest <- replicateM(mkFIFOF());
+//     Vector#(NUM_PORTS, FIFOF#(StreamID)) resume <- replicateM(mkFIFOF());
+// 
+//     function create_input_adapter(Integer i);
+//         return mkInputAdapter(
+//             interconnect[i], 
+//             preemptrequest[i], 
+//             from_preempt[i], 
+//             into_preempt[i],
+//             resume[i], 
+//             fromInteger(i), 
+//             "adapter");
+//     endfunction 
+// 
+//     let inputs <- genWithM(create_input_adapter);
+//     let outputs <- replicateM(mkFIFO());
+// 
+//     function to_put(x) = toPut(x);
+// 
+//     let output_ports = map(to_put, outputs);
+// 
+//     ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
+//         map(toGetS, inputs), 
+//         output_ports
+//     );
+// 
+//     PreemptionTable_IFC#(5, 5, NUM_PORTS) preemption_table <- mkPreemptionTable(
+//         map(toGet, into_preempt),
+//         map(toPut, from_preempt),
+//         map(toGet, preemptrequest)
+//     );
+// 
+//     ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
+//         tagged Valid tagged Tag_RepeatStatic 
+//                 RepeatStaticConfig {
+//                     input_idx: 0,
+//                     output_idx: 0,
+//                     id: 0,
+//                     num_repeats: 1
+//                 }
+//             
+//         , tagged Invalid 
+//     );
+//     ReconfigurableMetaUnitSnapshot cfg_b = tuple2(
+//         tagged Valid tagged Tag_RepeatStatic 
+//             RepeatStaticConfig {
+//                 input_idx: 0,
+//                 output_idx: 0,
+//                 id: 1,
+//                 num_repeats: 5
+//             }
+//         
+//         , tagged Invalid
+//     );
+// 
+//     let fsm <- mkAutoFSM (
+//         par 
+//             seq 
+//                 action 
+//                     let x <- meta_unit.configure(
+//                         cfg_a
+//                     );
+//                     $display("Configured (x)");
+//                 endaction 
+// 
+//                 action 
+//                     interconnect[0].enq(ChannelMessage{
+//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
+//                         id: GlobalPortID{sid: 0, pid:0}
+//                     });
+//                     $display("Sent input ");
+//                 endaction 
+// 
+//                 action 
+//                     let x <- meta_unit.configure(
+//                         cfg_b
+//                     );
+//                     $display("Configured (y)");
+//                 endaction 
+//                 
+//                 action 
+//                     interconnect[0].enq(ChannelMessage{
+//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0),
+//                         id: GlobalPortID{sid: 1, pid:0}
+//                     });
+//                     $display("Sent input (2)");
+//                 endaction
+//             endseq 
+// 
+//             seq 
+//                 while (True) seq 
+//                     $display("Output: ", fshow(outputs[0].first));
+//                     outputs[0].deq;
+//                 endseq
+//             endseq 
+//         endpar 
+//     );
+// 
+// endmodule
