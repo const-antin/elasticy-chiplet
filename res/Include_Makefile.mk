@@ -83,7 +83,8 @@ BSC_LINK_FLAGS_DEBUG = -keep-fires -Xc "-lm" -show-stats -Xl "-fuse-ld=lld"
 BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_FAST)
 BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FAST)
 
-BSC_PATHS = -p src:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
+# BSC_PATHS = -p src:src/SCU/Groups:src/SCU/elements:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
+BSC_PATHS = -p $(shell find src -type d | tr '\n' ':')$(RESOURCES_DIR):+
 V_SIM ?= iverilog
 
 # ================================================================

@@ -12,14 +12,11 @@ import Parameters::*;
 import GetPut::*;
 import ReconfigurableCU::*;
 
-<<<<<<< HEAD
-=======
 interface Operation_IFC;
     method Action put(Int#(32) input_port, ChannelMessage msg);
     method ActionValue#(ChannelMessage) get(Int#(32) output_port);
 endinterface
 
->>>>>>> feature/preemption
 function Action print_debug(UInt#(64) cycle_count, String module_name, UInt#(32) id);
     return action 
         if (valueOf(PRINT_DEBUG_OPERATION) == 1) begin 
@@ -28,8 +25,6 @@ function Action print_debug(UInt#(64) cycle_count, String module_name, UInt#(32)
     endaction;
 endfunction
 
-<<<<<<< HEAD
-=======
 function Bit#(m) resize(Bit#(n) x);
     // TMax#(m,n) is a type‐level max(m,n)
     Bit#(TMax#(m,n)) x_ext = zeroExtend(x);
@@ -37,7 +32,6 @@ function Bit#(m) resize(Bit#(n) x);
     return y;
 endfunction
 
->>>>>>> feature/preemption
 function Action enq(Put#(ChannelMessage) x, ChannelMessage d, String m, UInt#(32) id, UInt#(64) cc, UInt#(32) port_);
     return action if (valueOf(PRINT_ENQUEUE) == 1) begin
         if (d.body matches tagged Tag_Data .current) begin 

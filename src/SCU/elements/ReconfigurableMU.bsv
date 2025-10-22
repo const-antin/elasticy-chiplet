@@ -241,9 +241,8 @@ module mkAccumRetile#(
             let novel = tpl_1(current).Tag_Tile << (fromInteger(shift) * col_ptr);
             let newtile = acc | novel;
 
-<<<<<<< HEAD:src/SCU/elements/ReconfigurableMU.bsv
             if (col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || tpl_2(current) >= rank) begin
-                // The tile is full, we def' have to emit it.
+                // The tile is full, we def have to emit it.
                 if (tpl_2(current) < rank) begin
                     $display("Received new tile to accumulate, but tile already is bigger than hardware tile size!");
                     $finish(-1);
@@ -257,13 +256,6 @@ module mkAccumRetile#(
             end else begin
                 col_ptr <= col_ptr + 1;
                 acc <= newtile;
-=======
-        if (col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || tpl_2(current) >= rank) begin
-            // The tile is full, we def have to emit it.
-            if (tpl_2(current) < rank) begin
-                $display("Received new tile to accumulate, but tile already is bigger than hardware tile size!");
-                $finish(-1);
->>>>>>> feature/preemption:src/ReconfigurableMU.bsv
             end
         end else if (input_fifo.first.body matches tagged Tag_EndToken &&& allocated) begin 
             print_debug(cc, "mkAccumRetile", id);
