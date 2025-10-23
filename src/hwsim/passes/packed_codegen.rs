@@ -3,7 +3,7 @@
 //! It emits PackedConfigs.bsv with:
 //! - typedefs for templates
 //! - per-group config_N with real Meta + Compute union values
-//! - targets as Vector#(NUM_OUTPUTS, GlobalPortID)
+//! - targets as Vector#(NUM_PORTS, GlobalPortID)
 //! - mkPackedConfigsSmoke that touches all configs
 
 const MAX_PORTS: u32 = 4;
@@ -75,67 +75,9 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
         format!("let {n} <- {call}({inp}, {outp}{extra});", n=st.name, call=call, inp=inp, outp=outp, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
     }).collect::<Vec<_>>().join("\n  ");
 
-    // per-stage demux (edge_in -> stage_in or bypass) and select (stage_out or bypass -> edge_out)
-// Replace your per_stage_edges builder with this:
-let per_stage_edges = stages.iter().enumerate().map(|(s, _st)| {
-    // where to READ from for this stage
-    let in_get = if s == 0 {
-        "map(inGet, inputs)[i]".to_string()         // InputAdapter_IFC -> GetS
-    } else {
-        format!("map(qGet, pipe[{prev}])[i]", prev = s - 1) // pipe prev -> GetS
-    };
-    // where to WRITE to after select at this stage
-    let out_put = if s == nst - 1 {
-        "map(oPut, out_units)[i]".to_string()       // final: OutputUnit_IFC -> Put
-    } else {
-        format!("map(qPut, pipe[{idx}])[i]", idx = s) // intermediate: pipe s -> Put
-    };
-
-    // unique names
-    let demux_b = format!("dmux_{}_byp", s);
-    let demux_s = format!("dmux_{}_stg", s);
-    let sel_s   = format!("sel_{}_stg",  s);
-    let sel_b   = format!("sel_{}_byp",  s);
-
-    format!(r#"
-// ---- Stage {s}: demux & select (explicit bypass FIFO)
-for (Integer i = 0; i < valueOf(NUM_INPUTS); i = i + 1) begin
-  rule {demux_s} (use_stage[{s}]);
-    // peek input, put into stage FIFO, then consume the input
-    let x = {in_get}.first;
-    let _ <- map(qPut, stage_in[{s}])[i].put(x);
-    {in_get}.deq;
-  endrule
-
-  rule {demux_b} (!use_stage[{s}]);
-    let x = {in_get}.first;
-    let _ <- map(qPut, bypass_q[{s}])[i].put(x);
-    {in_get}.deq;
-  endrule
-
-  rule {sel_s} (use_stage[{s}]);
-    // read from stage_out[{s}] (GetS#), forward to next edge, then dequeue stage_out
-    let y = map(qGet, stage_out[{s}])[i].first;
-    let _ <- {out_put}.put(y);
-    map(qGet, stage_out[{s}])[i].deq;
-  endrule
-
-  rule {sel_b} (!use_stage[{s}]);
-    let y = map(qGet, bypass_q[{s}])[i].first;
-    let _ <- {out_put}.put(y);
-    map(qGet, bypass_q[{s}])[i].deq;
-  endrule
-end
-"#,
-        s = s,
-        in_get = in_get,
-        out_put = out_put,
-        demux_s = demux_s,
-        demux_b = demux_b,
-        sel_s   = sel_s,
-        sel_b   = sel_b
-    )
-}).collect::<Vec<_>>().join("\n");
+    let active_concat = stages.iter().map(|st| {
+        format!("{}.active", st.name)
+    }).collect::<Vec<_>>().join(" && ");
 
     // configure lines & use_stage bits
     let cfg_apply = stages.iter().map(|st|
@@ -161,47 +103,56 @@ interface {t}_IFC;
 endinterface
 
 module mk{t}#(
-  Vector#(NUM_INPUTS,  InputAdapter_IFC) inputs,
-  Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs{extra_sig}
+  Vector#(NUM_PORTS,  InputAdapter_IFC) inputs,
+  Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs{extra_sig}
 ) ({t}_IFC);
 
+  Wire#(StreamID) set_new_state <- mkWire;
+
   // Banks between stages (edge outputs)
-  Vector#(NUM_PIPE, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage)))
+  Vector#(NUM_PIPE, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage)))
     pipe <- replicateM(replicateM(mkReconfigurationFIFO));
+  Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, outputs);
+
+  function FIFOF#(ChannelMessage) inputAdapterToFIFOF(InputAdapter_IFC x) = x.fifof;
+  function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
+  function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
+
 
   // Per-stage banks:
-  Vector#(NUM_STAGES, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage)))
+  Vector#(NUM_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage)))
     stage_in  <- replicateM(replicateM(mkReconfigurationFIFO));
-  Vector#(NUM_STAGES, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage)))
-    stage_out <- replicateM(replicateM(mkReconfigurationFIFO));
-  Vector#(NUM_STAGES, Vector#(NUM_INPUTS, ReconfigurationFIFO#(ChannelMessage)))
-    bypass_q  <- replicateM(replicateM(mkReconfigurationFIFO));
 
-  Vector#(NUM_OUTPUTS, OutputUnit_IFC) out_units <- mapM(mkOutputUnit, outputs);
-
-  function GetS#(ChannelMessage) inGet (InputAdapter_IFC x) = x.getS();
-  function GetS#(ChannelMessage) qGet  (ReconfigurationFIFO#(ChannelMessage) x) = x.getS();
-  function Put#(ChannelMessage) qPut  (ReconfigurationFIFO#(ChannelMessage) x) = x.put();
-  function Put#(ChannelMessage) oPut  (OutputUnit_IFC x) = x.put();
+  Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) out_units <- mapM(mkOutputUnit, outputs);
 
   // Stages (always instantiated)
   {stage_insts}
 
-  // Runtime select: stage vs bypass (per stage)
-  Vector#(NUM_STAGES, Reg#(Bool)) use_stage <- replicateM(mkReg(False));
+  function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
+  function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
+  function ActionValue#(MessageCtr) configure_output(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
-  // Demux + Select per stage (explicit bypass)
-  {per_stage_edges}
+  function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 
-  function ActionValue#(MessageCtr) cfg_in (StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) t)
-    = tpl_2(t).configure(id, tpl_1(t));
-  function ActionValue#(MessageCtr) cfg_out(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) t)
-    = tpl_3(t).configure(id, tpl_1(t), tpl_2(t));
+  let active = {active_concat}; // something like cu1.active && mu2.active && mu3.active && cu4.active && mu5.active && mu6.active;
+  Vector#(NUM_PORTS, Bool) full_units = map(isFull, outputs);
+  Bool blocked = pack(full_units) > 0;
+  Wire#(Bool) blocked_wire <- mkDWire(False);
 
-  method ActionValue#(Reconfigurable{t}_State) reconfigure(Tuple2#(Reconfigurable{t}_Config, Reconfigurable{t}_State) ns);
-    Reconfigurable{t}_State st = unpack(0);
+  (* no_implicit_conditions *)
+  rule get_blocked;
+      blocked_wire <= blocked;
+  endrule     
 
-    // set which path to use (stage 0 must be valid)
+  (* no_implicit_conditions *)
+  rule set_activity;
+      activity <= blocked_wire ? Blocked : active ? Active : Idle;
+  endrule 
+
+
+  method ActionValue#(ReconfigurableTileUnitState) reconfigure(ReconfigurableTileUnitSnapshot new_state);
+    // ReconfigurableTileUnitState state;
+    Reconfigurable{t}State st = unpack(0);
     {set_use}
 
     // configure stages (state + cfg)
@@ -209,22 +160,20 @@ module mk{t}#(
 
     // snapshot main inter-stage banks (pipe)
     for (Integer i = 0; i < valueOf(NUM_PIPE); i = i + 1)
-      for (Integer j = 0; j < valueOf(NUM_INPUTS); j = j + 1)
+      for (Integer j = 0; j < valueOf(NUM_PORTS); j = j + 1)
         st.fifo_state[i][j] <- pipe[i][j].get_reconfigure(tpl_2(ns).fifo_state[i][j]);
 
-    // counters + targets
-    let ins  <- mapM(cfg_in (tpl_1(ns).id),  zip (tpl_2(ns).input_counters,  inputs));
-    let outs <- mapM(cfg_out(tpl_1(ns).id), zip3(tpl_2(ns).output_counters, tpl_1(ns).targets, out_units));
-    st.input_counters  = ins;
-    st.output_counters = outs;
-
+    let in_counters <- mapM(configure_input(tpl_1(new_state).id), zip(tpl_2(new_state).input_counters, inputs));
+    let out_counters <- mapM(configure_output(tpl_1(new_state).id), zip3(tpl_2(new_state).output_counters, tpl_1(new_state).targets, output_units));
+    st.input_counters = in_counters;
+    st.output_counters = out_counters;
     return st;
   endmethod
 endmodule
 "#,
         t=t, NST=nst,
         stage_insts=stage_insts,
-        per_stage_edges=per_stage_edges,
+        active_concat=active_concat,
         set_use=set_use,
         cfg_apply=cfg_apply, 
         extra_sig = extra_params_sig)
@@ -983,10 +932,10 @@ impl ConvertPackedToDynamicBluespecPass {
             NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }
         }; 
         config_fields.push(format!("    {} {};", cfg, name)); state_fields.push(format!("    {} {};", st, name)); }
-        config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_OUTPUTS, GlobalPortID) targets;".into());
-        state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;".into());
-        state_fields.push("    Vector#(NUM_INPUTS, MessageCtr) input_counters;".into());
-        state_fields.push("    Vector#(NUM_OUTPUTS, MessageCtr) output_counters;".into());
+        config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_PORTS, GlobalPortID) targets;".into());
+        state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;".into());
+        state_fields.push("    Vector#(NUM_PORTS, MessageCtr) input_counters;".into());
+        state_fields.push("    Vector#(NUM_PORTS, MessageCtr) output_counters;".into());
         format!("// Configuration for {}\ntypedef struct {{\n{}\n}} Reconfigurable{}_Config deriving (Bits, FShow);\n\ntypedef struct {{\n{}\n}} Reconfigurable{}_State deriving (Bits, FShow);\n", template_name, config_fields.join("\n"), template_name.replace('-', "_"), state_fields.join("\n"), template_name.replace('-', "_"))
     }
 
