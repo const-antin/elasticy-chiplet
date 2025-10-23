@@ -10,15 +10,15 @@ typedef enum { C_DATA, C_TOKEN, C_END } CTag deriving (Bits, Eq);
 
 typedef struct {
     Bit#(32)   tag;
-    Int#(32)   st;         // DATA/TOKEN
     Bit#(32)   id;         // TOKEN
+    UInt#(8)   st;         // DATA/TOKEN
     Bit#(8)    dealloc;    // TOKEN
-    Bit#(24)   pad;
+    Bit#(16)   pad;
     Tile       tile;       // used when tag==C_DATA
     // CTag       tag;        // few bits
 } CPortMsg deriving (Bits, Eq);
 
-typedef 384 CmsgBitsWidth;// TODO: Change this to be dynamically sized = 32 + 32 + 32 + 8 + 24 + TileBits
+typedef 352 CmsgBitsWidth;// TODO: Change this to be dynamically sized = 32 + 32 + 32 + 8 + 16 + TileBits
 // Seems to be some sort of error with using SizeOf#(Tile) directly here but its an error in BlueSpecs compiler
 typedef Bit#(CmsgBitsWidth) CMsgBits; 
 
@@ -27,7 +27,7 @@ function CPortMsg ch2c(ChannelMessage m);
   case (m.body) matches
     tagged Tag_Data .pair: begin
       let d  = tpl_1(pair);
-      Int#(32) st = unpack(pack(tpl_2(pair)));
+      UInt#(8) st = unpack(pack(tpl_2(pair)));
       case (d) matches
         tagged Tag_Tile   .t: return CPortMsg {
           tag:      zeroExtend(pack(C_DATA)), st:st,
@@ -58,10 +58,10 @@ endfunction
 
 function ChannelMessage c2ch(CMsgBits bits);
     Bit#(32) tag_bits = bits[31:0];        // word[0]: tag
-    Int#(32) st_bits = unpack(bits[63:32]); // word[1]: st (as signed int)  
-    Bit#(32) id_bits = bits[95:64];       // word[2]: id
-    Bit#(8) dealloc_bits = bits[103:96];  // word[3] low byte: dealloc
-    Bit#(256) tile_bits = bits[383:128];  // words[4-19]: tile
+    Bit#(32) id_bits = bits[63:32];       // word[2]: id
+    UInt#(8) st_bits = unpack(bits[71:64]); // word[1]: st (as signed int)  
+    Bit#(8) dealloc_bits = bits[79:72];  // word[3] low byte: dealloc
+    Bit#(256) tile_bits = bits[351:96];  // words[4-19]: tile
     
     // Convert tag to CTag enum
     Bit#(2) tag_truncated = truncate(tag_bits);

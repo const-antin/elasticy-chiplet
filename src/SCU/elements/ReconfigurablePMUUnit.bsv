@@ -21,7 +21,7 @@ typedef 4 NUM_OUTPUTS;
 // -------------------- Config / State --------------------
 typedef struct {
   SubUnitID  id;
-  StopToken rank;
+  UInt#(32) rank;
   Int#(32)  data_input_idx;
   Int#(32)  token_output_idx;
   Int#(32)  token_input_idx;
@@ -61,7 +61,7 @@ module mkPMU#(
 
   // avoid shadowing
   Reg#(SubUnitID)   rg_id             <- mkReg(0);
-  Reg#(StopToken)  rg_rank            <- mkReg(1);
+  Reg#(UInt#(32))  rg_rank            <- mkReg(1);
   Reg#(Bool)       rg_allocated       <- mkReg(False);
   Reg#(Int#(32))   rg_data_in_idx     <- mkReg(0);
   Reg#(Int#(32))   rg_token_in_idx    <- mkReg(1);
@@ -71,12 +71,6 @@ module mkPMU#(
 
   // NOTE: Do not index vectors with runtime Int#(32) here (illegal). When you
   // actually use the FIFOs, select via case/mux on the indices.
-
-  // TODO: Hook up actual pmu logic to C here
-
-  // ---- helpers: pack/unpack StopToken <-> Int#(32)
-  function UInt#(32) toI32_ST(StopToken st); return unpack(pack(st)); endfunction
-  function StopToken toST(Int#(32) i);      return unpack(pack(i));   endfunction
 
   // ================== INPUT -> C grid ==================
   // Send DATA (PUT port 0) from inputs[rg_data_in_idx]

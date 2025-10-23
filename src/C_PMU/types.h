@@ -29,7 +29,7 @@ typedef enum {
   MSG_REQ_SPACE_BFS, MSG_RSP_SPACE_BFS_YES, MSG_RSP_SPACE_BFS_NO,
 } MsgTag;
 
-typedef struct { int32_t st; /* stop token bits */ } StopToken;
+typedef struct { int8_t st; /* stop token bits */ } StopToken;
 typedef struct { /* opaque tile */ uint32_t word[TILE_SIZE * TILE_SIZE]; } Tile;
 
 typedef struct { StorageAddr loc; bool deallocate; } RequestStorageAddr;

@@ -8,10 +8,10 @@
 #pragma pack(push,1)
 typedef struct {
   uint32_t tag;          // 0=C_DATA, 1=C_TOKEN, 2=C_END
-  int32_t  st;           // StopToken
   uint32_t id;           // when TOKEN
+  int8_t  st;           // StopToken
   uint8_t  dealloc;      // when TOKEN (0/1)
-  uint8_t  pad[3];      // padding to align to 8 bytes
+  uint8_t  pad[2];      // padding to align to 8 bytes
   Tile     tile;         // when DATA
 } CPortMsg;
 #pragma pack(pop)
@@ -129,13 +129,13 @@ void c_grid_tick(void) {
 }
 
 // PUT: bits -> Message
-void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int32_t st, uint32_t id, uint8_t dealloc, Tile tile) {
+void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st, uint32_t id, uint8_t dealloc, Tile tile) {
     CPortMsg pm = {
         .tag = tag,
         .st = st,
         .id = id,
         .dealloc = dealloc,
-        .pad = {0,0,0},
+        .pad = {0,0},
         .tile = tile
     };
   PMU* p = at(x,y);
@@ -187,7 +187,7 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
                m.tk.id, m.tk.deallocate, m.tk.st.st);
                
         // Pack according to BlueSpec struct layout:
-        // Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Bit#(24) pad, Tile tile
+        // Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Bit#(16) pad, Tile tile
         resultptr[0] = 1;                                    // tag = C_TOKEN
         resultptr[1] = (unsigned int)(int32_t)m.tk.st.st;    // st as signed int32 -> unsigned
         resultptr[2] = m.tk.id;                              // id
