@@ -195,7 +195,7 @@ module mk{t}#(
 
   function ActionValue#(MessageCtr) cfg_in (StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) t)
     = tpl_2(t).configure(id, tpl_1(t));
-  function ActionValue#(MessageCtr) cfg_out(StreamID id, Tuple3#(MessageCtr, StreamID, OutputUnit_IFC) t)
+  function ActionValue#(MessageCtr) cfg_out(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) t)
     = tpl_3(t).configure(id, tpl_1(t), tpl_2(t));
 
   method ActionValue#(Reconfigurable{t}_State) reconfigure(Tuple2#(Reconfigurable{t}_Config, Reconfigurable{t}_State) ns);
@@ -983,7 +983,7 @@ impl ConvertPackedToDynamicBluespecPass {
             NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }
         }; 
         config_fields.push(format!("    {} {};", cfg, name)); state_fields.push(format!("    {} {};", st, name)); }
-        config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_OUTPUTS, StreamID) targets;".into());
+        config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_OUTPUTS, GlobalPortID) targets;".into());
         state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_INPUTS, Maybe#(ChannelMessage))) fifo_state;".into());
         state_fields.push("    Vector#(NUM_INPUTS, MessageCtr) input_counters;".into());
         state_fields.push("    Vector#(NUM_OUTPUTS, MessageCtr) output_counters;".into());
@@ -1056,7 +1056,7 @@ impl ConvertPackedToDynamicBluespecPass {
 
         // header
         let mut pkg = String::new();
-        pkg.push_str("package PackedConfigs;\nimport Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport StmtFSM::*;\nimport ReconfigurablePMUUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n");
+        pkg.push_str("package PackedConfigs;\nimport Reconfigurable_Any::*;\nimport SerDesInstruction::*;\nimport Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport StmtFSM::*;\nimport ReconfigurablePMUUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n");
 
         // let mut template_nts: HashMap<String, Vec<NodeType>> = HashMap::new();
         
@@ -1114,7 +1114,7 @@ impl ConvertPackedToDynamicBluespecPass {
                             let k = *ch_k.get(&ch).expect("missing k") as usize;
                             targets_elems.push((
                                 k,
-                                format!("InstructionIdx{{ id:{}, compute_type:{} }}", dg, group_ctoks[dg])
+                                format!("GlobalPortID{{ sid: InstructionIdx{{ id:{}, compute_type:{} }}, pid: {} }}", dg, group_ctoks[dg], k)
                             ));
                         }
                     }
@@ -1242,38 +1242,80 @@ impl ConvertPackedToDynamicBluespecPass {
             }
             fields.push(format!("    id: InstructionIdx{{ id:{}, compute_type: {} }},", sid, group_ctoks[sid]));
             // fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})", Self::bsv_gp_list(&targets)));
-            fields.push(format!("    targets: vecFromListPad({}, InstructionIdx{{ id:0, compute_type: {} }})", targets_list, group_ctoks[sid]));
+            fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid: InstructionIdx{{ id:0, compute_type: {} }}, pid:0}})", targets_list, group_ctoks[sid]));
             pkg.push_str(&format!("Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n", gname.replace('-', "_"), sid, gname.replace('-', "_"), fields.join("\n")));
         }
 
         // smoke
         pkg.push_str("\n(* synthesize *)\nmodule mkPackedConfigsSmoke(Empty);\n");
+        pkg.push_str("    InstructionEncoder#(AnyReconfigurableConfig) encoder <- mkInstructionEncoder;\n");
         pkg.push_str("    mkAutoFSM (\n        seq\n");
         // for i in 0..groups.len() { pkg.push_str(&format!("            let _c{} = config_{};\n", i, i)); } \\ TODO: replace with "scheduler_type.add(config)" -> gotta get type info for group
         // pkg.push_str("            par\n                scheduler_type.start();\n            endpar\n        endseq\n    );\n");
-        let mut sched_calls = String::new();
-        for (sid, (_gname, _node_ids, nts)) in groups.iter().enumerate() {
-            let sched = if nts.iter().any(|nt| *nt == NodeType::IO) {
-                "scheduler_io"
-            } else if nts.iter().any(|nt| *nt == NodeType::Matmul) {
-                "scheduler_matmul"
-            } else if nts.iter().any(|nt| *nt == NodeType::PMU) {
-                "scheduler_pmu"
-            } else if nts.iter().any(|nt| *nt == NodeType::ElementWise) {
-                "scheduler_compute"
-            } else {
-                "scheduler_meta"
-            };
-            let cfg_name = format!("config_{}", sid);
-            sched_calls.push_str(&format!("            {}.write_config({});\n", sched, cfg_name));
+        // let mut sched_calls = String::new();
+        // for (sid, (_gname, _node_ids, nts)) in groups.iter().enumerate() {
+        //     let sched = if nts.iter().any(|nt| *nt == NodeType::IO) {
+        //         "scheduler_io"
+        //     } else if nts.iter().any(|nt| *nt == NodeType::Matmul) {
+        //         "scheduler_matmul"
+        //     } else if nts.iter().any(|nt| *nt == NodeType::PMU) {
+        //         "scheduler_pmu"
+        //     } else if nts.iter().any(|nt| *nt == NodeType::ElementWise) {
+        //         "scheduler_compute"
+        //     } else {
+        //         "scheduler_meta"
+        //     };
+
+        //     let cfg_name = format!("config_{}", sid);
+        //     sched_calls.push_str(&format!("            {}.write_config({});\n", sched, cfg_name));
+        // }
+        // pkg.push_str(&format!(
+        //     "{calls}            par\n                scheduler_io.start();\n                scheduler_meta.start();\n                scheduler_pmu.start();\n                scheduler_matmul.start();\n                scheduler_compute.start();\n            endpar\n        endseq\n    );\n",
+        //     calls = sched_calls
+        // ));
+
+        let mut enc_calls = String::new();
+        for (sid, (gname, _node_ids, _nts)) in groups.iter().enumerate() {
+            let tag  = tag_from_template(gname);         // e.g., Tag_META_CHAIN_1
+            let cfgn = format!("config_{}", sid);        // e.g., config_12
+            enc_calls.push_str(&format!(
+                "            encoder.writeInstruction(tagged {} {});\n",
+                tag, cfgn
+            ));
         }
+        // pkg.push_str(&format!(
+        //     "{calls}            par\n                encoder.start();\n            endpar\n        endseq\n    );\n",
+        //     calls = enc_calls
+        // ));
         pkg.push_str(&format!(
-            "{calls}            par\n                scheduler_io.start();\n                scheduler_meta.start();\n                scheduler_pmu.start();\n                scheduler_matmul.start();\n                scheduler_compute.start();\n            endpar\n        endseq\n    );\n",
-            calls = sched_calls
+            "{calls}        endseq\n    );\n",
+            calls = enc_calls
         ));
+
         pkg.push_str(&format!("    rule done; $display(\"PackedConfigs: touched all configs (0..{})\"); $finish(0); endrule\nendmodule\n", groups.len()));
         pkg.push_str("\nendpackage\n");
 
-        std::fs::write(format!("{}/PackedConfigs.bsv", self.name), pkg).unwrap();
+        std::fs::write(format!("{}/PackedConfigs.bsv", self.name), pkg).unwrap(); 
+
+        // ---- emit a tiny union file for all generated config types
+        fn bsv_ident_from_template(t: &str) -> String {
+            let mut s = t.replace('-', "_");
+            if s.is_empty() || !s.chars().next().unwrap().is_ascii_alphabetic() { s.insert(0, 'T'); }
+            s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+        }
+        fn tag_from_template(t: &str) -> String { format!("Tag_{}", bsv_ident_from_template(t)) }
+        fn typename_from_template(t: &str) -> String { format!("Reconfigurable{}_Config", bsv_ident_from_template(t)) }
+
+        let mut any = String::new();
+        any.push_str("package Reconfigurable_Any;\n");
+        for t in &to_import { any.push_str(&format!("import Reconfigurable_{}::*;\n", t)); }
+        any.push_str("\ntypedef union tagged {\n");
+        for t in &to_import {
+            let ty  = typename_from_template(t);
+            let tag = tag_from_template(t);
+            any.push_str(&format!("  {} {};\n", ty, tag));
+        }
+        any.push_str("} AnyReconfigurableConfig deriving (Bits, FShow);\nendpackage\n");
+        std::fs::write(format!("{}/Reconfigurable_Any.bsv", self.name), any).unwrap();
     }
 }
