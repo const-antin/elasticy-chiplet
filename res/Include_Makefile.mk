@@ -145,7 +145,7 @@ b_link: $(BDPI_OBJS)
 .PHONY: b_sim
 b_sim:
 	@echo Bluesim simulation ...
-	LD_LIBRARY_PATH=. $(B_SIM_EXE)
+	LD_LIBRARY_PATH=. ./$(B_SIM_EXE)
 	@echo Bluesim simulation finished
 
 .PHONY: b_sim_vcd
