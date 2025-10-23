@@ -21,6 +21,17 @@ import SerDesInstruction::*;
 
 typedef 10 NUM_ENTRIES;
 
+// Map from (compute type, cx, cy) to global (x, y)
+function Tuple2#(XLoc, YLoc) compute_type_to_coord(ComputeType t, XLoc x, YLoc y);
+    case (t) matches
+        ComputeType_IO: return tuple2(x, y);
+        ComputeType_PMU: return tuple2(x, y);
+        ComputeType_MMU: return tuple2(x, y);
+        ComputeType_CU: return tuple2(x, y);
+        ComputeType_MU: return tuple2(x, y);
+    endcase
+endfunction 
+
 module mkReconfigurableFabric (Empty);
     Vector#(NUM_PORTS, InterconnectIfc#(NUM_PCUS, NUM_PCUS)) interconnects <- replicateM(mkInterconnect(1));
     Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(GlobalPortID)) preempt_request <- replicateM(mkFIFOF);

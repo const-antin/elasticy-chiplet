@@ -46,7 +46,7 @@ function Bit#(m) resize(Bit#(n) x);
     return y;
 endfunction
 
-function Action enq(Put#(ChannelMessage) x, ChannelMessageBody d, String m, SubUnitID id, UInt#(64) cc, UInt#(32) port_, GlobalPortID target);
+function Action enq(Put#(ChannelMessage) x, ChannelMessageBody d, String m, SubUnitID id, UInt#(64) cc, UInt#(TLog#(NUM_PORTS)) port_, GlobalPortID target);
     return action if (valueOf(PRINT_ENQUEUE) == 1) begin
         if (d matches tagged Tag_Data .current) begin 
             $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Data: ", cc, id, m, port_, fshow(current));
@@ -61,73 +61,73 @@ endfunction
 // Definition of Meta-Node Configs
 typedef struct {
     SubUnitID id;
-    UInt#(32) rank;
-    Int#(32) input_idx;
-    Int#(32) output_idx;
+    StopToken rank;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
 } AccumRetileConfig deriving (Bits, FShow);
 
 typedef struct {
-    Int#(32) input_idx;
-    Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(32))) output_idx;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
     SubUnitID id;
 } BroadcastConfig deriving (Bits, FShow);
 
 typedef struct {
-    Int#(32) input_idx;
-    Int#(32) output_idx;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
     SubUnitID id;
-    UInt#(32) rank;
+    StopToken rank;
 } FlattenConfig deriving (Bits, FShow);
 
 typedef struct {
     SubUnitID id;
-    UInt#(32) input_idx;
-    UInt#(32) sel_idx;
-    Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(32))) output_idx;
-    Int#(32) min_sel_idx;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) sel_idx;
+    Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
+    UInt#(TLog#(NUM_PORTS)) min_sel_idx;
 } PartitionConfig deriving (Bits, FShow);
 
 typedef struct {
-    Int#(32) input_idx;
-    Int#(32) output_idx;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
     SubUnitID id;
-    UInt#(32) rank;
+    StopToken rank;
 } PromoteConfig deriving (Bits, FShow);
 
 typedef struct {
-    Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(32))) input_idx;
-    UInt#(32) output_idx;
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
     SubUnitID id;
-    UInt#(32) num_inputs;
-    UInt#(32) sel_fifo_idx;
+    UInt#(TLog#(NUM_PORTS)) num_inputs;
+    UInt#(TLog#(NUM_PORTS)) sel_fifo_idx;
     UInt#(8) idx_lo;
     UInt#(8) idx_hi;
-    Vector#(MAX_FANIN, Int#(32)) partition_indices;
+    Vector#(MAX_FANIN, UInt#(TLog#(NUM_PORTS))) partition_indices;
 } ReassembleConfig deriving (Bits, FShow);
 
 typedef struct {
-    Int#(32) input_idx;
-    Int#(32) output_idx;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
     SubUnitID id;
-    Int#(32) num_repeats;
+    UInt#(8) num_repeats;
 } RepeatStaticConfig deriving (Bits, FShow);
 
 typedef struct {
     SubUnitID id;
-    Int#(32) chunk_size;
-    Int#(32) num_cols;
-    Int#(32) num_rows;
+    UInt#(8) chunk_size;
+    UInt#(8) num_cols;
+    UInt#(8) num_rows;
     Maybe#(Scalar) pad_value;
-    Int#(32) input_idx;
-    Int#(32) output_idx;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
 } TiledReshapeConfig deriving (Bits, FShow);
 
 typedef struct {
     SubUnitID id;
     Bool filter_mask;
     Bool split_row;
-    Int#(32) input_idx;
-    Int#(32) output_idx;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
 } TiledRetileStreamifyConfig deriving (Bits, FShow);
 
 typedef union tagged {
@@ -175,13 +175,13 @@ typedef struct {} PromoteState deriving (Bits, FShow);
 typedef struct {} ReassembleState deriving (Bits, FShow);
 
 typedef struct {
-    Int#(32) count;
+    UInt#(8) count;
 } RepeatStaticState deriving (Bits, FShow);
 
 typedef struct {
-    Int#(32) col_this_rank;
-    Int#(32) count_this_rank;
-    Int#(32) row_this_rank;
+    UInt#(8) col_this_rank;
+    UInt#(8) count_this_rank;
+    UInt#(8) row_this_rank;
     Bool started_padding;
 } TiledReshapeState deriving (Bits, FShow);
 
@@ -218,9 +218,9 @@ module mkAccumRetile#(
 
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(SubUnitID) id <- mkRegU;
-    Reg#(UInt#(32)) rank <- mkRegU;
-    Reg#(Int#(32)) input_idx <- mkRegU;
-    Reg#(Int#(32)) output_idx <- mkRegU;
+    Reg#(StopToken) rank <- mkRegU;
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkRegU;
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
@@ -261,8 +261,8 @@ module mkAccumRetile#(
             activity = True;
         end 
 
-        for (Int#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
-            if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(input_idx) && i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -309,9 +309,9 @@ module mkBroadcast#( // TODO: Still do the broadcast
     ) (Broadcast_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(Int#(32)) input_idx <- mkReg(0);
-    Reg#(Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
+    Reg#(Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_idx <- mkReg(replicate(tagged Invalid));
+    Reg#(SubUnitID) id <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -321,18 +321,18 @@ module mkBroadcast#( // TODO: Still do the broadcast
         Bool can_enqueue = True;
 
         for (UInt#(32) i = 0; i < fromInteger(valueOf(BROADCAST_NUM_OUTPUTS)); i = i + 1) begin 
-            if (findElem(tagged Valid i, output_idx) matches tagged Valid .v) begin 
+            if (findElem(tagged Valid truncate(i), output_idx) matches tagged Valid .v) begin 
                 enqueue_to[i] = True;
                 can_enqueue = can_enqueue && output_fifos[i].notFull;
             end
         end
 
-        for (Int#(32) i = 0; i < fromInteger(valueOf(BROADCAST_NUM_OUTPUTS)); i = i + 1) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(BROADCAST_NUM_OUTPUTS)); i = i + 1) begin 
             if (can_enqueue &&& output_fifos[i].notFull &&& input_fifos[input_idx].notEmpty &&& enqueue_to[i]) begin // Broadcast
                 output_fifos[i].enq(input_fifos[input_idx].first);
                 activity = True;
             end 
-            if (!enqueue_to[i] &&& output_fifos[i].notFull &&& input_fifos[i].notEmpty &&& i != input_idx) begin  // Forwarding of other signals
+            if (!enqueue_to[i] &&& output_fifos[i].notFull &&& input_fifos[i].notEmpty &&& i != extend(input_idx)) begin  // Forwarding of other signals
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -368,12 +368,12 @@ endinterface
 
 module mkFlatten#(
     Vector#(FLATTEN_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
-    Vector#(FLATTEN_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos) (Flatten_IFC);
+    Vector#(FLATTEN_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos    ) (Flatten_IFC);
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(Int#(32)) input_idx <- mkReg(0);
-    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(SubUnitID) id <- mkReg(0);
-    Reg#(UInt#(32)) rank <- mkReg(0);
+    Reg#(StopToken) rank <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -407,8 +407,8 @@ module mkFlatten#(
             end
         end 
 
-        for (Int#(32) i = 0; i < fromInteger(valueOf(FLATTEN_NUM_INPUTS)); i = i + 1) begin
-            if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(FLATTEN_NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(input_idx) && i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -450,16 +450,17 @@ module mkPartition#(
 
     Reg#(SubUnitID) id <- mkReg(0);
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(UInt#(32)) input_idx <- mkReg(0);
-    Reg#(UInt#(32)) sel_idx <- mkReg(0);
-    Reg#(Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) sel_idx <- mkReg(0);
+    Reg#(Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_idx <- mkReg(replicate(tagged Invalid));
+    Reg#(UInt#(TLog#(NUM_PORTS))) min_sel_idx <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
     let input_fifo = input_and_sel_fifo[input_idx];
     let sel_fifo = input_and_sel_fifo[sel_idx];
 
-    Reg#(Int#(32)) count <- mkReg(0);
+    Reg#(UInt#(8)) count <- mkReg(0);
 
     rule partition if (allocated &&& sel_idx != input_idx); 
         Bool activity = False;
@@ -467,7 +468,7 @@ module mkPartition#(
         Vector#(PARTITION_NUM_OUTPUTS, Bool) can_enqueue_to = replicate(False);
         Vector#(PARTITION_NUM_OUTPUTS, Bool) enqueue_input_to = replicate(False);
 
-        UInt#(32) selected_count = 0;
+        UInt#(8) selected_count = 0;
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
             if (output_idx[i] matches tagged Valid .v) begin 
                 selected[v] = True;
@@ -512,7 +513,7 @@ module mkPartition#(
                 output_fifos[i].enq(output_message);
                 activity = True;
             end 
-            else if (!selected[i] &&& output_fifos[i].notFull() &&& i != input_idx &&& i != sel_idx) begin 
+            else if (!selected[i] &&& output_fifos[i].notFull() &&& i != extend(input_idx) &&& i != extend(sel_idx)) begin 
                 output_fifos[i].enq(input_and_sel_fifo[i].first);
                 input_and_sel_fifo[i].deq;
                 activity = True;
@@ -564,10 +565,10 @@ module mkPromote#(
     ) (Promote_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(Int#(32)) input_idx <- mkReg(0);
-    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(SubUnitID) id <- mkReg(0);
-    Reg#(UInt#(32)) rank <- mkReg(0);
+    Reg#(StopToken) rank <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -592,8 +593,8 @@ module mkPromote#(
             end
         end 
 
-        for (Int#(32) i = 0; i < fromInteger(valueOf(PROMOTE_NUM_INPUTS)); i = i + 1) begin
-            if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(PROMOTE_NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(input_idx) && i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -633,11 +634,14 @@ module mkReassemble#(
     ) (Reassemble_IFC);
     
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(32)))) input_idx <- mkReg(replicate(tagged Invalid));
-    Reg#(UInt#(32)) output_idx <- mkReg(0);
+    Reg#(Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_idx <- mkReg(replicate(tagged Invalid));
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(SubUnitID) id <- mkReg(0);
-    Reg#(UInt#(32)) num_inputs <- mkReg(0);
-    Reg#(UInt#(32)) sel_fifo_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) num_inputs <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) sel_fifo_idx <- mkReg(0);
+    Reg#(UInt#(8)) idx_lo <- mkReg(0);
+    Reg#(UInt#(8)) idx_hi <- mkReg(0);
+    Reg#(Vector#(MAX_FANIN, UInt#(TLog#(NUM_PORTS)))) partition_indices <- mkReg(replicate(0));
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -673,12 +677,12 @@ module mkReassemble#(
         else if (sel_fifo.notEmpty &&& sel_fifo.first.body matches tagged Tag_EndToken &&& allocated) begin 
             Bool can_dequeue = True;
             for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin 
-                if (i != sel_fifo_idx &&& selected_inputs[i]) begin 
+                if (i != extend(sel_fifo_idx) &&& selected_inputs[i]) begin 
                     can_dequeue = can_dequeue && input_fifos[i].notEmpty;
                 end 
             end 
             for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin 
-                if (i != sel_fifo_idx &&& can_dequeue &&& input_fifos[i].notEmpty) begin 
+                if (i != extend(sel_fifo_idx) &&& can_dequeue &&& input_fifos[i].notEmpty) begin 
                     do_dequeue[i] = True;
                     activity = True;
                 end 
@@ -688,7 +692,7 @@ module mkReassemble#(
 
         // Forwarding of non-selected inputs
         for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin 
-            if (!selected_inputs[i] &&& i != output_idx &&& i != sel_fifo_idx) begin 
+            if (!selected_inputs[i] &&& i != extend(output_idx) &&& i != extend(sel_fifo_idx)) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 output_fifos[i].deq;
                 activity = True;
@@ -728,30 +732,30 @@ module mkRepeatStatic#(
     ) (RepeatStatic_IFC);
     Reg#(Bool) allocated <- mkReg(False);
     
-    Reg#(Int#(32)) input_idx <- mkRegU;
-    Reg#(Int#(32)) output_idx <- mkRegU;
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkRegU;
     Reg#(SubUnitID) id <- mkRegU;
-    Reg#(Int#(32)) num_repeats <- mkRegU;
+    Reg#(UInt#(8)) num_repeats <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
-    Reg#(Int#(32)) count <- mkReg(0);
+    Reg#(UInt#(8)) count <- mkReg(0);
 
     rule do_repeat if (allocated);
         Bool activity = False;
         // $display("Allocated: %d, Input_fifo not empty: %d, Output_fifo not full: %d", allocated, input_fifo.notEmpty, output_fifo.notFull);
         if (allocated &&& input_fifo.notEmpty &&& output_fifo.notFull) begin 
             // $display("Inner repeat!");
-            if  (count < num_repeats &&& allocated) begin 
+            if  (count < unpack(pack(num_repeats)) &&& allocated) begin 
                 // $display("Running repeat");
 
                 ChannelMessage cur = input_fifo.first;
 
                 if (cur.body matches tagged Tag_Data .current) begin
                     Data to_send = tpl_1(current);
-                    if (count == num_repeats - 1) begin
+                    if (count == unpack(pack(num_repeats)) - 1) begin
                         if (to_send matches tagged Tag_Ref .r) begin
                             to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
                         end
@@ -774,14 +778,14 @@ module mkRepeatStatic#(
                     activity = True;
                 end
             end
-            if (count == num_repeats) begin 
+            if (count == unpack(pack(num_repeats))) begin 
                 input_fifo.deq;
                 activity = True;
             end
         end 
 
-        for (Int#(32) i = 0; i < fromInteger(valueOf(REPEAT_STATIC_INPUTS)); i = i + 1) begin
-            if (i != input_idx &&& i != output_idx &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull &&& allocated) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(REPEAT_STATIC_INPUTS)); i = i + 1) begin
+            if (i != extend(input_idx) &&& i != extend(output_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull &&& allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -829,17 +833,17 @@ module mkTiledReshape#(
     Reg#(Bool) allocated <- mkReg(False);
 
     Reg#(SubUnitID) id <- mkRegU;
-    Reg#(Int#(32)) chunk_size <- mkRegU;
-    Reg#(Int#(32)) num_cols <- mkRegU;
-    Reg#(Int#(32)) num_rows <- mkRegU;
+    Reg#(UInt#(8)) chunk_size <- mkRegU;
+    Reg#(UInt#(8)) num_cols <- mkRegU;
+    Reg#(UInt#(8)) num_rows <- mkRegU;
     Reg#(Maybe#(Scalar)) pad_value <- mkRegU;
 
-    Reg#(Int#(32)) input_idx <- mkRegU;
-    Reg#(Int#(32)) output_idx <- mkRegU;
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkRegU;
 
-    Reg#(Int#(32)) count_this_rank <- mkRegU;
-    Reg#(Int#(32)) row_this_rank <- mkRegU;
-    Reg#(Int#(32)) col_this_rank <- mkRegU;
+    Reg#(UInt#(8)) count_this_rank <- mkRegU;
+    Reg#(UInt#(8)) row_this_rank <- mkRegU;
+    Reg#(UInt#(8)) col_this_rank <- mkRegU;
     Reg#(Bool) started_padding <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
@@ -981,8 +985,8 @@ module mkTiledReshape#(
             activity = True;
         end 
 
-        for (Int#(32) i = 0; i < fromInteger(valueOf(ACCUM_TILED_RETILE_NUM_INPUTS)); i = i + 1) begin
-            if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(ACCUM_TILED_RETILE_NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(input_idx) && i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -1047,8 +1051,8 @@ module mkTiledRetileStreamify#(
     Reg#(SubUnitID) id <- mkRegU;
     Reg#(Bool) filter_mask <- mkRegU;
     Reg#(Bool) split_row <- mkRegU;
-    Reg#(Int#(32)) input_idx <- mkRegU;
-    Reg#(Int#(32)) output_idx <- mkRegU;
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -1092,8 +1096,8 @@ module mkTiledRetileStreamify#(
             activity = True;
         end 
 
-        for (Int#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
-            if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(input_idx) && i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -1255,7 +1259,7 @@ module mkReconfigurableMetaUnitTest (Empty);
                     });
                     inputs[1].enq(ChannelMessage{
                         body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0),
-                        id: GlobalPortID{sid: 0, pid:1}
+                        id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_MU }, pid:1}
                     });
                     $display("Sent input ");
                 endaction 

@@ -48,25 +48,25 @@ typedef enum {
 typedef struct {
     Opcode opc;
     SubUnitID id;
-    Int#(32) input_idx;
-    Int#(32) output_idx;
+    TLog#(NUM_PORTS) input_idx;
+    TLog#(NUM_PORTS) output_idx;
 } UnaryMapConfig deriving (Bits, Eq, FShow);
 
 typedef struct {
     Opcode opc;
     SubUnitID id;
-    Vector#(2, Int#(32)) input_idx;
-    Int#(32) output_idx;
+    Vector#(2, TLog#(NUM_PORTS)) input_idx;
+    TLog#(NUM_PORTS) output_idx;
 } BinaryMapConfig deriving (Bits, Eq, FShow);
 
 typedef struct {
     Opcode opc;
     StopToken rank;
     SubUnitID id;
-    Int#(32) input_idx;
-    Int#(32) partial_input_idx;
-    Int#(32) partial_output_idx;
-    Int#(32) output_idx;
+    TLog#(NUM_PORTS) input_idx;
+    TLog#(NUM_PORTS) partial_input_idx;
+    TLog#(NUM_PORTS) partial_output_idx;
+    TLog#(NUM_PORTS) output_idx;
 } AccumulateBigTileConfig deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -74,8 +74,8 @@ typedef struct {
     StopToken rank;
     Scalar init;
     SubUnitID id;
-    Int#(32) input_idx;
-    Int#(32) output_idx;
+    TLog#(NUM_PORTS) input_idx;
+    TLog#(NUM_PORTS) output_idx;
 } AccumulateConfig deriving (Bits, Eq, FShow);
 
 typedef union tagged {
@@ -160,9 +160,9 @@ module mkAccum#(
     ) (Accum_IFC);
 
     Reg#(SubUnitID) id <- mkReg(0);
-    Reg#(UInt#(32)) rank <- mkReg(0);
-    Reg#(Int#(32)) input_idx <- mkReg(0);
-    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(StopToken) rank <- mkReg(0);
+    Reg#(TLog#(NUM_PORTS)) input_idx <- mkReg(0);
+    Reg#(TLog#(NUM_PORTS)) output_idx <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
     Reg#(Bool) allocated <- mkReg(False);
     
@@ -260,8 +260,8 @@ module mkUnaryMap#(
     ) (UnaryMap_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(Int#(32)) input_idx <- mkReg(0);
-    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(TLog#(NUM_PORTS)) input_idx <- mkReg(0);
+    Reg#(TLog#(NUM_PORTS)) output_idx <- mkReg(0);
     Reg#(SubUnitID) id <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
     
@@ -380,8 +380,8 @@ module mkBinaryMap#(
     ) (BinaryMap_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(Vector#(2, (Int#(32)))) input_idx <- mkReg(replicate(0));
-    Reg#(Int#(32)) output_idx <- mkReg(0);
+    Reg#(Vector#(2, TLog#(NUM_PORTS))) input_idx <- mkReg(replicate(0));
+    Reg#(TLog#(NUM_PORTS)) output_idx <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
     Reg#(StreamID) id <- mkReg(0);
     
@@ -481,10 +481,10 @@ module mkAccumBigTile#(
     ) (AccumBigTile_IFC);
 
     Reg#(SubUnitID) id <- mkReg(0);
-    Reg#(UInt#(32)) rank <- mkReg(0);
+    Reg#(StopToken) rank <- mkReg(0);
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(Vector#(2, Int#(32))) input_idx <- mkReg(replicate(0));
-    Reg#(Vector#(2, Int#(32))) output_idx <- mkReg(replicate(0));
+    Reg#(Vector#(2, TLog#(NUM_PORTS))) input_idx <- mkReg(replicate(0));
+    Reg#(Vector#(2, TLog#(NUM_PORTS))) output_idx <- mkReg(replicate(0));
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
 
     let input_fifo = input_fifos[input_idx[0]];
@@ -544,7 +544,7 @@ module mkAccumBigTile#(
             let data = cur_in.Tag_Data;
             let st = tpl_2(data);
 
-            UInt#(32) out_st;
+            StopToken out_st;
             if (st >= rank) begin
                 out_st = st - rank + 2;
             end else begin 
