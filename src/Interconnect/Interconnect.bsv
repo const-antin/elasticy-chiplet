@@ -202,13 +202,14 @@ module mkOutputUnit#(Integer x, Integer y) (OutputUnitIfc);
         endmethod
 
         method DataFlit first();
-            $display("Not implemented");
-            $finish(-1);
+            let y = $display("Not implemented");
+            let z = $finish(-1);
+            return ?;
         endmethod
 
         method Action deq();
-            $display("Not implemented");
-            $finish(-1);
+            let x = $display("Not implemented");
+            let z = $finish(-1);
         endmethod
     endinterface 
 
@@ -246,7 +247,7 @@ module mkInterconnect#(
             mkConnection(credit_routers[x][y].into_ext(), input_units[x][y].put_credit());
 
             mkConnection(output_units[x][y].get_credit(), credit_routers[x][y].put_ext());
-            mkConnection(data_routers[x][y].into_ext(), output_units[x][y].put_next());
+            mkConnection(data_routers[x][y].into_ext(), output_units[x][y].put.enq());
         end
     end
 

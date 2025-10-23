@@ -8,12 +8,7 @@ import StmtFSM::*;
 import Parameters::*;
 import Routing::*;
 import InterconnectTypes::*;
-
-typedef enum {
-    Active,  // Is computing something.
-    Idle,    // No inputs available. 
-    Blocked  // Could compute, but can't enqueue outputs. 
-} NodeState deriving (Bits, Eq, FShow);
+import ActivityTypes::*;
 
 typedef 16 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
 

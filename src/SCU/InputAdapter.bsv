@@ -84,6 +84,11 @@ module mkInputAdapter#(
             end
             return x;  
         endmethod
+
+        method Bool notEmpty;
+            return can_deq;
+        endmethod 
+
     endinterface
 
     method ActionValue#(MessageCtr) configure(StreamID sid_, MessageCtr ctr_);

@@ -11,6 +11,7 @@ import StmtFSM::*;
 import PreemptionTable::*;
 import OutputUnit::*;
 import Parameters::*;
+import ActivityTypes::*;
 
 // This is a reconfigurable compute unit with the content 
 // Tile compute unit -> Meta Unit -> Meta Unit -> Tile compute unit -> Meta unit -> Meta unit
@@ -79,7 +80,8 @@ endinterface
 
 module mkReconfigurableTileUnit#(
     Vector#(NUM_PORTS, InputAdapter_IFC) inputs,
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs,
+    Wire#(NodeState) activity
 ) (ReconfigurableTileUnit);
 
     // Idea: We need to change the inputadapter_ifc.
@@ -104,6 +106,23 @@ module mkReconfigurableTileUnit#(
     function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
     function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
     function ActionValue#(MessageCtr) configure_output(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
+
+    function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
+
+    let active = cu1.active && mu2.active && mu3.active && cu4.active && mu5.active && mu6.active;
+    Vector#(NUM_PORTS, Bool) full_units = map(isFull, outputs);
+    Bool blocked = pack(full_units) > 0;
+    Wire#(Bool) blocked_wire <- mkDWire(False);
+
+    (* no_implicit_conditions *)
+    rule get_blocked;
+        blocked_wire <= blocked;
+    endrule     
+
+    (* no_implicit_conditions *)
+    rule set_activity;
+        activity <= blocked_wire ? Blocked : active ? Active : Idle;
+    endrule 
 
     method ActionValue#(ReconfigurableTileUnitState) reconfigure(ReconfigurableTileUnitSnapshot new_state);
         // ReconfigurableTileUnitState state;
@@ -223,7 +242,8 @@ module mkEmpty (Empty);
     let inputs <- genWithM(make_input);
     let outputs <- replicateM(mkFIFOF());
 
-    let tileunit <- mkReconfigurableTileUnit(inputs, outputs);
+    let active <- mkWire();
+    let tileunit <- mkReconfigurableTileUnit(inputs, outputs, active);
 
     let config_1 = createSnapshot(0, 2);
     let config_2 = createSnapshot(1, 1);
@@ -258,7 +278,7 @@ module mkEmpty (Empty);
                     $display("Received configuration: ", fshow(t));
                     inter <= t;
                 endaction 
-
+// 
                 while (i < 2) 
                     action 
                         ic_fifo[0].enq(
@@ -272,7 +292,7 @@ module mkEmpty (Empty);
                     endaction 
 // 
                 repeat(100) noAction;
-// 
+
                 action 
                     $display("Reconfiguring to config 1");
                     let t <- tileunit.reconfigure(tuple2(tpl_1(config_1), inter));

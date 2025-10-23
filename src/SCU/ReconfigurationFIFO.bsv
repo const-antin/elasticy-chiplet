@@ -29,12 +29,20 @@ module mkReconfigurationFIFO(ReconfigurationFIFO#(t)) provisos (Bits#(t, a__), F
             return v;
         endmethod 
         
-        method Bool notEmpty() if (r[1] matches tagged Valid .v &&& !written);
-            return True;
+        method Bool notEmpty;
+            Bool q = False;
+            if (r[1] matches tagged Valid .v &&& !written) begin 
+                q = True;
+            end 
+            return q;
         endmethod 
 
-        method Bool notFull() if (r[2] matches tagged Valid .v &&& !written);
-            return True;
+        method Bool notFull;
+            Bool q = False;
+            if (r[2] matches tagged Invalid &&& !written) begin 
+                q = True;
+            end 
+            return q;
         endmethod 
 
         method Action enq(t m) if (r[2] matches tagged Invalid &&& !written);
@@ -60,7 +68,7 @@ module mkEmpty (Empty);
         cc <= cc + 1;
     endrule 
 
-    rule enq;
+    rule enq if (fifo.fifof.notFull);
         fifo.fifof.enq(t);
         $display("Send at %d", cc);
     endrule 
@@ -70,7 +78,7 @@ module mkEmpty (Empty);
     //     $display("Reconfigure");
     // endrule 
 // 
-    rule do_deq;
+    rule do_deq if (fifo.fifof.notEmpty);
         fifo.fifof.deq();
         $display("Deq at %d", cc);
     endrule 

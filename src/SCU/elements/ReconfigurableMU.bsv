@@ -7,6 +7,7 @@ import Parameters::*;
 import InputAdapter::*;
 import StmtFSM::*;
 import PreemptionTable::*;
+import ConfigReg::*;
 
 typedef 4 REPEAT_STATIC_INPUTS;
 typedef 4 REPEAT_STATIC_OUTPUTS;
@@ -200,6 +201,7 @@ typedef Tuple2#(Maybe#(ReconfigurableMetaUnitConfig), Maybe#(ReconfigurableMetaU
 // Definition of the actual meta-units 
 interface AccumRetile_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
 endinterface
 
 // Accum-Retile
@@ -219,15 +221,18 @@ module mkAccumRetile#(
 
     Reg#(Tile) acc <- mkReg(0);
     Reg#(UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1))) col_ptr <- mkReg(0);
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
 
     rule concat if (allocated);
+        Bool activity = False;
         if (input_fifo.notEmpty &&& input_fifo.first.body matches tagged Tag_Data .current &&& allocated) begin 
             let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
             let novel = tpl_1(current).Tag_Tile << (fromInteger(shift) * col_ptr);
             let newtile = acc | novel;
 
             if (output_fifo.notFull &&& col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || tpl_2(current) >= rank) begin
-                // The tile is full, we def' have to emit it.
+                // The tile is full, we def have to emit it.
                 if (tpl_2(current) < rank) begin
                     $display("Received new tile to accumulate, but tile already is bigger than hardware tile size!");
                     $finish(-1);
@@ -237,22 +242,27 @@ module mkAccumRetile#(
                 let out_rank = tpl_2(current) - rank;
                 output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile newtile, out_rank), id: input_fifo.first.id});
                 input_fifo.deq;
+                activity = True;
             end else begin
                 input_fifo.deq;
                 col_ptr <= col_ptr + 1;
                 acc <= newtile;
+                activity = True;
             end
         end else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken &&& allocated) begin 
             input_fifo.deq;
             output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
+            activity = True;
         end 
 
         for (Int#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
             if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
+                activity = True;
             end
         end 
+        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -275,11 +285,16 @@ module mkAccumRetile#(
         end
         return state;
     endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 // Broadcast
 interface Broadcast_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
 endinterface
 
 module mkBroadcast#( // TODO: Still do the broadcast 
@@ -291,8 +306,11 @@ module mkBroadcast#( // TODO: Still do the broadcast
     Reg#(Int#(32)) input_idx <- mkReg(0);
     Reg#(Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
     Reg#(StreamID) id <- mkReg(0);
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
 
     rule do_broadcast if (allocated);
+        Bool activity = False;
         Vector#(BROADCAST_NUM_OUTPUTS, Bool) enqueue_to = replicate(False);
         Bool can_enqueue = True;
 
@@ -306,12 +324,15 @@ module mkBroadcast#( // TODO: Still do the broadcast
         for (Int#(32) i = 0; i < fromInteger(valueOf(BROADCAST_NUM_OUTPUTS)); i = i + 1) begin 
             if (can_enqueue &&& output_fifos[i].notFull &&& input_fifos[input_idx].notEmpty &&& enqueue_to[i]) begin // Broadcast
                 output_fifos[i].enq(input_fifos[input_idx].first);
+                activity = True;
             end 
             if (!enqueue_to[i] &&& output_fifos[i].notFull &&& input_fifos[i].notEmpty &&& i != input_idx) begin  // Forwarding of other signals
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
+                activity = True;
             end 
         end
+        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -327,11 +348,16 @@ module mkBroadcast#( // TODO: Still do the broadcast
         end
         return state;
     endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 // Flatten
 interface Flatten_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
 endinterface
 
 module mkFlatten#(
@@ -342,11 +368,14 @@ module mkFlatten#(
     Reg#(Int#(32)) output_idx <- mkReg(0);
     Reg#(StreamID) id <- mkReg(0);
     Reg#(UInt#(32)) rank <- mkReg(0);
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
     rule do_flatten if (allocated);
+        Bool activity = False;
         if (allocated &&& input_fifo.notEmpty &&& output_fifo.notFull) begin 
             let cur = input_fifo.first;
             input_fifo.deq;
@@ -365,8 +394,10 @@ module mkFlatten#(
                 end
 
                 output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(data, out_st), id: cur.id});
+                activity = True;
             end else if (cur.body matches tagged Tag_EndToken) begin
                 output_fifo.enq(cur);
+                activity = True;
             end
         end 
 
@@ -374,8 +405,10 @@ module mkFlatten#(
             if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
+                activity = True;
             end
         end 
+        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -391,11 +424,16 @@ module mkFlatten#(
         end
         return state;
     endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 // Partition
 interface Partition_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
 endinterface
 
 // TODO: Subtract the stop token of the select stream from the partition stream. 
@@ -409,6 +447,8 @@ module mkPartition#(
     Reg#(UInt#(32)) input_idx <- mkReg(0);
     Reg#(UInt#(32)) sel_idx <- mkReg(0);
     Reg#(Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(32)))) output_idx <- mkReg(replicate(tagged Invalid));
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
 
     let input_fifo = input_and_sel_fifo[input_idx];
     let sel_fifo = input_and_sel_fifo[sel_idx];
@@ -416,6 +456,7 @@ module mkPartition#(
     Reg#(Int#(32)) count <- mkReg(0);
 
     rule partition if (allocated &&& sel_idx != input_idx); 
+        Bool activity = False;
         Vector#(PARTITION_NUM_OUTPUTS, Bool) selected = replicate(False);
         Vector#(PARTITION_NUM_OUTPUTS, Bool) can_enqueue_to = replicate(False);
         Vector#(PARTITION_NUM_OUTPUTS, Bool) enqueue_input_to = replicate(False);
@@ -463,16 +504,20 @@ module mkPartition#(
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
             if (selected[i] &&& output_fifos[i].notFull &&& can_partition) begin 
                 output_fifos[i].enq(output_message);
+                activity = True;
             end 
             else if (!selected[i] &&& output_fifos[i].notFull() &&& i != input_idx &&& i != sel_idx) begin 
                 output_fifos[i].enq(input_and_sel_fifo[i].first);
                 input_and_sel_fifo[i].deq;
+                activity = True;
             end 
         end
         if (can_partition) begin 
             input_and_sel_fifo[sel_idx].deq;
             input_and_sel_fifo[input_idx].deq;
+            activity = True;
         end
+        activityWire <= activity;
     endrule 
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -488,6 +533,10 @@ module mkPartition#(
         end
         return state;
     endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 module mkPartitionTest (Empty);
@@ -500,6 +549,7 @@ endmodule
 // Promote
 interface Promote_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
 endinterface
 
 module mkPromote#(
@@ -512,11 +562,14 @@ module mkPromote#(
     Reg#(Int#(32)) output_idx <- mkReg(0);
     Reg#(StreamID) id <- mkReg(0);
     Reg#(UInt#(32)) rank <- mkReg(0);
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
     rule do_promote if (allocated);
+        Bool activity = False;
         if (allocated && input_fifo.notEmpty && output_fifo.notFull) begin 
             let cur = input_fifo.first;
             input_fifo.deq;
@@ -526,8 +579,10 @@ module mkPromote#(
                 let st = tpl_2(current);
                 let st_out = (st >= rank) ? st + 1 : st;
                 output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(data, st_out), id: input_fifo.first.id});
+                activity = True;
             end else begin
                 output_fifo.enq(cur);
+                activity = True;
             end
         end 
 
@@ -535,8 +590,10 @@ module mkPromote#(
             if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
+                activity = True;
             end
         end 
+        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -552,11 +609,16 @@ module mkPromote#(
         end
         return state;
     endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 // Reassemble
 interface Reassemble_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
 endinterface
 
 module mkReassemble#(
@@ -570,12 +632,15 @@ module mkReassemble#(
     Reg#(StreamID) id <- mkReg(0);
     Reg#(UInt#(32)) num_inputs <- mkReg(0);
     Reg#(UInt#(32)) sel_fifo_idx <- mkReg(0);
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
 
     function sel_fifo = input_and_sel_fifos[sel_fifo_idx];
 
     let input_fifos = input_and_sel_fifos;
 
     rule do_reassemble if (allocated);
+        Bool activity = False;
         Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool) selected_inputs = replicate(False);
         Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool) do_dequeue = replicate(False);
 
@@ -593,6 +658,7 @@ module mkReassemble#(
                     output_fifos[output_idx].enq(input_fifos[input_idx[selected].Valid].first);
                     do_dequeue[input_idx[selected].Valid] = True;
                     do_dequeue[sel_fifo_idx] = True;
+                    activity = True;
                 end 
             end 
         end 
@@ -608,6 +674,7 @@ module mkReassemble#(
             for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin 
                 if (i != sel_fifo_idx &&& can_dequeue &&& input_fifos[i].notEmpty) begin 
                     do_dequeue[i] = True;
+                    activity = True;
                 end 
                 do_dequeue[sel_fifo_idx] = True;
             end 
@@ -618,12 +685,24 @@ module mkReassemble#(
             if (!selected_inputs[i] &&& i != output_idx &&& i != sel_fifo_idx) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 output_fifos[i].deq;
+                activity = True;
             end else if (do_dequeue[i]) begin
                 input_fifos[i].deq;
+                activity = True;
             end 
         end 
         
+        activityWire <= activity;
     endrule
+    
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        // TODO: Implement allocate
+        return tagged Invalid;
+    endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 module mkReassembleTest (Empty);
@@ -634,6 +713,7 @@ endmodule
 // RepeatStatic
 interface RepeatStatic_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
 endinterface
 
 module mkRepeatStatic#(
@@ -646,15 +726,18 @@ module mkRepeatStatic#(
     Reg#(Int#(32)) output_idx <- mkRegU;
     Reg#(StreamID) id <- mkRegU;
     Reg#(Int#(32)) num_repeats <- mkRegU;
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
     Reg#(Int#(32)) count <- mkReg(0);
 
     rule do_repeat if (allocated);
+        Bool activity = False;
         // $display("Allocated: %d, Input_fifo not empty: %d, Output_fifo not full: %d", allocated, input_fifo.notEmpty, output_fifo.notFull);
         if (allocated &&& input_fifo.notEmpty &&& output_fifo.notFull) begin 
-            //$display("Inner repeat!");
+            // $display("Inner repeat!");
             if  (count < num_repeats &&& allocated) begin 
                 // $display("Running repeat");
 
@@ -679,12 +762,15 @@ module mkRepeatStatic#(
 
                 if (cur.body matches tagged Tag_Data .current) begin // This if is necessary so deallocates are not repeated
                     count <= count + 1;
+                    activity = True;
                 end else if (cur.body matches tagged Tag_EndToken) begin
                     count <= 0;
+                    activity = True;
                 end
             end
             if (count == num_repeats) begin 
                 input_fifo.deq;
+                activity = True;
             end
         end 
 
@@ -692,8 +778,10 @@ module mkRepeatStatic#(
             if (i != input_idx &&& i != output_idx &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull &&& allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
+                activity = True;
             end
         end     
+        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -714,12 +802,17 @@ module mkRepeatStatic#(
         end
         return state;
     endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
 
 endmodule
 
 // TiledReshape
 interface TileReshape_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
 endinterface
 // Reshape of Rank 3 with tile-size padding
 module mkTiledReshape#(
@@ -742,11 +835,14 @@ module mkTiledReshape#(
     Reg#(Int#(32)) row_this_rank <- mkRegU;
     Reg#(Int#(32)) col_this_rank <- mkRegU;
     Reg#(Bool) started_padding <- mkRegU;
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
     rule reshape if (allocated);
+        Bool activity = False;
         if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_Data .current &&& allocated) begin
             $display("Reshape: input: %s", fshow(current));
             $display("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank);
@@ -779,6 +875,7 @@ module mkTiledReshape#(
             if (st < 2) begin 
                 input_fifo.deq();
                 output_fifo.enq(ChannelMessage {body: input_fifo.first.body, id: input_fifo.first.id});
+                activity = True;
             end else if (st == 2) begin 
                 input_fifo.deq();
                 if (col + 1 != num_cols || row + 1 != num_rows) begin 
@@ -796,6 +893,7 @@ module mkTiledReshape#(
                     count_this_rank <= count_this_rank + 1;
                 end 
                 output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(current), st_), id: input_fifo.first.id});
+                activity = True;
             end else begin
                 let el = input_fifo.first.body.Tag_Data;
                 if (started_padding) begin 
@@ -815,20 +913,24 @@ module mkTiledReshape#(
                         count_this_rank <= 0;
                         started_padding <= False;
                         input_fifo.deq;
+                        activity = True;
                     end else begin 
                         output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id});
                         count_this_rank <= count + 1;
                         started_padding <= True;
+                        activity = True;
                     end 
                 end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
                     output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1), id: input_fifo.first.id});
                     col_this_rank <= col_this_rank + 1;
                     row_this_rank <= row_this_rank + 1;
                     started_padding <= True;
+                    activity = True;
                 end else if (col_this_rank + 1 < num_cols) begin 
                     output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id});
                     col_this_rank <= col_this_rank + 1;
                     started_padding <= True;
+                    activity = True;
                 end else begin 
                     $display("Reshape: Invalid case");
                     $finish(-1);
@@ -847,17 +949,21 @@ module mkTiledReshape#(
                     output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 3), id: input_fifo.first.id});
                     count_this_rank <= 0;
                     input_fifo.deq;
+                    activity = True;
                 end else begin 
                     output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id});
                     count_this_rank <= count + 1;
+                    activity = True;
                 end 
             end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
                 output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1)});
                 col_this_rank <= col_this_rank + 1;
                 row_this_rank <= row_this_rank + 1;
+                activity = True;
             end else if (col_this_rank + 1 < num_cols) begin 
                 output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id});
                 col_this_rank <= col_this_rank + 1;
+                activity = True;
             end else begin 
                 $display("Reshape: Invalid case");
                 $finish(-1);
@@ -866,14 +972,17 @@ module mkTiledReshape#(
         else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken &&& count_this_rank == 0  && allocated) begin 
             input_fifo.deq;
             output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
+            activity = True;
         end 
 
         for (Int#(32) i = 0; i < fromInteger(valueOf(ACCUM_TILED_RETILE_NUM_INPUTS)); i = i + 1) begin
             if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
+                activity = True;
             end
         end 
+        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -905,6 +1014,10 @@ module mkTiledReshape#(
         end
         return state;
     endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 module mkTiledReshapeTest (Empty);
@@ -916,6 +1029,7 @@ endmodule
 // TiledRetileStreamify
 interface TiledRetileStreamify_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
 endinterface
 
 module mkTiledRetileStreamify#(
@@ -929,6 +1043,8 @@ module mkTiledRetileStreamify#(
     Reg#(Bool) split_row <- mkRegU;
     Reg#(Int#(32)) input_idx <- mkRegU;
     Reg#(Int#(32)) output_idx <- mkRegU;
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
@@ -936,6 +1052,7 @@ module mkTiledRetileStreamify#(
     Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_idx <- mkReg(0);
 
     rule retile if (allocated);
+        Bool activity = False;
         if (allocated &&& input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_Data .current) begin
             // col_idx is incremented if st_in == 1
             // col_idx is zeroed if st_in == 2 or if it overflows (should be the same)
@@ -961,18 +1078,22 @@ module mkTiledRetileStreamify#(
             Tile in_tile = tpl_1(current).Tag_Tile;
             Tile row = in_tile[bits_hi : bits_lo];
             output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile row, st), id: input_fifo.first.id});
+            activity = True;
         end else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken &&& allocated) begin
             input_fifo.deq;
             output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
             col_idx <= 0;
+            activity = True;
         end 
 
         for (Int#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
             if (i != input_idx && i != output_idx && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
+                activity = True;
             end
         end 
+        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -993,12 +1114,17 @@ module mkTiledRetileStreamify#(
         end
         return state;
     endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 
 // Definition of encompassing unit 
 interface ReconfigurableMetaUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) configure(ReconfigurableMetaUnitSnapshot new_config);
+    method Bool active();
 endinterface 
 
 module mkReconfigurableMetaUnit#(
@@ -1006,16 +1132,16 @@ module mkReconfigurableMetaUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs
 ) (ReconfigurableMetaUnit_IFC);
 
-    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(Bool) allocated <- mkConfigReg(False);
 
     let retile <- mkAccumRetile(inputs, outputs);
     let broadcast <- mkBroadcast(inputs, outputs);
     let flatten <- mkFlatten(inputs, outputs);
-    let partition <- mkPartition(inputs, outputs);
+    // let partition <- mkPartition(inputs, outputs);
     let promote <- mkPromote(inputs, outputs);
     // let reassemble <- mkReassemble(inputs, outputs);
     let repeat_static <- mkRepeatStatic(inputs, outputs);
-    let tiledreshape <- mkTiledReshape(inputs, outputs);
+    // let tiledreshape <- mkTiledReshape(inputs, outputs);
     let tiledretilestreamify <- mkTiledRetileStreamify(inputs, outputs);
 
     rule pass_any if (!allocated);
@@ -1033,11 +1159,11 @@ module mkReconfigurableMetaUnit#(
         let retile_old <- retile.allocate(new_config);
         let broadcast_old <- broadcast.allocate(new_config);
         let flatten_old <- flatten.allocate(new_config);
-        let partition_old <- partition.allocate(new_config);
+        // let partition_old <- partition.allocate(new_config);
         let promote_old <- promote.allocate(new_config);
         // let reassemble_old <- reassemble.allocate(new_config);
         let repeat_static_old <- repeat_static.allocate(new_config);
-        let tiledreshape_old <- tiledreshape.allocate(new_config);
+        // let tiledreshape_old <- tiledreshape.allocate(new_config);
         let tiledretilestreamify_old <- tiledretilestreamify.allocate(new_config);
 
         let sid = getStreamID(tpl_1(new_config).Valid);
@@ -1049,21 +1175,25 @@ module mkReconfigurableMetaUnit#(
             c_to_store = broadcast_old;
         end else if (flatten_old matches tagged Valid .c) begin 
             c_to_store = flatten_old;
-        end else if (partition_old matches tagged Valid .c) begin 
-            c_to_store = partition_old;
+        // end else if (partition_old matches tagged Valid .c) begin 
+        //     c_to_store = partition_old;
         end else if (promote_old matches tagged Valid .c) begin 
             c_to_store = promote_old;
         // end else if (reassemble_old matches tagged Valid .c) begin 
         //     c_to_store = reassemble_old;
         end else if (repeat_static_old matches tagged Valid .c) begin 
             c_to_store = repeat_static_old;
-        end else if (tiledreshape_old matches tagged Valid .c) begin 
-            c_to_store = tiledreshape_old;
+        // end else if (tiledreshape_old matches tagged Valid .c) begin 
+        //     c_to_store = tiledreshape_old;
         end else if (tiledretilestreamify_old matches tagged Valid .c) begin 
             c_to_store = tiledretilestreamify_old;
         end
 
         return c_to_store;
+    endmethod
+    
+    method Bool active();
+        return retile.active() || broadcast.active() || flatten.active() || promote.active() || repeat_static.active() || tiledretilestreamify.active();
     endmethod
 endmodule 
 
