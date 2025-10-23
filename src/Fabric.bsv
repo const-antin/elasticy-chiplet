@@ -16,13 +16,17 @@ import InterconnectTypes::*;
 import PreemptionTable::*;
 import ReconfigurableCU::*;
 import StmtFSM::*;
+import ActivityTypes::*;
+import SerDesInstruction::*;
+
+typedef 10 NUM_ENTRIES;
 
 module mkReconfigurableFabric (Empty);
     Vector#(NUM_PORTS, InterconnectIfc#(NUM_PCUS, NUM_PCUS)) interconnects <- replicateM(mkInterconnect(1));
     Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(GlobalPortID)) preempt_request <- replicateM(mkFIFOF);
     Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(ChannelMessage)) frompreempt <- replicateM(mkFIFOF);
     Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(ChannelMessage)) topreempt <- replicateM(mkFIFOF);
-    Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, Put#(ChannelMessage)))) outputs = newVector;
+    Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(ChannelMessage)))) outputs = newVector;
     Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, InputAdapter_IFC))) input_adapters = newVector;
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), ReconfigurableTileUnit) tile_units = newVector;
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), Wire#(NodeState)) active = newVector;
@@ -63,7 +67,8 @@ module mkReconfigurableFabric (Empty);
 
             tile_units[i * fromInteger(valueOf(NUM_PCUS)) + j] <- mkReconfigurableTileUnit(
                 input_adapters[i][j],
-                outputs[i][j]
+                outputs[i][j],
+                active[i * fromInteger(valueOf(NUM_PCUS)) + j]
             );
         end 
     end 
@@ -71,7 +76,7 @@ module mkReconfigurableFabric (Empty);
     function toReconfigure(x) = x.reconfigure;
 
     // Build the scheduler
-    Scheduler#(TMul#(NUM_PCUS, NUM_PCUS), 64) scheduler <- mkScheduler(
+    Scheduler#(TMul#(NUM_PCUS, NUM_PCUS), NUM_ENTRIES) scheduler <- mkScheduler(
         toGet(unblock_token),
         toPut(block_token),
         active,
@@ -81,8 +86,8 @@ module mkReconfigurableFabric (Empty);
     );
 
     PreemptionTable_IFC#(
-        64, 
-        5, 
+        TMul#(NUM_ENTRIES, NUM_PORTS), 
+        5,
             TMul#(TMul#(NUM_PCUS, NUM_PCUS), NUM_PORTS)
         ) p_table <- mkPreemptionTable(
             map(toGet, topreempt),
@@ -109,19 +114,23 @@ module mkReconfigurableFabric (Empty);
         };
     endfunction 
 
+    InstructionDecoder#(ReconfigurableTileUnitConfig, NUM_ENTRIES) i_reader <- mkInstructionDecoder;
+
     mkAutoFSM(
         seq
-            scheduler.write_config(make_config(0, 1));
-            scheduler.write_config(make_config(1, 2));
-            scheduler.write_config(make_config(2, 3));
+            while (i_reader.hasMore()) action 
+                let instr <- i_reader.readInstruction();
+                scheduler.write_config(instr);
+            endaction
             scheduler.start();
             action 
-                outputs[0][0][0].put(ChannelMessage {
+                outputs[0][0][0].enq(ChannelMessage {
                     id: GlobalPortID{sid: 0, pid: 0},
                     body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 1),
                     ctr: 0
                 });
             endaction
+            repeat(1000000) noAction;
         endseq 
     );
 

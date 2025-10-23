@@ -6,8 +6,7 @@ import GetPut::*;
 import Types::*;
 
 interface InputAdapter_IFC;
-    interface Get#(ChannelMessage) get;
-    interface GetS#(ChannelMessage) getS;
+    interface FIFOF#(ChannelMessage) fifof;
     method ActionValue#(MessageCtr) configure(StreamID sid_, MessageCtr ctr_);
 endinterface
 
@@ -61,25 +60,7 @@ module mkInputAdapter#(
         end
     endrule
 
-    interface Get get;
-        method ActionValue#(ChannelMessage) get if (can_deq);
-            w <= False;
-            ChannelMessage x = unpack(0); 
-            if (frompreempt.notEmpty) begin 
-                if (frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]) begin
-                    x = frompreempt.first;
-                    frompreempt.deq;
-                end 
-            end else if (frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]) begin 
-                x = frominterconnect.first;
-                frominterconnect.deq;
-            end
-            ctr[1] <= ctr[1] + 1;
-            return x;  
-        endmethod
-    endinterface
-
-    interface GetS getS;
+    interface FIFOF fifof;
         method Action deq if (can_deq);
             w <= False;
             ChannelMessage x = unpack(0); 
@@ -104,6 +85,11 @@ module mkInputAdapter#(
             end
             return x;  
         endmethod
+
+        method Bool notEmpty;
+            return can_deq;
+        endmethod 
+
     endinterface
 
     method ActionValue#(MessageCtr) configure(StreamID sid_, MessageCtr ctr_);
@@ -162,7 +148,8 @@ module mkInputAdapterTest (Empty);
             endseq
             seq
                 while (True) action
-                    let x <- input_adapter.get.get();
+                    let x = input_adapter.fifof.first();
+                    input_adapter.fifof.deq();
                     $display("Got x: ", fshow(x));
                 endaction
             endseq

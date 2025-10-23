@@ -31,7 +31,7 @@ typedef union tagged {
 
 interface RoutingTranslator;
     interface Get#(DataWithTarget) get;
-    interface Put#(ChannelMessage) put;
+    interface FIFOF#(ChannelMessage) put;
 endinterface 
 
 module mkRoutingTranslator#(
@@ -53,14 +53,16 @@ module mkRoutingTranslator#(
             if (new_target matches tagged Tag_Entry .e &&& e.sid != r_sid) begin 
                 new_target = tagged Tag_Requested r_sid;
                 lookup_request.enq(r_sid);
+                $display("Requested. New target: ", fshow(new_target));
             end else if (new_target matches tagged Tag_Requested .r &&& r != r_sid) begin 
                 new_target = tagged Tag_Requested r_sid;
                 lookup_request.enq(r_sid);
+                $display("Requested. New target: ", fshow(new_target));
             end else if (new_target matches tagged Tag_Invalid) begin 
                 new_target = tagged Tag_Requested r_sid;
                 lookup_request.enq(r_sid);
+                $display("Requested. New target: ", fshow(new_target));
             end 
-            $display("Requested. New target: ", fshow(new_target));
         end 
 
         // Got new response? Take it 
@@ -101,11 +103,7 @@ module mkRoutingTranslator#(
         endmethod 
     endinterface 
 
-    interface Put put;
-        method Action put(ChannelMessage msg);
-            in.enq(msg);
-        endmethod
-    endinterface 
+    interface put = in;
 endmodule
 
 module mkRoutingTranslatorTest (Empty);
@@ -122,7 +120,7 @@ module mkRoutingTranslatorTest (Empty);
     mkAutoFSM(
         seq 
             action 
-                trans.put.put(ChannelMessage {
+                trans.put.enq(ChannelMessage {
                     id: GlobalPortID {sid: 1, pid: 2}
                 });
                 $display("Enqueued");
