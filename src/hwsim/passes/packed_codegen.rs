@@ -1247,9 +1247,9 @@ impl ConvertPackedToDynamicBluespecPass {
         }
 
         // smoke
-        pkg.push_str("\n(* synthesize *)\nmodule mkPackedConfigsSmoke(Empty);\n");
-        pkg.push_str("    InstructionEncoder#(AnyReconfigurableConfig) encoder <- mkInstructionEncoder;\n");
-        pkg.push_str("    mkAutoFSM (\n        seq\n");
+        // pkg.push_str("\n(* synthesize *)\nmodule mkPackedConfigsSmoke(Empty);\n");
+        // pkg.push_str("    InstructionEncoder#(AnyReconfigurableConfig) encoder <- mkInstructionEncoder;\n");
+        // pkg.push_str("    mkAutoFSM (\n        seq\n");
         // for i in 0..groups.len() { pkg.push_str(&format!("            let _c{} = config_{};\n", i, i)); } \\ TODO: replace with "scheduler_type.add(config)" -> gotta get type info for group
         // pkg.push_str("            par\n                scheduler_type.start();\n            endpar\n        endseq\n    );\n");
         // let mut sched_calls = String::new();
@@ -1274,26 +1274,60 @@ impl ConvertPackedToDynamicBluespecPass {
         //     calls = sched_calls
         // ));
 
-        let mut enc_calls = String::new();
-        for (sid, (gname, _node_ids, _nts)) in groups.iter().enumerate() {
-            let tag  = tag_from_template(gname);         // e.g., Tag_META_CHAIN_1
-            let cfgn = format!("config_{}", sid);        // e.g., config_12
-            enc_calls.push_str(&format!(
-                "            encoder.writeInstruction(tagged {} {});\n",
-                tag, cfgn
+        // let mut enc_calls = String::new();
+        // for (sid, (gname, _node_ids, _nts)) in groups.iter().enumerate() {
+        //     let tag  = tag_from_template(gname);         // e.g., Tag_META_CHAIN_1
+        //     let cfgn = format!("config_{}", sid);        // e.g., config_12
+        //     enc_calls.push_str(&format!(
+        //         "            encoder.writeInstruction(tagged {} {});\n",
+        //         tag, cfgn
+        //     ));
+        // }
+        // // pkg.push_str(&format!(
+        // //     "{calls}            par\n                encoder.start();\n            endpar\n        endseq\n    );\n",
+        // //     calls = enc_calls
+        // // ));
+        // pkg.push_str(&format!(
+        //     "{calls}            action\n                $display(\"PackedConfigs: touched all configs (0..{})\"); $finish(0);\n            endaction\n        endseq\n    );\n",
+        //     groups.len(), calls = enc_calls
+        // ));
+
+        // // pkg.push_str(&format!("    rule done; $display(\"PackedConfigs: touched all configs (0..{})\"); $finish(0); endrule\nendmodule\n", groups.len()));
+        // pkg.push_str("\nendmodule\n\nendpackage\n");
+
+        let num = groups.len();
+        let mut arms = String::new();
+        for (sid, (gname, _, _)) in groups.iter().enumerate() {
+            let tag  = tag_from_template(gname);
+            arms.push_str(&format!(
+                "          {sid}: encoder.writeInstruction(tagged {tag} config_{sid});\n"
             ));
         }
-        // pkg.push_str(&format!(
-        //     "{calls}            par\n                encoder.start();\n            endpar\n        endseq\n    );\n",
-        //     calls = enc_calls
-        // ));
-        pkg.push_str(&format!(
-            "{calls}        endseq\n    );\n",
-            calls = enc_calls
-        ));
 
-        pkg.push_str(&format!("    rule done; $display(\"PackedConfigs: touched all configs (0..{})\"); $finish(0); endrule\nendmodule\n", groups.len()));
-        pkg.push_str("\nendpackage\n");
+        pkg.push_str(&format!(r#"
+(* synthesize *)
+module mkPackedConfigsSmoke(Empty);
+    InstructionEncoder#(AnyReconfigurableConfig) encoder <- mkInstructionEncoder;
+    Reg#(UInt#(32)) idx <- mkReg(0);
+
+    mkAutoFSM (
+    seq
+        while (idx < fromInteger({num}))
+            action
+                case (idx)
+        {arms}          default: noAction;
+                endcase
+                idx <= idx + 1;
+            endaction
+            action
+                $display("PackedConfigs: touched all configs (0..{num})");
+                $finish(0);
+            endaction
+        endseq
+    );
+endmodule
+endpackage
+        "#));
 
         std::fs::write(format!("{}/PackedConfigs.bsv", self.name), pkg).unwrap(); 
 
