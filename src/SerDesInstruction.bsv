@@ -1,13 +1,18 @@
 package SerDesInstruction;
 import StmtFSM::*;
 import RegFile::*;
+import ReconfigurableTileUnit::*;
+import ReconfigurableCU::*;
+import ReconfigurableMU::*;
+import Vector::*;
+import Types::*;
 
 // Module to encode and write instructions to a hex file
 // Parametric over bit vector width to support arbitrary length
 
-interface InstructionEncoder#(numeric type n);
+interface InstructionEncoder#(type t);
     // Write a bit vector instruction to the file
-    method Action writeInstruction(Bit#(n) instruction);
+    method Action writeInstruction(t instruction);
     // Close the file (no-op in this implementation, but kept for interface compatibility)
     method Action close();
 endinterface
@@ -21,7 +26,7 @@ interface InstructionDecoder#(type t, numeric type maxInstructions);
     method Action close();
 endinterface
 
-module mkInstructionEncoder(InstructionEncoder#(n));
+module mkInstructionEncoder(InstructionEncoder#(t)) provisos(Bits#(t, tSize));
     Reg#(Bool) initialized <- mkReg(False);
     
     // Initialize by creating an empty file
@@ -37,12 +42,12 @@ module mkInstructionEncoder(InstructionEncoder#(n));
     endrule
     
     // Write an instruction by opening in append mode
-    method Action writeInstruction(Bit#(n) instruction) if (initialized);
+    method Action writeInstruction(t instruction) if (initialized);
         File fh <- $fopen("instructions.hex", "a");
         if (fh == InvalidFile) begin
             $display("ERROR: Could not open instructions.hex for appending");
         end else begin
-            $display("Writing instruction: %h", instruction);
+            $display("Writing instruction: %h", pack(instruction));
             $fwrite(fh, "%h\n", instruction);
             $fclose(fh);
         end
@@ -90,21 +95,38 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
 endmodule
 
 module mkInstructionEncoderTest(Empty);
-    InstructionEncoder#(55) encoder <- mkInstructionEncoder;
-    InstructionDecoder#(UInt#(55), 16) decoder <- mkInstructionDecoder;
-    
-    mkAutoFSM(
+    InstructionEncoder#(ReconfigurableTileUnitConfig) encoder <- mkInstructionEncoder;
+    InstructionDecoder#(ReconfigurableTileUnitConfig, 16) decoder <- mkInstructionDecoder;
+
+    function make_instruction(in_sid, target_sid) = ReconfigurableTileUnitConfig {
+            cu1: tagged Valid 
+                tagged Tag_UnaryMap UnaryMapConfig {
+                    opc: NEGATE_FP32, 
+                    id: 1, 
+                    input_idx: 0,
+                    output_idx: 0
+                },
+            mu2: tagged Invalid,
+            mu3: tagged Invalid,
+            cu4: tagged Invalid, 
+            mu5: tagged Invalid,
+            mu6: tagged Invalid,
+            id: in_sid,
+            targets: replicate(GlobalPortID{sid: target_sid, pid: 0})
+        };
+
+    mkAutoFSM( // TODO: The reader usually reads the results from the last run -- That is fine for us
         seq
             // First, write some instructions
             $display("=== Writing Instructions ===");
-            encoder.writeInstruction(55'h00000005);
-            encoder.writeInstruction(55'h00000002);
-            encoder.writeInstruction(55'h00000003);
-            encoder.writeInstruction(55'h00000004);
-            encoder.writeInstruction(55'h00000005);
-            encoder.writeInstruction(55'h00000006);
-            encoder.writeInstruction(55'h00000007);
-            encoder.writeInstruction(55'h00000008);
+            encoder.writeInstruction(make_instruction(0, 0));
+            encoder.writeInstruction(make_instruction(1, 1));
+            encoder.writeInstruction(make_instruction(2, 2));
+            encoder.writeInstruction(make_instruction(3, 3));
+            encoder.writeInstruction(make_instruction(4, 4));
+            encoder.writeInstruction(make_instruction(5, 5));
+            encoder.writeInstruction(make_instruction(6, 6));
+            encoder.writeInstruction(make_instruction(7, 7));
             encoder.close();
             
             // Then read them back
