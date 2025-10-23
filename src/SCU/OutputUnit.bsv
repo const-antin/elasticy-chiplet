@@ -2,23 +2,23 @@ import Vector::*;
 import Types::*;
 import GetPut::*;
 import StmtFSM::*;
-import FIFO::*;
+import FIFOF::*;
 import FShow::*;
 
 interface OutputUnit_IFC;
     method ActionValue#(MessageCtr) configure(StreamID old_id, MessageCtr new_ctr, GlobalPortID new_id);
-    interface Put#(ChannelMessage) put; 
+    interface FIFOF#(ChannelMessage) put;
 endinterface 
 
 module mkOutputUnit#(
-    Put#(ChannelMessage) out
+    FIFOF#(ChannelMessage) out
 ) (OutputUnit_IFC);
     Reg#(MessageCtr) ctr <- mkReg(0);
     Reg#(StreamID) o_id <- mkRegU;
     Reg#(GlobalPortID) n_id <- mkRegU;
 
-    interface Put put;
-        method Action put(ChannelMessage msg);
+    interface FIFOF put;
+        method Action enq(ChannelMessage msg);
             if (msg.id.sid != o_id) begin 
                 $display("ERROR: Old id does not match expected value");
                 $finish(-1);
@@ -27,8 +27,23 @@ module mkOutputUnit#(
             msg.ctr = ctr;
             ctr <= ctr + 1;
             msg.id = n_id;
-            out.put(msg);
+            out.enq(msg);
         endmethod 
+
+        method Bool notFull();
+            return out.notFull;
+        endmethod
+
+        method ChannelMessage first();
+            let x = $display("Not implemented");
+            let y = $finish(-1);
+            return ?;
+        endmethod
+        
+        method Action deq();
+            let x = $display("Not implemented");
+            let y = $finish(-1);
+        endmethod
     endinterface
 
     method ActionValue#(MessageCtr) configure(StreamID old_id, MessageCtr new_ctr, GlobalPortID new_id);

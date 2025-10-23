@@ -3,7 +3,7 @@ package Types;
 import Parameters::*;
 import Vector::*;
 
-typedef UInt#(32) StopToken;
+typedef UInt#(8) StopToken;
 typedef Int#(16) Scalar;
 
 typedef 4 TILE_SIZE;
@@ -16,8 +16,8 @@ function Tile scalar_to_tile(Scalar s);
     return unpack(pack(v));
 endfunction
 
-typedef 32 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
-typedef 32 STOPTOKEN_W;    // bits in StopToken
+typedef 16 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
+typedef 8 STOPTOKEN_W;    // bits in StopToken
 
 typedef Bit#(2) Dir;
 
