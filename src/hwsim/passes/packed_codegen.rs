@@ -123,8 +123,6 @@ module mk{t}#(
   Vector#(NUM_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage)))
     stage_in  <- replicateM(replicateM(mkReconfigurationFIFO));
 
-  Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) out_units <- mapM(mkOutputUnit, outputs);
-
   // Stages (always instantiated)
   {stage_insts}
 
@@ -150,9 +148,9 @@ module mk{t}#(
   endrule 
 
 
-  method ActionValue#(ReconfigurableTileUnitState) reconfigure(ReconfigurableTileUnitSnapshot new_state);
-    // ReconfigurableTileUnitState state;
-    Reconfigurable{t}State st = unpack(0);
+  method ActionValue#(Reconfigurable{t}_State) reconfigure(Reconfigurable{t}_Snapshot new_state);
+    // Reconfigurable{t}_State state;
+    Reconfigurable{t}_State st = unpack(0);
     {set_use}
 
     // configure stages (state + cfg)
@@ -936,7 +934,7 @@ impl ConvertPackedToDynamicBluespecPass {
         state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;".into());
         state_fields.push("    Vector#(NUM_PORTS, MessageCtr) input_counters;".into());
         state_fields.push("    Vector#(NUM_PORTS, MessageCtr) output_counters;".into());
-        format!("// Configuration for {}\ntypedef struct {{\n{}\n}} Reconfigurable{}_Config deriving (Bits, FShow);\n\ntypedef struct {{\n{}\n}} Reconfigurable{}_State deriving (Bits, FShow);\n", template_name, config_fields.join("\n"), template_name.replace('-', "_"), state_fields.join("\n"), template_name.replace('-', "_"))
+        format!("// Configuration for {}\ntypedef struct {{\n{}\n}} Reconfigurable{}_Config deriving (Bits, FShow);\n\ntypedef struct {{\n{}\n}} Reconfigurable{}_State deriving (Bits, FShow);\n\ntypedef Tuple2#(Reconfigurable{}_Config, Reconfigurable{}_State) Reconfigurable{}_Snapshot;", template_name, config_fields.join("\n"), template_name.replace('-', "_"), state_fields.join("\n"), template_name.replace('-', "_"), template_name.replace('-', "_"), template_name.replace('-', "_"), template_name.replace('-', "_"))
     }
 
     pub fn emit_package_for_template(&self, template: &str, nts: &[NodeType]) -> String {
@@ -952,7 +950,7 @@ impl ConvertPackedToDynamicBluespecPass {
 
         format!(
             "package Reconfigurable_{T};\n\n\
-            import Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\n\
+            import Types::*;\nimport Parameters::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\n\
             import ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurablePMUUnit::*;\n\
             import InputAdapter::*;\nimport ReconfigurationFIFO::*;\nimport OutputUnit::*;\nimport FIFO::*; import FIFOF::*; import GetPut::*;\n\n\
             {typedefs}\n\
