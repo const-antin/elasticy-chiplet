@@ -98,7 +98,7 @@ module mkInstructionEncoderTest(Empty);
     InstructionEncoder#(ReconfigurableTileUnitConfig) encoder <- mkInstructionEncoder;
     InstructionDecoder#(ReconfigurableTileUnitConfig, 16) decoder <- mkInstructionDecoder;
 
-    function make_instruction(in_sid, target_sid) = ReconfigurableTileUnitConfig {
+    function make_instruction(UInt#(16) in_sid, UInt#(16) target_sid) = ReconfigurableTileUnitConfig {
             cu1: tagged Valid 
                 tagged Tag_UnaryMap UnaryMapConfig {
                     opc: NEGATE_FP32, 
@@ -111,8 +111,8 @@ module mkInstructionEncoderTest(Empty);
             cu4: tagged Invalid, 
             mu5: tagged Invalid,
             mu6: tagged Invalid,
-            id: in_sid,
-            targets: replicate(GlobalPortID{sid: target_sid, pid: 0})
+            id: StreamID{id: in_sid, compute_type: ComputeType_CU},
+            targets: replicate(GlobalPortID{sid: StreamID {id: target_sid, compute_type: ComputeType_CU} , pid: 0})
         };
 
     mkAutoFSM( // TODO: The reader usually reads the results from the last run -- That is fine for us

@@ -48,25 +48,25 @@ typedef enum {
 typedef struct {
     Opcode opc;
     SubUnitID id;
-    TLog#(NUM_PORTS) input_idx;
-    TLog#(NUM_PORTS) output_idx;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
 } UnaryMapConfig deriving (Bits, Eq, FShow);
 
 typedef struct {
     Opcode opc;
     SubUnitID id;
-    Vector#(2, TLog#(NUM_PORTS)) input_idx;
-    TLog#(NUM_PORTS) output_idx;
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
 } BinaryMapConfig deriving (Bits, Eq, FShow);
 
 typedef struct {
     Opcode opc;
     StopToken rank;
     SubUnitID id;
-    TLog#(NUM_PORTS) input_idx;
-    TLog#(NUM_PORTS) partial_input_idx;
-    TLog#(NUM_PORTS) partial_output_idx;
-    TLog#(NUM_PORTS) output_idx;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) partial_input_idx;
+    UInt#(TLog#(NUM_PORTS)) partial_output_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
 } AccumulateBigTileConfig deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -74,8 +74,8 @@ typedef struct {
     StopToken rank;
     Scalar init;
     SubUnitID id;
-    TLog#(NUM_PORTS) input_idx;
-    TLog#(NUM_PORTS) output_idx;
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
 } AccumulateConfig deriving (Bits, Eq, FShow);
 
 typedef union tagged {
@@ -161,8 +161,8 @@ module mkAccum#(
 
     Reg#(SubUnitID) id <- mkReg(0);
     Reg#(StopToken) rank <- mkReg(0);
-    Reg#(TLog#(NUM_PORTS)) input_idx <- mkReg(0);
-    Reg#(TLog#(NUM_PORTS)) output_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
     Reg#(Bool) allocated <- mkReg(False);
     
@@ -214,8 +214,8 @@ module mkAccum#(
             activity = True;
         end 
         
-        for (Int#(32) i = 0; i < fromInteger(valueOf(ACCUM_NUM_OUTPUTS)); i = i + 1) begin
-            if (i != output_idx &&& i != input_idx &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(ACCUM_NUM_OUTPUTS)); i = i + 1) begin
+            if (i != extend(output_idx) &&& i != extend(input_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -260,8 +260,8 @@ module mkUnaryMap#(
     ) (UnaryMap_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(TLog#(NUM_PORTS)) input_idx <- mkReg(0);
-    Reg#(TLog#(NUM_PORTS)) output_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(SubUnitID) id <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
     
@@ -289,8 +289,8 @@ module mkUnaryMap#(
             activity = True;
         end 
         
-        for (Int#(32) i = 0; i < fromInteger(valueOf(UNARYMAP_NUM_INPUTS)); i = i + 1) begin
-            if (i != output_idx &&& i != input_idx &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(UNARYMAP_NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(output_idx) &&& i != extend(input_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -380,10 +380,10 @@ module mkBinaryMap#(
     ) (BinaryMap_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(Vector#(2, TLog#(NUM_PORTS))) input_idx <- mkReg(replicate(0));
-    Reg#(TLog#(NUM_PORTS)) output_idx <- mkReg(0);
+    Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
-    Reg#(StreamID) id <- mkReg(0);
+    Reg#(SubUnitID) id <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -415,8 +415,8 @@ module mkBinaryMap#(
             $finish(-1);
         end
         
-        for (Int#(32) i = 0; i < fromInteger(valueOf(BINARYMAP_NUM_INPUTS)); i = i + 1) begin
-            if (i != output_idx &&& i != input_idx[0] &&& i != input_idx[1] &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(BINARYMAP_NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(output_idx) &&& i != extend(input_idx[0]) &&& i != extend(input_idx[1]) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -483,8 +483,8 @@ module mkAccumBigTile#(
     Reg#(SubUnitID) id <- mkReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(Vector#(2, TLog#(NUM_PORTS))) input_idx <- mkReg(replicate(0));
-    Reg#(Vector#(2, TLog#(NUM_PORTS))) output_idx <- mkReg(replicate(0));
+    Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
+    Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) output_idx <- mkReg(replicate(0));
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
 
     let input_fifo = input_fifos[input_idx[0]];
@@ -559,8 +559,8 @@ module mkAccumBigTile#(
             activity = True;
         end
 
-        for (Int#(32) i = 0; i < fromInteger(valueOf(ACCUM_BIG_TILE_NUM_INPUTS)); i = i + 1) begin
-            if (i != output_idx[0] &&& i != output_idx[1] &&& i != input_idx[0] &&& i != input_idx[1] &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(ACCUM_BIG_TILE_NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(output_idx[0]) &&& i != extend(output_idx[1]) &&& i != extend(input_idx[0]) &&& i != extend(input_idx[1]) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 activity = True;
@@ -614,7 +614,7 @@ module mkReconfigurableComputeUnit#(
     let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs);
 
     rule pass_none if (!any);
-        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (inputs[i].notEmpty &&& outputs[i].notFull) begin
                 outputs[i].enq(inputs[i].first);
                 inputs[i].deq;
@@ -635,7 +635,7 @@ module mkReconfigurableComputeUnit#(
         if (tpl_1(new_config) matches tagged Valid .v) begin 
             new_any = True;
             $display("The StreamID is ", fshow(v));
-            sid = getStreamID(tpl_1(new_config).Valid);
+            sid = getSubUnitID(tpl_1(new_config).Valid);
         end else begin 
             $display("Error at configure of RCU.");
             $finish(-1);
@@ -643,7 +643,7 @@ module mkReconfigurableComputeUnit#(
         $display("SID for this one: ", sid);
 
         Maybe#(ReconfigurableComputeUnitState) c_to_store = tagged Invalid;
-        for (Int#(32) i = 0; i < 4; i = i + 1) begin 
+        for (UInt#(32) i = 0; i < 4; i = i + 1) begin 
             if (c_old[i] matches tagged Valid .c) begin 
                 c_to_store = c_old[i];
             end 
@@ -657,33 +657,6 @@ module mkReconfigurableComputeUnit#(
         return accum.active() || unarymap.active() || binarymap.active() || accumbigtile.active();
     endmethod
 endmodule 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 module mkReconfigurableComputeUnitTest (Empty);
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) interconnect <- replicateM(mkFIFOF());
@@ -815,8 +788,8 @@ module mkAccumTest (Empty);
             ));
             endaction 
             action 
-                input_fifos[0].enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 10), id: GlobalPortID {sid: 0, pid: 0}});
-                input_fifos[1].enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0), id: GlobalPortID {sid: 0, pid: 1}});
+                input_fifos[0].enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 10), id: GlobalPortID {sid: InstructionIdx { id: 0, compute_type: ComputeType_CU }, pid: 0}});
+                input_fifos[1].enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0), id: GlobalPortID {sid: InstructionIdx { id: 0, compute_type: ComputeType_CU }, pid: 1}});
             endaction
             endseq 
             action 

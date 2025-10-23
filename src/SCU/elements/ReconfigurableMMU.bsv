@@ -4,10 +4,12 @@ import Vector::*;
 import Parameters::*;
 import GetPut::*;
 import FIFO::*;
+import FIFOF::*;
 import ReconfigurableMU::*;
 import ReconfigurableCU::*;
 import PreemptionTable::*;
 import StmtFSM::*;
+import ConfigReg::*;
 
 typedef 4 BINARYMAP_NUM_INPUTS;
 typedef 4 BINARYMAP_NUM_OUTPUTS;
@@ -22,27 +24,33 @@ typedef union tagged {
 // Definition of encompassing unit 
 interface ReconfigurableMatmulUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableMMUState)) configure(ReconfigurableMMUSnapshot new_config);
+    method Bool active();
 endinterface 
 
 module mkReconfigurableMMUUnit#(
-    Vector#(BINARYMAP_NUM_INPUTS, GetS#(ChannelMessage)) inputs,
-    Vector#(BINARYMAP_NUM_OUTPUTS, Put#(ChannelMessage)) outputs
+    Vector#(BINARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) inputs,
+    Vector#(BINARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs
 ) (ReconfigurableMatmulUnit_IFC);
-    let binarymap_to_alu <- replicateM(mkWire);
-    let binarymap_to_alu_op <- mkWire;
-    let alu_result <- mkWire();
-
-    rule binary_r;
-        let x = binarymap_to_alu[0];
-        let y = binarymap_to_alu[1];
-        let z = binarymap_to_alu_op;
-        alu_result <= x;
-    endrule
 
     // TODO: Actually insert ALU logic
-    let binarymap <- mkBinaryMap(binarymap_to_alu, binarymap_to_alu_op, alu_result, inputs, outputs);
+    let alu <- mkALU();
+    Reg#(Bool) any <- mkConfigReg(False);
+
+    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs);
+
+    rule pass_none if (!any);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            if (inputs[i].notEmpty &&& outputs[i].notFull) begin
+                outputs[i].enq(inputs[i].first);
+                inputs[i].deq;
+            end
+        end     
+    endrule 
+
     
     method ActionValue#(Maybe#(ReconfigurableMMUState)) configure(ReconfigurableMMUSnapshot new_config);
+            Bool new_any = False;
+
         Maybe#(ReconfigurableMMUState) state = tagged Invalid;
         // let c_to_store <- binarymap.allocate_raw(new_config);
 
@@ -58,6 +66,8 @@ module mkReconfigurableMMUUnit#(
         // return c_to_store;
 
         if (tpl_1(new_config) matches tagged Valid .mmu_cfg) begin
+                        new_any = True;
+
             case (mmu_cfg) matches
             // Extract the BinaryMapConfig and pass it to the BinaryMap backend
             tagged Tag_Matmul .bm_cfg: begin
@@ -67,7 +77,12 @@ module mkReconfigurableMMUUnit#(
             end
             endcase
         end
+        any <= new_any;
 
         return state;
+    endmethod
+
+    method Bool active();
+        return binarymap.active();
     endmethod
 endmodule 
