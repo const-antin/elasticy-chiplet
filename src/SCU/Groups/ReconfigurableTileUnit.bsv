@@ -29,7 +29,7 @@ typedef struct {
     Maybe#(ReconfigurableMetaUnitConfig) mu5;
     Maybe#(ReconfigurableMetaUnitConfig) mu6;
     StreamID id;
-    Vector#(NUM_PORTS, GlobalPortID) targets;
+    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
 } ReconfigurableTileUnitConfig deriving (Bits, FShow);
 
 typedef struct {
@@ -53,7 +53,7 @@ function ReconfigurableTileUnitConfig createEmptyReconfigurableTileUnitConfig(St
         mu5: tagged Invalid,
         mu6: tagged Invalid,
         id: id,
-        targets: replicate(GlobalPortID {sid: unpack(0), pid: 0})
+        targets: replicate(tagged Invalid)
     };
 endfunction 
 
@@ -105,7 +105,7 @@ module mkReconfigurableTileUnit#(
 
     function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
     function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
-    function ActionValue#(MessageCtr) configure_output(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
+    function ActionValue#(MessageCtr) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
     function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 
@@ -188,7 +188,7 @@ function ReconfigurableTileUnitSnapshot createSnapshot(Integer sid, Integer num_
                     output_idx: 0,
                     num_repeats: fromInteger(num_repeats)
             };
-    let nullid = GlobalPortID {sid: unpack(0), pid: 0};
+    let nullid = tagged Invalid;
     config_1.targets = cons(nullid, cons(nullid, cons(nullid, cons(nullid, nil))));
 
     state_1.fifo_state = replicate(replicate(tagged Invalid));
