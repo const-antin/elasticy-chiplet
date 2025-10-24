@@ -128,7 +128,7 @@ module mk{t}#(
 
   function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
   function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
-  function ActionValue#(MessageCtr) configure_output(StreamID id, Tuple3#(MessageCtr, GlobalPortID, OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
+  function ActionValue#(MessageCtr) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
   function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 
@@ -921,7 +921,7 @@ impl ConvertPackedToDynamicBluespecPass {
             NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }
         }; 
         config_fields.push(format!("    {} {};", cfg, name)); state_fields.push(format!("    {} {};", st, name)); }
-        config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_PORTS, GlobalPortID) targets;".into());
+        config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;".into());
         state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;".into());
         state_fields.push("    Vector#(NUM_PORTS, MessageCtr) input_counters;".into());
         state_fields.push("    Vector#(NUM_PORTS, MessageCtr) output_counters;".into());
@@ -1050,7 +1050,7 @@ impl ConvertPackedToDynamicBluespecPass {
                             let k = *ch_k.get(&ch).expect("missing k") as usize;
                             targets_elems.push((
                                 k,
-                                format!("GlobalPortID{{ sid: InstructionIdx{{ id:{}, compute_type:{} }}, pid: {} }}", dg, group_ctoks[dg], k)
+                                format!("tagged Valid GlobalPortID{{ sid: InstructionIdx{{ id:{}, compute_type:{} }}, pid: {} }}", dg, group_ctoks[dg], k)
                             ));
                         }
                     }
@@ -1173,7 +1173,7 @@ impl ConvertPackedToDynamicBluespecPass {
             }
             fields.push(format!("    id: InstructionIdx{{ id:{}, compute_type: {} }},", sid, group_ctoks[sid]));
             // fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid:0, pid:0}})", Self::bsv_gp_list(&targets)));
-            fields.push(format!("    targets: vecFromListPad({}, GlobalPortID{{sid: InstructionIdx{{ id:0, compute_type: {} }}, pid:0}})", targets_list, group_ctoks[sid]));
+            fields.push(format!("    targets: vecFromListPad({}, tagged Invalid)", targets_list));
             pkg.push_str(&format!("Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n", gname.replace('-', "_"), sid, gname.replace('-', "_"), fields.join("\n")));
         }
 
