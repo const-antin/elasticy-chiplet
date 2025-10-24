@@ -8,6 +8,7 @@ import InputAdapter::*;
 import StmtFSM::*;
 import PreemptionTable::*;
 import Operation::*;
+import ConfigReg::*;
 
 /// PCU Configuration
 typedef 4 NUM_INPUTS_PER_PCU;
@@ -40,7 +41,7 @@ function Bit#(m) resize(Bit#(n) x);
   return y;
 endfunction
 
-function Action enq(Put#(ChannelMessage) x, ChannelMessageBody d, String m, SubUnitID id, UInt#(64) cc, UInt#(32) port_, GlobalPortID target);
+function Action enq(FIFOF#(ChannelMessage) x, ChannelMessageBody d, String m, SubUnitID id, UInt#(64) cc, UInt#(32) port_, GlobalPortID target);
   return action
     if (valueOf(PRINT_ENQUEUE) == 1) begin
       if (d matches tagged Tag_Data .current)
@@ -48,7 +49,7 @@ function Action enq(Put#(ChannelMessage) x, ChannelMessageBody d, String m, SubU
       else
         $display("[Cycle %0d, ID %0d] %s enq port %0d, %0s", cc, id, m, port_, fshow(d));
     end
-    x.put(ChannelMessage{ body: d, id: target });
+    x.enq(ChannelMessage{ body: d, id: target });
   endaction;
 endfunction
 
@@ -126,11 +127,12 @@ typedef Tuple2#(Maybe#(ReconfigurableIOUnitConfig), Maybe#(ReconfigurableIOUnitS
 // ================== AddressReader ==================
 interface AddressReader_IFC;
   method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot s);
+  method Bool active();
 endinterface
 
 module mkAddressReader#(
-  Vector#(ADDRESS_READER_NUM_INPUTS,  GetS#(ChannelMessage))  input_fifos,
-  Vector#(ADDRESS_READER_NUM_OUTPUTS, Put#(ChannelMessage))   output_fifos
+  Vector#(ADDRESS_READER_NUM_INPUTS,  FIFOF#(ChannelMessage))  input_fifos,
+  Vector#(ADDRESS_READER_NUM_OUTPUTS, FIFOF#(ChannelMessage))   output_fifos
 ) (AddressReader_IFC);
 
   Reg#(Bool)       allocated   <- mkReg(False);
@@ -140,12 +142,14 @@ module mkAddressReader#(
   Reg#(Int#(32))   output_idx  <- mkReg(0);
   Reg#(PortID)  target_pid  <- mkReg(0);
 
-  GetS#(ChannelMessage) input_fifo  = input_fifos[input_idx];
-  Put#(ChannelMessage)  output_fifo = output_fifos[output_idx];
+  FIFOF#(ChannelMessage) input_fifo  = input_fifos[input_idx];
+  FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
   Reg#(Tile)    acc     <- mkReg(0);
   Reg#(UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1))) col_ptr <- mkReg(0);
   Reg#(UInt#(64)) cc    <- mkReg(0);
+
+  Wire#(Bool) activityWire <- mkDWire(False);
 
   Reg#(StreamID) incorrect_sid <- mkReg(InstructionIdx { id: 0, compute_type: ComputeType_IO });
 
@@ -158,6 +162,7 @@ module mkAddressReader#(
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
     // example placeholder: update state if you want
     // col_ptr <= col_ptr + 1;
+    activityWire <= True;
   endrule
 
   rule forward_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
@@ -192,16 +197,21 @@ module mkAddressReader#(
       st = tagged Valid tagged Tag_AddressReader AddressReaderState{ acc: acc, col_ptr: col_ptr };
     return st;
   endmethod
+
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 // ================== AddressWriter ==================
 interface AddressWriter_IFC;
   method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot s);
+  method Bool active();
 endinterface
 
 module mkAddressWriter#(
-  Vector#(ADDRESS_WRITER_NUM_INPUTS,  GetS#(ChannelMessage))  input_fifos,
-  Vector#(ADDRESS_WRITER_NUM_OUTPUTS, Put#(ChannelMessage))   output_fifos
+  Vector#(ADDRESS_WRITER_NUM_INPUTS,  FIFOF#(ChannelMessage))  input_fifos,
+  Vector#(ADDRESS_WRITER_NUM_OUTPUTS, FIFOF#(ChannelMessage))   output_fifos
 ) (AddressWriter_IFC);
 
   Reg#(Bool)       allocated   <- mkReg(False);
@@ -210,8 +220,10 @@ module mkAddressWriter#(
   Reg#(Int#(32))   output_idx  <- mkReg(0);
   Reg#(PortID)  target_pid  <- mkReg(0);
 
-  GetS#(ChannelMessage) input_fifo  = input_fifos[input_idx];
-  Put#(ChannelMessage)  output_fifo = output_fifos[output_idx];
+  FIFOF#(ChannelMessage) input_fifo  = input_fifos[input_idx];
+  FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
+
+  Wire#(Bool) activityWire <- mkDWire(False);
 
   Reg#(StreamID) incorrect_sid <- mkReg(InstructionIdx { id: 0, compute_type: ComputeType_IO });
 
@@ -224,6 +236,7 @@ module mkAddressWriter#(
     input_fifo.deq;
     enq(output_fifo, tagged Tag_Data current, "mkAddressWriter", id, cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
+    activityWire <= True;
   endrule
 
   rule fwd_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
@@ -247,16 +260,21 @@ module mkAddressWriter#(
     if (allocated) st = tagged Valid tagged Tag_AddressWriter AddressWriterState{};
     return st;
   endmethod
+
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 // ================== SelectGen ==================
 interface SelectGen_IFC;
   method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot s);
+  method Bool active();
 endinterface
 
 module mkSelectGen#(
-  Vector#(SELECT_GEN_NUM_INPUTS,  GetS#(ChannelMessage))  input_fifos,
-  Vector#(SELECT_GEN_NUM_OUTPUTS, Put#(ChannelMessage))   output_fifos
+  Vector#(SELECT_GEN_NUM_INPUTS,  FIFOF#(ChannelMessage))  input_fifos,
+  Vector#(SELECT_GEN_NUM_OUTPUTS, FIFOF#(ChannelMessage))   output_fifos
 ) (SelectGen_IFC);
 
   Reg#(Bool)       allocated   <- mkReg(False);
@@ -266,8 +284,10 @@ module mkSelectGen#(
   Reg#(Int#(32))   output_idx  <- mkReg(0);
   Reg#(PortID)  target_pid  <- mkReg(0);
 
-  GetS#(ChannelMessage) input_fifo  = input_fifos[input_idx];
-  Put#(ChannelMessage)  output_fifo = output_fifos[output_idx];
+  FIFOF#(ChannelMessage) input_fifo  = input_fifos[input_idx];
+  FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
+
+  Wire#(Bool) activityWire <- mkDWire(False);
 
   Reg#(StreamID) incorrect_sid <- mkReg(InstructionIdx { id: 0, compute_type: ComputeType_IO });
 
@@ -280,6 +300,7 @@ module mkSelectGen#(
     input_fifo.deq;
     enq(output_fifo, tagged Tag_Data current, "mkSelectGen", id, cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
+    activityWire <= True;
   endrule
 
   rule fwd_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
@@ -304,16 +325,21 @@ module mkSelectGen#(
     if (allocated) st = tagged Valid tagged Tag_SelectGen SelectGenState{};
     return st;
   endmethod
+
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 // ================== DynOffChipLoad ==================
 interface DynOffChipLoad_IFC;
   method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot s);
+  method Bool active();
 endinterface
 
 module mkDynOffChipLoad#(
-  Vector#(DYN_OFF_CHIP_LOAD_NUM_INPUTS,  GetS#(ChannelMessage))  input_fifos,
-  Vector#(DYN_OFF_CHIP_LOAD_NUM_OUTPUTS, Put#(ChannelMessage))   output_fifos
+  Vector#(DYN_OFF_CHIP_LOAD_NUM_INPUTS,  FIFOF#(ChannelMessage))  input_fifos,
+  Vector#(DYN_OFF_CHIP_LOAD_NUM_OUTPUTS, FIFOF#(ChannelMessage))   output_fifos
 ) (DynOffChipLoad_IFC);
 
   Reg#(Bool)       allocated   <- mkReg(False);
@@ -322,8 +348,10 @@ module mkDynOffChipLoad#(
   Reg#(Int#(32))   output_idx  <- mkReg(0);
   Reg#(PortID)  target_pid  <- mkReg(0);
 
-  GetS#(ChannelMessage) input_fifo  = input_fifos[input_idx];
-  Put#(ChannelMessage)  output_fifo = output_fifos[output_idx];
+  FIFOF#(ChannelMessage) input_fifo  = input_fifos[input_idx];
+  FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
+
+  Wire#(Bool) activityWire <- mkDWire(False);
 
   Reg#(StreamID) incorrect_sid <- mkReg(InstructionIdx { id: 0, compute_type: ComputeType_IO });
 
@@ -335,6 +363,7 @@ module mkDynOffChipLoad#(
     input_fifo.deq;
     enq(output_fifo, tagged Tag_Data current, "mkDynOffChipLoad", id, cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
+    activityWire <= True;
   endrule
 
   rule fwd_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
@@ -358,16 +387,21 @@ module mkDynOffChipLoad#(
     if (allocated) st = tagged Valid tagged Tag_DynOffChipLoad DynOffChipLoadState{};
     return st;
   endmethod
+
+    method Bool active();
+        return activityWire;
+    endmethod
 endmodule
 
 // ================== Wrapper ==================
 interface ReconfigurableIOUnit_IFC;
   method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot new_config);
+  method Bool active();
 endinterface
 
 module mkReconfigurableIOUnit#(
-  Vector#(NUM_INPUTS,  GetS#(ChannelMessage)) inputs,
-  Vector#(NUM_OUTPUTS, Put#(ChannelMessage)) outputs
+  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs
 ) (ReconfigurableIOUnit_IFC);
 
   let address_reader    <- mkAddressReader(inputs, outputs);
@@ -389,4 +423,8 @@ module mkReconfigurableIOUnit#(
 
     return keep;
   endmethod
+
+  method Bool active();
+        return address_reader.active() || address_writer.active() || select_gen.active() || dyn_off_chip_load.active();
+    endmethod
 endmodule

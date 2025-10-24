@@ -48,13 +48,13 @@ endfunction
 
 // -------------------- PMU Unit --------------------
 interface PMUUnit_IFC;
-  method ActionValue#(Maybe#(ReconfigurablePMUState))
-    allocate(ReconfigurablePMUSnapshot snapshot);
+  method ActionValue#(Maybe#(ReconfigurablePMUState)) allocate(ReconfigurablePMUSnapshot snapshot);
+  method Bool active();
 endinterface
 
 module mkPMU#(
-  Vector#(NUM_INPUTS,  GetS#(ChannelMessage)) input_fifos,
-  Vector#(NUM_OUTPUTS, Put#(ChannelMessage))  output_fifos, 
+  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) input_fifos,
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  output_fifos, 
   Int#(32) x, 
   Int#(32) y
 ) (PMUUnit_IFC);
@@ -149,10 +149,10 @@ module mkPMU#(
     let w = truncate(c_grid_get_bits(x, y, 0));
     let m = c2ch(w);                 // must be Msg_Token or Msg_End per C side
     case (rg_token_out_idx)
-      0: output_fifos[0].put(m);
-      1: output_fifos[1].put(m);
-      2: output_fifos[2].put(m);
-      3: output_fifos[3].put(m);
+      0: output_fifos[0].enq(m);
+      1: output_fifos[1].enq(m);
+      2: output_fifos[2].enq(m);
+      3: output_fifos[3].enq(m);
     endcase
   endrule
 
@@ -161,10 +161,10 @@ module mkPMU#(
     let w = truncate(c_grid_get_bits(x, y, 1));
     let m = c2ch(w);                 // must be Msg_Data or Msg_End per C side
     case (rg_data_out_idx)
-      0: output_fifos[0].put(m);
-      1: output_fifos[1].put(m);
-      2: output_fifos[2].put(m);
-      3: output_fifos[3].put(m);
+      0: output_fifos[0].enq(m);
+      1: output_fifos[1].enq(m);
+      2: output_fifos[2].enq(m);
+      3: output_fifos[3].enq(m);
     endcase
   endrule
 
@@ -196,6 +196,10 @@ module mkPMU#(
 
     return state;
   endmethod
+
+  method Bool active();
+    return True;
+  endmethod
 endmodule
 
 // -------------------- Reconfigurable wrapper --------------------
@@ -205,8 +209,8 @@ interface ReconfigurablePMUUnit_IFC;
 endinterface
 
 module mkReconfigurablePMUUnit#(
-  Vector#(NUM_INPUTS,  GetS#(ChannelMessage)) inputs,
-  Vector#(NUM_OUTPUTS, Put#(ChannelMessage))  outputs,
+  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
   Int#(32) x,
   Int#(32) y
 ) (ReconfigurablePMUUnit_IFC);
