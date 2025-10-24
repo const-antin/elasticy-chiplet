@@ -204,8 +204,8 @@ endmodule
 
 // -------------------- Reconfigurable wrapper --------------------
 interface ReconfigurablePMUUnit_IFC;
-  method ActionValue#(Maybe#(ReconfigurablePMUState))
-    configure(ReconfigurablePMUSnapshot ns);
+  method ActionValue#(Maybe#(ReconfigurablePMUState)) configure(ReconfigurablePMUSnapshot ns);
+  method Bool active();
 endinterface
 
 module mkReconfigurablePMUUnit#(
@@ -222,6 +222,11 @@ module mkReconfigurablePMUUnit#(
     let state <- pmu.allocate(ns); 
     return state;
   endmethod
+  
+    method Bool active();
+        return True;
+    endmethod
 endmodule
+
 
 endpackage

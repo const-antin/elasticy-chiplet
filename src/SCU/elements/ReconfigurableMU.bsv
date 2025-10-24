@@ -30,6 +30,8 @@ typedef 4 REASSEMBLE_MAX_NUM_OUTPUTS;
 
 typedef 4 MAX_FANIN;
 
+typedef 128 MAX_PARTITION;
+
 
 function Action print_debug(UInt#(64) cycle_count, String module_name, SubUnitID id);
     return action 
@@ -84,7 +86,7 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) sel_idx;
     Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
-    UInt#(TLog#(NUM_PORTS)) min_sel_idx;
+    UInt#(TLog#(MAX_PARTITION)) min_sel_idx;
 } PartitionConfig deriving (Bits, FShow);
 
 typedef struct {
@@ -102,7 +104,7 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) sel_fifo_idx;
     UInt#(8) idx_lo;
     UInt#(8) idx_hi;
-    Vector#(MAX_FANIN, UInt#(TLog#(NUM_PORTS))) partition_indices;
+    Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION))) partition_indices;
 } ReassembleConfig deriving (Bits, FShow);
 
 typedef struct {
@@ -453,7 +455,7 @@ module mkPartition#(
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) sel_idx <- mkReg(0);
     Reg#(Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_idx <- mkReg(replicate(tagged Invalid));
-    Reg#(UInt#(TLog#(NUM_PORTS))) min_sel_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(MAX_PARTITION))) min_sel_idx <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -641,7 +643,7 @@ module mkReassemble#(
     Reg#(UInt#(TLog#(NUM_PORTS))) sel_fifo_idx <- mkReg(0);
     Reg#(UInt#(8)) idx_lo <- mkReg(0);
     Reg#(UInt#(8)) idx_hi <- mkReg(0);
-    Reg#(Vector#(MAX_FANIN, UInt#(TLog#(NUM_PORTS)))) partition_indices <- mkReg(replicate(0));
+    Reg#(Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION)))) partition_indices <- mkReg(replicate(0));
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
