@@ -62,9 +62,7 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
     let extra_params_inst = if has_pmu { ", x, y" } else { "" };
 
     // instantiate stage modules: inputs = stage_in[s]; outputs = stage_out[s]
-    let stage_insts = stages.iter().enumerate().map(|(s, st)| {
-        let inp = format!("map(qGet,  stage_in[{s}])");
-        let outp= format!("map(qPut,  stage_out[{s}])");
+    let stage_insts = stages.iter().enumerate().map(|(_s, st)| {
         let call = match st.kind {
             SK::CU => "mkReconfigurableComputeUnit",
             SK::MU => "mkReconfigurableMetaUnit",
@@ -72,7 +70,7 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
             SK::MMU => "mkReconfigurableMMUUnit",
             SK::PMU => "mkReconfigurablePMUUnit",
         };
-        format!("let {n} <- {call}({inp}, {outp}{extra});", n=st.name, call=call, inp=inp, outp=outp, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
+        format!("let {n} <- {call}(map(inputAdapterToFIFOF, inputs), outputs{extra});", n=st.name, call=call, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
     }).collect::<Vec<_>>().join("\n  ");
 
     let active_concat = stages.iter().map(|st| {
@@ -84,14 +82,14 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
         format!("st.{f} <- {n}.configure(tuple2(tpl_1(ns).{f}, tpl_2(ns).{f}));",
                 f=&st.field, n=&st.name)
     ).collect::<Vec<_>>().join("\n    ");
-    let set_use = stages.iter().enumerate().map(|(s, st)| {
-        if st.must_valid {
-            format!(r#"if (!isValid(tpl_1(ns).{f})) $fatal(1, "{f} must be Valid");
-    use_stage[{s}] <= True;"#, f=&st.field, s=s)
-        } else {
-            format!(r#"use_stage[{s}] <= isValid(tpl_1(ns).{f});"#, s=s, f=&st.field)
-        }
-    }).collect::<Vec<_>>().join("\n    ");
+    // let set_use = stages.iter().enumerate().map(|(s, st)| {
+    //     if st.must_valid {
+    //         format!(r#"if (!isValid(tpl_1(ns).{f})) $fatal(1, "{f} must be Valid");
+    // use_stage[{s}] <= True;"#, f=&st.field, s=s)
+    //     } else {
+    //         format!(r#"use_stage[{s}] <= isValid(tpl_1(ns).{f});"#, s=s, f=&st.field)
+    //     }
+    // }).collect::<Vec<_>>().join("\n    ");
 
     format!(r#"
 typedef {NST} NUM_STAGES;
@@ -104,7 +102,8 @@ endinterface
 
 module mk{t}#(
   Vector#(NUM_PORTS,  InputAdapter_IFC) inputs,
-  Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs{extra_sig}
+  Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs{extra_sig}, 
+  Wire#(NodeState) activity
 ) ({t}_IFC);
 
   Wire#(StreamID) set_new_state <- mkWire;
@@ -148,10 +147,9 @@ module mk{t}#(
   endrule 
 
 
-  method ActionValue#(Reconfigurable{t}_State) reconfigure(Reconfigurable{t}_Snapshot new_state);
+  method ActionValue#(Reconfigurable{t}_State) reconfigure(Reconfigurable{t}_Snapshot ns);
     // Reconfigurable{t}_State state;
     Reconfigurable{t}_State st = unpack(0);
-    {set_use}
 
     // configure stages (state + cfg)
     {cfg_apply}
@@ -161,8 +159,8 @@ module mk{t}#(
       for (Integer j = 0; j < valueOf(NUM_PORTS); j = j + 1)
         st.fifo_state[i][j] <- pipe[i][j].get_reconfigure(tpl_2(ns).fifo_state[i][j]);
 
-    let in_counters <- mapM(configure_input(tpl_1(new_state).id), zip(tpl_2(new_state).input_counters, inputs));
-    let out_counters <- mapM(configure_output(tpl_1(new_state).id), zip3(tpl_2(new_state).output_counters, tpl_1(new_state).targets, output_units));
+    let in_counters <- mapM(configure_input(tpl_1(ns).id), zip(tpl_2(ns).input_counters, inputs));
+    let out_counters <- mapM(configure_output(tpl_1(ns).id), zip3(tpl_2(ns).output_counters, tpl_1(ns).targets, output_units));
     st.input_counters = in_counters;
     st.output_counters = out_counters;
     return st;
@@ -172,7 +170,6 @@ endmodule
         t=t, NST=nst,
         stage_insts=stage_insts,
         active_concat=active_concat,
-        set_use=set_use,
         cfg_apply=cfg_apply, 
         extra_sig = extra_params_sig)
 }
@@ -950,7 +947,7 @@ impl ConvertPackedToDynamicBluespecPass {
 
         format!(
             "package Reconfigurable_{T};\n\n\
-            import Types::*;\nimport Parameters::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\n\
+            import Types::*;\nimport ActivityTypes::*;\nimport Parameters::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\n\
             import ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurablePMUUnit::*;\n\
             import InputAdapter::*;\nimport ReconfigurationFIFO::*;\nimport OutputUnit::*;\nimport FIFO::*; import FIFOF::*; import GetPut::*;\n\n\
             {typedefs}\n\
