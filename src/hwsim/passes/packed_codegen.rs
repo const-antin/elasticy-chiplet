@@ -62,7 +62,7 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
     let extra_params_inst = if has_pmu { ", x, y" } else { "" };
 
     // instantiate stage modules: inputs = stage_in[s]; outputs = stage_out[s]
-    let stage_insts = stages.iter().enumerate().map(|(_s, st)| {
+    let stage_insts = stages.iter().enumerate().map(|(s, st)| {
         let call = match st.kind {
             SK::CU => "mkReconfigurableComputeUnit",
             SK::MU => "mkReconfigurableMetaUnit",
@@ -70,7 +70,8 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
             SK::MMU => "mkReconfigurableMMUUnit",
             SK::PMU => "mkReconfigurablePMUUnit",
         };
-        format!("let {n} <- {call}(map(inputAdapterToFIFOF, inputs), outputs{extra});", n=st.name, call=call, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
+        let id = s;
+        format!("let {n} <- {call}(map(inputAdapterToFIFOF, inputs), outputs, {id}{extra});", n=st.name, call=call, id=id, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
     }).collect::<Vec<_>>().join("\n  ");
 
     let active_concat = stages.iter().map(|st| {
@@ -824,73 +825,67 @@ impl ConvertPackedToDynamicBluespecPass {
     }
 
     // --------- emit unions ---------
-    fn emit_meta_union(&self, meta: &MetaCfg, stream_id: usize) -> String {
-        let sid = Self::bsv_u32(stream_id as u32);
+    fn emit_meta_union(&self, meta: &MetaCfg) -> String {
         match meta {
-            MetaCfg::AccumRetile{rank,input_idx,output_idx} => format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ id: {}, rank: {}, input_idx: {}, output_idx: {} }})", sid, Self::bsv_u32(*rank), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
-            MetaCfg::Broadcast{input_idx,output_idx} => { let lst = Self::bsv_list(&output_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>()); format!("tagged Valid (tagged Tag_Broadcast BroadcastConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), id: {} }})", Self::bsv_i32(*input_idx), lst, sid) }
-            MetaCfg::Flatten{input_idx,output_idx,rank} => format!("tagged Valid (tagged Tag_Flatten FlattenConfig {{ input_idx: {}, output_idx: {}, id: {}, rank: {} }})", Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid, Self::bsv_u32(*rank)),
-            MetaCfg::Partition{input_idx, sel_idx, output_idx, min_sel_idx} => { let lst = Self::bsv_list(&output_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>()); format!("tagged Valid (tagged Tag_Partition PartitionConfig {{ id: {}, input_idx: {}, sel_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), min_sel_idx: {} }})", sid, Self::bsv_u32(*input_idx), Self::bsv_u32(*sel_idx), lst, Self::bsv_i32(*min_sel_idx)) }
-            MetaCfg::Promote{input_idx,output_idx,rank} => format!("tagged Valid (tagged Tag_Promote PromoteConfig {{ input_idx: {}, output_idx: {}, id: {}, rank: {} }})", Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid, Self::bsv_u32(*rank)),
-            MetaCfg::Reassemble{input_idx, output_idx, num_inputs, sel_fifo_idx, idx_lo, idx_hi, partition_indices} => { let in_lst = Self::bsv_list(&input_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>()); let part_lst= Self::bsv_list(&partition_indices.iter().map(|v| Self::bsv_i32(*v)).collect::<Vec<_>>()); format!("tagged Valid (tagged Tag_Reassemble ReassembleConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {}, id: {}, num_inputs: {}, sel_fifo_idx: {}, idx_lo: {}, idx_hi: {}, partition_indices: vecFromListPad({}, 0) }})", in_lst, Self::bsv_u32(*output_idx), sid, Self::bsv_u32(*num_inputs), Self::bsv_u32(*sel_fifo_idx), Self::bsv_u32(*idx_lo), Self::bsv_u32(*idx_hi), part_lst) }
-            MetaCfg::RepeatStatic{input_idx,output_idx,num_repeats} => format!("tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig {{ input_idx: {}, output_idx: {}, id: {}, num_repeats: {} }})", Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid, Self::bsv_i32(*num_repeats)),
-            MetaCfg::TiledReshape{chunk_size, num_cols, num_rows, pad_value, input_idx, output_idx} => { let pad = match pad_value { Some(v)=>format!("tagged Valid fromInteger({})", v), None=>"tagged Invalid".into() }; format!("tagged Valid (tagged Tag_TiledReshape TiledReshapeConfig {{ id: {}, chunk_size: {}, num_cols: {}, num_rows: {}, pad_value: {}, input_idx: {}, output_idx: {} }})", sid, Self::bsv_i32(*chunk_size), Self::bsv_i32(*num_cols), Self::bsv_i32(*num_rows), pad, Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)) }
-            MetaCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} => format!("tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ id: {}, filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})", sid, Self::bsv_bool(*filter_mask), Self::bsv_bool(*split_row), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
+            MetaCfg::AccumRetile{rank,input_idx,output_idx} => format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ rank: {}, input_idx: {}, output_idx: {} }})", Self::bsv_u32(*rank), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
+            MetaCfg::Broadcast{input_idx,output_idx} => { let lst = Self::bsv_list(&output_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>()); format!("tagged Valid (tagged Tag_Broadcast BroadcastConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid) }})", Self::bsv_i32(*input_idx), lst) }
+            MetaCfg::Flatten{input_idx,output_idx,rank} => format!("tagged Valid (tagged Tag_Flatten FlattenConfig {{ input_idx: {}, output_idx: {}, rank: {} }})", Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), Self::bsv_u32(*rank)),
+            MetaCfg::Partition{input_idx, sel_idx, output_idx, min_sel_idx} => { let lst = Self::bsv_list(&output_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>()); format!("tagged Valid (tagged Tag_Partition PartitionConfig {{ input_idx: {}, sel_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), min_sel_idx: {} }})", Self::bsv_u32(*input_idx), Self::bsv_u32(*sel_idx), lst, Self::bsv_i32(*min_sel_idx)) }
+            MetaCfg::Promote{input_idx,output_idx,rank} => format!("tagged Valid (tagged Tag_Promote PromoteConfig {{ input_idx: {}, output_idx: {}, rank: {} }})", Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), Self::bsv_u32(*rank)),
+            MetaCfg::Reassemble{input_idx, output_idx, num_inputs, sel_fifo_idx, idx_lo, idx_hi, partition_indices} => { let in_lst = Self::bsv_list(&input_idx.iter().map(|o| Self::bsv_maybe_u32(*o)).collect::<Vec<_>>()); let part_lst= Self::bsv_list(&partition_indices.iter().map(|v| Self::bsv_i32(*v)).collect::<Vec<_>>()); format!("tagged Valid (tagged Tag_Reassemble ReassembleConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {}, num_inputs: {}, sel_fifo_idx: {}, idx_lo: {}, idx_hi: {}, partition_indices: vecFromListPad({}, 0) }})", in_lst, Self::bsv_u32(*output_idx), Self::bsv_u32(*num_inputs), Self::bsv_u32(*sel_fifo_idx), Self::bsv_u32(*idx_lo), Self::bsv_u32(*idx_hi), part_lst) }
+            MetaCfg::RepeatStatic{input_idx,output_idx,num_repeats} => format!("tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig {{ input_idx: {}, output_idx: {}, num_repeats: {} }})", Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), Self::bsv_i32(*num_repeats)),
+            MetaCfg::TiledReshape{chunk_size, num_cols, num_rows, pad_value, input_idx, output_idx} => { let pad = match pad_value { Some(v)=>format!("tagged Valid fromInteger({})", v), None=>"tagged Invalid".into() }; format!("tagged Valid (tagged Tag_TiledReshape TiledReshapeConfig {{ chunk_size: {}, num_cols: {}, num_rows: {}, pad_value: {}, input_idx: {}, output_idx: {} }})", Self::bsv_i32(*chunk_size), Self::bsv_i32(*num_cols), Self::bsv_i32(*num_rows), pad, Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)) }
+            MetaCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} => format!("tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})", Self::bsv_bool(*filter_mask), Self::bsv_bool(*split_row), Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
         }
     }
-    fn emit_compute_union(&self, c: &ComputeCfg, stream_id: usize) -> String {
-        let sid = Self::bsv_u32(stream_id as u32);
+    fn emit_compute_union(&self, c: &ComputeCfg) -> String {
         match c {
-            ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx} => format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, id: {}, input_idx: {}, output_idx: {} }})", opc_tok, sid, Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
-            ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx} => { let lst = Self::bsv_list(&[Self::bsv_i32(input_idx[0]), Self::bsv_i32(input_idx[1])]); format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, id: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})", opc_tok, sid, lst, Self::bsv_i32(*output_idx)) }
-            ComputeCfg::Accum{opc_tok,rank,input_idx,output_idx} => format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: fromInteger(0), id: {}, input_idx: {}, output_idx: {} }})", opc_tok, Self::bsv_u32(*rank), sid, Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
-            ComputeCfg::AccumBigTile{opc_tok,rank,input_idx,partial_input_idx,partial_output_idx,output_idx} => format!("tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig {{ opc: {}, rank: {}, id: {}, input_idx: {}, partial_input_idx: {}, partial_output_idx: {}, output_idx: {} }})", opc_tok, Self::bsv_u32(*rank), sid, Self::bsv_i32(*input_idx), Self::bsv_i32(*partial_input_idx), Self::bsv_i32(*partial_output_idx), Self::bsv_i32(*output_idx)),
+            ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx} => format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, input_idx: {}, output_idx: {} }})", opc_tok, Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx)),
+            ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx} => { let lst = Self::bsv_list(&[Self::bsv_i32(input_idx[0]), Self::bsv_i32(input_idx[1])]); format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})", opc_tok, lst, Self::bsv_i32(*output_idx)) }
+            ComputeCfg::Accum{opc_tok,rank,input_idx,output_idx} => format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: fromInteger(0), input_idx: {}, output_idx: {} }})", opc_tok, Self::bsv_u32(*rank), Self::bsv_u32((*input_idx).try_into().unwrap()), Self::bsv_u32((*output_idx).try_into().unwrap())),
+            ComputeCfg::AccumBigTile{opc_tok,rank,input_idx,partial_input_idx,partial_output_idx,output_idx} => format!("tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig {{ opc: {}, rank: {}, input_idx: {}, partial_input_idx: {}, partial_output_idx: {}, output_idx: {} }})", opc_tok, Self::bsv_u32(*rank), Self::bsv_i32(*input_idx), Self::bsv_i32(*partial_input_idx), Self::bsv_i32(*partial_output_idx), Self::bsv_i32(*output_idx)),
         }
     }
-    fn emit_io_union(&self, c: &IOCfg, stream_id: usize) -> String {
-        let sid = Self::bsv_u32(stream_id as u32);
+    fn emit_io_union(&self, c: &IOCfg) -> String {
         match c {
             IOCfg::AddressReader{input_idx,output_idx,rank,target_pid} =>
                 format!(
                 "tagged Valid (tagged Tag_AddressReader AddressReaderConfig {{ \
-                input_idx: {}, output_idx: {}, id: {}, rank: {}, target_pid: {} }})",
-                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
-                Self::bsv_u32(*rank), Self::bsv_u32(*target_pid)
+                input_idx: {}, output_idx: {}, rank: {}, target_pid: {} }})",
+                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), Self::bsv_u32(*rank),
+                Self::bsv_u32(*target_pid)
                 ),
             IOCfg::AddressWriter{input_idx,output_idx, target_pid} =>
                 format!(
                 "tagged Valid (tagged Tag_AddressWriter AddressWriterConfig {{ \
-                input_idx: {}, output_idx: {}, id: {}, target_pid: {} }})",
-                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
+                input_idx: {}, output_idx: {}, target_pid: {} }})",
+                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx),
                 Self::bsv_u32(*target_pid)
                 ),
             IOCfg::DynOffChipLoad{input_idx,output_idx,target_pid} =>
                 format!(
                 "tagged Valid (tagged Tag_DynOffChipLoad DynOffChipLoadConfig {{ \
-                input_idx: {}, output_idx: {}, id: {}, target_pid: {} }})",
-                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
-                Self::bsv_u32(*target_pid)
+                input_idx: {}, output_idx: {}, target_pid: {} }})",
+                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), Self::bsv_u32(*target_pid)
                 ),
             IOCfg::SelectGen{input_idx,output_idx,rank,target_pid} =>
                 format!(
                 "tagged Valid (tagged Tag_SelectGen SelectGenConfig {{ \
-                input_idx: {}, output_idx: {}, id: {}, rank: {}, target_pid: {} }})",
-                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), sid,
+                input_idx: {}, output_idx: {}, rank: {}, target_pid: {} }})",
+                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx),
                 Self::bsv_u32(*rank), Self::bsv_u32(*target_pid)
                 ),
         }
     }
 
-    fn emit_pmu_union(&self, c: &PMUCfg, stream_id: usize) -> String {
-        let sid = Self::bsv_u32(stream_id as u32);
+    fn emit_pmu_union(&self, c: &PMUCfg) -> String {
         match c {
             PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank } =>
                 format!(
                     "tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
-                    id: {sid}, rank: {rk}, \
+                    rank: {rk}, \
                     data_input_idx: {di}, token_output_idx: {to}, \
                     token_input_idx: {ti}, data_output_idx: {do_} }})",
-                    sid = sid,
                     rk  = Self::bsv_u32(*rank),
                     di  = Self::bsv_i32(*data_input_idx),
                     to  = Self::bsv_i32(*token_output_idx),
@@ -900,15 +895,14 @@ impl ConvertPackedToDynamicBluespecPass {
         }
     }
 
-    fn emit_mmu_union(&self, c: &MMUCfg, stream_id: usize) -> String {
-        let sid = Self::bsv_u32(stream_id as u32);
+    fn emit_mmu_union(&self, c: &MMUCfg) -> String {
         match c {
             MMUCfg::Matmul { lhs_idx, rhs_idx, out_idx } => {
                 let ins = Self::bsv_list(&[Self::bsv_i32(*lhs_idx), Self::bsv_i32(*rhs_idx)]);
                 format!(
                     "tagged Valid (tagged Tag_Matmul BinaryMapConfig {{ \
-                    id: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})",
-                    sid, ins, Self::bsv_i32(*out_idx)
+                    input_idx: vecFromListPad({}, 0), output_idx: {} }})",
+                    ins, Self::bsv_i32(*out_idx)
                 )
             }
         }
@@ -1000,7 +994,7 @@ impl ConvertPackedToDynamicBluespecPass {
 
         // header
         let mut pkg = String::new();
-        pkg.push_str("package PackedConfigs;\nimport Reconfigurable_Any::*;\nimport SerDesInstruction::*;\nimport Types::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport StmtFSM::*;\nimport ReconfigurablePMUUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n");
+        pkg.push_str("package PackedConfigs;\nimport Reconfigurable_Any::*;\nimport SerDesInstruction::*;\nimport Types::*;\nimport Parameters::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport StmtFSM::*;\nimport ReconfigurablePMUUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n");
 
         // let mut template_nts: HashMap<String, Vec<NodeType>> = HashMap::new();
         
@@ -1041,8 +1035,6 @@ impl ConvertPackedToDynamicBluespecPass {
             let pmu_by = collect_pmu_cfg_for_group(nodes, node_ids, &ch_k, sid);
             let mmu_by = collect_mmu_cfg_for_group(nodes, node_ids, &ch_k, sid);
 
-            let mut subunit_id = 0;
-            
             // per-type id streams
             let mut ids_meta = Vec::new(); let mut ids_cu = Vec::new(); let mut ids_io = Vec::new();
             for &nid in node_ids { let n=&nodes[nid]; if Self::is_meta(n){ids_meta.push(n.get_id());} else if Self::is_compute(n){ids_cu.push(n.get_id());} else if Self::is_io(n){ids_io.push(n.get_id());} }
@@ -1099,8 +1091,7 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_meta[i_meta]; i_meta += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(meta) = meta_by.get(&id) {
-                                let __cfg = self.emit_meta_union(meta, subunit_id as usize);
-                                subunit_id += 1;
+                                let __cfg = self.emit_meta_union(meta);
                                 __cfg
                             } else {
                                 format!("tagged Invalid /* missing meta cfg id {} */", id)
@@ -1117,8 +1108,7 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_cu[i_cu]; i_cu += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = comp_by.get(&id) {
-                                let __cfg = self.emit_compute_union(cc, subunit_id as usize);
-                                subunit_id += 1;
+                                let __cfg = self.emit_compute_union(cc);
                                 __cfg
                             } else {
                                 format!("tagged Invalid /* missing compute cfg id {} */", id)
@@ -1135,8 +1125,7 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_pmu[i_pmu]; i_pmu += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = pmu_by.get(&id) {
-                                let __cfg = self.emit_pmu_union(cc, subunit_id as usize);
-                                subunit_id += 1;
+                                let __cfg = self.emit_pmu_union(cc);
                                 __cfg
                             } else {
                                 format!("tagged Invalid /* missing pmu cfg id {} */", id)
@@ -1153,8 +1142,7 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_mmu[i_mmu]; i_mmu += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = mmu_by.get(&id) {
-                                let __cfg = self.emit_mmu_union(cc, subunit_id as usize);
-                                subunit_id += 1;
+                                let __cfg = self.emit_mmu_union(cc);
                                 __cfg
                             } else {
                                 format!("tagged Invalid /* missing mmu cfg id {} */", id)
@@ -1171,8 +1159,7 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_io[i_io]; i_io += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(ic) = io_by.get(&id) {
-                                let __cfg = self.emit_io_union(ic, subunit_id as usize);
-                                subunit_id += 1;
+                                let __cfg = self.emit_io_union(ic);
                                 __cfg
                             } else {
                                 format!("tagged Invalid /* missing IO cfg id {} */", id)
