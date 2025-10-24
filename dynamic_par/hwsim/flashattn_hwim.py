@@ -307,9 +307,9 @@ def build_flashattn_graph(
         mock_bf16=mock_bf16,
     )
 
-    _sink_k_cache_write_done = ConsumerContext(
-        graph=step_graph, input=k_cache_write_back
-    )
+    # _sink_k_cache_write_done = ConsumerContext(
+    #     graph=step_graph, input=k_cache_write_back
+    # )
 
     # ------------ Stage 4: Load V cache------------
     # input shape (idx): [DynB] (tile: [1,1])
@@ -573,9 +573,9 @@ def build_flashattn_graph(
         mock_bf16=mock_bf16,
     )
 
-    _sink_v_cache_write_done = ConsumerContext(
-        graph=step_graph, input=v_cache_write_back
-    )
+    # _sink_v_cache_write_done = ConsumerContext(
+    #     graph=step_graph, input=v_cache_write_back
+    # )
 
     # ------------ Stage 7: Format query ------------
     # input shape:  [DynB, 1]    (tile: [query_per_kvhead,D])
@@ -682,9 +682,9 @@ def build_flashattn_graph(
         mock_bf16=mock_bf16,
     )
 
-    _sink_store_done_signal = ConsumerContext(
-        graph=step_graph,
-        input=store_output,
-    )
-    store_output = NoneType
+    # _sink_store_done_signal = ConsumerContext(
+    #     graph=step_graph,
+    #     input=store_output,
+    # )
+    # store_output = NoneType
     return k_cache, channel_dict, store_output

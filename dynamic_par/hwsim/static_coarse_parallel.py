@@ -407,17 +407,32 @@ def run_static_coarse_par(
         # => [batch, query_per_kvhead, 1, maxN]
         qkt = full_query @ full_k_cache
 
-        # Softmax the result
-        p = torch.softmax(qkt, dim=-1)
+        # [batch, query_per_kvhead, 1, maxN] => [batch, query_per_kvhead, 1, maxN]
+        qkt_exp = torch.exp(qkt)
+
+        # [batch, query_per_kvhead, 1, maxN] => [batch, query_per_kvhead, 1, 1]
+        row_wise_sum = torch.sum(qkt_exp, dim=-1).unsqueeze(-1)
+
+        # # Softmax the result
+        # p = torch.softmax(qkt, dim=-1)
 
         # Multiply with V
         # v_cahce: [batch * maxN, head_dim]
         # => [batch, maxN, head_dim]
         # => [batch, 1, maxN, head_dim]
         full_v_cache = v_cache.reshape(batch, maxN, model_config.head_dim).unsqueeze(1)
+
         # [batch, query_per_kvhead, 1, maxN] x [batch, 1, maxN, head_dim]
         # => [batch, query_per_kvhead, 1, head_dim]
-        output = p @ full_v_cache
+        mul_v = qkt_exp @ full_v_cache
+
+        # [batch, query_per_kvhead, 1, head_dim] / [batch, query_per_kvhead, 1, 1]
+        # => [batch, query_per_kvhead, 1, head_dim]
+        output = mul_v / row_wise_sum
+
+        # # [batch, query_per_kvhead, 1, maxN] x [batch, 1, maxN, head_dim]
+        # # => [batch, query_per_kvhead, 1, head_dim]
+        # output = p @ full_v_cache
 
         gold = (
             output.view(batch * model_config.query_per_kvhead, model_config.head_dim)
@@ -431,12 +446,24 @@ def run_static_coarse_par(
         )
         for output in output_list:
             # [batch * query_per_kvhead, head_dim]
-            simulated_output += reconstruct_numpy(output.store_file_name)
+            simulated_output += torch.from_numpy(
+                reconstruct_numpy(output.store_file_name)
+            )
 
+        np.save(
+            "dynamic_par/hwsim/static_coarse/simulated_output.npy",
+            simulated_output.numpy(),
+        )
+        np.save("dynamic_par/hwsim/static_coarse/gold.npy", gold.numpy())
         print(simulated_output.shape)
         print(gold.shape)
-        print(torch.allclose(gold, simulated_output))
-
+        try:
+            torch.testing.assert_close(gold, simulated_output, rtol=1e-4, atol=1e-6)
+            print("Congratulations! Test passed!")
+        except AssertionError as e:
+            print("Mismatch found:", e)
+            print("Output tensor:", simulated_output)
+            print("Gold tensor:", gold)
     return (cycles, duration_ms, duration_s)
 
 

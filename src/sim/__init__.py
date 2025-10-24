@@ -550,6 +550,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                 )
 
             randomoffchipstore_pb.tensor_shape_tiled.extend(list(op.tensor_shape_tiled))
+            randomoffchipstore_pb.has_done_stream = op.has_done_stream
 
             if functional:
                 file_path = f"{str(op)}.npy"
