@@ -47,14 +47,12 @@ typedef enum {
 
 typedef struct {
     Opcode opc;
-    SubUnitID id;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
 } UnaryMapConfig deriving (Bits, Eq, FShow);
 
 typedef struct {
     Opcode opc;
-    SubUnitID id;
     Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
 } BinaryMapConfig deriving (Bits, Eq, FShow);
@@ -62,7 +60,6 @@ typedef struct {
 typedef struct {
     Opcode opc;
     StopToken rank;
-    SubUnitID id;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) partial_input_idx;
     UInt#(TLog#(NUM_PORTS)) partial_output_idx;
@@ -73,7 +70,6 @@ typedef struct {
     Opcode opc;
     StopToken rank;
     Scalar init;
-    SubUnitID id;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
 } AccumulateConfig deriving (Bits, Eq, FShow);
@@ -107,21 +103,6 @@ typedef union tagged {
     UnaryMapState Tag_UnaryMap;
     BinaryMapState Tag_BinaryMap;
 } ReconfigurableComputeUnitState deriving (Bits, Eq, FShow);
-
-function SubUnitID getSubUnitID(ReconfigurableComputeUnitConfig cfg);
-    SubUnitID id;
-    case (cfg) matches 
-        tagged Tag_UnaryMap .c: id = c.id;
-        tagged Tag_BinaryMap .c: id = c.id;
-        tagged Tag_AccumBigTile .c: id = c.id;
-        tagged Tag_Accum .c: id = c.id;
-        default: begin 
-            let a = $display("SubUnitID not found");
-            let b = $finish();
-        end 
-    endcase 
-    return id;
-endfunction 
 
 // All data required to preempt/resume a compute-node
 typedef Tuple2#(Maybe#(ReconfigurableComputeUnitConfig), Maybe#(ReconfigurableComputeUnitState)) ReconfigurableComputeUnitSnapshot;
@@ -159,7 +140,6 @@ module mkAccum#(
     Vector#(ACCUM_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
     ) (Accum_IFC);
 
-    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
@@ -226,7 +206,7 @@ module mkAccum#(
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin 
-            id <= x.id; rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
+            rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Accum .s) begin 
                 acc <= s.acc;
             end 
@@ -262,7 +242,6 @@ module mkUnaryMap#(
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
-    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
     
     Wire#(Bool) activityWire <- mkDWire(False);
@@ -302,7 +281,7 @@ module mkUnaryMap#(
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
         $display("Allocated UnaryMap.");
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_UnaryMap .x) begin 
-            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
+            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
         end else begin 
             allocated <= False;
         end 
@@ -341,7 +320,6 @@ module mkUnaryMapBypassTest (Empty);
     ReconfigurableComputeUnitConfig cfg = tagged Tag_UnaryMap 
         UnaryMapConfig {
             opc: NEGATE_FP32, 
-            id: 1, 
             input_idx: 0,
             output_idx: 0
         };
@@ -383,7 +361,6 @@ module mkBinaryMap#(
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
-    Reg#(SubUnitID) id <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -427,7 +404,7 @@ module mkBinaryMap#(
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_BinaryMap .x) begin 
-            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
+            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
         end else begin 
             allocated <= False;
         end 
@@ -441,7 +418,7 @@ module mkBinaryMap#(
 
     method ActionValue#(Maybe#(BinaryMapState)) allocate_raw(Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) new_config);
         if (tpl_1(new_config) matches tagged Valid .x) begin 
-            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
+            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
         end
         
         Maybe#(BinaryMapState) state = tagged Invalid;
@@ -480,7 +457,6 @@ module mkAccumBigTile#(
     Vector#(ACCUM_BIG_TILE_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
     ) (AccumBigTile_IFC);
 
-    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
@@ -571,7 +547,7 @@ module mkAccumBigTile#(
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .x) begin 
-            id <= x.id; rank <= x.rank; input_idx <= cons(x.input_idx, cons(x.partial_input_idx, nil)); output_idx <= cons(x.partial_output_idx, cons(x.output_idx, nil)); opc <= x.opc; allocated <= True;
+            rank <= x.rank; input_idx <= cons(x.input_idx, cons(x.partial_input_idx, nil)); output_idx <= cons(x.partial_output_idx, cons(x.output_idx, nil)); opc <= x.opc; allocated <= True;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .s) begin 
                 state <= s;
             end 
@@ -600,7 +576,8 @@ endinterface
 
 module mkReconfigurableComputeUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs, 
+    Bit#(4) id
 ) (ReconfigurableComputeUnit_IFC);
 
     ALU alu <- mkALU();
@@ -631,16 +608,13 @@ module mkReconfigurableComputeUnit#(
         c_old[2] <- binarymap.allocate(new_config);
         c_old[3] <- accumbigtile.allocate(new_config);
 
-        let sid;
         if (tpl_1(new_config) matches tagged Valid .v) begin 
             new_any = True;
             $display("The StreamID is ", fshow(v));
-            sid = getSubUnitID(tpl_1(new_config).Valid);
         end else begin 
             $display("Error at configure of RCU.");
             $finish(-1);
         end 
-        $display("SID for this one: ", sid);
 
         Maybe#(ReconfigurableComputeUnitState) c_to_store = tagged Invalid;
         for (UInt#(32) i = 0; i < 4; i = i + 1) begin 
@@ -683,7 +657,8 @@ module mkReconfigurableComputeUnitTest (Empty);
 
     ReconfigurableComputeUnit_IFC compute_unit <- mkReconfigurableComputeUnit(
         map(toFIFOF, inputs), 
-        outputs
+        outputs, 
+        0
     );
 
     PreemptionTable_IFC#(8, 5, NUM_PORTS) preemption_table <- mkPreemptionTable(
@@ -696,7 +671,6 @@ module mkReconfigurableComputeUnitTest (Empty);
         tagged Valid tagged Tag_BinaryMap 
                 BinaryMapConfig {
                     opc: ADD_FP32,
-                    id: 0,
                     input_idx: cons(0, cons(1, nil)),
                     output_idx: 0
                 }
@@ -707,7 +681,6 @@ module mkReconfigurableComputeUnitTest (Empty);
         tagged Valid tagged Tag_UnaryMap 
             UnaryMapConfig {
                 opc: NEGATE_FP32, 
-                id: 1, 
                 input_idx: 0,
                 output_idx: 0
             }
@@ -780,7 +753,6 @@ module mkAccumTest (Empty);
                 tagged Valid tagged Tag_Accum AccumulateConfig {
                     opc: ADD_FP32,
                     rank: 0,
-                    id: 0,
                     input_idx: 0,
                     output_idx: 0
                 },

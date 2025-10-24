@@ -33,10 +33,10 @@ typedef 4 MAX_FANIN;
 typedef 128 MAX_PARTITION;
 
 
-function Action print_debug(UInt#(64) cycle_count, String module_name, SubUnitID id);
+function Action print_debug(UInt#(64) cycle_count, String module_name);
     return action 
         if (valueOf(PRINT_DEBUG_OPERATION) == 1) begin 
-            $display("[Cycle %d, id: %d] Module %s active", cycle_count, id, module_name);
+            $display("[Cycle %d] Module %s active", cycle_count, module_name);
         end 
     endaction;
 endfunction
@@ -48,12 +48,12 @@ function Bit#(m) resize(Bit#(n) x);
     return y;
 endfunction
 
-function Action enq(Put#(ChannelMessage) x, ChannelMessageBody d, String m, SubUnitID id, UInt#(64) cc, UInt#(TLog#(NUM_PORTS)) port_, GlobalPortID target);
+function Action enq(Put#(ChannelMessage) x, ChannelMessageBody d, String m, UInt#(64) cc, UInt#(TLog#(NUM_PORTS)) port_, GlobalPortID target);
     return action if (valueOf(PRINT_ENQUEUE) == 1) begin
         if (d matches tagged Tag_Data .current) begin 
-            $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Data: ", cc, id, m, port_, fshow(current));
+            $display("[Cycle %d] Module %s enqueued to port %d, Data: ", cc, m, port_, fshow(current));
         end else begin
-            $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Data: ", cc, id, m, port_, fshow(d));
+            $display("[Cycle %d] Module %s enqueued to port %d, Data: ", cc, m, port_, fshow(d));
         end
     end
     x.put(ChannelMessage{body: d, id: target});
@@ -62,7 +62,6 @@ endfunction
 
 // Definition of Meta-Node Configs
 typedef struct {
-    SubUnitID id;
     StopToken rank;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
@@ -71,18 +70,15 @@ typedef struct {
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
-    SubUnitID id;
 } BroadcastConfig deriving (Bits, FShow);
 
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    SubUnitID id;
     StopToken rank;
 } FlattenConfig deriving (Bits, FShow);
 
 typedef struct {
-    SubUnitID id;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) sel_idx;
     Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
@@ -92,14 +88,12 @@ typedef struct {
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    SubUnitID id;
     StopToken rank;
 } PromoteConfig deriving (Bits, FShow);
 
 typedef struct {
     Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    SubUnitID id;
     UInt#(TLog#(NUM_PORTS)) num_inputs;
     UInt#(TLog#(NUM_PORTS)) sel_fifo_idx;
     UInt#(8) idx_lo;
@@ -110,12 +104,10 @@ typedef struct {
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    SubUnitID id;
     UInt#(8) num_repeats;
 } RepeatStaticConfig deriving (Bits, FShow);
 
 typedef struct {
-    SubUnitID id;
     UInt#(8) chunk_size;
     UInt#(8) num_cols;
     UInt#(8) num_rows;
@@ -125,7 +117,6 @@ typedef struct {
 } TiledReshapeConfig deriving (Bits, FShow);
 
 typedef struct {
-    SubUnitID id;
     Bool filter_mask;
     Bool split_row;
     UInt#(TLog#(NUM_PORTS)) input_idx;
@@ -143,22 +134,6 @@ typedef union tagged {
     TiledReshapeConfig Tag_TiledReshape;
     TiledRetileStreamifyConfig Tag_RetileStreamify;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow);
-
-function SubUnitID getSubUnitID(ReconfigurableMetaUnitConfig cfg);
-    SubUnitID id;
-    case (cfg) matches 
-            tagged Tag_AccumRetile .c: id = c.id;
-            tagged Tag_Broadcast .c: id = c.id;
-            tagged Tag_Flatten .c: id = c.id;
-            tagged Tag_Partition .c: id = c.id;
-            tagged Tag_Promote .c: id = c.id;
-            tagged Tag_Reassemble .c: id = c.id;
-            tagged Tag_RepeatStatic .c: id = c.id;
-            tagged Tag_TiledReshape .c: id = c.id;
-            tagged Tag_RetileStreamify .c: id = c.id;
-    endcase 
-    return id;
-endfunction 
 
 // Definition of Meta-Node State 
 typedef struct {
@@ -219,7 +194,6 @@ module mkAccumRetile#(
     ) (AccumRetile_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(SubUnitID) id <- mkRegU;
     Reg#(StopToken) rank <- mkRegU;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkRegU;
@@ -275,7 +249,7 @@ module mkAccumRetile#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .x) begin 
-            id <= x.id; rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
+            rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .s) begin 
                 acc <= s.acc;
                 col_ptr <= s.col_ptr;
@@ -313,7 +287,6 @@ module mkBroadcast#( // TODO: Still do the broadcast
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_idx <- mkReg(replicate(tagged Invalid));
-    Reg#(SubUnitID) id <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -345,7 +318,7 @@ module mkBroadcast#( // TODO: Still do the broadcast
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Broadcast .x) begin 
-            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
+            input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
         end else begin 
             allocated <= False;
         end 
@@ -374,7 +347,6 @@ module mkFlatten#(
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
-    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
@@ -421,7 +393,7 @@ module mkFlatten#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Flatten .x) begin 
-            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank; allocated <= True;
+            input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank; allocated <= True;
         end else begin 
             allocated <= False;
         end 
@@ -450,7 +422,6 @@ module mkPartition#(
     Vector#(PARTITION_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
     ) (Partition_IFC);
 
-    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) sel_idx <- mkReg(0);
@@ -531,7 +502,7 @@ module mkPartition#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Partition .x) begin 
-            id <= x.id; input_idx <= x.input_idx; sel_idx <= x.sel_idx; output_idx <= x.output_idx; allocated <= True; min_sel_idx <= x.min_sel_idx;
+            input_idx <= x.input_idx; sel_idx <= x.sel_idx; output_idx <= x.output_idx; allocated <= True; min_sel_idx <= x.min_sel_idx;
         end else begin 
             allocated <= False;
         end 
@@ -569,7 +540,6 @@ module mkPromote#(
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
-    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
@@ -607,7 +577,7 @@ module mkPromote#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Promote .x) begin 
-            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank; allocated <= True;
+            input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank; allocated <= True;
         end else begin 
             allocated <= False;
         end 
@@ -638,7 +608,6 @@ module mkReassemble#(
     Reg#(Bool) allocated <- mkReg(False);
     Reg#(Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_idx <- mkReg(replicate(tagged Invalid));
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
-    Reg#(SubUnitID) id <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) num_inputs <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) sel_fifo_idx <- mkReg(0);
     Reg#(UInt#(8)) idx_lo <- mkReg(0);
@@ -736,7 +705,6 @@ module mkRepeatStatic#(
     
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkRegU;
-    Reg#(SubUnitID) id <- mkRegU;
     Reg#(UInt#(8)) num_repeats <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
@@ -798,7 +766,7 @@ module mkRepeatStatic#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .x) begin 
-            id <= x.id; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True; num_repeats <= x.num_repeats;
+            input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True; num_repeats <= x.num_repeats;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .j) begin 
                 count <= j.count;
             end else begin 
@@ -834,7 +802,6 @@ module mkTiledReshape#(
 
     Reg#(Bool) allocated <- mkReg(False);
 
-    Reg#(SubUnitID) id <- mkRegU;
     Reg#(UInt#(8)) chunk_size <- mkRegU;
     Reg#(UInt#(8)) num_cols <- mkRegU;
     Reg#(UInt#(8)) num_rows <- mkRegU;
@@ -999,7 +966,7 @@ module mkTiledReshape#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_TiledReshape .x) begin 
-            id <= x.id; chunk_size <= x.chunk_size; num_cols <= x.num_cols; num_rows <= x.num_rows; pad_value <= x.pad_value; allocated <= True;
+            chunk_size <= x.chunk_size; num_cols <= x.num_cols; num_rows <= x.num_rows; pad_value <= x.pad_value; allocated <= True;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_TiledReshape .s) begin 
                 col_this_rank <= s.col_this_rank;
                 count_this_rank <= s.count_this_rank;
@@ -1050,7 +1017,6 @@ module mkTiledRetileStreamify#(
     ) (TiledRetileStreamify_IFC);
 
     Reg#(Bool) allocated <- mkReg(False);
-    Reg#(SubUnitID) id <- mkRegU;
     Reg#(Bool) filter_mask <- mkRegU;
     Reg#(Bool) split_row <- mkRegU;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
@@ -1110,7 +1076,7 @@ module mkTiledRetileStreamify#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .x) begin 
-            id <= x.id; filter_mask <= x.filter_mask; split_row <= x.split_row; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
+            filter_mask <= x.filter_mask; split_row <= x.split_row; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .s) begin 
                 col_idx <= s.col_idx;
             end else begin 
@@ -1141,7 +1107,8 @@ endinterface
 
 module mkReconfigurableMetaUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs, 
+    Bit#(4) id
 ) (ReconfigurableMetaUnit_IFC);
 
     Reg#(Bool) allocated <- mkConfigReg(False);
@@ -1181,8 +1148,6 @@ module mkReconfigurableMetaUnit#(
         // let tiledreshape_old <- tiledreshape.allocate(new_config);
         let tiledretilestreamify_old <- tiledretilestreamify.allocate(new_config);
 
-        let sid = getSubUnitID(tpl_1(new_config).Valid);
-
         let c_to_store = tagged Invalid;
         if (retile_old matches tagged Valid .c) begin 
             c_to_store = retile_old;
@@ -1218,7 +1183,8 @@ module mkReconfigurableMetaUnitTest (Empty);
 
     ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
         inputs, 
-        outputs
+        outputs, 
+        0
     );
 
     ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
@@ -1226,7 +1192,6 @@ module mkReconfigurableMetaUnitTest (Empty);
                 RepeatStaticConfig {
                     input_idx: 0,
                     output_idx: 0,
-                    id: 0,
                     num_repeats: 1
                 }
             
@@ -1237,7 +1202,6 @@ module mkReconfigurableMetaUnitTest (Empty);
             RepeatStaticConfig {
                 input_idx: 0,
                 output_idx: 0,
-                id: 1,
                 num_repeats: 5
             }
         

@@ -29,7 +29,8 @@ endinterface
 
 module mkReconfigurableMMUUnit#(
     Vector#(BINARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) inputs,
-    Vector#(BINARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs
+    Vector#(BINARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs, 
+    Bit#(4) id
 ) (ReconfigurableMatmulUnit_IFC);
 
     // TODO: Actually insert ALU logic

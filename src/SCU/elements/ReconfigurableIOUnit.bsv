@@ -25,13 +25,11 @@ typedef 4 ADDRESS_WRITER_NUM_INPUTS;
 typedef 4 SELECT_GEN_NUM_OUTPUTS;
 typedef 4 SELECT_GEN_NUM_INPUTS;
 
-typedef 4 MAX_FANIN;
-
 // ------------ utils ------------
-function Action print_debug(UInt#(64) cycle_count, String module_name, SubUnitID id);
+function Action print_debug(UInt#(64) cycle_count, String module_name);
   return action
     if (valueOf(PRINT_DEBUG_OPERATION) == 1)
-      $display("[Cycle %0d, id:%0d] %s active", cycle_count, id, module_name);
+      $display("[Cycle %0d] %s active", cycle_count, module_name);
   endaction;
 endfunction
 
@@ -41,13 +39,13 @@ function Bit#(m) resize(Bit#(n) x);
   return y;
 endfunction
 
-function Action enq(FIFOF#(ChannelMessage) x, ChannelMessageBody d, String m, SubUnitID id, UInt#(64) cc, UInt#(32) port_, GlobalPortID target);
+function Action enq(FIFOF#(ChannelMessage) x, ChannelMessageBody d, String m, UInt#(64) cc, UInt#(32) port_, GlobalPortID target);
   return action
     if (valueOf(PRINT_ENQUEUE) == 1) begin
       if (d matches tagged Tag_Data .current)
-        $display("[Cycle %0d, ID %0d] %s enq port %0d, Data: %0s", cc, id, m, port_, fshow(current));
+        $display("[Cycle %0d] %s enq port %0d, Data: %0s", cc, m, port_, fshow(current));
       else
-        $display("[Cycle %0d, ID %0d] %s enq port %0d, %0s", cc, id, m, port_, fshow(d));
+        $display("[Cycle %0d] %s enq port %0d, %0s", cc, m, port_, fshow(d));
     end
     x.enq(ChannelMessage{ body: d, id: target });
   endaction;
@@ -57,7 +55,6 @@ endfunction
 typedef struct {
   Int#(32)  input_idx;
   Int#(32)  output_idx;
-  SubUnitID  id;
   UInt#(32) rank;
   PortID target_pid;
 } AddressReaderConfig deriving (Bits, FShow);
@@ -65,21 +62,18 @@ typedef struct {
 typedef struct {
   Int#(32)  input_idx;
   Int#(32)  output_idx;
-  SubUnitID  id;
   PortID target_pid;
 } AddressWriterConfig deriving (Bits, FShow);
 
 typedef struct {
   Int#(32)  input_idx;
   Int#(32)  output_idx;
-  SubUnitID  id;
   PortID target_pid;
 } DynOffChipLoadConfig deriving (Bits, FShow);
 
 typedef struct {
   Int#(32)  input_idx;
   Int#(32)  output_idx;
-  SubUnitID  id;
   UInt#(32) rank;
   PortID target_pid;
 } SelectGenConfig deriving (Bits, FShow);
@@ -91,17 +85,6 @@ typedef union tagged {
   DynOffChipLoadConfig  Tag_DynOffChipLoad;
   SelectGenConfig       Tag_SelectGen;
 } ReconfigurableIOUnitConfig deriving (Bits, FShow);
-
-function SubUnitID getSubUnitID(ReconfigurableIOUnitConfig cfg);
-  SubUnitID id;
-  case (cfg) matches
-    tagged Tag_AddressReader   .c: id = c.id;
-    tagged Tag_AddressWriter   .c: id = c.id;
-    tagged Tag_DynOffChipLoad  .c: id = c.id;
-    tagged Tag_SelectGen       .c: id = c.id;
-  endcase
-  return id;
-endfunction
 
 // ================== IO State ==================
 typedef struct {
@@ -136,7 +119,6 @@ module mkAddressReader#(
 ) (AddressReader_IFC);
 
   Reg#(Bool)       allocated   <- mkReg(False);
-  Reg#(SubUnitID)   id          <- mkRegU;
   Reg#(UInt#(32))  rank        <- mkReg(0);
   Reg#(Int#(32))   input_idx   <- mkReg(0);
   Reg#(Int#(32))   output_idx  <- mkReg(0);
@@ -156,9 +138,9 @@ module mkAddressReader#(
   rule incr_cycle; cc <= cc + 1; endrule
 
   rule forward_data if (allocated &&& input_fifo.first.body matches tagged Tag_Data .current);
-    print_debug(cc, "mkAddressReader", id);
+    print_debug(cc, "mkAddressReader");
     input_fifo.deq;
-    enq(output_fifo, tagged Tag_Data current, "mkAddressReader", id, cc, 0,
+    enq(output_fifo, tagged Tag_Data current, "mkAddressReader", cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
     // example placeholder: update state if you want
     // col_ptr <= col_ptr + 1;
@@ -166,16 +148,15 @@ module mkAddressReader#(
   endrule
 
   rule forward_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
-    print_debug(cc, "mkAddressReader", id);
+    print_debug(cc, "mkAddressReader");
     input_fifo.deq;
-    enq(output_fifo, tagged Tag_EndToken, "mkAddressReader", id, cc, 0,
+    enq(output_fifo, tagged Tag_EndToken, "mkAddressReader", cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
   endrule
 
   method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
     if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AddressReader .x) begin
       allocated  <= True;
-      id         <= x.id;
       input_idx  <= x.input_idx;
       output_idx <= x.output_idx;
       rank       <= x.rank;
@@ -215,7 +196,6 @@ module mkAddressWriter#(
 ) (AddressWriter_IFC);
 
   Reg#(Bool)       allocated   <- mkReg(False);
-  Reg#(SubUnitID)   id          <- mkReg(0);
   Reg#(Int#(32))   input_idx   <- mkReg(0);
   Reg#(Int#(32))   output_idx  <- mkReg(0);
   Reg#(PortID)  target_pid  <- mkReg(0);
@@ -232,24 +212,23 @@ module mkAddressWriter#(
 
   // For now: pass-through (sink/source semantics can be specialized later)
   rule fwd_data if (allocated &&& input_fifo.first.body matches tagged Tag_Data .current);
-    print_debug(cc, "mkAddressWriter", id);
+    print_debug(cc, "mkAddressWriter");
     input_fifo.deq;
-    enq(output_fifo, tagged Tag_Data current, "mkAddressWriter", id, cc, 0,
+    enq(output_fifo, tagged Tag_Data current, "mkAddressWriter", cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
     activityWire <= True;
   endrule
 
   rule fwd_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
-    print_debug(cc, "mkAddressWriter", id);
+    print_debug(cc, "mkAddressWriter");
     input_fifo.deq;
-    enq(output_fifo, tagged Tag_EndToken, "mkAddressWriter", id, cc, 0,
+    enq(output_fifo, tagged Tag_EndToken, "mkAddressWriter", cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
   endrule
 
   method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
     if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AddressWriter .x) begin
       allocated  <= True;
-      id         <= x.id;
       input_idx  <= x.input_idx;
       output_idx <= x.output_idx;
       target_pid <= x.target_pid;
@@ -278,7 +257,6 @@ module mkSelectGen#(
 ) (SelectGen_IFC);
 
   Reg#(Bool)       allocated   <- mkReg(False);
-  Reg#(SubUnitID)   id          <- mkReg(0);
   Reg#(UInt#(32))  rank        <- mkReg(0);
   Reg#(Int#(32))   input_idx   <- mkReg(0);
   Reg#(Int#(32))   output_idx  <- mkReg(0);
@@ -296,24 +274,23 @@ module mkSelectGen#(
 
   // For now: pass-through; later use rank to shape selects
   rule fwd_data if (allocated &&& input_fifo.first.body matches tagged Tag_Data .current);
-    print_debug(cc, "mkSelectGen", id);
+    print_debug(cc, "mkSelectGen");
     input_fifo.deq;
-    enq(output_fifo, tagged Tag_Data current, "mkSelectGen", id, cc, 0,
+    enq(output_fifo, tagged Tag_Data current, "mkSelectGen", cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
     activityWire <= True;
   endrule
 
   rule fwd_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
-    print_debug(cc, "mkSelectGen", id);
+    print_debug(cc, "mkSelectGen");
     input_fifo.deq;
-    enq(output_fifo, tagged Tag_EndToken, "mkSelectGen", id, cc, 0,
+    enq(output_fifo, tagged Tag_EndToken, "mkSelectGen", cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
   endrule
 
   method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
     if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_SelectGen .x) begin
       allocated  <= True;
-      id         <= x.id;
       input_idx  <= x.input_idx;
       output_idx <= x.output_idx;
       rank       <= x.rank;
@@ -343,7 +320,6 @@ module mkDynOffChipLoad#(
 ) (DynOffChipLoad_IFC);
 
   Reg#(Bool)       allocated   <- mkReg(False);
-  Reg#(SubUnitID)   id          <- mkReg(0);
   Reg#(Int#(32))   input_idx   <- mkReg(0);
   Reg#(Int#(32))   output_idx  <- mkReg(0);
   Reg#(PortID)  target_pid  <- mkReg(0);
@@ -359,24 +335,23 @@ module mkDynOffChipLoad#(
   rule incr_cycle; cc <= cc + 1; endrule
 
   rule fwd_data if (allocated &&& input_fifo.first.body matches tagged Tag_Data .current);
-    print_debug(cc, "mkDynOffChipLoad", id);
+    print_debug(cc, "mkDynOffChipLoad");
     input_fifo.deq;
-    enq(output_fifo, tagged Tag_Data current, "mkDynOffChipLoad", id, cc, 0,
+    enq(output_fifo, tagged Tag_Data current, "mkDynOffChipLoad", cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
     activityWire <= True;
   endrule
 
   rule fwd_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
-    print_debug(cc, "mkDynOffChipLoad", id);
+    print_debug(cc, "mkDynOffChipLoad");
     input_fifo.deq;
-    enq(output_fifo, tagged Tag_EndToken, "mkDynOffChipLoad", id, cc, 0,
+    enq(output_fifo, tagged Tag_EndToken, "mkDynOffChipLoad", cc, 0,
         GlobalPortID{sid: incorrect_sid, pid: target_pid});
   endrule
 
   method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
     if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_DynOffChipLoad .x) begin
       allocated  <= True;
-      id         <= x.id;
       input_idx  <= x.input_idx;
       output_idx <= x.output_idx;
       target_pid <= x.target_pid;
@@ -401,7 +376,8 @@ endinterface
 
 module mkReconfigurableIOUnit#(
   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
-  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs, 
+  Bit#(4) id
 ) (ReconfigurableIOUnit_IFC);
 
   let address_reader    <- mkAddressReader(inputs, outputs);

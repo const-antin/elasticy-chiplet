@@ -96,12 +96,12 @@ module mkReconfigurableTileUnit#(
     function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
     function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
 
-    let cu1 <- mkReconfigurableComputeUnit(map(inputAdapterToFIFOF, inputs), map(reconfigurationFIFOToFIFOF, internal_fifos[0]));
-    let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]));
-    let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(reconfigurationFIFOToFIFOF, internal_fifos[2]));
-    let cu4 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[2]), map(reconfigurationFIFOToFIFOF, internal_fifos[3]));
-    let mu5 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[3]), map(reconfigurationFIFOToFIFOF, internal_fifos[4]));
-    let mu6 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[4]), map(outputUnitToFIFOF, output_units));
+    let cu1 <- mkReconfigurableComputeUnit(map(inputAdapterToFIFOF, inputs), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), 0);
+    let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]), 1);
+    let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(reconfigurationFIFOToFIFOF, internal_fifos[2]), 2);
+    let cu4 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[2]), map(reconfigurationFIFOToFIFOF, internal_fifos[3]), 3);
+    let mu5 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[3]), map(reconfigurationFIFOToFIFOF, internal_fifos[4]), 4);
+    let mu6 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[4]), map(outputUnitToFIFOF, output_units), 5);
 
     function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
     function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
@@ -155,7 +155,6 @@ function ReconfigurableTileUnitSnapshot createSnapshot(Integer sid, Integer num_
     config_1.cu1 = tagged Valid tagged Tag_UnaryMap 
             UnaryMapConfig {
                 opc: NEGATE_FP32, 
-                id: 0, 
                 input_idx: 0,
                 output_idx: 0
             };
@@ -163,20 +162,17 @@ function ReconfigurableTileUnitSnapshot createSnapshot(Integer sid, Integer num_
             RepeatStaticConfig {
                 input_idx: 0,
                 output_idx: 0,
-                id: 1,
                 num_repeats: fromInteger(num_repeats)
             };
     config_1.mu3 = tagged Valid tagged Tag_RepeatStatic 
                 RepeatStaticConfig {
                     input_idx: 0,
                     output_idx: 0,
-                    id: 2,
                     num_repeats: fromInteger(num_repeats)
             };
     config_1.cu4 = tagged Valid tagged Tag_UnaryMap 
             UnaryMapConfig {
                 opc: NEGATE_FP32, 
-                id: 3, 
                 input_idx: 0,
                 output_idx: 0
         };
@@ -184,14 +180,12 @@ function ReconfigurableTileUnitSnapshot createSnapshot(Integer sid, Integer num_
                 RepeatStaticConfig {
                     input_idx: 0,
                     output_idx: 0,
-                    id: 4,
                     num_repeats: fromInteger(num_repeats)
             };
     config_1.mu6 = tagged Valid tagged Tag_RepeatStatic 
                 RepeatStaticConfig {
                     input_idx: 0,
                     output_idx: 0,
-                    id: 5,
                     num_repeats: fromInteger(num_repeats)
             };
     let nullid = GlobalPortID {sid: unpack(0), pid: 0};

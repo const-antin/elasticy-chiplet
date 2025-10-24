@@ -20,7 +20,6 @@ typedef 4 NUM_OUTPUTS;
 
 // -------------------- Config / State --------------------
 typedef struct {
-  SubUnitID  id;
   UInt#(32) rank;
   Int#(32)  data_input_idx;
   Int#(32)  token_output_idx;
@@ -38,14 +37,6 @@ typedef struct { } ReconfigurablePMUState deriving (Bits, FShow);
 typedef Tuple2#(Maybe#(ReconfigurablePMUConfig), Maybe#(ReconfigurablePMUState))
   ReconfigurablePMUSnapshot;
 
-function SubUnitID getSubUnitID(ReconfigurablePMUConfig cfg);
-  SubUnitID sid;
-  case (cfg) matches
-    tagged Tag_Bufferize .c: sid = c.id;
-  endcase
-  return sid;
-endfunction
-
 // -------------------- PMU Unit --------------------
 interface PMUUnit_IFC;
   method ActionValue#(Maybe#(ReconfigurablePMUState)) allocate(ReconfigurablePMUSnapshot snapshot);
@@ -60,7 +51,6 @@ module mkPMU#(
 ) (PMUUnit_IFC);
 
   // avoid shadowing
-  Reg#(SubUnitID)   rg_id             <- mkReg(0);
   Reg#(UInt#(32))  rg_rank            <- mkReg(1);
   Reg#(Bool)       rg_allocated       <- mkReg(False);
   Reg#(Int#(32))   rg_data_in_idx     <- mkReg(0);
@@ -177,7 +167,6 @@ module mkPMU#(
       case (cfg) matches
         tagged Tag_Bufferize .buff: begin
           c_grid_set_pmu_rank(y, x, unpack(pack(buff.rank)));
-          rg_id           <= buff.id;
           rg_rank         <= buff.rank;
           rg_data_in_idx  <= buff.data_input_idx;
           rg_token_in_idx <= buff.token_input_idx;
@@ -211,6 +200,7 @@ endinterface
 module mkReconfigurablePMUUnit#(
   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
+  Bit#(4) id,
   Int#(32) x,
   Int#(32) y
 ) (ReconfigurablePMUUnit_IFC);
