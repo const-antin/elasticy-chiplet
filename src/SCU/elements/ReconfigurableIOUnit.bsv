@@ -9,398 +9,587 @@ import StmtFSM::*;
 import PreemptionTable::*;
 import Operation::*;
 import ConfigReg::*;
+import IOHelper::*;
 
-/// PCU Configuration
-typedef 4 NUM_INPUTS_PER_PCU;
-typedef 4 NUM_OUTPUTS_PER_PCU;
 typedef 4 NUM_INPUTS;
-typedef 4 NUM_OUTPUTS;
+typedef 4 NUM_OUTPUTS; 
 
-typedef 4 DYN_OFF_CHIP_LOAD_NUM_OUTPUTS;
-typedef 4 DYN_OFF_CHIP_LOAD_NUM_INPUTS;
-typedef 4 ADDRESS_READER_NUM_OUTPUTS;
-typedef 4 ADDRESS_READER_NUM_INPUTS;
-typedef 4 ADDRESS_WRITER_NUM_OUTPUTS;
-typedef 4 ADDRESS_WRITER_NUM_INPUTS;
-typedef 4 SELECT_GEN_NUM_OUTPUTS;
-typedef 4 SELECT_GEN_NUM_INPUTS;
+typedef 8 MAX_RANK;
 
-// ------------ utils ------------
-function Action print_debug(UInt#(64) cycle_count, String module_name);
-  return action
-    if (valueOf(PRINT_DEBUG_OPERATION) == 1)
-      $display("[Cycle %0d] %s active", cycle_count, module_name);
-  endaction;
-endfunction
+// ================== IO enums & common ==================
+typedef enum { IO_AddressReader, IO_AddressWriter, IO_SelectGen } IOKind deriving (Bits, FShow);
+typedef enum { AR_Linear, AR_Dynamic, AR_Random } ARMode deriving (Bits, Eq, FShow);
+typedef enum { AW_Linear, AW_Dynamic, AW_Random } AWMode deriving (Bits, Eq, FShow);
 
-function Bit#(m) resize(Bit#(n) x);
-  Bit#(TMax#(m,n)) x_ext = zeroExtend(x);
-  Bit#(m) y = truncate(x_ext);
-  return y;
-endfunction
-
-function Action enq(FIFOF#(ChannelMessage) x, ChannelMessageBody d, String m, UInt#(64) cc, UInt#(32) port_, GlobalPortID target);
-  return action
-    if (valueOf(PRINT_ENQUEUE) == 1) begin
-      if (d matches tagged Tag_Data .current)
-        $display("[Cycle %0d] %s enq port %0d, Data: %0s", cc, m, port_, fshow(current));
-      else
-        $display("[Cycle %0d] %s enq port %0d, %0s", cc, m, port_, fshow(d));
-    end
-    x.enq(ChannelMessage{ body: d, id: target });
-  endaction;
-endfunction
-
-// ================== IO Configs ==================
+// ---------- Reader cfg/state ----------
 typedef struct {
-  Int#(32)  input_idx;
-  Int#(32)  output_idx;
-  UInt#(32) rank;
-  PortID target_pid;
+    // common fields across all reader modes
+    PortID  output_idx;
+    StopToken rank;
+    UInt#(32) shape_multiplier;
+    UInt#(32) base_addr;
+} AddressReaderCommon deriving (Bits, FShow);
+
+// Per-mode cfgs
+typedef struct { } AR_LinearCfg deriving (Bits, FShow);
+typedef struct { Int#(32) stride; Int#(32) input_idx; } AR_DynCfg deriving (Bits, FShow);
+typedef struct { Int#(32) input_idx; } AR_RandCfg deriving (Bits, FShow);
+
+typedef union tagged {
+    AR_LinearCfg Tag_AR_Linear;
+    AR_DynCfg    Tag_AR_Dyn;
+    AR_RandCfg   Tag_AR_Rand;
+} AddressReaderModeCfg deriving (Bits, FShow);
+
+typedef struct {
+    ARMode                  mode;
+    AddressReaderCommon     common;
+    AddressReaderModeCfg    mode_cfg;
 } AddressReaderConfig deriving (Bits, FShow);
 
 typedef struct {
-  Int#(32)  input_idx;
-  Int#(32)  output_idx;
-  PortID target_pid;
+    // TODO
+} AddressReaderState deriving (Bits, FShow);
+
+// ---------- Writer cfg/state ----------
+typedef struct { 
+    PortID input_idx; 
+    PortID output_idx; 
+} AddressWriterCommon deriving (Bits, FShow);
+
+typedef struct { UInt#(32) shape_multiplier; UInt#(32) base_addr; } AW_LinearCfg deriving (Bits, FShow);
+typedef struct { UInt#(32) shape_multiplier; UInt#(32) base_addr; Int#(32) stride; Int#(32) input_idx; } AW_DynCfg deriving (Bits, FShow);
+typedef struct { UInt#(32) shape_multiplier; UInt#(32) base_addr; Int#(32) input_idx; } AW_RandCfg deriving (Bits, FShow);
+
+typedef union tagged {
+    AW_LinearCfg Tag_AW_Linear;
+    AW_DynCfg    Tag_AW_Dyn;
+    AW_RandCfg   Tag_AW_Rand;
+} AddressWriterModeCfg deriving (Bits, FShow);
+
+typedef struct {
+    AWMode                  mode;
+    AddressWriterCommon     common;
+    AddressWriterModeCfg    mode_cfg;
 } AddressWriterConfig deriving (Bits, FShow);
 
 typedef struct {
-  Int#(32)  input_idx;
-  Int#(32)  output_idx;
-  PortID target_pid;
-} DynOffChipLoadConfig deriving (Bits, FShow);
+} AddressWriterState deriving (Bits, FShow);
 
-typedef struct {
-  Int#(32)  input_idx;
-  Int#(32)  output_idx;
-  UInt#(32) rank;
-  PortID target_pid;
-} SelectGenConfig deriving (Bits, FShow);
+// ---------- SelectGen cfg/state ----------
+typedef struct { Int#(32) input_idx; Int#(32) output_idx; UInt#(32) rank; PortID target_pid; } SelectGenConfig deriving (Bits, FShow);
+typedef struct { UInt#(32) debug_counter; } SelectGenState deriving (Bits, FShow);
 
-
+// ---------- Top-level config/state unions ----------
 typedef union tagged {
-  AddressReaderConfig   Tag_AddressReader;
-  AddressWriterConfig   Tag_AddressWriter;
-  DynOffChipLoadConfig  Tag_DynOffChipLoad;
-  SelectGenConfig       Tag_SelectGen;
+    AddressReaderConfig  Tag_AR;
+    AddressWriterConfig  Tag_AW;
+    SelectGenConfig      Tag_SG;
 } ReconfigurableIOUnitConfig deriving (Bits, FShow);
 
-// ================== IO State ==================
-typedef struct {
-  Tile acc;
-  UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1)) col_ptr;
-} AddressReaderState deriving (Bits, FShow);
-
-typedef struct {} AddressWriterState   deriving (Bits, FShow);
-typedef struct {} DynOffChipLoadState  deriving (Bits, FShow);
-typedef struct {} SelectGenState       deriving (Bits, FShow);
-
 typedef union tagged {
-  AddressReaderState   Tag_AddressReader;
-  AddressWriterState   Tag_AddressWriter;
-  DynOffChipLoadState  Tag_DynOffChipLoad;
-  SelectGenState       Tag_SelectGen;
+    AddressReaderState  Tag_AR;
+    AddressWriterState  Tag_AW;
+    SelectGenState      Tag_SG;
 } ReconfigurableIOUnitState deriving (Bits, FShow);
 
-// snapshot
-typedef Tuple2#(Maybe#(ReconfigurableIOUnitConfig), Maybe#(ReconfigurableIOUnitState))
-  ReconfigurableIOUnitSnapshot;
+typedef Tuple2#(Maybe#(ReconfigurableIOUnitConfig), Maybe#(ReconfigurableIOUnitState)) ReconfigurableIOUnitSnapshot;
 
-// ================== AddressReader ==================
-interface AddressReader_IFC;
-  method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot s);
-  method Bool active();
+// ================== Generic child interface ==================
+interface ReconfigurableIOUnitChild_IFC#(type cfgT, type stateT);
+    method ActionValue#(Maybe#(stateT)) allocate(Maybe#(cfgT) cfg);
+    method Bool active();
 endinterface
 
-module mkAddressReader#(
-  Vector#(ADDRESS_READER_NUM_INPUTS,  FIFOF#(ChannelMessage))  input_fifos,
-  Vector#(ADDRESS_READER_NUM_OUTPUTS, FIFOF#(ChannelMessage))   output_fifos
-) (AddressReader_IFC);
+// ================== Reader mode children (stubs) ==================
+module mkAR_Linear#(Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs) 
+    (ReconfigurableIOUnitChild_IFC#(AddressReaderConfig, AddressReaderState));
 
-  Reg#(Bool)       allocated   <- mkReg(False);
-  Reg#(UInt#(32))  rank        <- mkReg(0);
-  Reg#(Int#(32))   input_idx   <- mkReg(0);
-  Reg#(Int#(32))   output_idx  <- mkReg(0);
-  Reg#(PortID)  target_pid  <- mkReg(0);
+Wire#(Bool) activityWire <- mkDWire(False);
 
-  FIFOF#(ChannelMessage) input_fifo  = input_fifos[input_idx];
-  FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
+Reg#(Bool) allocated <- mkReg(False);
+Reg#(PortID) output_idx <- mkReg(0);
+Reg#(StopToken) rank <- mkReg(0);
+Reg#(UInt#(32)) shape_multiplier <- mkReg(1);
+Reg#(UInt#(32)) base_addr <- mkReg(0);
+Reg#(Maybe#(AddressReaderState)) saved_state <- mkReg(tagged Invalid);
+Reg#(Bool)  opened      <- mkReg(False);
+Reg#(Bool)  shapeReady  <- mkReg(False);
+Reg#(Bool)  doneReading <- mkReg(False);
 
-  Reg#(Tile)    acc     <- mkReg(0);
-  Reg#(UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1))) col_ptr <- mkReg(0);
-  Reg#(UInt#(64)) cc    <- mkReg(0);
+Reg#(Vector#(MAX_RANK, UInt#(32))) shape <- mkReg(replicate(1));
+Reg#(Vector#(MAX_RANK, UInt#(32))) idx   <- mkReg(replicate(0));
+Reg#(UInt#(32))  logical_left <- mkReg(0);   // number of logical tiles remaining
+Reg#(UInt#(32))  sub_in_log   <- mkReg(0);   // 0..shape_multiplier-1
 
-  Wire#(Bool) activityWire <- mkDWire(False);
+let out = outs[output_idx];
 
-  Reg#(StreamID) incorrect_sid <- mkReg(InstructionIdx { id: 0, compute_type: ComputeType_IO });
+IOReader io <- mkIOReader(1024);
 
-  rule incr_cycle; cc <= cc + 1; endrule
+// --- helpers
+function UInt#(32) umin(UInt#(32) a, UInt#(32) b); return (a < b) ? a : b; endfunction
+function UInt#(32) product_prefix(Vector#(MAX_RANK, UInt#(32)) v, UInt#(32) rk);
+    UInt#(32) p = 1;
+    for (Integer i=0; i<valueOf(MAX_RANK); i=i+1)
+        if (fromInteger(i) < rk) p = p * v[i]; 
+    return p;
+endfunction
 
-  rule forward_data if (allocated &&& input_fifo.first.body matches tagged Tag_Data .current);
-    print_debug(cc, "mkAddressReader");
-    input_fifo.deq;
-    enq(output_fifo, tagged Tag_Data current, "mkAddressReader", cc, 0,
-        GlobalPortID{sid: incorrect_sid, pid: target_pid});
-    // example placeholder: update state if you want
-    // col_ptr <= col_ptr + 1;
-    activityWire <= True;
-  endrule
+function StopToken compute_stop(
+    Vector#(MAX_RANK, UInt#(32)) idxV,
+    Vector#(MAX_RANK, UInt#(32)) shpV,
+    UInt#(32) rk);
+  StopToken st = 0;
+  Bool carry = True;           // we will add +1 to dim 0 after emit
+  for (Integer di = 0; di < valueOf(MAX_RANK); di = di + 1) begin
+    if (fromInteger(di) < rk) begin
+      Bool end_di = (idxV[di] + 1 == shpV[di]);
+      if (carry && end_di) st = fromInteger(di + 1);  // largest ending dim so far
+      carry = carry && end_di;                         // propagate carry only if rolls
+    end
+  end
+  return st;
+endfunction
 
-  rule forward_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
-    print_debug(cc, "mkAddressReader");
-    input_fifo.deq;
-    enq(output_fifo, tagged Tag_EndToken, "mkAddressReader", cc, 0,
-        GlobalPortID{sid: incorrect_sid, pid: target_pid});
-  endrule
-
-  method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
-    if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AddressReader .x) begin
-      allocated  <= True;
-      input_idx  <= x.input_idx;
-      output_idx <= x.output_idx;
-      rank       <= x.rank;
-      target_pid <= x.target_pid;
-
-      if (tpl_2(snapshot) matches tagged Valid .sv &&& sv matches tagged Tag_AddressReader .s) begin
-        acc     <= s.acc;
-        col_ptr <= s.col_ptr;
+function Vector#(MAX_RANK, UInt#(32)) bump_idx(
+    Vector#(MAX_RANK, UInt#(32)) iV,
+    Vector#(MAX_RANK, UInt#(32)) sV,
+    UInt#(32) rk);
+  Vector#(MAX_RANK, UInt#(32)) o = iV;
+  Bool carry = True;
+  for (Integer di = 0; di < valueOf(MAX_RANK); di = di + 1) begin
+    if (fromInteger(di) < rk && carry) begin
+      if (o[di] + 1 < sV[di]) begin
+        o[di]  = o[di] + 1;
+        carry  = False;
       end else begin
-        acc     <= 0;
-        col_ptr <= 0;
+        o[di]  = 0;            // roll and keep carry
       end
+    end
+  end
+  return o;
+endfunction
+
+// --- open the file once (hardcode path for now)
+rule init (!opened && allocated);
+    io.open("");
+    opened <= True;
+endrule
+
+// --- read shape once
+rule readShape (opened && !shapeReady);
+    let m <- io.readShape();
+    if (m matches tagged Valid .sh) begin
+        let rk  = tpl_1(sh);
+        let dsv = tpl_2(sh);  // Vector#(8, UInt#(32))
+        Vector#(MAX_RANK, UInt#(32)) shp = replicate(1);
+        for (Integer i = 0; i < valueOf(MAX_RANK); i = i + 1)
+            if (fromInteger(i) < rk) shp[i] = dsv[i];
+        shape        <= shp;
+        idx          <= replicate(0);
+        rank         <= truncate(rk);
+        logical_left <= product_prefix(shp, rk);
+        sub_in_log   <= 0;
+        shapeReady   <= True;
+        $display("AR_LINEAR: Shape read rk=%0d d0=%0d d1=%0d ..., logical_left=%0d", rk, shp[0], shp[1], logical_left);
+    end
+endrule
+
+rule run (opened && allocated && shapeReady && !doneReading);
+    Bool activity = False;
+
+    $display("AR_LINEAR: RUN RUNNING");
+    // Stop if nothing left
+    if (logical_left == 0) begin
+        $display("AR_LINEAR: Done reading all tiles.");
+        doneReading <= True;
+        // You can call ar_close() here or leave to outer controller
     end else begin
-      allocated <= False;
+        // Try read tile
+        let mt <- io.readTile();
+        $display("AR_LINEAR: Unpacked tile: %064h", mt);
+        if (mt matches tagged Valid .tile) begin
+        // if (mt.valid != 0) begin
+            // Build 256b from 4x64b (MSB..LSB already ordered in BDPI)
+            $display("AR_LINEAR: Read Tile");
+
+            // Compute stoptoken only on last sub-tile of the logical tile
+            StopToken st = 0;
+            if (sub_in_log + 1 == shape_multiplier) begin
+                st = compute_stop(idx, shape, zeroExtend(rank));
+            end
+
+            out.enq(ChannelMessage {
+                body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
+            });
+            activity = True;
+
+            // advance sub/idx/counters
+            if (sub_in_log + 1 == shape_multiplier) begin
+                sub_in_log   <= 0;
+                idx          <= bump_idx(idx, shape, zeroExtend(rank));
+                logical_left <= logical_left - 1;
+            end else begin
+                sub_in_log <= sub_in_log + 1;
+            end
+        end
     end
 
-    Maybe#(ReconfigurableIOUnitState) st = tagged Invalid;
-    if (allocated)
-      st = tagged Valid tagged Tag_AddressReader AddressReaderState{ acc: acc, col_ptr: col_ptr };
-    return st;
-  endmethod
+    activityWire <= activity;
+endrule
 
-    method Bool active();
-        return activityWire;
-    endmethod
-endmodule
-
-// ================== AddressWriter ==================
-interface AddressWriter_IFC;
-  method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot s);
-  method Bool active();
-endinterface
-
-module mkAddressWriter#(
-  Vector#(ADDRESS_WRITER_NUM_INPUTS,  FIFOF#(ChannelMessage))  input_fifos,
-  Vector#(ADDRESS_WRITER_NUM_OUTPUTS, FIFOF#(ChannelMessage))   output_fifos
-) (AddressWriter_IFC);
-
-  Reg#(Bool)       allocated   <- mkReg(False);
-  Reg#(Int#(32))   input_idx   <- mkReg(0);
-  Reg#(Int#(32))   output_idx  <- mkReg(0);
-  Reg#(PortID)  target_pid  <- mkReg(0);
-
-  FIFOF#(ChannelMessage) input_fifo  = input_fifos[input_idx];
-  FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
-
-  Wire#(Bool) activityWire <- mkDWire(False);
-
-  Reg#(StreamID) incorrect_sid <- mkReg(InstructionIdx { id: 0, compute_type: ComputeType_IO });
-
-  Reg#(UInt#(64)) cc <- mkReg(0);
-  rule incr_cycle; cc <= cc + 1; endrule
-
-  // For now: pass-through (sink/source semantics can be specialized later)
-  rule fwd_data if (allocated &&& input_fifo.first.body matches tagged Tag_Data .current);
-    print_debug(cc, "mkAddressWriter");
-    input_fifo.deq;
-    enq(output_fifo, tagged Tag_Data current, "mkAddressWriter", cc, 0,
-        GlobalPortID{sid: incorrect_sid, pid: target_pid});
-    activityWire <= True;
-  endrule
-
-  rule fwd_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
-    print_debug(cc, "mkAddressWriter");
-    input_fifo.deq;
-    enq(output_fifo, tagged Tag_EndToken, "mkAddressWriter", cc, 0,
-        GlobalPortID{sid: incorrect_sid, pid: target_pid});
-  endrule
-
-  method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
-    if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AddressWriter .x) begin
+method ActionValue#(Maybe#(AddressReaderState)) allocate(Maybe#(AddressReaderConfig) mcfg);
+    let old = saved_state;
+    if (mcfg matches tagged Valid .cfg &&& cfg.mode == AR_Linear) begin
       allocated  <= True;
-      input_idx  <= x.input_idx;
-      output_idx <= x.output_idx;
-      target_pid <= x.target_pid;
-    end else begin
-      allocated <= False;
-    end
-    Maybe#(ReconfigurableIOUnitState) st = tagged Invalid;
-    if (allocated) st = tagged Valid tagged Tag_AddressWriter AddressWriterState{};
-    return st;
-  endmethod
+      output_idx <= cfg.common.output_idx;
+      rank       <= cfg.common.rank;
+      shape_multiplier <= cfg.common.shape_multiplier;
+      base_addr  <= cfg.common.base_addr;
+      doneReading <= False;
 
-    method Bool active();
-        return activityWire;
-    endmethod
+      // initialize new saved state (extend with fields when you add real state)
+      saved_state <= tagged Valid AddressReaderState { };
+      shapeReady <= False;
+      
+    end else begin
+      allocated   <= False;
+    end
+
+    return old;
+endmethod
+
+method Bool active() = activityWire;
 endmodule
 
-// ================== SelectGen ==================
-interface SelectGen_IFC;
-  method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot s);
-  method Bool active();
-endinterface
+// module mkAR_Dynamic#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
+//                     , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+//                     )(ReconfigurableIOUnit_IFC#(AddressReaderConfig, AddressReaderState));
+// Reg#(Bool)         enabled <- mkReg(False);
+// Reg#(UInt#(32))    cnt     <- mkReg(0);
 
-module mkSelectGen#(
-  Vector#(SELECT_GEN_NUM_INPUTS,  FIFOF#(ChannelMessage))  input_fifos,
-  Vector#(SELECT_GEN_NUM_OUTPUTS, FIFOF#(ChannelMessage))   output_fifos
-) (SelectGen_IFC);
+// method ActionValue#(Maybe#(AddressReaderState)) allocate(Maybe#(AddressReaderConfig) cfg);
+//     if (cfg matches tagged Valid .c &&& c.mode == AR_Dynamic) begin
+//     enabled <= True; 
+//     return tagged Valid AddressReaderState{ debug_counter: cnt };
+//     end
+//     return tagged Invalid;
+// endmethod
 
-  Reg#(Bool)       allocated   <- mkReg(False);
-  Reg#(UInt#(32))  rank        <- mkReg(0);
-  Reg#(Int#(32))   input_idx   <- mkReg(0);
-  Reg#(Int#(32))   output_idx  <- mkReg(0);
-  Reg#(PortID)  target_pid  <- mkReg(0);
+// method ActionValue#(Maybe#(AddressReaderState)) snapshot();
+//     if (enabled) return tagged Valid AddressReaderState{ debug_counter: cnt };
+//     return tagged Invalid;
+// endmethod
 
-  FIFOF#(ChannelMessage) input_fifo  = input_fifos[input_idx];
-  FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
+// method Bool active() = enabled;
+// endmodule
 
-  Wire#(Bool) activityWire <- mkDWire(False);
+// module mkAR_Random#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
+//                 , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+//                 )(ReconfigurableIOUnit_IFC#(AddressReaderConfig, AddressReaderState));
+// Reg#(Bool)         enabled <- mkReg(False);
+// Reg#(UInt#(32))    cnt     <- mkReg(0);
 
-  Reg#(StreamID) incorrect_sid <- mkReg(InstructionIdx { id: 0, compute_type: ComputeType_IO });
+// method ActionValue#(Maybe#(AddressReaderState)) allocate(Maybe#(AddressReaderConfig) cfg);
+//     if (cfg matches tagged Valid .c &&& c.mode == AR_Random) begin
+//     enabled <= True;
+//     return tagged Valid AddressReaderState{ debug_counter: cnt };
+//     end
+//     return tagged Invalid;
+// endmethod
 
-  Reg#(UInt#(64)) cc <- mkReg(0);
-  rule incr_cycle; cc <= cc + 1; endrule
+// method ActionValue#(Maybe#(AddressReaderState)) snapshot();
+//     if (enabled) return tagged Valid AddressReaderState{ debug_counter: cnt };
+//     return tagged Invalid;
+// endmethod
 
-  // For now: pass-through; later use rank to shape selects
-  rule fwd_data if (allocated &&& input_fifo.first.body matches tagged Tag_Data .current);
-    print_debug(cc, "mkSelectGen");
-    input_fifo.deq;
-    enq(output_fifo, tagged Tag_Data current, "mkSelectGen", cc, 0,
-        GlobalPortID{sid: incorrect_sid, pid: target_pid});
-    activityWire <= True;
-  endrule
+// method Bool active() = enabled;
+// endmodule
 
-  rule fwd_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
-    print_debug(cc, "mkSelectGen");
-    input_fifo.deq;
-    enq(output_fifo, tagged Tag_EndToken, "mkSelectGen", cc, 0,
-        GlobalPortID{sid: incorrect_sid, pid: target_pid});
-  endrule
+// // ================== Writer mode children (stubs) ==================
+// module mkAW_Linear#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
+//                 , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+//                 )(ReconfigurableIOUnit_IFC#(AddressWriterConfig, AddressWriterState));
+// Reg#(Bool)         enabled <- mkReg(False);
+// Reg#(UInt#(32))    cnt     <- mkReg(0);
 
-  method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
-    if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_SelectGen .x) begin
-      allocated  <= True;
-      input_idx  <= x.input_idx;
-      output_idx <= x.output_idx;
-      rank       <= x.rank;
-      target_pid <= x.target_pid;
-    end else begin
-      allocated <= False;
-    end
-    Maybe#(ReconfigurableIOUnitState) st = tagged Invalid;
-    if (allocated) st = tagged Valid tagged Tag_SelectGen SelectGenState{};
-    return st;
-  endmethod
+// method ActionValue#(Maybe#(AddressWriterState)) allocate(Maybe#(AddressWriterConfig) cfg);
+//     if (cfg matches tagged Valid .c &&& c.mode == AW_Linear) begin
+//     enabled <= True;
+//     return tagged Valid AddressWriterState2{ debug_counter: cnt };
+//     end
+//     return tagged Invalid;
+// endmethod
 
-    method Bool active();
-        return activityWire;
-    endmethod
-endmodule
+// method ActionValue#(Maybe#(AddressWriterState)) snapshot();
+//     if (enabled) return tagged Valid AddressWriterState{ debug_counter: cnt };
+//     return tagged Invalid;
+// endmethod
 
-// ================== DynOffChipLoad ==================
-interface DynOffChipLoad_IFC;
-  method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot s);
-  method Bool active();
-endinterface
+// method Bool active() = enabled;
+// endmodule
 
-module mkDynOffChipLoad#(
-  Vector#(DYN_OFF_CHIP_LOAD_NUM_INPUTS,  FIFOF#(ChannelMessage))  input_fifos,
-  Vector#(DYN_OFF_CHIP_LOAD_NUM_OUTPUTS, FIFOF#(ChannelMessage))   output_fifos
-) (DynOffChipLoad_IFC);
+// module mkAW_Dynamic#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
+//                     , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+//                     )(ReconfigurableIOUnit_IFC#(AddressWriterConfig, AddressWriterState));
+// Reg#(Bool)         enabled <- mkReg(False);
+// Reg#(UInt#(32))    cnt     <- mkReg(0);
 
-  Reg#(Bool)       allocated   <- mkReg(False);
-  Reg#(Int#(32))   input_idx   <- mkReg(0);
-  Reg#(Int#(32))   output_idx  <- mkReg(0);
-  Reg#(PortID)  target_pid  <- mkReg(0);
+// method ActionValue#(Maybe#(AddressWriterState)) allocate(Maybe#(AddressWriterConfig) cfg);
+//     if (cfg matches tagged Valid .c &&& c.mode == AW_Dynamic) begin
+//     enabled <= True;
+//     return tagged Valid AddressWriterState{ debug_counter: cnt };
+//     end
+//     return tagged Invalid;
+// endmethod
 
-  FIFOF#(ChannelMessage) input_fifo  = input_fifos[input_idx];
-  FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
+// method ActionValue#(Maybe#(AddressWriterState)) snapshot();
+//     if (enabled) return tagged Valid AddressWriterState{ debug_counter: cnt };
+//     return tagged Invalid;
+// endmethod
 
-  Wire#(Bool) activityWire <- mkDWire(False);
+// method Bool active() = enabled;
+// endmodule
 
-  Reg#(StreamID) incorrect_sid <- mkReg(InstructionIdx { id: 0, compute_type: ComputeType_IO });
+// module mkAW_Random#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
+//                 , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+//                 )(ReconfigurableIOUnit_IFC#(AddressWriterConfig, AddressWriterState));
+// Reg#(Bool)         enabled <- mkReg(False);
+// Reg#(UInt#(32))    cnt     <- mkReg(0);
 
-  Reg#(UInt#(64)) cc <- mkReg(0);
-  rule incr_cycle; cc <= cc + 1; endrule
+// method ActionValue#(Maybe#(AddressWriterState)) allocate(Maybe#(AddressWriterConfig) cfg);
+//     if (cfg matches tagged Valid .c &&& c.mode == AW_Random) begin
+//     enabled <= True;
+//     return tagged Valid AddressWriterState{ debug_counter: cnt };
+//     end
+//     return tagged Invalid;
+// endmethod
 
-  rule fwd_data if (allocated &&& input_fifo.first.body matches tagged Tag_Data .current);
-    print_debug(cc, "mkDynOffChipLoad");
-    input_fifo.deq;
-    enq(output_fifo, tagged Tag_Data current, "mkDynOffChipLoad", cc, 0,
-        GlobalPortID{sid: incorrect_sid, pid: target_pid});
-    activityWire <= True;
-  endrule
+// method ActionValue#(Maybe#(AddressWriterState)) snapshot();
+//     if (enabled) return tagged Valid AddressWriterState{ debug_counter: cnt };
+//     return tagged Invalid;
+// endmethod
 
-  rule fwd_end if (allocated &&& input_fifo.first.body matches tagged Tag_EndToken);
-    print_debug(cc, "mkDynOffChipLoad");
-    input_fifo.deq;
-    enq(output_fifo, tagged Tag_EndToken, "mkDynOffChipLoad", cc, 0,
-        GlobalPortID{sid: incorrect_sid, pid: target_pid});
-  endrule
+// method Bool active() = enabled;
+// endmodule
 
-  method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
-    if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_DynOffChipLoad .x) begin
-      allocated  <= True;
-      input_idx  <= x.input_idx;
-      output_idx <= x.output_idx;
-      target_pid <= x.target_pid;
-    end else begin
-      allocated <= False;
-    end
-    Maybe#(ReconfigurableIOUnitState) st = tagged Invalid;
-    if (allocated) st = tagged Valid tagged Tag_DynOffChipLoad DynOffChipLoadState{};
-    return st;
-  endmethod
+// // ================== SelectGen child (stub) ==================
+// module mkSelectGen#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
+//                 , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+//                 )(ReconfigurableIOUnit_IFC#(SelectGenConfig, SelectGenState));
+// Reg#(Bool)      enabled <- mkReg(False);
+// Reg#(UInt#(32)) cnt     <- mkReg(0);
 
-    method Bool active();
-        return activityWire;
-    endmethod
-endmodule
+// method ActionValue#(Maybe#(SelectGenState)) allocate(Maybe#(SelectGenConfig) cfg);
+//     if (isValid(cfg)) begin
+//     enabled <= True;
+//     return tagged Valid SelectGenState{ debug_counter: cnt };
+//     end
+//     return tagged Invalid;
+// endmethod
 
-// ================== Wrapper ==================
-interface ReconfigurableIOUnit_IFC;
-  method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot new_config);
-  method Bool active();
-endinterface
+// method ActionValue#(Maybe#(SelectGenState)) snapshot();
+//     if (enabled) return tagged Valid SelectGenState{ debug_counter: cnt };
+//     return tagged Invalid;
+// endmethod
 
-module mkReconfigurableIOUnit#(
-  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
-  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs, 
-  Bit#(4) id
-) (ReconfigurableIOUnit_IFC);
+// method Bool active() = enabled;
+// endmodule
 
-  let address_reader    <- mkAddressReader(inputs, outputs);
-  let address_writer    <- mkAddressWriter(inputs, outputs);
-  let select_gen        <- mkSelectGen(inputs, outputs);
-  let dyn_off_chip_load <- mkDynOffChipLoad(inputs, outputs);
+// // ================== Reader parent ==================
+// interface ARParent_IFC;
+//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Maybe#(AddressReaderConfig) cfg);
+//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) snapshot();
+//     method Bool active();
+// endinterface
 
-  method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot new_config);
-    let ar_old <- address_reader.allocate(new_config);
-    let aw_old <- address_writer.allocate(new_config);
-    let sg_old <- select_gen.allocate(new_config);
-    let dl_old <- dyn_off_chip_load.allocate(new_config);
+// module mkAddressReader#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
+//                     , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+//                     )(ARParent_IFC);
 
-    Maybe#(ReconfigurableIOUnitState) keep = tagged Invalid;
-    if (ar_old matches tagged Valid .c)      keep = ar_old;
-    else if (aw_old matches tagged Valid .c) keep = aw_old;
-    else if (sg_old matches tagged Valid .c) keep = sg_old;
-    else if (dl_old matches tagged Valid .c) keep = dl_old;
+// let ar_lin <- mkAR_Linear(ins, outs);
+// let ar_dyn <- mkAR_Dynamic(ins, outs);
+// let ar_rnd <- mkAR_Random(ins, outs);
 
-    return keep;
-  endmethod
+// Reg#(Bit#(3)) owner <- mkReg(0); // 1=lin, 2=dyn, 4=rnd
 
-  method Bool active();
-        return address_reader.active() || address_writer.active() || select_gen.active() || dyn_off_chip_load.active();
-    endmethod
+// method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Maybe#(AddressReaderConfig) mcfg);
+//     Maybe#(AddressReaderState) old = tagged Invalid;
+//     if (mcfg matches tagged Valid .cfg) begin
+//     case (cfg.mode)
+//         AR_Linear:  begin old <- ar_lin.allocate(mcfg); owner <= 1; end
+//         AR_Dynamic: begin old <- ar_dyn.allocate(mcfg); owner <= 2; end
+//         AR_Random:  begin old <- ar_rnd.allocate(mcfg); owner <= 4; end
+//     endcase
+//     end
+//     if (old matches tagged Valid .s) return tagged Valid (tagged Tag_AR s);
+//     return tagged Invalid;
+// endmethod
+
+// method ActionValue#(Maybe#(ReconfigurableIOUnitState)) snapshot();
+//     case (owner)
+//     1: begin let s <- ar_lin.snapshot();
+//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AR x);
+//             return tagged Invalid; end
+//     2: begin let s <- ar_dyn.snapshot();
+//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AR x);
+//             return tagged Invalid; end
+//     4: begin let s <- ar_rnd.snapshot();
+//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AR x);
+//             return tagged Invalid; end
+//     default: return tagged Invalid;
+//     endcase
+// endmethod
+
+// method Bool active() = ar_lin.active() || ar_dyn.active() || ar_rnd.active();
+// endmodule
+
+// // ================== Writer parent ==================
+// interface AWParent_IFC;
+//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Maybe#(AddressWriterConfig) cfg);
+//     method Bool active();
+// endinterface
+
+// module mkAddressWriter#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
+//                     , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+//                     )(AWParent_IFC);
+
+// let aw_lin <- mkAW_Linear(ins, outs);
+// let aw_dyn <- mkAW_Dynamic(ins, outs);
+// let aw_rnd <- mkAW_Random(ins, outs);
+
+// Reg#(Bit#(3)) owner <- mkReg(0); // 1=lin, 2=dyn, 4=rnd
+
+// method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Maybe#(AddressWriterConfig) mcfg);
+//     Maybe#(AddressWriterState) old = tagged Invalid;
+//     if (mcfg matches tagged Valid .cfg) begin
+//     case (cfg.mode)
+//         AW_Linear:  begin old <- aw_lin.allocate(mcfg); owner <= 1; end
+//         AW_Dynamic: begin old <- aw_dyn.allocate(mcfg); owner <= 2; end
+//         AW_Random:  begin old <- aw_rnd.allocate(mcfg); owner <= 4; end
+//     endcase
+//     end
+//     if (old matches tagged Valid .s) return tagged Valid (tagged Tag_AW s);
+//     return tagged Invalid;
+// endmethod
+
+// method ActionValue#(Maybe#(ReconfigurableIOUnitState)) snapshot();
+//     case (owner)
+//     1: begin let s <- aw_lin.snapshot();
+//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AW x);
+//             return tagged Invalid; end
+//     2: begin let s <- aw_dyn.snapshot();
+//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AW x);
+//             return tagged Invalid; end
+//     4: begin let s <- aw_rnd.snapshot();
+//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AW x);
+//             return tagged Invalid; end
+//     default: return tagged Invalid;
+//     endcase
+// endmethod
+
+// method Bool active() = aw_lin.active() || aw_dyn.active() || aw_rnd.active();
+// endmodule
+
+// ================== Top-level wrapper ==================
+// interface ReconfigurableIOUnit_IFC;
+//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot snap);
+//     method Bool active();
+// endinterface
+
+// module mkReconfigurableIOUnit#(
+// Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
+// Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
+// Bit#(4) id
+// ) (ReconfigurableIOUnit_IFC);
+
+// let ar_parent <- mkAddressReader(inputs, outputs);
+// let aw_parent <- mkAddressWriter(inputs, outputs);
+// let sg        <- mkSelectGen(inputs, outputs);
+
+// method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot s);
+//     let mcfg = tpl_1(s);
+//     let output_state = tagged Invalid;
+//     if (mcfg matches tagged Valid .cfg) begin
+//     case (cfg) matches
+//         tagged Tag_AR .ar: output_state = ar_parent.allocate(tagged Valid ar);
+//         tagged Tag_AW .aw: output_state = aw_parent.allocate(tagged Valid aw);
+//         tagged Tag_SG .sgc: begin
+//             let old <- sg.allocate(tagged Valid sgc);
+//             if (old matches tagged Valid .st) begin
+//                 output_state = tagged Valid (tagged Tag_SG st);
+//             end else begin
+//                 output_state = tagged Invalid;
+//             end
+//         end
+//     endcase
+//     end
+//     return output_state;
+// endmethod
+
+// method Bool active();
+//     return ar_parent.active() || aw_parent.active() || sg.active();
+// endmethod
+
+// endmodule
+
+module mkLinearReaderTest(Empty);
+
+  // Outputs from reader
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+
+  // DUT
+  let reader <- mkAR_Linear(outs);
+
+  // Helper to build a linear config quickly
+  function AddressReaderConfig mkCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base);
+    return AddressReaderConfig{
+      mode: AR_Linear,
+      common: AddressReaderCommon{
+        output_idx: fromInteger(0) + truncate(out_idx),
+        rank:       truncate(rankVal),
+        shape_multiplier: mult,
+        base_addr:  base
+      },
+      mode_cfg: tagged Tag_AR_Linear AR_LinearCfg{}
+    };
+  endfunction
+
+  // Drain & print one message if present
+  function Action drainOne(FIFOF#(ChannelMessage) q, Integer port);
+    return action
+      if (q.notEmpty) begin
+        let m = q.first;
+        $display("[OUT %0d] %s", port, fshow(m));
+        q.deq;
+      end
+    endaction;
+  endfunction
+
+  Reg#(UInt#(32)) cycles <- mkReg(0);
+
+  mkAutoFSM(
+    seq
+      // 1) point the BDPI reader at your data file
+    //   action ar_open("DataTest.txt"); endaction
+
+      // 2) configure reader: send to port 0, rank from file’s shape, multiplier=1, base_addr=0
+      action
+        let _ <- reader.allocate(tagged Valid mkCfg(0, 0, 1, 0)); // last two are shape and data file IDsp
+      endaction
+
+      // 3) run a few hundred cycles, drain prints if data arrives
+      while (cycles < 512) seq
+        action
+          for (Integer p = 0; p < valueOf(NUM_OUTPUTS); p=p+1) drainOne(outs[p], p);
+          cycles <= cycles + 1;
+        endaction
+      endseq
+
+      // 4) cleanup
+    //   action ar_close(); endaction
+      action $finish(0); endaction
+    endseq
+  );
+
 endmodule

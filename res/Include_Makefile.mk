@@ -25,9 +25,9 @@ BDPI_C_SRC ?=              # e.g. src/BankedMemory/c_mem.c
 BDPI_OBJ ?=                # e.g. c_mem.o
 
 BDPI := 1
-BDPI_SRCS := src/C_PMU/grid.c src/C_PMU/pmu.c src/C_PMU/policy_rr_firstfree.c dpi/matmul_tile.c
+BDPI_SRCS := $(wildcard src/C_PMU/*.c) $(wildcard dpi/*.c)
 BDPI_OBJS := $(patsubst %.c,build_b_sim/%.o,$(BDPI_SRCS))
-BDPI_CFLAGS ?= -fPIC -O3 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU
+BDPI_CFLAGS ?= -fPIC -O3 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Idpi
 
 # Extra defs passed to bsc compile/link (for -D BDPI_MEM)
 BSC_DEFS :=
