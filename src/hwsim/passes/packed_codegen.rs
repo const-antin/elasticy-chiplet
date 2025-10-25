@@ -71,7 +71,19 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
             SK::PMU => "mkReconfigurablePMUUnit",
         };
         let id = s;
-        format!("let {n} <- {call}(map(inputAdapterToFIFOF, inputs), outputs, {id}{extra});", n=st.name, call=call, id=id, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
+        let cu_input = if s == 0 {
+            format!("map(inputAdapterToFIFOF, inputs)")
+        } else {
+            format!("map(reconfigurationFIFOToFIFOF, pipe[{sq}])", sq=s-1)
+        };
+
+        let cu_output = if s == stages.len() - 1 {
+            format!("map(outputUnitToFIFOF, output_units)")
+        } else {
+            format!("map(reconfigurationFIFOToFIFOF, pipe[{s}])", s=s)
+        };
+
+        format!("let {n} <- {call}({cu_input}, {cu_output}, {id}{extra});", n=st.name, call=call, id=id, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
     }).collect::<Vec<_>>().join("\n  ");
 
     let active_concat = stages.iter().map(|st| {
@@ -117,11 +129,6 @@ module mk{t}#(
   function FIFOF#(ChannelMessage) inputAdapterToFIFOF(InputAdapter_IFC x) = x.fifof;
   function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
   function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
-
-
-  // Per-stage banks:
-  Vector#(NUM_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage)))
-    stage_in  <- replicateM(replicateM(mkReconfigurationFIFO));
 
   // Stages (always instantiated)
   {stage_insts}
