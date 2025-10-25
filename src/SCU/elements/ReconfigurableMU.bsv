@@ -123,6 +123,15 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) output_idx;
 } TiledRetileStreamifyConfig deriving (Bits, FShow);
 
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    UInt#(16) max;
+} CounterConfig deriving (Bits, FShow);
+
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+} PrinterConfig deriving (Bits, FShow);
+
 typedef union tagged {
     AccumRetileConfig Tag_AccumRetile;
     BroadcastConfig Tag_Broadcast;
@@ -133,6 +142,9 @@ typedef union tagged {
     RepeatStaticConfig Tag_RepeatStatic;
     TiledReshapeConfig Tag_TiledReshape;
     TiledRetileStreamifyConfig Tag_RetileStreamify;
+    CounterConfig Tag_Counter;
+
+    PrinterConfig Tag_Printer;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow);
 
 // Definition of Meta-Node State 
@@ -150,6 +162,10 @@ typedef struct {} PartitionState deriving (Bits, FShow);
 typedef struct {} PromoteState deriving (Bits, FShow);
 
 typedef struct {} ReassembleState deriving (Bits, FShow);
+
+typedef struct {} PrinterState deriving (Bits, FShow);
+
+typedef struct {UInt#(16) cur;} CounterState deriving (Bits, FShow);
 
 typedef struct {
     UInt#(8) count;
@@ -176,6 +192,9 @@ typedef union tagged {
     RepeatStaticState Tag_RepeatStatic;
     TiledReshapeState Tag_TiledReshape;
     TiledRetileStreamifyState Tag_RetileStreamify;
+    CounterState Tag_Counter;
+
+    PrinterState Tag_Printer;
 } ReconfigurableMetaUnitState deriving (Bits, FShow);
 
 // All data required to preempt/resume a meta-node
@@ -1098,6 +1117,126 @@ module mkTiledRetileStreamify#(
     endmethod
 endmodule
 
+// Debugging only!
+interface Counter_IFC; 
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
+endinterface 
+
+module mkCounter#(
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos, 
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) output_fifos
+    ) (Counter_IFC);
+
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkRegU;
+    Reg#(UInt#(16)) cur_idx <- mkReg(0);
+    Reg#(UInt#(16)) max_idx <- mkReg(0);
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
+
+    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
+
+    rule count if (allocated);
+        Bool activity = False;
+        if (allocated &&& output_fifo.notFull &&& cur_idx < max_idx) begin
+            StopToken st = (cur_idx + 1 == max_idx) ? 1 : 0;
+            output_fifo.enq(ChannelMessage {body: tagged Tag_Data 
+                tuple2(tagged Tag_Tile extend(pack(cur_idx)), st)
+                });
+            activity = True;
+            cur_idx <= cur_idx + 1;
+        end
+
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+                output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+                activity = True;
+            end
+        end 
+        activityWire <= activity;
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
+            output_idx <= x.output_idx; max_idx <= x.max; allocated <= True;
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
+                cur_idx <= x.cur;
+            end else begin 
+                cur_idx <= 0;
+            end 
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_Counter CounterState {cur: cur_idx};
+        end
+        return state;
+    endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
+endmodule
+
+
+// Debugging only!
+interface Printer_IFC; 
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method Bool active();
+endinterface 
+
+module mkPrinter#(
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos, 
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) output_fifos
+    ) (Printer_IFC);
+
+    Reg#(Bool) allocated <- mkReg(False);
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
+    
+    Wire#(Bool) activityWire <- mkDWire(False);
+
+    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
+
+    rule print if (allocated);
+        Bool activity = False;
+        if (allocated &&& input_fifo.notEmpty) begin
+            input_fifo.deq;
+            $display("Printer received: ", fshow(input_fifo.first));
+            activity = True;
+        end
+
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(input_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull && allocated) begin 
+                output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+                activity = True;
+            end
+        end 
+        activityWire <= activity;
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Printer .x) begin 
+            input_idx <= x.input_idx; allocated <= True;
+        end else begin 
+            allocated <= False;
+        end 
+
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_Printer PrinterState {};
+        end
+        return state;
+    endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
+endmodule
 
 // Definition of encompassing unit 
 interface ReconfigurableMetaUnit_IFC;
@@ -1122,6 +1261,8 @@ module mkReconfigurableMetaUnit#(
     let repeat_static <- mkRepeatStatic(inputs, outputs);
     // let tiledreshape <- mkTiledReshape(inputs, outputs);
     let tiledretilestreamify <- mkTiledRetileStreamify(inputs, outputs);
+    let printer <- mkPrinter(inputs, outputs);
+    let counter <- mkCounter(inputs, outputs);
 
     rule pass_any if (!allocated);
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
@@ -1147,6 +1288,8 @@ module mkReconfigurableMetaUnit#(
         let repeat_static_old <- repeat_static.allocate(new_config);
         // let tiledreshape_old <- tiledreshape.allocate(new_config);
         let tiledretilestreamify_old <- tiledretilestreamify.allocate(new_config);
+        let printer_old <- printer.allocate(new_config);
+        let counter_old <- counter.allocate(new_config);
 
         let c_to_store = tagged Invalid;
         if (retile_old matches tagged Valid .c) begin 
@@ -1167,13 +1310,17 @@ module mkReconfigurableMetaUnit#(
         //     c_to_store = tiledreshape_old;
         end else if (tiledretilestreamify_old matches tagged Valid .c) begin 
             c_to_store = tiledretilestreamify_old;
-        end
+        end else if (printer_old matches tagged Valid .c) begin 
+            c_to_store = printer_old;
+        end else if (counter_old matches tagged Valid .c) begin 
+            c_to_store = counter_old;
+        end 
 
         return c_to_store;
     endmethod
     
     method Bool active();
-        return retile.active() || broadcast.active() || flatten.active() || promote.active() || repeat_static.active() || tiledretilestreamify.active();
+        return retile.active() || broadcast.active() || flatten.active() || promote.active() || repeat_static.active() || tiledretilestreamify.active() || printer.active();
     endmethod
 endmodule 
 
@@ -1261,5 +1408,100 @@ module mkReconfigurableMetaUnitTest (Empty);
             endseq 
         endpar 
     );
+endmodule
 
+module mkReconfigurablePrinterTest (Empty);
+    let inputs <- replicateM(mkFIFOF());
+    let outputs <- replicateM(mkFIFOF());
+
+    ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
+        inputs, 
+        outputs, 
+        0
+    );
+
+    ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
+        tagged Valid tagged Tag_Printer
+            PrinterConfig {
+                input_idx: 0
+            }, tagged Invalid
+    );
+
+    let fsm <- mkAutoFSM (
+        par 
+            seq 
+                action 
+                    let x <- meta_unit.configure(
+                        cfg_a
+                    );
+                    $display("Configured (x)");
+                endaction 
+
+                action 
+                    inputs[0].enq(ChannelMessage{
+                        body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
+                        id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_MU }, pid:0}
+                    });
+                    inputs[1].enq(ChannelMessage{
+                        body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0),
+                        id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_MU }, pid:1}
+                    });
+                    $display("Sent input ");
+                endaction 
+            endseq 
+
+            seq 
+                while (True) seq 
+                    $display("Output: [0]: ", fshow(outputs[0].first));
+                    outputs[0].deq;
+                endseq
+            endseq 
+
+            seq 
+                while (True) seq 
+                    $display("Output: [1]: ", fshow(outputs[1].first));
+                    outputs[1].deq;
+                endseq
+            endseq 
+        endpar 
+    );
+endmodule
+
+module mkReconfigurableCounterTest (Empty);
+    let inputs <- replicateM(mkFIFOF());
+    let outputs <- replicateM(mkFIFOF());
+
+    ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
+        inputs, 
+        outputs, 
+        0
+    );
+
+    ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
+        tagged Valid tagged Tag_Counter
+            CounterConfig {
+                max: 16,
+                output_idx: 0
+            }, tagged Invalid
+    );
+
+    let fsm <- mkAutoFSM (
+        par 
+            seq 
+                action 
+                    let x <- meta_unit.configure(
+                        cfg_a
+                    );
+                    $display("Configured (x)");
+                endaction 
+            endseq 
+
+            seq 
+                while (True) seq 
+                    $display("Output: [0]: ", fshow(outputs[0].first));
+                    outputs[0].deq;
+                endseq
+            endseq
+        endpar 
+    );
 endmodule
