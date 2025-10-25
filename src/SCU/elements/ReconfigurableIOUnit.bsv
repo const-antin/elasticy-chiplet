@@ -48,13 +48,15 @@ typedef struct {
 } AddressReaderConfig deriving (Bits, FShow);
 
 typedef struct {
-    // TODO
+    UInt#(32) logical_left;
 } AddressReaderState deriving (Bits, FShow);
 
 // ---------- Writer cfg/state ----------
 typedef struct { 
     PortID input_idx; 
     PortID output_idx; 
+    StopToken rank;
+    UInt#(32) base_addr;
 } AddressWriterCommon deriving (Bits, FShow);
 
 typedef struct { UInt#(32) shape_multiplier; UInt#(32) base_addr; } AW_LinearCfg deriving (Bits, FShow);
@@ -97,7 +99,7 @@ typedef Tuple2#(Maybe#(ReconfigurableIOUnitConfig), Maybe#(ReconfigurableIOUnitS
 
 // ================== Generic child interface ==================
 interface ReconfigurableIOUnitChild_IFC#(type cfgT, type stateT);
-    method ActionValue#(Maybe#(stateT)) allocate(Maybe#(cfgT) cfg);
+    method ActionValue#(Maybe#(stateT)) allocate(Tuple2#(Maybe#(cfgT), Maybe#(stateT)) cfg);
     method Bool active();
 endinterface
 
@@ -198,19 +200,13 @@ endrule
 rule run (opened && allocated && shapeReady && !doneReading);
     Bool activity = False;
 
-    $display("AR_LINEAR: RUN RUNNING");
     // Stop if nothing left
     if (logical_left == 0) begin
-        $display("AR_LINEAR: Done reading all tiles.");
         doneReading <= True;
-        // You can call ar_close() here or leave to outer controller
     end else begin
         // Try read tile
-        let mt <- io.readTile();
-        $display("AR_LINEAR: Unpacked tile: %064h", mt);
+        let mt <- io.readTileAt(base_addr + product_prefix(shape, zeroExtend(rank)) - logical_left);
         if (mt matches tagged Valid .tile) begin
-        // if (mt.valid != 0) begin
-            // Build 256b from 4x64b (MSB..LSB already ordered in BDPI)
             $display("AR_LINEAR: Read Tile");
 
             // Compute stoptoken only on last sub-tile of the logical tile
@@ -238,9 +234,9 @@ rule run (opened && allocated && shapeReady && !doneReading);
     activityWire <= activity;
 endrule
 
-method ActionValue#(Maybe#(AddressReaderState)) allocate(Maybe#(AddressReaderConfig) mcfg);
+method ActionValue#(Maybe#(AddressReaderState)) allocate(Tuple2#(Maybe#(AddressReaderConfig), Maybe#(AddressReaderState)) mcfg);
     let old = saved_state;
-    if (mcfg matches tagged Valid .cfg &&& cfg.mode == AR_Linear) begin
+    if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AR_Linear) begin
       allocated  <= True;
       output_idx <= cfg.common.output_idx;
       rank       <= cfg.common.rank;
@@ -249,7 +245,9 @@ method ActionValue#(Maybe#(AddressReaderState)) allocate(Maybe#(AddressReaderCon
       doneReading <= False;
 
       // initialize new saved state (extend with fields when you add real state)
-      saved_state <= tagged Valid AddressReaderState { };
+      if (tpl_2(mcfg) matches tagged Valid .cfg2) begin
+          logical_left <= cfg2.logical_left;
+      end
       shapeReady <= False;
       
     end else begin
@@ -262,27 +260,207 @@ endmethod
 method Bool active() = activityWire;
 endmodule
 
-// module mkAR_Dynamic#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
-//                     , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
-//                     )(ReconfigurableIOUnit_IFC#(AddressReaderConfig, AddressReaderState));
-// Reg#(Bool)         enabled <- mkReg(False);
-// Reg#(UInt#(32))    cnt     <- mkReg(0);
+module mkAR_Dynamic#(
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+  )(ReconfigurableIOUnitChild_IFC#(AddressReaderConfig, AddressReaderState));
 
-// method ActionValue#(Maybe#(AddressReaderState)) allocate(Maybe#(AddressReaderConfig) cfg);
-//     if (cfg matches tagged Valid .c &&& c.mode == AR_Dynamic) begin
-//     enabled <= True; 
-//     return tagged Valid AddressReaderState{ debug_counter: cnt };
-//     end
-//     return tagged Invalid;
-// endmethod
+  Wire#(Bool) activityWire <- mkDWire(False);
 
-// method ActionValue#(Maybe#(AddressReaderState)) snapshot();
-//     if (enabled) return tagged Valid AddressReaderState{ debug_counter: cnt };
-//     return tagged Invalid;
-// endmethod
+  Reg#(Bool)       allocated       <- mkReg(False);
+  Reg#(PortID)     output_idx      <- mkReg(0);
+  Reg#(PortID)     pulse_in_idx    <- mkReg(0);
+  Reg#(StopToken)  rank            <- mkReg(0);
+  Reg#(UInt#(32))  shape_multiplier<- mkReg(1);
+  Reg#(UInt#(32))  base_addr       <- mkReg(0);
+  Reg#(Int#(32))   stride          <- mkReg(0);   // kept for future use
+  Reg#(Maybe#(AddressReaderState)) saved_state   <- mkReg(tagged Invalid);
 
-// method Bool active() = enabled;
-// endmodule
+  Reg#(Bool)  opened      <- mkReg(False);
+  Reg#(Bool)  shapeReady  <- mkReg(False);
+  Reg#(Bool)  doneReading <- mkReg(False);
+
+  Reg#(Vector#(MAX_RANK, UInt#(32))) shape <- mkReg(replicate(1));
+  Reg#(Vector#(MAX_RANK, UInt#(32))) idx   <- mkReg(replicate(0));
+  Reg#(UInt#(32))  logical_left <- mkReg(0);
+  Reg#(UInt#(32))  sub_in_log   <- mkReg(0);
+
+  let out = outs[output_idx];
+  IOReader io <- mkIOReader(1024);
+
+  function UInt#(32) i2u(Int#(32) x); return unpack(pack(x)); endfunction
+
+    function Vector#(MAX_RANK, UInt#(32)) lin2idx(UInt#(32) lin,
+                                                Vector#(MAX_RANK, UInt#(32)) shp,
+                                                UInt#(32) rk);
+    Vector#(MAX_RANK, UInt#(32)) o = replicate(0);
+    UInt#(32) rem = lin;
+    for (Integer di=0; di<valueOf(MAX_RANK); di=di+1)
+        if (fromInteger(di) < rk) begin
+        o[di] = rem % shp[di];
+        rem   = rem / shp[di];
+        end
+    return o;
+    endfunction
+
+    function StopToken compute_stop_stride(Vector#(MAX_RANK, UInt#(32)) idxV,
+                                        Vector#(MAX_RANK, UInt#(32)) shpV,
+                                        UInt#(32) rk, UInt#(32) step);
+    StopToken st = 0;
+    UInt#(32) carry = step;                   // add 'step' to dim0 with carry
+    for (Integer di=0; di<valueOf(MAX_RANK); di=di+1) begin
+        if (fromInteger(di) < rk && carry != 0) begin
+        UInt#(32) sum = idxV[di] + carry;
+        if (sum >= shpV[di]) st = fromInteger(di + 1);
+        carry = sum / shpV[di];
+        end
+    end
+    return st;
+    endfunction
+
+  // ---- helpers (duplicated from linear for locality) ----
+  function UInt#(32) product_prefix(Vector#(MAX_RANK, UInt#(32)) v, UInt#(32) rk);
+    UInt#(32) p = 1;
+    for (Integer i=0; i<valueOf(MAX_RANK); i=i+1)
+      if (fromInteger(i) < rk) p = p * v[i];
+    return p;
+  endfunction
+
+  function StopToken compute_stop(
+      Vector#(MAX_RANK, UInt#(32)) idxV,
+      Vector#(MAX_RANK, UInt#(32)) shpV,
+      UInt#(32) rk);
+    StopToken st = 0;
+    Bool carry = True;
+    for (Integer di = 0; di < valueOf(MAX_RANK); di = di + 1) begin
+      if (fromInteger(di) < rk) begin
+        Bool end_di = (idxV[di] + 1 == shpV[di]);
+        if (carry && end_di) st = fromInteger(di + 1);
+        carry = carry && end_di;
+      end
+    end
+    return st;
+  endfunction
+
+  function Vector#(MAX_RANK, UInt#(32)) bump_idx(
+      Vector#(MAX_RANK, UInt#(32)) iV,
+      Vector#(MAX_RANK, UInt#(32)) sV,
+      UInt#(32) rk);
+    Vector#(MAX_RANK, UInt#(32)) o = iV;
+    Bool carry = True;
+    for (Integer di = 0; di < valueOf(MAX_RANK); di = di + 1) begin
+      if (fromInteger(di) < rk && carry) begin
+        if (o[di] + 1 < sV[di]) begin
+          o[di]  = o[di] + 1;
+          carry  = False;
+        end else begin
+          o[di]  = 0;
+        end
+      end
+    end
+    return o;
+  endfunction
+
+  // ---- open file once ----
+  rule init (!opened && allocated);
+    io.open("");
+    opened <= True;
+  endrule
+
+  // ---- read shape once ----
+  rule readShape (opened && !shapeReady);
+    let m <- io.readShape();
+    if (m matches tagged Valid .sh) begin
+      let rk  = tpl_1(sh);
+      let dsv = tpl_2(sh);
+      Vector#(MAX_RANK, UInt#(32)) shp = replicate(1);
+      for (Integer i = 0; i < valueOf(MAX_RANK); i = i + 1)
+        if (fromInteger(i) < rk) shp[i] = dsv[i];
+      shape        <= shp;
+      idx          <= replicate(0);
+      rank         <= truncate(rk);
+      logical_left <= product_prefix(shp, rk);
+      sub_in_log   <= 0;
+      shapeReady   <= True;
+      $display("AR_DYNAMIC: Shape rk=%0d d0=%0d d1=%0d ... logical_total=%0d", rk, shp[0], shp[1], product_prefix(shp, rk));
+    end
+  endrule
+
+  // ---- pulse-gated run: only fire when an input token is present ----
+  rule run (opened && allocated && shapeReady && !doneReading);
+    Bool activity = False;
+    $display("AR_DYNAMIC: Pulse received");
+
+    UInt#(32) total = product_prefix(shape, zeroExtend(rank));
+    UInt#(32) lin   = total - logical_left;              // current logical tile
+    UInt#(32) step  = (stride <= 0) ? 1 : i2u(stride);   // stride >= 1
+
+    if (logical_left == 0) begin
+      doneReading <= True;
+    end else begin
+        $display("AR_DYNAMIC: Read Tile at addr %0d", base_addr + product_prefix(shape, zeroExtend(rank)) - logical_left);
+      let addr = base_addr + product_prefix(shape, zeroExtend(rank)) - logical_left;
+
+      let mt <- io.readTileAt(addr);
+      if (mt matches tagged Valid .tile) begin
+        // consume the pulse only when we successfully emit a tile
+        ins[pulse_in_idx].deq;
+
+        StopToken st = 0;
+        Vector#(MAX_RANK, UInt#(32)) cur_idx = lin2idx(lin, shape, zeroExtend(rank));
+        if (sub_in_log + 1 == shape_multiplier) begin
+          st = compute_stop_stride(cur_idx, shape, zeroExtend(rank), step);
+        end
+
+        out.enq(ChannelMessage {
+          body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
+        });
+        activity = True;
+
+        if (sub_in_log + 1 == shape_multiplier) begin
+          UInt#(32) new_lin = lin + step;
+          if (new_lin > total) new_lin = total;
+          sub_in_log   <= 0;
+          idx          <= lin2idx(new_lin, shape, zeroExtend(rank));
+          logical_left <= total - new_lin;
+        end else begin
+          sub_in_log <= sub_in_log + 1;
+        end
+      end
+    end
+
+    activityWire <= activity;
+  endrule
+
+  method ActionValue#(Maybe#(AddressReaderState)) allocate(Tuple2#(Maybe#(AddressReaderConfig), Maybe#(AddressReaderState)) mcfg);
+    let old = saved_state;
+
+    if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AR_Dynamic) begin
+      allocated        <= True;
+      output_idx       <= cfg.common.output_idx;
+      rank             <= cfg.common.rank;
+      shape_multiplier <= cfg.common.shape_multiplier;
+      base_addr        <= cfg.common.base_addr;
+      doneReading      <= False;
+      shapeReady       <= False;
+
+      if (cfg.mode_cfg matches tagged Tag_AR_Dyn .dcfg) begin
+        pulse_in_idx <= truncate(unpack(pack(dcfg.input_idx)));
+        stride       <= dcfg.stride; // currently unused
+      end
+
+      if (tpl_2(mcfg) matches tagged Valid .st) begin
+        logical_left <= st.logical_left;
+      end
+    end else begin
+      allocated <= False;
+    end
+
+    return old;
+  endmethod
+
+  method Bool active() = activityWire;
+endmodule
 
 // module mkAR_Random#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
 //                 , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
@@ -555,6 +733,12 @@ module mkLinearReaderTest(Empty);
     };
   endfunction
 
+  function AddressReaderState mkState(UInt#(32) logical_left);
+    return AddressReaderState {
+      logical_left: logical_left
+    };
+  endfunction
+
   // Drain & print one message if present
   function Action drainOne(FIFOF#(ChannelMessage) q, Integer port);
     return action
@@ -575,7 +759,7 @@ module mkLinearReaderTest(Empty);
 
       // 2) configure reader: send to port 0, rank from file’s shape, multiplier=1, base_addr=0
       action
-        let _ <- reader.allocate(tagged Valid mkCfg(0, 0, 1, 0)); // last two are shape and data file IDsp
+        let _ <- reader.allocate(tuple2(tagged Valid mkCfg(0, 0, 1, 0), tagged Valid mkState(0))); // last two are shape and data file IDsp
       endaction
 
       // 3) run a few hundred cycles, drain prints if data arrives
@@ -588,6 +772,76 @@ module mkLinearReaderTest(Empty);
 
       // 4) cleanup
     //   action ar_close(); endaction
+      action $finish(0); endaction
+    endseq
+  );
+
+endmodule
+
+module mkDynamicReaderTest(Empty);
+
+  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+
+  let reader <- mkAR_Dynamic(ins, outs);
+
+  function AddressReaderConfig mkDynCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base, UInt#(32) in_idx, Int#(32) stride);
+    return AddressReaderConfig{
+      mode: AR_Dynamic,
+      common: AddressReaderCommon{
+        output_idx: fromInteger(0) + truncate(out_idx),
+        rank:       truncate(rankVal),
+        shape_multiplier: mult,
+        base_addr:  base
+      },
+      mode_cfg: tagged Tag_AR_Dyn AR_DynCfg{
+        stride:     stride,
+        input_idx:  unpack(truncate(pack(in_idx))) // Int#(32) from UInt
+      }
+    };
+  endfunction
+
+  function AddressReaderState mkState(UInt#(32) logical_left);
+    return AddressReaderState{ logical_left: logical_left };
+  endfunction
+
+  // Treat an all-zero message as a pulse (payload ignored by mkAR_Dynamic)
+  function ChannelMessage mkPulseMsg(); return unpack(0); endfunction
+
+  function Action drainOne(FIFOF#(ChannelMessage) q, Integer port);
+    return action
+      if (q.notEmpty) begin
+        let m = q.first; q.deq;
+        $display("[OUT %0d] %s", port, fshow(m));
+      end
+    endaction;
+  endfunction
+
+  Reg#(UInt#(32)) cycles      <- mkReg(0);
+  Reg#(UInt#(32)) pulses_sent <- mkReg(0);
+  let pulse_port = 0;
+
+  mkAutoFSM(
+    seq
+      // Configure: out=0, rank from file, mult=1, base=0, pulse input port=0
+      action
+        let _ <- reader.allocate(tuple2(tagged Valid mkDynCfg(0, 0, 1, 1, fromInteger(pulse_port), 2),
+                                        tagged Valid mkState(0)));
+      endaction
+
+      // Run: emit a pulse every 3 cycles; drain outputs every cycle
+      while (cycles < 512) seq
+        action
+          if (cycles % 15 == 1 && ins[pulse_port].notFull) begin
+            ins[pulse_port].enq(mkPulseMsg());
+            pulses_sent <= pulses_sent + 1;
+            $display("[IN  %0d] pulse %0d", pulse_port, pulses_sent + 1);
+          end
+          for (Integer p = 0; p < valueOf(NUM_OUTPUTS); p=p+1) drainOne(outs[p], p);
+          cycles <= cycles + 1;
+        endaction
+      endseq
+
       action $finish(0); endaction
     endseq
   );

@@ -16,6 +16,7 @@ interface IOReader;
   method Action open(String ignoredPath); // filenames come via module params
   method ActionValue#(Maybe#(Tuple2#(UInt#(32), Vector#(8, UInt#(32))))) readShape();
   method ActionValue#(Maybe#(Bit#(256))) readTile();
+  method ActionValue#(Maybe#(Bit#(256))) readTileAt(UInt#(32) i);
   method Action close();
 endinterface
 
@@ -145,6 +146,14 @@ module mkIOReader#(UInt#(32) maxTiles)
     else return tagged Invalid;
   endmethod
 
+method ActionValue#(Maybe#(Bit#(256))) readTileAt(UInt#(32) i) if (opened && shapeDone);
+    if (i < 1024) begin                  // or fromInteger(MAX_TILES)
+        let t = tilesRF.sub(i);
+        return tagged Valid t;
+    end
+    else return tagged Invalid;
+endmethod
+
   method Action close() if (opened);
     opened    <= False;
     shapeDone <= False;
@@ -162,11 +171,19 @@ module mkIOEncoderTest(Empty);
 
   Bit#(256) t0 = 256'h0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
   Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
+  Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
+  Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
+  Bit#(256) t4 = 256'h8883456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
+  Bit#(256) t5 = 256'h9991111111111111222222222222222233333333333333334444444444444444;
 
   mkAutoFSM(seq
     enc.writeShape(2, dims);
     enc.writeTile(t0);
     enc.writeTile(t1);
+    enc.writeTile(t2);
+    enc.writeTile(t3);
+    enc.writeTile(t4);
+    enc.writeTile(t5);
     enc.close();
   endseq);
 endmodule
