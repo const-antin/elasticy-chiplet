@@ -104,7 +104,7 @@ interface ReconfigurableIOUnitChild_IFC#(type cfgT, type stateT);
 endinterface
 
 // ================== Reader mode children (stubs) ==================
-module mkAR_Linear#(Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs) 
+module mkAR_Linear#(Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, UInt#(7) shape_file, UInt#(7) tile_file) 
     (ReconfigurableIOUnitChild_IFC#(AddressReaderConfig, AddressReaderState));
 
 Wire#(Bool) activityWire <- mkDWire(False);
@@ -126,7 +126,7 @@ Reg#(UInt#(32))  sub_in_log   <- mkReg(0);   // 0..shape_multiplier-1
 
 let out = outs[output_idx];
 
-IOReader io <- mkIOReader(1024);
+IOReader io <- mkIOReader(shape_file, tile_file);
 
 // --- helpers
 function UInt#(32) umin(UInt#(32) a, UInt#(32) b); return (a < b) ? a : b; endfunction
@@ -262,7 +262,7 @@ endmodule
 
 module mkAR_Dynamic#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, UInt#(7) shape_file, UInt#(7) tile_file
   )(ReconfigurableIOUnitChild_IFC#(AddressReaderConfig, AddressReaderState));
 
   Wire#(Bool) activityWire <- mkDWire(False);
@@ -286,7 +286,7 @@ module mkAR_Dynamic#(
   Reg#(UInt#(32))  sub_in_log   <- mkReg(0);
 
   let out = outs[output_idx];
-  IOReader io <- mkIOReader(1024);
+  IOReader io <- mkIOReader(shape_file, tile_file);
 
   function UInt#(32) i2u(Int#(32) x); return unpack(pack(x)); endfunction
 
@@ -430,7 +430,7 @@ endmodule
 // ================== Random Reader (address-driven) ==================
 module mkAR_Random#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, UInt#(7) shape_file, UInt#(7) tile_file
   )(ReconfigurableIOUnitChild_IFC#(AddressReaderConfig, AddressReaderState));
 
   Wire#(Bool) activityWire <- mkDWire(False);
@@ -452,7 +452,7 @@ module mkAR_Random#(
   Reg#(Vector#(MAX_RANK, UInt#(32))) shape <- mkReg(replicate(1));
 
   let out = outs[output_idx];
-  IOReader io <- mkIOReader(1024);
+  IOReader io <- mkIOReader(shape_file, tile_file);
 
   // ---- helpers ----
   function UInt#(32) product_prefix(Vector#(MAX_RANK, UInt#(32)) v, UInt#(32) rk);
@@ -579,7 +579,8 @@ endmodule
 // ================== Linear Writer ==================
 module mkAW_Linear#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs  // unused, kept for symmetry
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,   // unused, kept for symmetry
+    UInt#(7) shape_file, UInt#(7) tile_file
   )(ReconfigurableIOUnitChild_IFC#(AddressWriterConfig, AddressWriterState));
 
   Wire#(Bool) activityWire <- mkDWire(False);
@@ -604,22 +605,33 @@ module mkAW_Linear#(
 
   IOEncoder#(Bit#(256)) enc <- mkIOEncoder();      // appends to tiles.hex
 
+  Reg#(Bool) inited <- mkReg(False);
+
+  rule init (allocated && !inited);
+    $display("Init called");
+      enc.init_shape(shape_file);
+      enc.init_tiles(tile_file);
+      inited <= True;
+  endrule
+
   // pad zeros up to base_addr
-  rule padZeros (allocated && (pad_left > 0));
-    enc.writeTile(0);
+  rule padZeros (inited && allocated && (pad_left > 0));
+    $display("Pad zeros called");
+    enc.writeTile(tile_file, 0);
     pad_left <= pad_left - 1;
     activityWire <= True;
     $display("AW_LINEAR: padded zero @ addr=%0d (remain %0d)", base_addr - pad_left, pad_left - 1);
   endrule
 
   // consume one input tile -> write
-  rule run (allocated && (pad_left == 0));
+  rule run (inited && allocated && (pad_left == 0));
+    $display("Run called");
     Bool activity = False;
     let m = ins[input_idx].first;
 
     if (m.body matches tagged Tag_Data .d &&&
         tpl_1(d) matches tagged Tag_Tile .tile) begin
-      enc.writeTile(tile);
+      enc.writeTile(tile_file, tile);
       ins[input_idx].deq;
       activity = True;
 
@@ -675,7 +687,7 @@ module mkAW_Linear#(
             dimsW[i] = (v == 0) ? 1 : v;   // safety fallback
             end
         end
-        enc.writeShape(truncate(rkE), dimsW);   // <- write ONCE at stream end
+        enc.writeShape(shape_file, (rkE), dimsW);   // <- write ONCE at stream end
         shape_written <= True;
         $display("AW_LINEAR: FINAL writeShape rank=%0d dims0=%0d dims1=%0d ...", rkE, dimsW[0], dimsW[1]);
         end
@@ -710,6 +722,7 @@ module mkAW_Linear#(
       sub_in_log       <= 0;
       rk_expect     <= zeroExtend(cfg.common.rank);  // REQUIRED to detect end-of-stream
       shape_written <= False;
+      inited <= False;
 
       if (cfg.mode_cfg matches tagged Tag_AW_Linear .lcfg) begin
         shape_multiplier <= lcfg.shape_multiplier;
@@ -717,6 +730,7 @@ module mkAW_Linear#(
 
       // plan to output base_addr zeros first
       pad_left <= cfg.common.base_addr;
+      $display("Allocate called");
     end else begin
       allocated <= False;
     end
@@ -936,7 +950,7 @@ module mkLinearReaderTest(Empty);
   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
 
   // DUT
-  let reader <- mkAR_Linear(outs);
+  let reader <- mkAR_Linear(outs, 0, 1);
 
   // Helper to build a linear config quickly
   function AddressReaderConfig mkCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base);
@@ -996,7 +1010,7 @@ module mkDynamicReaderTest(Empty);
   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
 
-  let reader <- mkAR_Dynamic(ins, outs);
+  let reader <- mkAR_Dynamic(ins, outs, 0, 1);
 
   function AddressReaderConfig mkDynCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base, UInt#(32) in_idx, Int#(32) stride);
     return AddressReaderConfig{
@@ -1066,7 +1080,7 @@ module mkRandomReaderTest(Empty);
   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
 
-  let reader <- mkAR_Random(ins, outs);
+  let reader <- mkAR_Random(ins, outs, 0, 1);
 
   function AddressReaderConfig mkRandCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base, UInt#(32) in_idx);
     return AddressReaderConfig{
@@ -1136,7 +1150,7 @@ module mkLinearWriterTest(Empty);
   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
 
-  let writer <- mkAW_Linear(ins, outs);
+  let writer <- mkAW_Linear(ins, outs, 0, 1);
 
   // AW config helper
   function AddressWriterConfig mkWCfg(UInt#(32) in_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base);
@@ -1161,7 +1175,7 @@ module mkLinearWriterTest(Empty);
   endfunction
 
   // sample tiles
-  Bit#(256) t0 = 256'hbbb3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
+  Bit#(256) t0 = 256'hccc3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
   Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
   Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
   Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
@@ -1181,7 +1195,7 @@ module mkLinearWriterTest(Empty);
       // Feed 6 tiles, one every 5 cycles
       while (cycles < 200) seq
         action
-          if (cycles % 5 == 1 && ins[0].notFull && sent < 6) begin
+          if (cycles % 5 == 1 && sent < 6) begin
             case (sent)
               0: ins[0].enq(mkMsg(t0, 0));
               1: ins[0].enq(mkMsg(t1, 1));

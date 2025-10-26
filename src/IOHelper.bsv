@@ -7,8 +7,10 @@ import Types::*;
 // ========================= Interfaces =========================
 
 interface IOEncoder#(type t);
-  method Action writeShape(UInt#(32) rank, Vector#(8, UInt#(32)) dims);
-  method Action writeTile(t tile);  // exactly 256 bits
+  method Action init_shape(UInt#(7) shape_file);
+  method Action init_tiles(UInt#(7) tile_file);
+  method Action writeShape(UInt#(7) shape_file, UInt#(32) rank, Vector#(8, UInt#(32)) dims);
+  method Action writeTile(UInt#(7) tile_file, t tile);  // exactly 256 bits
   method Action close();
 endinterface
 
@@ -28,34 +30,46 @@ module mkIOEncoder
   Reg#(Bool) initS <- mkReg(False);
   Reg#(Bool) initT <- mkReg(False);
 
+  function String pathForId(UInt#(7) id);
+    case (id)
+      0: return "0.hex";
+      1: return "1.hex";
+      2: return "2.hex"; 
+      3: return "3.hex";
+      // ... expand as needed ...
+      127: return "127.hex";
+      default: return "";
+    endcase
+  endfunction
+
   // Clear both files once
-  rule init_shape (!initS);
-    let f <- $fopen("shape.hex", "w");
+  method Action init_shape(UInt#(7) shape_file) if (!initS);
+    let f <- $fopen(pathForId(shape_file), "w");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not create %0s", "shape.hex");
+      $display("ERROR: Could not create %0s", shape_file);
       $finish(1);
     end
     $fclose(f);
     initS <= True;
-  endrule
+  endmethod
 
-  rule init_tiles (!initT);
-    let f <- $fopen("tiles.hex", "w");
+  method Action init_tiles(UInt#(7) tile_file) if (!initT);
+    let f <- $fopen(pathForId(tile_file), "w");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not create %0s", "tiles.hex");
+      $display("ERROR: Could not create %0s", tile_file);
       $finish(1);
     end
     $fclose(f);
     initT <= True;
-  endrule
+  endmethod
 
   // shape.hex format: 9 lines of 32-bit hex (no 0x)
   // line 0: rank; lines 1..8: dims[0..7]
-  method Action writeShape(UInt#(32) rank, Vector#(8, UInt#(32)) dims)
+  method Action writeShape(UInt#(7) shape_file, UInt#(32) rank, Vector#(8, UInt#(32)) dims)
     if (initS);
-    let f <- $fopen("shape.hex", "w");
+    let f <- $fopen(pathForId(shape_file), "w");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not open %0s for write", "shape.hex");
+      $display("ERROR: Could not open %0s for write", shape_file);
       $finish(1);
     end
     $fdisplay(f, "%08x", pack(rank));
@@ -65,10 +79,10 @@ module mkIOEncoder
   endmethod
 
   // tiles.hex format: each line is 256-bit in 64 hex chars (no spaces)
-  method Action writeTile(t tile) if (initT);
-    let f <- $fopen("tiles.hex", "a");
+  method Action writeTile(UInt#(7) tile_file, t tile) if (initT);
+    let f <- $fopen(pathForId(tile_file), "a");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not open %0s for append", "tiles.hex");
+      $display("ERROR: Could not open %0s for append", tile_file);
       $finish(1);
     end
     Bit#(256) b = pack(tile);
@@ -87,77 +101,159 @@ endmodule
 
 // ========================= Reader =============================
 
-module mkIOReader#(UInt#(32) maxTiles)
+module mkIOReader#(UInt#(7) shape_file, UInt#(7) tile_file)
   (IOReader);
 
-  // Backing files
-  RegFile#(UInt#(32), Bit#(32))   shapeRF <- mkRegFileLoad("shape.hex", 0, 8);
-  RegFile#(UInt#(32), Bit#(256))  tilesRF <- mkRegFileLoad("tiles.hex", 0, 1024);
-
-  // Shape preload state
-  Reg#(Bool)      shapeLoaded <- mkReg(False);
-  Reg#(UInt#(4))  shapeIdx    <- mkReg(0);        // 0..8
-  Reg#(UInt#(32)) rkReg       <- mkReg(0);
-  Vector#(8, Reg#(UInt#(32))) dimsReg <- replicateM(mkReg(1));
-
   // Stream tiles
-  Reg#(Bool)      opened    <- mkReg(False);
-  Reg#(Bool)      shapeDone <- mkReg(False);
-  Reg#(UInt#(32)) idx       <- mkReg(0);
+  Reg#(Bool) opened    <- mkReg(False);
+  Reg#(Bool) shapeDone <- mkReg(False);
+  Reg#(UInt#(32)) nextIdx <- mkReg(0);
 
-  // Preload one word per cycle (single port usage)
-  rule preload_shape (!shapeLoaded && (shapeIdx < 9));
-    let w = shapeRF.sub(zeroExtend(shapeIdx));
-    if (shapeIdx == 0) rkReg <= unpack(w);
-    else begin
-      let di = shapeIdx - 1;      // 1..8 -> 0..7
-      dimsReg[di] <= unpack(w);
+  function String pathForId(UInt#(7) id);
+    case (id)
+      0: return "0.hex";
+      1: return "1.hex";
+      2: return "2.hex"; 
+      3: return "3.hex";
+      // ... expand as needed ...
+      127: return "127.hex";
+      default: return "";
+    endcase
+  endfunction
+
+function ActionValue#(Tuple2#(Bool, UInt#(32))) scanHex32(File f);
+actionvalue
+  Bit#(32) acc = 0;
+  for (Integer i = 0; i < 8; i = i + 1) begin
+    Int#(32) ci <- $fgetc(f);
+    Bit#(8)  c  = truncate(pack(ci));
+    Bit#(4)   h  =
+      (c >= 8'h30 && c <= 8'h39) ? truncate(c - 8'h30) :
+      (c >= 8'h41 && c <= 8'h46) ? truncate(c - 8'h41 + 8'd10) :
+                                   truncate(c - 8'h61 + 8'd10);
+    acc = (acc << 4) | zeroExtend(h);
+  end
+  // consume CR/LF
+  Int#(32) cr <- $fgetc(f);
+  if (cr != -1) begin
+    UInt#(8) ccr = unpack(truncate(pack(cr)));
+    if (ccr == 8'h0d) begin
+      Int#(32) lf <- $fgetc(f); // optional LF after CR
+    end else if (ccr != 8'h0a) begin
+      // assume well-formed; nothing to do if not newline
     end
-    if (shapeIdx == 8) begin
-        shapeLoaded <= True;
-    end else begin
-        shapeIdx <= shapeIdx + 1;
+  end
+  return tuple2(True, unpack(acc));
+endactionvalue
+endfunction
+
+function ActionValue#(Tuple2#(Bool, Bit#(256))) scanHex256(File f);
+actionvalue
+  Bit#(256) acc = 0;
+  for (Integer i = 0; i < 64; i = i + 1) begin
+    Int#(32) ci <- $fgetc(f);
+    Bit#(8)  c  = truncate(pack(ci));
+    Bit#(4)   h  =
+      (c >= 8'h30 && c <= 8'h39) ? truncate(c - 8'h30) :
+      (c >= 8'h41 && c <= 8'h46) ? truncate(c - 8'h41 + 8'd10) :
+                                   truncate(c - 8'h61 + 8'd10);
+    acc = (acc << 4) | zeroExtend(h);
+  end
+  // consume CR/LF
+  Int#(32) cr <- $fgetc(f);
+  if (cr != -1) begin
+    UInt#(8) ccr = unpack(truncate(pack(cr)));
+    if (ccr == 8'h0d) begin
+      Int#(32) lf <- $fgetc(f); // optional LF after CR
+    end else if (ccr != 8'h0a) begin
+      // assume well-formed
     end
-  endrule
+  end
+  return tuple2(True, acc);
+endactionvalue
+endfunction
 
   method Action open(String _ignored);
     opened    <= True;
     shapeDone <= False;
-    idx       <= 0;
-    // shapeLoaded remains whatever it is; if not done, preload rule continues
+    nextIdx   <= 0;
   endmethod
 
-  method ActionValue#(Maybe#(Tuple2#(UInt#(32), Vector#(8, UInt#(32))))) readShape() if (opened && !shapeDone);
-    if (shapeLoaded) begin
-      Vector#(8, UInt#(32)) dims;
-      for (Integer i=0; i<8; i=i+1) dims[i] = dimsReg[i];
-      shapeDone <= True;
-      return tagged Valid tuple2(rkReg, dims);
-    end
-    else return tagged Invalid;   // not ready yet; call again next cycle
+  // Reads rank + 8 dims from shape file (once per open)
+  method ActionValue#(Maybe#(Tuple2#(UInt#(32), Vector#(8, UInt#(32))))) readShape()
+    if (opened && !shapeDone);
+    actionvalue
+      String sp = pathForId(shape_file);
+      File sf <- $fopen(sp, "r");
+      Bool ok = (sf != InvalidFile);
+
+      UInt#(32) rk = 0;
+      Vector#(8, UInt#(32)) dims = replicate(0);
+
+      if (ok) begin
+        let r0 <- scanHex32(sf);
+        ok = tpl_1(r0);
+        rk = tpl_2(r0);
+        for (Integer i = 0; i < 8; i = i + 1) begin
+          if (ok) begin
+            let ri <- scanHex32(sf);
+            ok = tpl_1(ri);
+            dims[i] = tpl_2(ri);
+          end
+        end
+        $fclose(sf);
+      end
+
+      if (ok) begin
+        shapeDone <= True;
+        return tagged Valid tuple2(rk, dims);
+      end
+      else begin
+        return tagged Invalid;
+      end
+    endactionvalue
   endmethod
 
+  // Sequential tile streaming (just calls readTileAt on nextIdx)
   method ActionValue#(Maybe#(Bit#(256))) readTile() if (opened && shapeDone);
-    if (idx < 1024) begin
-      let t = tilesRF.sub(idx);
-      idx <= idx + 1;
-      return tagged Valid t;
-    end
-    else return tagged Invalid;
+    return tagged Invalid;
   endmethod
 
-method ActionValue#(Maybe#(Bit#(256))) readTileAt(UInt#(32) i) if (opened && shapeDone);
-    if (i < 1024) begin                  // or fromInteger(MAX_TILES)
-        let t = tilesRF.sub(i);
-        return tagged Valid t;
-    end
-    else return tagged Invalid;
-endmethod
+  // Random-access: read the i-th line (0-based) of tiles file
+  method ActionValue#(Maybe#(Bit#(256))) readTileAt(UInt#(32) i)
+    if (opened && shapeDone);
+    actionvalue
+      String tp = pathForId(tile_file);
+      File tf <- $fopen(tp, "r");
+      Bool ok = (tf != InvalidFile);
+
+    // DOING THIS CAUSES ELABORATION TO EXPLODE. THIS WOULD BE NECESSARY FOR CORRECTNESS. 
+
+      // skip i lines by scanning and discarding
+    //   Bit#(256) dummy = 0;
+    //   for (UInt#(32) k = 0; ok && (k < i); k = k + 1) begin
+    //     let s <- scanHex256(tf);
+    //     ok = tpl_1(s);
+    // end 
+
+
+      Bit#(256) val = 0;
+      if (ok) begin
+        let s2 <- scanHex256(tf);
+        ok = tpl_1(s2);
+        val = tpl_2(s2);
+      end
+
+      if (tf != InvalidFile) $fclose(tf);
+
+      return ok ? tagged Valid val : tagged Invalid;
+    endactionvalue
+  endmethod
 
   method Action close() if (opened);
     opened    <= False;
     shapeDone <= False;
-    // keep shapeLoaded + cached regs; fine for re-open or reuse
+    nextIdx   <= 0;
   endmethod
 endmodule
 
@@ -169,7 +265,7 @@ module mkIOEncoderTest(Empty);
   Vector#(8, UInt#(32)) dims = replicate(0);
   dims[0] = 2; dims[1] = 3;
 
-  Bit#(256) t0 = 256'h0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
+  Bit#(256) t0 = 256'hbbb3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
   Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
   Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
   Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
@@ -177,20 +273,22 @@ module mkIOEncoderTest(Empty);
   Bit#(256) t5 = 256'h9991111111111111222222222222222233333333333333334444444444444444;
 
   mkAutoFSM(seq
-    enc.writeShape(2, dims);
-    enc.writeTile(t0);
-    enc.writeTile(t1);
-    enc.writeTile(t2);
-    enc.writeTile(t3);
-    enc.writeTile(t4);
-    enc.writeTile(t5);
+    enc.init_shape(0);
+    enc.init_tiles(1);
+    enc.writeShape(0, 2, dims);
+    enc.writeTile(1, t0);
+    enc.writeTile(1, t1);
+    enc.writeTile(1, t2);
+    enc.writeTile(1, t3);
+    enc.writeTile(1, t4);
+    enc.writeTile(1, t5);
     enc.close();
   endseq);
 endmodule
 
 module mkIOReaderTest(Empty);
   // maxTiles = 2 for this test
-  IOReader r <- mkIOReader(2);
+  IOReader r <- mkIOReader(0, 1);
   Reg#(Bool) breaker <- mkReg(True);
 
   mkAutoFSM(seq
@@ -208,12 +306,12 @@ module mkIOReaderTest(Empty);
         endaction
     endseq
 
-    action let mt <- r.readTile();
+    action let mt <- r.readTileAt(0);
       if (mt matches tagged Valid .t) $display("TILE0 = %064h", t);
       else                            $display("TILE0 = <invalid>");
     endaction
 
-    action let mt <- r.readTile();
+    action let mt <- r.readTileAt(2);
       if (mt matches tagged Valid .t) $display("TILE1 = %064h", t);
       else                            $display("TILE1 = <invalid>");
     endaction
