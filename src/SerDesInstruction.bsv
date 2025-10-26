@@ -26,14 +26,17 @@ endinterface
 
 module mkInstructionEncoder(InstructionEncoder#(t)) provisos(Bits#(t, tSize));
     Reg#(Bool) initialized <- mkReg(False);
+    Reg#(Bit#(32)) instructionCount <- mkReg(0);
     
-    // Initialize by creating an empty file
+    // Initialize by creating an empty file with a placeholder for count
     rule initialize (!initialized);
         File fh <- $fopen("instructions.hex", "w");
         if (fh == InvalidFile) begin
             $display("ERROR: Could not create instructions.hex");
             $finish(1);
         end
+        // Write placeholder for instruction count (will be updated in close())
+        $fwrite(fh, "00000000\n");
         $fclose(fh);
         initialized <= True;
         $display("InstructionEncoder: Initialized instructions.hex");
@@ -45,37 +48,59 @@ module mkInstructionEncoder(InstructionEncoder#(t)) provisos(Bits#(t, tSize));
         if (fh == InvalidFile) begin
             $display("ERROR: Could not open instructions.hex for appending");
         end else begin
-            $display("Writing instruction: %h", pack(instruction));
+            $display("Writing instruction[%d]: %h", instructionCount, pack(instruction));
             $fwrite(fh, "%h\n", pack(instruction));
             $fclose(fh);
+            instructionCount <= instructionCount + 1;
         end
     endmethod
     
-    // Close method (no-op since we open/close on each write)
+    // Close method - now writes the instruction count at the beginning of the file
     method Action close() if (initialized);
-        $display("InstructionEncoder: Close called (no-op)");
+        // Reopen the file in write mode to update the count
+        File fh <- $fopen("instructions.hex", "r+");
+        if (fh == InvalidFile) begin
+            $display("ERROR: Could not reopen instructions.hex to write count");
+        end else begin
+            $fwrite(fh, "%08h", instructionCount);
+            $fclose(fh);
+            $display("InstructionEncoder: Wrote instruction count %d to file", instructionCount);
+        end
     endmethod
 endmodule
 
 module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
     provisos(Add#(a__, TLog#(maxInstructions), 32),
-             Bits#(t, tSize));
+             Bits#(t, tSize),
+             Add#(b__, 32, tSize));
     
     // Use RegFile to load instructions from hex file
+    // Note: index 0 contains the count, instructions start at index 1
     RegFile#(Bit#(TLog#(maxInstructions)), Bit#(tSize)) instructions <- mkRegFileLoad("instructions.hex", 0, fromInteger(valueOf(maxInstructions) - 1));
     
     Reg#(Bit#(32)) readIndex <- mkReg(0);
-    Reg#(Bit#(32)) totalInstructions <- mkReg(fromInteger(valueOf(maxInstructions)));
+    Reg#(Bit#(32)) totalInstructions <- mkReg(0);
     Reg#(Bool) initialized <- mkReg(False);
     
     rule initialize (!initialized);
+        // Read the instruction count from the first line (index 0)
+        Bit#(tSize) countBits = instructions.sub(0);
+        Bit#(32) count = truncate(countBits);
+        
+        // Assert that the count is smaller than maxInstructions
+        if (count >= fromInteger(valueOf(maxInstructions))) begin
+            $display("ERROR: Instruction count %d exceeds maxInstructions %d", count, valueOf(maxInstructions));
+            $finish(1);
+        end
+        
+        totalInstructions <= count;
         initialized <= True;
-        $display("InstructionDecoder: Loaded instructions from instructions.hex");
+        $display("InstructionDecoder: Loaded %d instructions from instructions.hex (max: %d)", count, valueOf(maxInstructions));
     endrule
     
-    // Read an instruction
+    // Read an instruction (starting from index 1, since index 0 is the count)
     method ActionValue#(t) readInstruction() if (initialized && readIndex < totalInstructions);
-        let instruction = instructions.sub(truncate(readIndex));
+        let instruction = instructions.sub(truncate(readIndex + 1));
         $display("Read instruction[%d]: %h", readIndex, instruction);
         readIndex <= readIndex + 1;
         return unpack(instruction);
