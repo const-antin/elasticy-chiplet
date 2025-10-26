@@ -740,49 +740,410 @@ module mkAW_Linear#(
   method Bool active() = activityWire;
 endmodule
 
-// module mkAW_Dynamic#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
-//                     , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
-//                     )(ReconfigurableIOUnit_IFC#(AddressWriterConfig, AddressWriterState));
-// Reg#(Bool)         enabled <- mkReg(False);
-// Reg#(UInt#(32))    cnt     <- mkReg(0);
+// ================== Dynamic Writer (pulse-gated, stride-aware) ==================
+module mkAW_Dynamic#(
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,   // unused; kept for symmetry
+    UInt#(7) shape_file, UInt#(7) tile_file
+  )(ReconfigurableIOUnitChild_IFC#(AddressWriterConfig, AddressWriterState));
 
-// method ActionValue#(Maybe#(AddressWriterState)) allocate(Maybe#(AddressWriterConfig) cfg);
-//     if (cfg matches tagged Valid .c &&& c.mode == AW_Dynamic) begin
-//     enabled <= True;
-//     return tagged Valid AddressWriterState{ debug_counter: cnt };
-//     end
-//     return tagged Invalid;
-// endmethod
+  Wire#(Bool) activityWire <- mkDWire(False);
 
-// method ActionValue#(Maybe#(AddressWriterState)) snapshot();
-//     if (enabled) return tagged Valid AddressWriterState{ debug_counter: cnt };
-//     return tagged Invalid;
-// endmethod
+  Reg#(Bool)       allocated        <- mkReg(False);
+  Reg#(PortID)     data_in_idx      <- mkReg(0);   // tiles + stop-tokens
+  Reg#(PortID)     pulse_in_idx     <- mkReg(0);   // pulse port (advance trigger)
+  Reg#(StopToken)  cfg_rank         <- mkReg(0);   // expected rank (from cfg.common.rank)
+  Reg#(UInt#(32))  base_addr        <- mkReg(0);
+  Reg#(UInt#(32))  shape_multiplier <- mkReg(1);
+  Reg#(Int#(32))   stride_cfg       <- mkReg(1);
 
-// method Bool active() = enabled;
-// endmodule
+  // tracking file position & logical indexing
+  Reg#(UInt#(32))  lin_written  <- mkReg(0); // number of tiles (incl. pad) already written
+  Reg#(UInt#(32))  pad_left     <- mkReg(0); // zeros to emit before first real tile
+  Reg#(UInt#(32))  lin          <- mkReg(0); // current logical index (after pad)
+  Reg#(UInt#(32))  sub_in_log   <- mkReg(0); // 0..shape_multiplier-1
 
-// module mkAW_Random#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
-//                 , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
-//                 )(ReconfigurableIOUnit_IFC#(AddressWriterConfig, AddressWriterState));
-// Reg#(Bool)         enabled <- mkReg(False);
-// Reg#(UInt#(32))    cnt     <- mkReg(0);
+  // shape inference via stop-tokens
+  Reg#(UInt#(32))  rk_obs       <- mkReg(0);
+  Vector#(MAX_RANK, Reg#(UInt#(32))) dimCnt <- replicateM(mkReg(0));
+  Vector#(MAX_RANK, Reg#(UInt#(32))) dimLen <- replicateM(mkReg(0));
+  Reg#(Bool)       shape_written <- mkReg(False);
 
-// method ActionValue#(Maybe#(AddressWriterState)) allocate(Maybe#(AddressWriterConfig) cfg);
-//     if (cfg matches tagged Valid .c &&& c.mode == AW_Random) begin
-//     enabled <= True;
-//     return tagged Valid AddressWriterState{ debug_counter: cnt };
-//     end
-//     return tagged Invalid;
-// endmethod
+  IOEncoder#(Bit#(256)) enc <- mkIOEncoder();
 
-// method ActionValue#(Maybe#(AddressWriterState)) snapshot();
-//     if (enabled) return tagged Valid AddressWriterState{ debug_counter: cnt };
-//     return tagged Invalid;
-// endmethod
+  Reg#(Bool) inited <- mkReg(False);
 
-// method Bool active() = enabled;
-// endmodule
+  function UInt#(32) i2u(Int#(32) x); return unpack(pack(x)); endfunction
+
+  // Ensure stream/file position is contiguous: pad zeros up to target absolute 'addr'
+  function Action padUpTo(UInt#(32) addr);
+    return action
+      while (lin_written < addr) begin
+        enc.writeTile(tile_file, 0);
+        lin_written <= lin_written + 1;
+        activityWire <= True;
+        $display("AW_DYNAMIC: gap pad @ addr=%0d", lin_written);
+      end
+    endaction;
+  endfunction
+
+  // stop-token–driven shape inference (same as AW_Linear)
+  function Action handleStopToken(StopToken stTok);
+    return action
+      UInt#(32) uSt = zeroExtend(stTok);
+      UInt#(32) rk_hint = zeroExtend(cfg_rank);
+      UInt#(32) rk_next = (uSt > rk_obs) ? uSt : rk_obs;
+      if (rk_hint > rk_next) rk_next = rk_hint;
+
+      Vector#(MAX_RANK, UInt#(32)) c  = replicate(0);
+      Vector#(MAX_RANK, UInt#(32)) dl = replicate(0);
+      for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+        c[i]  = dimCnt[i];
+        dl[i] = dimLen[i];
+      end
+
+      c[0] = c[0] + 1; // one logical tile along dim0
+
+      for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+        if (uSt >= fromInteger(i+1)) begin
+          UInt#(32) len_i = (c[i] == 0) ? 1 : c[i];
+          dl[i] = len_i;
+          c[i]  = 0;
+          if (fromInteger(i+1) < valueOf(MAX_RANK)) c[i+1] = c[i+1] + 1;
+        end
+      end
+
+      for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+        dimCnt[i] <= c[i];
+        dimLen[i] <= dl[i];
+      end
+      rk_obs <= rk_next;
+
+      // write final shape once the stream end is detected
+      Bool stream_end = (cfg_rank != 0) && (uSt >= zeroExtend(cfg_rank));
+      if (stream_end && !shape_written) begin
+        Vector#(8, UInt#(32)) dimsW = replicate(0);
+        for (Integer i=0; i<8; i=i+1) begin
+          if (fromInteger(i) < cfg_rank) begin
+            UInt#(32) v = (fromInteger(i) < valueOf(MAX_RANK)) ? dl[i] : 1;
+            dimsW[i] = (v == 0) ? 1 : v;
+          end
+        end
+        enc.writeShape(shape_file, zeroExtend(cfg_rank), dimsW);
+        shape_written <= True;
+        $display("AW_DYNAMIC: FINAL writeShape rank=%0d dims0=%0d dims1=%0d ...",
+                cfg_rank, dimsW[0], dimsW[1]);
+      end
+    endaction;
+  endfunction
+
+  // --- init IO files once
+  rule init (allocated && !inited);
+    enc.init_shape(shape_file);
+    enc.init_tiles(tile_file);
+    inited <= True;
+  endrule
+
+  // --- global pad up to base_addr first
+  rule padZeros (inited && allocated && pad_left > 0);
+    enc.writeTile(tile_file, 0);
+    pad_left   <= pad_left - 1;
+    lin_written<= lin_written + 1;
+    activityWire <= True;
+    $display("AW_DYNAMIC: base pad @ addr=%0d (remain %0d)", lin_written-1, pad_left-1);
+  endrule
+
+  // --- pulse-gated run: need both pulse and a data tile; handles sub-tiles
+  rule run (inited && allocated && (pad_left == 0)
+            && ins[pulse_in_idx].notEmpty && ins[data_in_idx].notEmpty);
+    Bool activity = False;
+
+    // consume pulse only on a successful write (will deq below)
+    let m = ins[data_in_idx].first;
+
+    if (m.body matches tagged Tag_Data .d &&&
+        tpl_1(d) matches tagged Tag_Tile .tile) begin
+
+      // Absolute address = base + lin (logical)
+      UInt#(32) addr = base_addr + lin;
+
+      // Fill any skipped positions with zeros
+      padUpTo(addr);
+
+      // Now write the real tile
+      enc.writeTile(tile_file, tile);
+      lin_written <= addr + 1;
+      activity = True;
+
+      // consume inputs
+      ins[data_in_idx].deq;
+      ins[pulse_in_idx].deq;
+
+      // shape inference only on the *last* sub-tile of a logical tile
+      if (sub_in_log + 1 == shape_multiplier) begin
+        handleStopToken(tpl_2(d));
+      end
+
+      // advance sub/lin according to stride
+      let step = (stride_cfg <= 0) ? 1 : i2u(stride_cfg);
+      if (sub_in_log + 1 == shape_multiplier) begin
+        sub_in_log <= 0;
+        lin        <= lin + step;
+      end else begin
+        sub_in_log <= sub_in_log + 1;
+      end
+
+      $display("AW_DYNAMIC: wrote @ abs=%0d lin=%0d sub=%0d/%0d",
+               addr, lin, sub_in_log, shape_multiplier);
+    end
+    else begin
+      // drop non-data safely
+      ins[data_in_idx].deq;
+      ins[pulse_in_idx].deq;
+      activity = True;
+    end
+
+    activityWire <= activity;
+  endrule
+
+  method ActionValue#(Maybe#(AddressWriterState)) allocate(
+      Tuple2#(Maybe#(AddressWriterConfig), Maybe#(AddressWriterState)) mcfg);
+    if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AW_Dynamic) begin
+      allocated        <= True;
+      data_in_idx      <= cfg.common.input_idx;
+      cfg_rank         <= cfg.common.rank;
+      base_addr        <= cfg.common.base_addr;
+      shape_multiplier <= case (cfg.mode_cfg) matches
+                            tagged Tag_AW_Dyn .dcfg: dcfg.shape_multiplier;
+                            default: 1;
+                          endcase;
+
+      // pulse port + stride from mode_cfg
+      if (cfg.mode_cfg matches tagged Tag_AW_Dyn .dcfg) begin
+        pulse_in_idx <= truncate(unpack(pack(dcfg.input_idx)));
+        stride_cfg   <= dcfg.stride;
+      end
+
+      // reset counters
+      lin_written   <= 0;
+      pad_left      <= cfg.common.base_addr;
+      lin           <= 0;
+      sub_in_log    <= 0;
+
+      // shape inference state
+      rk_obs        <= 0;
+      for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+        dimCnt[i] <= 0;
+        dimLen[i] <= 0;
+      end
+      shape_written <= False;
+      inited        <= False;
+      $display("AW_DYNAMIC: allocate base=%0d mult=%0d stride=%0d data_in=%0d pulse_in=%0d",
+               base_addr, shape_multiplier, stride_cfg, data_in_idx, pulse_in_idx);
+    end else begin
+      allocated <= False;
+    end
+    return tagged Invalid;
+  endmethod
+
+  method Bool active() = activityWire;
+endmodule
+
+
+// ================== Random Writer (addr-driven: one request -> one sub-tile) ==================
+module mkAW_Random#(
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,   // unused; kept for symmetry
+    UInt#(7) shape_file, UInt#(7) tile_file
+  )(ReconfigurableIOUnitChild_IFC#(AddressWriterConfig, AddressWriterState));
+
+  Wire#(Bool) activityWire <- mkDWire(False);
+
+  Reg#(Bool)       allocated        <- mkReg(False);
+  Reg#(PortID)     data_in_idx      <- mkReg(0);  // tiles + stop-tokens
+  Reg#(PortID)     addr_in_idx      <- mkReg(0);  // logical index requests
+  Reg#(StopToken)  cfg_rank         <- mkReg(0);
+  Reg#(UInt#(32))  base_addr        <- mkReg(0);
+  Reg#(UInt#(32))  shape_multiplier <- mkReg(1);
+
+  // track file position and subtile counting (request-per-subtile)
+  Reg#(UInt#(32))  lin_written  <- mkReg(0);
+  Reg#(UInt#(32))  pad_left     <- mkReg(0);
+  Reg#(UInt#(32))  sub_in_log   <- mkReg(0);
+
+  // shape inference via stop-tokens
+  Reg#(UInt#(32))  rk_obs       <- mkReg(0);
+  Vector#(MAX_RANK, Reg#(UInt#(32))) dimCnt <- replicateM(mkReg(0));
+  Vector#(MAX_RANK, Reg#(UInt#(32))) dimLen <- replicateM(mkReg(0));
+  Reg#(Bool)       shape_written <- mkReg(False);
+
+  IOEncoder#(Bit#(256)) enc <- mkIOEncoder();
+  Reg#(Bool) inited <- mkReg(False);
+
+  // Ensure stream/file position is contiguous: pad zeros up to target absolute 'addr'
+  function Action padUpTo(UInt#(32) addr);
+    return action
+      while (lin_written < addr) begin
+        enc.writeTile(tile_file, 0);
+        lin_written <= lin_written + 1;
+        activityWire <= True;
+        $display("AW_RANDOM: gap pad @ addr=%0d", lin_written);
+      end
+    endaction;
+  endfunction
+
+  // stop-token–driven shape inference (same as AW_Linear)
+  function Action handleStopToken(StopToken stTok);
+    return action
+      UInt#(32) uSt = zeroExtend(stTok);
+      UInt#(32) rk_hint = zeroExtend(cfg_rank);
+      UInt#(32) rk_next = (uSt > rk_obs) ? uSt : rk_obs;
+      if (rk_hint > rk_next) rk_next = rk_hint;
+
+      Vector#(MAX_RANK, UInt#(32)) c  = replicate(0);
+      Vector#(MAX_RANK, UInt#(32)) dl = replicate(0);
+      for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+        c[i]  = dimCnt[i];
+        dl[i] = dimLen[i];
+      end
+
+      c[0] = c[0] + 1; // one logical tile along dim0
+
+      for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+        if (uSt >= fromInteger(i+1)) begin
+          UInt#(32) len_i = (c[i] == 0) ? 1 : c[i];
+          dl[i] = len_i;
+          c[i]  = 0;
+          if (fromInteger(i+1) < valueOf(MAX_RANK)) c[i+1] = c[i+1] + 1;
+        end
+      end
+
+      for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+        dimCnt[i] <= c[i];
+        dimLen[i] <= dl[i];
+      end
+      rk_obs <= rk_next;
+
+      Bool stream_end = (cfg_rank != 0) && (uSt >= zeroExtend(cfg_rank));
+      if (stream_end && !shape_written) begin
+        Vector#(8, UInt#(32)) dimsW = replicate(0);
+        for (Integer i=0; i<8; i=i+1) begin
+          if (fromInteger(i) < cfg_rank) begin
+            UInt#(32) v = (fromInteger(i) < valueOf(MAX_RANK)) ? dl[i] : 1;
+            dimsW[i] = (v == 0) ? 1 : v;
+          end
+        end
+        enc.writeShape(shape_file, zeroExtend(cfg_rank), dimsW);
+        shape_written <= True;
+        $display("AW_RANDOM: FINAL writeShape rank=%0d dims0=%0d dims1=%0d ...",
+                cfg_rank, dimsW[0], dimsW[1]);
+      end
+    endaction;
+  endfunction
+
+  // --- init IO files once
+  rule init (allocated && !inited);
+    enc.init_shape(shape_file);
+    enc.init_tiles(tile_file);
+    inited <= True;
+  endrule
+
+  // --- base padding
+  rule padZeros (inited && allocated && pad_left > 0);
+    enc.writeTile(tile_file, 0);
+    pad_left    <= pad_left - 1;
+    lin_written <= lin_written + 1;
+    activityWire <= True;
+    $display("AW_RANDOM: base pad @ addr=%0d (remain %0d)", lin_written-1, pad_left-1);
+  endrule
+
+  // --- one address request + one data tile -> write one sub-tile at base + addr
+  rule run (inited && allocated && (pad_left == 0)
+            && ins[addr_in_idx].notEmpty && ins[data_in_idx].notEmpty);
+    Bool activity = False;
+
+    let req = ins[addr_in_idx].first;
+    UInt#(32) lin = truncate(unpack(pack(req))); // interpret low 32b as logical index
+    let m = ins[data_in_idx].first;
+
+    if (m.body matches tagged Tag_Data .d &&&
+        tpl_1(d) matches tagged Tag_Tile .tile) begin
+
+      UInt#(32) addr = base_addr + lin;
+
+      // fill gaps if any
+      padUpTo(addr);
+
+      // write the tile
+      enc.writeTile(tile_file, tile);
+      lin_written <= addr + 1;
+      activity = True;
+
+      // consume inputs
+      ins[addr_in_idx].deq;
+      ins[data_in_idx].deq;
+
+      // shape inference only on last sub-tile of a logical tile
+      if (sub_in_log + 1 == shape_multiplier) begin
+        handleStopToken(tpl_2(d));
+        sub_in_log <= 0;
+      end else begin
+        sub_in_log <= sub_in_log + 1;
+      end
+
+      $display("AW_RANDOM: wrote @ abs=%0d lin=%0d sub=%0d/%0d",
+               addr, lin, sub_in_log, shape_multiplier);
+    end
+    else begin
+      // drop non-data safely
+      ins[data_in_idx].deq;
+      ins[addr_in_idx].deq;
+      activity = True;
+    end
+
+    activityWire <= activity;
+  endrule
+
+  method ActionValue#(Maybe#(AddressWriterState)) allocate(
+      Tuple2#(Maybe#(AddressWriterConfig), Maybe#(AddressWriterState)) mcfg);
+    if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AW_Random) begin
+      allocated        <= True;
+      data_in_idx      <= cfg.common.input_idx; // tile stream
+      cfg_rank         <= cfg.common.rank;
+      base_addr        <= cfg.common.base_addr;
+
+      if (cfg.mode_cfg matches tagged Tag_AW_Rand .rcfg) begin
+        addr_in_idx      <= truncate(unpack(pack(rcfg.input_idx))); // request port
+        shape_multiplier <= rcfg.shape_multiplier;
+      end else begin
+        addr_in_idx      <= 0;
+        shape_multiplier <= 1;
+      end
+
+      // reset counters
+      lin_written   <= 0;
+      pad_left      <= cfg.common.base_addr;
+      sub_in_log    <= 0;
+
+      // shape inference state
+      rk_obs        <= 0;
+      for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+        dimCnt[i] <= 0;
+        dimLen[i] <= 0;
+      end
+      shape_written <= False;
+      inited        <= False;
+
+      $display("AW_RANDOM: allocate base=%0d mult=%0d data_in=%0d addr_in=%0d",
+               base_addr, shape_multiplier, data_in_idx, addr_in_idx);
+    end else begin
+      allocated <= False;
+    end
+    return tagged Invalid;
+  endmethod
+
+  method Bool active() = activityWire;
+endmodule
 
 // // ================== SelectGen child (stub) ==================
 // module mkSelectGen#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
@@ -1206,6 +1567,181 @@ module mkLinearWriterTest(Empty);
             endcase
             sent <= sent + 1;
             $display("[IN ] enq tile %0d", sent);
+          end
+          cycles <= cycles + 1;
+        endaction
+      endseq
+
+      action $finish(0); endaction
+    endseq
+  );
+endmodule
+
+// ================== Dynamic Writer Test ==================
+module mkDynamicWriterTest(Empty);
+
+  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+
+  // Use separate files (ids) from other tests to avoid clobbering
+  let writer <- mkAW_Dynamic(ins, outs, 2, 3);
+
+  function AddressWriterConfig mkDynWCfg(UInt#(32) data_in_idx
+                                       , UInt#(32) rankVal
+                                       , UInt#(32) mult
+                                       , UInt#(32) base
+                                       , UInt#(32) pulse_in_idx
+                                       , Int#(32)  stride);
+    return AddressWriterConfig{
+      mode: AW_Dynamic,
+      common: AddressWriterCommon{
+        input_idx:  truncate(data_in_idx),
+        output_idx: 0,
+        rank:       truncate(rankVal),
+        base_addr:  base
+      },
+      mode_cfg: tagged Tag_AW_Dyn AW_DynCfg{
+        shape_multiplier: mult,
+        base_addr:        base,     // writer ignores; uses common.base_addr
+        stride:           stride,
+        input_idx:        unpack(truncate(pack(pulse_in_idx)))
+      }
+    };
+  endfunction
+
+  function ChannelMessage mkMsg(Bit#(256) t, StopToken st);
+    return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, st) };
+  endfunction
+  function ChannelMessage mkPulse(); return unpack(0); endfunction
+
+  // sample tiles + stop tokens (same pattern as linear writer test)
+  Bit#(256) t0 = 256'hccc3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
+  Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
+  Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
+  Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
+  Bit#(256) t4 = 256'h8883456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
+  Bit#(256) t5 = 256'h9991111111111111222222222222222233333333333333334444444444444444;
+
+  Reg#(UInt#(32)) cycles <- mkReg(0);
+  Reg#(UInt#(32)) sent   <- mkReg(0);
+
+  let data  = 0;  // data tiles port
+  let pulse = 1;  // pulses port
+
+  mkAutoFSM(
+    seq
+      // Configure: data_in=0, rank=3, mult=1, base=2 (pads two zeros first), pulse_in=1, stride=1
+      action
+        let _ <- writer.allocate(tuple2(tagged Valid mkDynWCfg(fromInteger(data), 3, 1, 2, fromInteger(pulse), 1),
+                                        tagged Invalid));
+      endaction
+
+      // Drive: every 5 cycles enqueue (pulse + data) if space; send 6 tiles
+      while (cycles < 300) seq
+        action
+          if (cycles % 5 == 1 && sent < 6) begin
+            // pulse
+            ins[pulse].enq(mkPulse());
+
+            // data (tile + stop token)
+            case (sent)
+              0: ins[data].enq(mkMsg(t0, 0));
+              1: ins[data].enq(mkMsg(t1, 1));
+              2: ins[data].enq(mkMsg(t2, 0));
+              3: ins[data].enq(mkMsg(t3, 1));
+              4: ins[data].enq(mkMsg(t4, 0));
+              5: ins[data].enq(mkMsg(t5, 3)); // closes dims up to rank
+            endcase
+
+            $display("[DW] enq pulse+tile %0d", sent);
+            sent <= sent + 1;
+          end
+          cycles <= cycles + 1;
+        endaction
+      endseq
+
+      action $finish(0); endaction
+    endseq
+  );
+endmodule
+
+
+// ================== Random Writer Test ==================
+module mkRandomWriterTest(Empty);
+
+  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+
+  // Separate files (ids)
+  let writer <- mkAW_Random(ins, outs, 4, 5);
+
+  function AddressWriterConfig mkRandWCfg(UInt#(32) data_in_idx
+                                         , UInt#(32) rankVal
+                                         , UInt#(32) mult
+                                         , UInt#(32) base
+                                         , UInt#(32) addr_in_idx);
+    return AddressWriterConfig{
+      mode: AW_Random,
+      common: AddressWriterCommon{
+        input_idx:  truncate(data_in_idx), // data tiles
+        output_idx: 0,
+        rank:       truncate(rankVal),
+        base_addr:  base
+      },
+      mode_cfg: tagged Tag_AW_Rand AW_RandCfg{
+        shape_multiplier: mult,
+        base_addr:        base, // ignored by writer
+        input_idx:        unpack(truncate(pack(addr_in_idx))) // address port
+      }
+    };
+  endfunction
+
+  function ChannelMessage mkMsg(Bit#(256) t, StopToken st);
+    return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, st) };
+  endfunction
+  function ChannelMessage mkAddr(UInt#(32) a); return unpack(zeroExtend(pack(a))); endfunction
+
+  // tiles + stop tokens (same as above)
+  Bit#(256) t0 = 256'hccc3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
+  Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
+  Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
+  Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
+  Bit#(256) t4 = 256'h8883456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
+  Bit#(256) t5 = 256'h9991111111111111222222222222222233333333333333334444444444444444;
+
+  Reg#(UInt#(32)) cycles <- mkReg(0);
+  Reg#(UInt#(32)) sent   <- mkReg(0);
+
+  let data = 0;  // tiles
+  let addr = 1;  // logical indices
+
+  mkAutoFSM(
+    seq
+      // Configure: data_in=0, rank=3, mult=1, base=1 (pads one zero), addr_in=1
+      action
+        let _ <- writer.allocate(tuple2(tagged Valid mkRandWCfg(fromInteger(data), 3, 1, 1, fromInteger(addr)),
+                                        tagged Invalid));
+      endaction
+
+      // Issue (address + matching data) every 6 cycles; addresses 0..5 in order
+      while (cycles < 300) seq
+        action
+          if (cycles % 6 == 1 && sent < 6) begin
+            // address
+            ins[addr].enq(mkAddr(sent));
+
+            // data aligned with requested logical index (stop tokens define logical boundaries)
+            case (sent)
+              0: ins[data].enq(mkMsg(t0, 0));
+              1: ins[data].enq(mkMsg(t1, 1));
+              2: ins[data].enq(mkMsg(t2, 0));
+              3: ins[data].enq(mkMsg(t3, 1));
+              4: ins[data].enq(mkMsg(t4, 0));
+              5: ins[data].enq(mkMsg(t5, 3));
+            endcase
+
+            $display("[RW] enq addr=%0d + tile %0d", sent, sent);
+            sent <= sent + 1;
           end
           cycles <= cycles + 1;
         endaction
