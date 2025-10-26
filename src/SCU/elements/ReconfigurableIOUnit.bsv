@@ -576,28 +576,155 @@ module mkAR_Random#(
   method Bool active() = activityWire;
 endmodule
 
-// // ================== Writer mode children (stubs) ==================
-// module mkAW_Linear#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
-//                 , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
-//                 )(ReconfigurableIOUnit_IFC#(AddressWriterConfig, AddressWriterState));
-// Reg#(Bool)         enabled <- mkReg(False);
-// Reg#(UInt#(32))    cnt     <- mkReg(0);
+// ================== Linear Writer ==================
+module mkAW_Linear#(
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs  // unused, kept for symmetry
+  )(ReconfigurableIOUnitChild_IFC#(AddressWriterConfig, AddressWriterState));
 
-// method ActionValue#(Maybe#(AddressWriterState)) allocate(Maybe#(AddressWriterConfig) cfg);
-//     if (cfg matches tagged Valid .c &&& c.mode == AW_Linear) begin
-//     enabled <= True;
-//     return tagged Valid AddressWriterState2{ debug_counter: cnt };
-//     end
-//     return tagged Invalid;
-// endmethod
+  Wire#(Bool) activityWire <- mkDWire(False);
 
-// method ActionValue#(Maybe#(AddressWriterState)) snapshot();
-//     if (enabled) return tagged Valid AddressWriterState{ debug_counter: cnt };
-//     return tagged Invalid;
-// endmethod
+  Reg#(Bool)       allocated        <- mkReg(False);
+  Reg#(PortID)     input_idx        <- mkReg(0);
+  Reg#(StopToken)  rank             <- mkReg(0);
+  Reg#(UInt#(32))  base_addr        <- mkReg(0);
+  Reg#(UInt#(32))  shape_multiplier <- mkReg(1);
 
-// method Bool active() = enabled;
-// endmodule
+  Reg#(UInt#(32))  pad_left         <- mkReg(0);   // zeros to emit before first real tile
+  Reg#(UInt#(32))  lin              <- mkReg(0);   // logical tile index (post-pad)
+  Reg#(UInt#(32))  sub_in_log       <- mkReg(0);   // 0..shape_multiplier-1
+
+  Reg#(UInt#(32))  rk_obs     <- mkReg(0);
+  Vector#(MAX_RANK, Reg#(UInt#(32))) dimCnt <- replicateM(mkReg(0));
+  Vector#(MAX_RANK, Reg#(UInt#(32))) dimLen <- replicateM(mkReg(0));
+  Reg#(StopToken)  cfg_rank         <- mkReg(0);
+
+  Reg#(Bool)      shape_written <- mkReg(False);
+  Reg#(UInt#(32)) rk_expect     <- mkReg(0);
+
+  IOEncoder#(Bit#(256)) enc <- mkIOEncoder();      // appends to tiles.hex
+
+  // pad zeros up to base_addr
+  rule padZeros (allocated && (pad_left > 0));
+    enc.writeTile(0);
+    pad_left <= pad_left - 1;
+    activityWire <= True;
+    $display("AW_LINEAR: padded zero @ addr=%0d (remain %0d)", base_addr - pad_left, pad_left - 1);
+  endrule
+
+  // consume one input tile -> write
+  rule run (allocated && (pad_left == 0));
+    Bool activity = False;
+    let m = ins[input_idx].first;
+
+    if (m.body matches tagged Tag_Data .d &&&
+        tpl_1(d) matches tagged Tag_Tile .tile) begin
+      enc.writeTile(tile);
+      ins[input_idx].deq;
+      activity = True;
+
+      // advance within the logical tile
+      let last_sub = (sub_in_log + 1 == shape_multiplier);
+      if (last_sub) begin
+        // ---- infer shape from stop-token (logical indexing) ----
+        StopToken stTok = tpl_2(d);
+        UInt#(32) uSt   = zeroExtend(stTok);
+
+        // next observed rank
+        UInt#(32) rk_hint = zeroExtend(cfg_rank);
+        UInt#(32) rk_next = (uSt > rk_obs) ? uSt : rk_obs;
+        if (rk_hint > rk_next) rk_next = rk_hint;
+
+        // local copies
+        Vector#(MAX_RANK, UInt#(32)) c  = replicate(0);
+        Vector#(MAX_RANK, UInt#(32)) dl = replicate(0);
+        for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+          c[i]  = dimCnt[i];
+          dl[i] = dimLen[i];
+        end
+        // count one logical tile along dim0
+        c[0] = c[0] + 1;
+
+        // fold carries up to uSt
+        for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+          if (uSt >= fromInteger(i+1)) begin
+            UInt#(32) len_i = (c[i] == 0) ? 1 : c[i];
+            dl[i] = len_i;                 // << update every time
+            c[i]  = 0;
+            if (fromInteger(i+1) < valueOf(MAX_RANK)) c[i+1] = c[i+1] + 1;
+          end
+        end
+
+        // commit counters/lengths and rank
+        for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
+          dimCnt[i] <= c[i];
+          dimLen[i] <= dl[i];
+        end
+        rk_obs <= rk_next;
+
+        // (re)write shape when something new is learned
+        let rkE = rk_expect;
+        Bool stream_end = (rkE != 0) && (uSt >= rkE);
+
+        if (stream_end && !shape_written) begin
+        Vector#(8, UInt#(32)) dimsW = replicate(0);
+        for (Integer i=0; i<8; i=i+1) begin
+            if (fromInteger(i) < rkE) begin
+            // expect all dimLen[0..rkE-1] to be discovered now
+            UInt#(32) v = (fromInteger(i) < valueOf(MAX_RANK)) ? dl[i] : 1;
+            dimsW[i] = (v == 0) ? 1 : v;   // safety fallback
+            end
+        end
+        enc.writeShape(truncate(rkE), dimsW);   // <- write ONCE at stream end
+        shape_written <= True;
+        $display("AW_LINEAR: FINAL writeShape rank=%0d dims0=%0d dims1=%0d ...", rkE, dimsW[0], dimsW[1]);
+        end
+
+        // advance logical index AFTER handling shape
+        sub_in_log <= 0;
+        lin        <= lin + 1;
+      end
+      else begin
+        sub_in_log <= sub_in_log + 1;
+      end
+
+      $display("AW_LINEAR: wrote tile @ addr=%0d  lin=%0d  sub=%0d/%0d",
+               base_addr + lin, lin, sub_in_log, shape_multiplier);
+    end
+    else begin
+      ins[input_idx].deq; // drop non-data safely
+      activity = True;
+    end
+
+    activityWire <= activity;
+  endrule
+
+  method ActionValue#(Maybe#(AddressWriterState)) allocate(
+      Tuple2#(Maybe#(AddressWriterConfig), Maybe#(AddressWriterState)) mcfg);
+    if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AW_Linear) begin
+      allocated        <= True;
+      input_idx        <= cfg.common.input_idx;
+      rank             <= cfg.common.rank;
+      base_addr        <= cfg.common.base_addr;
+      lin              <= 0;
+      sub_in_log       <= 0;
+      rk_expect     <= zeroExtend(cfg.common.rank);  // REQUIRED to detect end-of-stream
+      shape_written <= False;
+
+      if (cfg.mode_cfg matches tagged Tag_AW_Linear .lcfg) begin
+        shape_multiplier <= lcfg.shape_multiplier;
+      end
+
+      // plan to output base_addr zeros first
+      pad_left <= cfg.common.base_addr;
+    end else begin
+      allocated <= False;
+    end
+    return tagged Invalid; // no state kept/exported
+  endmethod
+
+  method Bool active() = activityWire;
+endmodule
 
 // module mkAW_Dynamic#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
 //                     , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
@@ -846,10 +973,6 @@ module mkLinearReaderTest(Empty);
 
   mkAutoFSM(
     seq
-      // 1) point the BDPI reader at your data file
-    //   action ar_open("DataTest.txt"); endaction
-
-      // 2) configure reader: send to port 0, rank from file’s shape, multiplier=1, base_addr=0
       action
         let _ <- reader.allocate(tuple2(tagged Valid mkCfg(0, 0, 1, 0), tagged Valid mkState(0))); // last two are shape and data file IDsp
       endaction
@@ -862,8 +985,6 @@ module mkLinearReaderTest(Empty);
         endaction
       endseq
 
-      // 4) cleanup
-    //   action ar_close(); endaction
       action $finish(0); endaction
     endseq
   );
@@ -1001,6 +1122,77 @@ module mkRandomReaderTest(Empty);
           end
 
           for (Integer p = 0; p < valueOf(NUM_OUTPUTS); p=p+1) drainOne(outs[p], p);
+          cycles <= cycles + 1;
+        endaction
+      endseq
+
+      action $finish(0); endaction
+    endseq
+  );
+endmodule
+
+module mkLinearWriterTest(Empty);
+
+  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+
+  let writer <- mkAW_Linear(ins, outs);
+
+  // AW config helper
+  function AddressWriterConfig mkWCfg(UInt#(32) in_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base);
+    return AddressWriterConfig{
+      mode: AW_Linear,
+      common: AddressWriterCommon{
+        input_idx:  truncate(in_idx),
+        output_idx: 0,                 // unused
+        rank:       truncate(rankVal),
+        base_addr:  base
+      },
+      mode_cfg: tagged Tag_AW_Linear AW_LinearCfg{
+        shape_multiplier: mult,
+        base_addr:        base       // ignored by writer (uses common.base_addr)
+      }
+    };
+  endfunction
+
+  // Build a data message with a 256-bit tile (stoptoken ignored by writer)
+  function ChannelMessage mkMsg(Bit#(256) t, StopToken st);
+    return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, st) };
+  endfunction
+
+  // sample tiles
+  Bit#(256) t0 = 256'hbbb3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
+  Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
+  Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
+  Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
+  Bit#(256) t4 = 256'h8883456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
+  Bit#(256) t5 = 256'h9991111111111111222222222222222233333333333333334444444444444444;
+
+  Reg#(UInt#(32)) cycles <- mkReg(0);
+  Reg#(UInt#(32)) sent   <- mkReg(0);
+
+  mkAutoFSM(
+    seq
+      // Configure writer: input=0, mult=1, base_addr=3 (pads three zeros first)
+      action
+          let _ <- writer.allocate(tuple2(tagged Valid mkWCfg(0, 3, 1, 3), tagged Invalid));
+      endaction
+
+      // Feed 6 tiles, one every 5 cycles
+      while (cycles < 200) seq
+        action
+          if (cycles % 5 == 1 && ins[0].notFull && sent < 6) begin
+            case (sent)
+              0: ins[0].enq(mkMsg(t0, 0));
+              1: ins[0].enq(mkMsg(t1, 1));
+              2: ins[0].enq(mkMsg(t2, 0));
+              3: ins[0].enq(mkMsg(t3, 1));
+              4: ins[0].enq(mkMsg(t4, 0));
+              5: ins[0].enq(mkMsg(t5, 3));
+            endcase
+            sent <= sent + 1;
+            $display("[IN ] enq tile %0d", sent);
+          end
           cycles <= cycles + 1;
         endaction
       endseq
