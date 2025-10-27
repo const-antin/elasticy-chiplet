@@ -175,12 +175,14 @@ function Vector#(MAX_RANK, UInt#(32)) bump_idx(
 endfunction
 
 // --- open the file once (hardcode path for now)
+(* fire_when_enabled *)
 rule init (!opened && allocated);
     io.open("");
     opened <= True;
 endrule
 
 // --- read shape once
+(* fire_when_enabled *)
 rule readShape (opened && !shapeReady);
     let m <- io.readShape();
     if (m matches tagged Valid .sh) begin
@@ -199,6 +201,7 @@ rule readShape (opened && !shapeReady);
     end
 endrule
 
+(* fire_when_enabled *)
 rule run (opened && allocated && shapeReady && !doneReading);
     Bool activity = False;
 
@@ -332,13 +335,15 @@ module mkAR_Dynamic#(
     return p;
   endfunction
 
-  // ---- open file once ----
+  // ---- open file once ---
+  (* fire_when_enabled *)
   rule init (!opened && allocated);
     io.open("");
     opened <= True;
   endrule
 
   // ---- read shape once ----
+  (* fire_when_enabled *)
   rule readShape (opened && !shapeReady);
     let m <- io.readShape();
     if (m matches tagged Valid .sh) begin
@@ -358,6 +363,7 @@ module mkAR_Dynamic#(
   endrule
 
   // ---- pulse-gated run: only fire when an input token is present ----
+  (* fire_when_enabled *)
   rule run (opened && allocated && shapeReady && !doneReading);
     Bool activity = False;
     $display("AR_DYNAMIC: Pulse received");
@@ -501,12 +507,14 @@ module mkAR_Random#(
   endfunction
 
   // ---- open file once ----
+  (* fire_when_enabled *)
   rule init (!opened && allocated);
     io.open("");
     opened <= True;
   endrule
 
   // ---- read shape once ----
+  (* fire_when_enabled *)
   rule readShape (opened && !shapeReady);
     let m <- io.readShape();
     if (m matches tagged Valid .sh) begin
@@ -525,6 +533,7 @@ module mkAR_Random#(
   endrule
 
   // ---- one address request -> one tile at base_addr + addr ----
+  (* fire_when_enabled *)
   rule run (opened && allocated && shapeReady);
     Bool activity = False;
 
@@ -621,6 +630,7 @@ module mkAW_Linear#(
 
   Reg#(Bool) inited <- mkReg(False);
 
+  (* fire_when_enabled *)
   rule init (allocated && !inited);
     $display("Init called");
       enc.init_shape(shape_file);
@@ -629,6 +639,7 @@ module mkAW_Linear#(
   endrule
 
   // pad zeros up to base_addr
+  (* fire_when_enabled *)
   rule padZeros (inited && allocated && (pad_left > 0));
     $display("Pad zeros called");
     enc.writeTile(tile_file, 0);
@@ -638,6 +649,7 @@ module mkAW_Linear#(
   endrule
 
   // consume one input tile -> write
+  (* fire_when_enabled *)
   rule run (inited && allocated && (pad_left == 0));
     $display("Run called");
     Bool activity = False;
@@ -856,6 +868,7 @@ module mkAW_Dynamic#(
   endfunction
 
   // --- init IO files once
+  (* fire_when_enabled *)
   rule init (allocated && !inited);
     enc.init_shape(shape_file);
     enc.init_tiles(tile_file);
@@ -863,6 +876,7 @@ module mkAW_Dynamic#(
   endrule
 
   // --- global pad up to base_addr first
+  (* fire_when_enabled *)
   rule padZeros (inited && allocated && pad_left > 0);
     enc.writeTile(tile_file, 0);
     pad_left   <= pad_left - 1;
@@ -872,6 +886,7 @@ module mkAW_Dynamic#(
   endrule
 
   // --- pulse-gated run: need both pulse and a data tile; handles sub-tiles
+  (* fire_when_enabled *)
   rule run (inited && allocated && (pad_left == 0)
             && ins[pulse_in_idx].notEmpty && ins[data_in_idx].notEmpty);
     Bool activity = False;
@@ -1064,6 +1079,7 @@ module mkAW_Random#(
   endfunction
 
   // --- init IO files once
+  (* fire_when_enabled *)
   rule init (allocated && !inited);
     enc.init_shape(shape_file);
     enc.init_tiles(tile_file);
@@ -1071,6 +1087,7 @@ module mkAW_Random#(
   endrule
 
   // --- base padding
+  (* fire_when_enabled *)
   rule padZeros (inited && allocated && pad_left > 0);
     enc.writeTile(tile_file, 0);
     pad_left    <= pad_left - 1;
@@ -1080,6 +1097,7 @@ module mkAW_Random#(
   endrule
 
   // --- one address request + one data tile -> write one sub-tile at base + addr
+  (* fire_when_enabled *)
   rule run (inited && allocated && (pad_left == 0)
             && ins[addr_in_idx].notEmpty && ins[data_in_idx].notEmpty);
     Bool activity = False;
@@ -1199,12 +1217,14 @@ module mkSelectGen#(
   SelectGenReader r <- mkSelectGenReader(select_file);
 
   // open once when allocated
+  (* fire_when_enabled *)
   rule doOpen (!opened && allocated);
     r.open("");
     opened <= True;
   endrule
 
   // read once, emit once
+  (* fire_when_enabled *)
   rule run (opened && allocated && !emitted);
     Bool activity = False;
 
@@ -1917,4 +1937,134 @@ module mkSelectGenTest(Empty);
       endaction
     endseq
   );
+endmodule
+
+module mkIOUnitSmokeTest(Empty);
+
+  // Fabric
+  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage))  ins  <- replicateM(mkFIFOF);
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  outs <- replicateM(mkFIFOF);
+
+  // Files: assume 0/1 exist for AR (shape/tiles). SelectGen uses file 6.
+  let iou <- mkReconfigurableIOUnit(ins, outs, 0, 0, 1);
+
+  // For SelectGen file creation
+  SelectGenEncoder#(Bit#(256)) sgen <- mkSelectGenEncoder();
+  UInt#(7) sel_file = 6;
+  UInt#(128) selector = 128'hFEEDFACE_CAFEBABE_01234567_89ABCDEF;
+
+  // Helpers ---------------------------------------------------------
+  function Action drainAll();
+    return action
+      for (Integer p=0; p<valueOf(NUM_OUTPUTS); p=p+1) begin
+        if (outs[p].notEmpty) begin
+          let m = outs[p].first; outs[p].deq;
+          $display("[OUT %0d] %s", p, fshow(m));
+        end
+      end
+    endaction;
+  endfunction
+
+  // Build snapshots for configure()
+  function ReconfigurableIOUnitSnapshot snapAR(AddressReaderConfig c);
+    return tuple2(tagged Valid (tagged Tag_AR c), tagged Invalid);
+  endfunction
+  function ReconfigurableIOUnitSnapshot snapAW(AddressWriterConfig c);
+    return tuple2(tagged Valid (tagged Tag_AW c), tagged Invalid);
+  endfunction
+  function ReconfigurableIOUnitSnapshot snapSG(SelectGenConfig c);
+    return tuple2(tagged Valid (tagged Tag_SG c), tagged Invalid);
+  endfunction
+
+  // Quick cfg builders
+  function AddressReaderConfig mkCfgAR(UInt#(32) out_idx, UInt#(32) base);
+    return AddressReaderConfig{
+      mode: AR_Linear,
+      common: AddressReaderCommon{
+        output_idx: truncate(out_idx), rank: 0, shape_multiplier: 1, base_addr: base
+      },
+      mode_cfg: tagged Tag_AR_Linear AR_LinearCfg{}
+    };
+  endfunction
+
+  function AddressWriterConfig mkCfgAW_L(UInt#(32) in_idx, UInt#(32) base, UInt#(32) rankVal);
+    return AddressWriterConfig{
+      mode: AW_Linear,
+      common: AddressWriterCommon{
+        input_idx: truncate(in_idx), output_idx: 0, base_addr: base, rank: truncate(rankVal)
+      },
+      mode_cfg: tagged Tag_AW_Linear AW_LinearCfg{ shape_multiplier: 1, base_addr: base }
+    };
+  endfunction
+
+  function SelectGenConfig mkCfgSG(UInt#(32) out_idx, UInt#(32) rankVal);
+    return SelectGenConfig{
+      input_idx: 0, output_idx: unpack(pack(truncate(out_idx))), rank: rankVal, target_pid: 0
+    };
+  endfunction
+
+  // Data builder
+  function ChannelMessage mkTile(Bit#(256) t, StopToken st);
+    return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, st) };
+  endfunction
+
+  // Tiles for AW
+  Bit#(256) t0 = 256'hccc3456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; // replace ... with your preferred pattern
+  Bit#(256) t1 = 256'h8883456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef;
+
+  Reg#(UInt#(32)) cyc <- mkReg(0);
+  Reg#(UInt#(32)) phase <- mkReg(0);
+
+  mkAutoFSM(seq
+    // --- Phase 0: prepare SelectGen file ---
+    sgen.init(sel_file);
+    sgen.write(sel_file, selector);
+    sgen.close();
+
+    // --- Phase 1: SelectGen via IOUnit.configure ---
+    action
+      let _ <- iou.configure(snapSG(mkCfgSG(0, 2)));
+      $display("[CFG] SelectGen configured");
+    endaction
+
+    // Run some cycles to emit SG tile
+    while (cyc < 64) seq
+      action
+        drainAll();
+        cyc <= cyc + 1;
+      endaction
+    endseq
+    action cyc <= 0; endaction
+
+    // --- Phase 2: AW_Linear via IOUnit.configure; feed two tiles on ins[0] ---
+    action
+      let _ <- iou.configure(snapAW(mkCfgAW_L(0, 3 /*pad 3 zeros*/, 3 /*rank hint*/)));
+      $display("[CFG] AW_Linear configured");
+    endaction
+    // Feed tiles every 4 cycles
+    while (cyc < 40) seq
+      action
+        if (cyc == 5 && ins[0].notFull) ins[0].enq(mkTile(t0, 1)); // st=1
+        if (cyc == 9 && ins[0].notFull) ins[0].enq(mkTile(t1, 3)); // st=3 -> stream end
+        drainAll();
+        cyc <= cyc + 1;
+      endaction
+    endseq
+    action cyc <= 0; endaction
+
+    // --- Phase 3: AR_Linear via IOUnit.configure (reads from files 0/1) ---
+    action
+      let _ <- iou.configure(snapAR(mkCfgAR(0, 0)));
+      $display("[CFG] AR_Linear configured");
+    endaction
+    while (cyc < 256) seq
+      action
+        drainAll();
+        cyc <= cyc + 1;
+      endaction
+    endseq
+
+    $display("[DONE] IOUnit smoke test complete");
+    $finish(0);
+  endseq);
 endmodule

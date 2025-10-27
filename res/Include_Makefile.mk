@@ -130,7 +130,7 @@ b_all: b_compile b_link b_sim
 b_compile:
 	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
 	@echo Compiling for Bluesim ...
-	bsc -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
+	bsc -Xcpp -Wno-invalid-pp-token -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
 	@echo Compiling for Bluesim finished
 
 BSC_LD_OBJS := $(foreach o,$(BDPI_OBJS),-Xl $(o))
