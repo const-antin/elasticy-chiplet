@@ -60,6 +60,10 @@ module mkInputAdapter#(
         end
     endrule
 
+    rule preempt_full if (!preempt_request.notFull);
+        $display("Preempt request is full");
+    endrule
+
     interface FIFOF fifof;
         method Action deq if (can_deq);
             w <= False;

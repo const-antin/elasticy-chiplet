@@ -43,7 +43,6 @@ module mkRoutingTranslator#(
 
     Reg#(InternalTableState) store_target <- mkReg(tagged Tag_Invalid); // previous from each direction, PMU, PCU0, PCU1, PCU2
 
-    (* preempts = "run, err" *)
     rule run;
         InternalTableState new_target = store_target;
         
@@ -84,17 +83,6 @@ module mkRoutingTranslator#(
         // $display("Setting store_target to", fshow(new_target));
         store_target <= new_target;
     endrule
-
-    rule err;
-        if (invalidate_target.notEmpty) begin 
-            $display("Error in input unit");
-            $finish(-1);
-        end 
-        if (lookup_response.notEmpty) begin 
-            $display("Error in input unit");
-            $finish(-1);
-        end 
-    endrule 
 
     interface Get get;
         method ActionValue#(DataWithTarget) get if (store_target matches tagged Tag_Entry .e &&& e.sid == in.first.id.sid);

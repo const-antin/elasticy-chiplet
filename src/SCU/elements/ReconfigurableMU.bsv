@@ -224,8 +224,9 @@ module mkAccumRetile#(
     Reg#(UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1))) col_ptr <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
+    PulseWire reconfiguring <- mkPulseWire;
 
-    rule concat if (allocated);
+    rule concat if (allocated && !reconfiguring);
         Bool activity = False;
         if (input_fifo.notEmpty &&& input_fifo.first.body matches tagged Tag_Data .current &&& allocated) begin 
             let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
@@ -267,6 +268,7 @@ module mkAccumRetile#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .x) begin 
             rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; allocated <= True;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .s) begin 
@@ -308,8 +310,9 @@ module mkBroadcast#( // TODO: Still do the broadcast
     Reg#(Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_idx <- mkReg(replicate(tagged Invalid));
     
     Wire#(Bool) activityWire <- mkDWire(False);
+    PulseWire reconfiguring <- mkPulseWire;
 
-    rule do_broadcast if (allocated);
+    rule do_broadcast if (allocated && !reconfiguring);
         Bool activity = False;
         Vector#(BROADCAST_NUM_OUTPUTS, Bool) enqueue_to = replicate(False);
         Bool can_enqueue = True;
@@ -697,6 +700,8 @@ module mkReassemble#(
     
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         // TODO: Implement allocate
+        let x = $display("Reassemble implementation is presently wrong. TODO: Incorporate changes from commit ad1b33efff76a2b008abb20b6d0374a217afb0c8");
+        let y = $finish(-1);
         return tagged Invalid;
     endmethod
     
@@ -1134,10 +1139,11 @@ module mkCounter#(
     Reg#(UInt#(16)) max_idx <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
+    PulseWire reconfiguring <- mkPulseWire;
 
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
-    rule count if (allocated);
+    rule count if (allocated && !reconfiguring);
         Bool activity = False;
         if (allocated &&& output_fifo.notFull &&& cur_idx < max_idx) begin
             StopToken st = (cur_idx + 1 == max_idx) ? 1 : 0;
@@ -1159,6 +1165,7 @@ module mkCounter#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();  // Prevent count rule from firing
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
             output_idx <= x.output_idx; max_idx <= x.max; allocated <= True;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
@@ -1250,7 +1257,8 @@ module mkReconfigurableMetaUnit#(
     Bit#(4) id
 ) (ReconfigurableMetaUnit_IFC);
 
-    Reg#(Bool) allocated <- mkConfigReg(False);
+    Reg#(Bool) allocated <- mkReg(False);
+    PulseWire reconfiguring <- mkPulseWire;
 
     let retile <- mkAccumRetile(inputs, outputs);
     let broadcast <- mkBroadcast(inputs, outputs);
@@ -1264,7 +1272,7 @@ module mkReconfigurableMetaUnit#(
     let printer <- mkPrinter(inputs, outputs);
     let counter <- mkCounter(inputs, outputs);
 
-    rule pass_any if (!allocated);
+    rule pass_any if (!allocated && !reconfiguring);
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
                 outputs[i].enq(inputs[i].first);
@@ -1274,47 +1282,31 @@ module mkReconfigurableMetaUnit#(
     endrule 
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) configure(ReconfigurableMetaUnitSnapshot new_config);
+        reconfiguring.send();  // Prevent pass_any and other rules from firing
         allocated <= isValid(tpl_1(new_config));
-        
-        let x = $display("Reassemble implementation is presently wrong. TODO: Incorporate changes from commit ad1b33efff76a2b008abb20b6d0374a217afb0c8");
-        let y = $finish(-1);
-
-        let retile_old <- retile.allocate(new_config);
-        let broadcast_old <- broadcast.allocate(new_config);
-        let flatten_old <- flatten.allocate(new_config);
-        // let partition_old <- partition.allocate(new_config);
-        let promote_old <- promote.allocate(new_config);
-        // let reassemble_old <- reassemble.allocate(new_config);
-        let repeat_static_old <- repeat_static.allocate(new_config);
-        // let tiledreshape_old <- tiledreshape.allocate(new_config);
-        let tiledretilestreamify_old <- tiledretilestreamify.allocate(new_config);
-        let printer_old <- printer.allocate(new_config);
-        let counter_old <- counter.allocate(new_config);
-
-        let c_to_store = tagged Invalid;
-        if (retile_old matches tagged Valid .c) begin 
-            c_to_store = retile_old;
-        end else if (broadcast_old matches tagged Valid .c) begin 
-            c_to_store = broadcast_old;
-        end else if (flatten_old matches tagged Valid .c) begin 
-            c_to_store = flatten_old;
-        // end else if (partition_old matches tagged Valid .c) begin 
-        //     c_to_store = partition_old;
-        end else if (promote_old matches tagged Valid .c) begin 
-            c_to_store = promote_old;
-        // end else if (reassemble_old matches tagged Valid .c) begin 
-        //     c_to_store = reassemble_old;
-        end else if (repeat_static_old matches tagged Valid .c) begin 
-            c_to_store = repeat_static_old;
-        // end else if (tiledreshape_old matches tagged Valid .c) begin 
-        //     c_to_store = tiledreshape_old;
-        end else if (tiledretilestreamify_old matches tagged Valid .c) begin 
-            c_to_store = tiledretilestreamify_old;
-        end else if (printer_old matches tagged Valid .c) begin 
-            c_to_store = printer_old;
-        end else if (counter_old matches tagged Valid .c) begin 
-            c_to_store = counter_old;
+        if (tpl_1(new_config) matches tagged Valid .v) begin 
+            $display("Put Meta Unit into configuration ", fshow(v));
         end 
+
+        Vector#(8, Maybe#(ReconfigurableMetaUnitState)) c_old;
+        c_old[0] <- retile.allocate(new_config);
+        c_old[1] <- broadcast.allocate(new_config);
+        c_old[2] <- flatten.allocate(new_config);
+        c_old[3] <- promote.allocate(new_config);
+        c_old[4] <- repeat_static.allocate(new_config);
+        c_old[5] <- tiledretilestreamify.allocate(new_config);
+        c_old[6] <- printer.allocate(new_config);
+        c_old[7] <- counter.allocate(new_config);
+        // let tiledreshape_old <- tiledreshape.allocate(new_config);
+        // let partition_old <- partition.allocate(new_config);
+        // let reassemble_old <- reassemble.allocate(new_config);
+
+        Maybe#(ReconfigurableMetaUnitState) c_to_store = tagged Invalid;
+        for (UInt#(32) i = 0; i < 8; i = i + 1) begin 
+            if (c_old[i] matches tagged Valid .c) begin 
+                c_to_store = c_old[i];
+            end 
+        end
 
         return c_to_store;
     endmethod

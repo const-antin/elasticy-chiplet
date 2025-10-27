@@ -19,7 +19,7 @@ import StmtFSM::*;
 import ActivityTypes::*;
 import SerDesInstruction::*;
 
-typedef 10 NUM_ENTRIES;
+typedef 4 NUM_ENTRIES;
 
 // Map from (compute type, cx, cy) to global (x, y)
 function Tuple2#(XLoc, YLoc) compute_type_to_coord(ComputeType t, XLoc x, YLoc y);
@@ -40,7 +40,7 @@ module mkReconfigurableFabric (Empty);
     Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(ChannelMessage)))) outputs = newVector;
     Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, InputAdapter_IFC))) input_adapters = newVector;
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), ReconfigurableTileUnit) tile_units = newVector;
-    Vector#(TMul#(NUM_PCUS, NUM_PCUS), Wire#(NodeState)) active = newVector;
+    Vector#(TMul#(NUM_PCUS, NUM_PCUS), Reg#(NodeState)) active <- replicateM(mkRegU);
 
     FIFOF#(StreamID) unblock_token <- mkFIFOF;
     FIFOF#(Tuple2#(XLoc, YLoc)) block_token <- mkFIFOF;

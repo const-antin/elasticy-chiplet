@@ -50,7 +50,7 @@ module mkScheduler#(
     RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitState) states  <- mkRegFile(0, fromInteger(valueOf(num_slots)-1));
     RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)-1));
 
-    FIFOF#(StreamID) ready <- mkSizedFIFOF(valueOf(num_slots));
+    FIFOF#(Tuple2#(StreamID, Bool)) ready <- mkSizedFIFOF(valueOf(num_slots)); // Ready | Needs response on interconnect bus
 
     Reg#(Vector#(num_resources, Bool)) last_blocked <- mkReg(replicate(False));
     Reg#(Vector#(num_resources, Maybe#(StreamID))) presently_mapped <- mkReg(replicate(tagged Invalid));
@@ -61,14 +61,15 @@ module mkScheduler#(
     function is_zero(x) = x == 0; 
     function find_inactive(x) = findIndex(is_zero, activity);
 
+    (* fire_when_enabled *)
     rule schedule_it if (started &&& find_inactive(activity) matches tagged Valid .idx); 
         $display("chose %d as the inactive node", idx);
         $display("All nodes: ", fshow(activity));
 
-        let next_node = ready.first; // Get next configuration to map
+        let {next_node, needs_response} = ready.first; // Get next configuration to map
         ready.deq;
 
-        presently_mapped[idx] <= tagged Valid next_node; // Save that its 
+        presently_mapped[idx] <= tagged Valid next_node;
         ReconfigurableTileUnitState old_state <- allocate[idx](tuple2(configs.sub(truncate(next_node.id)), states.sub(truncate(next_node.id))));
         let reason = activity_in[idx];
         if (presently_mapped[idx] matches tagged Valid .v) begin 
@@ -82,7 +83,9 @@ module mkScheduler#(
             end 
         end 
 
-        response_to_ic.enq(linearToEntry(next_node, idx));
+        if (needs_response) begin 
+            response_to_ic.enq(linearToEntry(next_node, idx));
+        end 
         w_new <= tagged Valid idx;
     endrule
 
@@ -90,14 +93,14 @@ module mkScheduler#(
         if (unblock_token_in.notEmpty) begin 
             let x = unblock_token_in.first;
             unblock_token_in.deq;
-            ready.enq(x);
+            ready.enq(tuple2(x, False));
         end 
         else if (request_from_ic.notEmpty) begin 
             let sid = request_from_ic.first;
             if (!blocked.sub(truncate(sid.id)) &&& ready.notFull) begin 
                 $display("We moved the node %d into ready because there is a request and its not blocked", sid.id);
                 request_from_ic.deq;
-                ready.enq(sid);
+                ready.enq(tuple2(sid, True));
             end else begin 
                 request_from_ic.deq;
             end 
@@ -105,22 +108,24 @@ module mkScheduler#(
     endrule 
 
     rule accept_active if (started);
-        Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) new_activity;
+        Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) new_activity = activity;
         Vector#(num_resources, Bool) new_blocked = replicate(False);
-        for (UInt#(TAdd#(TLog#(num_resources), 1)) i = 0; i < fromInteger(valueOf(num_resources)); i = i + 1) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(num_resources)); i = i + 1) begin 
             if (activity_in[i] == Active) begin 
+                // $display("Node %d is active", i);
                 new_activity[i] = activity[i] << 1 | 1;
             end else if (w_new matches tagged Valid .v &&& extend(v) == i) begin 
+                // $display("Node %d is being reallocated", i);
                 new_activity[i] = activity[i] << 1 | 1;
             end  
             else begin 
+                // $display("Node %d is inactive", i);
                 new_activity[i] = activity[i] << 1 | 0;
                 if (activity_in[i] == Blocked) begin 
                     new_blocked[i] = True;
                 end 
             end
         end 
-        // $display("New activity: ", fshow(new_activity));
         // $display("Ready: ", fshow(ready.notEmpty));
         activity <= new_activity;
         last_blocked <= new_blocked;
@@ -131,7 +136,7 @@ module mkScheduler#(
         states.upd(truncate(cfg.id.id), createEmptyReconfigurableTileUnitState);
         blocked.upd(truncate(cfg.id.id), False);
         if (cfg.ready)
-            ready.enq(cfg.id);
+            ready.enq(tuple2(cfg.id, False));
     endmethod
 
     method Action start();

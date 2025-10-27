@@ -581,7 +581,8 @@ module mkReconfigurableComputeUnit#(
 ) (ReconfigurableComputeUnit_IFC);
 
     ALU alu <- mkALU();
-    Reg#(Bool) any <- mkConfigReg(False);
+    Reg#(Bool) allocated <- mkReg(False);
+    PulseWire reconfiguring <- mkPulseWire;
 
     // TODO: Actually insert ALU logic
 
@@ -590,7 +591,7 @@ module mkReconfigurableComputeUnit#(
     let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs);
     let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs);
 
-    rule pass_none if (!any);
+    rule pass_none if (!allocated && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (inputs[i].notEmpty &&& outputs[i].notFull) begin
                 outputs[i].enq(inputs[i].first);
@@ -600,20 +601,17 @@ module mkReconfigurableComputeUnit#(
     endrule 
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) configure(ReconfigurableComputeUnitSnapshot new_config);
-        Bool new_any = False;
-
+        reconfiguring.send();  // Prevent pass_none and other rules from firing
         Vector#(4, Maybe#(ReconfigurableComputeUnitState)) c_old;
         c_old[0] <- accum.allocate(new_config);
         c_old[1] <- unarymap.allocate(new_config);
         c_old[2] <- binarymap.allocate(new_config);
         c_old[3] <- accumbigtile.allocate(new_config);
 
+
+        allocated <= isValid(tpl_1(new_config));
         if (tpl_1(new_config) matches tagged Valid .v) begin 
-            new_any = True;
-            $display("The StreamID is ", fshow(v));
-        end else begin 
-            $display("Error at configure of RCU.");
-            $finish(-1);
+            $display("Put Compute Unit into configuration ", fshow(v));
         end 
 
         Maybe#(ReconfigurableComputeUnitState) c_to_store = tagged Invalid;
@@ -623,7 +621,6 @@ module mkReconfigurableComputeUnit#(
             end 
         end
 
-        any <= new_any;
         return c_to_store;
     endmethod
     

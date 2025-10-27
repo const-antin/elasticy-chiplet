@@ -83,7 +83,7 @@ endinterface
 module mkReconfigurableTileUnit#(
     Vector#(NUM_PORTS, InputAdapter_IFC) inputs,
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs,
-    Wire#(NodeState) activity
+    Reg#(NodeState) activity
 ) (ReconfigurableTileUnit);
 
     // Idea: We need to change the inputadapter_ifc.
