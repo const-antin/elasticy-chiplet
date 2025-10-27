@@ -10,6 +10,7 @@ import PreemptionTable::*;
 import Operation::*;
 import ConfigReg::*;
 import IOHelper::*;
+import SelectGenHelper::*;
 
 typedef 4 NUM_INPUTS;
 typedef 4 NUM_OUTPUTS; 
@@ -100,6 +101,7 @@ typedef Tuple2#(Maybe#(ReconfigurableIOUnitConfig), Maybe#(ReconfigurableIOUnitS
 // ================== Generic child interface ==================
 interface ReconfigurableIOUnitChild_IFC#(type cfgT, type stateT);
     method ActionValue#(Maybe#(stateT)) allocate(Tuple2#(Maybe#(cfgT), Maybe#(stateT)) cfg);
+    method ActionValue#(Maybe#(stateT)) snapshot();
     method Bool active();
 endinterface
 
@@ -255,6 +257,10 @@ method ActionValue#(Maybe#(AddressReaderState)) allocate(Tuple2#(Maybe#(AddressR
     end
 
     return old;
+endmethod
+
+method ActionValue#(Maybe#(AddressReaderState)) snapshot();
+  return tagged Valid AddressReaderState{ logical_left: logical_left };
 endmethod
 
 method Bool active() = activityWire;
@@ -424,6 +430,10 @@ module mkAR_Dynamic#(
     return old;
   endmethod
 
+  method ActionValue#(Maybe#(AddressReaderState)) snapshot();
+    return tagged Valid AddressReaderState{ logical_left: logical_left };
+  endmethod
+
   method Bool active() = activityWire;
 endmodule
 
@@ -571,6 +581,10 @@ module mkAR_Random#(
     end
 
     return old;
+  endmethod
+  
+  method ActionValue#(Maybe#(AddressReaderState)) snapshot();
+    return tagged Invalid;
   endmethod
 
   method Bool active() = activityWire;
@@ -736,6 +750,10 @@ module mkAW_Linear#(
     end
     return tagged Invalid; // no state kept/exported
   endmethod
+
+  method ActionValue#(Maybe#(AddressWriterState)) snapshot();
+  return tagged Invalid;
+endmethod
 
   method Bool active() = activityWire;
 endmodule
@@ -946,6 +964,10 @@ module mkAW_Dynamic#(
     return tagged Invalid;
   endmethod
 
+  method ActionValue#(Maybe#(AddressWriterState)) snapshot();
+  return tagged Invalid;
+endmethod
+
   method Bool active() = activityWire;
 endmodule
 
@@ -1142,168 +1164,245 @@ module mkAW_Random#(
     return tagged Invalid;
   endmethod
 
+  method ActionValue#(Maybe#(AddressWriterState)) snapshot();
+  return tagged Invalid;
+endmethod
+
   method Bool active() = activityWire;
 endmodule
 
 // // ================== SelectGen child (stub) ==================
-// module mkSelectGen#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
-//                 , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
-//                 )(ReconfigurableIOUnit_IFC#(SelectGenConfig, SelectGenState));
-// Reg#(Bool)      enabled <- mkReg(False);
-// Reg#(UInt#(32)) cnt     <- mkReg(0);
+module mkSelectGen#(
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,    // unused
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,
+    UInt#(7) select_file                                 // use shape_file slot as selector file id
+  )(ReconfigurableIOUnitChild_IFC#(SelectGenConfig, SelectGenState));
 
-// method ActionValue#(Maybe#(SelectGenState)) allocate(Maybe#(SelectGenConfig) cfg);
-//     if (isValid(cfg)) begin
-//     enabled <= True;
-//     return tagged Valid SelectGenState{ debug_counter: cnt };
-//     end
-//     return tagged Invalid;
-// endmethod
+  Wire#(Bool) activityWire <- mkDWire(False);
 
-// method ActionValue#(Maybe#(SelectGenState)) snapshot();
-//     if (enabled) return tagged Valid SelectGenState{ debug_counter: cnt };
-//     return tagged Invalid;
-// endmethod
+  // cfg/state
+  Reg#(Bool)       allocated   <- mkReg(False);
+  Reg#(PortID)     output_idx  <- mkReg(0);
+  Reg#(UInt#(32))  cfg_rank    <- mkReg(0);
+  Reg#(PortID)     target_pid  <- mkReg(0);
 
-// method Bool active() = enabled;
-// endmodule
+  // simple lifecycle
+  Reg#(Bool) opened  <- mkReg(False);
+  Reg#(Bool) emitted <- mkReg(False);
 
-// // ================== Reader parent ==================
-// interface ARParent_IFC;
-//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Maybe#(AddressReaderConfig) cfg);
-//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) snapshot();
-//     method Bool active();
-// endinterface
+  // optional: a tiny counter for snapshot()
+  Reg#(UInt#(32)) dbg_cnt <- mkReg(0);
 
-// module mkAddressReader#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
-//                     , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
-//                     )(ARParent_IFC);
+  let out = outs[output_idx];
 
-// let ar_lin <- mkAR_Linear(ins, outs);
-// let ar_dyn <- mkAR_Dynamic(ins, outs);
-// let ar_rnd <- mkAR_Random(ins, outs);
+  // file-backed selector reader
+  SelectGenReader r <- mkSelectGenReader(select_file);
 
-// Reg#(Bit#(3)) owner <- mkReg(0); // 1=lin, 2=dyn, 4=rnd
+  // open once when allocated
+  rule doOpen (!opened && allocated);
+    r.open("");
+    opened <= True;
+  endrule
 
-// method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Maybe#(AddressReaderConfig) mcfg);
-//     Maybe#(AddressReaderState) old = tagged Invalid;
-//     if (mcfg matches tagged Valid .cfg) begin
-//     case (cfg.mode)
-//         AR_Linear:  begin old <- ar_lin.allocate(mcfg); owner <= 1; end
-//         AR_Dynamic: begin old <- ar_dyn.allocate(mcfg); owner <= 2; end
-//         AR_Random:  begin old <- ar_rnd.allocate(mcfg); owner <= 4; end
-//     endcase
-//     end
-//     if (old matches tagged Valid .s) return tagged Valid (tagged Tag_AR s);
-//     return tagged Invalid;
-// endmethod
+  // read once, emit once
+  rule run (opened && allocated && !emitted);
+    Bool activity = False;
 
-// method ActionValue#(Maybe#(ReconfigurableIOUnitState)) snapshot();
-//     case (owner)
-//     1: begin let s <- ar_lin.snapshot();
-//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AR x);
-//             return tagged Invalid; end
-//     2: begin let s <- ar_dyn.snapshot();
-//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AR x);
-//             return tagged Invalid; end
-//     4: begin let s <- ar_rnd.snapshot();
-//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AR x);
-//             return tagged Invalid; end
-//     default: return tagged Invalid;
-//     endcase
-// endmethod
+    let m <- r.read();
+    if (m matches tagged Valid .sel128) begin
+      Bit#(256) tile = zeroExtend(pack(sel128));        // pad 128b -> 256b
+      StopToken st   = truncate(cfg_rank);              // mark end-of-stream at rank
 
-// method Bool active() = ar_lin.active() || ar_dyn.active() || ar_rnd.active();
-// endmodule
+      out.enq(ChannelMessage {
+        body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
+      });
 
-// // ================== Writer parent ==================
-// interface AWParent_IFC;
-//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Maybe#(AddressWriterConfig) cfg);
-//     method Bool active();
-// endinterface
+      emitted  <= True;
+      dbg_cnt  <= dbg_cnt + 1;
+      activity = True;
+      $display("SELECTGEN: emitted selector (128b->256b) with st=%0d", st);
+    end
 
-// module mkAddressWriter#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
-//                     , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs
-//                     )(AWParent_IFC);
+    activityWire <= activity;
+  endrule
 
-// let aw_lin <- mkAW_Linear(ins, outs);
-// let aw_dyn <- mkAW_Dynamic(ins, outs);
-// let aw_rnd <- mkAW_Random(ins, outs);
+  // ------- IFace -------
+  method ActionValue#(Maybe#(SelectGenState)) allocate(
+      Tuple2#(Maybe#(SelectGenConfig), Maybe#(SelectGenState)) mcfg);
+    // no previous state to return
+    Maybe#(SelectGenState) prev = tagged Invalid;
 
-// Reg#(Bit#(3)) owner <- mkReg(0); // 1=lin, 2=dyn, 4=rnd
+    if (tpl_1(mcfg) matches tagged Valid .cfg) begin
+      allocated  <= True;
+      output_idx <= unpack(pack(truncate(cfg.output_idx)));
+      cfg_rank   <= cfg.rank;
+      target_pid <= cfg.target_pid;          // not used in this simple version
 
-// method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Maybe#(AddressWriterConfig) mcfg);
-//     Maybe#(AddressWriterState) old = tagged Invalid;
-//     if (mcfg matches tagged Valid .cfg) begin
-//     case (cfg.mode)
-//         AW_Linear:  begin old <- aw_lin.allocate(mcfg); owner <= 1; end
-//         AW_Dynamic: begin old <- aw_dyn.allocate(mcfg); owner <= 2; end
-//         AW_Random:  begin old <- aw_rnd.allocate(mcfg); owner <= 4; end
-//     endcase
-//     end
-//     if (old matches tagged Valid .s) return tagged Valid (tagged Tag_AW s);
-//     return tagged Invalid;
-// endmethod
+      opened  <= False;                      // force re-open
+      emitted <= False;                      // emit again on re-allocate
+      dbg_cnt <= 0;
+    end else begin
+      allocated <= False;
+    end
 
-// method ActionValue#(Maybe#(ReconfigurableIOUnitState)) snapshot();
-//     case (owner)
-//     1: begin let s <- aw_lin.snapshot();
-//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AW x);
-//             return tagged Invalid; end
-//     2: begin let s <- aw_dyn.snapshot();
-//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AW x);
-//             return tagged Invalid; end
-//     4: begin let s <- aw_rnd.snapshot();
-//             if (s matches tagged Valid .x) return tagged Valid (tagged Tag_AW x);
-//             return tagged Invalid; end
-//     default: return tagged Invalid;
-//     endcase
-// endmethod
+    return prev;
+  endmethod
 
-// method Bool active() = aw_lin.active() || aw_dyn.active() || aw_rnd.active();
-// endmodule
+  method ActionValue#(Maybe#(SelectGenState)) snapshot();
+    return tagged Valid SelectGenState{ debug_counter: dbg_cnt };
+  endmethod
+
+  method Bool active() = activityWire || (allocated && !emitted);
+endmodule
+
+// ================== Reader parent ==================
+interface ARParent_IFC;
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Tuple2#(Maybe#(AddressReaderConfig), Maybe#(AddressReaderState)) cfg);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) snapshot();
+    method Bool active();
+endinterface
+
+module mkAddressReader#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
+                    , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, 
+                    UInt#(7) shape_file, UInt#(7) tile_file
+                    )(ARParent_IFC);
+
+let ar_lin <- mkAR_Linear(ins, shape_file, tile_file);
+let ar_dyn <- mkAR_Dynamic(ins, outs, shape_file, tile_file);
+let ar_rnd <- mkAR_Random(ins, outs, shape_file, tile_file);
+
+Reg#(Bit#(3)) owner <- mkReg(0); // 1=lin, 2=dyn, 4=rnd
+
+method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Tuple2#(Maybe#(AddressReaderConfig), Maybe#(AddressReaderState)) mcfg);
+    Maybe#(AddressReaderState) old = tagged Invalid;
+    if (tpl_1(mcfg) matches tagged Valid .cfg) begin
+    case (cfg.mode)
+        AR_Linear:  begin old <- ar_lin.allocate(mcfg); owner <= 1; end
+        AR_Dynamic: begin old <- ar_dyn.allocate(mcfg); owner <= 2; end
+        AR_Random:  begin old <- ar_rnd.allocate(mcfg); owner <= 4; end
+    endcase
+    end
+    Maybe#(ReconfigurableIOUnitState) s = tagged Invalid;
+    if (old matches tagged Valid .s) s = tagged Valid (tagged Tag_AR s);
+    return s;
+endmethod
+
+method ActionValue#(Maybe#(ReconfigurableIOUnitState)) snapshot();
+    Maybe#(ReconfigurableIOUnitState) st = tagged Invalid;
+    case (owner)
+    1: begin let s <- ar_lin.snapshot();
+            if (s matches tagged Valid .x) st = tagged Valid (tagged Tag_AR x);
+        end
+    2: begin let s <- ar_dyn.snapshot();
+            if (s matches tagged Valid .x) st = tagged Valid (tagged Tag_AR x);
+        end
+    4: begin let s <- ar_rnd.snapshot();
+            if (s matches tagged Valid .x) st = tagged Valid (tagged Tag_AR x);
+        end
+    default: st = tagged Invalid;
+    endcase
+    return st;
+endmethod
+
+method Bool active() = ar_lin.active() || ar_dyn.active() || ar_rnd.active();
+endmodule
+
+// ================== Writer parent ==================
+interface AWParent_IFC;
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Tuple2#(Maybe#(AddressWriterConfig), Maybe#(AddressWriterState)) cfg);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) snapshot();
+    method Bool active();
+endinterface
+
+module mkAddressWriter#( Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins
+                    , Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, 
+                    UInt#(7) shape_file, UInt#(7) tile_file
+                    )(AWParent_IFC);
+
+let aw_lin <- mkAW_Linear(ins, outs, shape_file, tile_file);
+let aw_dyn <- mkAW_Dynamic(ins, outs, shape_file, tile_file);
+let aw_rnd <- mkAW_Random(ins, outs, shape_file, tile_file);
+
+Reg#(Bit#(3)) owner <- mkReg(0); // 1=lin, 2=dyn, 4=rnd
+
+method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(Tuple2#(Maybe#(AddressWriterConfig), Maybe#(AddressWriterState)) mcfg);
+    Maybe#(AddressWriterState) old = tagged Invalid;
+    if (tpl_1(mcfg) matches tagged Valid .cfg) begin
+    case (cfg.mode)
+        AW_Linear:  begin old <- aw_lin.allocate(mcfg); owner <= 1; end
+        AW_Dynamic: begin old <- aw_dyn.allocate(mcfg); owner <= 2; end
+        AW_Random:  begin old <- aw_rnd.allocate(mcfg); owner <= 4; end
+    endcase
+    end
+    Maybe#(ReconfigurableIOUnitState) s = tagged Invalid;
+    if (old matches tagged Valid .s) s = tagged Valid (tagged Tag_AW s);
+    return s;
+endmethod
+
+method ActionValue#(Maybe#(ReconfigurableIOUnitState)) snapshot();
+    Maybe#(ReconfigurableIOUnitState) st = tagged Invalid;
+    case (owner)
+    1: begin let s <- aw_lin.snapshot();
+            if (s matches tagged Valid .x) st = tagged Valid (tagged Tag_AW x);
+        end
+    2: begin let s <- aw_dyn.snapshot();
+            if (s matches tagged Valid .x) st = tagged Valid (tagged Tag_AW x);
+        end
+    4: begin let s <- aw_rnd.snapshot();
+            if (s matches tagged Valid .x) st = tagged Valid (tagged Tag_AW x);
+        end
+    default: st = tagged Invalid;
+    endcase
+    return st;
+endmethod
+
+method Bool active() = aw_lin.active() || aw_dyn.active() || aw_rnd.active();
+endmodule
 
 // ================== Top-level wrapper ==================
-// interface ReconfigurableIOUnit_IFC;
-//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot snap);
-//     method Bool active();
-// endinterface
+interface ReconfigurableIOUnit_IFC;
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot snap);
+    method Bool active();
+endinterface
 
-// module mkReconfigurableIOUnit#(
-// Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
-// Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
-// Bit#(4) id
-// ) (ReconfigurableIOUnit_IFC);
+module mkReconfigurableIOUnit#(
+Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
+Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
+Bit#(4) id, 
+UInt#(7) shape_file, UInt#(7) tile_file
+) (ReconfigurableIOUnit_IFC);
 
-// let ar_parent <- mkAddressReader(inputs, outputs);
-// let aw_parent <- mkAddressWriter(inputs, outputs);
-// let sg        <- mkSelectGen(inputs, outputs);
+let ar_parent <- mkAddressReader(inputs, outputs, shape_file, tile_file);
+let aw_parent <- mkAddressWriter(inputs, outputs, shape_file, tile_file);
+let sg        <- mkSelectGen(inputs, outputs, shape_file);
 
-// method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot s);
-//     let mcfg = tpl_1(s);
-//     let output_state = tagged Invalid;
-//     if (mcfg matches tagged Valid .cfg) begin
-//     case (cfg) matches
-//         tagged Tag_AR .ar: output_state = ar_parent.allocate(tagged Valid ar);
-//         tagged Tag_AW .aw: output_state = aw_parent.allocate(tagged Valid aw);
-//         tagged Tag_SG .sgc: begin
-//             let old <- sg.allocate(tagged Valid sgc);
-//             if (old matches tagged Valid .st) begin
-//                 output_state = tagged Valid (tagged Tag_SG st);
-//             end else begin
-//                 output_state = tagged Invalid;
-//             end
-//         end
-//     endcase
-//     end
-//     return output_state;
-// endmethod
+method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot s);
+    let mcfg = tpl_1(s);
+    let output_state = tagged Invalid;
+    if (mcfg matches tagged Valid .cfg) begin
+    case (cfg) matches
+        tagged Tag_AR .ar: output_state <- ar_parent.allocate(tuple2(tagged Valid ar, tagged Invalid));
+        tagged Tag_AW .aw: output_state <- aw_parent.allocate(tuple2(tagged Valid aw, tagged Invalid));
+        tagged Tag_SG .sgc: begin
+            let old <- sg.allocate(tuple2(tagged Valid sgc, tagged Invalid));
+            if (old matches tagged Valid .st) begin
+                ReconfigurableIOUnitState sg_state = tagged Tag_SG st;
+                output_state = tagged Valid sg_state;
+            end else begin
+                output_state = tagged Invalid;
+            end
+        end
+    endcase
+    end
+    return output_state;
+endmethod
 
-// method Bool active();
-//     return ar_parent.active() || aw_parent.active() || sg.active();
-// endmethod
+method Bool active();
+    return ar_parent.active() || aw_parent.active() || sg.active();
+    // return ar_parent.active() || aw_parent.active();
+endmethod
 
-// endmodule
+endmodule
 
 module mkLinearReaderTest(Empty);
 
@@ -1748,6 +1847,74 @@ module mkRandomWriterTest(Empty);
       endseq
 
       action $finish(0); endaction
+    endseq
+  );
+endmodule
+
+module mkSelectGenTest(Empty);
+  // Ports
+  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+
+  // File id to use for selector
+  UInt#(7) sel_file = 6;
+
+  // 128-bit selector to write/read
+  UInt#(128) selector = 128'hDEADBEEFCAFEBABE0123456789ABCDEF;
+
+  // Encoder to create the file
+  SelectGenEncoder#(Bit#(256)) enc <- mkSelectGenEncoder();
+
+  // DUT
+  let sg <- mkSelectGen(ins, outs, sel_file);
+
+  function Action drainOne(FIFOF#(ChannelMessage) q, Integer port, Reg#(Bool) done);
+    return action
+      if (q.notEmpty) begin
+        let m = q.first; q.deq;
+        $display("[SG OUT %0d] %s", port, fshow(m));
+        done <= True;
+      end
+    endaction;
+  endfunction
+
+  // Helper: build config
+  function SelectGenConfig mkSGCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) tgt_pid);
+    return SelectGenConfig{
+      input_idx: 0,                          // unused
+      output_idx: unpack(pack(truncate(out_idx))), 
+      rank:       rankVal,
+      target_pid: truncate(tgt_pid)          // unused in simple version
+    };
+  endfunction
+
+  Reg#(Bool) done   <- mkReg(False);
+  Reg#(UInt#(32)) t <- mkReg(0);
+
+  mkAutoFSM(
+    seq
+      // 1) Create selector file
+      enc.init(sel_file);
+      enc.write(sel_file, selector);
+      enc.close();
+
+      // 2) Configure SelectGen to emit one tile to outs[0] with rank=2
+      action
+        let _ <- sg.allocate(tuple2(tagged Valid mkSGCfg(0, 2, 0), tagged Invalid));
+      endaction
+
+      // 3) Drain exactly one output message
+      while (!done && t < 128) seq
+        action
+          drainOne(outs[0], 0, done);
+          t <= t + 1;
+        endaction
+      endseq
+
+      action
+        if (!done) $display("ERROR: SelectGen did not emit within %0d cycles", t);
+        $finish(0);
+      endaction
     endseq
   );
 endmodule
