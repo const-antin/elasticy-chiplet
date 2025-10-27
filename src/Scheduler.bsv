@@ -27,7 +27,7 @@ module mkScheduler#(
     
     Get#(StreamID) request_from_ic, // Interconnect enqueues lookup requests here
     Put#(Entry) response_to_ic // This is where to route the packages to. This one has to be combinational on the other side!
-) (Scheduler#(num_resources, num_slots)) provisos (Add#(a__, TLog#(num_slots), SizeOf#(StreamID)));
+) (Scheduler#(num_resources, num_slots)) provisos (Add#(a__, TLog#(num_slots), 16));
 
     function linearToEntry(sid, id) = Entry { sid: sid, 
     x: unpack(resize(pack(id / fromInteger(valueOf(NUM_PCUS))))), 
@@ -59,13 +59,13 @@ module mkScheduler#(
         ready.deq;
 
         presently_mapped[idx] <= tagged Valid next_node; // Save that its 
-        ReconfigurableTileUnitState old_state <- allocate[idx](tuple2(configs.sub(truncate(next_node)), states.sub(truncate(next_node))));
+        ReconfigurableTileUnitState old_state <- allocate[idx](tuple2(configs.sub(truncate(next_node.id)), states.sub(truncate(next_node.id))));
         let reason = activity_in[idx];
         if (presently_mapped[idx] matches tagged Valid .v) begin 
-            states.upd(truncate(v), old_state); // Put config back into list, its not ready
-            if (last_blocked[v]) begin 
-                $display("Prior node %d is seen as blocked", v);
-                blocked.upd(truncate(v), True);
+            states.upd(truncate(v.id), old_state); // Put config back into list, its not ready
+            if (last_blocked[v.id]) begin 
+                $display("Prior node %d is seen as blocked", v.id);
+                blocked.upd(truncate(v.id), True);
                 block_token_out.put(unpack(resize(pack(idx))));
             end else begin 
                 $display("Prior node is seen as idling");
@@ -84,7 +84,7 @@ module mkScheduler#(
     rule accept_request if (started); 
         let sid <- request_from_ic.get;
         
-        if (!blocked.sub(truncate(sid))) begin 
+        if (!blocked.sub(truncate(sid.id))) begin 
             $display("We moved the node %d into ready because there is a request and its not blocked", sid);
             ready.enq(sid);
         end 
@@ -111,10 +111,12 @@ module mkScheduler#(
     endrule
 
     method Action write_config(ReconfigurableTileUnitConfig cfg);
-        configs.upd(truncate(cfg.id), cfg);
-        states.upd(truncate(cfg.id), createEmptyReconfigurableTileUnitState);
-        blocked.upd(truncate(cfg.id), False);
-    endmethod 
+        configs.upd(truncate(cfg.id.id), cfg);
+        states.upd(truncate(cfg.id.id), createEmptyReconfigurableTileUnitState);
+        blocked.upd(truncate(cfg.id.id), False);
+        if (cfg.ready)
+            ready.enq(cfg.id);
+    endmethod
 
     method Action start();
         started <= True;
@@ -151,7 +153,7 @@ module mkTestHelper#(
     Reg#(StreamID) my_id <- mkRegU;
 
     rule active_m if (active_r > 0);
-        $display("Helper %d active for SID %d", id, my_id);
+        $display("Helper %d active for SID ", id, fshow(my_id));
         active_r <= active_r - 1;
         active <= Active;
     endrule 
@@ -196,28 +198,28 @@ module mkSchedulerTest (Empty);
     mkAutoFSM(
         seq 
             seq // Fill with instructions 
-                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(0));
-                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(1)); 
-                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(2)); 
-                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(3)); 
-                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(4)); 
-                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(5)); 
-                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(6)); 
+                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 0, compute_type: ComputeType_CU}));
+                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 1, compute_type: ComputeType_CU})); 
+                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 2, compute_type: ComputeType_CU})); 
+                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 3, compute_type: ComputeType_CU})); 
+                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 4, compute_type: ComputeType_CU})); 
+                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 5, compute_type: ComputeType_CU})); 
+                scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 6, compute_type: ComputeType_CU})); 
                 scheduler.start();
             endseq 
             seq // Make two nodes send the active signal
-                request_from_ic.enq(0);
-                request_from_ic.enq(1);
-                request_from_ic.enq(2);
-                request_from_ic.enq(3);
-                while (scheduler.is_allocated(1)) noAction;
-                request_from_ic.enq(1);
-                while (scheduler.is_allocated(0)) noAction;
-                request_from_ic.enq(0);
+                request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
+                request_from_ic.enq(StreamID {id: 1, compute_type: ComputeType_CU});
+                request_from_ic.enq(StreamID {id: 2, compute_type: ComputeType_CU});
+                request_from_ic.enq(StreamID {id: 3, compute_type: ComputeType_CU});
+                while (scheduler.is_allocated(StreamID {id: 1, compute_type: ComputeType_CU})) noAction;
+                request_from_ic.enq(StreamID {id: 1, compute_type: ComputeType_CU});
+                while (scheduler.is_allocated(StreamID {id: 0, compute_type: ComputeType_CU})) noAction;
+                request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
                 repeat(100) noAction;
                 $display("0 Should not have been reallocated until now...");
-                unblock_token_in <= 0;
-                request_from_ic.enq(0);
+                unblock_token_in <= StreamID {id: 0, compute_type: ComputeType_CU};
+                request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
                 $display("0 should run for the second time now");
             endseq
 

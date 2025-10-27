@@ -30,6 +30,7 @@ typedef struct {
     Maybe#(ReconfigurableMetaUnitConfig) mu6;
     StreamID id;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Bool ready; // This indicates that the instruction is ready without an initial pulse
 } ReconfigurableTileUnitConfig deriving (Bits, FShow);
 
 typedef struct {
@@ -53,6 +54,7 @@ function ReconfigurableTileUnitConfig createEmptyReconfigurableTileUnitConfig(St
         mu5: tagged Invalid,
         mu6: tagged Invalid,
         id: id,
+        ready: False,
         targets: replicate(tagged Invalid)
     };
 endfunction 

@@ -106,25 +106,6 @@ module mkReconfigurableFabric (Empty);
             map(toGet, preempt_request)
     );
 
-    function ReconfigurableTileUnitConfig make_config(in_sid, target_sid);
-        return ReconfigurableTileUnitConfig {
-            cu1: tagged Valid 
-                tagged Tag_UnaryMap UnaryMapConfig {
-                    opc: NEGATE_FP32, 
-                    id: 1, 
-                    input_idx: 0,
-                    output_idx: 0
-                },
-            mu2: tagged Invalid,
-            mu3: tagged Invalid,
-            cu4: tagged Invalid, 
-            mu5: tagged Invalid,
-            mu6: tagged Invalid,
-            id: in_sid,
-            targets: replicate(GlobalPortID{sid: target_sid, pid: 0})
-        };
-    endfunction 
-
     InstructionDecoder#(ReconfigurableTileUnitConfig, NUM_ENTRIES) i_reader <- mkInstructionDecoder;
 
     mkAutoFSM(
@@ -134,14 +115,8 @@ module mkReconfigurableFabric (Empty);
                 scheduler.write_config(instr);
             endaction
             scheduler.start();
-            action 
-                outputs[0][0][0].enq(ChannelMessage {
-                    id: GlobalPortID{sid: 0, pid: 0},
-                    body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 1),
-                    ctr: 0
-                });
-            endaction
-            repeat(1000000) noAction;
+            $display("Started execution.");
+            while (True) noAction;
         endseq 
     );
 

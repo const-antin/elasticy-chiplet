@@ -121,7 +121,7 @@ module mkRoutingTranslatorTest (Empty);
         seq 
             action 
                 trans.put.enq(ChannelMessage {
-                    id: GlobalPortID {sid: 1, pid: 2}
+                    id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 2}
                 });
                 $display("Enqueued");
             endaction 
@@ -130,7 +130,7 @@ module mkRoutingTranslatorTest (Empty);
                 $display("Waiting");
             endaction
             action 
-                response.wset(Entry {sid: 1, x: 2, y: 2});
+                response.wset(Entry {sid: StreamID {id: 1, compute_type: ComputeType_MU}, x: 2, y: 2});
                 request.deq;
                 $display("Set response");
             endaction 
@@ -139,7 +139,7 @@ module mkRoutingTranslatorTest (Empty);
                 $display("Translator: ", fshow(x));
             endaction 
             action 
-                invalidate.wset(1);
+                invalidate.wset(StreamID {id: 1, compute_type: ComputeType_MU});
             endaction 
             repeat(500) noAction;
         endseq 
