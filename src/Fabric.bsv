@@ -43,10 +43,10 @@ module mkReconfigurableFabric (Empty);
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), Wire#(NodeState)) active = newVector;
 
     FIFOF#(StreamID) unblock_token <- mkFIFOF;
-    RWire#(Tuple2#(XLoc, YLoc)) block_token <- mkRWire();
+    FIFOF#(Tuple2#(XLoc, YLoc)) block_token <- mkFIFOF;
     FIFOF#(StreamID) lookup_request <- mkFIFOF;
-    RWire#(Entry) lookup_response <- mkRWire;
-    RWire#(StreamID) invalidate_target <- mkRWire;
+    FIFOF#(Entry) lookup_response <- mkFIFOF;
+    FIFOF#(StreamID) invalidate_target <- mkFIFOF;
 
     // Build all Reconfigurable Tile Units
     for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PCUS)); i = i + 1) begin 
@@ -88,12 +88,12 @@ module mkReconfigurableFabric (Empty);
 
     // Build the scheduler
     Scheduler#(TMul#(NUM_PCUS, NUM_PCUS), NUM_ENTRIES) scheduler <- mkScheduler(
-        toGet(unblock_token),
-        toPut(block_token),
+        unblock_token,
+        block_token,
         active,
         map(toReconfigure, tile_units),
-        toGet(lookup_request),
-        toPut(lookup_response)
+        lookup_request,
+        lookup_response
     );
 
     PreemptionTable_IFC#(
@@ -113,6 +113,7 @@ module mkReconfigurableFabric (Empty);
             while (i_reader.hasMore()) action 
                 let instr <- i_reader.readInstruction();
                 scheduler.write_config(instr);
+                $display("Writing config: ", fshow(instr));
             endaction
             scheduler.start();
             $display("Started execution.");

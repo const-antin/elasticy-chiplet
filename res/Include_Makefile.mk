@@ -62,14 +62,14 @@ BSC_COMP_FLAGS_FASTEST = -aggressive-conditions -no-warn-action-shadowing -show-
 	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "-lm" \
 	-steps-max-intervals 10000000
 
-BSC_LINK_FLAGS_FASTEST = -Xc "-lm" -Xl "-fuse-ld=lld" +RTS -K2G -RTS
+BSC_LINK_FLAGS_FASTEST = -Xc "-lm" -Xl "-fuse-ld=lld" +RTS -K2G -RTS -cpp +RTS -K2G -RTS
 
 # FAST MODE (recommended for development)
 BSC_COMP_FLAGS_FAST = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
 	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "-lm" \
 	-steps-max-intervals 10000000
 
-BSC_LINK_FLAGS_FAST = -keep-fires -Xc "-lm" -Xl "-fuse-ld=lld"
+BSC_LINK_FLAGS_FAST = -keep-fires -Xc "-lm" -Xl "-fuse-ld=lld" -cpp +RTS -K2G -RTS
 
 # DEBUG MODE (your original flags - slow but full featured)
 BSC_COMP_FLAGS_DEBUG = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
@@ -77,7 +77,7 @@ BSC_COMP_FLAGS_DEBUG = -keep-fires -aggressive-conditions -no-warn-action-shadow
 	-show-range-conflict -show-schedule -Xc "-lm" -steps-max-intervals 10000000 \
 	-v -show-stats -sched-dot
 
-BSC_LINK_FLAGS_DEBUG = -keep-fires -Xc "-lm" -show-stats -Xl "-fuse-ld=lld"
+BSC_LINK_FLAGS_DEBUG = -keep-fires -Xc "-lm" -show-stats -Xl "-fuse-ld=lld" -cpp +RTS -K2G -RTS
 
 # DEFAULT TO FAST MODE
 BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_FAST)

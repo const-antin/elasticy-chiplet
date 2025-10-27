@@ -1,6 +1,7 @@
 import Vector::*;
 import ReconfigurableTileUnit::*;
 import FIFO::*;
+import FIFOF::*;
 import GetPut::*;
 import RegFile::*;
 import Types::*;
@@ -9,6 +10,7 @@ import Parameters::*;
 import Routing::*;
 import InterconnectTypes::*;
 import ActivityTypes::*;
+import DReg::*;
 
 typedef 16 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
 
@@ -19,20 +21,28 @@ interface Scheduler#(numeric type num_resources, numeric type num_slots);
 endinterface
 
 module mkScheduler#(
-    Get#(StreamID) unblock_token_in, // This comes from compute units that received unblock tokens
-    Put#(Tuple2#(XLoc, YLoc)) block_token_out,
+    FIFOF#(StreamID) unblock_token_in, // This comes from compute units that received unblock tokens
+    FIFOF#(Tuple2#(XLoc, YLoc)) block_token_out,
 
-    Vector#(num_resources, Wire#(NodeState)) activity_in, // Is a compute unit active rn? If no, why not?
+    Vector#(num_resources, Reg#(NodeState)) activity_in, // Is a compute unit active rn? If no, why not?
     Vector#(num_resources, function ActionValue#(ReconfigurableTileUnitState) configure(ReconfigurableTileUnitSnapshot s)) allocate, // Methods to change allocation on the compute units
     
-    Get#(StreamID) request_from_ic, // Interconnect enqueues lookup requests here
-    Put#(Entry) response_to_ic // This is where to route the packages to. This one has to be combinational on the other side!
-) (Scheduler#(num_resources, num_slots)) provisos (Add#(a__, TLog#(num_slots), 16));
+    FIFOF#(StreamID) request_from_ic, // Interconnect enqueues lookup requests here
+    FIFOF#(Entry) response_to_ic // This is where to route the packages to. This one has to be combinational on the other side!
+) (Scheduler#(num_resources, num_slots)) provisos (Add#(a__, TLog#(num_slots), 16), Add#(b__, TLog#(num_resources), 32));
 
-    function linearToEntry(sid, id) = Entry { sid: sid, 
-    x: unpack(resize(pack(id / fromInteger(valueOf(NUM_PCUS))))), 
-    y: unpack(resize(pack(id % fromInteger(valueOf(NUM_PCUS))))) };
-    function UInt#(TLog#(num_resources)) entryToLinear(Entry entry) = unpack(resize(pack(entry.x * fromInteger(valueOf(NUM_PCUS)) + entry.y)));
+    function Entry linearToEntry(StreamID sid, UInt#(TLog#(num_resources)) id); 
+        Integer num_res = valueOf(num_resources);
+        UInt#(32) id_extended = extend(id);
+        UInt#(32) x_val = id_extended / fromInteger(num_res);
+        UInt#(32) y_val = id_extended % fromInteger(num_res);
+        return Entry { 
+            sid: sid, 
+            x: unpack(resize(pack(x_val))), 
+            y: unpack(resize(pack(y_val)))
+        };
+    endfunction
+    function UInt#(TLog#(num_resources)) entryToLinear(Entry entry) = unpack(resize(pack(entry.x * fromInteger(valueOf(num_resources)) + entry.y)));
 
     Reg#(Bool) started <- mkReg(False);
 
@@ -40,7 +50,7 @@ module mkScheduler#(
     RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitState) states  <- mkRegFile(0, fromInteger(valueOf(num_slots)-1));
     RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)-1));
 
-    FIFO#(StreamID) ready <- mkSizedFIFO(valueOf(num_slots));
+    FIFOF#(StreamID) ready <- mkSizedFIFOF(valueOf(num_slots));
 
     Reg#(Vector#(num_resources, Bool)) last_blocked <- mkReg(replicate(False));
     Reg#(Vector#(num_resources, Maybe#(StreamID))) presently_mapped <- mkReg(replicate(tagged Invalid));
@@ -66,29 +76,33 @@ module mkScheduler#(
             if (last_blocked[v.id]) begin 
                 $display("Prior node %d is seen as blocked", v.id);
                 blocked.upd(truncate(v.id), True);
-                block_token_out.put(unpack(resize(pack(idx))));
+                block_token_out.enq(unpack(resize(pack(idx))));
             end else begin 
                 $display("Prior node is seen as idling");
             end 
         end 
-        
-        response_to_ic.put(linearToEntry(next_node, idx));
+
+        response_to_ic.enq(linearToEntry(next_node, idx));
         w_new <= tagged Valid idx;
     endrule
 
-    rule accept_unblock if (started);
-        let x <- unblock_token_in.get();
-        ready.enq(x);
-    endrule 
-
-    rule accept_request if (started); 
-        let sid <- request_from_ic.get;
-        
-        if (!blocked.sub(truncate(sid.id))) begin 
-            $display("We moved the node %d into ready because there is a request and its not blocked", sid);
-            ready.enq(sid);
+    rule handle_inputs if (started);
+        if (unblock_token_in.notEmpty) begin 
+            let x = unblock_token_in.first;
+            unblock_token_in.deq;
+            ready.enq(x);
         end 
-    endrule
+        else if (request_from_ic.notEmpty) begin 
+            let sid = request_from_ic.first;
+            if (!blocked.sub(truncate(sid.id)) &&& ready.notFull) begin 
+                $display("We moved the node %d into ready because there is a request and its not blocked", sid.id);
+                request_from_ic.deq;
+                ready.enq(sid);
+            end else begin 
+                request_from_ic.deq;
+            end 
+        end 
+    endrule 
 
     rule accept_active if (started);
         Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) new_activity;
@@ -106,11 +120,13 @@ module mkScheduler#(
                 end 
             end
         end 
+        // $display("New activity: ", fshow(new_activity));
+        // $display("Ready: ", fshow(ready.notEmpty));
         activity <= new_activity;
         last_blocked <= new_blocked;
     endrule
 
-    method Action write_config(ReconfigurableTileUnitConfig cfg);
+    method Action write_config(ReconfigurableTileUnitConfig cfg) if (!started);
         configs.upd(truncate(cfg.id.id), cfg);
         states.upd(truncate(cfg.id.id), createEmptyReconfigurableTileUnitState);
         blocked.upd(truncate(cfg.id.id), False);
@@ -175,27 +191,31 @@ module mkTestHelper#(
     endmethod 
 endmodule 
 
+typedef 10 NUM_ENTRIES;
+typedef 2 TEST_NUM_PCUS;
+
 module mkSchedulerTest (Empty); 
 
-    Wire#(StreamID) unblock_token_in <- mkWire();
-    let block_token_out <- mkRWire();
+    FIFOF#(StreamID) unblock_token_in <- mkFIFOF;
+    FIFOF#(Tuple2#(XLoc, YLoc)) block_token_out <- mkFIFOF;
 
-    Vector#(NUM_RESOURCES_TEST, Wire#(NodeState)) activity_in <- replicateM(mkWire);
+    Vector#(TEST_NUM_PCUS, Reg#(NodeState)) activity_in <- replicateM(mkDReg(Idle));
 
     function testHelperHelper(i) = mkTestHelper(activity_in[i], i % 2 == 0, i);
 
-    Vector#(NUM_RESOURCES_TEST, TestHelper) allocate <- genWithM(testHelperHelper);
+    Vector#(TEST_NUM_PCUS, TestHelper) allocate <- genWithM(testHelperHelper);
     
-    FIFO#(StreamID) request_from_ic <- mkFIFO;
-    let response_to_ic <- mkRWire;
+    FIFOF#(StreamID) request_from_ic <- mkFIFOF;
+    let response_to_ic <- mkFIFOF;
 
     function m_configure(x, y) = x.configure(y);
 
-    Scheduler#(NUM_RESOURCES_TEST, NUM_SLOTS_TEST) scheduler <- mkScheduler(
-        toGet(unblock_token_in), toPut(block_token_out), activity_in, map(m_configure, allocate), toGet(request_from_ic), toPut(response_to_ic)
+    Scheduler#(TEST_NUM_PCUS, NUM_ENTRIES) scheduler <- mkScheduler(
+        unblock_token_in, block_token_out, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic
     );
     
     mkAutoFSM(
+        par 
         seq 
             seq // Fill with instructions 
                 scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 0, compute_type: ComputeType_CU}));
@@ -218,7 +238,7 @@ module mkSchedulerTest (Empty);
                 request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
                 repeat(100) noAction;
                 $display("0 Should not have been reallocated until now...");
-                unblock_token_in <= StreamID {id: 0, compute_type: ComputeType_CU};
+                unblock_token_in.enq(StreamID {id: 0, compute_type: ComputeType_CU});
                 request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
                 $display("0 should run for the second time now");
             endseq
@@ -227,6 +247,11 @@ module mkSchedulerTest (Empty);
                 while (True) noAction;
             endpar 
         endseq 
+        while (True)
+            response_to_ic.deq;
+        while (True)
+            block_token_out.deq;
+        endpar 
     );
 
 endmodule 
