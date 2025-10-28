@@ -51,10 +51,15 @@ fn build_stages(node_types: &[NodeType]) -> Vec<Stage> {
     v
 }
 
-fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> String {
+fn emit_unit_module_for_template(template: &str, node_types: &[NodeType], base_file_id: u32) -> (String, u32) {
     let t = template.replace('-', "_");
     let stages = build_stages(node_types);
     let nst = stages.len().max(1);
+
+    let io_stage_total = stages.iter().filter(|s| matches!(s.kind, SK::IO)).count() as u32;
+
+    // Allocate from globally unique base
+    let mut io_file_next = base_file_id;
 
     // detect if any PMU stage exists -> we need extra Int#(32) x,y params
     let has_pmu = stages.iter().any(|st| matches!(st.kind, SK::PMU));
@@ -83,7 +88,17 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
             format!("map(reconfigurationFIFOToFIFOF, pipe[{s}])", s=s)
         };
 
-        format!("let {n} <- {call}({cu_input}, {cu_output}, {id}{extra});", n=st.name, call=call, id=id, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
+        if matches!(st.kind, SK::IO) {
+            let shape_id = io_file_next;
+            let tile_id  = io_file_next + 1;
+            io_file_next += 2;
+            format!(
+                "let {n} <- {call}({cu_input}, {cu_output}, {id}, fromInteger({sf}), fromInteger({tf}));",
+                n=st.name, call=call, id=s, cu_input=cu_input, cu_output=cu_output, sf=shape_id, tf=tile_id
+            )
+        } else {
+            format!("let {n} <- {call}({cu_input}, {cu_output}, {id}{extra});", n=st.name, call=call, id=id, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
+        }
     }).collect::<Vec<_>>().join("\n  ");
 
     let active_concat = stages.iter().map(|st| {
@@ -104,7 +119,7 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> Str
     //     }
     // }).collect::<Vec<_>>().join("\n    ");
 
-    format!(r#"
+    let module_src = format!(r#"
 typedef {NST} NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
@@ -179,7 +194,9 @@ endmodule
         stage_insts=stage_insts,
         active_concat=active_concat,
         cfg_apply=cfg_apply, 
-        extra_sig = extra_params_sig)
+        extra_sig = extra_params_sig);
+
+    (module_src, io_stage_total)
 }
 
 
@@ -289,10 +306,17 @@ pub fn collect_meta_cfg_for_group(
 // -------------------- IO CFG --------------------
 #[derive(Clone, Debug)]
 pub enum IOCfg {
-    AddressReader  { input_idx: i32, output_idx: i32, rank: u32, target_pid: u32 },
-    AddressWriter  { input_idx: i32, output_idx: i32, target_pid: u32 },
-    DynOffChipLoad { input_idx: i32, output_idx: i32, target_pid: u32 },
-    SelectGen      { input_idx: i32, output_idx: i32, rank: u32, target_pid: u32 },
+    ARLinear   { output_idx: i32, rank: u32, base_addr: u32 },
+    ARDynamic  { output_idx: i32, rank: u32, base_addr: u32, pulse_in_idx: i32, stride: i32 },
+    ARRandom   { output_idx: i32, rank: u32, base_addr: u32, addr_in_idx: i32 },
+
+    // Writers
+    AWLinear   { input_idx: i32,  rank: u32, base_addr: u32 },
+    AWDynamic  { input_idx: i32,  rank: u32, base_addr: u32, pulse_in_idx: i32, stride: i32 },
+    AWRandom   { input_idx: i32,  rank: u32, base_addr: u32, addr_in_idx: i32 },
+
+    // SelectGen
+    SG          { output_idx: i32, rank: u32 },
 }
 
 pub fn collect_io_cfg_for_group(
@@ -320,35 +344,29 @@ pub fn collect_io_cfg_for_group(
         let id = n.get_id();
 
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AddressReader>() {
-            let ii = *ch_k.get(&ar.get_inputs()[0]).expect("port missing") as i32;
-            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as i32;
-            let (_tsid,tp) = pick_target(n);
-            // rank: if AR carries rank in your IR, pull it; else 0
-            let rank = 0u32;
-            m.insert(id, IOCfg::AddressReader{ input_idx: ii, output_idx: oo, rank, target_pid: tp });
-            continue;
-        }
-        if let Some(aw) = n.as_any().downcast_ref::<nodes::AddressWriter>() {
-            let ii = *ch_k.get(&aw.get_inputs()[0]).expect("port missing") as i32;
-            let oo = *ch_k.get(&aw.get_outputs()[0]).expect("port missing") as i32;
-            let (_tsid,tp) = pick_target(n);
-            m.insert(id, IOCfg::AddressWriter{ input_idx: ii, output_idx: oo, target_pid: tp });
+            let oo = *ch_k.get(&ar.get_outputs()[0]).unwrap() as i32;
+            // Default linear read
+            m.insert(id, IOCfg::ARLinear{ output_idx: oo, rank: 0, base_addr: 0 });
             continue;
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::DynOffChipLoad>() {
-            let ii = *ch_k.get(&dl.get_inputs()[0]).expect("port missing") as i32;
-            let oo = *ch_k.get(&dl.get_outputs()[0]).expect("port missing") as i32;
-            let (_tsid,tp) = pick_target(n);
-            m.insert(id, IOCfg::DynOffChipLoad{ input_idx: ii, output_idx: oo, target_pid: tp });
+            let oo = *ch_k.get(&dl.get_outputs()[0]).unwrap() as i32;
+            // Use pulse on input port 0, stride=1 by default
+            m.insert(id, IOCfg::ARDynamic{
+                output_idx: oo, rank: 0, base_addr: 0, pulse_in_idx: 0, stride: 1
+            });
+            continue;
+        }
+        if let Some(aw) = n.as_any().downcast_ref::<nodes::AddressWriter>() {
+            let ii = *ch_k.get(&aw.get_inputs()[0]).unwrap() as i32;
+            m.insert(id, IOCfg::AWLinear{ input_idx: ii, rank: 0, base_addr: 0 });
             continue;
         }
         if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
-            let ii = *ch_k.get(&sg.get_inputs()[0]).expect("port missing") as i32;
-            let oo = *ch_k.get(&sg.get_outputs()[0]).expect("port missing") as i32;
-            let (_tsid,tp) = pick_target(n);
-            let rank = 0u32;
-            m.insert(id, IOCfg::SelectGen{ input_idx: ii, output_idx: oo, rank, target_pid: tp });
-            continue;
+            let oo = *ch_k.get(&sg.get_outputs()[0]).unwrap() as i32;
+            let (_sid,tp) = pick_target(n);
+            m.insert(id, IOCfg::SG{ output_idx: oo, rank: 0});
+            continue; 
         }
     }
     m
@@ -756,6 +774,8 @@ pub struct ConvertPackedToDynamicBluespecPass {
     pub tile_size: usize,
     pub name: String,
     pub channel_map: HashMap<ChannelID, i32>,
+    next_file_id: u32, 
+    io_ids_by_node: HashMap<usize, (u32, u32)>,
 }
 
 impl ConvertPackedToDynamicBluespecPass {
@@ -768,7 +788,20 @@ impl ConvertPackedToDynamicBluespecPass {
                 if path.is_file() { let _ = std::fs::remove_file(path); } else if path.is_dir() { let _ = std::fs::remove_dir_all(path); }
             }
         } else { std::fs::create_dir(gen_bsv_path).unwrap(); }
-        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new() }
+        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new(), next_file_id: 0, io_ids_by_node: HashMap::new() }
+    }
+
+    fn alloc_file_pair(&mut self) -> (u32,u32) {         // shape, tile
+        let s = self.next_file_id; let t = s + 1;
+        self.next_file_id += 2;
+        (s, t)
+    }
+
+    fn get_or_alloc_for_node(&mut self, node_id: usize) -> (u32,u32) {
+        if let Some(p) = self.io_ids_by_node.get(&node_id) { return *p; }
+        let p = self.alloc_file_pair();
+        self.io_ids_by_node.insert(node_id, p);
+        p
     }
 
     fn build_ch_to_dst(nodes: &[Box<dyn Node>], groups: &[(String, Vec<usize>, Vec<NodeType>)]) -> HashMap<ChannelID,(usize,u32)> {
@@ -855,33 +888,67 @@ impl ConvertPackedToDynamicBluespecPass {
     }
     fn emit_io_union(&self, c: &IOCfg) -> String {
         match c {
-            IOCfg::AddressReader{input_idx,output_idx,rank,target_pid} =>
-                format!(
-                "tagged Valid (tagged Tag_AddressReader AddressReaderConfig {{ \
-                input_idx: {}, output_idx: {}, rank: {}, target_pid: {} }})",
-                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), Self::bsv_u32(*rank),
-                Self::bsv_u32(*target_pid)
-                ),
-            IOCfg::AddressWriter{input_idx,output_idx, target_pid} =>
-                format!(
-                "tagged Valid (tagged Tag_AddressWriter AddressWriterConfig {{ \
-                input_idx: {}, output_idx: {}, target_pid: {} }})",
-                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx),
-                Self::bsv_u32(*target_pid)
-                ),
-            IOCfg::DynOffChipLoad{input_idx,output_idx,target_pid} =>
-                format!(
-                "tagged Valid (tagged Tag_DynOffChipLoad DynOffChipLoadConfig {{ \
-                input_idx: {}, output_idx: {}, target_pid: {} }})",
-                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx), Self::bsv_u32(*target_pid)
-                ),
-            IOCfg::SelectGen{input_idx,output_idx,rank,target_pid} =>
-                format!(
-                "tagged Valid (tagged Tag_SelectGen SelectGenConfig {{ \
-                input_idx: {}, output_idx: {}, rank: {}, target_pid: {} }})",
-                Self::bsv_i32(*input_idx), Self::bsv_i32(*output_idx),
-                Self::bsv_u32(*rank), Self::bsv_u32(*target_pid)
-                ),
+            IOCfg::ARLinear{output_idx,rank,base_addr} => format!(
+                "tagged Valid (tagged Tag_AR AddressReaderConfig {{ \
+                    mode: AR_Linear, \
+                    common: AddressReaderCommon {{ output_idx: {}, rank: {}, shape_multiplier: 1, base_addr: {} }}, \
+                    mode_cfg: tagged Tag_AR_Linear AR_LinearCfg{{}} \
+                }})",
+                Self::bsv_i32(*output_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr)
+            ),
+            IOCfg::ARDynamic{output_idx,rank,base_addr,pulse_in_idx,stride} => format!(
+                "tagged Valid (tagged Tag_AR AddressReaderConfig {{ \
+                    mode: AR_Dynamic, \
+                    common: AddressReaderCommon {{ output_idx: {}, rank: {}, shape_multiplier: 1, base_addr: {} }}, \
+                    mode_cfg: tagged Tag_AR_Dyn AR_DynCfg {{ stride: {}, input_idx: {} }} \
+                }})",
+                Self::bsv_i32(*output_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr),
+                Self::bsv_i32(*stride), Self::bsv_i32(*pulse_in_idx)
+            ),
+            IOCfg::ARRandom{output_idx,rank,base_addr,addr_in_idx} => format!(
+                "tagged Valid (tagged Tag_AR AddressReaderConfig {{ \
+                    mode: AR_Random, \
+                    common: AddressReaderCommon {{ output_idx: {}, rank: {}, shape_multiplier: 1, base_addr: {} }}, \
+                    mode_cfg: tagged Tag_AR_Rand AR_RandCfg {{ input_idx: {} }} \
+                }})",
+                Self::bsv_i32(*output_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr),
+                Self::bsv_i32(*addr_in_idx)
+            ),
+
+            IOCfg::AWLinear{input_idx,rank,base_addr} => format!(
+                "tagged Valid (tagged Tag_AW AddressWriterConfig {{ \
+                    mode: AW_Linear, \
+                    common: AddressWriterCommon {{ input_idx: {}, output_idx: 0, rank: {}, base_addr: {} }}, \
+                    mode_cfg: tagged Tag_AW_Linear AW_LinearCfg {{ shape_multiplier: 1, base_addr: {} }} \
+                }})",
+                Self::bsv_i32(*input_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr),
+                Self::bsv_u32(*base_addr)
+            ),
+            IOCfg::AWDynamic{input_idx,rank,base_addr,pulse_in_idx,stride} => format!(
+                "tagged Valid (tagged Tag_AW AddressWriterConfig {{ \
+                    mode: AW_Dynamic, \
+                    common: AddressWriterCommon {{ input_idx: {}, output_idx: 0, rank: {}, base_addr: {} }}, \
+                    mode_cfg: tagged Tag_AW_Dyn AW_DynCfg {{ shape_multiplier: 1, base_addr: {}, stride: {}, input_idx: {} }} \
+                }})",
+                Self::bsv_i32(*input_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr),
+                Self::bsv_u32(*base_addr), Self::bsv_i32(*stride), Self::bsv_i32(*pulse_in_idx)
+            ),
+            IOCfg::AWRandom{input_idx,rank,base_addr,addr_in_idx} => format!(
+                "tagged Valid (tagged Tag_AW AddressWriterConfig {{ \
+                    mode: AW_Random, \
+                    common: AddressWriterCommon {{ input_idx: {}, output_idx: 0, rank: {}, base_addr: {} }}, \
+                    mode_cfg: tagged Tag_AW_Rand AW_RandCfg {{ shape_multiplier: 1, base_addr: {}, input_idx: {} }} \
+                }})",
+                Self::bsv_i32(*input_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr),
+                Self::bsv_u32(*base_addr), Self::bsv_i32(*addr_in_idx)
+            ),
+
+            IOCfg::SG{output_idx,rank} => format!(
+                "tagged Valid (tagged Tag_SG SelectGenConfig {{ \
+                    input_idx: 0, output_idx: {}, rank: {} \
+                }})",
+                Self::bsv_i32(*output_idx), Self::bsv_u32(*rank)
+            ),
         }
     }
 
@@ -935,16 +1002,19 @@ impl ConvertPackedToDynamicBluespecPass {
         format!("// Configuration for {}\ntypedef struct {{\n{}\n}} Reconfigurable{}_Config deriving (Bits, FShow);\n\ntypedef struct {{\n{}\n}} Reconfigurable{}_State deriving (Bits, FShow);\n\ntypedef Tuple2#(Reconfigurable{}_Config, Reconfigurable{}_State) Reconfigurable{}_Snapshot;", template_name, config_fields.join("\n"), template_name.replace('-', "_"), state_fields.join("\n"), template_name.replace('-', "_"), template_name.replace('-', "_"), template_name.replace('-', "_"), template_name.replace('-', "_"))
     }
 
-    pub fn emit_package_for_template(&self, template: &str, nts: &[NodeType]) -> String {
+    pub fn emit_package_for_template(&mut self, template: &str, nts: &[NodeType]) -> String {
         let t = template.replace('-', "_");
 
         // Reuse your existing typedef emitter, but give it NUM_STAGES inside this package.
         let typedefs = format!("{}",
             self.emit_typedef_for_template(template, nts)
         );
-
+        
+        let io_count = nts.iter().filter(|n| matches!(n, NodeType::IO)).count() as u32;
+        let base = self.next_file_id;
+        self.next_file_id += 2 * io_count;
         // Your existing “unit module” emitter (with explicit bypass FIFOs if you chose that version)
-        let unit = emit_unit_module_for_template(template, nts); // <- from earlier message
+        let (unit_src, _confirmed) = emit_unit_module_for_template(template, nts, base); // <- from earlier message
 
         format!(
             "package Reconfigurable_{T};\n\n\
@@ -954,7 +1024,7 @@ impl ConvertPackedToDynamicBluespecPass {
             {typedefs}\n\
             {unit}\n\
             endpackage\n",
-            T=t, typedefs=typedefs, unit=unit
+            T=t, typedefs=typedefs, unit=unit_src
         )
     }
 
@@ -1233,39 +1303,88 @@ impl ConvertPackedToDynamicBluespecPass {
         // // pkg.push_str(&format!("    rule done; $display(\"PackedConfigs: touched all configs (0..{})\"); $finish(0); endrule\nendmodule\n", groups.len()));
         // pkg.push_str("\nendmodule\n\nendpackage\n");
 
-        let num = groups.len();
-        let mut arms = String::new();
-        for (sid, (gname, _, _)) in groups.iter().enumerate() {
-            let tag  = tag_from_template(gname);
-            arms.push_str(&format!(
-                "          {sid}: encoder.writeInstruction(tagged {tag} config_{sid});\n"
-            ));
-        }
+//         let num = groups.len();
+//         let mut arms = String::new();
+//         for (sid, (gname, _, _)) in groups.iter().enumerate() {
+//             let tag  = tag_from_template(gname);
+//             arms.push_str(&format!(
+//                 "          {sid}: encoder.writeInstruction(tagged {tag} config_{sid});\n"
+//             ));
+//         }
 
-        pkg.push_str(&format!(r#"
+//         pkg.push_str(&format!(r#"
+// (* synthesize *)
+// module mkPackedConfigsSmoke(Empty);
+//     InstructionEncoder#(AnyReconfigurableConfig) encoder <- mkInstructionEncoder;
+//     Reg#(UInt#(32)) idx <- mkReg(0);
+
+//     mkAutoFSM (
+//     seq
+//         while (idx < fromInteger({num}))
+//             action
+//                 case (idx)
+//         {arms}          default: noAction;
+//                 endcase
+//                 idx <= idx + 1;
+//             endaction
+//             action
+//                 $display("PackedConfigs: touched all configs (0..{num})");
+//                 $finish(0);
+//             endaction
+//         endseq
+//     );
+// endmodule
+// endpackage
+//         "#));
+
+let num = groups.len() as u32;
+let block: u32 = 16;
+let nblocks = (num + block - 1) / block;
+
+let mut outer = String::new();
+for b in 0..nblocks {
+    let start = b * block;
+    let end = (start + block).min(num);
+
+    let mut inner = String::new();
+    for (i, k) in (start..end).enumerate() {
+        inner.push_str(&format!(
+            "  {}: encoder.writeInstruction(tagged {} config_{});\n",
+            i,
+            tag_from_template(&groups[k as usize].0),
+            k
+        ));
+    }
+
+    outer.push_str(&format!(
+        "  {}: case (j)\n{}  default: noAction;\n  endcase\n",
+        b, inner
+    ));
+}
+
+let smoke = format!(r#"
 (* synthesize *)
 module mkPackedConfigsSmoke(Empty);
-    InstructionEncoder#(AnyReconfigurableConfig) encoder <- mkInstructionEncoder;
-    Reg#(UInt#(32)) idx <- mkReg(0);
-
-    mkAutoFSM (
-    seq
-        while (idx < fromInteger({num}))
-            action
-                case (idx)
-        {arms}          default: noAction;
-                endcase
-                idx <= idx + 1;
-            endaction
-            action
-                $display("PackedConfigs: touched all configs (0..{num})");
-                $finish(0);
-            endaction
-        endseq
-    );
+  InstructionEncoder#(AnyReconfigurableConfig) encoder <- mkInstructionEncoder;
+  Reg#(UInt#(32)) idx <- mkReg(0);
+  function UInt#(32) divB(UInt#(32) x); return x / fromInteger({block}); endfunction
+  function UInt#(32) modB(UInt#(32) x); return x % fromInteger({block}); endfunction
+  mkAutoFSM(seq
+    while (idx < fromInteger({num}))
+      action
+        let b = divB(idx);
+        let j = modB(idx);
+        case (b)
+{outer}        default: noAction;
+        endcase
+        idx <= idx + 1;
+      endaction
+    action $display("PackedConfigs: touched all configs (0..{num})"); $finish(0); endaction
+  endseq);
 endmodule
 endpackage
-        "#));
+"#, block=block, num=num, outer=outer);
+        pkg.push_str(&smoke);
 
         std::fs::write(format!("{}/PackedConfigs.bsv", self.name), pkg).unwrap(); 
 
