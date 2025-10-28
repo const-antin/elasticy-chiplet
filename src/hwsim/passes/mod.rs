@@ -1,5 +1,5 @@
 pub mod construct_reconfigurable_fabric;
-pub mod convert_to_static_bluespec_pass;
+// pub mod convert_to_static_bluespec_pass;
 pub mod downtiler;
 pub mod eliminate_promote_flatmap;
 pub mod eliminate_streamify;

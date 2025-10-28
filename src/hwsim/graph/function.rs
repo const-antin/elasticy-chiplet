@@ -6,7 +6,7 @@ use dam::types::StaticallySized;
 pub enum Value {
     UInt(u32),
     Int(i32),
-    Float(f32)
+    Float(f32),
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -14,8 +14,8 @@ pub enum ValueType {
     UInt,
     Int,
     Float,
-    View, 
-    ViewView
+    View,
+    ViewView,
 }
 
 impl From<usize> for Value {
@@ -31,7 +31,7 @@ impl TryInto<usize> for Value {
         match self {
             Value::UInt(v) => Ok(v as usize),
             Value::Int(v) => Ok(v as usize),
-            _ => Err("Value not convertible")
+            _ => Err("Value not convertible"),
         }
     }
 }
@@ -50,14 +50,14 @@ impl Default for Value {
 pub struct TypelessFunction {
     pub operations: Vec<(Operation, Vec<usize>)>,
     pub n_inputs: usize,
-    pub n_outputs: usize
+    pub n_outputs: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepeatStatic {
     pub op: BaseOp,
-    pub expand_rank: usize, 
-    pub expand_size: usize
+    pub expand_rank: usize,
+    pub expand_size: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +89,9 @@ pub enum Operation {
     Modulo(BaseOp, BaseOp),
     Matmul(BaseOp, BaseOp),
     MatmulT(BaseOp, BaseOp),
+    RowWiseSum(BaseOp),
+    IsEqual(BaseOp, BaseOp),
+    MaskRow(BaseOp),
 
     // todo: We should maybe remove those later.
     RepeatStatic(RepeatStatic),

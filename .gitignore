@@ -7,3 +7,4 @@ Cargo.lock
 /venv
 /gen_bsv
 *.pb
+*.txt

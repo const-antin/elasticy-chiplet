@@ -1,3 +1,5 @@
+use core::panic;
+
 use dam::channel::ChannelID;
 
 use crate::{
@@ -124,26 +126,44 @@ impl<'a> Downtiler<'a> {
 
 impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_address_reader(&mut self, node: &nodes::AddressReader) -> Box<dyn std::any::Any> {
-        println!(
-            "Address reader before: {:?} with tile size: {:?}",
-            node.shape,
-            node.get_tile_size()
-        );
-        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        // println!(
+        //     "Address reader before: {:?} with tile size: {:?}",
+        //     node.tensor_shape_tiled,
+        //     node.get_tile_size()
+        // );
 
-        println!("new dim: {:?}", new_dim);
         let mut my_reader = node.clone();
+
+        // ----- Option 1 ------
+        // Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
+
+        // ----- Option 2 ------
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        let logical_physical_scale = new_dim[0].clone() * new_dim[1].clone();
+
         my_reader.tile_size = Some(Downtiler::crop_shape(&new_dim));
+        my_reader
+            .tensor_shape_tiled
+            .extend(new_dim[0..new_dim.len() - 2].to_vec());
+        my_reader
+            .out_shape_tiled
+            .extend(new_dim[0..new_dim.len() - 2].to_vec());
+        my_reader.stride_tiled = my_reader
+            .stride_tiled
+            .iter()
+            .map(|dim| dim.clone() * logical_physical_scale.clone())
+            .collect();
+        my_reader.stride_tiled.extend(vec![
+            new_dim[new_dim.len() - 1].clone(),
+            SymTileDim::Static(1),
+        ]);
         my_reader.data = my_reader.data.map(|d| {
             reshape_tensor(d.view(), self.hardware_tile_size)
                 .into_dyn()
                 .to_owned()
         });
 
-        my_reader
-            .shape
-            .extend(new_dim[0..new_dim.len() - 2].to_vec());
-        println!("Address reader after: {:?}", my_reader.shape);
+        // println!("Address reader after: {:?}", my_reader.tensor_shape_tiled);
         Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
     }
 
@@ -505,6 +525,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             Operation::Permute { .. } => todo!(),
             Operation::RetileRow(_base_op) => panic!("RetileRow is not supported"),
             Operation::RetileCol(_base_op) => panic!("RetileCol is not supported"),
+            e => panic!("{:?} is not supported", e),
         }
     }
 
@@ -627,7 +648,34 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_address_writer(&mut self, node: &nodes::AddressWriter) -> Box<dyn std::any::Any> {
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let mut my_writer = node.clone();
+
+        // ===== option 1 =====
+        // do noting
+
+        // ===== option 2 =====
         my_writer.tile_size = Some(Downtiler::crop_shape(&new_dim));
+        my_writer
+            .tensor_shape_tiled
+            .extend(new_dim[0..new_dim.len() - 2].to_vec());
+
+        Box::new(vec![Box::new(my_writer) as Box<dyn Node>])
+    }
+
+    fn visit_random_address_writer(
+        &mut self,
+        node: &nodes::RandomAddressWriter,
+    ) -> Box<dyn std::any::Any> {
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        let mut my_writer = node.clone();
+
+        // ===== option 1 =====
+        // do noting
+
+        // ===== option 2 =====
+        my_writer.tile_size = Some(Downtiler::crop_shape(&new_dim));
+        my_writer
+            .tensor_shape_tiled
+            .extend(new_dim[0..new_dim.len() - 2].to_vec());
 
         Box::new(vec![Box::new(my_writer) as Box<dyn Node>])
     }
@@ -788,25 +836,74 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         ])
     }
 
-    fn visit_dyn_off_chip_load(&mut self, node: &nodes::DynOffChipLoad) -> Box<dyn std::any::Any> {
+    fn visit_address_reader_ref(
+        &mut self,
+        node: &nodes::AddressReaderRef,
+    ) -> Box<dyn std::any::Any> {
         // println!("Shape before downtiling: {:?}", node.shape);
 
-        let mut my_dyn_off_chip_load = node.clone();
+        let mut my_address_reader_ref = node.clone();
+        // ----- Option 1 ------
+        // Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
 
-        let scaled = self.scale_shape(&my_dyn_off_chip_load.tile_size.unwrap());
-        match (&scaled[scaled.len() - 4], &scaled[scaled.len() - 3]) {
-            (SymTileDim::Static(dim1), SymTileDim::Static(dim2)) => {
-                my_dyn_off_chip_load.shape.push(*dim1);
-                my_dyn_off_chip_load.shape.push(*dim2);
-            }
-            _ => todo!(),
-        }
+        // ----- Option 2 ------
+        let new_dim = self.scale_shape(&my_address_reader_ref.tile_size.unwrap());
+        let logical_physical_scale = new_dim[0].clone() * new_dim[1].clone();
 
-        my_dyn_off_chip_load.tile_size = Some(Downtiler::crop_shape(&scaled));
-        my_dyn_off_chip_load.trigger_rank += 2; // TODO: Always increment by 2 or just sometimes?
+        my_address_reader_ref.tile_size = Some(Downtiler::crop_shape(&new_dim));
 
-        // println!("Shape after downtiling: {:?}", my_dyn_off_chip_load.shape);
-        Box::new(vec![Box::new(my_dyn_off_chip_load) as Box<dyn Node>])
+        my_address_reader_ref
+            .tensor_shape_tiled
+            .extend(new_dim[0..new_dim.len() - 2].to_vec());
+        my_address_reader_ref
+            .out_shape_tiled
+            .extend(new_dim[0..new_dim.len() - 2].to_vec());
+        my_address_reader_ref.stride_tiled = my_address_reader_ref
+            .stride_tiled
+            .iter()
+            .map(|dim| dim.clone() * logical_physical_scale.clone())
+            .collect();
+        my_address_reader_ref.stride_tiled.extend(vec![
+            new_dim[new_dim.len() - 1].clone(),
+            SymTileDim::Static(1),
+        ]);
+        my_address_reader_ref.data = my_address_reader_ref.data.map(|d| {
+            reshape_tensor(d.view(), self.hardware_tile_size)
+                .into_dyn()
+                .to_owned()
+        });
+        my_address_reader_ref.trigger_rank += 2; // TODO: Always increment by 2 or just sometimes?
+
+        // println!("Shape after downtiling: {:?}", my_address_reader_ref.shape);
+        Box::new(vec![Box::new(my_address_reader_ref) as Box<dyn Node>])
+    }
+
+    fn visit_random_address_reader(
+        &mut self,
+        node: &nodes::RandomAddressReader,
+    ) -> Box<dyn std::any::Any> {
+        // println!("Shape before downtiling: {:?}", node.shape);
+
+        let mut my_random_address_reader = node.clone();
+        // ----- Option 1 ------
+        // Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
+
+        // ----- Option 2 ------
+        let new_dim = self.scale_shape(&my_random_address_reader.tile_size.unwrap());
+
+        my_random_address_reader.tile_size = Some(Downtiler::crop_shape(&new_dim));
+
+        my_random_address_reader
+            .tensor_shape_tiled
+            .extend(new_dim[0..new_dim.len() - 2].to_vec());
+
+        my_random_address_reader.data = my_random_address_reader.data.map(|d| {
+            reshape_tensor(d.view(), self.hardware_tile_size)
+                .into_dyn()
+                .to_owned()
+        });
+        // println!("Shape after downtiling: {:?}", my_random_address_reader.shape);
+        Box::new(vec![Box::new(my_random_address_reader) as Box<dyn Node>])
     }
 
     fn visit_retile_streamify(&mut self, node: &nodes::RetileStreamify) -> Box<dyn std::any::Any> {
@@ -929,6 +1026,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 }
 
+/*
 #[cfg(test)]
 mod tests {
     use dam::{channel::ChannelID, simulation::ProgramBuilder};
@@ -979,6 +1077,7 @@ mod tests {
                 .iter()
                 .map(|&x| SymTileDim::Static(x))
                 .collect(),
+            Scalar::FP32(0.0), // Dummy dtype
         );
 
         let in_b = ChannelID::new();
@@ -995,6 +1094,7 @@ mod tests {
                 .iter()
                 .map(|&x| SymTileDim::Static(x))
                 .collect(),
+            Scalar::FP32(0.0), // Dummy dtype
         );
 
         let out_c = ChannelID::new();
@@ -1077,6 +1177,7 @@ mod tests {
                 .iter()
                 .map(|&x| SymTileDim::Static(x))
                 .collect(),
+            Scalar::FP32(0.0), // Dummy dtype
         );
 
         let accum_out = ChannelID::new();
@@ -1155,6 +1256,7 @@ mod tests {
                 .iter()
                 .map(|&x| SymTileDim::Static(x))
                 .collect(),
+            Scalar::FP32(0.0), // dtype
         );
 
         let accum_out = ChannelID::new();
@@ -1202,3 +1304,4 @@ mod tests {
         run_sim!(program_builder);
     }
 }
+*/

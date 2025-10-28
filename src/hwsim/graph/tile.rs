@@ -75,6 +75,25 @@ pub fn to_symbolic(datatype_pb: &Option<DataType>) -> [SymTileDim; 2] {
             };
             [symbolic_row_size, symbolic_col_size]
         }
+        Type::U64(u64_tile) => {
+            let symbolic_row_size = match u64_tile.row_size.clone().unwrap() {
+                step_perf_ir_proto::u64::RowSize::RowStatic(row_size) => {
+                    SymTileDim::Static(row_size as usize)
+                }
+                step_perf_ir_proto::u64::RowSize::RowDynamic(row_size) => {
+                    SymTileDim::Dynamic(parse!(&row_size))
+                }
+            };
+            let symbolic_col_size = match u64_tile.col_size.clone().unwrap() {
+                step_perf_ir_proto::u64::ColSize::ColStatic(col_size) => {
+                    SymTileDim::Static(col_size as usize)
+                }
+                step_perf_ir_proto::u64::ColSize::ColDynamic(col_size) => {
+                    SymTileDim::Dynamic(parse!(&col_size))
+                }
+            };
+            [symbolic_row_size, symbolic_col_size]
+        }
         Type::Bool(bool_tile) => {
             let symbolic_row_size = match bool_tile.row_size.clone().unwrap() {
                 step_perf_ir_proto::bool::RowSize::RowStatic(row_size) => {

@@ -101,9 +101,9 @@ impl<'a> PushTranspose<'a> {
 
                 // Set all inputs that fed into matmul nodes to be transposed.
                 if channels_to_transpose.contains_key(&output) {
-                    if let Some(node) = node
-                        .as_any_mut()
-                        .downcast_mut::<crate::hwsim::graph::nodes::DynOffChipLoad>()
+                    if let Some(node) =
+                        node.as_any_mut()
+                            .downcast_mut::<crate::hwsim::graph::nodes::AddressReaderRef>()
                     {
                         node.transposed_read = true;
                         let tile_size = node.tile_size.clone().unwrap();
@@ -263,16 +263,16 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         )
     }
 
-    fn visit_dyn_off_chip_load(
-        &mut self,
-        node: &crate::hwsim::graph::nodes::DynOffChipLoad,
-    ) -> Box<dyn std::any::Any> {
-        // println!(
-        //     "Dyn off chip load {:?} will have to read in a tranposed way.",
-        //     node
-        // );
-        return Box::new(false);
-    }
+    // fn visit_dyn_off_chip_load(
+    //     &mut self,
+    //     node: &crate::hwsim::graph::nodes::DynOffChipLoad,
+    // ) -> Box<dyn std::any::Any> {
+    //     // println!(
+    //     //     "Dyn off chip load {:?} will have to read in a tranposed way.",
+    //     //     node
+    //     // );
+    //     return Box::new(false);
+    // }
 
     fn visit_enumerate(
         &mut self,
