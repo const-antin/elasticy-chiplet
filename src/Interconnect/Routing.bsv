@@ -36,18 +36,17 @@ endinterface
 
 module mkRoutingTranslator#(
     FIFOF#(StreamID) lookup_request,
-    RWire#(Entry) lookup_response,
-    RWire#(StreamID) invalidate_target) (RoutingTranslator);
+    FIFOF#(Entry) lookup_response,
+    FIFOF#(StreamID) invalidate_target) (RoutingTranslator);
 
     FIFOF#(ChannelMessage) in <- mkPipelineFIFOF;
 
     Reg#(InternalTableState) store_target <- mkReg(tagged Tag_Invalid); // previous from each direction, PMU, PCU0, PCU1, PCU2
 
-    (* preempts = "run, err" *)
     rule run;
         InternalTableState new_target = store_target;
         
-        if (in.notEmpty &&& lookup_request.notFull()) begin 
+        if (in.notEmpty &&& lookup_request.notFull) begin 
             // Entry old / outdated? Enqueue request 
             let r_sid = in.first.id.sid;
             if (new_target matches tagged Tag_Entry .e &&& e.sid != r_sid) begin 
@@ -65,18 +64,15 @@ module mkRoutingTranslator#(
             end 
         end 
 
-        // Got new response? Take it 
-        if (lookup_response.wget() matches tagged Valid .resp ) begin 
-            $display("Seeing the response");
-        end 
-        if (new_target matches tagged Tag_Requested .req &&& lookup_response.wget() matches tagged Valid .resp &&& resp.sid == req) begin 
+        if (new_target matches tagged Tag_Requested .req &&& lookup_response.notEmpty &&& lookup_response.first.sid == req) begin 
             $display("Processed response");
-            new_target = tagged Tag_Entry resp;
+            new_target = tagged Tag_Entry lookup_response.first;
+            lookup_response.deq;
         end 
 
         // Invalidate entries if necessary
-        if (invalidate_target.wget() matches tagged Valid .inv) begin 
-            if (new_target matches tagged Tag_Entry .e &&& inv == e.sid) begin 
+        if (invalidate_target.notEmpty) begin 
+            if (new_target matches tagged Tag_Entry .e &&& invalidate_target.first == e.sid) begin 
                 new_target = tagged Tag_Invalid;
             end 
         end
@@ -84,17 +80,6 @@ module mkRoutingTranslator#(
         // $display("Setting store_target to", fshow(new_target));
         store_target <= new_target;
     endrule
-
-    rule err;
-        if (invalidate_target.wget() matches tagged Valid .v) begin 
-            $display("Error in input unit");
-            $finish(-1);
-        end 
-        if (lookup_response.wget() matches tagged Valid .v) begin 
-            $display("Error in input unit");
-            $finish(-1);
-        end 
-    endrule 
 
     interface Get get;
         method ActionValue#(DataWithTarget) get if (store_target matches tagged Tag_Entry .e &&& e.sid == in.first.id.sid);
@@ -108,8 +93,8 @@ endmodule
 
 module mkRoutingTranslatorTest (Empty);
     let request <- mkPipelineFIFOF();
-    let response <- mkRWire();
-    let invalidate <- mkRWire();
+    let response <- mkFIFOF();
+    let invalidate <- mkFIFOF();
 
     let trans <- mkRoutingTranslator(
         request, 
@@ -121,7 +106,7 @@ module mkRoutingTranslatorTest (Empty);
         seq 
             action 
                 trans.put.enq(ChannelMessage {
-                    id: GlobalPortID {sid: 1, pid: 2}
+                    id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 2}
                 });
                 $display("Enqueued");
             endaction 
@@ -130,7 +115,7 @@ module mkRoutingTranslatorTest (Empty);
                 $display("Waiting");
             endaction
             action 
-                response.wset(Entry {sid: 1, x: 2, y: 2});
+                response.enq(Entry {sid: StreamID {id: 1, compute_type: ComputeType_MU}, x: 2, y: 2});
                 request.deq;
                 $display("Set response");
             endaction 
@@ -139,7 +124,7 @@ module mkRoutingTranslatorTest (Empty);
                 $display("Translator: ", fshow(x));
             endaction 
             action 
-                invalidate.wset(1);
+                invalidate.enq(StreamID {id: 1, compute_type: ComputeType_MU});
             endaction 
             repeat(500) noAction;
         endseq 

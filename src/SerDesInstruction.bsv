@@ -3,7 +3,8 @@ import StmtFSM::*;
 import RegFile::*;
 import Vector::*;
 import Types::*;
-import Reconfigurable_Any::*;
+import ReconfigurableTileUnit::*;
+import ReconfigurableMU::*;
 
 // Module to encode and write instructions to a hex file
 // Parametric over bit vector width to support arbitrary length
@@ -117,41 +118,74 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
     endmethod
 endmodule
 
-module mkInstructionEncoderTest(Empty);
-    InstructionDecoder#(AnyReconfigurableConfig, 512) decoder <- mkInstructionDecoder;
+module mkTmpEncoder(Empty);
+    InstructionEncoder#(ReconfigurableTileUnitConfig) encoder <- mkInstructionEncoder;
+
+    let instr_1 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 0, compute_type: ComputeType_CU});
+    instr_1.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
+    instr_1.ready = True;
+    instr_1.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
+
+    let instr_2 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 1, compute_type: ComputeType_CU});
+    instr_2.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
 
     mkAutoFSM( 
         seq
-            // Then read them back
-            $display("=== Reading Instructions ===");
+            encoder.writeInstruction(instr_1);
+            encoder.writeInstruction(instr_2);
+            encoder.close();
+        endseq
+    );
+endmodule
+
+module mkTmpDecoder(Empty);
+    InstructionDecoder#(ReconfigurableTileUnitConfig, 512) decoder <- mkInstructionDecoder;
+    mkAutoFSM( 
+        seq
             action
                 let instr <- decoder.readInstruction();
                 $display("Read instruction: %0s", fshow(instr));
             endaction
-            action
-                let instr <- decoder.readInstruction();
-            endaction
-            action
-                let instr <- decoder.readInstruction();
-            endaction
-            action
-                let instr <- decoder.readInstruction();
-            endaction
-            action
-                let instr <- decoder.readInstruction();
-            endaction
-            action
-                let instr <- decoder.readInstruction();
-            endaction
-            action
-                let instr <- decoder.readInstruction();
-            endaction
-            action
-                let instr <- decoder.readInstruction();
-            endaction
-            decoder.close();
         endseq
     );
 endmodule
+
+// 
+// module mkInstructionEncoderTest(Empty);
+//     InstructionDecoder#(AnyReconfigurableConfig, 512) decoder <- mkInstructionDecoder;
+// 
+//     mkAutoFSM( 
+//         seq
+//             // Then read them back
+//             $display("=== Reading Instructions ===");
+//             action
+//                 let instr <- decoder.readInstruction();
+//                 $display("Read instruction: %0s", fshow(instr));
+//             endaction
+//             action
+//                 let instr <- decoder.readInstruction();
+//             endaction
+//             action
+//                 let instr <- decoder.readInstruction();
+//             endaction
+//             action
+//                 let instr <- decoder.readInstruction();
+//             endaction
+//             action
+//                 let instr <- decoder.readInstruction();
+//             endaction
+//             action
+//                 let instr <- decoder.readInstruction();
+//             endaction
+//             action
+//                 let instr <- decoder.readInstruction();
+//             endaction
+//             action
+//                 let instr <- decoder.readInstruction();
+//             endaction
+//             decoder.close();
+//         endseq
+//     );
+// endmodule
 
 endpackage

@@ -6,6 +6,7 @@ import ReconfigurableTileUnit::*;
 import ReconfigurableMU::*;
 import FIFO::*;
 import FIFOF::*;
+import SpecialFIFOs::*;
 import InputAdapter::*;
 import Scheduler::*;
 import GetPut::*;
@@ -19,7 +20,7 @@ import StmtFSM::*;
 import ActivityTypes::*;
 import SerDesInstruction::*;
 
-typedef 10 NUM_ENTRIES;
+typedef 4 NUM_ENTRIES;
 
 // Map from (compute type, cx, cy) to global (x, y)
 function Tuple2#(XLoc, YLoc) compute_type_to_coord(ComputeType t, XLoc x, YLoc y);
@@ -40,13 +41,13 @@ module mkReconfigurableFabric (Empty);
     Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(ChannelMessage)))) outputs = newVector;
     Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, InputAdapter_IFC))) input_adapters = newVector;
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), ReconfigurableTileUnit) tile_units = newVector;
-    Vector#(TMul#(NUM_PCUS, NUM_PCUS), Wire#(NodeState)) active = newVector;
+    Vector#(TMul#(NUM_PCUS, NUM_PCUS), Reg#(NodeState)) active <- replicateM(mkRegU);
 
     FIFOF#(StreamID) unblock_token <- mkFIFOF;
-    RWire#(Tuple2#(XLoc, YLoc)) block_token <- mkRWire();
-    FIFOF#(StreamID) lookup_request <- mkFIFOF;
-    RWire#(Entry) lookup_response <- mkRWire;
-    RWire#(StreamID) invalidate_target <- mkRWire;
+    FIFOF#(Tuple2#(XLoc, YLoc)) block_token <- mkFIFOF;
+    FIFOF#(StreamID) lookup_request <- mkPipelineFIFOF;
+    FIFOF#(Entry) lookup_response <- mkFIFOF;
+    FIFOF#(StreamID) invalidate_target <- mkFIFOF;
 
     // Build all Reconfigurable Tile Units
     for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PCUS)); i = i + 1) begin 
@@ -88,12 +89,12 @@ module mkReconfigurableFabric (Empty);
 
     // Build the scheduler
     Scheduler#(TMul#(NUM_PCUS, NUM_PCUS), NUM_ENTRIES) scheduler <- mkScheduler(
-        toGet(unblock_token),
-        toPut(block_token),
+        unblock_token,
+        block_token,
         active,
         map(toReconfigure, tile_units),
-        toGet(lookup_request),
-        toPut(lookup_response)
+        lookup_request,
+        lookup_response
     );
 
     PreemptionTable_IFC#(
@@ -106,42 +107,22 @@ module mkReconfigurableFabric (Empty);
             map(toGet, preempt_request)
     );
 
-    function ReconfigurableTileUnitConfig make_config(in_sid, target_sid);
-        return ReconfigurableTileUnitConfig {
-            cu1: tagged Valid 
-                tagged Tag_UnaryMap UnaryMapConfig {
-                    opc: NEGATE_FP32, 
-                    id: 1, 
-                    input_idx: 0,
-                    output_idx: 0
-                },
-            mu2: tagged Invalid,
-            mu3: tagged Invalid,
-            cu4: tagged Invalid, 
-            mu5: tagged Invalid,
-            mu6: tagged Invalid,
-            id: in_sid,
-            targets: replicate(GlobalPortID{sid: target_sid, pid: 0})
-        };
-    endfunction 
-
     InstructionDecoder#(ReconfigurableTileUnitConfig, NUM_ENTRIES) i_reader <- mkInstructionDecoder;
+
+    rule lookup_request_print if (lookup_request.notEmpty); 
+        $display("Lookup request: ", fshow(lookup_request.first));
+    endrule 
 
     mkAutoFSM(
         seq
             while (i_reader.hasMore()) action 
                 let instr <- i_reader.readInstruction();
                 scheduler.write_config(instr);
+                $display("Writing config: ", fshow(instr));
             endaction
             scheduler.start();
-            action 
-                outputs[0][0][0].enq(ChannelMessage {
-                    id: GlobalPortID{sid: 0, pid: 0},
-                    body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 1),
-                    ctr: 0
-                });
-            endaction
-            repeat(1000000) noAction;
+            $display("Started execution.");
+            while (True) noAction;
         endseq 
     );
 

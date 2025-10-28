@@ -104,6 +104,14 @@ typedef union tagged {
     BinaryMapState Tag_BinaryMap;
 } ReconfigurableComputeUnitState deriving (Bits, Eq, FShow);
 
+typedef enum {
+    Accum_Selected,
+    UnaryMap_Selected,
+    BinaryMap_Selected,
+    AccumBigTile_Selected,
+    None_Selected
+} SelectedCU deriving (Bits, Eq, FShow);
+
 // All data required to preempt/resume a compute-node
 typedef Tuple2#(Maybe#(ReconfigurableComputeUnitConfig), Maybe#(ReconfigurableComputeUnitState)) ReconfigurableComputeUnitSnapshot;
 
@@ -137,14 +145,15 @@ module mkAccum#(
 
     // General IO
     Vector#(ACCUM_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos,  
-    Vector#(ACCUM_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
+    Vector#(ACCUM_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
+    Reg#(SelectedCU) selected_cu
     ) (Accum_IFC);
 
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
-    Reg#(Bool) allocated <- mkReg(False);
+    let allocated = selected_cu == Accum_Selected;
     
     Reg#(Maybe#(Tile)) acc <- mkReg(tagged Invalid);
     
@@ -206,13 +215,11 @@ module mkAccum#(
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin 
-            rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
+            rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Accum .s) begin 
                 acc <= s.acc;
             end 
-        end else begin 
-            allocated <= False;
-        end 
+        end
 
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
         if (allocated) begin 
@@ -236,10 +243,11 @@ module mkUnaryMap#(
     function ActionValue#(Tile) compute_unary(Tile x, Opcode opc),
     // General IO
     Vector#(UNARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
-    Vector#(UNARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
+    Vector#(UNARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
+    Reg#(SelectedCU) selected_cu
     ) (UnaryMap_IFC);
 
-    Reg#(Bool) allocated <- mkReg(False);
+    let allocated = selected_cu == UnaryMap_Selected;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
@@ -279,12 +287,9 @@ module mkUnaryMap#(
     endrule 
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
-        $display("Allocated UnaryMap.");
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_UnaryMap .x) begin 
-            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
-        end else begin 
-            allocated <= False;
-        end 
+            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
+        end
 
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
         if (allocated) begin 
@@ -306,15 +311,18 @@ module mkUnaryMapBypassTest (Empty);
 
     function FIFOF#(ChannelMessage) tofifof(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
 
+    Reg#(SelectedCU) selected_cu <- mkReg(UnaryMap_Selected);
     let bypass <- mkUnaryMap(
         cu.compute_unary,
         map(tofifof, input_fifos),
-        map(tofifof, output_fifos)
+        map(tofifof, output_fifos),
+        selected_cu
     );
     let bypass2 <- mkBinaryMap(
         cu.compute_binary,
         map(tofifof, input_fifos),
-        map(tofifof, output_fifos)
+        map(tofifof, output_fifos),
+        selected_cu
     );
 
     ReconfigurableComputeUnitConfig cfg = tagged Tag_UnaryMap 
@@ -354,10 +362,11 @@ module mkBinaryMap#(
     function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
     // General IO
     Vector#(BINARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
-    Vector#(BINARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
+    Vector#(BINARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
+    Reg#(SelectedCU) selected_cu
     ) (BinaryMap_IFC);
 
-    Reg#(Bool) allocated <- mkReg(False);
+    let allocated = selected_cu == BinaryMap_Selected;
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
@@ -404,10 +413,8 @@ module mkBinaryMap#(
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_BinaryMap .x) begin 
-            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
-        end else begin 
-            allocated <= False;
-        end 
+            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
+        end
 
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
         if (allocated) begin 
@@ -418,7 +425,7 @@ module mkBinaryMap#(
 
     method ActionValue#(Maybe#(BinaryMapState)) allocate_raw(Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) new_config);
         if (tpl_1(new_config) matches tagged Valid .x) begin 
-            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc; allocated <= True;
+            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
         end
         
         Maybe#(BinaryMapState) state = tagged Invalid;
@@ -454,11 +461,12 @@ module mkAccumBigTile#(
 
     // General IO
     Vector#(ACCUM_BIG_TILE_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
-    Vector#(ACCUM_BIG_TILE_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos
+    Vector#(ACCUM_BIG_TILE_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
+    Reg#(SelectedCU) selected_cu
     ) (AccumBigTile_IFC);
 
     Reg#(StopToken) rank <- mkReg(0);
-    Reg#(Bool) allocated <- mkReg(False);
+    let allocated = selected_cu == AccumBigTile_Selected;
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) output_idx <- mkReg(replicate(0));
     Reg#(Opcode) opc <- mkReg(ADD_FP32);
@@ -547,13 +555,11 @@ module mkAccumBigTile#(
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .x) begin 
-            rank <= x.rank; input_idx <= cons(x.input_idx, cons(x.partial_input_idx, nil)); output_idx <= cons(x.partial_output_idx, cons(x.output_idx, nil)); opc <= x.opc; allocated <= True;
+            rank <= x.rank; input_idx <= cons(x.input_idx, cons(x.partial_input_idx, nil)); output_idx <= cons(x.partial_output_idx, cons(x.output_idx, nil)); opc <= x.opc;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .s) begin 
                 state <= s;
             end 
-        end else begin 
-            allocated <= False;
-        end 
+        end
 
         Maybe#(ReconfigurableComputeUnitState) state_ = tagged Invalid;
         if (allocated) begin 
@@ -574,6 +580,19 @@ interface ReconfigurableComputeUnit_IFC;
     method Bool active();
 endinterface 
 
+function SelectedCU get_selected_cu(ReconfigurableComputeUnitSnapshot snapshot);
+    if (tpl_1(snapshot) matches tagged Valid .v) begin 
+        case (v) matches
+            tagged Tag_Accum .x: return Accum_Selected;
+            tagged Tag_UnaryMap .x: return UnaryMap_Selected;
+            tagged Tag_BinaryMap .x: return BinaryMap_Selected;
+            tagged Tag_AccumBigTile .x: return AccumBigTile_Selected;
+        endcase
+    end else begin 
+        return None_Selected;
+    end
+endfunction 
+
 module mkReconfigurableComputeUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs, 
@@ -581,16 +600,17 @@ module mkReconfigurableComputeUnit#(
 ) (ReconfigurableComputeUnit_IFC);
 
     ALU alu <- mkALU();
-    Reg#(Bool) any <- mkConfigReg(False);
+    PulseWire reconfiguring <- mkPulseWire;
+    Reg#(SelectedCU) selected_cu <- mkReg(None_Selected);
 
     // TODO: Actually insert ALU logic
 
-    let accum <- mkAccum(alu.compute_binary, inputs, outputs);
-    let unarymap <- mkUnaryMap(alu.compute_unary, inputs, outputs);
-    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs);
-    let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs);
+    let accum <- mkAccum(alu.compute_binary, inputs, outputs, selected_cu);
+    let unarymap <- mkUnaryMap(alu.compute_unary, inputs, outputs, selected_cu);
+    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs, selected_cu);
+    let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs, selected_cu);
 
-    rule pass_none if (!any);
+    rule pass_none if (selected_cu == None_Selected && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (inputs[i].notEmpty &&& outputs[i].notFull) begin
                 outputs[i].enq(inputs[i].first);
@@ -600,20 +620,16 @@ module mkReconfigurableComputeUnit#(
     endrule 
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) configure(ReconfigurableComputeUnitSnapshot new_config);
-        Bool new_any = False;
-
+        reconfiguring.send();  // Prevent pass_none and other rules from firing
         Vector#(4, Maybe#(ReconfigurableComputeUnitState)) c_old;
         c_old[0] <- accum.allocate(new_config);
         c_old[1] <- unarymap.allocate(new_config);
         c_old[2] <- binarymap.allocate(new_config);
         c_old[3] <- accumbigtile.allocate(new_config);
 
+        selected_cu <= get_selected_cu(new_config);
         if (tpl_1(new_config) matches tagged Valid .v) begin 
-            new_any = True;
-            $display("The StreamID is ", fshow(v));
-        end else begin 
-            $display("Error at configure of RCU.");
-            $finish(-1);
+            $display("Put Compute Unit into configuration ", fshow(v));
         end 
 
         Maybe#(ReconfigurableComputeUnitState) c_to_store = tagged Invalid;
@@ -623,7 +639,6 @@ module mkReconfigurableComputeUnit#(
             end 
         end
 
-        any <= new_any;
         return c_to_store;
     endmethod
     
@@ -743,7 +758,9 @@ module mkAccumTest (Empty);
     Vector#(ACCUM_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkFIFOF);
     Vector#(ACCUM_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos <- replicateM(mkFIFOF);
 
-    Accum_IFC accum <- mkAccum(alu.compute_binary, input_fifos, output_fifos);
+    Reg#(SelectedCU) accum_selected <- mkReg(Accum_Selected);
+
+    Accum_IFC accum <- mkAccum(alu.compute_binary, input_fifos, output_fifos, accum_selected);
 
     mkAutoFSM(
         par 

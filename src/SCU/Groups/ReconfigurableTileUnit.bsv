@@ -30,6 +30,7 @@ typedef struct {
     Maybe#(ReconfigurableMetaUnitConfig) mu6;
     StreamID id;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Bool ready; // This indicates that the instruction is ready without an initial pulse
 } ReconfigurableTileUnitConfig deriving (Bits, FShow);
 
 typedef struct {
@@ -53,6 +54,7 @@ function ReconfigurableTileUnitConfig createEmptyReconfigurableTileUnitConfig(St
         mu5: tagged Invalid,
         mu6: tagged Invalid,
         id: id,
+        ready: False,
         targets: replicate(tagged Invalid)
     };
 endfunction 
@@ -81,7 +83,7 @@ endinterface
 module mkReconfigurableTileUnit#(
     Vector#(NUM_PORTS, InputAdapter_IFC) inputs,
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs,
-    Wire#(NodeState) activity
+    Reg#(NodeState) activity
 ) (ReconfigurableTileUnit);
 
     // Idea: We need to change the inputadapter_ifc.
