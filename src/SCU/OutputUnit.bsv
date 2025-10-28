@@ -17,6 +17,7 @@ module mkOutputUnit#(
     Reg#(StreamID) unit_id <- mkRegU;
     Reg#(Maybe#(GlobalPortID)) target_id <- mkRegU;
     PulseWire reconfiguring <- mkPulseWire;
+    PulseWire sent_block <- mkPulseWire;
 
     Reg#(Maybe#(Tuple3#(MessageCtr, StreamID, GlobalPortID))) block_token <- mkReg(tagged Invalid);
 
@@ -27,11 +28,12 @@ module mkOutputUnit#(
             block_token <= tagged Invalid;
             $display("Enqueued unblock token into output unit");
             $display("Unblock token: ", fshow(tk));
+            sent_block.send();
         end
     endrule
 
     interface FIFOF put;
-        method Action enq(ChannelMessage msg) if (!reconfiguring &&& block_token matches tagged Invalid);
+        method Action enq(ChannelMessage msg) if (!reconfiguring &&& block_token matches tagged Invalid &&& !sent_block);
             msg.ctr = ctr;
             ctr <= ctr + 1;
             case (target_id) matches
@@ -44,7 +46,7 @@ module mkOutputUnit#(
         endmethod 
 
         method Bool notFull();
-            return out.notFull &&& !isValid(block_token);
+            return out.notFull &&& !isValid(block_token) &&& !reconfiguring &&& !sent_block;
         endmethod
 
         method ChannelMessage first();

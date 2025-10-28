@@ -27,7 +27,7 @@ module mkScheduler#(
     Vector#(num_resources, function ActionValue#(Tuple2#(ReconfigurableTileUnitState, Bool)) configure(ReconfigurableTileUnitSnapshot s)) allocate, // Methods to change allocation on the compute units
     
     FIFOF#(StreamID) request_from_ic, // Interconnect enqueues lookup requests here
-    FIFOF#(Entry) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
+    Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
     Reg#(Maybe#(StreamID)) invalidate_target // This is where to route the packages to. This one has to be combinational on the other side!
 ) (Scheduler#(num_resources, num_slots)) provisos (Add#(a__, TLog#(num_slots), 16), Add#(b__, TLog#(num_resources), 32));
 
@@ -84,7 +84,7 @@ module mkScheduler#(
         end 
 
         if (needs_response) begin 
-            response_to_ic.enq(linearToEntry(next_node, idx));
+            response_to_ic <= tagged Valid linearToEntry(next_node, idx);
         end 
         w_new <= tagged Valid idx;
     endrule
@@ -215,7 +215,7 @@ module mkSchedulerTest (Empty);
     Vector#(TEST_NUM_PCUS, TestHelper) allocate <- genWithM(testHelperHelper);
     
     FIFOF#(StreamID) request_from_ic <- mkFIFOF;
-    let response_to_ic <- mkFIFOF;
+    let response_to_ic <- mkReg(tagged Invalid);
     let invalidate_target <- mkDReg(tagged Invalid);
 
     function m_configure(x, y) = x.configure(y);
@@ -257,9 +257,7 @@ module mkSchedulerTest (Empty);
                 while (True) noAction;
             endpar 
         endseq 
-        while (True)
-            response_to_ic.deq;
-        endpar 
+        endpar
     );
 
 endmodule 
