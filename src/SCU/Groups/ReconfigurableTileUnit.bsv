@@ -77,7 +77,7 @@ endfunction
 typedef Tuple2#(ReconfigurableTileUnitConfig, ReconfigurableTileUnitState) ReconfigurableTileUnitSnapshot;
 
 interface ReconfigurableTileUnit;
-    method ActionValue#(ReconfigurableTileUnitState) reconfigure(ReconfigurableTileUnitSnapshot new_state);
+    method ActionValue#(Tuple2#(ReconfigurableTileUnitState, Bool)) reconfigure(ReconfigurableTileUnitSnapshot new_state);
 endinterface 
 
 module mkReconfigurableTileUnit#(
@@ -107,7 +107,7 @@ module mkReconfigurableTileUnit#(
 
     function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
     function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
-    function ActionValue#(MessageCtr) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
+    function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
     function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 
@@ -126,7 +126,8 @@ module mkReconfigurableTileUnit#(
         activity <= blocked_wire ? Blocked : active ? Active : Idle;
     endrule 
 
-    method ActionValue#(ReconfigurableTileUnitState) reconfigure(ReconfigurableTileUnitSnapshot new_state);
+    // returns (State, Blocked)
+    method ActionValue#(Tuple2#(ReconfigurableTileUnitState, Bool)) reconfigure(ReconfigurableTileUnitSnapshot new_state);
         // ReconfigurableTileUnitState state;
         ReconfigurableTileUnitState state = unpack(0);
         state.cu1 <- cu1.configure(tuple2(tpl_1(new_state).cu1, tpl_2(new_state).cu1));
@@ -145,8 +146,8 @@ module mkReconfigurableTileUnit#(
         let in_counters <- mapM(configure_input(tpl_1(new_state).id), zip(tpl_2(new_state).input_counters, inputs));
         let out_counters <- mapM(configure_output(tpl_1(new_state).id), zip3(tpl_2(new_state).output_counters, tpl_1(new_state).targets, output_units));
         state.input_counters = in_counters;
-        state.output_counters = out_counters;
-        return state;
+        state.output_counters = map(tpl_1, out_counters);
+        return tuple2(state, blocked);
     endmethod 
 endmodule 
 
@@ -271,7 +272,7 @@ module mkEmpty (Empty);
                     $display("Reconfiguring to config 2");
                     let t <- tileunit.reconfigure(config_2);
                     $display("Received configuration: ", fshow(t));
-                    inter <= t;
+                    inter <= tpl_1(t);
                 endaction 
 // 
                 while (i < 2) 

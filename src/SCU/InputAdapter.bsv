@@ -36,36 +36,54 @@ module mkInputAdapter#(
     Reg#(StreamID) sid[2] <- mkCReg(2, sid_zero);
     Reg#(MessageCtr) ctr[2] <- mkCReg(2, 0);
     Wire#(Bool) w <- mkDWire(True);
+    PulseWire unblocked <- mkPulseWire;
 
-    let can_deq = (frompreempt.notEmpty &&& frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]) || 
-                (frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]);
+    function Bool is_unblock(ChannelMessage msg);
+        return case (msg.body) matches
+            tagged Tag_Unblock .u: True;
+            default: False;
+        endcase;
+    endfunction
 
-    rule loop if (w);
-        if (frompreempt.notEmpty &&& topreempt.notFull) begin 
-            if (frompreempt.first.id.sid != sid[1]) begin 
+    let can_deq = (frompreempt.notEmpty &&& frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1] &&& !is_unblock(frompreempt.first)) || 
+                (frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1] &&& !is_unblock(frominterconnect.first));
+
+    rule loop if (w &&& !unblocked);
+        if (frompreempt.notEmpty) begin 
+            if (frompreempt.first.id.sid != sid[1] &&& topreempt.notFull) begin 
+                $display("Looping back from preempt");
                 frompreempt.deq;
                 topreempt.enq(frompreempt.first);
-            end else if (frompreempt.first.id.sid == sid[1] &&& frompreempt.first.body matches tagged Tag_Unblock) begin 
+            end else if (frompreempt.first.id.sid == sid[1] &&& frompreempt.first.body matches tagged Tag_Unblock .u) begin 
+                $display("Unblocking from preempt");
                 frompreempt.deq;
-                unblock_token_out.enq(frompreempt.first.id.sid);
+                unblock_token_out.enq(u);
             end 
-        end else if (frominterconnect.notEmpty &&& topreempt.notFull) begin
-            if (frominterconnect.first.id.sid != sid[1]) begin 
+        end else if (frominterconnect.notEmpty) begin
+            if (frominterconnect.first.id.sid != sid[1] &&& topreempt.notFull) begin 
+                $display("Looping back from interconnect into preempt");
                 frominterconnect.deq;
                 topreempt.enq(frominterconnect.first);
-            end else if (frominterconnect.first.id.sid == sid[1] &&& frominterconnect.first.body matches tagged Tag_Unblock) begin 
-                frominterconnect.deq;
-                unblock_token_out.enq(frominterconnect.first.id.sid);
             end 
         end
     endrule
 
-    rule preempt_full if (!preempt_request.notFull);
-        $display("Preempt request is full");
-    endrule
+    rule unblock_ok;
+        if (frominterconnect.first.body matches tagged Tag_Unblock .u) begin 
+            $display("Unblock ok");
+            // frominterconnect.deq;
+            unblock_token_out.enq(u);
+            unblocked.send(); 
+        end
+    endrule 
+
+    (* fire_when_enabled *)
+    rule deq if (unblocked);
+        frominterconnect.deq;
+    endrule 
 
     interface FIFOF fifof;
-        method Action deq if (can_deq);
+        method Action deq if (can_deq &&& !unblocked);
             w <= False;
             ChannelMessage x = unpack(0); 
             if (frompreempt.notEmpty) begin 
@@ -78,7 +96,7 @@ module mkInputAdapter#(
             ctr[1] <= ctr[1] + 1;
         endmethod
 
-        method ChannelMessage first if (can_deq);
+        method ChannelMessage first if (can_deq &&& !unblocked);
             ChannelMessage x = unpack(0); 
             if (frompreempt.notEmpty) begin 
                 if (frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]) begin

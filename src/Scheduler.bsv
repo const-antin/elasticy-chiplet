@@ -22,13 +22,13 @@ endinterface
 
 module mkScheduler#(
     FIFOF#(StreamID) unblock_token_in, // This comes from compute units that received unblock tokens
-    FIFOF#(Tuple2#(XLoc, YLoc)) block_token_out,
 
     Vector#(num_resources, Reg#(NodeState)) activity_in, // Is a compute unit active rn? If no, why not?
-    Vector#(num_resources, function ActionValue#(ReconfigurableTileUnitState) configure(ReconfigurableTileUnitSnapshot s)) allocate, // Methods to change allocation on the compute units
+    Vector#(num_resources, function ActionValue#(Tuple2#(ReconfigurableTileUnitState, Bool)) configure(ReconfigurableTileUnitSnapshot s)) allocate, // Methods to change allocation on the compute units
     
     FIFOF#(StreamID) request_from_ic, // Interconnect enqueues lookup requests here
-    FIFOF#(Entry) response_to_ic // This is where to route the packages to. This one has to be combinational on the other side!
+    FIFOF#(Entry) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
+    Reg#(Maybe#(StreamID)) invalidate_target // This is where to route the packages to. This one has to be combinational on the other side!
 ) (Scheduler#(num_resources, num_slots)) provisos (Add#(a__, TLog#(num_slots), 16), Add#(b__, TLog#(num_resources), 32));
 
     function Entry linearToEntry(StreamID sid, UInt#(TLog#(num_resources)) id); 
@@ -70,14 +70,14 @@ module mkScheduler#(
         ready.deq;
 
         presently_mapped[idx] <= tagged Valid next_node;
-        ReconfigurableTileUnitState old_state <- allocate[idx](tuple2(configs.sub(truncate(next_node.id)), states.sub(truncate(next_node.id))));
+        let {old_state, old_is_blocked} <- allocate[idx](tuple2(configs.sub(truncate(next_node.id)), states.sub(truncate(next_node.id))));
         let reason = activity_in[idx];
         if (presently_mapped[idx] matches tagged Valid .v) begin 
+            invalidate_target <= tagged Valid v;
             states.upd(truncate(v.id), old_state); // Put config back into list, its not ready
-            if (last_blocked[v.id]) begin 
+            if (old_is_blocked) begin 
                 $display("Prior node %d is seen as blocked", v.id);
                 blocked.upd(truncate(v.id), True);
-                block_token_out.enq(unpack(resize(pack(idx))));
             end else begin 
                 $display("Prior node is seen as idling");
             end 
@@ -91,9 +91,12 @@ module mkScheduler#(
 
     rule handle_inputs if (started);
         if (unblock_token_in.notEmpty) begin 
+            $display("Got unblock token from interconnect: ", fshow(unblock_token_in.first));
+            $display("Moving node into ready");
             let x = unblock_token_in.first;
             unblock_token_in.deq;
             ready.enq(tuple2(x, False));
+            $display("Node %d is now ready", x.id);
         end 
         else if (request_from_ic.notEmpty) begin 
             $display("Got new address request from interconnect: ", fshow(request_from_ic.first));
@@ -162,7 +165,7 @@ typedef 2 NUM_RESOURCES_TEST;
 typedef 10 NUM_SLOTS_TEST;
 
 interface TestHelper;
-    method ActionValue#(ReconfigurableTileUnitState) configure(ReconfigurableTileUnitSnapshot s);
+    method ActionValue#(Tuple2#(ReconfigurableTileUnitState, Bool)) configure(ReconfigurableTileUnitSnapshot s);
 endinterface 
 
 module mkTestHelper#(
@@ -171,6 +174,7 @@ module mkTestHelper#(
     Integer id
 ) (TestHelper); 
     Reg#(ReconfigurableTileUnitState) r <- mkReg(createEmptyReconfigurableTileUnitState);
+    Reg#(Bool) blocked <- mkReg(False);
     Reg#(int) active_r <- mkReg(0);
     Reg#(StreamID) my_id <- mkRegU;
 
@@ -188,12 +192,12 @@ module mkTestHelper#(
         end 
     endrule 
 
-    method ActionValue#(ReconfigurableTileUnitState) configure(ReconfigurableTileUnitSnapshot s);
+    method ActionValue#(Tuple2#(ReconfigurableTileUnitState, Bool)) configure(ReconfigurableTileUnitSnapshot s);
         $display("Configured node %d", id);
         my_id <= tpl_1(s).id;
         r <= tpl_2(s);
         active_r <= 10;
-        return r;
+        return tuple2(r, blocked);
     endmethod 
 endmodule 
 
@@ -203,7 +207,6 @@ typedef 2 TEST_NUM_PCUS;
 module mkSchedulerTest (Empty); 
 
     FIFOF#(StreamID) unblock_token_in <- mkFIFOF;
-    FIFOF#(Tuple2#(XLoc, YLoc)) block_token_out <- mkFIFOF;
 
     Vector#(TEST_NUM_PCUS, Reg#(NodeState)) activity_in <- replicateM(mkDReg(Idle));
 
@@ -213,11 +216,12 @@ module mkSchedulerTest (Empty);
     
     FIFOF#(StreamID) request_from_ic <- mkFIFOF;
     let response_to_ic <- mkFIFOF;
+    let invalidate_target <- mkDReg(tagged Invalid);
 
     function m_configure(x, y) = x.configure(y);
 
     Scheduler#(TEST_NUM_PCUS, NUM_ENTRIES) scheduler <- mkScheduler(
-        unblock_token_in, block_token_out, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic
+        unblock_token_in, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic, invalidate_target
     );
     
     mkAutoFSM(
@@ -255,8 +259,6 @@ module mkSchedulerTest (Empty);
         endseq 
         while (True)
             response_to_ic.deq;
-        while (True)
-            block_token_out.deq;
         endpar 
     );
 

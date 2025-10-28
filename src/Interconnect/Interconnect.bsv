@@ -164,6 +164,7 @@ module mkInputUnit#(
         credit_reg[1] <= credit_reg[1] - 1;
         counter <= counter + 1;
         data_in.deq;
+        $display("CU -> Interconnect: Flit: ", fshow(data_in.first));
         return DataFlit { data: data_in.first.data, src_x: fromInteger(x), src_y: fromInteger(y), x: data_in.first.x, y: data_in.first.y };
     endmethod
 
@@ -188,6 +189,7 @@ module mkOutputUnit#(Integer x, Integer y) (OutputUnitIfc);
 
     interface FIFOF put; 
         method Action enq(DataFlit data);
+            $display("Interconnect -> CU: Flit: ", fshow(data));
             data_out.enq(data.data);
             credit_fifo.enq(CreditFlit {
                 src_x: fromInteger(x),

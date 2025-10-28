@@ -12,6 +12,7 @@ import InterconnectTypes::*;
 import Connectable::*;
 import Interconnect::*;
 import StmtFSM::*;
+import DReg::*;
 
 typedef 4 NUM_COMPUTE_TYPES;
 typedef 4 MAX_NUM_PORTS;
@@ -37,7 +38,7 @@ endinterface
 module mkRoutingTranslator#(
     FIFOF#(StreamID) lookup_request,
     FIFOF#(Entry) lookup_response,
-    FIFOF#(StreamID) invalidate_target) (RoutingTranslator);
+    Reg#(Maybe#(StreamID)) invalidate_target) (RoutingTranslator);
 
     FIFOF#(ChannelMessage) in <- mkPipelineFIFOF;
 
@@ -71,9 +72,12 @@ module mkRoutingTranslator#(
         end 
 
         // Invalidate entries if necessary
-        if (invalidate_target.notEmpty) begin 
-            if (new_target matches tagged Tag_Entry .e &&& invalidate_target.first == e.sid) begin 
+        if (invalidate_target matches tagged Valid .tid) begin 
+            $display("Found an invalidate target: ", fshow(tid));
+            $display("Current target: ", fshow(new_target));
+            if (new_target matches tagged Tag_Entry .e &&& tid == e.sid) begin 
                 new_target = tagged Tag_Invalid;
+                $display("Invalidated target");
             end 
         end
 
@@ -94,7 +98,7 @@ endmodule
 module mkRoutingTranslatorTest (Empty);
     let request <- mkPipelineFIFOF();
     let response <- mkFIFOF();
-    let invalidate <- mkFIFOF();
+    let invalidate <- mkDReg(tagged Invalid);
 
     let trans <- mkRoutingTranslator(
         request, 
@@ -124,7 +128,7 @@ module mkRoutingTranslatorTest (Empty);
                 $display("Translator: ", fshow(x));
             endaction 
             action 
-                invalidate.enq(StreamID {id: 1, compute_type: ComputeType_MU});
+                invalidate <= tagged Valid StreamID {id: 1, compute_type: ComputeType_MU};
             endaction 
             repeat(500) noAction;
         endseq 

@@ -7,7 +7,6 @@ import ReconfigurableMU::*;
 import FIFO::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
-import InputAdapter::*;
 import Scheduler::*;
 import GetPut::*;
 import Interconnect::*;
@@ -19,7 +18,7 @@ import ReconfigurableCU::*;
 import StmtFSM::*;
 import ActivityTypes::*;
 import SerDesInstruction::*;
-
+import DReg::*;
 typedef 4 NUM_ENTRIES;
 
 // Map from (compute type, cx, cy) to global (x, y)
@@ -43,11 +42,10 @@ module mkReconfigurableFabric (Empty);
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), ReconfigurableTileUnit) tile_units = newVector;
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), Reg#(NodeState)) active <- replicateM(mkRegU);
 
-    FIFOF#(StreamID) unblock_token <- mkFIFOF;
-    FIFOF#(Tuple2#(XLoc, YLoc)) block_token <- mkFIFOF;
+    Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(StreamID)))) unblock_tokens <- replicateM(replicateM(replicateM(mkPipelineFIFOF1)));
     FIFOF#(StreamID) lookup_request <- mkPipelineFIFOF;
     FIFOF#(Entry) lookup_response <- mkFIFOF;
-    FIFOF#(StreamID) invalidate_target <- mkFIFOF;
+    Reg#(Maybe#(StreamID)) invalidate_target <- mkDReg(tagged Invalid);
 
     // Build all Reconfigurable Tile Units
     for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PCUS)); i = i + 1) begin 
@@ -67,7 +65,7 @@ module mkReconfigurableFabric (Empty);
                     preempt_request[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
                     frompreempt[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
                     topreempt[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
-                    unblock_token,
+                    unblock_tokens[i][j][k],
                     truncate(k),
                     "InputAdapter"
                 );
@@ -89,12 +87,12 @@ module mkReconfigurableFabric (Empty);
 
     // Build the scheduler
     Scheduler#(TMul#(NUM_PCUS, NUM_PCUS), NUM_ENTRIES) scheduler <- mkScheduler(
-        unblock_token,
-        block_token,
+        unblock_tokens[0][0][0],
         active,
         map(toReconfigure, tile_units),
         lookup_request,
-        lookup_response
+        lookup_response, 
+        invalidate_target
     );
 
     PreemptionTable_IFC#(
