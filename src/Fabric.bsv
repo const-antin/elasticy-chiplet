@@ -2,8 +2,9 @@ import Vector::*;
 import Routing::*;
 import Types::*;
 import Parameters::*;
-import ReconfigurableTileUnit::*;
+// import ReconfigurableTileUnit::*;
 import ReconfigurableMU::*;
+import Reconfigurable_COMPUTE_DIRECT::*;
 import FIFO::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
@@ -39,10 +40,10 @@ module mkReconfigurableFabric (Empty);
     Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(ChannelMessage)) topreempt <- replicateM(mkFIFOF);
     Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(ChannelMessage)))) outputs = newVector;
     Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, InputAdapter_IFC))) input_adapters = newVector;
-    Vector#(TMul#(NUM_PCUS, NUM_PCUS), ReconfigurableTileUnit) tile_units = newVector;
+    Vector#(TMul#(NUM_PCUS, NUM_PCUS), COMPUTE_DIRECT_IFC) tile_units = newVector;
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), Reg#(NodeState)) active <- replicateM(mkRegU);
 
-    Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(StreamID)))) unblock_tokens <- replicateM(replicateM(replicateM(mkPipelineFIFOF1)));
+    Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(StreamID)))) unblock_tokens <- replicateM(replicateM(replicateM(mkPipelineFIFOF)));
     FIFOF#(StreamID) lookup_request <- mkPipelineFIFOF;
     FIFOF#(Entry) lookup_response <- mkFIFOF;
     Reg#(Maybe#(StreamID)) invalidate_target <- mkDReg(tagged Invalid);
@@ -75,7 +76,7 @@ module mkReconfigurableFabric (Empty);
                 mkConnection(interconnects[k].get[i][j], toPut(f_in));
             end
 
-            tile_units[i * fromInteger(valueOf(NUM_PCUS)) + j] <- mkReconfigurableTileUnit(
+            tile_units[i * fromInteger(valueOf(NUM_PCUS)) + j] <- mkCOMPUTE_DIRECT(
                 input_adapters[i][j],
                 outputs[i][j],
                 active[i * fromInteger(valueOf(NUM_PCUS)) + j]
@@ -105,7 +106,7 @@ module mkReconfigurableFabric (Empty);
             map(toGet, preempt_request)
     );
 
-    InstructionDecoder#(ReconfigurableTileUnitConfig, NUM_ENTRIES) i_reader <- mkInstructionDecoder;
+    InstructionDecoder#(ReconfigurableCOMPUTE_DIRECT_Config, NUM_ENTRIES) i_reader <- mkInstructionDecoder;
 
     rule lookup_request_print if (lookup_request.notEmpty); 
         $display("Lookup request: ", fshow(lookup_request.first));

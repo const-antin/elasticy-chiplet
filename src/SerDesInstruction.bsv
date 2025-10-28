@@ -3,8 +3,10 @@ import StmtFSM::*;
 import RegFile::*;
 import Vector::*;
 import Types::*;
-import ReconfigurableTileUnit::*;
+// import ReconfigurableTileUnit::*;
+import Reconfigurable_COMPUTE_DIRECT::*;
 import ReconfigurableMU::*;
+import ReconfigurableCU::*;
 
 // Module to encode and write instructions to a hex file
 // Parametric over bit vector width to support arbitrary length
@@ -119,15 +121,15 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
 endmodule
 
 module mkTmpEncoder(Empty);
-    InstructionEncoder#(ReconfigurableTileUnitConfig) encoder <- mkInstructionEncoder;
+    InstructionEncoder#(ReconfigurableCOMPUTE_DIRECT_Config) encoder <- mkInstructionEncoder;
 
-    let instr_1 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 0, compute_type: ComputeType_CU});
-    instr_1.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
+    let instr_1 = createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID {id: 0, compute_type: ComputeType_CU});
+    instr_1.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
     instr_1.ready = True;
     instr_1.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
 
-    let instr_2 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 1, compute_type: ComputeType_CU});
-    instr_2.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    let instr_2 = createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID {id: 1, compute_type: ComputeType_CU});
+    instr_2.cu2 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
 
     mkAutoFSM( 
         seq
@@ -139,7 +141,7 @@ module mkTmpEncoder(Empty);
 endmodule
 
 module mkTmpDecoder(Empty);
-    InstructionDecoder#(ReconfigurableTileUnitConfig, 512) decoder <- mkInstructionDecoder;
+    InstructionDecoder#(ReconfigurableCOMPUTE_DIRECT_Config, 512) decoder <- mkInstructionDecoder;
     mkAutoFSM( 
         seq
             action
