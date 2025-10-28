@@ -142,7 +142,7 @@ def test_b64_static_coarse():
             mock_bf16=False,
             simulate_rust=simulate_mode,  # "full", "timing", "serialize", None
             check_gold=False,
-            save_graph=False,
+            save_graph=True,
         )
         # with open(
         #     f"/home/ginasohn/step_tl/dynamic_par/static_coarse_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.txt",

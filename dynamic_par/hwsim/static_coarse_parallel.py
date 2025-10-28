@@ -80,7 +80,7 @@ def build_static_coarse_par(
         for i in range(par_factor)
     ]
 
-    # output shape: [1, 16, 1] x par_factor (tile: [1,D])
+    # output shape: [1, 16, 1] x par_factor (tile: [D, 1])
     # (after flatten): [16, 1] x par_factor
     load_k = [
         Flatten(
@@ -93,6 +93,7 @@ def build_static_coarse_par(
                 tile_col=head_dim,
                 par_dispatch=par_dispatch,
                 mock_bf16=mock_bf16,
+                transposed=True,
             ),
             min_rank=1,
             max_rank=2,
@@ -100,7 +101,7 @@ def build_static_coarse_par(
         for i in range(par_factor)
     ]
 
-    # output shape: [1, 16, 1] x par_factor (tile: [1,D])
+    # output shape: [1, 16, 1] x par_factor (tile: [D,1])
     # (after flatten): [16, 1] x par_factor
     load_v = [
         Flatten(
@@ -113,6 +114,7 @@ def build_static_coarse_par(
                 tile_col=head_dim,
                 par_dispatch=par_dispatch,
                 mock_bf16=mock_bf16,
+                transposed=True,
             ),
             min_rank=1,
             max_rank=2,
@@ -465,260 +467,3 @@ def run_static_coarse_par(
             print("Output tensor:", simulated_output)
             print("Gold tensor:", gold)
     return (cycles, duration_ms, duration_s)
-
-
-def run_static_coarse_par_b80(
-    batch: int,
-    cache_row_offset_tiled: int,
-    tile_N: int,
-    metadata_fifo_depth: int,
-    cache_write_back_fifo_depth: int,
-    model_config,
-    k_cache: torch.Tensor,
-    v_cache: torch.Tensor,
-    output_underlying: torch.Tensor,
-    seq_len: torch.Tensor,
-    offset: torch.Tensor,
-    compute_bw: Dict[str, int],
-    mock_bf16: bool,
-    simulate_rust: Optional[str],
-    check_gold: bool,
-    save_graph: bool,
-    logging: Optional[str] = None,
-):
-    channel_dict = {}
-
-    par_factor = 64 // 16
-
-    # ----------- Create input ------------------
-    query = []
-    for i in range(par_factor):
-        if i == 0:
-            query.append(
-                torch.randn(32 * model_config.query_per_kvhead, model_config.head_dim)
-            )
-        else:
-            query.append(
-                torch.randn(16 * model_config.query_per_kvhead, model_config.head_dim)
-            )
-
-    key = []
-    for i in range(par_factor):
-        if i == 0:
-            key.append(torch.randn(32, model_config.head_dim))
-        else:
-            key.append(torch.randn(16, model_config.head_dim))
-
-    value = []
-    for i in range(par_factor):
-        if i == 0:
-            value.append(torch.randn(32, model_config.head_dim))
-        else:
-            value.append(torch.randn(16, model_config.head_dim))
-
-    idx_list = []
-    for i in range(par_factor):
-        if i == 0:
-            first = torch.arange(i * 16, (i + 1) * 16)
-            last = torch.arange(par_factor * 16, (par_factor + 1) * 16)
-            idx_list.append(torch.cat([first, last]))
-        else:
-            idx_list.append(torch.arange(i * 16, (i + 1) * 16))
-
-    seq_len_list = []
-    for i in range(par_factor):
-        if i == 0:
-            first = seq_len[i * 16 : (i + 1) * 16]
-            last = seq_len[par_factor * 16 : (par_factor + 1) * 16]
-            seq_len_list.append(torch.cat([first, last]))
-        else:
-            seq_len_list.append(seq_len[i * 16 : (i + 1) * 16])
-
-    offset_list = []
-    for i in range(par_factor):
-        if i == 0:
-            first = offset[i * 16 : (i + 1) * 16]
-            last = offset[par_factor * 16 : (par_factor + 1) * 16]
-            offset_list.append(torch.cat([first, last]))
-        else:
-            offset_list.append(offset[i * 16 : (i + 1) * 16])
-
-    # Build graph
-    step_graph = MultiDiGraph()
-    output_list = build_static_coarse_par(
-        step_graph=step_graph,
-        model_config=model_config,
-        query=query,
-        key=key,
-        value=value,
-        k_cache=k_cache,
-        v_cache=v_cache,
-        output_underlying=output_underlying,
-        idx=idx_list,
-        seq_len=seq_len_list,  # [16] x par_factor
-        offset=offset_list,  # [16] x par_factor
-        par_factor=par_factor,
-        metadata_fifo_depth=metadata_fifo_depth,
-        cache_write_back_fifo_depth=cache_write_back_fifo_depth,
-        cache_row_offset_tiled=cache_row_offset_tiled,
-        tile_N=tile_N,
-        compute_bw=compute_bw,
-        mock_bf16=mock_bf16,
-        par_dispatch=1,
-        channel_dict=channel_dict,
-    )
-
-    step_graph = infer_broadcast(step_graph)
-
-    if save_graph:
-        OUTPUT_FILENAME = "static_coarse_par"
-        save_graph_format(step_graph, OUTPUT_FILENAME, ["svg"])
-
-    # Run simulation
-    cycles = 0
-    duration_ms = 0
-    duration_s = 0
-
-    if simulate_rust in ["full", "timing"]:
-        hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
-        sim_config = SimConfig(
-            channel_depth=1,
-            functional_sim=simulate_rust == "full",
-            mock_bf16=mock_bf16,
-            config_dict=channel_dict,
-        )
-        if logging is None:
-            cycles, duration_ms, duration_s = simulate(
-                step_graph,
-                False,  # logging
-                hbm_config,
-                sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
-            )
-        else:
-            assert isinstance(logging, str), "Logging must be a string path"
-            cycles, duration_ms, duration_s = simulate(
-                step_graph,
-                True,  # logging
-                hbm_config,
-                sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
-                logging,
-            )
-    elif simulate_rust == "serialize":
-        serialize(step_graph, "/home/ginasohn/step_tl/graph.pb", False)
-
-    # Gold check
-    if check_gold:
-        # Q: [B * query_per_kvhead, head_dim] -> [B, query_per_kvhead, head_dim]
-
-        # Create K cache:
-        # - [B, head_dim] -> [B, 1, head_dim]
-        # - [B * maxN, head_dim]
-
-        simulated_output = torch.zeros(
-            (batch * model_config.query_per_kvhead, model_config.head_dim),
-            dtype=torch.float32,
-        )
-        for output in output_list:
-            simulated_output += reconstruct_numpy(output.store_file_name)
-
-        print(simulated_output.shape)
-
-    return cycles
-
-
-def test_static_coarse_par():
-    # ====== Model config ======
-    model_config = Qwen30B()
-
-    # ====== Channel config ======
-    metadata_fifo_depth = 16
-    cache_write_back_fifo_depth = 4
-
-    # ====== Compute bandwidth config ======
-    compute_bw = {
-        "qkt": 2048,
-        "exp": 2048,
-        "multv": 2048,
-        "tile_wise_rowsum": 2048,
-        "intra_tile_rowsum": 2048,
-        "softmax_div": 2048,
-    }
-
-    # ====== Cache config ======
-    maxN = 4160
-    tile_N = 32
-    cache_row_offset_tiled = maxN // tile_N
-
-    # ====== Input config ======
-    batch = 16
-
-    # ====== Data Creation ======
-    k_cache = torch.zeros(batch, maxN, model_config.head_dim)
-    v_cache = torch.zeros(batch, maxN, model_config.head_dim)
-
-    random.seed(42)
-    # num_token_list = [random.randint(8, 30) for _ in range(batch)]
-    # var = "h"
-    # low = 77
-    # high = 92
-
-    # var = "h"
-    # low = 13
-    # high = 76
-
-    var = "m"
-    low = 179
-    high = 194
-
-    # var = "m"
-    # low = 115
-    # high = 178
-
-    assert batch == high - low + 1, "Batch must be equal to high - low + 1"
-
-    trace_file = f"dynamic_par/azure_trace/conv_{var}_{low:03d}_{high:03d}.npy"
-    raw_np_arr = np.load(trace_file)
-    np_arr_int = raw_np_arr.astype(np.int64)
-    num_token_list = np_arr_int.tolist()
-    print(f"num_token_list: {num_token_list}")
-
-    seq_len_tiled = torch.tensor(
-        [(x + 1 + tile_N - 1) // tile_N for x in num_token_list]
-    )
-
-    offset = torch.tensor([x % tile_N for x in num_token_list])
-
-    # ====== Initialize KV cache ======
-    # k_cache: [batch, maxN, head_dim]
-    # v_cache: [batch, maxN, head_dim]
-    for i in range(batch):
-        k_cache[i, : num_token_list[i]] = torch.randn(
-            num_token_list[i], model_config.head_dim
-        )
-        v_cache[i, : num_token_list[i]] = torch.randn(
-            num_token_list[i], model_config.head_dim
-        )
-
-    run_static_coarse_par(
-        batch=batch,
-        cache_row_offset_tiled=cache_row_offset_tiled,
-        tile_N=tile_N,
-        metadata_fifo_depth=metadata_fifo_depth,
-        cache_write_back_fifo_depth=cache_write_back_fifo_depth,
-        model_config=model_config,
-        k_cache=k_cache.reshape(batch * maxN, model_config.head_dim),
-        v_cache=v_cache.reshape(batch * maxN, model_config.head_dim),
-        output_underlying=torch.zeros(
-            (batch * model_config.query_per_kvhead, model_config.head_dim),
-            dtype=torch.float32,
-        ),  # [B * query_per_kvhead, D]
-        seq_len=seq_len_tiled,
-        offset=offset,
-        compute_bw=compute_bw,
-        mock_bf16=True,
-        simulate_rust="full",  # "full", "timing", "serialize", None
-        check_gold=False,
-        save_graph=True,
-    )

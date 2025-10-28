@@ -435,6 +435,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             linear_off_chip_load_pb.tile_col = op.tile_col
             linear_off_chip_load_pb.n_byte = op.n_byte
             linear_off_chip_load_pb.par_dispatch = op.par_dispatch
+            linear_off_chip_load_pb.transposed = op.transposed
 
             linear_off_chip_load_pb.dtype.CopyFrom(
                 to_pb_datatype(op.stream.stream_dtype)
@@ -501,6 +502,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             randomoffchipload_pb.n_byte = op.n_byte
             randomoffchipload_pb.base_addr_byte = op.base_addr_byte
             randomoffchipload_pb.par_dispatch = op.par_dispatch
+            randomoffchipload_pb.transposed = op.transposed
 
             randomoffchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 

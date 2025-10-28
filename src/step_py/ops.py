@@ -153,6 +153,7 @@ class RandomOffChipLoad(StepOps):
     base_addr_byte: int
     par_dispatch: int
     _stream: Stream
+    transposed: bool
 
     def __init__(
         self,
@@ -164,6 +165,7 @@ class RandomOffChipLoad(StepOps):
         base_addr_byte: int,
         par_dispatch: int,
         mock_bf16: bool = False,
+        transposed: bool = False,
     ):
         super().__init__()
 
@@ -180,6 +182,7 @@ class RandomOffChipLoad(StepOps):
         self.tile_col = tile_col
         self.base_addr_byte = base_addr_byte
         self.par_dispatch = par_dispatch
+        self.transposed = transposed
 
         if underlying.dtype == torch.float32:
             if mock_bf16:
@@ -189,7 +192,7 @@ class RandomOffChipLoad(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float32(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=get_stream(raddr).shape
@@ -199,7 +202,7 @@ class RandomOffChipLoad(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float16(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=get_stream(raddr).shape
@@ -516,6 +519,7 @@ class LinearOffChipLoad(StepOps):
     par_dispatch: int
     _stream: Stream
     save_npy: bool
+    transposed: bool
 
     def __init__(
         self,
@@ -527,6 +531,7 @@ class LinearOffChipLoad(StepOps):
         par_dispatch: int,
         mock_bf16: bool = False,
         save_npy: bool = False,
+        transposed: bool = False,
     ):
         super().__init__()
 
@@ -544,6 +549,7 @@ class LinearOffChipLoad(StepOps):
         self.tile_col = tile_col
         self.par_dispatch = par_dispatch
         self.save_npy = save_npy
+        self.transposed = transposed
 
         if underlying.dtype == torch.float32:
             if mock_bf16:
@@ -553,7 +559,7 @@ class LinearOffChipLoad(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float32(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=(1,) + self.out_shape_tiled
@@ -563,7 +569,7 @@ class LinearOffChipLoad(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float16(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=(1,) + self.out_shape_tiled
@@ -573,7 +579,7 @@ class LinearOffChipLoad(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Uint64(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=(1,) + self.out_shape_tiled
