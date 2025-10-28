@@ -80,7 +80,7 @@ typedef struct {
 } AddressWriterState deriving (Bits, FShow);
 
 // ---------- SelectGen cfg/state ----------
-typedef struct { Int#(32) input_idx; Int#(32) output_idx; UInt#(32) rank; PortID target_pid; } SelectGenConfig deriving (Bits, FShow);
+typedef struct { Int#(32) input_idx; Int#(32) output_idx; UInt#(32) rank; } SelectGenConfig deriving (Bits, FShow);
 typedef struct { UInt#(32) debug_counter; } SelectGenState deriving (Bits, FShow);
 
 // ---------- Top-level config/state unions ----------
@@ -174,15 +174,13 @@ function Vector#(MAX_RANK, UInt#(32)) bump_idx(
   return o;
 endfunction
 
-// --- open the file once (hardcode path for now)
-(* fire_when_enabled *)
+// --- open the file once (hardcode path for now
 rule init (!opened && allocated);
     io.open("");
     opened <= True;
 endrule
 
-// --- read shape once
-(* fire_when_enabled *)
+// --- read shape onc
 rule readShape (opened && !shapeReady);
     let m <- io.readShape();
     if (m matches tagged Valid .sh) begin
@@ -200,8 +198,6 @@ rule readShape (opened && !shapeReady);
         $display("AR_LINEAR: Shape read rk=%0d d0=%0d d1=%0d ..., logical_left=%0d", rk, shp[0], shp[1], logical_left);
     end
 endrule
-
-(* fire_when_enabled *)
 rule run (opened && allocated && shapeReady && !doneReading);
     Bool activity = False;
 
@@ -336,14 +332,12 @@ module mkAR_Dynamic#(
   endfunction
 
   // ---- open file once ---
-  (* fire_when_enabled *)
   rule init (!opened && allocated);
     io.open("");
     opened <= True;
   endrule
 
   // ---- read shape once ----
-  (* fire_when_enabled *)
   rule readShape (opened && !shapeReady);
     let m <- io.readShape();
     if (m matches tagged Valid .sh) begin
@@ -363,7 +357,6 @@ module mkAR_Dynamic#(
   endrule
 
   // ---- pulse-gated run: only fire when an input token is present ----
-  (* fire_when_enabled *)
   rule run (opened && allocated && shapeReady && !doneReading);
     Bool activity = False;
     $display("AR_DYNAMIC: Pulse received");
@@ -507,14 +500,12 @@ module mkAR_Random#(
   endfunction
 
   // ---- open file once ----
-  (* fire_when_enabled *)
   rule init (!opened && allocated);
     io.open("");
     opened <= True;
   endrule
 
   // ---- read shape once ----
-  (* fire_when_enabled *)
   rule readShape (opened && !shapeReady);
     let m <- io.readShape();
     if (m matches tagged Valid .sh) begin
@@ -533,7 +524,6 @@ module mkAR_Random#(
   endrule
 
   // ---- one address request -> one tile at base_addr + addr ----
-  (* fire_when_enabled *)
   rule run (opened && allocated && shapeReady);
     Bool activity = False;
 
@@ -630,7 +620,6 @@ module mkAW_Linear#(
 
   Reg#(Bool) inited <- mkReg(False);
 
-  (* fire_when_enabled *)
   rule init (allocated && !inited);
     $display("Init called");
       enc.init_shape(shape_file);
@@ -639,7 +628,6 @@ module mkAW_Linear#(
   endrule
 
   // pad zeros up to base_addr
-  (* fire_when_enabled *)
   rule padZeros (inited && allocated && (pad_left > 0));
     $display("Pad zeros called");
     enc.writeTile(tile_file, 0);
@@ -649,7 +637,6 @@ module mkAW_Linear#(
   endrule
 
   // consume one input tile -> write
-  (* fire_when_enabled *)
   rule run (inited && allocated && (pad_left == 0));
     $display("Run called");
     Bool activity = False;
@@ -868,7 +855,6 @@ module mkAW_Dynamic#(
   endfunction
 
   // --- init IO files once
-  (* fire_when_enabled *)
   rule init (allocated && !inited);
     enc.init_shape(shape_file);
     enc.init_tiles(tile_file);
@@ -876,7 +862,6 @@ module mkAW_Dynamic#(
   endrule
 
   // --- global pad up to base_addr first
-  (* fire_when_enabled *)
   rule padZeros (inited && allocated && pad_left > 0);
     enc.writeTile(tile_file, 0);
     pad_left   <= pad_left - 1;
@@ -886,7 +871,6 @@ module mkAW_Dynamic#(
   endrule
 
   // --- pulse-gated run: need both pulse and a data tile; handles sub-tiles
-  (* fire_when_enabled *)
   rule run (inited && allocated && (pad_left == 0)
             && ins[pulse_in_idx].notEmpty && ins[data_in_idx].notEmpty);
     Bool activity = False;
@@ -1079,7 +1063,6 @@ module mkAW_Random#(
   endfunction
 
   // --- init IO files once
-  (* fire_when_enabled *)
   rule init (allocated && !inited);
     enc.init_shape(shape_file);
     enc.init_tiles(tile_file);
@@ -1087,7 +1070,6 @@ module mkAW_Random#(
   endrule
 
   // --- base padding
-  (* fire_when_enabled *)
   rule padZeros (inited && allocated && pad_left > 0);
     enc.writeTile(tile_file, 0);
     pad_left    <= pad_left - 1;
@@ -1097,7 +1079,6 @@ module mkAW_Random#(
   endrule
 
   // --- one address request + one data tile -> write one sub-tile at base + addr
-  (* fire_when_enabled *)
   rule run (inited && allocated && (pad_left == 0)
             && ins[addr_in_idx].notEmpty && ins[data_in_idx].notEmpty);
     Bool activity = False;
@@ -1202,7 +1183,6 @@ module mkSelectGen#(
   Reg#(Bool)       allocated   <- mkReg(False);
   Reg#(PortID)     output_idx  <- mkReg(0);
   Reg#(UInt#(32))  cfg_rank    <- mkReg(0);
-  Reg#(PortID)     target_pid  <- mkReg(0);
 
   // simple lifecycle
   Reg#(Bool) opened  <- mkReg(False);
@@ -1217,14 +1197,12 @@ module mkSelectGen#(
   SelectGenReader r <- mkSelectGenReader(select_file);
 
   // open once when allocated
-  (* fire_when_enabled *)
   rule doOpen (!opened && allocated);
     r.open("");
     opened <= True;
   endrule
 
   // read once, emit once
-  (* fire_when_enabled *)
   rule run (opened && allocated && !emitted);
     Bool activity = False;
 
@@ -1256,7 +1234,6 @@ module mkSelectGen#(
       allocated  <= True;
       output_idx <= unpack(pack(truncate(cfg.output_idx)));
       cfg_rank   <= cfg.rank;
-      target_pid <= cfg.target_pid;          // not used in this simple version
 
       opened  <= False;                      // force re-open
       emitted <= False;                      // emit again on re-allocate
@@ -1899,12 +1876,11 @@ module mkSelectGenTest(Empty);
   endfunction
 
   // Helper: build config
-  function SelectGenConfig mkSGCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) tgt_pid);
+  function SelectGenConfig mkSGCfg(UInt#(32) out_idx, UInt#(32) rankVal);
     return SelectGenConfig{
       input_idx: 0,                          // unused
       output_idx: unpack(pack(truncate(out_idx))), 
-      rank:       rankVal,
-      target_pid: truncate(tgt_pid)          // unused in simple version
+      rank:       rankVal
     };
   endfunction
 
@@ -1920,7 +1896,7 @@ module mkSelectGenTest(Empty);
 
       // 2) Configure SelectGen to emit one tile to outs[0] with rank=2
       action
-        let _ <- sg.allocate(tuple2(tagged Valid mkSGCfg(0, 2, 0), tagged Invalid));
+        let _ <- sg.allocate(tuple2(tagged Valid mkSGCfg(2, 0), tagged Invalid));
       endaction
 
       // 3) Drain exactly one output message
@@ -1999,7 +1975,7 @@ module mkIOUnitSmokeTest(Empty);
 
   function SelectGenConfig mkCfgSG(UInt#(32) out_idx, UInt#(32) rankVal);
     return SelectGenConfig{
-      input_idx: 0, output_idx: unpack(pack(truncate(out_idx))), rank: rankVal, target_pid: 0
+      input_idx: 0, output_idx: unpack(pack(truncate(out_idx))), rank: rankVal
     };
   endfunction
 
