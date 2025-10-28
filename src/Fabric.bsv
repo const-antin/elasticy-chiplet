@@ -6,6 +6,7 @@ import ReconfigurableTileUnit::*;
 import ReconfigurableMU::*;
 import FIFO::*;
 import FIFOF::*;
+import SpecialFIFOs::*;
 import InputAdapter::*;
 import Scheduler::*;
 import GetPut::*;
@@ -44,7 +45,7 @@ module mkReconfigurableFabric (Empty);
 
     FIFOF#(StreamID) unblock_token <- mkFIFOF;
     FIFOF#(Tuple2#(XLoc, YLoc)) block_token <- mkFIFOF;
-    FIFOF#(StreamID) lookup_request <- mkFIFOF;
+    FIFOF#(StreamID) lookup_request <- mkPipelineFIFOF;
     FIFOF#(Entry) lookup_response <- mkFIFOF;
     FIFOF#(StreamID) invalidate_target <- mkFIFOF;
 
@@ -107,6 +108,10 @@ module mkReconfigurableFabric (Empty);
     );
 
     InstructionDecoder#(ReconfigurableTileUnitConfig, NUM_ENTRIES) i_reader <- mkInstructionDecoder;
+
+    rule lookup_request_print if (lookup_request.notEmpty); 
+        $display("Lookup request: ", fshow(lookup_request.first));
+    endrule 
 
     mkAutoFSM(
         seq

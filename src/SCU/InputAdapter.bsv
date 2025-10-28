@@ -97,7 +97,7 @@ module mkInputAdapter#(
     endinterface
 
     method ActionValue#(MessageCtr) configure(StreamID sid_, MessageCtr ctr_);
-        $display("Configured input to sid %d and ctr: %d, currently at %d", sid_, ctr_, ctr[0]);
+        $display("Configured input to sid %d and ctr: %d, currently at %d", sid_.id, ctr_, ctr[0]);
         sid[0] <= sid_;
         ctr[0] <= ctr_;
         preempt_request.enq(GlobalPortID {sid: sid_, pid: pid});

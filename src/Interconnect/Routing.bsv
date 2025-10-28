@@ -46,7 +46,7 @@ module mkRoutingTranslator#(
     rule run;
         InternalTableState new_target = store_target;
         
-        if (in.notEmpty &&& lookup_request.notFull()) begin 
+        if (in.notEmpty &&& lookup_request.notFull) begin 
             // Entry old / outdated? Enqueue request 
             let r_sid = in.first.id.sid;
             if (new_target matches tagged Tag_Entry .e &&& e.sid != r_sid) begin 
@@ -64,13 +64,10 @@ module mkRoutingTranslator#(
             end 
         end 
 
-        // Got new response? Take it 
-        if (lookup_response.notEmpty) begin 
-            $display("Seeing the response");
-        end 
         if (new_target matches tagged Tag_Requested .req &&& lookup_response.notEmpty &&& lookup_response.first.sid == req) begin 
             $display("Processed response");
             new_target = tagged Tag_Entry lookup_response.first;
+            lookup_response.deq;
         end 
 
         // Invalidate entries if necessary

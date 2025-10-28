@@ -96,6 +96,7 @@ module mkScheduler#(
             ready.enq(tuple2(x, False));
         end 
         else if (request_from_ic.notEmpty) begin 
+            $display("Got new address request from interconnect: ", fshow(request_from_ic.first));
             let sid = request_from_ic.first;
             if (!blocked.sub(truncate(sid.id)) &&& ready.notFull) begin 
                 $display("We moved the node %d into ready because there is a request and its not blocked", sid.id);

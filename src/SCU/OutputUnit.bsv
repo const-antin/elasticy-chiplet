@@ -19,14 +19,9 @@ module mkOutputUnit#(
 
     interface FIFOF put;
         method Action enq(ChannelMessage msg);
-            if (msg.id.sid != o_id) begin 
-                $display("ERROR: Old id does not match expected value");
-                $finish(-1);
-            end 
-
+            msg.id.sid = o_id;
             msg.ctr = ctr;
             ctr <= ctr + 1;
-            // msg.id = n_id;
             case (n_id) matches
                 tagged Valid .ng: msg.id = ng;
                 tagged Invalid:      msg.id = msg.id;
@@ -39,13 +34,13 @@ module mkOutputUnit#(
         endmethod
 
         method ChannelMessage first();
-            let x = $display("Not implemented");
+            let x = $display("ChannelMessage: first not implemented");
             let y = $finish(-1);
             return ?;
         endmethod
         
         method Action deq();
-            let x = $display("Not implemented");
+            let x = $display("ChannelMessage: deq not implemented");
             let y = $finish(-1);
         endmethod
     endinterface
