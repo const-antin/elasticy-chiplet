@@ -32,11 +32,10 @@ module mkInputAdapter#(
     PortID pid,
     String name
 ) (InputAdapter_IFC);
-    let sid_zero = InstructionIdx { id: 0, compute_type: ComputeType_IO };
-    Reg#(StreamID) sid[2] <- mkCReg(2, sid_zero);
-    Reg#(MessageCtr) ctr[2] <- mkCReg(2, 0);
-    Wire#(Bool) w <- mkDWire(True);
-    PulseWire unblocked <- mkPulseWire;
+    Reg#(Maybe#(StreamID)) sid <- mkReg(tagged Invalid);
+    Reg#(MessageCtr) ctr <- mkReg(0);
+    PulseWire configuring <- mkPulseWire;
+    PulseWire bypassing <- mkPulseWire;
 
     function Bool is_unblock(ChannelMessage msg);
         return case (msg.body) matches
@@ -45,81 +44,78 @@ module mkInputAdapter#(
         endcase;
     endfunction
 
-    let can_deq = (frompreempt.notEmpty &&& frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1] &&& !is_unblock(frompreempt.first)) || 
-                (frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1] &&& !is_unblock(frominterconnect.first));
+    let can_deq = (
+        frompreempt.notEmpty &&& frompreempt.first.ctr == ctr &&& isValid(sid) &&& frompreempt.first.id.sid == sid.Valid &&& !is_unblock(frompreempt.first)
+        ) || (
+        frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr &&& isValid(sid) &&& frominterconnect.first.id.sid == sid.Valid &&& !is_unblock(frominterconnect.first));
 
-    rule loop if (w &&& !unblocked);
-        if (frompreempt.notEmpty) begin 
-            if (frompreempt.first.id.sid != sid[1] &&& topreempt.notFull) begin 
-                $display("Looping back from preempt");
-                frompreempt.deq;
-                topreempt.enq(frompreempt.first);
-            end else if (frompreempt.first.id.sid == sid[1] &&& frompreempt.first.body matches tagged Tag_Unblock .u) begin 
-                $display("Unblocking from preempt");
-                frompreempt.deq;
-                unblock_token_out.enq(u);
-            end 
-        end else if (frominterconnect.notEmpty) begin
-            if (frominterconnect.first.id.sid != sid[1] &&& topreempt.notFull) begin 
-                $display("Looping back from interconnect into preempt");
-                frominterconnect.deq;
-                topreempt.enq(frominterconnect.first);
-            end 
-        end
+    (* descending_urgency = "loop_preempt_to_preempt, loop_unblock_preempt, loop_interconnect_to_preempt, loop_unblock_interconnect" *)
+    rule loop_preempt_to_preempt if (!configuring &&& frompreempt.notEmpty &&& isValid(sid) &&& frompreempt.first.id.sid != sid.Valid &&& topreempt.notFull);
+        $display("Looping back from preempt");
+        frompreempt.deq;
+        topreempt.enq(frompreempt.first);
+        bypassing.send(); 
     endrule
 
-    rule unblock_ok;
-        if (frominterconnect.first.body matches tagged Tag_Unblock .u) begin 
-            $display("Unblock ok");
-            // frominterconnect.deq;
-            unblock_token_out.enq(u);
-            unblocked.send(); 
-        end
-    endrule 
+    rule loop_unblock_preempt if (!configuring &&& frompreempt.notEmpty &&& unblock_token_out.notFull &&& isValid(sid) &&& frompreempt.first.id.sid == sid.Valid &&& frompreempt.first.body matches tagged Tag_Unblock .u);
+        $display("Unblocking from preempt");
+        frompreempt.deq;
+        unblock_token_out.enq(u);
+        bypassing.send(); 
+    endrule
 
-    (* fire_when_enabled *)
-    rule deq if (unblocked);
+    rule loop_interconnect_to_preempt if (!configuring &&& frominterconnect.notEmpty &&& isValid(sid) &&& frominterconnect.first.id.sid != sid.Valid &&& topreempt.notFull);
+        $display("Looping back from interconnect into preempt");
         frominterconnect.deq;
-    endrule 
+        topreempt.enq(frominterconnect.first);
+        bypassing.send(); 
+    endrule
+
+    rule loop_unblock_interconnect if (!configuring &&& frominterconnect.notEmpty &&& unblock_token_out.notFull &&& frominterconnect.first.body matches tagged Tag_Unblock .u);
+        $display("Unblocking from interconnect");
+        frominterconnect.deq;
+        unblock_token_out.enq(u);
+        bypassing.send(); 
+    endrule
 
     interface FIFOF fifof;
-        method Action deq if (can_deq &&& !unblocked);
-            w <= False;
+        method Action deq if (can_deq &&& !configuring &&& !bypassing);
             ChannelMessage x = unpack(0); 
             if (frompreempt.notEmpty) begin 
-                if (frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]) begin
+                if (frompreempt.first.ctr == ctr &&& isValid(sid) &&& frompreempt.first.id.sid == sid.Valid) begin
                     frompreempt.deq;
                 end 
-            end else if (frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]) begin 
+            end else if (frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr &&& isValid(sid) &&& frominterconnect.first.id.sid == sid.Valid) begin 
                 frominterconnect.deq;
             end
-            ctr[1] <= ctr[1] + 1;
+            ctr <= ctr + 1;
         endmethod
 
-        method ChannelMessage first if (can_deq &&& !unblocked);
+        method ChannelMessage first if (can_deq &&& !configuring &&& !bypassing);
             ChannelMessage x = unpack(0); 
             if (frompreempt.notEmpty) begin 
-                if (frompreempt.first.ctr == ctr[1] &&& frompreempt.first.id.sid == sid[1]) begin
+                if (frompreempt.first.ctr == ctr &&& isValid(sid) &&& frompreempt.first.id.sid == sid.Valid) begin
                     x = frompreempt.first;
                 end 
-            end else if (frominterconnect.first.ctr == ctr[1] &&& frominterconnect.first.id.sid == sid[1]) begin 
+            end else if (frominterconnect.first.ctr == ctr &&& isValid(sid) &&& frominterconnect.first.id.sid == sid.Valid) begin 
                 x = frominterconnect.first;
             end
             return x;  
         endmethod
 
         method Bool notEmpty;
-            return can_deq;
+            return can_deq &&& !configuring &&& !bypassing;
         endmethod 
 
     endinterface
 
     method ActionValue#(MessageCtr) configure(StreamID sid_, MessageCtr ctr_);
-        $display("Configured input to sid %d and ctr: %d, currently at %d", sid_.id, ctr_, ctr[0]);
-        sid[0] <= sid_;
-        ctr[0] <= ctr_;
+        $display("Configured input to sid %d and ctr: %d, currently at %d", sid_.id, ctr_, ctr);
+        sid <= tagged Valid sid_;
+        ctr <= ctr;
         preempt_request.enq(GlobalPortID {sid: sid_, pid: pid});
-        return ctr[0];
+        configuring.send();
+        return ctr;
     endmethod
 endmodule
 
