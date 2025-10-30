@@ -30,12 +30,14 @@ from step_py.utility_ops import SelectGen
 from utils.draw_graph import save_graph_format
 from utils.gold_checking import check_gold_tensor
 from utils.moe import topk_to_multihot
+from sim.hwsim_ser import HWSimConfig
+from sim.hwsim_ser import serialize as hwsim_serialize
 
 
 def test_gemm_tile():
     mock_bf16 = False
 
-    M, K, N = 64, 128, 256
+    M, K, N = 64, 128, 96
 
     input_tensor = torch.randn(M, K)
     liner = torch.nn.Linear(K, N, bias=False)
@@ -127,10 +129,19 @@ def test_gemm_tile():
 
     functional_sim = False
 
-    serialize(
+    # serialize(
+    #     step_graph,
+    #     f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_gemm_{'full' if functional_sim else 'timing'}.pb",
+    #     functional_sim,
+    # )
+    hwsim_serialize(
         step_graph,
-        f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_gemm_{'full' if functional_sim else 'timing'}.pb",
+        f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_gemm_hwsim_{'full' if functional_sim else 'timing'}_1030.pb",
         functional_sim,
+        hwsim_config=HWSimConfig(
+            hw_tile_size=16,
+            hex_file_dim_max=8,
+        ),
     )
 
     # cycles, duration_ms, duration_s = simulate(
@@ -196,7 +207,7 @@ def test_partition():
 
     # output stream shape: [1, B, 1] (tile: [1, HID])
     load_input = LinearOffChipLoad(
-        underlying=input_tensor,
+        underlying=input_tensor,  # [B, HID]
         stride=(1, 1),
         out_shape_tiled=(B, 1),
         tile_row=1,
@@ -204,6 +215,9 @@ def test_partition():
         par_dispatch=4,
         mock_bf16=mock_bf16,
     )
+
+    # logical tiling: [32,512] -> [32,1] (tile: [1,512])
+    # physical tiling: [1,512] -> [1,32] (tile: [16,16])
 
     # input data stream shape: [1, B, 1] (tile: tile[1, HID])
     # input select stream shape: [1, B] (tile: multihot)
