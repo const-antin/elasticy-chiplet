@@ -386,6 +386,8 @@ module mkBinaryMap#(
             let tile2 = data2.Tag_Tile;
             let out <- compute_binary(tile1, tile2, opc);
             output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current_1)), id: input_fifo1.first.id});
+            input_fifo1.deq;
+            input_fifo2.deq;
             activity = True;
         end else if (input_fifo1.notEmpty &&& input_fifo2.notEmpty &&& output_fifo.notFull &&& input_fifo1.first.body matches tagged Tag_EndToken &&& input_fifo2.first.body matches tagged Tag_EndToken) begin 
             input_fifo1.deq;
