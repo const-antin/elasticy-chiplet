@@ -1220,11 +1220,17 @@ module mkPrinter#(
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
 
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule ccplus; 
+        cc <= cc + 1;
+    endrule     
+
     rule print if (allocated);
         Bool activity = False;
         if (input_fifo.notEmpty) begin
             input_fifo.deq;
-            $display("Printer received: ", fshow(input_fifo.first));
+            $display("[CC: %d] Printer received message: ", cc, fshow(input_fifo.first));
             activity = True;
         end
 

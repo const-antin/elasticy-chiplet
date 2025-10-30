@@ -119,7 +119,7 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
     endmethod
 endmodule
 
-module mkTmpEncoder(Empty);
+module mkUnaryMapEncoder(Empty);
     InstructionEncoder#(ReconfigurableTileUnitConfig) encoder <- mkInstructionEncoder;
 
     let instr_1 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 0, compute_type: ComputeType_CU});
