@@ -66,7 +66,7 @@ impl<'a> Downtiler<'a> {
                     );
 
                     let fold_dim = (*val + self.hardware_tile_size - 1) / self.hardware_tile_size;
-                    (SymTileDim::Static(fold_dim), *val / fold_dim)
+                    (SymTileDim::Static(fold_dim), self.hardware_tile_size)
                 }
                 SymTileDim::Dynamic(atom) => {
                     // If the tile is a dynamic size, we require the dynamic size will
@@ -856,8 +856,23 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_select_gen(&mut self, node: &nodes::SelectGen) -> Box<dyn std::any::Any> {
-        // I don't think anything is required here.
-        return Box::new(vec![Box::new(node.clone()) as Box<dyn Node>]);
+        let mut my_select_gen = node.clone();
+        my_select_gen.tile_size = Some(Downtiler::crop_shape(
+            &self.scale_shape(&node.get_tile_size().unwrap()),
+        ));
+        // [1,1] => [1,1,PR,PC]
+
+        return Box::new(vec![Box::new(my_select_gen) as Box<dyn Node>]);
+    }
+
+    fn visit_meta_data_gen(&mut self, node: &nodes::MetaDataGen) -> Box<dyn std::any::Any> {
+        let mut my_meta_data_gen = node.clone();
+        my_meta_data_gen.tile_size = Some(Downtiler::crop_shape(
+            &self.scale_shape(&node.get_tile_size().unwrap()),
+        ));
+        // [1,1] => [1,1,PR,PC]
+
+        return Box::new(vec![Box::new(my_meta_data_gen) as Box<dyn Node>]);
     }
 
     fn visit_repeat_static(&mut self, node: &nodes::RepeatStatic) -> Box<dyn std::any::Any> {

@@ -1,7 +1,8 @@
 use crate::hwsim::graph::nodes::{
     next_id, Accum, AddressReader, AddressReaderRef, AddressWriter, Broadcast, ExpandRef,
-    FlatmapCounter, Flatten, Map, Partition, Promote, PromoteOuter, RandomAddressReader,
-    RandomAddressWriter, Reassemble, RepeatStatic, Reshape, RetileStreamify, SelectGen,
+    FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter,
+    RandomAddressReader, RandomAddressWriter, Reassemble, RepeatStatic, Reshape, RetileStreamify,
+    SelectGen,
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, ProgramGraph,
@@ -1085,6 +1086,19 @@ pub fn parse_to_nodes_graph(
                     output_channel,
                     operation.id as usize,
                     to_symbolic(&select_gen.dtype),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::MetadataGen(metadata_gen)) => {
+                // MetadataGen doesn't have input_id, skip for now
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a MetadataGen node
+                nodes.push(Box::new(MetaDataGen::new_with_tile_size(
+                    ChannelID::new(),
+                    output_channel,
+                    operation.id as usize,
+                    to_symbolic(&metadata_gen.dtype),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoadRef(load_ref)) => {
