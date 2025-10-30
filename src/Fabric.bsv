@@ -20,7 +20,9 @@ import StmtFSM::*;
 import ActivityTypes::*;
 import SerDesInstruction::*;
 import DReg::*;
-typedef 4 NUM_ENTRIES;
+import FIFONto1::*;
+
+typedef 10 NUM_ENTRIES;
 
 // Map from (compute type, cx, cy) to global (x, y)
 function Tuple2#(XLoc, YLoc) compute_type_to_coord(ComputeType t, XLoc x, YLoc y);
@@ -36,16 +38,17 @@ endfunction
 module mkReconfigurableFabric (Empty);
     Vector#(NUM_PORTS, InterconnectIfc#(NUM_PCUS, NUM_PCUS)) interconnects <- replicateM(mkInterconnect(1));
     Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(GlobalPortID)) preempt_request <- replicateM(mkFIFOF);
-    Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(ChannelMessage)) frompreempt <- replicateM(mkFIFOF);
-    Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(ChannelMessage)) topreempt <- replicateM(mkFIFOF);
+    Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(ChannelMessage)) frompreempt <- replicateM(mkPipelineFIFOF);
+    Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS,NUM_PORTS)), FIFOF#(ChannelMessage)) topreempt <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(ChannelMessage)))) outputs = newVector;
     Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, InputAdapter_IFC))) input_adapters = newVector;
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), COMPUTE_DIRECT_IFC) tile_units = newVector;
     Vector#(TMul#(NUM_PCUS, NUM_PCUS), Reg#(NodeState)) active <- replicateM(mkRegU);
 
-    Vector#(NUM_PCUS, Vector#(NUM_PCUS, Vector#(NUM_PORTS, FIFOF#(StreamID)))) unblock_tokens <- replicateM(replicateM(replicateM(mkPipelineFIFOF)));
-    FIFOF#(StreamID) lookup_request <- mkPipelineFIFOF;
-    FIFOF#(Entry) lookup_response <- mkFIFOF;
+    Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS, NUM_PORTS)), FIFOF#(StreamID)) unblock_tokens <- replicateM(mkPipelineFIFOF);
+    Vector#(TMul#(NUM_PCUS, TMul#(NUM_PCUS, NUM_PORTS)), FIFOF#(StreamID)) lookup_request <- replicateM(mkPipelineFIFOF);
+
+    Reg#(Maybe#(Entry)) lookup_response <- mkDReg(tagged Invalid);
     Reg#(Maybe#(StreamID)) invalidate_target <- mkDReg(tagged Invalid);
 
     // Build all Reconfigurable Tile Units
@@ -54,9 +57,9 @@ module mkReconfigurableFabric (Empty);
 
             for (UInt#(32) k = 0; k < fromInteger(valueOf(NUM_PORTS)); k = k + 1) begin 
 
-                FIFOF#(ChannelMessage) f_in <- mkFIFOF1;
+                FIFOF#(ChannelMessage) f_in <- mkPipelineFIFOF;
                 let out_translator <- mkRoutingTranslator(
-                    lookup_request,
+                    lookup_request[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
                     lookup_response,
                     invalidate_target
                 );
@@ -66,7 +69,7 @@ module mkReconfigurableFabric (Empty);
                     preempt_request[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
                     frompreempt[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
                     topreempt[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
-                    unblock_tokens[i][j][k],
+                    unblock_tokens[i*fromInteger(valueOf(NUM_PCUS))*fromInteger(valueOf(NUM_PORTS))+j*fromInteger(valueOf(NUM_PORTS))+k],
                     truncate(k),
                     "InputAdapter"
                 );
@@ -86,12 +89,15 @@ module mkReconfigurableFabric (Empty);
 
     function toReconfigure(x) = x.reconfigure;
 
+    let unblock_tokens_arbiter <- mkFIFONto1(unblock_tokens);
+    let lookup_request_arbiter <- mkFIFONto1(lookup_request);
+
     // Build the scheduler
     Scheduler#(TMul#(NUM_PCUS, NUM_PCUS), NUM_ENTRIES) scheduler <- mkScheduler(
-        unblock_tokens[0][0][0],
+        unblock_tokens_arbiter.out,
         active,
         map(toReconfigure, tile_units),
-        lookup_request,
+        lookup_request_arbiter.out,
         lookup_response, 
         invalidate_target
     );
@@ -107,10 +113,6 @@ module mkReconfigurableFabric (Empty);
     );
 
     InstructionDecoder#(ReconfigurableCOMPUTE_DIRECT_Config, NUM_ENTRIES) i_reader <- mkInstructionDecoder;
-
-    rule lookup_request_print if (lookup_request.notEmpty); 
-        $display("Lookup request: ", fshow(lookup_request.first));
-    endrule 
 
     mkAutoFSM(
         seq

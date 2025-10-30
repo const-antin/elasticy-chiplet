@@ -149,6 +149,8 @@ module mkAccum#(
     Reg#(SelectedCU) selected_cu
     ) (Accum_IFC);
 
+    PulseWire reconfiguring <- mkPulseWire;
+
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
@@ -162,7 +164,7 @@ module mkAccum#(
     let in = input_fifos[input_idx];
     let out = output_fifos[output_idx];
 
-    rule run if (allocated);
+    rule run if (allocated && !reconfiguring);
         Bool activity = False;
         if (in.notEmpty &&& in.first.body matches tagged Tag_Data .current &&& acc matches tagged Invalid) begin 
             let data = tpl_1(current);
@@ -214,6 +216,7 @@ module mkAccum#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin 
             rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Accum .s) begin 
@@ -247,6 +250,7 @@ module mkUnaryMap#(
     Reg#(SelectedCU) selected_cu
     ) (UnaryMap_IFC);
 
+    PulseWire reconfiguring <- mkPulseWire;
     let allocated = selected_cu == UnaryMap_Selected;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
@@ -257,7 +261,7 @@ module mkUnaryMap#(
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
-    rule map_attach_inputs if (allocated);
+    rule map_attach_inputs if (allocated && !reconfiguring);
         Bool activity = False;
         // $display("Running unary map");
         // $display("Unany: Allocated: %d, Input_fifo not empty: %d, Output_fifo not full: %d", allocated, input_fifo.notEmpty, output_fifo.notFull);
@@ -287,6 +291,7 @@ module mkUnaryMap#(
     endrule 
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_UnaryMap .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
         end
@@ -366,6 +371,7 @@ module mkBinaryMap#(
     Reg#(SelectedCU) selected_cu
     ) (BinaryMap_IFC);
 
+    PulseWire reconfiguring <- mkPulseWire;
     let allocated = selected_cu == BinaryMap_Selected;
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
@@ -377,7 +383,7 @@ module mkBinaryMap#(
     let input_fifo2 = input_fifos[input_idx[1]];
     let output_fifo = output_fifos[output_idx];
 
-    rule run if (allocated && input_idx[0] != input_idx[1]);
+    rule run if (allocated && input_idx[0] != input_idx[1] && !reconfiguring);
         Bool activity = False;
         if (input_fifo1.notEmpty &&& input_fifo2.notEmpty &&& output_fifo.notFull &&& input_fifo1.first.body matches tagged Tag_Data .current_1 &&& input_fifo2.first.body matches tagged Tag_Data .current_2) begin 
             let data1 = tpl_1(current_1);
@@ -386,6 +392,8 @@ module mkBinaryMap#(
             let tile2 = data2.Tag_Tile;
             let out <- compute_binary(tile1, tile2, opc);
             output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current_1)), id: input_fifo1.first.id});
+            input_fifo1.deq;
+            input_fifo2.deq;
             activity = True;
         end else if (input_fifo1.notEmpty &&& input_fifo2.notEmpty &&& output_fifo.notFull &&& input_fifo1.first.body matches tagged Tag_EndToken &&& input_fifo2.first.body matches tagged Tag_EndToken) begin 
             input_fifo1.deq;
@@ -412,6 +420,7 @@ module mkBinaryMap#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_BinaryMap .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
         end
@@ -424,6 +433,7 @@ module mkBinaryMap#(
     endmethod 
 
     method ActionValue#(Maybe#(BinaryMapState)) allocate_raw(Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) new_config);
+        reconfiguring.send();
         if (tpl_1(new_config) matches tagged Valid .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
         end
@@ -465,6 +475,7 @@ module mkAccumBigTile#(
     Reg#(SelectedCU) selected_cu
     ) (AccumBigTile_IFC);
 
+    PulseWire reconfiguring <- mkPulseWire;
     Reg#(StopToken) rank <- mkReg(0);
     let allocated = selected_cu == AccumBigTile_Selected;
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
@@ -480,7 +491,7 @@ module mkAccumBigTile#(
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
-    rule run if (allocated &&& input_idx[0] != input_idx[1] &&& output_idx[0] != output_idx[1] );
+    rule run if (allocated &&& input_idx[0] != input_idx[1] &&& output_idx[0] != output_idx[1] && !reconfiguring);
         Bool activity = False;
         // Foward end
         if (input_fifo.notEmpty &&& partial_output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken) begin 
@@ -554,6 +565,7 @@ module mkAccumBigTile#(
     endrule
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .x) begin 
             rank <= x.rank; input_idx <= cons(x.input_idx, cons(x.partial_input_idx, nil)); output_idx <= cons(x.partial_output_idx, cons(x.output_idx, nil)); opc <= x.opc;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .s) begin 

@@ -116,6 +116,11 @@ module mkReconfigurableTileUnit#(
     Bool blocked = pack(full_units) > 0;
     Wire#(Bool) blocked_wire <- mkDWire(False);
 
+    Reg#(UInt#(64)) cc <- mkReg(0);
+    rule ccplus; 
+        cc <= cc + 1;
+    endrule     
+
     (* no_implicit_conditions *)
     rule get_blocked;
         blocked_wire <= blocked;
@@ -128,7 +133,7 @@ module mkReconfigurableTileUnit#(
 
     // returns (State, Blocked)
     method ActionValue#(Tuple2#(ReconfigurableTileUnitState, Bool)) reconfigure(ReconfigurableTileUnitSnapshot new_state);
-        // ReconfigurableTileUnitState state;
+        $display("[CC: %d] Reconfiguring tile unit: ", cc, fshow(tpl_1(new_state)));
         ReconfigurableTileUnitState state = unpack(0);
         state.cu1 <- cu1.configure(tuple2(tpl_1(new_state).cu1, tpl_2(new_state).cu1));
         state.mu2 <- mu2.configure(tuple2(tpl_1(new_state).mu2, tpl_2(new_state).mu2));

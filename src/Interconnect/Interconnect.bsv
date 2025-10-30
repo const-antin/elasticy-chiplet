@@ -158,11 +158,9 @@ module mkInputUnit#(
 
     FIFOF#(DataWithTarget) data_in <- mkFIFOF;
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
-    Reg#(Int#(8)) counter <- mkReg(0);
 
-    method ActionValue#(DataFlit) get_next() if (credit_reg[1] > 0 && counter < 10);
+    method ActionValue#(DataFlit) get_next() if (credit_reg[1] > 0);
         credit_reg[1] <= credit_reg[1] - 1;
-        counter <= counter + 1;
         data_in.deq;
         $display("CU -> Interconnect: Flit: ", fshow(data_in.first));
         return DataFlit { data: data_in.first.data, src_x: fromInteger(x), src_y: fromInteger(y), x: data_in.first.x, y: data_in.first.y };

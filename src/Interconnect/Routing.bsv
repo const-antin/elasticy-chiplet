@@ -37,13 +37,17 @@ endinterface
 
 module mkRoutingTranslator#(
     FIFOF#(StreamID) lookup_request,
-    FIFOF#(Entry) lookup_response,
+    Reg#(Maybe#(Entry)) lookup_response,
     Reg#(Maybe#(StreamID)) invalidate_target) (RoutingTranslator);
 
     FIFOF#(ChannelMessage) in <- mkPipelineFIFOF;
 
     Reg#(InternalTableState) store_target <- mkReg(tagged Tag_Invalid); // previous from each direction, PMU, PCU0, PCU1, PCU2
 
+    PulseWire deq_pulse <- mkPulseWire;
+
+    (* fire_when_enabled *)
+    // (* no_implicit_conditions *)
     rule run;
         InternalTableState new_target = store_target;
         
@@ -65,10 +69,9 @@ module mkRoutingTranslator#(
             end 
         end 
 
-        if (new_target matches tagged Tag_Requested .req &&& lookup_response.notEmpty &&& lookup_response.first.sid == req) begin 
+        if (new_target matches tagged Tag_Requested .req &&& lookup_response matches tagged Valid .e &&& e.sid == req) begin 
             $display("Processed response");
-            new_target = tagged Tag_Entry lookup_response.first;
-            lookup_response.deq;
+            new_target = tagged Tag_Entry e;
         end 
 
         // Invalidate entries if necessary
@@ -81,13 +84,18 @@ module mkRoutingTranslator#(
             end 
         end
 
+        if (deq_pulse) begin 
+            in.deq;
+        end 
+
         // $display("Setting store_target to", fshow(new_target));
         store_target <= new_target;
     endrule
 
     interface Get get;
         method ActionValue#(DataWithTarget) get if (store_target matches tagged Tag_Entry .e &&& e.sid == in.first.id.sid);
-            in.deq;
+            deq_pulse.send;
+            // in.deq;
             return DataWithTarget {data: in.first, x: e.x, y: e.y};
         endmethod 
     endinterface 
@@ -97,7 +105,7 @@ endmodule
 
 module mkRoutingTranslatorTest (Empty);
     let request <- mkPipelineFIFOF();
-    let response <- mkFIFOF();
+    let response <- mkDReg(tagged Invalid);
     let invalidate <- mkDReg(tagged Invalid);
 
     let trans <- mkRoutingTranslator(
@@ -119,8 +127,7 @@ module mkRoutingTranslatorTest (Empty);
                 $display("Waiting");
             endaction
             action 
-                response.enq(Entry {sid: StreamID {id: 1, compute_type: ComputeType_MU}, x: 2, y: 2});
-                request.deq;
+                response <= tagged Valid Entry {sid: StreamID {id: 1, compute_type: ComputeType_MU}, x: 2, y: 2};
                 $display("Set response");
             endaction 
             action 
@@ -134,5 +141,4 @@ module mkRoutingTranslatorTest (Empty);
         endseq 
     );
 endmodule
-
 endpackage

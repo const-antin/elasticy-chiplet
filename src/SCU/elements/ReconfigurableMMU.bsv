@@ -6,40 +6,36 @@ import GetPut::*;
 import FIFO::*;
 import FIFOF::*;
 import ReconfigurableMU::*;
-import ReconfigurableCU::*;
 import PreemptionTable::*;
 import StmtFSM::*;
+import ReconfigurationFIFO::*;
 import ConfigReg::*;
+import ReconfigurableCU::*;
 
 typedef 4 BINARYMAP_NUM_INPUTS;
 typedef 4 BINARYMAP_NUM_OUTPUTS;
 
-typedef Tuple2#(Maybe#(ReconfigurableMMUConfig), Maybe#(ReconfigurableMMUState)) ReconfigurableMMUSnapshot;
+typedef Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) ReconfigurableMMUSnapshot;
 typedef BinaryMapState ReconfigurableMMUState;
 
-typedef union tagged {
-  BinaryMapConfig Tag_Matmul;
-} ReconfigurableMMUConfig deriving (Bits, FShow);
-
-// Definition of encompassing unit 
 interface ReconfigurableMatmulUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableMMUState)) configure(ReconfigurableMMUSnapshot new_config);
     method Bool active();
 endinterface 
 
-module mkReconfigurableMMUUnit#(
-    Vector#(BINARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) inputs,
-    Vector#(BINARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs, 
+module mkReconfigurableMMUnit#(
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs, 
     Bit#(4) id
 ) (ReconfigurableMatmulUnit_IFC);
 
-    // TODO: Actually insert ALU logic
-    let alu <- mkALU();
-    Reg#(Bool) any <- mkConfigReg(False);
+    ALU alu <- mkALU();
+    PulseWire reconfiguring <- mkPulseWire;
+    Reg#(SelectedCU) selected_cu <- mkReg(None_Selected);
+    
+    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs, selected_cu);
 
-    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs);
-
-    rule pass_none if (!any);
+    rule pass_none if (selected_cu == None_Selected && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (inputs[i].notEmpty &&& outputs[i].notFull) begin
                 outputs[i].enq(inputs[i].first);
@@ -47,39 +43,14 @@ module mkReconfigurableMMUUnit#(
             end
         end     
     endrule 
-
     
     method ActionValue#(Maybe#(ReconfigurableMMUState)) configure(ReconfigurableMMUSnapshot new_config);
-            Bool new_any = False;
-
+        reconfiguring.send();  // Prevent pass_none and other rules from firing
         Maybe#(ReconfigurableMMUState) state = tagged Invalid;
-        // let c_to_store <- binarymap.allocate_raw(new_config);
+        let state_ <- binarymap.allocate_raw(new_config);
+        state = state_;
 
-        // let sid = 0;
-        // if (tpl_1(new_config) matches tagged Valid .v) begin 
-        //     $display("The StreamID is ", fshow(v));
-        // end else begin 
-        //     $display("Error at configure of RCU.");
-        //     $finish(-1);
-        // end 
-        // $display("SID for this one: ", sid);
-
-        // return c_to_store;
-
-        if (tpl_1(new_config) matches tagged Valid .mmu_cfg) begin
-                        new_any = True;
-
-            case (mmu_cfg) matches
-            // Extract the BinaryMapConfig and pass it to the BinaryMap backend
-            tagged Tag_Matmul .bm_cfg: begin
-                let state_new <- binarymap.allocate_raw( tuple2( tagged Valid bm_cfg
-                                                        , tpl_2(new_config) ) );
-                state = state_new;
-            end
-            endcase
-        end
-        any <= new_any;
-
+        selected_cu <= isValid(tpl_1(new_config)) ? BinaryMap_Selected : None_Selected;
         return state;
     endmethod
 
@@ -87,3 +58,27 @@ module mkReconfigurableMMUUnit#(
         return binarymap.active();
     endmethod
 endmodule 
+
+module mkEmpty (Empty); 
+    let ff1 <- replicateM(mkFIFOF());
+    let ff2 <- replicateM(mkFIFOF());
+    let mmu <- mkReconfigurableMMUnit(ff1, ff2, 0);
+
+    ReconfigurableMMUSnapshot cfg = tuple2(tagged Valid BinaryMapConfig {input_idx: cons(0, cons(1, nil)), output_idx: 0}, tagged Invalid);
+
+    mkAutoFSM(
+        seq
+            action
+                let t <- mmu.configure(cfg);
+            endaction 
+            ff1[0].enq(ChannelMessage{body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0), id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_MMU }, pid:0}});
+            ff1[1].enq(ChannelMessage{body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0), id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_MMU }, pid:1}});
+            action 
+                let first = ff2[0].first;
+                ff2[0].deq;
+                $display("Output: ", fshow(first));
+            endaction 
+        endseq
+    );
+
+endmodule

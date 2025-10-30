@@ -91,7 +91,7 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
         Bit#(32) count = truncate(countBits);
         
         // Assert that the count is smaller than maxInstructions
-        if (count >= fromInteger(valueOf(maxInstructions))) begin
+        if (count > fromInteger(valueOf(maxInstructions))) begin
             $display("ERROR: Instruction count %d exceeds maxInstructions %d", count, valueOf(maxInstructions));
             $finish(1);
         end
@@ -120,21 +120,31 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
     endmethod
 endmodule
 
+<<<<<<< HEAD
 module mkTmpEncoder(Empty);
     InstructionEncoder#(ReconfigurableCOMPUTE_DIRECT_Config) encoder <- mkInstructionEncoder;
+=======
+module mkUnaryMapEncoder(Empty);
+    InstructionEncoder#(ReconfigurableTileUnitConfig) encoder <- mkInstructionEncoder;
+>>>>>>> 2cc9b1242bc6803c1a6557a0f7e7b2551b1aec78
 
     let instr_1 = createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID {id: 0, compute_type: ComputeType_CU});
     instr_1.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
     instr_1.ready = True;
     instr_1.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
 
-    let instr_2 = createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID {id: 1, compute_type: ComputeType_CU});
-    instr_2.cu2 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
+    let instr_2 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 1, compute_type: ComputeType_CU});
+    instr_2.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
+    instr_2.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_CU}, pid: 0};
+
+    let instr_3 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 2, compute_type: ComputeType_CU});
+    instr_3.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
 
     mkAutoFSM( 
         seq
             encoder.writeInstruction(instr_1);
             encoder.writeInstruction(instr_2);
+            encoder.writeInstruction(instr_3);
             encoder.close();
         endseq
     );
