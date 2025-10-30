@@ -21,7 +21,7 @@ endinterface
 
 // ========================= Encoder ============================
 
-module mkSelectGenEncoder (SelectGenEncoder#(t)) provisos (Bits#(t, 256));
+module mkSelectGenEncoder (SelectGenEncoder#(t)) provisos (Bits#(t, 128));
 
   Reg#(Bool) inited <- mkReg(False);
 
@@ -164,7 +164,7 @@ endmodule
 // ========================= Tests ==============================
 
 module mkSelectGenEncoderTest(Empty);
-  SelectGenEncoder#(Bit#(256)) enc <- mkSelectGenEncoder();
+  SelectGenEncoder#(Bit#(128)) enc <- mkSelectGenEncoder();
 
   UInt#(128) selector = 128'hbbb3456789ABCDEF0123456789abcdef;
 

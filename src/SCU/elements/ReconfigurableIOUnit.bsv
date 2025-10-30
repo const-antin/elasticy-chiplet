@@ -11,6 +11,9 @@ import Operation::*;
 import ConfigReg::*;
 import IOHelper::*;
 import SelectGenHelper::*;
+import MetaDataGenHelper::*;
+
+// TODO SOMEDAY: If we can read select gen and meta data gen, we should presumably be able to write them as well. 
 
 typedef 4 NUM_INPUTS;
 typedef 4 NUM_OUTPUTS; 
@@ -20,22 +23,6 @@ typedef 8 MAX_RANK;
 function String pathForId(Int#(32) id);
     case (id)
         0: return "0.hex";
-        1: return "1.hex";
-        2: return "2.hex"; 
-        3: return "3.hex";
-        4: return "4.hex";
-        5: return "5.hex";
-        6: return "6.hex";
-        7: return "7.hex";
-        // ... expand as needed ...
-        127: return "127.hex";
-        default: return "";
-    endcase
-endfunction
-
-function String metadataPathForId(UInt#(32) id);
-    case (id)
-        0: return "0_metadata.hex";
         1: return "1.hex";
         2: return "2.hex"; 
         3: return "3.hex";
@@ -65,7 +52,7 @@ typedef struct { } AR_RandState deriving (Bits, FShow);
 typedef struct { } AW_LinearState deriving (Bits, FShow);
 typedef struct { } AW_RandState deriving (Bits, FShow);
 typedef struct { Int#(32) nextIdx; } SelectGenState deriving (Bits, FShow);
-typedef struct { } MetaDataGenState deriving (Bits, FShow);
+typedef struct { Int#(32) nextIdx; } MetaDataGenState deriving (Bits, FShow);
 
 // ---------- Top-level config/state unions ----------
 typedef union tagged {
@@ -1163,7 +1150,7 @@ endinterface
 
 // ================== SelectGen child (stub) ==================
 
-// TODO: Tensor shape affects stop tokens!!
+// TODO: Tensor shape affects stop tokens in theory! If we have more than just a Batch dim. 
 module mkSelectGen#(
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,
     Reg#(SelectedIOUnit) selected_io_unit
@@ -1237,12 +1224,81 @@ module mkSelectGen#(
     endmethod
 endmodule
 
-// module mkMetaNodeGen#(Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,
-//    Reg#(SelectedIOUnit) selected_io_unit
-//   )(ReconfigurableIOUnitChild_IFC#(MetaNodeGenConfig, MetaNodeGenState));
-//     let allocated = selected_io_unit == MetaGen_Selected; 
+// ================== MetaDataGen child (stub) ==================
 
-// endmodule
+// TODO: Tensor shape affects stop tokens in theory! If we have more than just a Batch dim. 
+module mkMetaDataGen#(
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,
+    Reg#(SelectedIOUnit) selected_io_unit
+  )(ReconfigurableIOUnitChild_IFC#(MetaDataGenCfg, MetaDataGenState));
+
+    let allocated = selected_io_unit == MetaDataGen_Selected;
+    Wire#(Bool) activityWire <- mkDWire(False);
+
+    Reg#(PortID)     output_idx  <- mkReg(0);
+    Reg#(Vector#(8, UInt#(32))) tensor_shape <- mkReg(replicate(0));
+    Reg#(Int#(32))  file_path_id <- mkReg(0);
+
+    Reg#(Int#(32)) nextIdx <- mkReg(0);
+    Reg#(Bool) opened <- mkReg(False);
+
+    let out = outs[output_idx];
+
+    // file-backed metadata reader
+    MetaDataGenReader r <- mkMetaDataGenReader();
+
+    rule kick_open (allocated && !opened);
+        r.open(pathForId(file_path_id));
+        nextIdx <= 0;
+        opened <= True;
+        $display("SELECTGEN: opened selector file id=%0d", file_path_id);
+    endrule
+
+    // read once, emit once
+    rule stream (allocated && opened && r.ready() && nextIdx < 64);
+        let sel128 <- r.read(nextIdx);
+        Bit#(256) tile = zeroExtend(pack(sel128));
+        StopToken st = (nextIdx == 63) ? 4 : 3;
+        // StopToken st = 3;  // set your EOS token as needed
+        out.enq(ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st) });
+        nextIdx <= nextIdx + 1;
+        activityWire <= True;
+    endrule
+
+    rule close_when_done (opened && nextIdx == 64);
+        r.close();
+        opened <= False;
+    endrule
+
+    // ------- IFace -------
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
+        if (allocated && opened) begin
+            r.close();
+            opened <= False;
+        end
+
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_MetaDataGen .x) begin
+            output_idx <= x.output_idx;
+            tensor_shape <= x.tensor_shape;
+            file_path_id <= x.file_path_id;
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_MetaDataGen .x) begin
+                nextIdx <= x.nextIdx;
+            end else begin
+                nextIdx <= 0;
+            end
+        end
+
+        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
+        if (allocated) begin
+            state = tagged Valid tagged Tag_MetaDataGen MetaDataGenState{ nextIdx: nextIdx };
+        end
+        return state;
+    endmethod
+
+    method Bool active();
+        return activityWire;
+    endmethod
+endmodule
 
 // function SelectedIOUnit get_selected_io(ReconfigurableIOUnitSnapshot snapshot);
 //     if (tpl_1(snapshot) matches tagged Valid .v) begin 
@@ -1881,6 +1937,96 @@ module mkSelectGenTest(Empty);
 
       // Check payload
       if (low128 != want) $fatal(1, "mismatch idx=%0d got=%032h want=%032h", seen, low128, want);
+
+      // Check EOS: only last line should carry end token (expect 3)
+      if (seen != 63 && st != 3)  $fatal(1, "unexpected ST before end: idx=%0d st=%0d", seen, st);
+      if (seen == 63 && st != 4) $fatal(1, "missing ST at end: st=%0d", st);
+
+      seen <= seen + 1;
+      if (seen == 63) done <= True;
+    end
+    else begin
+      $fatal(1, "unexpected message kind");
+    end
+  endrule
+
+  // 4) Finish or timeout
+  rule finish (done);
+    $display("SUCCESS: received 64 selectors by cc=%0d", cc);
+    $finish(0);
+  endrule
+
+  rule timeout (cc > 20000 && !done);
+    $fatal(1, "timeout: no completion by cc=%0d (seen=%0d)", cc, seen);
+  endrule
+endmodule
+
+module mkMetaDataGenTest(Empty);
+  // ----------------- Test helpers -----------------
+
+  function Action write64Lines(Int#(32) id, Int#(32) base);
+    return action
+      File f <- $fopen(pathForId(id), "w");
+      if (f == InvalidFile) $fatal(1, "cannot open %0s", pathForId(id));
+      for (Integer i = 0; i < 64; i = i + 1) begin
+        $fdisplay(f, "%08h", base + fromInteger(i));
+      end
+      $fclose(f);
+    endaction;
+  endfunction
+
+  // ----------------- DUT plumbing -----------------
+  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
+  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+
+  Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
+  let mdg <- mkMetaDataGen(outs, selected_io_unit);
+
+  // Config
+  Int#(32)  sel_file = 5;
+  Int#(32)  base_sel = 32'hDEADBEEF;
+
+  function ReconfigurableIOUnitConfig mkMDGCfg(UInt#(32) out_idx, Vector#(8, UInt#(32)) tshape, Int#(32) fid);
+    return tagged Tag_MetaDataGen MetaDataGenCfg{
+      output_idx: unpack(pack(truncate(out_idx))),
+      tensor_shape: tshape,
+      file_path_id: fid
+    };
+  endfunction
+
+  // ----------------- Scoreboard -----------------
+  Reg#(UInt#(32)) cc      <- mkReg(0);
+  Reg#(UInt#(7))  seen    <- mkReg(0);
+  Reg#(Bool)      done    <- mkReg(False);
+
+  rule tick; cc <= cc + 1; endrule
+
+  // 1) Create 64-line selector file
+  rule make_file (cc == 0);
+    write64Lines(sel_file, base_sel);
+  endrule
+
+  // 2) Allocate MetaDataGen
+  rule alloc (cc == 1);
+    $display("called allocate");
+    Vector#(8, UInt#(32)) tshape = replicate(0);
+    let _ <- mdg.allocate(tuple2(tagged Valid mkMDGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))), tagged Invalid));
+    selected_io_unit <= MetaDataGen_Selected;
+  endrule
+
+  // 3) Drain 64 outputs from outs[0]
+  rule drain (!done && outs[0].notEmpty);
+    let m = outs[0].first; outs[0].deq;
+
+    if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
+      Bit#(256) t  = tile;
+      StopToken st = tpl_2(d);
+
+      Int#(32) low32 = unpack(truncate(t[31:0]));
+      Int#(32) want   = base_sel + zeroExtend(unpack(pack(seen)));
+
+      // Check payload
+      if (low32 != want) $fatal(1, "mismatch idx=%0d got=%032h want=%032h", seen, low32, want);
 
       // Check EOS: only last line should carry end token (expect 3)
       if (seen != 63 && st != 3)  $fatal(1, "unexpected ST before end: idx=%0d st=%0d", seen, st);
