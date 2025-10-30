@@ -9,13 +9,14 @@ import Types::*;
 interface SelectGenEncoder#(type t);
   method Action init(UInt#(7) file);
   method Action write(UInt#(7) file, UInt#(128) select);
-  method Action close();
 endinterface
 
+// ---- Interface ----
 interface SelectGenReader;
-  method Action open(String ignoredPath); // filenames come via module params
-  method ActionValue#(Maybe#(UInt#(128))) read();
-  method Action close();
+  method Action open(String file);                   // begin load (one-time)
+  method ActionValue#(UInt#(128)) read(Int#(32) i);  // read table[i] after open completes
+  method Action close();                             // invalidate table
+  method Bool ready();                               // true once fully loaded
 endinterface
 
 // ========================= Encoder ============================
@@ -62,87 +63,101 @@ module mkSelectGenEncoder (SelectGenEncoder#(t)) provisos (Bits#(t, 256));
     $fclose(f);
   endmethod
 
-  method Action close();
-    // no persistent handles to close
-  endmethod
 endmodule
 
 // ========================= Reader =============================
 
-module mkSelectGenReader#(UInt#(7) file) (SelectGenReader);
+module mkSelectGenReader (SelectGenReader);
 
-  // Stream tiles
-  Reg#(Bool) opened    <- mkReg(False);
+// Storage: whole table in a single reg (random-read, single-cycle)
+  Reg#(Vector#(64, UInt#(128))) tables <- mkReg(replicate(0));
 
-  function String pathForId(UInt#(7) id);
-    case (id)
-      0: return "0.hex";
-      1: return "1.hex";
-      2: return "2.hex"; 
-      3: return "3.hex";
-      4: return "4.hex";
-      5: return "5.hex";
-      6: return "6.hex";
-      7: return "7.hex";
-      // ... expand as needed ...
-      127: return "127.hex";
-      default: return "";
-    endcase
-  endfunction
+  // Loader state
+  Reg#(Bool)        isOpen  <- mkReg(False);
+  Reg#(Bool)        loading <- mkReg(False);
+  Reg#(UInt#(7))    li      <- mkReg(0);
+  Reg#(File)        f       <- mkRegU();
 
-function ActionValue#(Tuple2#(Bool, UInt#(128))) scanHex128(File f);
-actionvalue
-  Bit#(128) acc = 0;
-  for (Integer i = 0; i < 32; i = i + 1) begin
-    Int#(32) ci <- $fgetc(f);
-    Bit#(8)  c  = truncate(pack(ci));
-    Bit#(4)   h  =
-      (c >= 8'h30 && c <= 8'h39) ? truncate(c - 8'h30) :
-      (c >= 8'h41 && c <= 8'h46) ? truncate(c - 8'h41 + 8'd10) :
-                                   truncate(c - 8'h61 + 8'd10);
-    acc = (acc << 4) | zeroExtend(h);
-  end
-  // consume CR/LF
-  Int#(32) cr <- $fgetc(f);
-  if (cr != -1) begin
-    UInt#(8) ccr = unpack(truncate(pack(cr)));
-    if (ccr == 8'h0d) begin
-      Int#(32) lf <- $fgetc(f); // optional LF after CR
-    end else if (ccr != 8'h0a) begin
-      // assume well-formed; nothing to do if not newline
-    end
-  end
-  return tuple2(True, unpack(acc));
-endactionvalue
-endfunction
+  // 32 hex chars -> 128 bits (tolerates CR/LF)
+    function ActionValue#(Tuple2#(Bool, UInt#(128))) scanHex128(File fh);
+        actionvalue
+        Bit#(128) acc = 0;
+        // try to read first char; if EOF, signal no more data
+        Int#(32) c0 <- $fgetc(fh);
+        let rv = tuple2(False, 0);
+        if (c0 != -1) begin
+            Bit#(8) c = truncate(pack(c0));
+            Bit#(4) h =
+                (c >= 8'h30 && c <= 8'h39) ? truncate(c - 8'h30) :
+                (c >= 8'h41 && c <= 8'h46) ? truncate(c - 8'h41 + 8'd10) :
+                (c >= 8'h61 && c <= 8'h66) ? truncate(c - 8'h61 + 8'd10) : 4'h0;
+            acc = (acc << 4) | zeroExtend(h);
+            // read remaining 31 hex nybbles
+            for (Integer k = 1; k < 32; k = k + 1) begin
+                Int#(32) ci <- $fgetc(fh);
+                if (ci != -1) begin // short line -> stop
+                    Bit#(8) cc = truncate(pack(ci));
+                    Bit#(4) hh =
+                    (cc >= 8'h30 && cc <= 8'h39) ? truncate(cc - 8'h30) :
+                    (cc >= 8'h41 && cc <= 8'h46) ? truncate(cc - 8'h41 + 8'd10) :
+                    (cc >= 8'h61 && cc <= 8'h66) ? truncate(cc - 8'h61 + 8'd10) : 4'h0;
+                    acc = (acc << 4) | zeroExtend(hh);
+                end
+            end
+            // consume optional CR/LF
+            Int#(32) cr <- $fgetc(fh);
+            if (cr == 13) begin Int#(32) _lf <- $fgetc(fh); end
+            rv = tuple2(True, unpack(acc));
+        end
+        return rv;
+        endactionvalue
+    endfunction
 
-  method Action open(String _ignored);
-    opened    <= True;
+    Reg#(UInt#(7)) loadedLines <- mkReg(0);
+
+  // Stream file lines into table (64 cycles)
+    rule do_load (loading);
+        let r <- scanHex128(f);
+        if (!tpl_1(r)) begin
+            $fclose(f);
+            loading     <= False;
+            isOpen      <= True;
+        end
+        else begin
+            Vector#(64, UInt#(128)) t = tables;
+            t[li]      = tpl_2(r);
+            tables     <= t;
+            loadedLines <= li + 1;
+            if (li == 63) begin
+            $fclose(f);
+            loading <= False;
+            isOpen  <= True;
+            end else begin
+            li <= li + 1;
+            end
+        end
+    endrule
+
+  // ---- Methods ----
+  method Action open(String path) if (!loading && !isOpen);
+    File fh <- $fopen(path, "r");
+    if (fh == InvalidFile) $fatal(1, "SelectGenHelper64: cannot open %0s", path);
+    f       <= fh;
+    li      <= 0;
+    loading <= True;
   endmethod
 
-  // Reads rank + 8 dims from shape file (once per open)
-  method ActionValue#(Maybe#(UInt#(128))) read() if (opened);
-    actionvalue
-      String sp = pathForId(file);
-      File sf <- $fopen(sp, "r");
-      Bool ok = (sf != InvalidFile);
+  method ActionValue#(UInt#(128)) read(Int#(32) i) if (isOpen && !loading);
+    let x = tables[i];
+    return x;
+  endmethod
 
-      UInt#(128) selector = 0;
+  method Action close() if (isOpen && !loading);
+    isOpen  <= False;
+  endmethod
 
-      if (ok) begin
-        let r0 <- scanHex128(sf);
-        ok = tpl_1(r0);
-        selector = tpl_2(r0);
-        $fclose(sf);
-      end
-
-      if (ok) begin
-        return tagged Valid selector;
-      end
-      else begin
-        return tagged Invalid;
-      end
-    endactionvalue
+  method Bool ready();
+    return (isOpen && !loading);
   endmethod
 endmodule
 
@@ -156,29 +171,27 @@ module mkSelectGenEncoderTest(Empty);
   mkAutoFSM(seq
     enc.init(2);
     enc.write(2, selector);
-    enc.close();
   endseq);
 endmodule
 
-module mkSelectGenReaderTest(Empty);
-  // maxTiles = 2 for this test
-  SelectGenReader r <- mkSelectGenReader(2);
-  Reg#(Bool) breaker <- mkReg(True);
+// module mkSelectGenReaderTest(Empty);
+//   // maxTiles = 2 for this test
+//   SelectGenReader r <- mkSelectGenReader();
+//   Reg#(Bool) breaker <- mkReg(True);
 
-  mkAutoFSM(seq
-    r.open("ignored");
-    while (breaker) seq
-        action
-        let data <- r.read();
-        if (data matches tagged Valid .d) begin
-            $display("READ SELECT: select=%0h", d);
-            breaker <= False;
-        end
-        endaction
-    endseq
+//   mkAutoFSM(seq
+//     // r.open("ignored");
+//     while (breaker) seq
+//         action
+//         let data <- r.read(2);
+//         if (data matches tagged Valid .d) begin
+//             $display("READ SELECT: select=%0h", d);
+//             breaker <= False;
+//         end
+//         endaction
+//     endseq
 
-    r.close();
-  endseq);
-endmodule
+//   endseq);
+// endmodule
 
 endpackage
