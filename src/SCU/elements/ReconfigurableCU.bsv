@@ -433,6 +433,7 @@ module mkBinaryMap#(
     endmethod 
 
     method ActionValue#(Maybe#(BinaryMapState)) allocate_raw(Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) new_config);
+        reconfiguring.send();
         if (tpl_1(new_config) matches tagged Valid .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
         end
