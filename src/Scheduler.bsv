@@ -88,9 +88,9 @@ module mkScheduler#(
             $display("Old state: %s", fshow(old_state));
             invalidate_target <= tagged Valid v;
             states.upd(truncate(v.id), old_state); // Put config back into list, its not ready
+            blocked.upd(truncate(v.id), old_is_blocked);
             if (old_is_blocked) begin 
                 $display("Prior node %d is seen as blocked", v.id);
-                blocked.upd(truncate(v.id), True);
             end else begin 
                 $display("Prior node %d is seen as idling", v.id);
             end 
@@ -104,7 +104,7 @@ module mkScheduler#(
     endrule
 
     rule handle_inputs if (started);
-        if (unblock_token_in.notEmpty) begin 
+        if (unblock_token_in.notEmpty &&& ready.notFull) begin 
             $display("Got unblock token from interconnect: ", fshow(unblock_token_in.first));
             $display("Moving node into ready");
             let x = unblock_token_in.first;
@@ -120,6 +120,12 @@ module mkScheduler#(
                 request_from_ic.deq;
                 ready.push(tuple2(sid, True));
             end else begin 
+                if (!ready.notFull) begin 
+                    $display("We did not move the node %s into ready because there is no space", fshow(sid.id));
+                    $finish(-1);
+                end else begin
+                    $display("Tossing this one because there node is blocked from its output anyways ");
+                end 
                 request_from_ic.deq;
             end 
         end 

@@ -64,7 +64,7 @@ module mkInputAdapter#(
         bypassing.send(); 
     endrule
 
-    rule loop_interconnect_to_preempt if (!configuring &&& frominterconnect.notEmpty &&& isValid(sid) &&& frominterconnect.first.id.sid != sid.Valid &&& topreempt.notFull);
+    rule loop_interconnect_to_preempt if (!configuring &&& frominterconnect.notEmpty &&& unblock_token_out.notFull &&& isValid(sid) &&& frominterconnect.first.id.sid != sid.Valid &&& topreempt.notFull);
         $display("Looping back from interconnect into preempt");
         frominterconnect.deq;
         topreempt.enq(frominterconnect.first);

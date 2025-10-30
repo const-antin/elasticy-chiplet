@@ -5,6 +5,7 @@ import Vector::*;
 import Types::*;
 import ReconfigurableTileUnit::*;
 import ReconfigurableMU::*;
+import ReconfigurableCU::*;
 
 // Module to encode and write instructions to a hex file
 // Parametric over bit vector width to support arbitrary length
@@ -127,22 +128,17 @@ module mkTmpEncoder(Empty);
     instr_1.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
 
     let instr_2 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 1, compute_type: ComputeType_CU});
-    instr_2.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    instr_2.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
+    instr_2.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_CU}, pid: 0};
 
     let instr_3 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 2, compute_type: ComputeType_CU});
-    instr_3.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 10};
-    instr_3.ready = True;
-    instr_3.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 3, compute_type: ComputeType_CU}, pid: 0};
-
-    let instr_4 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 3, compute_type: ComputeType_CU});
-    instr_4.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    instr_3.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
 
     mkAutoFSM( 
         seq
             encoder.writeInstruction(instr_1);
             encoder.writeInstruction(instr_2);
             encoder.writeInstruction(instr_3);
-            encoder.writeInstruction(instr_4);
             encoder.close();
         endseq
     );

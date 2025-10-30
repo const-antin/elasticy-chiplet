@@ -21,19 +21,18 @@ module mkOutputUnit#(
 
     Reg#(Maybe#(Tuple3#(MessageCtr, StreamID, GlobalPortID))) block_token <- mkReg(tagged Invalid);
 
-    rule process_block_token if (block_token matches tagged Valid .bt &&& !reconfiguring);
-        if (out.notFull) begin
-            let tk = ChannelMessage {body: tagged Tag_Unblock tpl_2(bt), id: tpl_3(bt), ctr: tpl_1(bt)};
-            out.enq(tk);
-            block_token <= tagged Invalid;
-            $display("Enqueued unblock token into output unit");
-            $display("Unblock token: ", fshow(tk));
-            sent_block.send();
-        end
+    rule process_block_token if (isValid(block_token) &&& !reconfiguring &&& out.notFull);
+        let bt = block_token.Valid;
+        let tk = ChannelMessage {body: tagged Tag_Unblock tpl_2(bt), id: tpl_3(bt), ctr: tpl_1(bt)};
+        out.enq(tk);
+        block_token <= tagged Invalid;
+        $display("Enqueued unblock token into output unit");
+        $display("Unblock token: ", fshow(tk));
+        sent_block.send();
     endrule
 
     interface FIFOF put;
-        method Action enq(ChannelMessage msg) if (!reconfiguring &&& block_token matches tagged Invalid &&& !sent_block);
+        method Action enq(ChannelMessage msg) if (!reconfiguring &&& !isValid(block_token) &&& !sent_block);
             ChannelMessage msg_out = msg;
             msg_out.ctr = ctr;
             case (target_id) matches
@@ -75,6 +74,6 @@ module mkOutputUnit#(
             $display("Not enqueuing block token");
             block_token <= tagged Invalid;
         end
-        return tuple2(out.notFull ? ctr+1 : ctr, out.notFull);
+        return tuple2(ctr, out.notFull);
     endmethod
 endmodule 
