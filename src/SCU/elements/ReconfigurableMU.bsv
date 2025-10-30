@@ -354,6 +354,7 @@ module mkBroadcast#( // TODO: Still do the broadcast
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Broadcast .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx;
         end 
@@ -385,13 +386,14 @@ module mkFlatten#(
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(StopToken) rank <- mkReg(0);
+    PulseWire reconfiguring <- mkPulseWire;
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
-    rule do_flatten if (allocated);
+    rule do_flatten if (allocated && !reconfiguring);
         Bool activity = False;
         if (input_fifo.notEmpty &&& output_fifo.notFull) begin 
             let cur = input_fifo.first;
@@ -429,6 +431,7 @@ module mkFlatten#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Flatten .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank;
         end
@@ -459,6 +462,7 @@ module mkPartition#(
     ) (Partition_IFC);
 
     let allocated = selected_mu == Partition_Selected;
+    PulseWire reconfiguring <- mkPulseWire;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) sel_idx <- mkReg(0);
     Reg#(Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_idx <- mkReg(replicate(tagged Invalid));
@@ -471,7 +475,7 @@ module mkPartition#(
 
     Reg#(UInt#(8)) count <- mkReg(0);
 
-    rule partition if (sel_idx != input_idx &&& allocated); 
+    rule partition if (sel_idx != input_idx &&& allocated && !reconfiguring); 
         Bool activity = False;
         Vector#(PARTITION_NUM_OUTPUTS, Bool) selected = replicate(False);
         Vector#(PARTITION_NUM_OUTPUTS, Bool) can_enqueue_to = replicate(False);
@@ -537,6 +541,7 @@ module mkPartition#(
     endrule 
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Partition .x) begin 
             input_idx <= x.input_idx; sel_idx <= x.sel_idx; output_idx <= x.output_idx; min_sel_idx <= x.min_sel_idx;
         end
@@ -573,17 +578,18 @@ module mkPromote#(
     Reg#(SelectedMU) selected_mu
     ) (Promote_IFC);
 
+    PulseWire reconfiguring <- mkPulseWire;
     let allocated = selected_mu == Promote_Selected;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(StopToken) rank <- mkReg(0);
-    
+        
     Wire#(Bool) activityWire <- mkDWire(False);
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
-    rule do_promote if (allocated);
+    rule do_promote if (allocated && !reconfiguring);
         Bool activity = False;
         if (input_fifo.notEmpty && output_fifo.notFull) begin 
             let cur = input_fifo.first;
@@ -612,6 +618,7 @@ module mkPromote#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Promote .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank;
         end
@@ -639,7 +646,7 @@ module mkReassemble#(
     Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
     Reg#(SelectedMU) selected_mu
     ) (Reassemble_IFC);
-    
+    PulseWire reconfiguring <- mkPulseWire;
     let allocated = selected_mu == Reassemble_Selected;
     Reg#(Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_idx <- mkReg(replicate(tagged Invalid));
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
@@ -655,7 +662,7 @@ module mkReassemble#(
 
     let input_fifos = input_and_sel_fifos;
 
-    rule do_reassemble if (allocated);
+    rule do_reassemble if (allocated && !reconfiguring);
         Bool activity = False;
         Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool) selected_inputs = replicate(False);
         Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool) do_dequeue = replicate(False);
@@ -712,6 +719,7 @@ module mkReassemble#(
     endrule
     
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();
         // TODO: Implement allocate
         let x = $display("Reassemble implementation is presently wrong. TODO: Incorporate changes from commit ad1b33efff76a2b008abb20b6d0374a217afb0c8");
         let y = $finish(-1);
@@ -740,6 +748,7 @@ module mkRepeatStatic#(
     Vector#(REPEAT_STATIC_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
     Reg#(SelectedMU) selected_mu
     ) (RepeatStatic_IFC);
+    PulseWire reconfiguring <- mkPulseWire;
     let allocated = selected_mu == RepeatStatic_Selected;
     
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
@@ -752,7 +761,7 @@ module mkRepeatStatic#(
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
     Reg#(UInt#(8)) count <- mkReg(0);
 
-    rule do_repeat if (allocated);
+    rule do_repeat if (allocated && !reconfiguring);
         Bool activity = False;
         // $display("Allocated: %d, Input_fifo not empty: %d, Output_fifo not full: %d", allocated, input_fifo.notEmpty, output_fifo.notFull);
         if (input_fifo.notEmpty &&& output_fifo.notFull) begin 
@@ -804,6 +813,7 @@ module mkRepeatStatic#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; num_repeats <= x.num_repeats;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .j) begin 
@@ -839,7 +849,7 @@ module mkTiledReshape#(
     ) (TileReshape_IFC);
 
     let allocated = selected_mu == TiledReshape_Selected;
-
+    PulseWire reconfiguring <- mkPulseWire;
     Reg#(UInt#(8)) chunk_size <- mkRegU;
     Reg#(UInt#(8)) num_cols <- mkRegU;
     Reg#(UInt#(8)) num_rows <- mkRegU;
@@ -858,7 +868,7 @@ module mkTiledReshape#(
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
-    rule reshape if (allocated);
+    rule reshape if (allocated && !reconfiguring);
         Bool activity = False;
         if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_Data .current) begin
             $display("Reshape: input: %s", fshow(current));
@@ -1003,6 +1013,7 @@ module mkTiledReshape#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_TiledReshape .x) begin 
             chunk_size <= x.chunk_size; num_cols <= x.num_cols; num_rows <= x.num_rows; pad_value <= x.pad_value;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_TiledReshape .s) begin 
@@ -1053,7 +1064,7 @@ module mkTiledRetileStreamify#(
     Vector#(TILED_RETILE_STREAMIFY_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
     Reg#(SelectedMU) selected_mu
     ) (TiledRetileStreamify_IFC);
-
+    PulseWire reconfiguring <- mkPulseWire;
     let allocated = selected_mu == TiledRetileStreamify_Selected;
     Reg#(Bool) filter_mask <- mkRegU;
     Reg#(Bool) split_row <- mkRegU;
@@ -1067,7 +1078,7 @@ module mkTiledRetileStreamify#(
 
     Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_idx <- mkReg(0);
 
-    rule retile if (allocated);
+    rule retile if (allocated && !reconfiguring);
         Bool activity = False;
         if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_Data .current) begin
             // col_idx is incremented if st_in == 1
@@ -1113,6 +1124,7 @@ module mkTiledRetileStreamify#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .x) begin 
             filter_mask <= x.filter_mask; split_row <= x.split_row; input_idx <= x.input_idx; output_idx <= x.output_idx;
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .s) begin 
@@ -1213,6 +1225,7 @@ module mkPrinter#(
     Reg#(SelectedMU) selected_mu
     ) (Printer_IFC);
 
+    PulseWire reconfiguring <- mkPulseWire;
     let allocated = selected_mu == Printer_Selected;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
     
@@ -1222,22 +1235,23 @@ module mkPrinter#(
 
     Reg#(UInt#(64)) cc <- mkReg(0);
 
+
     rule ccplus; 
         cc <= cc + 1;
-    endrule     
+    endrule
 
-    rule print if (allocated);
+    rule print if (allocated && !reconfiguring);
         Bool activity = False;
-        if (input_fifo.notEmpty) begin
-            input_fifo.deq;
-            $display("[CC: %d] Printer received message: ", cc, fshow(input_fifo.first));
-            activity = True;
-        end
-
         for (UInt#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
             if (i != extend(input_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
+                activity = True;
+            end
+
+            if (i == extend(input_idx) && input_fifos[i].notEmpty) begin 
+                input_fifos[i].deq;
+                $display("[CC: %d] Printer received message: ", cc, fshow(input_fifo.first));
                 activity = True;
             end
         end 
@@ -1245,6 +1259,7 @@ module mkPrinter#(
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+        reconfiguring.send();
         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Printer .x) begin 
             input_idx <= x.input_idx;
         end
