@@ -2,17 +2,14 @@ use core::panic;
 
 use dam::channel::ChannelID;
 
-use crate::{
-    hwsim::{
-        graph::{
-            function::{BaseOp, Operation, TypelessFunction, ValueType},
-            node_visitor::NodeVisitor,
-            nodes::{self, next_id, Node},
-            tile::SymTileDim,
-        },
-        scalar::Scalar,
+use crate::hwsim::{
+    graph::{
+        function::{BaseOp, Operation, TypelessFunction, Value, ValueType},
+        node_visitor::NodeVisitor,
+        nodes::{self, next_id, Node},
+        tile::SymTileDim,
     },
-    test::tensor_to_step::reshape_tensor,
+    scalar::Scalar,
 };
 
 pub struct Downtiler<'a> {
@@ -157,11 +154,25 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             new_dim[new_dim.len() - 1].clone(),
             SymTileDim::Static(1),
         ]);
-        my_reader.data = my_reader.data.map(|d| {
-            reshape_tensor(d.view(), self.hardware_tile_size)
-                .into_dyn()
-                .to_owned()
-        });
+
+        // Handle the permutation between physical tiles within each logical tiles
+        // per-physical tile permutation will be done in the hardware
+        if my_reader.transposed_read {
+            let len = my_reader.stride_tiled.len();
+            if len >= 2 {
+                my_reader.stride_tiled.swap(len - 2, len - 1);
+            }
+            let len = my_reader.out_shape_tiled.len();
+            if len >= 2 {
+                my_reader.out_shape_tiled.swap(len - 2, len - 1);
+            }
+        }
+
+        // my_reader.data = my_reader.data.map(|d| {
+        //     reshape_tensor(d.view(), self.hardware_tile_size)
+        //         .into_dyn()
+        //         .to_owned()
+        // });
 
         // println!("Address reader after: {:?}", my_reader.tensor_shape_tiled);
         Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
@@ -666,18 +677,54 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         node: &nodes::RandomAddressWriter,
     ) -> Box<dyn std::any::Any> {
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        let scale_row = match &new_dim[0] {
+            SymTileDim::Static(val) => val.clone(),
+            SymTileDim::Dynamic(_) => {
+                panic!("Dynamic scaling not supported for RandomAddressReader")
+            }
+        };
+        let scale_col = match &new_dim[1] {
+            SymTileDim::Static(val) => val.clone(),
+            SymTileDim::Dynamic(_) => {
+                panic!("Dynamic scaling not supported for RandomAddressReader")
+            }
+        };
+
+        let scaled_base_addr = ChannelID::new();
+        let mul_offset = nodes::Map::new_with_tile_size(
+            vec![node.input],
+            scaled_base_addr,
+            TypelessFunction {
+                operations: vec![(
+                    crate::hwsim::graph::function::Operation::Mul(
+                        BaseOp::Variable(0, ValueType::UInt),
+                        BaseOp::Constant(Value::UInt((scale_row * scale_col) as u32)),
+                    ),
+                    vec![],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            // [1,1] => [1,1,PR,PC]
+            [
+                SymTileDim::Static(self.hardware_tile_size),
+                SymTileDim::Static(self.hardware_tile_size),
+            ],
+        );
+
         let mut my_writer = node.clone();
-
-        // ===== option 1 =====
-        // do noting
-
-        // ===== option 2 =====
+        my_writer.input = scaled_base_addr;
         my_writer.tile_size = Some(Downtiler::crop_shape(&new_dim));
         my_writer
             .tensor_shape_tiled
             .extend(new_dim[0..new_dim.len() - 2].to_vec());
+        my_writer.scale_col = Some(scale_col);
+        my_writer.scale_row = Some(scale_row);
 
-        Box::new(vec![Box::new(my_writer) as Box<dyn Node>])
+        Box::new(vec![
+            Box::new(mul_offset) as Box<dyn Node>,
+            Box::new(my_writer) as Box<dyn Node>,
+        ])
     }
 
     fn visit_flatten(&mut self, node: &nodes::Flatten) -> Box<dyn std::any::Any> {
@@ -689,6 +736,18 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         my_flatten.ranks = my_flatten.ranks.iter().map(|d| d + added_dims).collect();
 
         Box::new(vec![Box::new(my_flatten) as Box<dyn Node>])
+    }
+
+    fn visit_flatmap_counter(&mut self, node: &nodes::FlatmapCounter) -> Box<dyn std::any::Any> {
+        // Before downtile: 3 => 0 1 2 S1
+        // After downtile: 3 => 0 1 2 S3
+
+        // No need to change the
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        let mut my_flatmap_counter = node.clone();
+        my_flatmap_counter.tile_size = Some(Downtiler::crop_shape(&new_dim));
+
+        Box::new(vec![Box::new(my_flatmap_counter) as Box<dyn Node>])
     }
 
     fn visit_reshape(&mut self, node: &nodes::Reshape) -> Box<dyn std::any::Any> {
@@ -863,15 +922,25 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             .iter()
             .map(|dim| dim.clone() * logical_physical_scale.clone())
             .collect();
-        my_address_reader_ref.stride_tiled.extend(vec![
-            new_dim[new_dim.len() - 1].clone(),
-            SymTileDim::Static(1),
-        ]);
-        my_address_reader_ref.data = my_address_reader_ref.data.map(|d| {
-            reshape_tensor(d.view(), self.hardware_tile_size)
-                .into_dyn()
-                .to_owned()
-        });
+
+        // Handle the permutation between physical tiles within each logical tiles
+        // per-physical tile permutation will be done in the hardware
+        if my_address_reader_ref.transposed_read {
+            let len = my_address_reader_ref.stride_tiled.len();
+            if len >= 2 {
+                my_address_reader_ref.stride_tiled.swap(len - 2, len - 1);
+            }
+            let len = my_address_reader_ref.out_shape_tiled.len();
+            if len >= 2 {
+                my_address_reader_ref.out_shape_tiled.swap(len - 2, len - 1);
+            }
+        }
+
+        // my_address_reader_ref.data = my_address_reader_ref.data.map(|d| {
+        //     reshape_tensor(d.view(), self.hardware_tile_size)
+        //         .into_dyn()
+        //         .to_owned()
+        // });
         my_address_reader_ref.trigger_rank += 2; // TODO: Always increment by 2 or just sometimes?
 
         // println!("Shape after downtiling: {:?}", my_address_reader_ref.shape);
@@ -883,27 +952,79 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         node: &nodes::RandomAddressReader,
     ) -> Box<dyn std::any::Any> {
         // println!("Shape before downtiling: {:?}", node.shape);
+        let new_dim = self.scale_shape(&node.tile_size.clone().unwrap());
 
-        let mut my_random_address_reader = node.clone();
+        let scale_row = match &new_dim[0] {
+            SymTileDim::Static(val) => val.clone(),
+            SymTileDim::Dynamic(_) => {
+                panic!("Dynamic scaling not supported for RandomAddressReader")
+            }
+        };
+        let scale_col = match &new_dim[1] {
+            SymTileDim::Static(val) => val.clone(),
+            SymTileDim::Dynamic(_) => {
+                panic!("Dynamic scaling not supported for RandomAddressReader")
+            }
+        };
+
+        let scaled_base_addr = ChannelID::new();
+        let mul_offset = nodes::Map::new_with_tile_size(
+            vec![node.input],
+            scaled_base_addr,
+            TypelessFunction {
+                operations: vec![(
+                    crate::hwsim::graph::function::Operation::Mul(
+                        BaseOp::Variable(0, ValueType::UInt),
+                        BaseOp::Constant(Value::UInt((scale_row * scale_col) as u32)),
+                    ),
+                    vec![],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            // [1,1] => [1,1,PR,PC]
+            [
+                SymTileDim::Static(self.hardware_tile_size),
+                SymTileDim::Static(self.hardware_tile_size),
+            ],
+        );
+
         // ----- Option 1 ------
         // Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
 
         // ----- Option 2 ------
-        let new_dim = self.scale_shape(&my_random_address_reader.tile_size.unwrap());
-
+        let mut my_random_address_reader = node.clone();
+        my_random_address_reader.input = scaled_base_addr;
         my_random_address_reader.tile_size = Some(Downtiler::crop_shape(&new_dim));
 
         my_random_address_reader
             .tensor_shape_tiled
             .extend(new_dim[0..new_dim.len() - 2].to_vec());
 
-        my_random_address_reader.data = my_random_address_reader.data.map(|d| {
-            reshape_tensor(d.view(), self.hardware_tile_size)
-                .into_dyn()
-                .to_owned()
-        });
+        if my_random_address_reader.transposed_read {
+            let len = my_random_address_reader.tensor_shape_tiled.len();
+            if len >= 2 {
+                my_random_address_reader
+                    .tensor_shape_tiled
+                    .swap(len - 2, len - 1);
+            }
+        }
+
+        my_random_address_reader.scale_row = Some(scale_row);
+        my_random_address_reader.scale_col = Some(scale_col);
+
+        // Expand each raddr into a sequence of physical tile addresses
+
+        // my_random_address_reader.data = my_random_address_reader.data.map(|d| {
+        //     reshape_tensor(d.view(), self.hardware_tile_size)
+        //         .into_dyn()
+        //         .to_owned()
+        // });
         // println!("Shape after downtiling: {:?}", my_random_address_reader.shape);
-        Box::new(vec![Box::new(my_random_address_reader) as Box<dyn Node>])
+        Box::new(vec![
+            Box::new(mul_offset) as Box<dyn Node>,
+            Box::new(my_random_address_reader) as Box<dyn Node>,
+        ])
     }
 
     fn visit_retile_streamify(&mut self, node: &nodes::RetileStreamify) -> Box<dyn std::any::Any> {

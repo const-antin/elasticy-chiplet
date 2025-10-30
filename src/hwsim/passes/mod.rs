@@ -7,7 +7,7 @@ pub mod eliminate_views;
 pub mod eliminate_zip;
 pub mod hop_lower;
 pub mod push_concat;
-pub mod retiler;
+// pub mod retiler;
 pub mod rewrite_flatmap;
 pub mod throughput_ilses;
 // pub mod determine_tile_size;
@@ -22,7 +22,7 @@ use crate::{
         dot::graph_dot,
         graph::nodes::{AddressReader, AddressWriter, EdgeID, Node},
     },
-    test::tensor_to_step::{tensor_to_step, tiled_tensor_to_step},
+    // test::tensor_to_step::{tensor_to_step, tiled_tensor_to_step},
 };
 use dam::{
     channel::{ChannelID, Receiver, Sender},
@@ -138,33 +138,35 @@ pub fn run_all_passes<'a>(
 
     println!("Par_factor: {}", par_factor);
     // Retile the graph
-    nodes = retiler::retile(nodes, par_factor);
-    let edge_annotations = nodes
-        .iter()
-        .flat_map(|node| {
-            let mut edge_annotations = HashMap::new();
+    // nodes = retiler::retile(nodes, par_factor);
+    let edge_annotations: HashMap<ChannelID, Vec<String>> = HashMap::new();
+    /*nodes
+            .iter()
+            .flat_map(|node| {
+                let mut edge_annotations = HashMap::new();
 
-            // // Add input port annotations
-            // node.get_inputs().iter().enumerate().for_each(|(port, channelid)| {
-            //     let text = format!("{:?} (Input Port {})", channelid, port);
-            //     edge_annotations.entry(channelid.clone()).or_insert_with(Vec::new).push(text);
-            // });
+                // // Add input port annotations
+                // node.get_inputs().iter().enumerate().for_each(|(port, channelid)| {
+                //     let text = format!("{:?} (Input Port {})", channelid, port);
+                //     edge_annotations.entry(channelid.clone()).or_insert_with(Vec::new).push(text);
+                // });
 
-            // Add output port annotations
-            node.get_outputs()
-                .iter()
-                .enumerate()
-                .for_each(|(port, channelid)| {
-                    let text = format!("{:?} (Output Port {})", channelid, port);
-                    edge_annotations
-                        .entry(channelid.clone())
-                        .or_insert_with(Vec::new)
-                        .push(text);
-                });
+                // Add output port annotations
+                node.get_outputs()
+                    .iter()
+                    .enumerate()
+                    .for_each(|(port, channelid)| {
+                        let text = format!("{:?} (Output Port {})", channelid, port);
+                        edge_annotations
+                            .entry(channelid.clone())
+                            .or_insert_with(Vec::new)
+                            .push(text);
+                    });
 
-            edge_annotations
-        })
-        .collect::<HashMap<_, _>>();
+                edge_annotations
+            })
+            .collect::<HashMap<_, _>>();
+    */
 
     let edge_annotations = edge_annotations
         .into_iter()
@@ -244,7 +246,7 @@ pub fn to_hardware_and_simulate<'a>(
 
     println!("Address Readers: {:#?}", address_readers);
     println!("Input Stream Map: {:#?}", input_stream_map);
-
+    /*
     for address_reader in address_readers.iter().filter(|n| n.data.is_some()) {
         for (port_idx, port) in address_reader.get_outputs().iter().enumerate() {
             let instruction_idx = input_stream_map.remove(port).unwrap();
@@ -282,7 +284,7 @@ pub fn to_hardware_and_simulate<'a>(
             ));
             println!("Added generator for address reader port {:?}", port);
         }
-    }
+    } */
 
     // for address_writer in address_writers.iter().filter(|n| n.data.is_none()) {
     //     let (output_snd, output_rcv) = program_builder.unbounded();

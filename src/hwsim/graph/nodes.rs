@@ -109,15 +109,18 @@ pub trait Node: Any + Debug {
     fn set_tile_size(&mut self, tile_size: [SymTileDim; 2]);
 }
 
+/// File IO:
+/// - We assume data is stored in `file_path_id.hex` and metadata in `file_path_id_metadata.hex`
 #[derive(Clone)]
 pub struct AddressReader {
     pub input: EdgeID,
-    pub outputs: Vec<EdgeID>,
+    pub output: EdgeID,
     pub id: usize,
-    pub data: Option<ArrayD<Scalar>>,
-    pub file_path: Option<String>,
+    // pub data: Option<ArrayD<Scalar>>,
+    // pub file_path: Option<String>,
+    pub file_path_id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
-    pub transposed_read: bool,
+    pub transposed_read: bool, // whether the physical tile should be transposed
     pub tensor_shape_tiled: Vec<SymTileDim>,
     pub out_shape_tiled: Vec<SymTileDim>,
     pub stride_tiled: Vec<SymTileDim>,
@@ -125,13 +128,14 @@ pub struct AddressReader {
 }
 
 impl AddressReader {
-    pub fn new(input: EdgeID, outputs: Vec<EdgeID>, dtype: Scalar) -> Self {
+    pub fn new(input: EdgeID, output: EdgeID, file_path_id: usize, dtype: Scalar) -> Self {
         Self {
             input,
-            outputs,
+            output,
             id: next_id(),
-            data: None,
-            file_path: None,
+            // data: None,
+            // file_path: None,
+            file_path_id,
             tile_size: None,
             transposed_read: false,
             tensor_shape_tiled: Vec::new(),
@@ -141,45 +145,45 @@ impl AddressReader {
         }
     }
 
-    pub fn new_with_data(
-        input: EdgeID,
-        outputs: Vec<EdgeID>,
-        data: ArrayD<Scalar>,
-        dtype: Scalar,
-    ) -> Self {
-        Self {
-            input,
-            outputs,
-            id: next_id(),
-            data: Some(data),
-            file_path: None,
-            tile_size: None,
-            transposed_read: false,
-            tensor_shape_tiled: Vec::new(),
-            stride_tiled: Vec::new(),
-            out_shape_tiled: Vec::new(),
-            dtype,
-        }
-    }
+    // pub fn new_with_data(
+    //     input: EdgeID,output: EdgeID,
+    //     data: ArrayD<Scalar>,
+    //     dtype: Scalar,
+    // ) -> Self {
+    //     Self {
+    //         input,
+    //         output,
+    //         id: next_id(),
+    //         // data: Some(data),
+    //         // file_path: None,
+    //         tile_size: None,
+    //         transposed_read: false,
+    //         tensor_shape_tiled: Vec::new(),
+    //         stride_tiled: Vec::new(),
+    //         out_shape_tiled: Vec::new(),
+    //         dtype,
+    //     }
+    // }
 
     pub fn new_with_tile_size(
         input: EdgeID,
-        outputs: Vec<EdgeID>,
-        file_path: Option<String>,
+        output: EdgeID,
+        file_path_id: usize,
         tile_size: [SymTileDim; 2],
         tensor_shape_tiled: Vec<SymTileDim>,
         stride_tiled: Vec<SymTileDim>,
         out_shape_tiled: Vec<SymTileDim>,
+        transposed: bool,
         dtype: Scalar,
     ) -> Self {
         Self {
             input,
-            outputs,
+            output,
             id: next_id(),
-            data: None,
-            file_path,
+            // data: None,
+            file_path_id,
             tile_size: Some(tile_size),
-            transposed_read: false,
+            transposed_read: transposed,
             tensor_shape_tiled: tensor_shape_tiled,
             stride_tiled: stride_tiled,
             out_shape_tiled: out_shape_tiled,
@@ -187,30 +191,30 @@ impl AddressReader {
         }
     }
 
-    pub fn new_with_data_and_tile_size(
-        input: EdgeID,
-        outputs: Vec<EdgeID>,
-        data: ArrayD<Scalar>,
-        tile_size: [SymTileDim; 2],
-        tensor_shape_tiled: Vec<SymTileDim>,
-        stride_tiled: Vec<SymTileDim>,
-        out_shape_tiled: Vec<SymTileDim>,
-        dtype: Scalar,
-    ) -> Self {
-        Self {
-            input,
-            outputs,
-            id: next_id(),
-            data: Some(data),
-            file_path: None,
-            tile_size: Some(tile_size),
-            transposed_read: false,
-            tensor_shape_tiled,
-            stride_tiled,
-            out_shape_tiled,
-            dtype,
-        }
-    }
+    // pub fn new_with_data_and_tile_size(
+    //     input: EdgeID,
+    //     outputs: Vec<EdgeID>,
+    //     data: ArrayD<Scalar>,
+    //     tile_size: [SymTileDim; 2],
+    //     tensor_shape_tiled: Vec<SymTileDim>,
+    //     stride_tiled: Vec<SymTileDim>,
+    //     out_shape_tiled: Vec<SymTileDim>,
+    //     dtype: Scalar,
+    // ) -> Self {
+    //     Self {
+    //         input,
+    //         outputs,
+    //         id: next_id(),
+    //         data: Some(data),
+    //         file_path: None,
+    //         tile_size: Some(tile_size),
+    //         transposed_read: false,
+    //         tensor_shape_tiled,
+    //         stride_tiled,
+    //         out_shape_tiled,
+    //         dtype,
+    //     }
+    // }
 }
 
 impl Node for AddressReader {
@@ -221,7 +225,7 @@ impl Node for AddressReader {
     }
 
     fn get_outputs(&self) -> Vec<EdgeID> {
-        self.outputs.clone()
+        vec![self.output]
     }
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
@@ -229,7 +233,8 @@ impl Node for AddressReader {
     }
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.outputs, old_target, new_targets)
+        // rewrite_vec!(self.output, old_target, new_targets)
+        rewrite_port!(self.output, old_target, new_targets)
     }
 
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
@@ -241,12 +246,12 @@ impl Debug for AddressReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "AddressReader {{ input: {:?}, outputs: {:?}, id: {}, \
-         data: {:?}, shape: {:?}, tile_size: {:?} }}",
+            "AddressReader {{ input: {:?}, output: {:?}, id: {}, \
+          shape: {:?}, tile_size: {:?} }}",
             self.input,
-            self.outputs,
+            self.output,
             self.id,
-            self.data.as_ref().map(|x| x.shape()),
+            // self.data.as_ref().map(|x| x.shape()),
             self.tensor_shape_tiled,
             self.tile_size
         )
@@ -258,91 +263,109 @@ pub struct RandomAddressReader {
     pub input: EdgeID, // raddr
     pub output: EdgeID,
     pub id: usize,
-    pub data: Option<ArrayD<Scalar>>,
+    pub file_path_id: usize,
+    // pub data: Option<ArrayD<Scalar>>,
     pub tile_size: Option<[SymTileDim; 2]>,
     pub transposed_read: bool,
     pub tensor_shape_tiled: Vec<SymTileDim>,
     pub base_addr_byte_offset: usize,
     pub dtype: Scalar,
+    pub scale_row: Option<usize>,
+    pub scale_col: Option<usize>,
 }
 
 impl RandomAddressReader {
-    pub fn new(input: EdgeID, output: EdgeID, dtype: Scalar, base_addr_byte_offset: usize) -> Self {
-        Self {
-            input,
-            output,
-            id: next_id(),
-            data: None,
-            tile_size: None,
-            transposed_read: false,
-            tensor_shape_tiled: Vec::new(),
-            base_addr_byte_offset,
-            dtype,
-        }
-    }
-
-    pub fn new_with_data(
+    pub fn new(
         input: EdgeID,
         output: EdgeID,
-        data: ArrayD<Scalar>,
-        dtype: Scalar,
+        file_path_id: usize,
         base_addr_byte_offset: usize,
+        dtype: Scalar,
     ) -> Self {
         Self {
             input,
             output,
             id: next_id(),
-            data: Some(data),
+            // data: None,
+            file_path_id,
             tile_size: None,
             transposed_read: false,
             tensor_shape_tiled: Vec::new(),
             base_addr_byte_offset,
             dtype,
+            scale_row: None,
+            scale_col: None,
         }
     }
+
+    // pub fn new_with_data(
+    //     input: EdgeID,
+    //     output: EdgeID,
+    //     data: ArrayD<Scalar>,
+    //     dtype: Scalar,
+    //     base_addr_byte_offset: usize,
+    // ) -> Self {
+    //     Self {
+    //         input,
+    //         output,
+    //         id: next_id(),
+    //         data: Some(data),
+    //         tile_size: None,
+    //         transposed_read: false,
+    //         tensor_shape_tiled: Vec::new(),
+    //         base_addr_byte_offset,
+    //         dtype,
+    //     }
+    // }
 
     pub fn new_with_tile_size(
         input: EdgeID,
         output: EdgeID,
+        file_path_id: usize,
         tile_size: [SymTileDim; 2],
         tensor_shape_tiled: Vec<SymTileDim>,
         base_addr_byte_offset: usize,
         dtype: Scalar,
+        scale_row: Option<usize>,
+        scale_col: Option<usize>,
     ) -> Self {
         Self {
             input,
             output,
             id: next_id(),
-            data: None,
+            file_path_id,
+            // data: None,
             tile_size: Some(tile_size),
             transposed_read: false,
             tensor_shape_tiled,
             base_addr_byte_offset,
             dtype,
+            scale_row,
+            scale_col,
         }
     }
 
-    pub fn new_with_data_and_tile_size(
-        input: EdgeID,
-        output: EdgeID,
-        data: ArrayD<Scalar>,
-        tile_size: [SymTileDim; 2],
-        tensor_shape_tiled: Vec<SymTileDim>,
-        dtype: Scalar,
-        base_addr_byte_offset: usize,
-    ) -> Self {
-        Self {
-            input,
-            output,
-            id: next_id(),
-            data: Some(data),
-            tile_size: Some(tile_size),
-            transposed_read: false,
-            tensor_shape_tiled,
-            base_addr_byte_offset,
-            dtype,
-        }
-    }
+    // pub fn new_with_data_and_tile_size(
+    //     input: EdgeID,
+    //     output: EdgeID,
+    //     data: ArrayD<Scalar>,
+    //     tile_size: [SymTileDim; 2],
+    //     tensor_shape_tiled: Vec<SymTileDim>,
+    //     dtype: Scalar,
+    //     base_addr_byte_offset: usize,
+    // ) -> Self {
+    //     Self {
+    //         input,
+    //         output,
+    //         id: next_id(),
+    //         data: Some(data),
+    //         tile_size: Some(tile_size),
+    //         transposed_read: false,
+    //         tensor_shape_tiled,
+    //         base_addr_byte_offset,
+    //         dtype,
+    //     }
+    // }
 }
 
 impl Node for RandomAddressReader {
@@ -371,9 +394,10 @@ impl Node for RandomAddressReader {
 
 #[derive(Debug, Clone)]
 pub struct AddressWriter {
-    pub inputs: Vec<EdgeID>,
+    pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub file_path_id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
     pub tensor_shape_tiled: Vec<SymTileDim>,
     pub dtype: Scalar,
@@ -381,48 +405,52 @@ pub struct AddressWriter {
 
 impl AddressWriter {
     pub fn new(
-        inputs: Vec<EdgeID>,
+        input: EdgeID,
         output: EdgeID,
+        file_path_id: usize,
         tensor_shape_tiled: Vec<SymTileDim>,
         dtype: Scalar,
     ) -> Self {
         Self {
-            inputs,
+            input,
             output,
             id: next_id(),
+            file_path_id,
             tile_size: None,
             tensor_shape_tiled,
             dtype,
         }
     }
 
-    pub fn new_with_data(
-        inputs: Vec<EdgeID>,
-        output: EdgeID,
-        data: ArrayD<Scalar>,
-        dtype: Scalar,
-    ) -> Self {
-        Self {
-            inputs,
-            output,
-            id: next_id(),
-            tile_size: None,
-            tensor_shape_tiled: vec![],
-            dtype,
-        }
-    }
+    // pub fn new_with_data(
+    //     inputs: Vec<EdgeID>,
+    //     output: EdgeID,
+    //     data: ArrayD<Scalar>,
+    //     dtype: Scalar,
+    // ) -> Self {
+    //     Self {
+    //         inputs,
+    //         output,
+    //         id: next_id(),
+    //         tile_size: None,
+    //         tensor_shape_tiled: vec![],
+    //         dtype,
+    //     }
+    // }
 
     pub fn new_with_tile_size(
-        inputs: Vec<EdgeID>,
+        input: EdgeID,
         output: EdgeID,
+        file_path_id: usize,
         tile_size: [SymTileDim; 2],
         tensor_shape_tiled: Vec<SymTileDim>,
         dtype: Scalar,
     ) -> Self {
         Self {
-            inputs,
+            input,
             output,
             id: next_id(),
+            file_path_id,
             tile_size: Some(tile_size),
             tensor_shape_tiled,
             dtype,
@@ -434,7 +462,7 @@ impl Node for AddressWriter {
     impl_default_functions!(visit_address_writer);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
-        self.inputs.clone()
+        vec![self.input]
     }
 
     fn get_outputs(&self) -> Vec<EdgeID> {
@@ -448,50 +476,63 @@ impl Node for AddressWriter {
 
 #[derive(Debug, Clone)]
 pub struct RandomAddressWriter {
-    pub inputs: Vec<EdgeID>,
+    pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub file_path_id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
     pub tensor_shape_tiled: Vec<SymTileDim>,
     pub base_addr_byte: usize,
     pub dtype: Scalar,
+    pub scale_row: Option<usize>,
+    pub scale_col: Option<usize>,
 }
 
 impl RandomAddressWriter {
     pub fn new(
-        inputs: Vec<EdgeID>,
+        input: EdgeID,
         output: EdgeID,
+        file_path_id: usize,
         tensor_shape_tiled: Vec<SymTileDim>,
         base_addr_byte: usize,
         dtype: Scalar,
     ) -> Self {
         Self {
-            inputs,
+            input,
             output,
             id: next_id(),
+            file_path_id,
             tile_size: None,
             tensor_shape_tiled,
             base_addr_byte,
             dtype,
+            scale_row: None,
+            scale_col: None,
         }
     }
 
     pub fn new_with_tile_size(
-        inputs: Vec<EdgeID>,
+        input: EdgeID,
         output: EdgeID,
+        file_path_id: usize,
         tile_size: [SymTileDim; 2],
         tensor_shape_tiled: Vec<SymTileDim>,
         base_addr_byte: usize,
         dtype: Scalar,
+        scale_row: Option<usize>,
+        scale_col: Option<usize>,
     ) -> Self {
         Self {
-            inputs,
+            input,
             output,
             id: next_id(),
+            file_path_id,
             tile_size: Some(tile_size),
             tensor_shape_tiled,
             base_addr_byte,
             dtype,
+            scale_row,
+            scale_col,
         }
     }
 }
@@ -500,7 +541,7 @@ impl Node for RandomAddressWriter {
     impl_default_functions!(visit_random_address_writer);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
-        self.inputs.clone()
+        vec![self.input]
     }
 
     fn get_outputs(&self) -> Vec<EdgeID> {
@@ -940,7 +981,8 @@ pub struct AddressReaderRef {
     pub input: EdgeID, // ref stream id
     pub output: EdgeID,
     pub id: usize,
-    pub data: Option<ArrayD<Scalar>>,
+    // pub data: Option<ArrayD<Scalar>>,
+    pub file_path_id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
     pub transposed_read: bool,
     pub tensor_shape_tiled: Vec<SymTileDim>,
@@ -955,6 +997,7 @@ impl AddressReaderRef {
         input: EdgeID,
         output: EdgeID,
         id: usize,
+        file_path_id: usize,
         trigger_rank: usize,
         dtype: Scalar,
     ) -> Self {
@@ -962,13 +1005,13 @@ impl AddressReaderRef {
             input,
             output,
             id,
+            file_path_id,
             tile_size: None,
             transposed_read: false,
             tensor_shape_tiled: Vec::new(),
             stride_tiled: Vec::new(),
             out_shape_tiled: Vec::new(),
             trigger_rank,
-            data: None,
             dtype,
         }
     }
@@ -977,6 +1020,7 @@ impl AddressReaderRef {
         input: EdgeID,
         output: EdgeID,
         id: usize,
+        file_path_id: usize,
         tile_size: [SymTileDim; 2],
         transposed_read: bool,
         tensor_shape_tiled: Vec<SymTileDim>,
@@ -989,7 +1033,7 @@ impl AddressReaderRef {
             input,
             output,
             id,
-            data: None,
+            file_path_id,
             tile_size: Some(tile_size),
             transposed_read,
             tensor_shape_tiled,
@@ -1000,33 +1044,33 @@ impl AddressReaderRef {
         }
     }
 
-    pub fn new_with_data_and_tile_size(
-        input: EdgeID,
-        output: EdgeID,
-        id: usize,
-        data: ArrayD<Scalar>,
-        tile_size: [SymTileDim; 2],
-        transposed_read: bool,
-        tensor_shape_tiled: Vec<SymTileDim>,
-        stride_tiled: Vec<SymTileDim>,
-        out_shape_tiled: Vec<SymTileDim>,
-        trigger_rank: usize,
-        dtype: Scalar,
-    ) -> Self {
-        Self {
-            input,
-            output,
-            id,
-            data: Some(data),
-            tile_size: Some(tile_size),
-            transposed_read,
-            tensor_shape_tiled,
-            stride_tiled,
-            out_shape_tiled,
-            trigger_rank,
-            dtype,
-        }
-    }
+    // pub fn new_with_data_and_tile_size(
+    //     input: EdgeID,
+    //     output: EdgeID,
+    //     id: usize,
+    //     data: ArrayD<Scalar>,
+    //     tile_size: [SymTileDim; 2],
+    //     transposed_read: bool,
+    //     tensor_shape_tiled: Vec<SymTileDim>,
+    //     stride_tiled: Vec<SymTileDim>,
+    //     out_shape_tiled: Vec<SymTileDim>,
+    //     trigger_rank: usize,
+    //     dtype: Scalar,
+    // ) -> Self {
+    //     Self {
+    //         input,
+    //         output,
+    //         id,
+    //         data: Some(data),
+    //         tile_size: Some(tile_size),
+    //         transposed_read,
+    //         tensor_shape_tiled,
+    //         stride_tiled,
+    //         out_shape_tiled,
+    //         trigger_rank,
+    //         dtype,
+    //     }
+    // }
 
     pub fn set_tile_size(&mut self, tile_size: [SymTileDim; 2]) {
         self.tile_size = Some(tile_size);
@@ -2461,27 +2505,35 @@ pub struct SelectGen {
     pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
-    pub data: Option<ArrayD<Scalar>>,
+    pub file_path_id: usize,
+    // pub data: Option<ArrayD<Scalar>>,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl SelectGen {
-    pub fn new(input: EdgeID, output: EdgeID) -> Self {
+    pub fn new(input: EdgeID, output: EdgeID, file_path_id: usize) -> Self {
         Self {
             input,
             output,
             id: next_id(),
-            data: None,
+            file_path_id,
+            // data: None,
             tile_size: None,
         }
     }
 
-    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, tile_size: [SymTileDim; 2]) -> Self {
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        output: EdgeID,
+        file_path_id: usize,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
         Self {
             input,
             output,
             id: next_id(),
-            data: None,
+            file_path_id,
+            // data: None,
             tile_size: Some(tile_size),
         }
     }
@@ -2489,6 +2541,64 @@ impl SelectGen {
 
 impl Node for SelectGen {
     impl_default_functions!(visit_select_gen);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MetaDataGen {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub file_path_id: usize,
+    // pub data: Option<ArrayD<Scalar>>,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl MetaDataGen {
+    pub fn new(input: EdgeID, output: EdgeID, file_path_id: usize) -> Self {
+        Self {
+            input,
+            output,
+            id: next_id(),
+            file_path_id,
+            // data: None,
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        output: EdgeID,
+        file_path_id: usize,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input,
+            output,
+            id: next_id(),
+            file_path_id,
+            // data: None,
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for MetaDataGen {
+    impl_default_functions!(visit_meta_data_gen);
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
     }

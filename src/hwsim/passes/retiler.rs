@@ -158,19 +158,24 @@ impl Retiler {
 
 impl NodeVisitor for Retiler {
     fn visit_address_reader(&mut self, node: &nodes::AddressReader) -> Box<dyn std::any::Any> {
-        let new_outputs = self.get_new_assignment(&node.outputs[0]);
-        let new_node = if node.data.is_some() {
-            nodes::AddressReader::new_with_data(
-                node.input,
-                new_outputs,
-                node.data.as_ref().unwrap().clone(),
-                node.dtype,
-            )
-        } else {
-            nodes::AddressReader::new(node.input, new_outputs, node.dtype)
-        };
+        let new_outputs = self.get_new_assignment(&node.output);
+        // let new_node = if node.data.is_some() {
+        //     nodes::AddressReader::new_with_data(
+        //         node.input,
+        //         new_outputs,
+        //         node.data.as_ref().unwrap().clone(),
+        //         node.dtype,
+        //     )
+        // } else {
+        //     nodes::AddressReader::new(node.input, new_outputs, node.dtype)
+        // };
 
-        Box::new(vec![Box::new(new_node) as Box<dyn Node>])
+        Box::new(vec![Box::new(nodes::AddressReader::new(
+            node.input,
+            new_outputs[0],
+            0, // file_path_id placeholder
+            node.dtype,
+        )) as Box<dyn Node>])
     }
 
     fn visit_address_writer(&mut self, node: &nodes::AddressWriter) -> Box<dyn std::any::Any> {

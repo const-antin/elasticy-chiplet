@@ -680,8 +680,9 @@ pub fn parse_to_nodes_graph(
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
                     ChannelID::new(), // Dummy input (load doesn't have input)
-                    vec![output_channel],
-                    load.npy_path.clone(),
+                    output_channel,
+                    // load.npy_path.clone(),
+                    operation.id as usize,
                     [
                         SymTileDim::Static(load.tile_row as usize),
                         SymTileDim::Static(load.tile_col as usize),
@@ -698,6 +699,7 @@ pub fn parse_to_nodes_graph(
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
+                    load.transposed,
                     dtype,
                 )))
             }
@@ -733,10 +735,11 @@ pub fn parse_to_nodes_graph(
                         panic!("Unsupported dtype for OffChipLoad: {:?}", e);
                     }
                 };
-                // Create an AddressReader node for OffChipLoad
+                // Create a RandomAddressWriter node for RandomOffChipStore
                 nodes.push(Box::new(RandomAddressWriter::new_with_tile_size(
-                    vec![waddr_channel, wdata_channel],
+                    wdata_channel,
                     output_channel,
+                    operation.id as usize,
                     [
                         SymTileDim::Static(random_store.tile_row as usize),
                         SymTileDim::Static(random_store.tile_col as usize),
@@ -748,6 +751,8 @@ pub fn parse_to_nodes_graph(
                         .collect::<Vec<_>>(),
                     random_store.base_addr_byte as usize,
                     dtype,
+                    None,
+                    None,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::RandomOffChipLoad(random_load)) => {
@@ -767,10 +772,11 @@ pub fn parse_to_nodes_graph(
                         panic!("Unsupported dtype for OffChipLoad: {:?}", e);
                     }
                 };
-                // Create an AddressReader node for OffChipLoad
+                // Create a RandomAddressReader node for RandomOffChipLoad
                 nodes.push(Box::new(RandomAddressReader::new_with_tile_size(
                     input_channel,
                     output_channel,
+                    operation.id as usize,
                     [
                         SymTileDim::Static(random_load.tile_row as usize),
                         SymTileDim::Static(random_load.tile_col as usize),
@@ -782,6 +788,8 @@ pub fn parse_to_nodes_graph(
                         .collect::<Vec<_>>(),
                     random_load.base_addr_byte as usize,
                     dtype,
+                    None,
+                    None,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::OffChipStore(store)) => {
@@ -799,8 +807,9 @@ pub fn parse_to_nodes_graph(
 
                 // Create an AddressWriter node for OffChipStore
                 nodes.push(Box::new(AddressWriter::new_with_tile_size(
-                    vec![input_channel],
+                    input_channel,
                     ChannelID::new(), // Dummy output (store doesn't have output)
+                    operation.id as usize,
                     to_symbolic(&store.dtype),
                     store
                         .tensor_shape_tiled
@@ -1074,6 +1083,7 @@ pub fn parse_to_nodes_graph(
                 nodes.push(Box::new(SelectGen::new_with_tile_size(
                     ChannelID::new(),
                     output_channel,
+                    operation.id as usize,
                     to_symbolic(&select_gen.dtype),
                 )))
             }
@@ -1094,11 +1104,12 @@ pub fn parse_to_nodes_graph(
                     }
                 };
 
-                // Create an AddressReader node for AddressReaderRef
+                // Create an AddressReaderRef node for LinearOffChipLoadRef
                 nodes.push(Box::new(AddressReaderRef::new_with_tile_size(
                     input_channel,
                     output_channel,
                     next_id(),
+                    operation.id as usize,
                     [
                         SymTileDim::Static(load_ref.tile_row as usize),
                         SymTileDim::Static(load_ref.tile_col as usize),

@@ -48,6 +48,7 @@ pub trait NodeVisitor {
         visit_rotate      => Rotate,
         visit_scan        => Scan,
         visit_select_gen  => SelectGen,
+        visit_meta_data_gen => MetaDataGen,
         visit_streamify   => Streamify,
         visit_unzip       => Unzip,
         visit_zip         => Zip,
