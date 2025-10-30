@@ -11,6 +11,7 @@ import Routing::*;
 import InterconnectTypes::*;
 import ActivityTypes::*;
 import DReg::*;
+import Stack::*;
 
 typedef 16 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
 
@@ -46,11 +47,11 @@ module mkScheduler#(
 
     Reg#(Bool) started <- mkReg(False);
 
-    RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitConfig) configs <- mkRegFile(0, fromInteger(valueOf(num_slots)-1));
-    RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitState) states  <- mkRegFile(0, fromInteger(valueOf(num_slots)-1));
-    RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)-1));
+    RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitConfig) configs <- mkRegFile(0, fromInteger(valueOf(num_slots)));
+    RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitState) states  <- mkRegFile(0, fromInteger(valueOf(num_slots)));
+    RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)));
 
-    FIFOF#(Tuple2#(StreamID, Bool)) ready <- mkSizedFIFOF(valueOf(num_slots)); // Ready | Needs response on interconnect bus
+    Stack#(num_slots, Tuple2#(StreamID, Bool)) ready <- mkStack(valueOf(num_slots)); // Ready | Needs response on interconnect bus
 
     Reg#(Vector#(num_resources, Bool)) last_blocked <- mkReg(replicate(False));
     Reg#(Vector#(num_resources, Maybe#(StreamID))) presently_mapped <- mkReg(replicate(tagged Invalid));
@@ -66,26 +67,39 @@ module mkScheduler#(
         $display("chose %d as the inactive node", idx);
         $display("All nodes: ", fshow(activity));
 
-        let {next_node, needs_response} = ready.first; // Get next configuration to map
-        ready.deq;
+        let {next_node, needs_response} = ready.top; // Get next configuration to map
+        $display("Allocating the new node %s", fshow(next_node));
+        ready.pop;
 
         presently_mapped[idx] <= tagged Valid next_node;
-        let {old_state, old_is_blocked} <- allocate[idx](tuple2(configs.sub(truncate(next_node.id)), states.sub(truncate(next_node.id))));
+        let next_config = configs.sub(truncate(next_node.id));
+        let next_state = states.sub(truncate(next_node.id));
+        $display("Next config: %s", fshow(next_config));
+        $display("Next state: %s", fshow(next_state));
+        let {old_state, old_is_blocked} <- allocate[idx](tuple2(next_config, next_state));
         let reason = activity_in[idx];
+
+        if (old_is_blocked != last_blocked[idx]) begin 
+            $display("BLOCKED DOES NOT MATCH!");
+            $display("Old is blocked: %d", old_is_blocked);
+            $display("Last blocked: %d", last_blocked[idx]);
+        end 
         if (presently_mapped[idx] matches tagged Valid .v) begin 
+            $display("Old state: %s", fshow(old_state));
             invalidate_target <= tagged Valid v;
             states.upd(truncate(v.id), old_state); // Put config back into list, its not ready
             if (old_is_blocked) begin 
                 $display("Prior node %d is seen as blocked", v.id);
                 blocked.upd(truncate(v.id), True);
             end else begin 
-                $display("Prior node is seen as idling");
+                $display("Prior node %d is seen as idling", v.id);
             end 
         end 
 
         if (needs_response) begin 
             response_to_ic <= tagged Valid linearToEntry(next_node, idx);
         end 
+
         w_new <= tagged Valid idx;
     endrule
 
@@ -95,16 +109,16 @@ module mkScheduler#(
             $display("Moving node into ready");
             let x = unblock_token_in.first;
             unblock_token_in.deq;
-            ready.enq(tuple2(x, False));
+            ready.push(tuple2(x, False));
             $display("Node %d is now ready", x.id);
         end 
         else if (request_from_ic.notEmpty) begin 
             $display("Got new address request from interconnect: ", fshow(request_from_ic.first));
             let sid = request_from_ic.first;
             if (!blocked.sub(truncate(sid.id)) &&& ready.notFull) begin 
-                $display("We moved the node %d into ready because there is a request and its not blocked", sid.id);
+                $display("We moved the node %s into ready because there is a request and its not blocked", fshow(sid.id));
                 request_from_ic.deq;
-                ready.enq(tuple2(sid, True));
+                ready.push(tuple2(sid, True));
             end else begin 
                 request_from_ic.deq;
             end 
@@ -136,11 +150,13 @@ module mkScheduler#(
     endrule
 
     method Action write_config(ReconfigurableTileUnitConfig cfg) if (!started);
-        configs.upd(truncate(cfg.id.id), cfg);
-        states.upd(truncate(cfg.id.id), createEmptyReconfigurableTileUnitState);
-        blocked.upd(truncate(cfg.id.id), False);
+        UInt#(TLog#(num_slots)) id = truncate(cfg.id.id);
+        $display("Writing to id %d: Instruction", id, fshow(cfg));
+        configs.upd(id, cfg);
+        states.upd(id, createEmptyReconfigurableTileUnitState);
+        blocked.upd(id, False);
         if (cfg.ready)
-            ready.enq(tuple2(cfg.id, False));
+            ready.push(tuple2(cfg.id, False));
     endmethod
 
     method Action start();

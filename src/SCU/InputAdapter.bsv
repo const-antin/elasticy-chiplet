@@ -78,6 +78,14 @@ module mkInputAdapter#(
         bypassing.send(); 
     endrule
 
+    // rule unblock_at_input if (frominterconnect.first.body matches tagged Tag_Unblock .u); 
+    //     $display("UNBLOCK ARRIVED AT CU INPUT");
+    // endrule 
+
+    rule input_print_first;
+        
+    endrule 
+
     interface FIFOF fifof;
         method Action deq if (can_deq &&& !configuring &&& !bypassing);
             ChannelMessage x = unpack(0); 
@@ -112,7 +120,7 @@ module mkInputAdapter#(
     method ActionValue#(MessageCtr) configure(StreamID sid_, MessageCtr ctr_);
         $display("Configured input to sid %d and ctr: %d, currently at %d", sid_.id, ctr_, ctr);
         sid <= tagged Valid sid_;
-        ctr <= ctr;
+        ctr <= ctr_;
         preempt_request.enq(GlobalPortID {sid: sid_, pid: pid});
         configuring.send();
         return ctr;

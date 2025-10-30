@@ -89,7 +89,7 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
         Bit#(32) count = truncate(countBits);
         
         // Assert that the count is smaller than maxInstructions
-        if (count >= fromInteger(valueOf(maxInstructions))) begin
+        if (count > fromInteger(valueOf(maxInstructions))) begin
             $display("ERROR: Instruction count %d exceeds maxInstructions %d", count, valueOf(maxInstructions));
             $finish(1);
         end
@@ -129,10 +129,20 @@ module mkTmpEncoder(Empty);
     let instr_2 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 1, compute_type: ComputeType_CU});
     instr_2.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
 
+    let instr_3 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 2, compute_type: ComputeType_CU});
+    instr_3.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 10};
+    instr_3.ready = True;
+    instr_3.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 3, compute_type: ComputeType_CU}, pid: 0};
+
+    let instr_4 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 3, compute_type: ComputeType_CU});
+    instr_4.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+
     mkAutoFSM( 
         seq
             encoder.writeInstruction(instr_1);
             encoder.writeInstruction(instr_2);
+            encoder.writeInstruction(instr_3);
+            encoder.writeInstruction(instr_4);
             encoder.close();
         endseq
     );

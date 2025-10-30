@@ -34,15 +34,16 @@ module mkOutputUnit#(
 
     interface FIFOF put;
         method Action enq(ChannelMessage msg) if (!reconfiguring &&& block_token matches tagged Invalid &&& !sent_block);
-            msg.ctr = ctr;
-            ctr <= ctr + 1;
+            ChannelMessage msg_out = msg;
+            msg_out.ctr = ctr;
             case (target_id) matches
-                tagged Valid .ng: msg.id = ng;
-                tagged Invalid:      msg.id = msg.id;
+                tagged Valid .ng: msg_out.id = ng;
+                tagged Invalid:      msg_out.id = msg.id;
             endcase
+            ctr <= ctr + 1;
             $display("Enqueued message into output unit");
-            $display("Message: ", fshow(msg));
-            out.enq(msg);
+            $display("Message: ", fshow(msg_out));
+            out.enq(msg_out);
         endmethod 
 
         method Bool notFull();
@@ -61,15 +62,17 @@ module mkOutputUnit#(
         endmethod
     endinterface
 
-    method ActionValue#(Tuple2#(MessageCtr, Bool)) configure(StreamID new_unit_id, MessageCtr new_ctr, Maybe#(GlobalPortID) new_target_id);
+    method ActionValue#(Tuple2#(MessageCtr, Bool)) configure(StreamID new_unit_id, MessageCtr new_ctr, Maybe#(GlobalPortID) new_target_id) if (!isValid(block_token));
         ctr <= new_ctr;
         unit_id <= new_unit_id;
         target_id <= new_target_id;
 
         reconfiguring.send();
         if (!out.notFull &&& target_id matches tagged Valid .tid) begin
+            $display("Enqueuing block token");
             block_token <= tagged Valid tuple3(ctr, unit_id, tid);
         end else begin
+            $display("Not enqueuing block token");
             block_token <= tagged Invalid;
         end
         return tuple2(out.notFull ? ctr+1 : ctr, out.notFull);

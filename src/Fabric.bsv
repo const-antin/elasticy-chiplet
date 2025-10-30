@@ -21,7 +21,7 @@ import SerDesInstruction::*;
 import DReg::*;
 import FIFONto1::*;
 
-typedef 4 NUM_ENTRIES;
+typedef 10 NUM_ENTRIES;
 
 // Map from (compute type, cx, cy) to global (x, y)
 function Tuple2#(XLoc, YLoc) compute_type_to_coord(ComputeType t, XLoc x, YLoc y);
