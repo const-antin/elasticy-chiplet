@@ -213,7 +213,7 @@ impl NodeVisitor for EliminateStreamify{
         return Box::new(());
     }
 
-    fn visit_accum_big_tile(&mut self, node: &crate::hwsim::graph::nodes::AccumBigTile) -> Box<dyn std::any::Any> {
+    fn visit_accum_big_tile(&mut self, _node: &crate::hwsim::graph::nodes::AccumBigTile) -> Box<dyn std::any::Any> {
         return Box::new(());
     }
 
@@ -380,7 +380,7 @@ mod tests {
         let cids = (0..7).map(|_| EdgeID::new()).collect::<Vec<EdgeID>>();
         let nodes: Vec<Box<dyn Node>> = vec![
             Box::new(Bufferize::new(cids[0].clone(), cids[1].clone(), 0)),
-            Box::new(Partition::new(cids[1].clone(), cids[6].clone(), vec![cids[2].clone(), cids[3].clone()], 1)),
+            Box::new(Partition::new(cids[1].clone(), cids[6].clone(), vec![cids[2].clone(), cids[3].clone()], 1, 0)),
             Box::new(Streamify::new(cids[2].clone(), cids[4].clone())),
             Box::new(Streamify::new(cids[3].clone(), cids[5].clone())),
         ];
@@ -406,7 +406,7 @@ mod tests {
         let nodes: Vec<Box<dyn Node>> = vec![
             Box::new(Bufferize::new(cids[0].clone(), cids[2].clone(), 0)),
             Box::new(Bufferize::new(cids[1].clone(), cids[3].clone(), 0)),
-            Box::new(Reassemble::new(vec![cids[2], cids[3]], cids[4], cids[5], 1)),
+            Box::new(Reassemble::new(vec![cids[2], cids[3]], cids[4], cids[5], 1, 4, vec![1, 2, 3], 0, 3)),
             Box::new(Streamify::new(cids[5].clone(), cids[6].clone()))
         ];
 
@@ -437,8 +437,8 @@ mod tests {
         let nodes: Vec<Box<dyn Node>> = vec![
             Box::new(Bufferize::new(cids[0].clone(), cids[2].clone(), 0)),
             Box::new(Bufferize::new(cids[1].clone(), cids[3].clone(), 0)),
-            Box::new(Reassemble::new(vec![cids[2], cids[3]], cids[4], cids[5], 1)),
-            Box::new(Partition::new(cids[5], cids[8].clone(), vec![cids[6].clone(), cids[7].clone()], 1)),
+            Box::new(Reassemble::new(vec![cids[2], cids[3]], cids[4], cids[5], 1, 4, vec![1, 2, 3], 0, 3)),
+            Box::new(Partition::new(cids[5], cids[8].clone(), vec![cids[6].clone(), cids[7].clone()], 1, 0)),
             Box::new(Streamify::new(cids[6].clone(), cids[9].clone())),
             Box::new(Streamify::new(cids[7].clone(), cids[10].clone()))
         ];

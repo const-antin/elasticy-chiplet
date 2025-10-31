@@ -1,0 +1,206 @@
+use std::any::Any;
+
+use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes};
+
+#[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
+pub enum NodeType {
+    IO,
+    Meta,
+    Matmul,
+    ElementWise,
+    PMU
+}
+
+impl NodeType {
+    pub fn name(&self) -> &str {
+        match self {
+            NodeType::IO => "IO",
+            NodeType::Meta => "Meta",
+            NodeType::Matmul => "Matmul",
+            NodeType::ElementWise => "ElementWise",
+            NodeType::PMU => "PMU",
+        }
+    }
+}
+
+pub struct NodeTypeVisitor {}
+
+impl NodeTypeVisitor {
+    fn operation_to_node_type(op: Operation) -> NodeType {
+        match op {
+            Operation::Add(..) |
+            Operation::Sub(..) |
+            Operation::Mul(..) |
+            Operation::Div(..) |
+            Operation::Max(..) |
+            Operation::Min(..) |
+            Operation::Lt(..) |
+            Operation::Leq(..) |
+            Operation::Negate(_) |
+            Operation::ScaleAdd(..) |
+            Operation::Exp(_) |
+            Operation::Square(_) |
+            Operation::Pow(..) |
+            Operation::Sin(_) |
+            Operation::Cos(_) |
+            Operation::Tanh(_) |
+            Operation::Modulo(..) |
+            Operation::Silu(_) => NodeType::ElementWise,
+            
+            
+            Operation::Matmul(..) |
+            Operation::MatmulT(..) => NodeType::Matmul,
+
+            Operation::RepeatStatic(_) |
+            Operation::ExpandStatic(_, _) => panic!("These nodes should not exist in the graph."),
+            
+            Operation::Permute { .. } |
+            Operation::Identity(_) |
+            Operation::RetileRow(_) |
+            Operation::RetileCol(_) => NodeType::Meta,
+        }
+    }
+}
+
+impl NodeVisitor for NodeTypeVisitor {
+    fn visit_address_reader(&mut self, _node: &nodes::AddressReader) -> Box<dyn Any>{
+        Box::new(NodeType::IO)
+    }
+
+    fn visit_address_writer(&mut self, _node: &nodes::AddressWriter) -> Box<dyn Any>{
+        Box::new(NodeType::IO)
+    }
+
+    fn visit_accum(&mut self, node: &nodes::Accum) -> Box<dyn Any>{
+        assert_eq!(node.fold.operations.len(), 1);
+        let op = node.fold.operations[0].0.clone();
+        Box::new(NodeTypeVisitor::operation_to_node_type(op))
+    }
+
+    fn visit_accum_big_tile(&mut self, _node: &nodes::AccumBigTile) -> Box<dyn Any>{
+        Box::new(NodeType::ElementWise)
+    }
+
+    fn visit_broadcast(&mut self, _node: &nodes::Broadcast) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_bufferize(&mut self, _node: &nodes::Bufferize) -> Box<dyn Any>{
+        Box::new(NodeType::PMU)
+    }
+
+    fn visit_concatenate(&mut self, _node: &nodes::Concatenate) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_dyn_off_chip_load(&mut self, _node: &nodes::DynOffChipLoad) -> Box<dyn Any>{
+        Box::new(NodeType::IO)
+    }
+
+    fn visit_enumerate(&mut self, _node: &nodes::Enumerate) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_flatmap(&mut self, _node: &nodes::FlatMap) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_flatten(&mut self, _node: &nodes::Flatten) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_fnblock(&mut self, _node: &nodes::FnBlock) -> Box<dyn Any>{
+        panic!("Fnblock should not be in the graph at this point.")
+    }
+
+    fn visit_map(&mut self, node: &nodes::Map) -> Box<dyn Any>{
+        assert_eq!(node.func.operations.len(), 1);
+        Box::new(NodeTypeVisitor::operation_to_node_type(node.func.operations[0].0.clone()))
+    }
+
+    fn visit_matmul_t(&mut self, _node: &nodes::MatmulT) -> Box<dyn Any>{
+        Box::new(NodeType::Matmul)
+    }
+
+    fn visit_filter(&mut self, _node: &nodes::Filter) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_partition(&mut self, _node: &nodes::Partition) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_promote(&mut self, _node: &nodes::Promote) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_reassemble(&mut self, _node: &nodes::Reassemble) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_repeat(&mut self, _node: &nodes::Repeat) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_repeat_ref(&mut self, _node: &nodes::RepeatRef) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_repeat_static(&mut self, _node: &nodes::RepeatStatic) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_retile_streamify(&mut self, _node: &nodes::RetileStreamify) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_tiled_retile_streamify(&mut self, _node: &nodes::TiledRetileStreamify) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_reshape(&mut self, _node: &nodes::Reshape) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_tiled_reshape(&mut self, _node: &nodes::TiledReshape) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_rotate(&mut self, _node: &nodes::Rotate) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_scan(&mut self, node: &nodes::Scan) -> Box<dyn Any>{
+        assert_eq!(node.scan_fn.operations.len(), 1);
+        Box::new(NodeTypeVisitor::operation_to_node_type(node.scan_fn.operations[0].0.clone()))
+    }
+
+    fn visit_select_gen(&mut self, _node: &nodes::SelectGen) -> Box<dyn Any>{
+        Box::new(NodeType::IO)
+    }
+
+    fn visit_streamify(&mut self, _node: &nodes::Streamify) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_unzip(&mut self, _node: &nodes::Unzip) -> Box<dyn Any>{
+        panic!("This node should not be in the graph by now")
+    }
+
+    fn visit_zip(&mut self, _node: &nodes::Zip) -> Box<dyn Any>{
+        panic!("This node should not be in the graph by now")
+    }
+
+    fn visit_parallelize(&mut self, _node: &nodes::Parallelize) -> Box<dyn Any>{
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_hypernode(&mut self, _node: &nodes::Hypernode) -> Box<dyn Any>{
+        panic!("This node should not be in the graph just yet")
+    }
+
+    fn default(&mut self, node: &dyn crate::hwsim::graph::nodes::Node) -> Box<dyn std::any::Any> {
+        panic!("Node type not set for node {:?}", node);
+        // return Box::new(());
+    }
+}

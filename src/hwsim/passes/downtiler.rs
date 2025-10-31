@@ -558,7 +558,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let intermediate = ChannelID::new();
 
         let reshape_first_then_flatten = match &node.fold.operations[0].0 {
-            Operation::RetileRow(base_op) | Operation::RetileCol(base_op) => true,
+            Operation::RetileRow(_base_op) | Operation::RetileCol(_base_op) => true,
             _ => false,
         };
 
@@ -1294,8 +1294,8 @@ mod tests {
 
         let shape = vec![1, 1, 10, 4, 1, 2, 1 * tile_size, 2 * tile_size];
         let arr_a = ArrayD::from_shape_fn(shape.clone(), |indices| {
-            let i = indices[0];
-            let j = indices[1];
+            let _i = indices[0];
+            let _j = indices[1];
             Scalar::FP32(1.0)
         });
 
@@ -1373,8 +1373,8 @@ mod tests {
 
         let shape = vec![1, 1, 1, 4, 1, 2, tile_size, tile_size];
         let arr_a = ArrayD::from_shape_fn(shape.clone(), |indices| {
-            let i = indices[0];
-            let j = indices[1];
+            let _i = indices[0];
+            let _j = indices[1];
             Scalar::FP32(1.0)
         });
 

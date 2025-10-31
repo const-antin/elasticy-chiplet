@@ -92,7 +92,7 @@ pub mod utils {
             in_a: ChannelID,
             in_x: ChannelID,
             in_y: ChannelID,
-            m: usize,
+            _m: usize,
             n: usize,
             k: usize,
             acc_init: Scalar,
@@ -291,12 +291,12 @@ pub mod utils {
         pub fn gemm(
             &mut self,
             a: ChannelID,
-            x: ChannelID,
-            n: ChannelID,
-            b: ChannelID,
+            _x: ChannelID,
+            _n: ChannelID,
+            _b: ChannelID,
         ) -> ChannelID {
             let a_buf = self.bufferize(a, 1);
-            let a_rpt = self.repeat_static(a_buf, 1);
+            let _a_rpt = self.repeat_static(a_buf, 1);
             todo!()
         }
 
@@ -321,7 +321,7 @@ pub mod utils {
             o
         }
 
-        pub fn scan_max(&mut self, in_chan: ChannelID, rank: usize) -> ChannelID {
+        pub fn scan_max(&mut self, in_chan: ChannelID, _rank: usize) -> ChannelID {
             let out = ChannelID::new();
             let node = Scan::new(
                 in_chan,

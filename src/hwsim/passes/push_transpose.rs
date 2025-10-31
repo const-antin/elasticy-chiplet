@@ -80,7 +80,7 @@ impl<'a> PushTranspose<'a> {
             }
         }
 
-        let mut channels_to_transpose = push_transpose.channels_to_transpose;
+        let channels_to_transpose = push_transpose.channels_to_transpose;
         let mut transposed_ids = HashSet::new();
         let transposed_nodes = nodes
             .into_iter()

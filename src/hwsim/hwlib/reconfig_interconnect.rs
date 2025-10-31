@@ -33,6 +33,7 @@ struct ReconfigurableInterconnectRuntimeData {
 
 #[context_macro]
 pub struct ReconfigurableInterconnect {
+    #[allow(dead_code)]
     hw_config: HwConfig,
     rt_data: ReconfigurableInterconnectRuntimeData
 }

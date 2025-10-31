@@ -206,7 +206,7 @@ impl Context for ConfigUnit {
                             // just swallow this token
                         },
                         ChannelMessage::StopSim => {
-                            self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data.data.clone())).unwrap_or_else(|e| {});
+                            self.data_out.enqueue(&self.time, ChannelElement::new(self.time.tick(), data.data.clone())).unwrap_or_else(|_e| {});
                             // println!("Failed to enqueue StopSim on output channel. I assume its already closed.");
                         },
                         _ => {
@@ -397,7 +397,7 @@ impl StageCompute {
                         return;
                     }
                     println!("Draining Accumulator (in {id}): st: {st}, rank: {rank}");
-                    let out_rank = if (st >= rank) {st - rank + 2} else {st};
+                    let out_rank = if st >= rank {st - rank + 2} else {st};
                     println!("Draining Accumulator (in {id}): out_rank: {out_rank}");
                     let psum = cur_in.as_ref().unwrap().data.with_updated_rank(out_rank);
                     println!("PSUM: {psum:?}");
@@ -432,7 +432,7 @@ impl StageCompute {
             let cur_in = cur_in.into_iter().map(|i| i.unwrap().data).collect::<Vec<_>>();
 
             match &cur_in[0] {
-                ChannelMessage::Data(increment, st_rank) => {
+                ChannelMessage::Data(_increment, st_rank) => {
 
                     let increments = cur_in.iter().filter_map(|x| match x {
                         ChannelMessage::Data(data, _) => Some(data),
@@ -900,7 +900,7 @@ impl StageCompute {
         }
     }
 
-    fn repeat_n(&mut self, id: usize, _input: usize, _count: usize, _output: usize) {
+    fn repeat_n(&mut self, _id: usize, _input: usize, _count: usize, _output: usize) {
         panic!("This is a little harder since count is a scalar. How do we encode it?");
     }
     
@@ -1050,11 +1050,11 @@ impl StageCompute {
                     return;
                 }
             }
-            self.time.incr_cycles(1);
+            // self.time.incr_cycles(1);
         }
     }
 
-    fn reassemble(&mut self, id: usize, _input: Vec<usize>, _output: usize, _rank: usize) {
+    fn reassemble(&mut self, _id: usize, _input: Vec<usize>, _output: usize, _rank: usize) {
         todo! ("How would be properly reassemble a vector? (Node )");
 
     }
@@ -1331,6 +1331,7 @@ pub struct StageOutput {
     passthrough_in: Receiver<ChannelMessage>,
     data_out: Sender<ChannelMessage>,
     config_in: Receiver<ConfigStageOutputType>,
+    #[allow(dead_code)]
     idx: usize,
 }
 
@@ -1424,6 +1425,7 @@ struct OutputUnit {
     data_out: Sender<ChannelMessage>,
     config_in: Receiver<(InstructionIdx, PortIdx)>,
     done_out: Sender<DoneType>,
+    #[allow(dead_code)]
     idx: usize,
 }
 
@@ -1748,7 +1750,7 @@ mod tests {
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext, PrinterContext}};
 
-    use crate::{hwsim::{hwlib::{instruction_table::{ComponentTarget, PCUAndTargetConfig}, pcu::{HwConfig, RtConfig}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::ChannelMessage}, test::testbench_utils::utils::TestbenchConstructor};
+    use crate::hwsim::{hwlib::{instruction_table::{ComponentTarget, PCUAndTargetConfig}, pcu::{HwConfig, RtConfig}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}}, scalar::Scalar, types::ChannelMessage};
 
     use super::build_reconfig_pcu;
 
