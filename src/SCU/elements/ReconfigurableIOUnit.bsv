@@ -12,6 +12,7 @@ import ConfigReg::*;
 import IOHelper::*;
 import SelectGenHelper::*;
 import MetaDataGenHelper::*;
+import Transpose_tile::*;
 
 // TODO SOMEDAY: If we can read select gen and meta data gen, we should presumably be able to write them as well. 
 
@@ -36,6 +37,38 @@ function String pathForId(Int#(32) id);
     endcase
 endfunction
 
+function Tile mkHelloIOTile();
+  Integer nn = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Vector#(TMul#(TILE_SIZE, TILE_SIZE), Scalar) v = replicate(0);
+
+  function Bit#(8) byteAt(Integer i);
+    case (i)
+      0:  return 8'h48; // H
+      1:  return 8'h45; // E
+      2:  return 8'h4C; // L
+      3:  return 8'h4C; // L
+      4:  return 8'h4F; // O
+      5:  return 8'h5F; // _
+      6:  return 8'h46; // F
+      7:  return 8'h52; // R
+      8:  return 8'h4F; // O
+      9:  return 8'h4D; // M
+      10: return 8'h5F; // _
+      11: return 8'h49; // I
+      12: return 8'h4F; // O
+      13: return 8'h5F; // _
+      14: return 8'h52; // R
+      15: return 8'h44; // D
+      default: return 8'h20; // space
+    endcase
+  endfunction
+
+  for (Integer k = 0; k < nn && k < 16; k = k + 1)
+    v[k] = unpack(zeroExtend(byteAt(k)));
+
+  return pack(v);
+endfunction
+
 // Per-mode cfgs
 typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_LinearCfg deriving (Bits, FShow);
 typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_DynCfg deriving (Bits, FShow);
@@ -46,7 +79,7 @@ typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32)
 typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } MetaDataGenCfg deriving (Bits, FShow);
 
 // Per-mode States
-typedef struct { } AR_LinearState deriving (Bits, FShow);
+typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_LinearState deriving (Bits, FShow);
 typedef struct { } AR_DynState deriving (Bits, FShow);
 typedef struct { } AR_RandState deriving (Bits, FShow);
 typedef struct { } AW_LinearState deriving (Bits, FShow);
@@ -95,163 +128,163 @@ interface ReconfigurableIOUnitChild_IFC#(type cfgT, type stateT);
 endinterface
 
 // ================== Reader mode children (stubs) ==================
-// module mkAR_Linear#(Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(SelectedIOUnit) selected_io_unit) 
-//     (ReconfigurableIOUnitChild_IFC#(AR_LinearCfg, AR_LinearState));
+module mkAR_Linear#(Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(SelectedIOUnit) selected_io_unit) 
+    (ReconfigurableIOUnitChild_IFC#(AR_LinearCfg, AR_LinearState));
 
-//     let allocated = selected_io_unit == AR_Linear_Selected;
+    let allocated = selected_io_unit == AR_Linear_Selected;
+    Wire#(Bool) activityWire <- mkDWire(False);
 
-//     Wire#(Bool) activityWire <- mkDWire(False);
+    // config parameters
+    Reg#(PortID) output_idx <- mkReg(0);
+    Reg#(Vector#(8, UInt#(32))) tensor_shape <- mkReg(replicate(0));
+    Reg#(Vector#(8, UInt#(32))) out_shape <- mkReg(replicate(0));
+    Reg#(Vector#(8, UInt#(32))) stride <- mkReg(replicate(0));
+    Reg#(Bool) transposed <- mkReg(False);
+    Reg#(Int#(32)) file_path_id <- mkReg(0);
+    let out = outs[output_idx];
 
-//     Reg#(PortID) output_idx <- mkReg(0);
-//     Reg#(StopToken) rank <- mkReg(0);
-//     Reg#(UInt#(32)) shape_multiplier <- mkReg(1);
-//     Reg#(UInt#(32)) base_addr <- mkReg(0);
-//     Reg#(Maybe#(AR_LinearState)) saved_state <- mkReg(tagged Invalid);
-//     Reg#(Bool)  opened      <- mkReg(False);
-//     Reg#(Bool)  shapeReady  <- mkReg(False);
-//     Reg#(Bool)  doneReading <- mkReg(False);
+    Reg#(Bool) opened      <- mkReg(False);
+    Reg#(Bool) metaReady   <- mkReg(False);
+    Reg#(Bool) doneReading <- mkReg(False);
 
-//     Reg#(Vector#(MAX_RANK, UInt#(32))) shape <- mkReg(replicate(1));
-//     Reg#(Vector#(MAX_RANK, UInt#(32))) idx   <- mkReg(replicate(0));
-//     Reg#(UInt#(32))  logical_left <- mkReg(0);   // number of logical tiles remaining
-//     Reg#(UInt#(32))  sub_in_log   <- mkReg(0);   // 0..shape_multiplier-1
+    Reg#(Vector#(8, UInt#(32))) extent <- mkReg(replicate(1));  // per-dim iteration count
+    Reg#(Vector#(8, Bool))      activeReg <- mkReg(replicate(False));
+    Reg#(Vector#(8, UInt#(32))) idxV   <- mkReg(replicate(0));  // current indices
+    Reg#(UInt#(4))              lastDim <- mkReg(0);            // 1..8 = highest active dim+1
 
-//     let out = outs[output_idx];
 
-//     IOReader io <- mkIOReader(shape_file, tile_file);
+    // ---- helpers ----
+    function UInt#(32) addrOf(UInt#(32) base, Vector#(8, UInt#(32)) strideV, Vector#(8, UInt#(32)) iV);
+        UInt#(32) a = base;
+        for (Integer d = 0; d < 8; d = d + 1) a = a + iV[d] * strideV[d];
+        return a;
+    endfunction
 
-//     // --- helpers
-//     function UInt#(32) umin(UInt#(32) a, UInt#(32) b); return (a < b) ? a : b; endfunction
-//     function UInt#(32) product_prefix(Vector#(MAX_RANK, UInt#(32)) v, UInt#(32) rk);
-//         UInt#(32) p = 1;
-//         for (Integer i=0; i<valueOf(MAX_RANK); i=i+1)
-//             if (fromInteger(i) < rk) p = p * v[i]; 
-//         return p;
-//     endfunction
+    function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+        StopToken st = 0;
+        Bool carry = True;  // pretend we add +1 to dim 0 after this emit
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            if (actV[d]) begin
+                Bool end_d = (iV[d] + 1 == extV[d]);
+                if (carry && end_d) st = fromInteger(d + 1);
+                carry = carry && end_d;
+            end
+        end
+        return st;
+    endfunction
 
-//     function StopToken compute_stop(
-//         Vector#(MAX_RANK, UInt#(32)) idxV,
-//         Vector#(MAX_RANK, UInt#(32)) shpV,
-//         UInt#(32) rk);
-//     StopToken st = 0;
-//     Bool carry = True;           // we will add +1 to dim 0 after emit
-//     for (Integer di = 0; di < valueOf(MAX_RANK); di = di + 1) begin
-//         if (fromInteger(di) < rk) begin
-//         Bool end_di = (idxV[di] + 1 == shpV[di]);
-//         if (carry && end_di) st = fromInteger(di + 1);  // largest ending dim so far
-//         carry = carry && end_di;                         // propagate carry only if rolls
-//         end
-//     end
-//     return st;
-//     endfunction
+    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+        Vector#(8, UInt#(32)) o = iV;
+        Bool carry = True;
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            if (actV[d] && carry) begin
+            if (o[d] + 1 < extV[d]) begin
+                o[d]  = o[d] + 1;
+                carry = False;
+            end
+            else begin
+                o[d]  = 0; // roll and keep carry
+            end
+            end
+        end
+        return o;
+    endfunction
 
-//     function Vector#(MAX_RANK, UInt#(32)) bump_idx(
-//         Vector#(MAX_RANK, UInt#(32)) iV,
-//         Vector#(MAX_RANK, UInt#(32)) sV,
-//         UInt#(32) rk);
-//     Vector#(MAX_RANK, UInt#(32)) o = iV;
-//     Bool carry = True;
-//     for (Integer di = 0; di < valueOf(MAX_RANK); di = di + 1) begin
-//         if (fromInteger(di) < rk && carry) begin
-//         if (o[di] + 1 < sV[di]) begin
-//             o[di]  = o[di] + 1;
-//             carry  = False;
-//         end else begin
-//             o[di]  = 0;            // roll and keep carry
-//         end
-//         end
-//     end
-//     return o;
-//     endfunction
+    // ---- open once (you already had something like this) ----4
+    rule init (!opened && allocated);
+        // io.open("");                 // your source open
+        doneReading <= False;
+        opened <= True;
+    endrule
 
-//     // --- open the file once (hardcode path for now
-//     rule init (!opened && allocated);
-//         io.open("");
-//         opened <= True;
-//     endrule
+    // ---- derive extent/active/lastDim from tensor_shape/out_shape ----
+    rule derive_meta (opened && !metaReady);
+        Vector#(8, UInt#(32)) ext = extent;
+        Vector#(8, Bool)      act = activeReg;
+        UInt#(4)              ld  = 0;
 
-//     // --- read shape onc
-//     rule readShape (opened && !shapeReady);
-//         let m <- io.readShape();
-//         if (m matches tagged Valid .sh) begin
-//             let rk  = tpl_1(sh);
-//             let dsv = tpl_2(sh);  // Vector#(8, UInt#(32))
-//             Vector#(MAX_RANK, UInt#(32)) shp = replicate(1);
-//             for (Integer i = 0; i < valueOf(MAX_RANK); i = i + 1)
-//                 if (fromInteger(i) < rk) shp[i] = dsv[i];
-//             shape        <= shp;
-//             idx          <= replicate(0);
-//             rank         <= truncate(rk);
-//             logical_left <= product_prefix(shp, rk);
-//             sub_in_log   <= 0;
-//             shapeReady   <= True;
-//             $display("AR_LINEAR: Shape read rk=%0d d0=%0d d1=%0d ..., logical_left=%0d", rk, shp[0], shp[1], logical_left);
-//         end
-//     endrule
-//     rule run (opened && allocated && shapeReady && !doneReading);
-//         Bool activity = False;
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            let osh = out_shape[d];
+            let tsh = tensor_shape[d];
+            Bool a = (osh != 0 || tsh != 0);
+            act[d] = a;
+            ext[d] = (osh != 0) ? osh : ((tsh != 0) ? tsh : 1);
+            if (a) ld = fromInteger(d + 1);
+        end
 
-//         // Stop if nothing left
-//         if (logical_left == 0) begin
-//             doneReading <= True;
-//         end else begin
-//             // Try read tile
-//             let mt <- io.readTileAt(base_addr + product_prefix(shape, zeroExtend(rank)) - logical_left);
-//             if (mt matches tagged Valid .tile) begin
-//                 $display("AR_LINEAR: Read Tile");
+        idxV     <= replicate(0);
+        extent   <= ext;
+        activeReg <= act;
+        lastDim  <= ld;
+        metaReady <= True;
+    endrule
 
-//                 // Compute stoptoken only on last sub-tile of the logical tile
-//                 StopToken st = 0;
-//                 if (sub_in_log + 1 == shape_multiplier) begin
-//                     st = compute_stop(idx, shape, zeroExtend(rank));
-//                 end
+    // ---- main walker: generic 8-D (dim 0 fastest) ----
+    rule run (allocated && opened && metaReady && !doneReading && out.notFull);
+        let base_addr = 0; // TODO: if we ever want base addr
+        let addr = addrOf(base_addr, stride, idxV);
 
-//                 out.enq(ChannelMessage {
-//                     body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
-//                 });
-//                 activity = True;
+        // TODO this is where we'd plug into ramulator or other timing sim. Note that we'll use addr * Tile size.
 
-//                 // advance sub/idx/counters
-//                 if (sub_in_log + 1 == shape_multiplier) begin
-//                     sub_in_log   <= 0;
-//                     idx          <= bump_idx(idx, shape, zeroExtend(rank));
-//                     logical_left <= logical_left - 1;
-//                 end else begin
-//                     sub_in_log <= sub_in_log + 1;
-//                 end
-//             end
-//         end
+        // let mt <- io.readTileAt(addr); // Faking reading
+        let mt = tagged Valid mkHelloIOTile();
+        if (mt matches tagged Valid .tile) begin
+            let st = stopOf(idxV, extent, activeReg);
 
-//         activityWire <= activity;
-//     endrule
+            let t = transposed ? transpose_tile(tile) : tile;
 
-//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
-//         let old = saved_state;
-//         if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AR_Linear) begin
-//         allocated  <= True;
-//         output_idx <= cfg.common.output_idx;
-//         rank       <= cfg.common.rank;
-//         shape_multiplier <= cfg.common.shape_multiplier;
-//         base_addr  <= cfg.common.base_addr;
-//         doneReading <= False;
+            out.enq(ChannelMessage {
+                body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
+            });
+            activityWire <= True;
 
-//         // initialize new saved state (extend with fields when you add real state)
-//         if (tpl_2(mcfg) matches tagged Valid .cfg2) begin
-//             logical_left <= cfg2.logical_left;
-//         end
-//         shapeReady <= False;
-        
-//         end else begin
-//         allocated   <= False;
-//         end
+            // finish if we just ended highest active dim
+            if (st == unpack(zeroExtend(pack(lastDim))) && lastDim != 0) begin
+                doneReading <= True;
+            end
+            else begin
+                idxV <= bump(idxV, extent, activeReg);
+            end
+        end
+    endrule
 
-//         return old;
-//     endmethod
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
+        if (allocated && opened) begin
+            // r.close();
+            opened <= False;
+        end
 
-//     method Bool active();
-//         return activityWire;
-//     endmethod
-// endmodule
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AR_Linear .x) begin
+            output_idx <= x.output_idx;
+            tensor_shape <= x.tensor_shape;
+            out_shape <= x.out_shape;
+            stride <= x.stride;
+            transposed <= x.transposed;
+            file_path_id <= x.file_path_id;
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AR_Linear .x) begin
+                // state default
+                idxV <= x.idxV;
+                extent <= x.extent;
+                activeReg <= x.activeReg;
+                lastDim <= x.lastDim;
+                metaReady <= True;
+            end else begin
+                // state default
+                metaReady <= False;
+            end
+        end
+
+        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
+        if (allocated) begin
+            state = tagged Valid tagged Tag_AR_Linear AR_LinearState { idxV: idxV, extent: extent, activeReg: activeReg, lastDim: lastDim };
+        end
+        return state;
+    endmethod
+
+    method Bool active();
+        return activityWire;
+    endmethod
+endmodule
 
 // module mkAR_Dynamic#(
 //     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
@@ -1424,66 +1457,97 @@ endmodule
 
 
 
-// module mkLinearReaderTest(Empty);
+module mkAR_Linear_CountTest(Empty);
 
-//   // Outputs from reader
-//   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+    // --- Wiring ---
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+    Reg#(SelectedIOUnit) selected <- mkReg(AR_Linear_Selected);
+    let dut <- mkAR_Linear(outs, selected);
+    let outQ = outs[0];
 
-//   // DUT
-//   let reader <- mkAR_Linear(outs, 0, 1);
+    // --- Build a config: active dims = {0,1,2}
+    // extent[0] = tensor_shape[0] = 4
+    // extent[1] = tensor_shape[1] = 2
+    // extent[2] = out_shape[2]    = 3
+    // others 0 => inactive
+    Vector#(8, UInt#(32)) tsh = replicate(0);
+    Vector#(8, UInt#(32)) osh = replicate(0);
+    Vector#(8, UInt#(32)) str = replicate(0);
+    tsh[0] = 4;  // TX
+    tsh[1] = 2;  // TY
+    osh[2] = 3;  // OX
+    // strides don't matter for this count test, but set nonzero to be sane
+    str[0] = 1; str[1] = 4; str[2] = 8;
 
-//   // Helper to build a linear config quickly
-//   function AddressReaderConfig mkCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base);
-//     return AddressReaderConfig{
-//       mode: AR_Linear,
-//       common: AddressReaderCommon{
-//         output_idx: fromInteger(0) + truncate(out_idx),
-//         rank:       truncate(rankVal),
-//         shape_multiplier: mult,
-//         base_addr:  base
-//       },
-//       mode_cfg: tagged Tag_AR_Linear AR_LinearCfg{}
-//     };
-//   endfunction
+    AR_LinearCfg cfg = AR_LinearCfg{
+        output_idx: 0
+    , tensor_shape: tsh
+    , out_shape:    osh
+    , stride:       str
+    , transposed:   False
+    , file_path_id: 0
+    };
 
-//   function AddressReaderState mkState(UInt#(32) logical_left);
-//     return AddressReaderState {
-//       logical_left: logical_left
-//     };
-//   endfunction
+    // --- Expecteds ---
+    function UInt#(32) prodExtents(Vector#(8, UInt#(32)) ts, Vector#(8, UInt#(32)) os);
+        UInt#(32) p = 1;
+        for (Integer d=0; d<8; d=d+1) begin
+        UInt#(32) e = (os[d] != 0) ? os[d] : ((ts[d] != 0) ? ts[d] : 1);
+        if (os[d] != 0 || ts[d] != 0) p = p * e;   // active dims only
+        end
+        return p;
+    endfunction
 
-//   // Drain & print one message if present
-//   function Action drainOne(FIFOF#(ChannelMessage) q, Integer port);
-//     return action
-//       if (q.notEmpty) begin
-//         let m = q.first;
-//         $display("[OUT %0d] %s", port, fshow(m));
-//         q.deq;
-//       end
-//     endaction;
-//   endfunction
+    function UInt#(4) lastActiveDim(Vector#(8, UInt#(32)) ts, Vector#(8, UInt#(32)) os);
+        UInt#(4) ld = 0;
+        for (Integer d=0; d<8; d=d+1)
+        if (os[d] != 0 || ts[d] != 0) ld = fromInteger(d+1);
+        return ld;
+    endfunction
 
-//   Reg#(UInt#(32)) cycles <- mkReg(0);
+    UInt#(32) expect_count = prodExtents(tsh, osh);      // 4*2*3 = 24
+    UInt#(4)  expect_last  = lastActiveDim(tsh, osh);    // dims {0,1,2} -> 3
 
-//   mkAutoFSM(
-//     seq
-//       action
-//         let _ <- reader.allocate(tuple2(tagged Valid mkCfg(0, 0, 1, 0), tagged Valid mkState(0))); // last two are shape and data file IDsp
-//       endaction
+    // --- Drive allocate once (cfg=Valid, state=Invalid) ---
+    Reg#(Bool) didAlloc <- mkReg(False);
+    rule do_alloc (!didAlloc);
+        let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AR_Linear cfg, tagged Invalid));
+        didAlloc <= True;
+    endrule
 
-//       // 3) run a few hundred cycles, drain prints if data arrives
-//       while (cycles < 512) seq
-//         action
-//           for (Integer p = 0; p < valueOf(NUM_OUTPUTS); p=p+1) drainOne(outs[p], p);
-//           cycles <= cycles + 1;
-//         endaction
-//       endseq
+    // --- Drain & check ---
+    Reg#(UInt#(32)) seen <- mkReg(0);
+    Reg#(UInt#(32)) cc   <- mkReg(0);
 
-//       action $finish(0); endaction
-//     endseq
-//   );
+    rule tick; cc <= cc + 1; endrule
 
-// endmodule
+    rule drain (outQ.notEmpty);
+        let m = outQ.first; outQ.deq;
+
+        StopToken st = 0;
+        if (m.body matches tagged Tag_Data .d) st = tpl_2(d);
+        else $fatal(1, "Unexpected message kind");
+
+        // Count one
+        seen <= seen + 1;
+
+        // On final, stop token must match expect_last
+        if (seen + 1 == expect_count) begin
+        if (st != unpack(zeroExtend(pack(expect_last)))) $fatal(1, "Bad final StopToken: got %0d want %0d", st, expect_last);
+        $display("PASS: emitted %0d tiles with final ST=%0d by cc=%0d", expect_count, st, cc);
+        $finish(0);
+        end
+        else begin
+        // Before final, stop token must not be the last-dim marker
+        if (st == unpack(zeroExtend(pack(expect_last)))) $fatal(1, "Early final StopToken at seen=%0d", seen);
+        end
+    endrule
+
+    // --- Timeout guard ---
+    rule timeout (cc > 20000);
+        $fatal(1, "Timeout: seen=%0d expected=%0d", seen, expect_count);
+    endrule
+endmodule
 
 // module mkDynamicReaderTest(Empty);
 
