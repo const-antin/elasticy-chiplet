@@ -943,6 +943,7 @@ pub fn parse_to_nodes_graph(
                     output_channels,
                     partition.partition_rank as usize,
                     to_symbolic(&partition.input_dtype),
+                    0,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::FlatReassemble(reassemble)) => {
@@ -963,6 +964,20 @@ pub fn parse_to_nodes_graph(
                 );
                 let output_channel = get_or_create_output!(operation.id, 0);
 
+                let control_n = match reassemble
+                    .control_dtype
+                    .as_ref()
+                    .unwrap()
+                    .r#type
+                    .as_ref()
+                    .unwrap()
+                {
+                    Type::MultiHot(n) => n.width as usize,
+                    _ => {
+                        panic!("Unsupported control dtype for FlatReassemble")
+                    }
+                };
+
                 // Create a Reassemble node for FlatReassemble
                 nodes.push(Box::new(Reassemble::new_with_tile_size(
                     input_channels,
@@ -970,6 +985,10 @@ pub fn parse_to_nodes_graph(
                     output_channel,
                     reassemble.reassemble_rank as usize,
                     to_symbolic(&reassemble.input_dtype),
+                    3,
+                    vec![],
+                    0,
+                    control_n,
                 )))
             }
             /*
@@ -1238,11 +1257,10 @@ mod test {
     use prost::Message;
 
     use crate::hwsim::passes::{
-        broadcast_to_tree::BroadcastToTreePass,
-        contract_experts::ContractExperts,
-        // convert_to_static_bluespec_pass::ConvertToStaticBluespecPass,
-        downtiler::Downtiler,
-        push_transpose::PushTranspose,
+        broadcast_to_tree::BroadcastToTreePass, contract_experts::ContractExperts,
+        downtiler::Downtiler, packed_codegen::ConvertPackedToDynamicBluespecPass,
+        partition_to_tree::PartitionToTreePass, push_transpose::PushTranspose,
+        reassemble_to_tree::ReassembleToTreePass,
     };
 
     use super::*;
@@ -1407,8 +1425,8 @@ mod test {
         // }
 
         // Transform into hardware tile size
-        // let hardware_tile_size = 8;
-        // let nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        let hardware_tile_size = 8;
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
         // // Remove high fan-out broadcasts
         // let nodes = BroadcastToTreePass::run(nodes);
