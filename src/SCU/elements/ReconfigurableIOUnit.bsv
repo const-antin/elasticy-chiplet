@@ -627,6 +627,7 @@ module mkAW_Linear#(
 
     Reg#(UInt#(32))                 totalNeeded   <- mkReg(0);
     Reg#(UInt#(32))                 seen          <- mkReg(0);
+    Reg#(Bool) append_mode <- mkReg(False);         // desired open mode for next init
 
     Reg#(File)                      fh            <- mkRegU();
 
@@ -641,13 +642,13 @@ module mkAW_Linear#(
 
     // ---- open once ----
     rule init (!opened && allocated);
-        let f <- $fopen(pathForId(file_path_id), "w");
+        String mode = append_mode ? "a" : "w";
+        let f <- $fopen(pathForId(file_path_id), mode);
         if (f == InvalidFile) $fatal(1, "AW_Linear: open %0s failed", pathForId(file_path_id));
         fh         <= f;
         opened     <= True;
         doneWriting<= False;
         metaReady  <= False;
-        seen       <= 0;
     endrule
 
     // ---- derive extent/active/total from tensor_shape ----
@@ -701,9 +702,12 @@ module mkAW_Linear#(
             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AW_Linear .x) begin
                 // state default
                 seen <= x.seen;
+                append_mode <= True;
             end else begin
                 // state default
                 metaReady <= False;
+                seen <= 0;
+                append_mode <= False;
             end
         end
 
