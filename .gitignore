@@ -6,3 +6,5 @@ Cargo.lock
 .DS_Store
 /venv
 /gen_bsv
+*.pb
+*.txt
