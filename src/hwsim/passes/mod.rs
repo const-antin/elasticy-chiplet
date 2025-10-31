@@ -2,16 +2,24 @@ pub mod construct_reconfigurable_fabric;
 // pub mod convert_to_static_bluespec_pass;
 pub mod broadcast_to_tree;
 pub mod contract_experts;
-pub mod convert_to_dynamic_bluespec_pass;
-pub mod determine_tile_size;
+// pub mod convert_to_dynamic_bluespec_pass;
+// pub mod determine_tile_size;
 pub mod downtiler;
+pub mod eliminate_promote_flatmap;
+pub mod eliminate_streamify;
+pub mod eliminate_views;
+pub mod eliminate_zip;
+pub mod hop_lower;
 pub mod nodetype;
 pub mod packed_codegen;
 pub mod packing;
 pub mod packing_sweep;
 pub mod partition_to_tree;
+pub mod push_concat;
 pub mod push_transpose;
 pub mod reassemble_to_tree;
+pub mod rewrite_flatmap;
+pub mod throughput_ilses;
 
 use std::collections::HashMap;
 
@@ -21,13 +29,6 @@ use crate::{
         graph::nodes::{AddressReader, AddressWriter, EdgeID, Node},
     },
     // test::tensor_to_step::{tensor_to_step, tiled_tensor_to_step},
-};
-use crate::{
-    hwsim::{
-        dot::graph_dot,
-        graph::nodes::{AddressReader, AddressWriter, EdgeID, Node},
-    },
-    test::tensor_to_step::tiled_tensor_to_step,
 };
 use dam::{
     channel::{ChannelID, Receiver, Sender},

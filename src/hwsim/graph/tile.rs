@@ -54,6 +54,15 @@ impl std::ops::Mul<usize> for SymTileDim {
     }
 }
 
+impl From<SymTileDim> for i32 {
+    fn from(dim: SymTileDim) -> Self {
+        match dim {
+            SymTileDim::Static(val) => val as i32,
+            SymTileDim::Dynamic(_) => panic!("Cannot convert SymTileDim::Dynamic to i32"),
+        }
+    }
+}
+
 pub fn to_symbolic(datatype_pb: &Option<DataType>) -> [SymTileDim; 2] {
     match datatype_pb.clone().unwrap().r#type.clone().unwrap() {
         Type::F32(f32_tile) => {
