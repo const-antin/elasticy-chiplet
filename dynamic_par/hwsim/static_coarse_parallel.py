@@ -4,6 +4,7 @@ from networkx import MultiDiGraph
 from dynamic_par.hwsim.flashattn_hwim import build_flashattn_graph
 from rewrite.broadcast import infer_broadcast
 from sim import HBMConfig, SimConfig, serialize, simulate
+from sim.hwsim_ser import HWSimConfig, serialize as hw_serialize
 from step_py.ops import *
 from step_py.utility_ops import *
 from step_py.functions import accum_fn, init_fn, map_fn
@@ -359,6 +360,12 @@ def run_static_coarse_par(
             )
     elif simulate_rust == "serialize":
         serialize(step_graph, "/home/ginasohn/step_tl/graph.pb", False)
+    elif simulate_rust == "hw_serialize":
+        hw_serialize(step_graph, "/home/ginasohn/step_tl/graph.pb", False, HWSimConfig {
+            "channel_depth": 64,
+            "mock_bf16": mock_bf16,
+            "config_dict": channel_dict,
+        })
 
     # Gold check
     if check_gold:

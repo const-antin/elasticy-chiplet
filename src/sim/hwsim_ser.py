@@ -858,8 +858,22 @@ def serialize(
             np.save(file_path, op.underlying.detach().contiguous().numpy())
             print(f"Saved {str(op)} data to {file_path}")
 
+            selectgen_pb.tensor_shape_tiled.extend(list(op.underlying.shape[:-1]))
             selectgen_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
+            data_hex_file_path = f"{op.instance_id}.hex"
+            with open(data_hex_file_path, "w") as data_hex_file:
+                for row in op.underlying:
+                    # Convert row to integer (treating as big-endian bitvector)
+                    bits = "".join(str(int(bit)) for bit in row)
+                    value = int(bits, 2)
+
+                    # Write as hex (without 0x prefix)
+                    data_hex_file.write(f"{value:022x}\n")
+            print(f"Saved select gen data to {data_hex_file_path}")
+
+            # 22 (SelectGen) => Max 128 bits
+            # 6 (MetadataGen) => Max 32 bits
             operator.select_gen.CopyFrom(selectgen_pb)
         elif isinstance(op, MetadataGen):
             metadatagen_pb = ops_pb2.MetadataGen()
@@ -873,12 +887,22 @@ def serialize(
             else:
                 raise ValueError(f"Unsupported dtype: {op.underlying.dtype}")
 
+            metadatagen_pb.tensor_shape_tiled.extend(list(op.underlying.shape))
+
             metadatagen_pb.dtype.CopyFrom(dtype_pb)
 
             file_path = f"{str(op)}.npy"
             metadatagen_pb.npy_path = file_path
             np.save(file_path, op.underlying.detach().contiguous().numpy())
             print(f"Saved {str(op)} data to {file_path}")
+
+            data_hex_file_path = f"{op.instance_id}.hex"
+            with open(data_hex_file_path, "w") as data_hex_file:
+                for element in op.underlying:
+                    # Convert element to integer and write as hex
+                    value = int(element)
+                    data_hex_file.write(f"{value:032x}\n")
+            print(f"Saved metadata gen data to {data_hex_file_path}")
 
             operator.metadata_gen.CopyFrom(metadatagen_pb)
         elif isinstance(op, CacheReadAddrGen):
