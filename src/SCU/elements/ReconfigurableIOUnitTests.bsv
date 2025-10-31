@@ -33,7 +33,9 @@ module mkARLinearTest(Empty);
     Vector#(8, UInt#(32)) str = replicate(0);
     tsh[0] = 4;  // TX
     tsh[1] = 2;  // TY
-    osh[2] = 3;  // OX
+    osh[2] = 4;  // OX
+    // osh[1] = 1;
+    // osh[0] = 4;
     // strides don't matter for this count test, but set nonzero to be sane
     str[0] = 1; str[1] = 4; str[2] = 8;
 
@@ -88,6 +90,8 @@ module mkARLinearTest(Empty);
 
         // Count one
         seen <= seen + 1;
+
+        $display("Stop token=%0d at seen=%0d", st, seen);
 
         // On final, stop token must match expect_last
         if (seen + 1 == expect_count) begin
@@ -251,75 +255,135 @@ module mkARDynamicTest(Empty);
     endrule
 endmodule
 
-// module mkRandomReaderTest(Empty);
+// ================== Random Reader Test (address-driven expansion) ==================
+module mkARRandomTest(Empty);
 
-//   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-//   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+    // --- Wiring ---
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+    Reg#(SelectedIOUnit) selected <- mkReg(AR_Dynamic_Selected);
+    let dut  <- mkAR_Random(ins, outs, selected);
+    let outQ = outs[0];
 
-//   let reader <- mkAR_Random(ins, outs, 0, 1);
+    // ---------------- Test Config ----------------
+    // We send L logical addresses; each expands to sr*sc physical tiles.
+    UInt#(32) l  = 5;        // number of logical addresses
+    UInt#(32) sr = 2;        // scale_row
+    UInt#(32) sc = 3;        // scale_col
+    UInt#(32) perBlk = sr * sc;         // 6
+    UInt#(32) expects = l * perBlk;      // 30
 
-//   function AddressReaderConfig mkRandCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base, UInt#(32) in_idx);
-//     return AddressReaderConfig{
-//       mode: AR_Random,
-//       common: AddressReaderCommon{
-//         output_idx: fromInteger(0) + truncate(out_idx),
-//         rank:       truncate(rankVal),
-//         shape_multiplier: mult,
-//         base_addr:  base
-//       },
-//       mode_cfg: tagged Tag_AR_Rand AR_RandCfg{
-//         input_idx:  unpack(truncate(pack(in_idx))) // Int#(32) from UInt
-//       }
-//     };
-//   endfunction
+    // mkAR_Random config (addr input on port 0, output on port 0)
+    AR_RandCfg cfg = AR_RandCfg{
+        output_idx:   0
+      , addr_in_idx:  0
+      , transposed:   False
+      , base_addr:    0
+      , file_path_id: 0
+      , scale_row:    unpack(pack(sr))
+      , scale_col:    unpack(pack(sc))
+    };
 
-//   function ChannelMessage mkAddrMsg(UInt#(32) a);
-//     return unpack(zeroExtend(pack(a)));  // encode address in low bits
-//   endfunction
+    // --- Allocate once (cfg=Valid, state=Invalid) ---
+    Reg#(Bool) didAlloc <- mkReg(False);
+    rule do_alloc (!didAlloc);
+        let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AR_Random cfg, tagged Invalid));
+        didAlloc <= True;
+    endrule
 
-//   function Action drainOne(FIFOF#(ChannelMessage) q, Integer port);
-//     return action
-//       if (q.notEmpty) begin
-//         let m = q.first; q.deq;
-//         $display("[OUT %0d] %s", port, fshow(m));
-//       end
-//     endaction;
-//   endfunction
+    // ---------------- Drivers ----------------
+    // Build an "address" message (logical tile index in Tag_Scalar)
+    function ChannelMessage mkAddrMsg(UInt#(32) idx);
+        ChannelMessage m = unpack(0);
+        m.body = tagged Tag_Data tuple2(tagged Tag_Scalar unpack(truncate(pack(idx))), 0);
+        return m;
+    endfunction
 
-//   // pseudo-random request stream over 0..5 (works with a 2x3 dataset)
-//   function UInt#(32) reqGen(UInt#(32) n); return (n * 5 + 1) % 6; endfunction
+    // Feed logical addresses 0..l-1
+    Reg#(UInt#(32)) addr_sent <- mkReg(0);
+    rule send_addrs (didAlloc && addr_sent < l && ins[0].notFull);
+        ins[0].enq(mkAddrMsg(addr_sent));
+        $display("[ADDR] sent logical=%0d", addr_sent);
+        addr_sent <= addr_sent + 1;
+    endrule
 
-//   Reg#(UInt#(32)) cycles      <- mkReg(0);
-//   Reg#(UInt#(32)) reqs_sent   <- mkReg(0);
-//   let req_port = 0;
+    // ---------------- Monitors ----------------
+    Reg#(UInt#(32)) seen <- mkReg(0);    // all emitted tiles
+    Reg#(UInt#(32)) inBlk <- mkReg(0);  // tiles seen within current block (0..perBlk-1)
+    Reg#(UInt#(32)) row   <- mkReg(0);  // r within block
+    Reg#(UInt#(32)) col   <- mkReg(0);  // c within block
 
-//   mkAutoFSM(
-//     seq
-//       // Configure: out=0, rank from file, mult=1, base=0, request input=0
-//       action
-//         let _ <- reader.allocate(tuple2(tagged Valid mkRandCfg(0, 0, 1, 0, fromInteger(req_port)),
-//                                         tagged Invalid));
-//       endaction
+    // Expect stop token semantics from mkAR_Random:
+    //  st=1 at end-of-col (c==sc-1 && r<sr-1), st=2 at end-of-block (r==sr-1 && c==sc-1), else 0.
+    function StopToken expectST(UInt#(32) r, UInt#(32) c);
+        StopToken st = 0;
+        Bool endC = (c + 1 == sc);
+        Bool endR = (r + 1 == sr);
+        if (endC) st = 1;
+        if (endC && endR) st = 2;
+        return st;
+    endfunction
 
-//       // Issue an address request every 7 cycles
-//       while (cycles < 512) seq
-//         action
-//           if (cycles % 7 == 1 && ins[req_port].notFull) begin
-//             let addr = reqGen(reqs_sent);
-//             ins[req_port].enq(mkAddrMsg(addr));
-//             reqs_sent <= reqs_sent + 1;
-//             $display("[IN  %0d] addr %0d (req %0d)", req_port, addr, reqs_sent + 1);
-//           end
+    // Expected r,c progression (row-major) for transposed=False
+    function Tuple2#(UInt#(32), UInt#(32)) nextRC(UInt#(32) r_i, UInt#(32) c_i);
+        let rv = tuple2(0, 0);
+        if (c_i + 1 < sc) begin
+            rv = tuple2(r_i, c_i + 1);
+        end else if (r_i + 1 < sr) begin 
+            rv = tuple2(r_i + 1, 0);
+        end
+        // end of block -> next block starts at (0,0)
+        return rv;
+    endfunction
 
-//           for (Integer p = 0; p < valueOf(NUM_OUTPUTS); p=p+1) drainOne(outs[p], p);
-//           cycles <= cycles + 1;
-//         endaction
-//       endseq
+    // Drain and check stop tokens and block boundaries
+    rule drain (outQ.notEmpty);
+        let m = outQ.first; outQ.deq;
 
-//       action $finish(0); endaction
-//     endseq
-//   );
-// endmodule
+        StopToken st_recv = 0;
+        if (m.body matches tagged Tag_Data .d) st_recv = tpl_2(d);
+        else $fatal(1, "Unexpected message kind");
+
+        // Compare stop token to expectation
+        let st_exp = expectST(row, col);
+        if (st_recv != st_exp)
+            $fatal(1, "Bad ST at seen=%0d (r=%0d,c=%0d): got %0d want %0d",
+                   seen, row, col, st_recv, st_exp);
+
+        seen <= seen + 1;
+
+        // Advance r,c (row-major), reset at end-of-block
+        match { .nr, .nc } = nextRC(row, col);
+        if (st_recv == 2) begin
+            // End of block: we must be at (sr-1, sc-1), next starts at (0,0)
+            if (!(row + 1 == sr && col + 1 == sc))
+                $fatal(1, "ST=2 not at block end (r=%0d,c=%0d sr=%0d sc=%0d)", row, col, sr, sc);
+            inBlk <= 0; row <= 0; col <= 0;
+        end else begin
+            inBlk <= (inBlk + 1) % perBlk;
+            row <= nr; col <= nc;
+        end
+
+        if (seen + 1 == expects) begin
+            // Final emission must be ST=2
+            if (st_recv != 2) $fatal(1, "Final ST not 2: got %0d", st_recv);
+            $display("PASS: %0d logical addrs x %0d tiles/block = %0d tiles. Stop tokens OK.",
+                     l, perBlk, expects);
+            $finish(0);
+        end
+    endrule
+
+    // ---------------- Optional: Transposed pass ----------------
+    // After PASS above, you can run a second subtest with transposed=True by re-allocating.
+    // Omitted for brevity; mirror the same logic but swap expectation to column-major within block.
+
+    // ---------------- Timeout ----------------
+    Reg#(UInt#(32)) cc <- mkReg(0);
+    rule tick; cc <= cc + 1; endrule
+    rule timeout (cc > 20000);
+        $fatal(1, "Timeout: seen=%0d expected=%0d addr_sent=%0d", seen, expects, addr_sent);
+    endrule
+endmodule
 
 module mkLinearWriterTest(Empty);
 

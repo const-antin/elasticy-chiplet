@@ -72,16 +72,17 @@ endfunction
 // Per-mode cfgs
 typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_LinearCfg deriving (Bits, FShow);
 typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_DynCfg deriving (Bits, FShow);
+// Must expand address (given in logical terms) to physical address here using scale factors
 typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow);
 typedef struct { PortID input_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id;} AW_LinearCfg deriving (Bits, FShow);
-typedef struct { PortID input_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) base_addr; Int#(32) file_path_id;} AW_RandCfg deriving (Bits, FShow);
+typedef struct { PortID input_data_idx; PortID input_addr_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AW_RandCfg deriving (Bits, FShow);
 typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } SelectGenCfg deriving (Bits, FShow);
 typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } MetaDataGenCfg deriving (Bits, FShow);
 
 // Per-mode States
 typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_LinearState deriving (Bits, FShow);
 typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_DynState deriving (Bits, FShow);
-typedef struct { } AR_RandState deriving (Bits, FShow);
+typedef struct { UInt#(32) r; UInt#(32) c; } AR_RandState deriving (Bits, FShow);
 typedef struct { UInt#(32) seen; } AW_LinearState deriving (Bits, FShow);
 typedef struct { } AW_RandState deriving (Bits, FShow);
 typedef struct { Int#(32) nextIdx; } SelectGenState deriving (Bits, FShow);
@@ -449,156 +450,158 @@ module mkAR_Dynamic#(
     endmethod
 endmodule
 
-// // ================== Random Reader (address-driven) ==================
-// module mkAR_Random#(
-//     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-//     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(SelectedIOUnit) selected_io_unit
-//   )(ReconfigurableIOUnitChild_IFC#(AddressReaderConfig, AddressReaderState));'
+// ================== Random Reader (address-driven) ==================
+module mkAR_Random#(
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(SelectedIOUnit) selected_io_unit
+  )(ReconfigurableIOUnitChild_IFC#(AR_DynCfg, AR_DynState));
 
-//     let allocated = selected_io_unit == AR_Random_Selected;
+    let allocated = selected_io_unit == AR_Dynamic_Selected;
+    Wire#(Bool) activityWire <- mkDWire(False);
 
-//   Wire#(Bool) activityWire <- mkDWire(False);
+    // config parameters
+    Reg#(PortID) output_idx <- mkReg(0);
+    Reg#(PortID) addr_in_idx <- mkReg(0);
+    Reg#(Bool) transposed <- mkReg(False);
+    Reg#(Int#(32)) base_addr <- mkReg(0);
+    Reg#(Int#(32)) file_path_id <- mkReg(0);
+    Reg#(Int#(32)) scale_row <- mkReg(0);
+    Reg#(Int#(32)) scale_col <- mkReg(0);
+    let out = outs[output_idx];
+    let in = ins[addr_in_idx];
 
-//   Reg#(Bool)       allocated        <- mkReg(False);
-//   Reg#(PortID)     output_idx       <- mkReg(0);
-//   Reg#(PortID)     addr_in_idx      <- mkReg(0);
-//   Reg#(StopToken)  rank             <- mkReg(0);
-//   Reg#(UInt#(32))  shape_multiplier <- mkReg(1);
-//   Reg#(UInt#(32))  base_addr        <- mkReg(0);
-//   Reg#(Maybe#(AddressReaderState)) saved_state <- mkReg(tagged Invalid);
+    Reg#(Bool) opened      <- mkReg(False);
+    Reg#(Bool) metaReady   <- mkReg(False);
 
-//   Reg#(Bool)  opened      <- mkReg(False);
-//   Reg#(Bool)  shapeReady  <- mkReg(False);
+    // Per-request (logical address) expansion state
+    Reg#(Bool)      haveReq     <- mkReg(False);
+    Reg#(Scalar) logicalAddr <- mkReg(0);
+    Reg#(UInt#(32)) blockBase   <- mkReg(0);  // first physical line for this logical tile
+    Reg#(UInt#(32)) sr_u        <- mkReg(0);  // scale_row (u32)
+    Reg#(UInt#(32)) sc_u        <- mkReg(0);  // scale_col (u32)
+    Reg#(UInt#(32)) blkTiles    <- mkReg(0);  // sr*sc
+    Reg#(UInt#(32)) r           <- mkReg(0);  // row in current block
+    Reg#(UInt#(32)) c           <- mkReg(0);  // col in current block
 
-//   // Track sub-tiles if shape_multiplier > 1 (one request -> one sub-tile)
-//   Reg#(UInt#(32))  sub_in_log <- mkReg(0);
+    function UInt#(32) toU32(Int#(32) x); return unpack(pack(x)); endfunction
 
-//   Reg#(Vector#(MAX_RANK, UInt#(32))) shape <- mkReg(replicate(1));
+    // StopToken semantics:
+    //  0 -> no boundary; 1 -> ended inner dim (col); 2 -> ended both col and row (end of block)
+    function StopToken stopFor(UInt#(32) r_i, UInt#(32) c_i, UInt#(32) sr_i, UInt#(32) sc_i);
+        StopToken st = 0;
+        Bool endC = (c_i + 1 == sc_i);
+        Bool endR = (r_i + 1 == sr_i);
+        if (endC) st = 1;
+        if (endC && endR) st = 2;
+        return st;
+    endfunction
 
-//   let out = outs[output_idx];
-//   IOReader io <- mkIOReader(shape_file, tile_file);
+    // Physical line index inside the file for (logicalAddr, r, c)
+    function UInt#(32) physLine(UInt#(32) base_u, Scalar logA, UInt#(32) sr, UInt#(32) sc, UInt#(32) r_i, UInt#(32) c_i, Bool tpose);
+        UInt#(32) rr = tpose ? c_i : r_i;
+        UInt#(32) cc = tpose ? r_i : c_i;
+        UInt#(32) perBlk = sr * sc;
+        return base_u + (unpack(zeroExtend(pack(logA))) * perBlk) + (rr * sc) + cc;
+    endfunction
 
-//   // ---- helpers ----
-//   function UInt#(32) product_prefix(Vector#(MAX_RANK, UInt#(32)) v, UInt#(32) rk);
-//     UInt#(32) p = 1;
-//     for (Integer i=0; i<valueOf(MAX_RANK); i=i+1)
-//       if (fromInteger(i) < rk) p = p * v[i];
-//     return p;
-//   endfunction
+    // open once (hook your file/ram backend here)
+    rule init (!opened && allocated);
+        opened      <= True;
+    endrule
+    
+    // one-time meta calc (just cache sr/sc/perBlock as u32)
+    rule derive_meta (opened && !metaReady);
+        let sr = toU32(scale_row);
+        let sc = toU32(scale_col);
+        sr_u      <= sr;
+        sc_u      <= sc;
+        blkTiles  <= sr * sc;
+        metaReady <= True;
+    endrule
 
-//   function Vector#(MAX_RANK, UInt#(32)) lin2idx(UInt#(32) lin,
-//                                                 Vector#(MAX_RANK, UInt#(32)) shp,
-//                                                 UInt#(32) rk);
-//     Vector#(MAX_RANK, UInt#(32)) o = replicate(0);
-//     UInt#(32) rem = lin;
-//     for (Integer di=0; di<valueOf(MAX_RANK); di=di+1)
-//       if (fromInteger(di) < rk) begin
-//         o[di] = rem % shp[di];
-//         rem   = rem / shp[di];
-//       end
-//     return o;
-//   endfunction
+    // Latch next logical address (address is in units of logical tiles)
+    rule recv_addr (allocated && opened && metaReady && !haveReq && in.notEmpty);
+        let m = in.first;
+        if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Scalar .s) begin
+            logicalAddr <= s;
+            blockBase   <= toU32(base_addr);   // added at physLine
+            r <= 0; c <= 0;
+            haveReq <= True;
+        end
+        in.deq;
+        activityWire <= True;
+    endrule
 
-//   function StopToken compute_stop_stride(Vector#(MAX_RANK, UInt#(32)) idxV,
-//                                          Vector#(MAX_RANK, UInt#(32)) shpV,
-//                                          UInt#(32) rk, UInt#(32) step);
-//     StopToken st = 0;
-//     UInt#(32) carry = step;     // simulate +step on dim0 with carry
-//     for (Integer di=0; di<valueOf(MAX_RANK); di=di+1) begin
-//       if (fromInteger(di) < rk && carry != 0) begin
-//         UInt#(32) sum = idxV[di] + carry;
-//         if (sum >= shpV[di]) st = fromInteger(di + 1);
-//         carry = sum / shpV[di];
-//       end
-//     end
-//     return st;
-//   endfunction
+    // Emit next tile for current request (expands sr*sc tiles per logical address)
+    rule emit_block_tile (allocated && opened && metaReady && haveReq && out.notFull);
+        // Compute physical line; read the tile from backend (replace with your IO)
+        let line = physLine(blockBase, logicalAddr, sr_u, sc_u, r, c, transposed);
 
-//   // ---- open file once ----
-//   rule init (!opened && allocated);
-//     io.open("");
-//     opened <= True;
-//   endrule
+        // TODO: replace this fake read with storage read:
+        // let mt <- io.readTileAt(line);
+        let mt = tagged Valid mkHelloIOTile();
 
-//   // ---- read shape once ----
-//   rule readShape (opened && !shapeReady);
-//     let m <- io.readShape();
-//     if (m matches tagged Valid .sh) begin
-//       let rk  = tpl_1(sh);
-//       let dsv = tpl_2(sh);
-//       Vector#(MAX_RANK, UInt#(32)) shp = replicate(1);
-//       for (Integer i = 0; i < valueOf(MAX_RANK); i = i + 1)
-//         if (fromInteger(i) < rk) shp[i] = dsv[i];
-//       shape       <= shp;
-//       rank        <= truncate(rk);
-//       sub_in_log  <= 0;
-//       shapeReady  <= True;
-//       $display("AR_RANDOM: Shape rk=%0d d0=%0d d1=%0d ... total=%0d",
-//                rk, shp[0], shp[1], product_prefix(shp, rk));
-//     end
-//   endrule
+        if (mt matches tagged Valid .tile) begin
+            let st = stopFor(r, c, sr_u, sc_u);
 
-//   // ---- one address request -> one tile at base_addr + addr ----
-//   rule run (opened && allocated && shapeReady);
-//     Bool activity = False;
+            out.enq(ChannelMessage {
+                body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
+            });
+            activityWire <= True;
 
-//     let req_msg = ins[addr_in_idx].first;
-//     UInt#(32) lin = truncate(unpack(pack(req_msg)));          // interpret low 32b as logical index
-//     let addr = base_addr + lin;
-//     let mt <- io.readTileAt(addr);
+            // advance (row-major over the block)
+            if (c + 1 < sc_u) begin
+                c <= c + 1;
+            end else begin
+                c <= 0;
+                if (r + 1 < sr_u) begin
+                    r <= r + 1;
+                end else begin
+                    // finished this logical address
+                    haveReq <= False;
+                end
+            end
+        end
+    endrule
 
-//     if (mt matches tagged Valid .tile) begin
-//       // consume request only on success
-//       ins[addr_in_idx].deq;
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
+        if (allocated && opened) begin
+            // r.close();
+            opened <= False;
+        end
 
-//       StopToken st = 0;
-//       if (sub_in_log + 1 == shape_multiplier) begin
-//         Vector#(MAX_RANK, UInt#(32)) cur_idx = lin2idx(lin, shape, zeroExtend(rank));
-//         st = compute_stop_stride(cur_idx, shape, zeroExtend(rank), 1);
-//       end
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AR_Random .x) begin
+            output_idx   <= x.output_idx;
+            addr_in_idx  <= x.addr_in_idx;
+            transposed   <= x.transposed;
+            base_addr    <= x.base_addr;
+            file_path_id <= x.file_path_id;
+            scale_row    <= x.scale_row;
+            scale_col    <= x.scale_col;
 
-//       out.enq(ChannelMessage {
-//         body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
-//       });
-//       activity = True;
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AR_Random .x) begin
+                haveReq <= True;
+                r <= x.r;
+                c <= x.c;
+            end else begin
+                // state default
+                r <= 0;
+                c <= 0;
+                haveReq <= False;
+            end
+        end
 
-//       // advance sub-tile counter (request-per-subtile semantics)
-//       if (sub_in_log + 1 == shape_multiplier)
-//         sub_in_log <= 0;
-//       else
-//         sub_in_log <= sub_in_log + 1;
+        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
+        if (allocated) begin
+            state = tagged Valid tagged Tag_AR_Random AR_RandState { r: r, c: c };
+        end
+        return state;
+    endmethod
 
-//       $display("AR_RANDOM: addr=%0d lin=%0d sub=%0d/%0d st=%0d",
-//                addr, lin, sub_in_log, shape_multiplier, st);
-//     end
-
-//     activityWire <= activity;
-//   endrule
-
-//   method ActionValue#(Maybe#(AddressReaderState)) allocate(Tuple2#(Maybe#(AddressReaderConfig), Maybe#(AddressReaderState)) mcfg);
-//     let old = saved_state;
-
-//     if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AR_Random) begin
-//       allocated        <= True;
-//       output_idx       <= cfg.common.output_idx;
-//       rank             <= cfg.common.rank;
-//       shape_multiplier <= cfg.common.shape_multiplier;
-//       base_addr        <= cfg.common.base_addr;
-//       sub_in_log       <= 0;
-//       shapeReady       <= False;
-
-//       if (cfg.mode_cfg matches tagged Tag_AR_Rand .rcfg) begin
-//         addr_in_idx <= truncate(unpack(pack(rcfg.input_idx)));
-//       end
-//     end else begin
-//       allocated <= False;
-//     end
-
-//     return old;
-//   endmethod
-
-//   method Bool active() = activityWire;
-// endmodule
+    method Bool active();
+        return activityWire;
+    endmethod
+endmodule
 
 // ================== Linear Writer ==================
 module mkAW_Linear#(
@@ -717,413 +720,129 @@ module mkAW_Linear#(
     endmethod
 endmodule
 
-// // ================== Dynamic Writer (pulse-gated, stride-aware) ==================
+// ================== Dynamic Writer (pulse-gated, stride-aware) ==================
 // module mkAW_Dynamic#(
 //     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-//     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,   // unused; kept for symmetry
 //     Reg#(SelectedIOUnit) selected_io_unit
-//   )(ReconfigurableIOUnitChild_IFC#(AddressWriterConfig, AddressWriterState));
+// )(ReconfigurableIOUnitChild_IFC#(AW_DynamicCfg, AW_DynamicState));
 
 //     let allocated = selected_io_unit == AW_Dynamic_Selected;
+//     Wire#(Bool) activityWire <- mkDWire(False);
 
-//   Wire#(Bool) activityWire <- mkDWire(False);
+//     // --- cfg regs (unchanged API) ---
+//     Reg#(PortID)                    input_data_idx     <- mkReg(0);
+//     Reg#(PortID)                    input_addr_idx     <- mkReg(0);
+//     Reg#(Vector#(8, UInt#(32)))     tensor_shape  <- mkReg(replicate(0));
+//     Reg#(Int#(32))                  base_addr      <- mkReg(0);
+//     Reg#(Int#(32))                  file_path_id  <- mkReg(0);
+//     Reg#(Int#(32))                  scale_row     <- mkReg(0);
+//     Reg#(Int#(32))                  scale_col     <- mkReg(0);
 
-//   Reg#(Bool)       allocated        <- mkReg(False);
-//   Reg#(PortID)     data_in_idx      <- mkReg(0);   // tiles + stop-tokens
-//   Reg#(PortID)     pulse_in_idx     <- mkReg(0);   // pulse port (advance trigger)
-//   Reg#(StopToken)  cfg_rank         <- mkReg(0);   // expected rank (from cfg.common.rank)
-//   Reg#(UInt#(32))  base_addr        <- mkReg(0);
-//   Reg#(UInt#(32))  shape_multiplier <- mkReg(1);
-//   Reg#(Int#(32))   stride_cfg       <- mkReg(1);
+//     // --- local state ---
+//     Reg#(Bool)                      opened        <- mkReg(False);
+//     Reg#(Bool)                      metaReady     <- mkReg(False);
+//     Reg#(Bool)                      doneWriting   <- mkReg(False);
 
-//   // tracking file position & logical indexing
-//   Reg#(UInt#(32))  lin_written  <- mkReg(0); // number of tiles (incl. pad) already written
-//   Reg#(UInt#(32))  pad_left     <- mkReg(0); // zeros to emit before first real tile
-//   Reg#(UInt#(32))  lin          <- mkReg(0); // current logical index (after pad)
-//   Reg#(UInt#(32))  sub_in_log   <- mkReg(0); // 0..shape_multiplier-1
+//     Reg#(UInt#(32))                 totalNeeded   <- mkReg(0);
+//     Reg#(UInt#(32))                 seen          <- mkReg(0);
+//     Reg#(Bool) append_mode <- mkReg(False);         // desired open mode for next init
 
-//   // shape inference via stop-tokens
-//   Reg#(UInt#(32))  rk_obs       <- mkReg(0);
-//   Vector#(MAX_RANK, Reg#(UInt#(32))) dimCnt <- replicateM(mkReg(0));
-//   Vector#(MAX_RANK, Reg#(UInt#(32))) dimLen <- replicateM(mkReg(0));
-//   Reg#(Bool)       shape_written <- mkReg(False);
+//     Reg#(File)                      fh            <- mkRegU();
 
-//   IOEncoder#(Bit#(256)) enc <- mkIOEncoder();
-
-//   Reg#(Bool) inited <- mkReg(False);
-
-//   function UInt#(32) i2u(Int#(32) x); return unpack(pack(x)); endfunction
-
-//   // Ensure stream/file position is contiguous: pad zeros up to target absolute 'addr'
-//   function Action padUpTo(UInt#(32) addr);
-//     return action
-//       while (lin_written < addr) begin
-//         enc.writeTile(tile_file, 0);
-//         lin_written <= lin_written + 1;
-//         activityWire <= True;
-//         $display("AW_DYNAMIC: gap pad @ addr=%0d", lin_written);
-//       end
-//     endaction;
-//   endfunction
-
-//   // stop-token–driven shape inference (same as AW_Linear)
-//   function Action handleStopToken(StopToken stTok);
-//     return action
-//       UInt#(32) uSt = zeroExtend(stTok);
-//       UInt#(32) rk_hint = zeroExtend(cfg_rank);
-//       UInt#(32) rk_next = (uSt > rk_obs) ? uSt : rk_obs;
-//       if (rk_hint > rk_next) rk_next = rk_hint;
-
-//       Vector#(MAX_RANK, UInt#(32)) c  = replicate(0);
-//       Vector#(MAX_RANK, UInt#(32)) dl = replicate(0);
-//       for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//         c[i]  = dimCnt[i];
-//         dl[i] = dimLen[i];
-//       end
-
-//       c[0] = c[0] + 1; // one logical tile along dim0
-
-//       for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//         if (uSt >= fromInteger(i+1)) begin
-//           UInt#(32) len_i = (c[i] == 0) ? 1 : c[i];
-//           dl[i] = len_i;
-//           c[i]  = 0;
-//           if (fromInteger(i+1) < valueOf(MAX_RANK)) c[i+1] = c[i+1] + 1;
+//     // ---- helpers ----
+//     function UInt#(32) prodActive(Vector#(8, UInt#(32)) ts);
+//         UInt#(32) p = 1;
+//         for (Integer d=0; d<8; d=d+1) begin
+//         if (ts[d] != 0) p = p * ts[d];
 //         end
-//       end
+//         return p;
+//     endfunction
 
-//       for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//         dimCnt[i] <= c[i];
-//         dimLen[i] <= dl[i];
-//       end
-//       rk_obs <= rk_next;
+//     // ---- open once ----
+//     rule init (!opened && allocated);
+//         String mode = append_mode ? "a" : "w";
+//         let f <- $fopen(pathForId(file_path_id), mode);
+//         if (f == InvalidFile) $fatal(1, "AW_Dynamic: open %0s failed", pathForId(file_path_id));
+//         fh         <= f;
+//         opened     <= True;
+//         doneWriting<= False;
+//         metaReady  <= False;
+//     endrule
 
-//       // write final shape once the stream end is detected
-//       Bool stream_end = (cfg_rank != 0) && (uSt >= zeroExtend(cfg_rank));
-//       if (stream_end && !shape_written) begin
-//         Vector#(8, UInt#(32)) dimsW = replicate(0);
-//         for (Integer i=0; i<8; i=i+1) begin
-//           if (fromInteger(i) < cfg_rank) begin
-//             UInt#(32) v = (fromInteger(i) < valueOf(MAX_RANK)) ? dl[i] : 1;
-//             dimsW[i] = (v == 0) ? 1 : v;
-//           end
+//     // ---- derive extent/active/total from tensor_shape ----
+//     rule derive_meta (opened && !metaReady);
+//         Vector#(8, UInt#(32)) ext = replicate(1);
+//         Vector#(8, Bool)      act = replicate(False);
+//         for (Integer d=0; d<8; d=d+1) begin
+//             let t = tensor_shape[d];
+//             act[d] = (t != 0);
+//             ext[d] = (t != 0) ? t : 1;
 //         end
-//         enc.writeShape(shape_file, zeroExtend(cfg_rank), dimsW);
-//         shape_written <= True;
-//         $display("AW_DYNAMIC: FINAL writeShape rank=%0d dims0=%0d dims1=%0d ...",
-//                 cfg_rank, dimsW[0], dimsW[1]);
-//       end
-//     endaction;
-//   endfunction
+//         totalNeeded<= prodActive(tensor_shape);
+//         metaReady  <= True;
+//     endrule
 
-//   // --- init IO files once
-//   rule init (allocated && !inited);
-//     enc.init_shape(shape_file);
-//     enc.init_tiles(tile_file);
-//     inited <= True;
-//   endrule
+//     // ---- consume exactly totalNeeded tiles; write one line per tile ----
+//     rule run (allocated && opened && metaReady && !doneWriting);
+//         let m = ins[input_idx].first;
+//         if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
+//             $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
+//             ins[input_idx].deq;
+//             seen <= seen + 1;
+//             activityWire <= True;
 
-//   // --- global pad up to base_addr first
-//   rule padZeros (inited && allocated && pad_left > 0);
-//     enc.writeTile(tile_file, 0);
-//     pad_left   <= pad_left - 1;
-//     lin_written<= lin_written + 1;
-//     activityWire <= True;
-//     $display("AW_DYNAMIC: base pad @ addr=%0d (remain %0d)", lin_written-1, pad_left-1);
-//   endrule
-
-//   // --- pulse-gated run: need both pulse and a data tile; handles sub-tiles
-//   rule run (inited && allocated && (pad_left == 0)
-//             && ins[pulse_in_idx].notEmpty && ins[data_in_idx].notEmpty);
-//     Bool activity = False;
-
-//     // consume pulse only on a successful write (will deq below)
-//     let m = ins[data_in_idx].first;
-
-//     if (m.body matches tagged Tag_Data .d &&&
-//         tpl_1(d) matches tagged Tag_Tile .tile) begin
-
-//       // Absolute address = base + lin (logical)
-//       UInt#(32) addr = base_addr + lin;
-
-//       // Fill any skipped positions with zeros
-//       padUpTo(addr);
-
-//       // Now write the real tile
-//       enc.writeTile(tile_file, tile);
-//       lin_written <= addr + 1;
-//       activity = True;
-
-//       // consume inputs
-//       ins[data_in_idx].deq;
-//       ins[pulse_in_idx].deq;
-
-//       // shape inference only on the *last* sub-tile of a logical tile
-//       if (sub_in_log + 1 == shape_multiplier) begin
-//         handleStopToken(tpl_2(d));
-//       end
-
-//       // advance sub/lin according to stride
-//       let step = (stride_cfg <= 0) ? 1 : i2u(stride_cfg);
-//       if (sub_in_log + 1 == shape_multiplier) begin
-//         sub_in_log <= 0;
-//         lin        <= lin + step;
-//       end else begin
-//         sub_in_log <= sub_in_log + 1;
-//       end
-
-//       $display("AW_DYNAMIC: wrote @ abs=%0d lin=%0d sub=%0d/%0d",
-//                addr, lin, sub_in_log, shape_multiplier);
-//     end
-//     else begin
-//       // drop non-data safely
-//       ins[data_in_idx].deq;
-//       ins[pulse_in_idx].deq;
-//       activity = True;
-//     end
-
-//     activityWire <= activity;
-//   endrule
-
-//   method ActionValue#(Maybe#(AddressWriterState)) allocate(
-//       Tuple2#(Maybe#(AddressWriterConfig), Maybe#(AddressWriterState)) mcfg);
-//     if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AW_Dynamic) begin
-//       allocated        <= True;
-//       data_in_idx      <= cfg.common.input_idx;
-//       cfg_rank         <= cfg.common.rank;
-//       base_addr        <= cfg.common.base_addr;
-//       shape_multiplier <= case (cfg.mode_cfg) matches
-//                             tagged Tag_AW_Dyn .dcfg: dcfg.shape_multiplier;
-//                             default: 1;
-//                           endcase;
-
-//       // pulse port + stride from mode_cfg
-//       if (cfg.mode_cfg matches tagged Tag_AW_Dyn .dcfg) begin
-//         pulse_in_idx <= truncate(unpack(pack(dcfg.input_idx)));
-//         stride_cfg   <= dcfg.stride;
-//       end
-
-//       // reset counters
-//       lin_written   <= 0;
-//       pad_left      <= cfg.common.base_addr;
-//       lin           <= 0;
-//       sub_in_log    <= 0;
-
-//       // shape inference state
-//       rk_obs        <= 0;
-//       for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//         dimCnt[i] <= 0;
-//         dimLen[i] <= 0;
-//       end
-//       shape_written <= False;
-//       inited        <= False;
-//       $display("AW_DYNAMIC: allocate base=%0d mult=%0d stride=%0d data_in=%0d pulse_in=%0d",
-//                base_addr, shape_multiplier, stride_cfg, data_in_idx, pulse_in_idx);
-//     end else begin
-//       allocated <= False;
-//     end
-//     return tagged Invalid;
-//   endmethod
-
-//   method Bool active() = activityWire;
-// endmodule
-
-
-// // ================== Random Writer (addr-driven: one request -> one sub-tile) ==================
-// module mkAW_Random#(
-//     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-//     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,   // unused; kept for symmetry
-//     Reg#(SelectedIOUnit) selected_io_unit
-//   )(ReconfigurableIOUnitChild_IFC#(AddressWriterConfig, AddressWriterState));
-
-//     let allocated = selected_io_unit == AW_Random_Selected;
-
-//   Wire#(Bool) activityWire <- mkDWire(False);
-
-//   Reg#(Bool)       allocated        <- mkReg(False);
-//   Reg#(PortID)     data_in_idx      <- mkReg(0);  // tiles + stop-tokens
-//   Reg#(PortID)     addr_in_idx      <- mkReg(0);  // logical index requests
-//   Reg#(StopToken)  cfg_rank         <- mkReg(0);
-//   Reg#(UInt#(32))  base_addr        <- mkReg(0);
-//   Reg#(UInt#(32))  shape_multiplier <- mkReg(1);
-
-//   // track file position and subtile counting (request-per-subtile)
-//   Reg#(UInt#(32))  lin_written  <- mkReg(0);
-//   Reg#(UInt#(32))  pad_left     <- mkReg(0);
-//   Reg#(UInt#(32))  sub_in_log   <- mkReg(0);
-
-//   // shape inference via stop-tokens
-//   Reg#(UInt#(32))  rk_obs       <- mkReg(0);
-//   Vector#(MAX_RANK, Reg#(UInt#(32))) dimCnt <- replicateM(mkReg(0));
-//   Vector#(MAX_RANK, Reg#(UInt#(32))) dimLen <- replicateM(mkReg(0));
-//   Reg#(Bool)       shape_written <- mkReg(False);
-
-//   IOEncoder#(Bit#(256)) enc <- mkIOEncoder();
-//   Reg#(Bool) inited <- mkReg(False);
-
-//   // Ensure stream/file position is contiguous: pad zeros up to target absolute 'addr'
-//   function Action padUpTo(UInt#(32) addr);
-//     return action
-//       while (lin_written < addr) begin
-//         enc.writeTile(tile_file, 0);
-//         lin_written <= lin_written + 1;
-//         activityWire <= True;
-//         $display("AW_RANDOM: gap pad @ addr=%0d", lin_written);
-//       end
-//     endaction;
-//   endfunction
-
-//   // stop-token–driven shape inference (same as AW_Linear)
-//   function Action handleStopToken(StopToken stTok);
-//     return action
-//       UInt#(32) uSt = zeroExtend(stTok);
-//       UInt#(32) rk_hint = zeroExtend(cfg_rank);
-//       UInt#(32) rk_next = (uSt > rk_obs) ? uSt : rk_obs;
-//       if (rk_hint > rk_next) rk_next = rk_hint;
-
-//       Vector#(MAX_RANK, UInt#(32)) c  = replicate(0);
-//       Vector#(MAX_RANK, UInt#(32)) dl = replicate(0);
-//       for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//         c[i]  = dimCnt[i];
-//         dl[i] = dimLen[i];
-//       end
-
-//       c[0] = c[0] + 1; // one logical tile along dim0
-
-//       for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//         if (uSt >= fromInteger(i+1)) begin
-//           UInt#(32) len_i = (c[i] == 0) ? 1 : c[i];
-//           dl[i] = len_i;
-//           c[i]  = 0;
-//           if (fromInteger(i+1) < valueOf(MAX_RANK)) c[i+1] = c[i+1] + 1;
+//             if (seen + 1 == totalNeeded) begin
+//                 $fclose(fh);
+//                 doneWriting <= True;
+//                 $display("AW_Linear: wrote %0d tiles", totalNeeded);
+//             end
+//         end else begin
+//             // drop non-data safely
+//             ins[input_idx].deq;
+//             activityWire <= True;
 //         end
-//       end
+//     endrule
 
-//       for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//         dimCnt[i] <= c[i];
-//         dimLen[i] <= dl[i];
-//       end
-//       rk_obs <= rk_next;
-
-//       Bool stream_end = (cfg_rank != 0) && (uSt >= zeroExtend(cfg_rank));
-//       if (stream_end && !shape_written) begin
-//         Vector#(8, UInt#(32)) dimsW = replicate(0);
-//         for (Integer i=0; i<8; i=i+1) begin
-//           if (fromInteger(i) < cfg_rank) begin
-//             UInt#(32) v = (fromInteger(i) < valueOf(MAX_RANK)) ? dl[i] : 1;
-//             dimsW[i] = (v == 0) ? 1 : v;
-//           end
+//     // ---- allocate (leave signature untouched) ----
+//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
+//         if (allocated && opened) begin
+//             // best-effort close on reconfig
+//             $fclose(fh);
+//             opened <= False;
 //         end
-//         enc.writeShape(shape_file, zeroExtend(cfg_rank), dimsW);
-//         shape_written <= True;
-//         $display("AW_RANDOM: FINAL writeShape rank=%0d dims0=%0d dims1=%0d ...",
-//                 cfg_rank, dimsW[0], dimsW[1]);
-//       end
-//     endaction;
-//   endfunction
 
-//   // --- init IO files once
-//   rule init (allocated && !inited);
-//     enc.init_shape(shape_file);
-//     enc.init_tiles(tile_file);
-//     inited <= True;
-//   endrule
+//         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AW_Random .x) begin
+//             input_data_idx <= x.input_data_idx;
+//             input_addr_idx <= x.input_addr_idx;
+//             tensor_shape  <= x.tensor_shape;
+//             base_addr      <= x.base_addr;
+//             file_path_id  <= x.file_path_id;
+//             scale_row     <= x.scale_row;
+//             scale_col     <= x.scale_col;
 
-//   // --- base padding
-//   rule padZeros (inited && allocated && pad_left > 0);
-//     enc.writeTile(tile_file, 0);
-//     pad_left    <= pad_left - 1;
-//     lin_written <= lin_written + 1;
-//     activityWire <= True;
-//     $display("AW_RANDOM: base pad @ addr=%0d (remain %0d)", lin_written-1, pad_left-1);
-//   endrule
+//             // no state import/export for this simple writer
+//             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AW_Random .x) begin
+//                 // state default
+//                 seen <= x.seen;
+//                 append_mode <= True;
+//             end else begin
+//                 // state default
+//                 metaReady <= False;
+//                 seen <= 0;
+//                 append_mode <= False;
+//             end
+//         end
 
-//   // --- one address request + one data tile -> write one sub-tile at base + addr
-//   rule run (inited && allocated && (pad_left == 0)
-//             && ins[addr_in_idx].notEmpty && ins[data_in_idx].notEmpty);
-//     Bool activity = False;
+//         Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
+//         if (allocated) begin 
+//             state = tagged Valid tagged Tag_AW_Random AW_RandomState {seen: seen};
+//         end
+//         return state;
+//     endmethod
 
-//     let req = ins[addr_in_idx].first;
-//     UInt#(32) lin = truncate(unpack(pack(req))); // interpret low 32b as logical index
-//     let m = ins[data_in_idx].first;
-
-//     if (m.body matches tagged Tag_Data .d &&&
-//         tpl_1(d) matches tagged Tag_Tile .tile) begin
-
-//       UInt#(32) addr = base_addr + lin;
-
-//       // fill gaps if any
-//       padUpTo(addr);
-
-//       // write the tile
-//       enc.writeTile(tile_file, tile);
-//       lin_written <= addr + 1;
-//       activity = True;
-
-//       // consume inputs
-//       ins[addr_in_idx].deq;
-//       ins[data_in_idx].deq;
-
-//       // shape inference only on last sub-tile of a logical tile
-//       if (sub_in_log + 1 == shape_multiplier) begin
-//         handleStopToken(tpl_2(d));
-//         sub_in_log <= 0;
-//       end else begin
-//         sub_in_log <= sub_in_log + 1;
-//       end
-
-//       $display("AW_RANDOM: wrote @ abs=%0d lin=%0d sub=%0d/%0d",
-//                addr, lin, sub_in_log, shape_multiplier);
-//     end
-//     else begin
-//       // drop non-data safely
-//       ins[data_in_idx].deq;
-//       ins[addr_in_idx].deq;
-//       activity = True;
-//     end
-
-//     activityWire <= activity;
-//   endrule
-
-//   method ActionValue#(Maybe#(AddressWriterState)) allocate(
-//       Tuple2#(Maybe#(AddressWriterConfig), Maybe#(AddressWriterState)) mcfg);
-//     if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AW_Random) begin
-//       allocated        <= True;
-//       data_in_idx      <= cfg.common.input_idx; // tile stream
-//       cfg_rank         <= cfg.common.rank;
-//       base_addr        <= cfg.common.base_addr;
-
-//       if (cfg.mode_cfg matches tagged Tag_AW_Rand .rcfg) begin
-//         addr_in_idx      <= truncate(unpack(pack(rcfg.input_idx))); // request port
-//         shape_multiplier <= rcfg.shape_multiplier;
-//       end else begin
-//         addr_in_idx      <= 0;
-//         shape_multiplier <= 1;
-//       end
-
-//       // reset counters
-//       lin_written   <= 0;
-//       pad_left      <= cfg.common.base_addr;
-//       sub_in_log    <= 0;
-
-//       // shape inference state
-//       rk_obs        <= 0;
-//       for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//         dimCnt[i] <= 0;
-//         dimLen[i] <= 0;
-//       end
-//       shape_written <= False;
-//       inited        <= False;
-
-//       $display("AW_RANDOM: allocate base=%0d mult=%0d data_in=%0d addr_in=%0d",
-//                base_addr, shape_multiplier, data_in_idx, addr_in_idx);
-//     end else begin
-//       allocated <= False;
-//     end
-//     return tagged Invalid;
-//   endmethod
-
-//   method Bool active() = activityWire;
+//     method Bool active();
+//         return activityWire;
+//     endmethod
 // endmodule
 
 // ================== SelectGen child (stub) ==================
