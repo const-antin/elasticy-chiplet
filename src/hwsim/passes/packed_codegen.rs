@@ -51,15 +51,12 @@ fn build_stages(node_types: &[NodeType]) -> Vec<Stage> {
     v
 }
 
-fn emit_unit_module_for_template(template: &str, node_types: &[NodeType], base_file_id: u32) -> (String, u32) {
+fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> (String, u32) {
     let t = template.replace('-', "_");
     let stages = build_stages(node_types);
     let nst = stages.len().max(1);
 
     let io_stage_total = stages.iter().filter(|s| matches!(s.kind, SK::IO)).count() as u32;
-
-    // Allocate from globally unique base
-    let mut io_file_next = base_file_id;
 
     // detect if any PMU stage exists -> we need extra Int#(32) x,y params
     let has_pmu = stages.iter().any(|st| matches!(st.kind, SK::PMU));
@@ -88,17 +85,8 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType], base_f
             format!("map(reconfigurationFIFOToFIFOF, pipe[{s}])", s=s)
         };
 
-        if matches!(st.kind, SK::IO) {
-            let shape_id = io_file_next;
-            let tile_id  = io_file_next + 1;
-            io_file_next += 2;
-            format!(
-                "let {n} <- {call}({cu_input}, {cu_output}, {id}, fromInteger({sf}), fromInteger({tf}));",
-                n=st.name, call=call, id=s, cu_input=cu_input, cu_output=cu_output, sf=shape_id, tf=tile_id
-            )
-        } else {
-            format!("let {n} <- {call}({cu_input}, {cu_output}, {id}{extra});", n=st.name, call=call, id=id, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
-        }
+        format!("let {n} <- {call}({cu_input}, {cu_output}, {id}{extra});", n=st.name, call=call, id=id, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
+
     }).collect::<Vec<_>>().join("\n  ");
 
     let active_concat = stages.iter().map(|st| {
@@ -124,7 +112,7 @@ typedef {NST} NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface {t}_IFC;
-  method ActionValue#(Reconfigurable{t}_State)
+  method ActionValue#(Tuple2#(Reconfigurable{t}_State, Bool))
     reconfigure(Tuple2#(Reconfigurable{t}_Config, Reconfigurable{t}_State) ns);
 endinterface
 
@@ -150,7 +138,7 @@ module mk{t}#(
 
   function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
   function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
-  function ActionValue#(MessageCtr) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
+  function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
   function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 
@@ -170,7 +158,7 @@ module mk{t}#(
   endrule 
 
 
-  method ActionValue#(Reconfigurable{t}_State) reconfigure(Reconfigurable{t}_Snapshot ns);
+  method ActionValue#(Tuple2#(Reconfigurable{t}_State, Bool)) reconfigure(Reconfigurable{t}_Snapshot ns);
     // Reconfigurable{t}_State state;
     Reconfigurable{t}_State st = unpack(0);
 
@@ -185,8 +173,8 @@ module mk{t}#(
     let in_counters <- mapM(configure_input(tpl_1(ns).id), zip(tpl_2(ns).input_counters, inputs));
     let out_counters <- mapM(configure_output(tpl_1(ns).id), zip3(tpl_2(ns).output_counters, tpl_1(ns).targets, output_units));
     st.input_counters = in_counters;
-    st.output_counters = out_counters;
-    return st;
+    st.output_counters = map(tpl_1, out_counters);
+    return tuple2(st, blocked);
   endmethod
 endmodule
 "#,
@@ -306,17 +294,20 @@ pub fn collect_meta_cfg_for_group(
 // -------------------- IO CFG --------------------
 #[derive(Clone, Debug)]
 pub enum IOCfg {
-    ARLinear   { output_idx: i32, rank: u32, base_addr: u32 },
-    ARDynamic  { output_idx: i32, rank: u32, base_addr: u32, pulse_in_idx: i32, stride: i32 },
-    ARRandom   { output_idx: i32, rank: u32, base_addr: u32, addr_in_idx: i32 },
+    ARLinear   { output_idx: i32, tensor_shape: Vec<usize>, out_shape: Vec<usize>, stride: Vec<usize>, transposed: bool, file_path_id: i32 }, // transposed means I need to transpose elements within a hw tile
+    ARDynamic  { output_idx: i32, pulse_in_idx: i32, tensor_shape: Vec<usize>, out_shape: Vec<usize>, stride: Vec<usize>, transposed: bool, file_path_id: i32 },
+    // Reads just copy stop token that comes with the address
+    ARRandom   { output_idx: i32, addr_in_idx: i32, transposed: bool, base_addr: i32, file_path_id: i32, scale_row: i32, scale_col: i32 },
 
     // Writers
-    AWLinear   { input_idx: i32,  rank: u32, base_addr: u32 },
-    AWDynamic  { input_idx: i32,  rank: u32, base_addr: u32, pulse_in_idx: i32, stride: i32 },
-    AWRandom   { input_idx: i32,  rank: u32, base_addr: u32, addr_in_idx: i32 },
+    AWLinear   { input_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 }, // Use tensor shape to automatically fill out metadata file, rank is length of tensor shape list
+    AWRandom   { input_data_idx: i32, input_addr_idx: i32, tensor_shape: Vec<usize>, base_addr: i32, file_path_id: i32, scale_row: i32, scale_col: i32 }, // Use tensor shape to automatically fill out metadata file, rank is length of tensor shape list
 
     // SelectGen
-    SG          { output_idx: i32, rank: u32 },
+    SG          { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 },
+
+    // MetaDataGen
+    MetaDataGen { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 },
 }
 
 pub fn collect_io_cfg_for_group(
@@ -346,27 +337,48 @@ pub fn collect_io_cfg_for_group(
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AddressReader>() {
             let oo = *ch_k.get(&ar.get_outputs()[0]).unwrap() as i32;
             // Default linear read
-            m.insert(id, IOCfg::ARLinear{ output_idx: oo, rank: 0, base_addr: 0 });
+            m.insert(id, IOCfg::ARLinear{ output_idx: oo, tensor_shape: ar.tensor_shape_tiled.clone(), out_shape: ar.out_shape_tiled.clone(), stride: ar.stride_tiled.clone(), transposed: ar.transposed_read, file_path_id: ar.file_path_id as i32 });
             continue;
         }
-        if let Some(dl) = n.as_any().downcast_ref::<nodes::DynOffChipLoad>() {
+        if let Some(dl) = n.as_any().downcast_ref::<nodes::AddressReaderRef>() {
             let oo = *ch_k.get(&dl.get_outputs()[0]).unwrap() as i32;
+            let pulse_i = *ch_k.get(&dl.get_inputs()[0]).unwrap() as i32;
             // Use pulse on input port 0, stride=1 by default
             m.insert(id, IOCfg::ARDynamic{
-                output_idx: oo, rank: 0, base_addr: 0, pulse_in_idx: 0, stride: 1
+                output_idx: oo, pulse_in_idx: pulse_i, tensor_shape: dl.tensor_shape_tiled.clone(), out_shape: dl.out_shape_tiled.clone(), stride: dl.stride_tiled.clone(), transposed: dl.transposed_read, file_path_id: dl.file_path_id as i32
+            });
+            continue;
+        }
+        if let Some(dl) = n.as_any().downcast_ref::<nodes::RandomAddressReader>() {
+            let oo = *ch_k.get(&dl.get_outputs()[0]).unwrap() as i32;
+            let address_i = *ch_k.get(&dl.get_outputs()[0]).unwrap() as i32;
+            // Use pulse on input port 0, stride=1 by default
+            m.insert(id, IOCfg::ARRandom{
+                output_idx: oo, addr_in_idx: address_i, rank: dl.rank as u32, transposed: dl.transposed_read, base_addr: dl.base_addr_byte_offset as i32, file_path_id: dl.file_path_id as i32
             });
             continue;
         }
         if let Some(aw) = n.as_any().downcast_ref::<nodes::AddressWriter>() {
             let ii = *ch_k.get(&aw.get_inputs()[0]).unwrap() as i32;
-            m.insert(id, IOCfg::AWLinear{ input_idx: ii, rank: 0, base_addr: 0 });
+            m.insert(id, IOCfg::AWLinear{ input_idx: ii, tensor_shape: aw.tensor_shape_tiled.clone(), file_path_id: aw.file_path_id as i32 });
+            continue;
+        }
+        if let Some(aw) = n.as_any().downcast_ref::<nodes::RandomAddressWriter>() {
+            let ii = *ch_k.get(&aw.get_inputs()[0]).unwrap() as i32;
+            m.insert(id, IOCfg::AWRandom{ input_idx: ii, tensor_shape: aw.tensor_shape_tiled.clone(), base_addr: aw.base_addr_byte as i32, file_path_id: aw.file_path_id as i32, scale_row: aw.scale_row as i32, scale_col: aw.scale_col as i32 });
             continue;
         }
         if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
             let oo = *ch_k.get(&sg.get_outputs()[0]).unwrap() as i32;
             let (_sid,tp) = pick_target(n);
-            m.insert(id, IOCfg::SG{ output_idx: oo, rank: 0});
+            m.insert(id, IOCfg::SG{ output_idx: oo, file_path_id: sg.file_path_id as i32});
             continue; 
+        }
+        if let Some(md) = n.as_any().downcast_ref::<nodes::MetaDataGen>() {
+            let oo = *ch_k.get(&md.get_outputs()[0]).unwrap() as i32;
+            let (_sid,tp) = pick_target(n);
+            m.insert(id, IOCfg::MetaDataGen{ output_idx: oo, file_path_id: md.file_path_id as i32 });
+            continue;
         }
     }
     m
@@ -774,8 +786,6 @@ pub struct ConvertPackedToDynamicBluespecPass {
     pub tile_size: usize,
     pub name: String,
     pub channel_map: HashMap<ChannelID, i32>,
-    next_file_id: u32, 
-    io_ids_by_node: HashMap<usize, (u32, u32)>,
 }
 
 impl ConvertPackedToDynamicBluespecPass {
@@ -788,20 +798,7 @@ impl ConvertPackedToDynamicBluespecPass {
                 if path.is_file() { let _ = std::fs::remove_file(path); } else if path.is_dir() { let _ = std::fs::remove_dir_all(path); }
             }
         } else { std::fs::create_dir(gen_bsv_path).unwrap(); }
-        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new(), next_file_id: 0, io_ids_by_node: HashMap::new() }
-    }
-
-    fn alloc_file_pair(&mut self) -> (u32,u32) {         // shape, tile
-        let s = self.next_file_id; let t = s + 1;
-        self.next_file_id += 2;
-        (s, t)
-    }
-
-    fn get_or_alloc_for_node(&mut self, node_id: usize) -> (u32,u32) {
-        if let Some(p) = self.io_ids_by_node.get(&node_id) { return *p; }
-        let p = self.alloc_file_pair();
-        self.io_ids_by_node.insert(node_id, p);
-        p
+        Self { bluespec_code: String::new(), tile_size, name, channel_map: HashMap::new() }
     }
 
     fn build_ch_to_dst(nodes: &[Box<dyn Node>], groups: &[(String, Vec<usize>, Vec<NodeType>)]) -> HashMap<ChannelID,(usize,u32)> {
@@ -863,6 +860,10 @@ impl ConvertPackedToDynamicBluespecPass {
             endfunction\n\n",
         );
     }
+    fn bsv_vec_i32(items: &[usize]) -> String {
+        let list = Self::bsv_list(&items.iter().map(|v| Self::bsv_i32(*v as i32)).collect::<Vec<_>>());
+        format!("vecFromListPad({}, {})", list, Self::bsv_i32(0))
+    }
 
     // --------- emit unions ---------
     fn emit_meta_union(&self, meta: &MetaCfg) -> String {
@@ -888,66 +889,41 @@ impl ConvertPackedToDynamicBluespecPass {
     }
     fn emit_io_union(&self, c: &IOCfg) -> String {
         match c {
-            IOCfg::ARLinear{output_idx,rank,base_addr} => format!(
-                "tagged Valid (tagged Tag_AR AddressReaderConfig {{ \
-                    mode: AR_Linear, \
-                    common: AddressReaderCommon {{ output_idx: {}, rank: {}, shape_multiplier: 1, base_addr: {} }}, \
-                    mode_cfg: tagged Tag_AR_Linear AR_LinearCfg{{}} \
-                }})",
-                Self::bsv_i32(*output_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr)
+            IOCfg::ARLinear{output_idx, tensor_shape, out_shape, stride, transposed, file_path_id} => format!(
+                "tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
+                Self::bsv_i32(*output_idx), Self::bsv_vec_i32(&tensor_shape), Self::bsv_vec_i32(&out_shape), Self::bsv_vec_i32(&stride), Self::bsv_bool(*transposed), Self::bsv_i32(*file_path_id)
             ),
-            IOCfg::ARDynamic{output_idx,rank,base_addr,pulse_in_idx,stride} => format!(
-                "tagged Valid (tagged Tag_AR AddressReaderConfig {{ \
-                    mode: AR_Dynamic, \
-                    common: AddressReaderCommon {{ output_idx: {}, rank: {}, shape_multiplier: 1, base_addr: {} }}, \
-                    mode_cfg: tagged Tag_AR_Dyn AR_DynCfg {{ stride: {}, input_idx: {} }} \
-                }})",
-                Self::bsv_i32(*output_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr),
-                Self::bsv_i32(*stride), Self::bsv_i32(*pulse_in_idx)
+            IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id} => format!(
+                "tagged Valid (tagged Tag_AR_Dynamic AR_DynamicCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
+                Self::bsv_i32(*output_idx), Self::bsv_i32(*pulse_in_idx), Self::bsv_vec_i32(&tensor_shape),
+                Self::bsv_vec_i32(&out_shape), Self::bsv_vec_i32(&stride), Self::bsv_bool(*transposed), Self::bsv_i32(*file_path_id)
             ),
-            IOCfg::ARRandom{output_idx,rank,base_addr,addr_in_idx} => format!(
-                "tagged Valid (tagged Tag_AR AddressReaderConfig {{ \
-                    mode: AR_Random, \
-                    common: AddressReaderCommon {{ output_idx: {}, rank: {}, shape_multiplier: 1, base_addr: {} }}, \
-                    mode_cfg: tagged Tag_AR_Rand AR_RandCfg {{ input_idx: {} }} \
-                }})",
-                Self::bsv_i32(*output_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr),
-                Self::bsv_i32(*addr_in_idx)
+            IOCfg::ARRandom{output_idx, addr_in_idx, transposed, base_addr, file_path_id, scale_row, scale_col} => format!(
+                "tagged Valid (tagged Tag_AR_Random AR_RandomCfg{{output_idx: {}, addr_in_idx: {}, transposed: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
+                Self::bsv_i32(*output_idx), Self::bsv_i32(*addr_in_idx), Self::bsv_bool(*transposed),
+                Self::bsv_i32(*base_addr), Self::bsv_i32(*file_path_id), Self::bsv_i32(*scale_row), Self::bsv_i32(*scale_col)
             ),
 
-            IOCfg::AWLinear{input_idx,rank,base_addr} => format!(
-                "tagged Valid (tagged Tag_AW AddressWriterConfig {{ \
-                    mode: AW_Linear, \
-                    common: AddressWriterCommon {{ input_idx: {}, output_idx: 0, rank: {}, base_addr: {} }}, \
-                    mode_cfg: tagged Tag_AW_Linear AW_LinearCfg {{ shape_multiplier: 1, base_addr: {} }} \
-                }})",
-                Self::bsv_i32(*input_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr),
-                Self::bsv_u32(*base_addr)
+            IOCfg::AWLinear{input_idx, tensor_shape, file_path_id} => format!(
+                "tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{{input_idx: {}, tensor_shape: {}, file_path_id: {}}})",
+                Self::bsv_i32(*input_idx), Self::bsv_vec_i32(&tensor_shape), Self::bsv_i32(*file_path_id)
             ),
-            IOCfg::AWDynamic{input_idx,rank,base_addr,pulse_in_idx,stride} => format!(
-                "tagged Valid (tagged Tag_AW AddressWriterConfig {{ \
-                    mode: AW_Dynamic, \
-                    common: AddressWriterCommon {{ input_idx: {}, output_idx: 0, rank: {}, base_addr: {} }}, \
-                    mode_cfg: tagged Tag_AW_Dyn AW_DynCfg {{ shape_multiplier: 1, base_addr: {}, stride: {}, input_idx: {} }} \
-                }})",
-                Self::bsv_i32(*input_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr),
-                Self::bsv_u32(*base_addr), Self::bsv_i32(*stride), Self::bsv_i32(*pulse_in_idx)
+            IOCfg::AWRandom{input_data_idx, input_addr_idx, tensor_shape, base_addr, file_path_id, scale_row, scale_col} => format!(
+                "tagged Valid (tagged Tag_AW_Random AW_RandomCfg{{input_data_idx: {}, input_addr_idx: {}, tensor_shape: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
+                Self::bsv_i32(*input_data_idx), Self::bsv_i32(*input_addr_idx), Self::bsv_vec_i32(&tensor_shape), Self::bsv_i32(*base_addr),
+                Self::bsv_i32(*file_path_id), Self::bsv_i32(*scale_row), Self::bsv_i32(*scale_col)
             ),
-            IOCfg::AWRandom{input_idx,rank,base_addr,addr_in_idx} => format!(
-                "tagged Valid (tagged Tag_AW AddressWriterConfig {{ \
-                    mode: AW_Random, \
-                    common: AddressWriterCommon {{ input_idx: {}, output_idx: 0, rank: {}, base_addr: {} }}, \
-                    mode_cfg: tagged Tag_AW_Rand AW_RandCfg {{ shape_multiplier: 1, base_addr: {}, input_idx: {} }} \
-                }})",
-                Self::bsv_i32(*input_idx), Self::bsv_u32(*rank), Self::bsv_u32(*base_addr),
-                Self::bsv_u32(*base_addr), Self::bsv_i32(*addr_in_idx)
-            ),
-
-            IOCfg::SG{output_idx,rank} => format!(
+            IOCfg::SG{output_idx,tensor_shape, file_path_id} => format!(
                 "tagged Valid (tagged Tag_SG SelectGenConfig {{ \
-                    input_idx: 0, output_idx: {}, rank: {} \
+                    output_idx: {}, tensor_shape: {}, file_path_id: {} \
                 }})",
-                Self::bsv_i32(*output_idx), Self::bsv_u32(*rank)
+                Self::bsv_i32(*output_idx), Self::bsv_vec_i32(&tensor_shape), Self::bsv_i32(*file_path_id)
+            ),
+            IOCfg::MetaDataGen{output_idx, tensor_shape, file_path_id} => format!(
+                "tagged Valid (tagged Tag_MetaDataGen MetaDataGenConfig {{ \
+                    output_idx: {}, tensor_shape: {}, file_path_id: {} \
+                }})",
+                Self::bsv_i32(*output_idx), Self::bsv_vec_i32(&tensor_shape), Self::bsv_i32(*file_path_id)
             ),
         }
     }
@@ -995,7 +971,7 @@ impl ConvertPackedToDynamicBluespecPass {
             NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }
         }; 
         config_fields.push(format!("    {} {};", cfg, name)); state_fields.push(format!("    {} {};", st, name)); }
-        config_fields.push("    StreamID id;".into()); config_fields.push("    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;".into());
+        config_fields.push("    StreamID id;\n    Bool ready;".into()); config_fields.push("    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;".into());
         state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;".into());
         state_fields.push("    Vector#(NUM_PORTS, MessageCtr) input_counters;".into());
         state_fields.push("    Vector#(NUM_PORTS, MessageCtr) output_counters;".into());
@@ -1011,10 +987,8 @@ impl ConvertPackedToDynamicBluespecPass {
         );
         
         let io_count = nts.iter().filter(|n| matches!(n, NodeType::IO)).count() as u32;
-        let base = self.next_file_id;
-        self.next_file_id += 2 * io_count;
         // Your existing “unit module” emitter (with explicit bypass FIFOs if you chose that version)
-        let (unit_src, _confirmed) = emit_unit_module_for_template(template, nts, base); // <- from earlier message
+        let (unit_src, _confirmed) = emit_unit_module_for_template(template, nts); // <- from earlier message
 
         format!(
             "package Reconfigurable_{T};\n\n\
