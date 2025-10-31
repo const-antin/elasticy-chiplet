@@ -2,8 +2,21 @@ package Parameters;
 
 typedef 128 NUM_PCU_INSTRUCTIONS;
 typedef 128 NUM_PMU_INSTRUCTIONS;
-typedef 1 NUM_PCUS;
-typedef 1 NUM_PMUS; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
+
+typedef 1 NUM_SCALAR_PCUS_X;
+typedef 1 NUM_SCALAR_PCUS_Y; 
+
+typedef 1 NUM_IO_X; 
+typedef 1 NUM_IO_Y; 
+
+typedef 1 NUM_MMUS_X; 
+typedef 1 NUM_MMUS_Y; 
+
+typedef 1 NUM_PMUS_X; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
+typedef 1 NUM_PMUS_Y;
+
+typedef 1 NUM_META_X;
+typedef 1 NUM_META_Y;
 
 typedef 2 NUM_INPUTS_PER_STAGE;
 typedef 2 NUM_OUTPUTS_PER_STAGE;
@@ -16,9 +29,6 @@ typedef 4 NUM_SYSTEM_INPUTS;
 /// PCU Configuration
 typedef 4 NUM_INPUTS_PER_PCU;
 typedef 4 NUM_OUTPUTS_PER_PCU;
-
-typedef TAdd#(TAdd#(TMul#(NUM_PCUS, NUM_OUTPUTS_PER_PCU), TMul#(NUM_PMUS, NUM_OUTPUTS_PER_PMU)), NUM_SYSTEM_INPUTS) NUM_CONNECTIONS_INTO_INTERCONNECT;
-typedef TAdd#(TAdd#(TMul#(NUM_PCUS, NUM_INPUTS_PER_PCU), TMul#(NUM_PMUS, NUM_INPUTS_PER_PMU)), NUM_SYSTEM_OUTPUTS) NUM_CONNECTIONS_OUT_OF_INTERCONNECT;
 
 typedef TMax#(NUM_INPUTS_PER_PCU, TMax#(NUM_OUTPUTS_PER_PCU, TMax#(NUM_INPUTS_PER_PMU, NUM_OUTPUTS_PER_PMU))) NUM_PORTS;
 

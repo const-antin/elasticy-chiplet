@@ -237,41 +237,41 @@ module mkInterconnect#(
     Vector#(height, Vector#(width, Router#(Credit))) credit_routers = newVector;
 
     // xy == top left
-    for (Integer x = 0; x < valueOf(width); x = x + 1) begin
-        for (Integer y = 0; y < valueOf(height); y = y + 1) begin
-            data_routers[x][y] <- mkRouter(x, y);
-            credit_routers[x][y] <- mkRouter(x, y);
-            input_units[x][y] <- mkInputUnit(initial_credit, x, y);
-            output_units[x][y] <- mkOutputUnit(x, y);
-            mkConnection(input_units[x][y].get_next(), data_routers[x][y].put_ext());
-            mkConnection(credit_routers[x][y].into_ext(), input_units[x][y].put_credit());
+    for (Integer y = 0; y < valueOf(height); y = y + 1) begin
+        for (Integer x = 0; x < valueOf(width); x = x + 1) begin
+            data_routers[y][x] <- mkRouter(x, y);
+            credit_routers[y][x] <- mkRouter(x, y);
+            input_units[y][x] <- mkInputUnit(initial_credit, x, y);
+            output_units[y][x] <- mkOutputUnit(x, y);
+            mkConnection(input_units[y][x].get_next(), data_routers[y][x].put_ext());
+            mkConnection(credit_routers[y][x].into_ext(), input_units[y][x].put_credit());
 
-            mkConnection(output_units[x][y].get_credit(), credit_routers[x][y].put_ext());
-            mkConnection(data_routers[x][y].into_ext(), output_units[x][y].put.enq());
+            mkConnection(output_units[y][x].get_credit(), credit_routers[y][x].put_ext());
+            mkConnection(data_routers[y][x].into_ext(), output_units[y][x].put.enq());
         end
     end
 
     // Horizontal connections (left-right, right-left)
-    for (Integer x = 0; x < valueOf(width)-1; x = x + 1) begin
-        for (Integer y = 0; y < valueOf(height); y = y + 1) begin
+    for (Integer y = 0; y < valueOf(height); y = y + 1) begin
+        for (Integer x = 0; x < valueOf(width)-1; x = x + 1) begin
             // Left to right
-            mkConnection(data_routers[x][y].into_right(), data_routers[x+1][y].put_left());
-            mkConnection(credit_routers[x][y].into_right(), credit_routers[x+1][y].put_left());
+            mkConnection(data_routers[y][x].into_right(), data_routers[y][x+1].put_left());
+            mkConnection(credit_routers[y][x].into_right(), credit_routers[y][x+1].put_left());
             // Right to left
-            mkConnection(data_routers[x+1][y].into_left(), data_routers[x][y].put_right());
-            mkConnection(credit_routers[x+1][y].into_left(), credit_routers[x][y].put_right());
+            mkConnection(data_routers[y][x+1].into_left(), data_routers[y][x].put_right());
+            mkConnection(credit_routers[y][x+1].into_left(), credit_routers[y][x].put_right());
         end
     end
 
     // Vertical connections (top-down, bottom-up)
-    for (Integer x = 0; x < valueOf(width); x = x + 1) begin
-        for (Integer y = 0; y < valueOf(height)-1; y = y + 1) begin
+    for (Integer y = 0; y < valueOf(height)-1; y = y + 1) begin
+        for (Integer x = 0; x < valueOf(width); x = x + 1) begin
             // Top down 
-            mkConnection(data_routers[x][y].into_bottom(), data_routers[x][y+1].put_top());
-            mkConnection(credit_routers[x][y].into_bottom(), credit_routers[x][y+1].put_top());
+            mkConnection(data_routers[y][x].into_bottom(), data_routers[y+1][x].put_top());
+            mkConnection(credit_routers[y][x].into_bottom(), credit_routers[y+1][x].put_top());
             // Bottom up
-            mkConnection(data_routers[x][y+1].into_top(), data_routers[x][y].put_bottom());
-            mkConnection(credit_routers[x][y+1].into_top(), credit_routers[x][y].put_bottom());
+            mkConnection(data_routers[y+1][x].into_top(), data_routers[y][x].put_bottom());
+            mkConnection(credit_routers[y+1][x].into_top(), credit_routers[y][x].put_bottom());
         end
     end
 

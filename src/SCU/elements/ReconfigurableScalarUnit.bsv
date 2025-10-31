@@ -5,11 +5,11 @@ import Parameters::*;
 import GetPut::*;
 import FIFO::*;
 import FIFOF::*;
-import ReconfigurableMU::*;
 import PreemptionTable::*;
 import StmtFSM::*;
 import ReconfigurationFIFO::*;
 import ConfigReg::*;
+import Configs::*;
 
 typedef 4 ACCUM_NUM_INPUTS;
 typedef 4 ACCUM_NUM_OUTPUTS; 
@@ -20,90 +20,6 @@ typedef 4 BINARYMAP_NUM_OUTPUTS;
 typedef 4 ACCUM_BIG_TILE_NUM_INPUTS;
 typedef 4 ACCUM_BIG_TILE_NUM_OUTPUTS;
 
-
-typedef enum {
-    ADD_FP32,
-    SUB_FP32,
-    MUL_FP32,
-    DIV_FP32,
-    LT_FP32,
-    MAX_FP32,
-    MIN_FP32,
-    EXP_FP32,
-    POW_FP32,
-    COS_FP32,
-    SIN_FP32,
-    LEQ_FP32,
-    MODULO_FP32,
-    NEGATE_FP32,
-    ID,
-    SQUARE_FP32,
-    TANH_FP32,
-    MATMUL_FP32,
-    MATMUL_T_FP32,
-    SCALE_ADD_FP32,
-    SILU_FP32
-} Opcode deriving (Bits, Eq, FShow);
-
-typedef struct {
-    Opcode opc;
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-} UnaryMapConfig deriving (Bits, Eq, FShow);
-
-typedef struct {
-    Opcode opc;
-    Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-} BinaryMapConfig deriving (Bits, Eq, FShow);
-
-typedef struct {
-    Opcode opc;
-    StopToken rank;
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) partial_input_idx;
-    UInt#(TLog#(NUM_PORTS)) partial_output_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-} AccumulateBigTileConfig deriving (Bits, Eq, FShow);
-
-typedef struct {
-    Opcode opc;
-    StopToken rank;
-    Scalar init;
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-} AccumulateConfig deriving (Bits, Eq, FShow);
-
-typedef union tagged {
-    AccumulateBigTileConfig Tag_AccumBigTile;
-    AccumulateConfig Tag_Accum;
-    UnaryMapConfig Tag_UnaryMap;
-    BinaryMapConfig Tag_BinaryMap;
-} ReconfigurableComputeUnitConfig deriving (Bits, Eq, FShow);
-
-typedef struct {
-} BinaryMapState deriving (Bits, Eq, FShow);
-
-typedef struct {
-} UnaryMapState deriving (Bits, Eq, FShow);
-
-typedef enum {
-    AccumBigTile_Fill,
-    AccumBigTile_Accum,
-    AccumBigTile_Drain
-} AccumBigTileState deriving (Bits, Eq, FShow);
-
-typedef struct {
-    Maybe#(Tile) acc;
-} AccumulateState deriving (Bits, Eq, FShow);
-
-typedef union tagged {
-    AccumBigTileState Tag_AccumBigTile;
-    AccumulateState Tag_Accum;
-    UnaryMapState Tag_UnaryMap;
-    BinaryMapState Tag_BinaryMap;
-} ReconfigurableComputeUnitState deriving (Bits, Eq, FShow);
-
 typedef enum {
     Accum_Selected,
     UnaryMap_Selected,
@@ -111,9 +27,6 @@ typedef enum {
     AccumBigTile_Selected,
     None_Selected
 } SelectedCU deriving (Bits, Eq, FShow);
-
-// All data required to preempt/resume a compute-node
-typedef Tuple2#(Maybe#(ReconfigurableComputeUnitConfig), Maybe#(ReconfigurableComputeUnitState)) ReconfigurableComputeUnitSnapshot;
 
 interface ALU;
     method ActionValue#(Tile) compute_unary(Tile x, Opcode opc);

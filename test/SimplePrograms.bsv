@@ -1,7 +1,4 @@
 import SerDesInstruction::*;
-import ReconfigurableTileUnit::*;
-import ReconfigurableMU::*;
-import ReconfigurableCU::*;
 import Types::*;
 import Parameters::*;
 import GetPut::*;
@@ -9,21 +6,26 @@ import FIFOF::*;
 import DReg::*;
 import StmtFSM::*;
 import Vector::*;
+import Configs::*;
+import ReconfigurableScalarGroup::*;
 
 module mkUnaryMapEncoder(Empty);
-    InstructionEncoder#(ReconfigurableTileUnitConfig) encoder <- mkInstructionEncoder;
+    InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
 
-    let instr_1 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 0, compute_type: ComputeType_CU});
-    instr_1.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
-    instr_1.ready = True;
-    instr_1.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
+    let instr_1_ = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 0, compute_type: ComputeType_CU});
+    instr_1_.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
+    instr_1_.ready = True;
+    instr_1_.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
+    let instr_1 = tagged Tag_ScalarGroup instr_1_;
 
-    let instr_2 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 1, compute_type: ComputeType_CU});
-    instr_2.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
-    instr_2.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_CU}, pid: 0};
+    let instr_2_ = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 1, compute_type: ComputeType_CU});
+    instr_2_.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
+    instr_2_.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_CU}, pid: 0};
+    let instr_2 = tagged Tag_ScalarGroup instr_2_;
 
-    let instr_3 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 2, compute_type: ComputeType_CU});
-    instr_3.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    let instr_3_ = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 2, compute_type: ComputeType_CU});
+    instr_3_.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    let instr_3 = tagged Tag_ScalarGroup instr_3_;
 
     mkAutoFSM( 
         seq
@@ -35,16 +37,18 @@ module mkUnaryMapEncoder(Empty);
     );
 endmodule
 
-module mkSingleTileUnitEncoder(Empty);
-    InstructionEncoder#(ReconfigurableTileUnitConfig) encoder <- mkInstructionEncoder;
+module mkSingleScalarGroupEncoder(Empty);
+    InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
 
-    let instr_1 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 0, compute_type: ComputeType_CU});
-    instr_1.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
-    instr_1.mu3 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 1, max: 5};
-    instr_1.cu4 = tagged Valid tagged Tag_BinaryMap BinaryMapConfig {opc: ADD_FP32, input_idx: cons(0, cons(1, nil)), output_idx: 0};
-    instr_1.mu5 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
-    instr_1.mu6 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 1};
-    instr_1.ready = True;
+    let instr_1_cfg = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 0, compute_type: ComputeType_CU});
+    instr_1_cfg.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
+    instr_1_cfg.mu3 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 1, max: 5};
+    instr_1_cfg.cu4 = tagged Valid tagged Tag_BinaryMap BinaryMapConfig {opc: ADD_FP32, input_idx: cons(0, cons(1, nil)), output_idx: 0};
+    instr_1_cfg.mu5 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    instr_1_cfg.mu6 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 1};
+    instr_1_cfg.ready = True;
+
+    let instr_1 = tagged Tag_ScalarGroup instr_1_cfg;
 
     mkAutoFSM( 
         seq

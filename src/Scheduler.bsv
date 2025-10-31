@@ -1,6 +1,5 @@
 import Vector::*;
-// import ReconfigurableTileUnit::*;
-import Reconfigurable_COMPUTE_DIRECT::*;
+import ReconfigurableScalarGroup::*;
 import FIFO::*;
 import FIFOF::*;
 import GetPut::*;
@@ -13,11 +12,12 @@ import InterconnectTypes::*;
 import ActivityTypes::*;
 import DReg::*;
 import Stack::*;
+import Configs::*;
 
 typedef 16 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
 
-interface Scheduler#(numeric type num_resources, numeric type num_slots);
-    method Action write_config(ReconfigurableCOMPUTE_DIRECT_Config cfg);
+interface Scheduler#(numeric type num_resources, numeric type num_slots, type config_type, type state_type);
+    method Action write_config(config_type cfg, Bool ready);
     method Action start();
     method Bool is_allocated(StreamID sid); 
 endinterface
@@ -26,12 +26,19 @@ module mkScheduler#(
     FIFOF#(StreamID) unblock_token_in, // This comes from compute units that received unblock tokens
 
     Vector#(num_resources, Reg#(NodeState)) activity_in, // Is a compute unit active rn? If no, why not?
-    Vector#(num_resources, function ActionValue#(Tuple2#(ReconfigurableCOMPUTE_DIRECT_State, Bool)) configure(ReconfigurableCOMPUTE_DIRECT_Snapshot s)) allocate, // Methods to change allocation on the compute units
+    Vector#(num_resources, function ActionValue#(Tuple2#(state_type, Bool)) configure(Tuple2#(config_type, state_type) s)) allocate, // Methods to change allocation on the compute units
     
     FIFOF#(StreamID) request_from_ic, // Interconnect enqueues lookup requests here
     Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
     Reg#(Maybe#(StreamID)) invalidate_target // This is where to route the packages to. This one has to be combinational on the other side!
-) (Scheduler#(num_resources, num_slots)) provisos (Add#(a__, TLog#(num_slots), 16), Add#(b__, TLog#(num_resources), 32));
+) (Scheduler#(num_resources, num_slots, config_type, state_type)) provisos 
+    (Add#(a__, TLog#(num_slots), 16), 
+    Add#(b__, TLog#(num_resources), 32), 
+    FShow#(config_type), 
+    FShow#(state_type), 
+    Bits#(config_type, c__), 
+    Bits#(state_type, d__),
+    HasStreamID#(config_type));
 
     function Entry linearToEntry(StreamID sid, UInt#(TLog#(num_resources)) id); 
         Integer num_res = valueOf(num_resources);
@@ -48,8 +55,8 @@ module mkScheduler#(
 
     Reg#(Bool) started <- mkReg(False);
 
-    RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitConfig) configs <- mkRegFile(0, fromInteger(valueOf(num_slots)));
-    RegFile#(UInt#(TLog#(num_slots)), ReconfigurableTileUnitState) states  <- mkRegFile(0, fromInteger(valueOf(num_slots)));
+    RegFile#(UInt#(TLog#(num_slots)), config_type) configs <- mkRegFile(0, fromInteger(valueOf(num_slots)));
+    RegFile#(UInt#(TLog#(num_slots)), state_type) states  <- mkRegFile(0, fromInteger(valueOf(num_slots)));
     RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)));
 
     Stack#(num_slots, Tuple2#(StreamID, Bool)) ready <- mkStack(valueOf(num_slots)); // Ready | Needs response on interconnect bus
@@ -63,7 +70,7 @@ module mkScheduler#(
     function is_zero(x) = x == 0; 
     function find_inactive(x) = findIndex(is_zero, activity);
 
-    (* fire_when_enabled *)
+    // (* fire_when_enabled *)  // Commented out due to scheduling conflicts
     rule schedule_it if (started &&& find_inactive(activity) matches tagged Valid .idx); 
         $display("chose %d as the inactive node", idx);
         $display("All nodes: ", fshow(activity));
@@ -156,14 +163,14 @@ module mkScheduler#(
         last_blocked <= new_blocked;
     endrule
 
-    method Action write_config(ReconfigurableTileUnitConfig cfg) if (!started);
-        UInt#(TLog#(num_slots)) id = truncate(cfg.id.id);
+    method Action write_config(config_type cfg, Bool is_ready) if (!started);
+        UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
         $display("Writing to id %d: Instruction", id, fshow(cfg));
         configs.upd(id, cfg);
-        states.upd(id, createEmptyReconfigurableTileUnitState);
+        states.upd(id, unpack(0));
         blocked.upd(id, False);
-        if (cfg.ready)
-            ready.push(tuple2(cfg.id, False));
+        if (is_ready)
+            ready.push(tuple2(getStreamID(cfg), False));
     endmethod
 
     method Action start();
@@ -187,94 +194,94 @@ endmodule
 typedef 2 NUM_RESOURCES_TEST;
 typedef 10 NUM_SLOTS_TEST;
 
-// interface TestHelper;
-//     method ActionValue#(Tuple2#(ReconfigurableCOMPUTE_DIRECT_State, Bool)) configure(ReconfigurableCOMPUTE_DIRECT_Snapshot s);
-// endinterface 
+interface TestHelper;
+    method ActionValue#(Tuple2#(ReconfigurableScalarGroupState, Bool)) configure(ReconfigurableScalarGroupSnapshot s);
+endinterface 
 
-// module mkTestHelper#(
-//     Wire#(NodeState) active,
-//     Bool state_then, 
-//     Integer id
-// ) (TestHelper); 
-//     Reg#(ReconfigurableCOMPUTE_DIRECT_State) r <- mkReg(createEmptyReconfigurableCOMPUTE_DIRECT_State);
-//     Reg#(Bool) blocked <- mkReg(False);
-//     Reg#(int) active_r <- mkReg(0);
-//     Reg#(StreamID) my_id <- mkRegU;
+module mkTestHelper#(
+    Wire#(NodeState) active,
+    Bool state_then, 
+    Integer id
+) (TestHelper); 
+    Reg#(ReconfigurableScalarGroupState) r <- mkReg(createEmptyReconfigurableScalarGroupState);
+    Reg#(Bool) blocked <- mkReg(False);
+    Reg#(int) active_r <- mkReg(0);
+    Reg#(StreamID) my_id <- mkRegU;
 
-//     rule active_m if (active_r > 0);
-//         $display("Helper %d active for SID ", id, fshow(my_id));
-//         active_r <= active_r - 1;
-//         active <= Active;
-//     endrule 
+    rule active_m if (active_r > 0);
+        $display("Helper %d active for SID ", id, fshow(my_id));
+        active_r <= active_r - 1;
+        active <= Active;
+    endrule 
 
-//     rule inactive if (active_r == 0); 
-//         if (state_then) begin 
-//             active <= Blocked;
-//         end else begin 
-//             active <= Idle;
-//         end 
-//     endrule 
+    rule inactive if (active_r == 0); 
+        if (state_then) begin 
+            active <= Blocked;
+        end else begin 
+            active <= Idle;
+        end 
+    endrule 
 
-//     method ActionValue#(Tuple2#(ReconfigurableTileUnitState, Bool)) configure(ReconfigurableTileUnitSnapshot s);
-//         $display("Configured node %d", id);
-//         my_id <= tpl_1(s).id;
-//         r <= tpl_2(s);
-//         active_r <= 10;
-//         return tuple2(r, blocked);
-//     endmethod 
-// endmodule 
+    method ActionValue#(Tuple2#(ReconfigurableScalarGroupState, Bool)) configure(ReconfigurableScalarGroupSnapshot s);
+        $display("Configured node %d", id);
+        my_id <= tpl_1(s).id;
+        r <= tpl_2(s);
+        active_r <= 10;
+        return tuple2(r, blocked);
+    endmethod 
+endmodule 
 
-// typedef 10 NUM_ENTRIES;
-// typedef 2 TEST_NUM_PCUS;
+typedef 10 NUM_ENTRIES;
+typedef 2 TEST_NUM_PCUS;
 
-// module mkSchedulerTest (Empty); 
+module mkSchedulerTest (Empty); 
 
-//     FIFOF#(StreamID) unblock_token_in <- mkFIFOF;
+    FIFOF#(StreamID) unblock_token_in <- mkFIFOF;
 
-//     Vector#(TEST_NUM_PCUS, Reg#(NodeState)) activity_in <- replicateM(mkDReg(Idle));
+    Vector#(TEST_NUM_PCUS, Reg#(NodeState)) activity_in <- replicateM(mkDReg(Idle));
 
-//     function testHelperHelper(i) = mkTestHelper(activity_in[i], i % 2 == 0, i);
+    function testHelperHelper(i) = mkTestHelper(activity_in[i], i % 2 == 0, i);
 
-//     Vector#(TEST_NUM_PCUS, TestHelper) allocate <- genWithM(testHelperHelper);
+    Vector#(TEST_NUM_PCUS, TestHelper) allocate <- genWithM(testHelperHelper);
     
     FIFOF#(StreamID) request_from_ic <- mkFIFOF;
     let response_to_ic <- mkReg(tagged Invalid);
     let invalidate_target <- mkDReg(tagged Invalid);
 
-//     function m_configure(x, y) = x.configure(y);
+    function m_configure(x, y) = x.configure(y);
 
-//     Scheduler#(TEST_NUM_PCUS, NUM_ENTRIES) scheduler <- mkScheduler(
-//         unblock_token_in, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic, invalidate_target
-//     );
+    Scheduler#(TEST_NUM_PCUS, NUM_ENTRIES, ReconfigurableScalarGroupConfig, ReconfigurableScalarGroupState) scheduler <- mkScheduler(
+        unblock_token_in, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic, invalidate_target
+    );
     
-//     mkAutoFSM(
-//         par 
-//         seq 
-//             seq // Fill with instructions 
-//                 scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 0, compute_type: ComputeType_CU}));
-//                 scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 1, compute_type: ComputeType_CU})); 
-//                 scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 2, compute_type: ComputeType_CU})); 
-//                 scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 3, compute_type: ComputeType_CU})); 
-//                 scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 4, compute_type: ComputeType_CU})); 
-//                 scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 5, compute_type: ComputeType_CU})); 
-//                 scheduler.write_config(createEmptyReconfigurableTileUnitConfig(StreamID {id: 6, compute_type: ComputeType_CU})); 
-//                 scheduler.start();
-//             endseq 
-//             seq // Make two nodes send the active signal
-//                 request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
-//                 request_from_ic.enq(StreamID {id: 1, compute_type: ComputeType_CU});
-//                 request_from_ic.enq(StreamID {id: 2, compute_type: ComputeType_CU});
-//                 request_from_ic.enq(StreamID {id: 3, compute_type: ComputeType_CU});
-//                 while (scheduler.is_allocated(StreamID {id: 1, compute_type: ComputeType_CU})) noAction;
-//                 request_from_ic.enq(StreamID {id: 1, compute_type: ComputeType_CU});
-//                 while (scheduler.is_allocated(StreamID {id: 0, compute_type: ComputeType_CU})) noAction;
-//                 request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
-//                 repeat(100) noAction;
-//                 $display("0 Should not have been reallocated until now...");
-//                 unblock_token_in.enq(StreamID {id: 0, compute_type: ComputeType_CU});
-//                 request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
-//                 $display("0 should run for the second time now");
-//             endseq
+    mkAutoFSM(
+        par 
+        seq 
+            seq // Fill with instructions 
+                scheduler.write_config(createEmptyReconfigurableScalarGroupConfig(StreamID {id: 0, compute_type: ComputeType_CU}), False);
+                scheduler.write_config(createEmptyReconfigurableScalarGroupConfig(StreamID {id: 1, compute_type: ComputeType_CU}), False); 
+                scheduler.write_config(createEmptyReconfigurableScalarGroupConfig(StreamID {id: 2, compute_type: ComputeType_CU}), False); 
+                scheduler.write_config(createEmptyReconfigurableScalarGroupConfig(StreamID {id: 3, compute_type: ComputeType_CU}), False); 
+                scheduler.write_config(createEmptyReconfigurableScalarGroupConfig(StreamID {id: 4, compute_type: ComputeType_CU}), False); 
+                scheduler.write_config(createEmptyReconfigurableScalarGroupConfig(StreamID {id: 5, compute_type: ComputeType_CU}), False); 
+                scheduler.write_config(createEmptyReconfigurableScalarGroupConfig(StreamID {id: 6, compute_type: ComputeType_CU}), False); 
+                scheduler.start();
+            endseq 
+            seq // Make two nodes send the active signal
+                request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
+                request_from_ic.enq(StreamID {id: 1, compute_type: ComputeType_CU});
+                request_from_ic.enq(StreamID {id: 2, compute_type: ComputeType_CU});
+                request_from_ic.enq(StreamID {id: 3, compute_type: ComputeType_CU});
+                while (scheduler.is_allocated(StreamID {id: 1, compute_type: ComputeType_CU})) noAction;
+                request_from_ic.enq(StreamID {id: 1, compute_type: ComputeType_CU});
+                while (scheduler.is_allocated(StreamID {id: 0, compute_type: ComputeType_CU})) noAction;
+                request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
+                repeat(100) noAction;
+                $display("0 Should not have been reallocated until now...");
+                unblock_token_in.enq(StreamID {id: 0, compute_type: ComputeType_CU});
+                request_from_ic.enq(StreamID {id: 0, compute_type: ComputeType_CU});
+                $display("0 should run for the second time now");
+            endseq
 
             par // Make the other two nodes send the active signal
                 while (True) noAction;
@@ -283,4 +290,4 @@ typedef 10 NUM_SLOTS_TEST;
         endpar
     );
 
-// endmodule 
+endmodule 

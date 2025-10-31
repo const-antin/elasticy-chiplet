@@ -8,6 +8,7 @@ import InputAdapter::*;
 import StmtFSM::*;
 import PreemptionTable::*;
 import ConfigReg::*;
+import Configs::*;
 
 typedef 4 REPEAT_STATIC_INPUTS;
 typedef 4 REPEAT_STATIC_OUTPUTS;
@@ -25,13 +26,21 @@ typedef 4 ACCUM_TILED_RETILE_NUM_INPUTS;
 typedef 4 ACCUM_TILED_RETILE_NUM_OUTPUTS;
 typedef 4 TILED_RETILE_STREAMIFY_NUM_INPUTS;
 typedef 4 TILED_RETILE_STREAMIFY_NUM_OUTPUTS;
-typedef 4 REASSEMBLE_MAX_NUM_INPUTS;
-typedef 4 REASSEMBLE_MAX_NUM_OUTPUTS;
 
-typedef 4 MAX_FANIN;
-
-typedef 128 MAX_PARTITION;
-
+typedef enum {
+    AccumRetile_Selected,
+    Broadcast_Selected,
+    Flatten_Selected,
+    Partition_Selected,
+    Promote_Selected,
+    Reassemble_Selected,
+    RepeatStatic_Selected,
+    TiledReshape_Selected,
+    TiledRetileStreamify_Selected,
+    Counter_Selected,
+    Printer_Selected,
+    None_Selected
+} SelectedMU deriving (Bits, Eq, FShow);
 
 function Action print_debug(UInt#(64) cycle_count, String module_name);
     return action 
@@ -59,161 +68,6 @@ function Action enq(Put#(ChannelMessage) x, ChannelMessageBody d, String m, UInt
     x.put(ChannelMessage{body: d, id: target});
     endaction;
 endfunction
-
-// Definition of Meta-Node Configs
-typedef struct {
-    StopToken rank;
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-} AccumRetileConfig deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
-} BroadcastConfig deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-    StopToken rank;
-} FlattenConfig deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) sel_idx;
-    Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
-    UInt#(TLog#(MAX_PARTITION)) min_sel_idx;
-} PartitionConfig deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-    StopToken rank;
-} PromoteConfig deriving (Bits, FShow);
-
-typedef struct {
-    Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-    UInt#(TLog#(NUM_PORTS)) num_inputs;
-    UInt#(TLog#(NUM_PORTS)) sel_fifo_idx;
-    UInt#(8) idx_lo;
-    UInt#(8) idx_hi;
-    Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION))) partition_indices;
-} ReassembleConfig deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-    UInt#(8) num_repeats;
-} RepeatStaticConfig deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(8) chunk_size;
-    UInt#(8) num_cols;
-    UInt#(8) num_rows;
-    Maybe#(Scalar) pad_value;
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-} TiledReshapeConfig deriving (Bits, FShow);
-
-typedef struct {
-    Bool filter_mask;
-    Bool split_row;
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-} TiledRetileStreamifyConfig deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-    UInt#(16) max;
-} CounterConfig deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-} PrinterConfig deriving (Bits, FShow);
-
-typedef union tagged {
-    AccumRetileConfig Tag_AccumRetile;
-    BroadcastConfig Tag_Broadcast;
-    FlattenConfig Tag_Flatten;
-    PartitionConfig Tag_Partition;
-    PromoteConfig Tag_Promote;
-    ReassembleConfig Tag_Reassemble;
-    RepeatStaticConfig Tag_RepeatStatic;
-    TiledReshapeConfig Tag_TiledReshape;
-    TiledRetileStreamifyConfig Tag_RetileStreamify;
-    CounterConfig Tag_Counter;
-
-    PrinterConfig Tag_Printer;
-} ReconfigurableMetaUnitConfig deriving (Bits, FShow);
-
-typedef enum {
-    AccumRetile_Selected,
-    Broadcast_Selected,
-    Flatten_Selected,
-    Partition_Selected,
-    Promote_Selected,
-    Reassemble_Selected,
-    RepeatStatic_Selected,
-    TiledReshape_Selected,
-    TiledRetileStreamify_Selected,
-    Counter_Selected,
-    Printer_Selected,
-    None_Selected
-} SelectedMU deriving (Bits, Eq, FShow);
-
-// Definition of Meta-Node State 
-typedef struct {
-    Tile acc;
-    UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1)) col_ptr;
-} AccumRetileState deriving (Bits, FShow);
-
-typedef struct {} BroadcastState deriving (Bits, FShow);
-
-typedef struct {} FlattenState deriving (Bits, FShow);
-
-typedef struct {} PartitionState deriving (Bits, FShow);
-
-typedef struct {} PromoteState deriving (Bits, FShow);
-
-typedef struct {} ReassembleState deriving (Bits, FShow);
-
-typedef struct {} PrinterState deriving (Bits, FShow);
-
-typedef struct {UInt#(16) cur;} CounterState deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(8) count;
-} RepeatStaticState deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(8) col_this_rank;
-    UInt#(8) count_this_rank;
-    UInt#(8) row_this_rank;
-    Bool started_padding;
-} TiledReshapeState deriving (Bits, FShow);
-
-typedef struct {
-    UInt#(TAdd#(TLog#(TILE_SIZE), 1)) col_idx;
-} TiledRetileStreamifyState deriving (Bits, FShow);
-
-typedef union tagged {
-    AccumRetileState Tag_AccumRetile;
-    BroadcastState Tag_Broadcast;
-    FlattenState Tag_Flatten;
-    PartitionState Tag_Partition;
-    PromoteState Tag_Promote;
-    ReassembleState Tag_Reassemble;
-    RepeatStaticState Tag_RepeatStatic;
-    TiledReshapeState Tag_TiledReshape;
-    TiledRetileStreamifyState Tag_RetileStreamify;
-    CounterState Tag_Counter;
-
-    PrinterState Tag_Printer;
-} ReconfigurableMetaUnitState deriving (Bits, FShow);
-
-// All data required to preempt/resume a meta-node
-typedef Tuple2#(Maybe#(ReconfigurableMetaUnitConfig), Maybe#(ReconfigurableMetaUnitState)) ReconfigurableMetaUnitSnapshot;
 
 // Definition of the actual meta-units 
 interface AccumRetile_IFC;

@@ -10,7 +10,6 @@ import RamulatorArbiter::*;
 import StmtFSM::*;
 import Parameters::*;
 import GetPut::*;
-import ReconfigurableCU::*;
 
 interface Operation_IFC;
     method Action put(Int#(32) input_port, ChannelMessage msg);

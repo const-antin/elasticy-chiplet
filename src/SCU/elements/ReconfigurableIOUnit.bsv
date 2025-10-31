@@ -12,6 +12,7 @@ import ConfigReg::*;
 import IOHelper::*;
 import SelectGenHelper::*;
 import MetaDataGenHelper::*;
+import Configs::*;
 
 // TODO SOMEDAY: If we can read select gen and meta data gen, we should presumably be able to write them as well. 
 
@@ -35,45 +36,6 @@ function String pathForId(Int#(32) id);
         default: return "";
     endcase
 endfunction
-
-// Per-mode cfgs
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_LinearCfg deriving (Bits, FShow);
-typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_DynCfg deriving (Bits, FShow);
-typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow);
-typedef struct { PortID input_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id;} AW_LinearCfg deriving (Bits, FShow);
-typedef struct { PortID input_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) base_addr; Int#(32) file_path_id;} AW_RandCfg deriving (Bits, FShow);
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } SelectGenCfg deriving (Bits, FShow);
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } MetaDataGenCfg deriving (Bits, FShow);
-
-// Per-mode States
-typedef struct { } AR_LinearState deriving (Bits, FShow);
-typedef struct { } AR_DynState deriving (Bits, FShow);
-typedef struct { } AR_RandState deriving (Bits, FShow);
-typedef struct { } AW_LinearState deriving (Bits, FShow);
-typedef struct { } AW_RandState deriving (Bits, FShow);
-typedef struct { Int#(32) nextIdx; } SelectGenState deriving (Bits, FShow);
-typedef struct { Int#(32) nextIdx; } MetaDataGenState deriving (Bits, FShow);
-
-// ---------- Top-level config/state unions ----------
-typedef union tagged {
-    AR_LinearCfg    Tag_AR_Linear;
-    AR_DynCfg       Tag_AR_Dynamic;
-    AR_RandCfg      Tag_AR_Random;
-    AW_LinearCfg    Tag_AW_Linear;
-    AW_RandCfg      Tag_AW_Random;
-    SelectGenCfg    Tag_SelectGen;
-    MetaDataGenCfg  Tag_MetaDataGen;
-} ReconfigurableIOUnitConfig deriving (Bits, FShow);
-
-typedef union tagged {
-    AR_LinearState    Tag_AR_Linear;
-    AR_DynState       Tag_AR_Dynamic;
-    AR_RandState      Tag_AR_Random;
-    AW_LinearState    Tag_AW_Linear;
-    AW_RandState      Tag_AW_Random;
-    SelectGenState    Tag_SelectGen;
-    MetaDataGenState  Tag_MetaDataGen;
-} ReconfigurableIOUnitState deriving (Bits, FShow);
 
 typedef enum {
     AR_Linear_Selected,
@@ -1300,129 +1262,86 @@ module mkMetaDataGen#(
     endmethod
 endmodule
 
-// function SelectedIOUnit get_selected_io(ReconfigurableIOUnitSnapshot snapshot);
-//     if (tpl_1(snapshot) matches tagged Valid .v) begin 
-//         case (v) matches
-//             tagged Tag_AR_Linear .x: return AR_Linear_Selected;
-//             tagged Tag_AR_Dynamic .x: return AR_Dynamic_Selected;
-//             tagged Tag_AR_Random .x: return AR_Random_Selected;
-//             tagged Tag_AW_Linear .x: return AW_Linear_Selected;
-//             tagged Tag_AW_Random .x: return AW_Random_Selected;
-//             tagged Tag_SelectGen .x: return SelectGen_Selected;
-//             tagged Tag_MetaNodeGen .x: return MetaNodeGen_Selected;
-//         endcase
-//     end else begin 
-//         return None_Selected;
-//     end
-// endfunction 
+function SelectedIOUnit get_selected_io(ReconfigurableIOUnitSnapshot snapshot);
+    if (tpl_1(snapshot) matches tagged Valid .v) begin 
+        case (v) matches
+            tagged Tag_AR_Linear .x: return AR_Linear_Selected;
+            tagged Tag_AR_Dynamic .x: return AR_Dynamic_Selected;
+            tagged Tag_AR_Random .x: return AR_Random_Selected;
+            tagged Tag_AW_Linear .x: return AW_Linear_Selected;
+            tagged Tag_AW_Random .x: return AW_Random_Selected;
+            tagged Tag_SelectGen .x: return SelectGen_Selected;
+            tagged Tag_MetaDataGen .x: return MetaDataGen_Selected;
+        endcase
+    end else begin 
+        return None_Selected;
+    end
+endfunction 
 
 // ================== Top-level wrapper ==================
-// interface ReconfigurableIOUnit_IFC;
-//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot new_config);
-//     method Bool active();
-// endinterface
+interface ReconfigurableIOUnit_IFC;
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot new_config);
+    method Bool active();
+endinterface
 
-// module mkReconfigurableIOUnit#(
-// Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
-// Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
-// Bit#(4) id
-// ) (ReconfigurableIOUnit_IFC);
+module mkReconfigurableIOUnit#(
+Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
+Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
+Bit#(4) id
+) (ReconfigurableIOUnit_IFC);
 
-//     Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
-//     PulseWire reconfiguring <- mkPulseWire;
+    Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
+    PulseWire reconfiguring <- mkPulseWire;
 
-//     let ar_linear <- mkAR_Linear(outputs, selected_io_unit);
-//     let ar_dynamic <- mkAR_Dynamic(inputs, outputs, selected_io_unit);
-//     let ar_random <- mkAR_Random(inputs, outputs, selected_io_unit);
-//     let aw_linear <- mkAW_Linear(inputs, outputs, selected_io_unit);
-//     let aw_random <- mkAW_Random(inputs, outputs, selected_io_unit);
-//     let select_gen <- mkSelectGen(outputs, selected_io_unit);
-//     let meta_node_gen <- mkMetaNodeGen(outputs, selected_io_unit);
+    // let ar_linear <- mkAR_Linear(outputs, selected_io_unit);
+    // let ar_dynamic <- mkAR_Dynamic(inputs, outputs, selected_io_unit);
+    // let ar_random <- mkAR_Random(inputs, outputs, selected_io_unit);
+    // let aw_linear <- mkAW_Linear(inputs, outputs, selected_io_unit);
+    // let aw_random <- mkAW_Random(inputs, outputs, selected_io_unit);
+    let select_gen <- mkSelectGen(outputs, selected_io_unit);
+    let meta_node_gen <- mkMetaDataGen(outputs, selected_io_unit);
 
-//     rule pass_any if (selected_io_unit == None_Selected && !reconfiguring);
-//         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-//             if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
-//                 outputs[i].enq(inputs[i].first);
-//                 inputs[i].deq;
-//             end
-//         end
-//     endrule
+    rule pass_any if (selected_io_unit == None_Selected && !reconfiguring);
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
+                outputs[i].enq(inputs[i].first);
+                inputs[i].deq;
+            end
+        end
+    endrule
 
-//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot new_config);
-//         reconfiguring.send();
-//         selected_io_unit <= get_selected_io(new_config);
-//         if (tpl_1(new_config) matches tagged Valid .v) begin 
-//             $display("Put IO Unit into configuration ", fshow(v));
-//         end 
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot new_config);
+        reconfiguring.send();
+        selected_io_unit <= get_selected_io(new_config);
+        if (tpl_1(new_config) matches tagged Valid .v) begin 
+            $display("Put IO Unit into configuration ", fshow(v));
+        end 
 
-//         Vector#(7, Maybe#(ReconfigurableIOUnitState)) c_old;
-//         c_old[0] <- ar_linear.allocate(new_config);
-//         c_old[1] <- ar_dynamic.allocate(new_config);
-//         c_old[2] <- ar_random.allocate(new_config);
-//         c_old[3] <- aw_linear.allocate(new_config);
-//         c_old[4] <- aw_random.allocate(new_config);
-//         c_old[5] <- select_gen.allocate(new_config);
-//         c_old[6] <- meta_node_gen.allocate(new_config);
+        Vector#(7, Maybe#(ReconfigurableIOUnitState)) c_old = replicate(tagged Invalid);
+        // c_old[0] <- ar_linear.allocate(new_config);
+        // c_old[1] <- ar_dynamic.allocate(new_config);
+        // c_old[2] <- ar_random.allocate(new_config);
+        // c_old[3] <- aw_linear.allocate(new_config);
+        // c_old[4] <- aw_random.allocate(new_config);
+        c_old[5] <- select_gen.allocate(new_config);
+        c_old[6] <- meta_node_gen.allocate(new_config);
 
-//         Maybe#(ReconfigurableIOUnitState) c_to_store = tagged Invalid;
-//         for (UInt#(32) i = 0; i < 7; i = i + 1) begin 
-//             if (c_old[i] matches tagged Valid .c) begin 
-//                 c_to_store = c_old[i];
-//             end 
-//         end
+        Maybe#(ReconfigurableIOUnitState) c_to_store = tagged Invalid;
+        for (UInt#(32) i = 0; i < 7; i = i + 1) begin 
+            if (c_old[i] matches tagged Valid .c) begin 
+                c_to_store = c_old[i];
+            end 
+        end
 
-//         return c_to_store;
-//     endmethod
+        return c_to_store;
+    endmethod
 
-//     method Bool active();
-//         return ar_linear.active() || ar_dynamic.active() || ar_random.active() || aw_linear.active() || aw_random.active() || select_gen.active() || meta_node_gen.active();
-//     endmethod
+    method Bool active();
+        // return ar_linear.active() || ar_dynamic.active() || ar_random.active() || aw_linear.active() || aw_random.active() || select_gen.active() || meta_node_gen.active();
+        return select_gen.active() || meta_node_gen.active();
+    endmethod
 
-// endmodule
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+endmodule
 
 // module mkLinearReaderTest(Empty);
 

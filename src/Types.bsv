@@ -231,7 +231,7 @@ typedef struct {
     Maybe#(Coords) target; // For routing purposes
 } ChannelMessageWithID deriving (Bits, FShow, Eq);
 
-typedef UInt#(TLog#(NUM_PMUS)) CoordType;
+typedef UInt#(TLog#(TMax#(NUM_PMUS_X, NUM_PMUS_Y))) CoordType;
 
 typedef struct {
     UInt#(TLog#(SETS)) set;

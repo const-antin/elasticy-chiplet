@@ -212,15 +212,15 @@ endmodule
 
 
 // Whole-grid constructor: drop-in for mkPMUGrid
-module mkCPMUGrid(Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)));
-  Vector#(NUM_PMUS, Vector#(NUM_PMUS, PMU_IFC)) pmus = newVector;
+module mkCPMUGrid(Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)));
+  Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus = newVector;
 
-  let _ = c_grid_create(fromInteger(valueOf(NUM_PMUS)), fromInteger(valueOf(NUM_PMUS)));
+  let _ = c_grid_create(fromInteger(valueOf(NUM_PMUS_X)), fromInteger(valueOf(NUM_PMUS_Y)));
 
   // 2D vector of cells - created during elaboration when C grid exists
-  for (Integer y = 0; y < valueOf(NUM_PMUS); y = y + 1) begin
+  for (Integer y = 0; y < valueOf(NUM_PMUS_Y); y = y + 1) begin
     pmus[y] = newVector;
-    for (Integer x = 0; x < valueOf(NUM_PMUS); x = x + 1) begin
+    for (Integer x = 0; x < valueOf(NUM_PMUS_X); x = x + 1) begin
       pmus[y][x] <- mkCPMUCell(x, y);
     end
   end

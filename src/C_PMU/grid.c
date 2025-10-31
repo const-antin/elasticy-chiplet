@@ -77,7 +77,7 @@ static inline PMU* at(int x,int y){
     fflush(stdout);
     
     if (!G_singleton) {
-        printf("C: FATAL - G_singleton is NULL in at()!\n");
+        printf("C: G_singleton is NULL in at()!\n");
         fflush(stdout);
         G_singleton = grid_create();
         if (!G_singleton) {

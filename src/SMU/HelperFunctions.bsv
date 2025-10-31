@@ -164,9 +164,9 @@ function Bool notEmptyNotFull(Tuple2#(FIFOF#(MessageType), FIFOF#(MessageType)) 
 function Bool canSendInDirection(Int#(32) i, Coords c);
     case (i)
         0: return c.y > 0;
-        1: return c.y < fromInteger(valueOf(NUM_PMUS) - 1);
+        1: return c.y < fromInteger(valueOf(NUM_PMUS_Y) - 1);
         2: return c.x > 0;
-        3: return c.x < fromInteger(valueOf(NUM_PMUS) - 1);
+        3: return c.x < fromInteger(valueOf(NUM_PMUS_X) - 1);
         default: return False;
     endcase
 endfunction

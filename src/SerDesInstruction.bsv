@@ -3,10 +3,8 @@ import StmtFSM::*;
 import RegFile::*;
 import Vector::*;
 import Types::*;
-// import ReconfigurableTileUnit::*;
-import Reconfigurable_COMPUTE_DIRECT::*;
-import ReconfigurableMU::*;
-import ReconfigurableCU::*;
+import Configs::*;
+import ReconfigurableScalarGroup::*;
 
 // Module to encode and write instructions to a hex file
 // Parametric over bit vector width to support arbitrary length
@@ -120,24 +118,19 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
     endmethod
 endmodule
 
-<<<<<<< HEAD
-module mkTmpEncoder(Empty);
-    InstructionEncoder#(ReconfigurableCOMPUTE_DIRECT_Config) encoder <- mkInstructionEncoder;
-=======
 module mkUnaryMapEncoder(Empty);
-    InstructionEncoder#(ReconfigurableTileUnitConfig) encoder <- mkInstructionEncoder;
->>>>>>> 2cc9b1242bc6803c1a6557a0f7e7b2551b1aec78
+    InstructionEncoder#(ReconfigurableScalarGroupConfig) encoder <- mkInstructionEncoder;
 
-    let instr_1 = createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID {id: 0, compute_type: ComputeType_CU});
-    instr_1.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
+    let instr_1 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 0, compute_type: ComputeType_CU});
+    instr_1.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
     instr_1.ready = True;
     instr_1.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
 
-    let instr_2 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 1, compute_type: ComputeType_CU});
+    let instr_2 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 1, compute_type: ComputeType_CU});
     instr_2.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
     instr_2.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_CU}, pid: 0};
 
-    let instr_3 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 2, compute_type: ComputeType_CU});
+    let instr_3 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 2, compute_type: ComputeType_CU});
     instr_3.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
 
     mkAutoFSM( 
@@ -151,7 +144,7 @@ module mkUnaryMapEncoder(Empty);
 endmodule
 
 module mkTmpDecoder(Empty);
-    InstructionDecoder#(ReconfigurableCOMPUTE_DIRECT_Config, 512) decoder <- mkInstructionDecoder;
+    InstructionDecoder#(ReconfigurableScalarGroupConfig, 512) decoder <- mkInstructionDecoder;
     mkAutoFSM( 
         seq
             action

@@ -1,5 +1,5 @@
-import ReconfigurableCU::*;
-import ReconfigurableMU::*;
+import ReconfigurableScalarUnit::*;
+import ReconfigurableMetaUnit::*;
 import Vector::*;
 import GetPut::*;
 import FIFOF::*;
@@ -12,41 +12,13 @@ import PreemptionTable::*;
 import OutputUnit::*;
 import Parameters::*;
 import ActivityTypes::*;
+import Configs::*;
 
 // This is a reconfigurable compute unit with the content 
 // Tile compute unit -> Meta Unit -> Meta Unit -> Tile compute unit -> Meta unit -> Meta unit
 
-typedef 6 NUM_STAGES;
-
-// Idea: Well drain the inputs independent of this.
-// Idea: This contains all intermediate registers (pipelinefifo)
-// and also this contains all state from the intermediate nodes
-typedef struct {
-    Maybe#(ReconfigurableComputeUnitConfig) cu1;
-    Maybe#(ReconfigurableMetaUnitConfig) mu2;
-    Maybe#(ReconfigurableMetaUnitConfig) mu3;
-    Maybe#(ReconfigurableComputeUnitConfig) cu4;
-    Maybe#(ReconfigurableMetaUnitConfig) mu5;
-    Maybe#(ReconfigurableMetaUnitConfig) mu6;
-    StreamID id;
-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
-    Bool ready; // This indicates that the instruction is ready without an initial pulse
-} ReconfigurableTileUnitConfig deriving (Bits, FShow);
-
-typedef struct {
-    Maybe#(ReconfigurableComputeUnitState) cu1;
-    Maybe#(ReconfigurableMetaUnitState) mu2;
-    Maybe#(ReconfigurableMetaUnitState) mu3;
-    Maybe#(ReconfigurableComputeUnitState) cu4;
-    Maybe#(ReconfigurableMetaUnitState) mu5;
-    Maybe#(ReconfigurableMetaUnitState) mu6;
-    Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;
-    Vector#(NUM_PORTS, MessageCtr) input_counters;
-    Vector#(NUM_PORTS, MessageCtr) output_counters;
-} ReconfigurableTileUnitState deriving (Bits, FShow);
-
-function ReconfigurableTileUnitConfig createEmptyReconfigurableTileUnitConfig(StreamID id);
-    return ReconfigurableTileUnitConfig {
+function ReconfigurableScalarGroupConfig createEmptyReconfigurableScalarGroupConfig(StreamID id);
+    return ReconfigurableScalarGroupConfig {
         cu1: tagged Invalid,
         mu2: tagged Invalid,
         mu3: tagged Invalid,
@@ -60,8 +32,8 @@ function ReconfigurableTileUnitConfig createEmptyReconfigurableTileUnitConfig(St
 endfunction 
 
 
-function ReconfigurableTileUnitState createEmptyReconfigurableTileUnitState();
-    return ReconfigurableTileUnitState {
+function ReconfigurableScalarGroupState createEmptyReconfigurableScalarGroupState();
+    return ReconfigurableScalarGroupState {
         cu1: tagged Invalid,
         mu2: tagged Invalid,
         mu3: tagged Invalid,
@@ -74,24 +46,22 @@ function ReconfigurableTileUnitState createEmptyReconfigurableTileUnitState();
     };
 endfunction 
 
-typedef Tuple2#(ReconfigurableTileUnitConfig, ReconfigurableTileUnitState) ReconfigurableTileUnitSnapshot;
-
-interface ReconfigurableTileUnit;
-    method ActionValue#(Tuple2#(ReconfigurableTileUnitState, Bool)) reconfigure(ReconfigurableTileUnitSnapshot new_state);
+interface ReconfigurableScalarGroup;
+    method ActionValue#(Tuple2#(ReconfigurableScalarGroupState, Bool)) reconfigure(ReconfigurableScalarGroupSnapshot new_state);
 endinterface 
 
-module mkReconfigurableTileUnit#(
+module mkReconfigurableScalarGroup#(
     Vector#(NUM_PORTS, InputAdapter_IFC) inputs,
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs,
     Reg#(NodeState) activity
-) (ReconfigurableTileUnit);
+) (ReconfigurableScalarGroup);
 
     // Idea: We need to change the inputadapter_ifc.
     // We want pipelinefifos between the nodes, but then 
     // we also want the nodes to switch instead of dequeueing.
     Wire#(StreamID) set_new_state <- mkWire;
 
-    Vector#(NUM_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
+    Vector#(NUM_SCALAR_GROUP_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
     Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, outputs);
 
     function FIFOF#(ChannelMessage) inputAdapterToFIFOF(InputAdapter_IFC x) = x.fifof;
@@ -132,9 +102,9 @@ module mkReconfigurableTileUnit#(
     endrule 
 
     // returns (State, Blocked)
-    method ActionValue#(Tuple2#(ReconfigurableTileUnitState, Bool)) reconfigure(ReconfigurableTileUnitSnapshot new_state);
+    method ActionValue#(Tuple2#(ReconfigurableScalarGroupState, Bool)) reconfigure(ReconfigurableScalarGroupSnapshot new_state);
         $display("[CC: %d] Reconfiguring tile unit: ", cc, fshow(tpl_1(new_state)));
-        ReconfigurableTileUnitState state = unpack(0);
+        ReconfigurableScalarGroupState state = unpack(0);
         state.cu1 <- cu1.configure(tuple2(tpl_1(new_state).cu1, tpl_2(new_state).cu1));
         state.mu2 <- mu2.configure(tuple2(tpl_1(new_state).mu2, tpl_2(new_state).mu2));
         state.mu3 <- mu3.configure(tuple2(tpl_1(new_state).mu3, tpl_2(new_state).mu3));
@@ -142,7 +112,7 @@ module mkReconfigurableTileUnit#(
         state.mu5 <- mu5.configure(tuple2(tpl_1(new_state).mu5, tpl_2(new_state).mu5));
         state.mu6 <- mu6.configure(tuple2(tpl_1(new_state).mu6, tpl_2(new_state).mu6));
 
-        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_STAGES)); i = i + 1) begin // TODO: Rewrite this into a map 
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_SCALAR_GROUP_STAGES)); i = i + 1) begin // TODO: Rewrite this into a map 
             for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
                 state.fifo_state[i][j] <- internal_fifos[i][j].get_reconfigure(tpl_2(new_state).fifo_state[i][j]);
             end 
@@ -156,9 +126,9 @@ module mkReconfigurableTileUnit#(
     endmethod 
 endmodule 
 
-function ReconfigurableTileUnitSnapshot createSnapshot(Integer sid, Integer num_repeats);
-    ReconfigurableTileUnitState state_1;
-    ReconfigurableTileUnitConfig config_1;
+function ReconfigurableScalarGroupSnapshot createSnapshot(Integer sid, Integer num_repeats);
+    ReconfigurableScalarGroupState state_1;
+    ReconfigurableScalarGroupConfig config_1;
     config_1.id = (StreamID {id: fromInteger(sid), compute_type: ComputeType_CU});
     config_1.cu1 = tagged Valid tagged Tag_UnaryMap 
             UnaryMapConfig {
@@ -209,7 +179,7 @@ function ReconfigurableTileUnitSnapshot createSnapshot(Integer sid, Integer num_
     state_1.mu5 = tagged Invalid;
     state_1.mu6 = tagged Invalid;
     
-    ReconfigurableTileUnitSnapshot snap = tuple2(config_1, state_1);
+    ReconfigurableScalarGroupSnapshot snap = tuple2(config_1, state_1);
 
     return snap;
 endfunction 
@@ -244,18 +214,18 @@ module mkEmpty (Empty);
     let outputs <- replicateM(mkFIFOF());
 
     let active <- mkWire();
-    let tileunit <- mkReconfigurableTileUnit(inputs, outputs, active);
+    let tilegroup <- mkReconfigurableScalarGroup(inputs, outputs, active);
 
     let config_1 = createSnapshot(0, 2);
     let config_2 = createSnapshot(1, 1);
-    Reg#(ReconfigurableTileUnitState) inter <- mkRegU;
+    Reg#(ReconfigurableScalarGroupState) inter <- mkRegU;
 
     let fsm <- mkAutoFSM(
         par 
             seq 
                 action 
                     $display("Reconfiguring to config 1");
-                    let r <- tileunit.reconfigure(config_1);
+                    let r <- tilegroup.reconfigure(config_1);
                 endaction 
 
                 // repeat(100) noAction;
@@ -275,7 +245,7 @@ module mkEmpty (Empty);
                 repeat(10) noAction;
                 action 
                     $display("Reconfiguring to config 2");
-                    let t <- tileunit.reconfigure(config_2);
+                    let t <- tilegroup.reconfigure(config_2);
                     $display("Received configuration: ", fshow(t));
                     inter <= tpl_1(t);
                 endaction 
@@ -296,7 +266,7 @@ module mkEmpty (Empty);
 
                 action 
                     $display("Reconfiguring to config 1");
-                    let t <- tileunit.reconfigure(tuple2(tpl_1(config_1), inter));
+                    let t <- tilegroup.reconfigure(tuple2(tpl_1(config_1), inter));
                 endaction 
             endseq 
             seq 
