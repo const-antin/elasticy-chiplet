@@ -1,7 +1,7 @@
-/* Some backends, like bluespec, can run into issues when the top module has too many internal module instances. 
-   Introducing module hierarchy is a workaround for this. Module hierarchy can easily be introduced by 
-    giving every single expert its unique submodule. 
- */
+/* Some backends, like bluespec, can run into issues when the top module has too many internal module instances.
+  Introducing module hierarchy is a workaround for this. Module hierarchy can easily be introduced by
+   giving every single expert its unique submodule.
+*/
 
 use std::collections::HashMap;
 
@@ -17,17 +17,24 @@ pub struct ContractExperts {
 }
 
 impl ContractExperts {
-
     fn new(nodes: &Vec<Box<dyn Node>>) -> Self {
         let mut input_to_node_ids: HashMap<ChannelID, usize> = HashMap::new();
         let mut output_to_node_ids: HashMap<ChannelID, usize> = HashMap::new();
 
         for node in nodes {
-            if node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Partition>().is_some() {
+            if node
+                .as_any()
+                .downcast_ref::<crate::hwsim::graph::nodes::Partition>()
+                .is_some()
+            {
                 // Skip partitions, they are not part of the current module
                 continue;
             }
-            if node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Reassemble>().is_some() {
+            if node
+                .as_any()
+                .downcast_ref::<crate::hwsim::graph::nodes::Reassemble>()
+                .is_some()
+            {
                 // Skip reassemble nodes, they are not part of the current module
                 continue;
             }
@@ -55,7 +62,10 @@ impl ContractExperts {
         let mut partition_clone = None;
         {
             for node in nodes.iter() {
-                if let Some(partition) = node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Partition>() {
+                if let Some(partition) = node
+                    .as_any()
+                    .downcast_ref::<crate::hwsim::graph::nodes::Partition>()
+                {
                     partition_clone = Some(partition.clone());
                     break;
                 }
@@ -70,9 +80,11 @@ impl ContractExperts {
             return nodes; // No hypernode found, return original nodes
         }
 
-
         let submodules = submodules.unwrap();
-        let mut id_to_node = nodes.into_iter().map(|node| (node.get_id(), node)).collect::<std::collections::HashMap<_, _>>();
+        let mut id_to_node = nodes
+            .into_iter()
+            .map(|node| (node.get_id(), node))
+            .collect::<std::collections::HashMap<_, _>>();
         let mut nodes = vec![];
         for submodule in &submodules {
             let mut submodule_nodes = vec![];
@@ -87,22 +99,37 @@ impl ContractExperts {
         }
         for (_id, node) in id_to_node {
             // If there are any nodes left that were not part of any submodule, add them as is
-            println!("Node {:?} was not part of any submodule, adding it as is.", node);
+            println!(
+                "Node {:?} was not part of any submodule, adding it as is.",
+                node
+            );
             nodes.push(node);
         }
 
-        println!("Created {} hypernodes from {}, submodules", nodes.len(), submodules.len());
-        println!("Nodes: {:?}", nodes);
+        println!(
+            "Created {} hypernodes from {}, submodules",
+            nodes.len(),
+            submodules.len()
+        );
+        // println!("Nodes: {:?}", nodes);
         nodes
     }
 
     // Returns: Group of nodes (by node id) that can be put into a submodule.
-    fn find_submodules(nodes: &mut Vec<Box<dyn Node>>, partition: &crate::hwsim::graph::nodes::Partition) -> Vec<Vec<usize>>{
-        let id_to_node = nodes.iter().map(|node| (node.get_id(), node)).collect::<std::collections::HashMap<_, _>>();
+    fn find_submodules(
+        nodes: &mut Vec<Box<dyn Node>>,
+        partition: &crate::hwsim::graph::nodes::Partition,
+    ) -> Vec<Vec<usize>> {
+        let id_to_node = nodes
+            .iter()
+            .map(|node| (node.get_id(), node))
+            .collect::<std::collections::HashMap<_, _>>();
         let mut submodule_nodes: Vec<Vec<usize>> = vec![];
         for output in &partition.get_outputs() {
             let mut finder = ContractExperts::new(nodes);
-            finder.queue.push(finder.input_to_node_ids.get(output).unwrap().clone());
+            finder
+                .queue
+                .push(finder.input_to_node_ids.get(output).unwrap().clone());
             while !finder.queue.is_empty() {
                 // println!("Queue: {:?}", finder.queue.len());
                 let next_node_id = finder.queue.pop().unwrap();
@@ -157,17 +184,26 @@ impl NodeVisitor for ContractExperts {
         Box::new(())
     }
 
-    fn visit_reassemble(&mut self, _node: &crate::hwsim::graph::nodes::Reassemble) -> Box<dyn std::any::Any> {
+    fn visit_reassemble(
+        &mut self,
+        _node: &crate::hwsim::graph::nodes::Reassemble,
+    ) -> Box<dyn std::any::Any> {
         println!("Visiting Reassemble node, skipping it.");
         Box::new(())
     }
 
-    fn visit_partition(&mut self, _node: &crate::hwsim::graph::nodes::Partition) -> Box<dyn std::any::Any> {
+    fn visit_partition(
+        &mut self,
+        _node: &crate::hwsim::graph::nodes::Partition,
+    ) -> Box<dyn std::any::Any> {
         println!("Visiting Partition node, skipping it.");
         Box::new(())
     }
 
-    fn visit_address_reader(&mut self, _node: &crate::hwsim::graph::nodes::AddressReader) -> Box<dyn std::any::Any> {
+    fn visit_address_reader(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::AddressReader,
+    ) -> Box<dyn std::any::Any> {
         println!("Visiting AddressReader node, skipping it.");
         Box::new(())
     }
