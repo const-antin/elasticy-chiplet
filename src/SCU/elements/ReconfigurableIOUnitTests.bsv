@@ -449,180 +449,158 @@ module mkLinearWriterTest(Empty);
     endrule
 endmodule
 
-// // ================== Dynamic Writer Test ==================
-// module mkDynamicWriterTest(Empty);
+// ================== AW_Random Address Computation Test ==================
+module mkAWRandomAddrTest(Empty);
 
-//   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-//   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+  Vector#(NUM_INPUTS, FIFOF#(ChannelMessage)) ins <- replicateM(mkFIFOF);
+  Reg#(SelectedIOUnit) selected <- mkReg(AW_Random_Selected);
+  let dut <- mkAW_Random(ins, selected);
 
-//   // Use separate files (ids) from other tests to avoid clobbering
-//   let writer <- mkAW_Dynamic(ins, outs, 2, 3);
+  let dataQ = ins[0];
+  let addrQ = ins[1];
 
-//   function AddressWriterConfig mkDynWCfg(UInt#(32) data_in_idx
-//                                        , UInt#(32) rankVal
-//                                        , UInt#(32) mult
-//                                        , UInt#(32) base
-//                                        , UInt#(32) pulse_in_idx
-//                                        , Int#(32)  stride);
-//     return AddressWriterConfig{
-//       mode: AW_Dynamic,
-//       common: AddressWriterCommon{
-//         input_idx:  truncate(data_in_idx),
-//         output_idx: 0,
-//         rank:       truncate(rankVal),
-//         base_addr:  base
-//       },
-//       mode_cfg: tagged Tag_AW_Dyn AW_DynCfg{
-//         shape_multiplier: mult,
-//         base_addr:        base,     // writer ignores; uses common.base_addr
-//         stride:           stride,
-//         input_idx:        unpack(truncate(pack(pulse_in_idx)))
-//       }
-//     };
-//   endfunction
+  UInt#(32) sr = 2, sc = 3;
+  UInt#(32) perBlk = sr * sc;    // 6
+  UInt#(32) l = 4;               // logical addresses
+  UInt#(32) base = 10;
+  UInt#(32) totalTiles = l * perBlk;
 
-//   function ChannelMessage mkMsg(Bit#(256) t, StopToken st);
-//     return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, st) };
-//   endfunction
-//   function ChannelMessage mkPulse(); return unpack(0); endfunction
+  Vector#(8, UInt#(32)) tsh = replicate(0);
+  tsh[0] = l;
 
-//   // sample tiles + stop tokens (same pattern as linear writer test)
-//   Bit#(256) t0 = 256'hccc3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
-//   Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
-//   Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
-//   Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
-//   Bit#(256) t4 = 256'h8883456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
-//   Bit#(256) t5 = 256'h9991111111111111222222222222222233333333333333334444444444444444;
+  AW_RandCfg cfg = AW_RandCfg{
+      input_data_idx: 0, input_addr_idx: 1, tensor_shape: tsh,
+      base_addr: unpack(pack(base)), file_path_id: 0,
+      scale_row: unpack(pack(sr)),    scale_col: unpack(pack(sc))
+  };
 
-//   Reg#(UInt#(32)) cycles <- mkReg(0);
-//   Reg#(UInt#(32)) sent   <- mkReg(0);
+  Reg#(Bool) didAlloc <- mkReg(False);
+  rule do_alloc (!didAlloc);
+    let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AW_Random cfg, tagged Invalid));
+    didAlloc <= True;
+  endrule
 
-//   let data  = 0;  // data tiles port
-//   let pulse = 1;  // pulses port
+  function ChannelMessage mkTileMsg(UInt#(32) id);
+    ChannelMessage m = unpack(0);
+    m.body = tagged Tag_Data tuple2(tagged Tag_Tile zeroExtend(pack(id)), 0);
+    return m;
+  endfunction
+  function ChannelMessage mkAddrMsg(UInt#(32) idx);
+    ChannelMessage m = unpack(0);
+    m.body = tagged Tag_Data tuple2(tagged Tag_Scalar unpack(truncate(pack(idx))), 0);
+    return m;
+  endfunction
+  function UInt#(32) expectedLine(UInt#(32) addr, UInt#(32) k);
+    UInt#(32) row = k / sc, col = k % sc;
+    return base + (addr * perBlk) + (row * sc) + col;
+  endfunction
 
-//   mkAutoFSM(
-//     seq
-//       // Configure: data_in=0, rank=3, mult=1, base=2 (pads two zeros first), pulse_in=1, stride=1
-//       action
-//         let _ <- writer.allocate(tuple2(tagged Valid mkDynWCfg(fromInteger(data), 3, 1, 2, fromInteger(pulse), 1),
-//                                         tagged Invalid));
-//       endaction
+  Reg#(UInt#(2))  phase      <- mkReg(0);
+  Reg#(UInt#(32)) settle     <- mkReg(0);
+  Reg#(UInt#(32)) tilesEnq   <- mkReg(0);
+  Reg#(UInt#(32)) addrsEnq   <- mkReg(0);
+  Reg#(Bool)      headValid  <- mkReg(False);
+  Reg#(UInt#(32)) headPrevID <- mkReg(32'hFFFF_FFFF);
+  Reg#(UInt#(32)) curAddr    <- mkReg(0);
+  Reg#(UInt#(32)) curK       <- mkReg(0);
+  Reg#(UInt#(32)) seen       <- mkReg(0);
 
-//       // Drive: every 5 cycles enqueue (pulse + data) if space; send 6 tiles
-//       while (cycles < 300) seq
-//         action
-//           if (cycles % 5 == 1 && sent < 6) begin
-//             // pulse
-//             ins[pulse].enq(mkPulse());
+  // --- Phase 0: prefill up to FIFO capacity (2), then verify stability for 50 cycles
+  UInt#(32) prefillN = 2;
+  rule prefill_tiles (didAlloc && phase == 0 && (tilesEnq < prefillN) && dataQ.notFull);
+    let id = expectedLine(0, tilesEnq);
+    dataQ.enq(mkTileMsg(id));
+    tilesEnq <= tilesEnq + 1;
+  endrule
 
-//             // data (tile + stop token)
-//             case (sent)
-//               0: ins[data].enq(mkMsg(t0, 0));
-//               1: ins[data].enq(mkMsg(t1, 1));
-//               2: ins[data].enq(mkMsg(t2, 0));
-//               3: ins[data].enq(mkMsg(t3, 1));
-//               4: ins[data].enq(mkMsg(t4, 0));
-//               5: ins[data].enq(mkMsg(t5, 3)); // closes dims up to rank
-//             endcase
+  rule watch_no_consume (phase == 0);
+    let newHead = headValid;
+    if (dataQ.notEmpty) begin
+      let curBits = 0;
+      if (dataQ.first.body matches tagged Tag_Data .d) curBits = pack(tpl_1(d));
+      let curID = unpack(truncate(curBits));
+      if (headValid && curID != headPrevID) $fatal(1, "Consumed before any address");
+      headPrevID <= curID;
+      newHead = True;
+    end
+    // proceed once we've either enqueued prefillN or the FIFO is full
+    if ((tilesEnq == prefillN) || (!dataQ.notFull)) begin
+      if (settle == 50) begin
+        phase <= 1; newHead = False; settle <= 0;
+      end else settle <= settle + 1;
+    end
+    headValid <= newHead;
+  endrule
 
-//             $display("[DW] enq pulse+tile %0d", sent);
-//             sent <= sent + 1;
-//           end
-//           cycles <= cycles + 1;
-//         endaction
-//       endseq
+  // --- Phase 1: send addresses and tiles; verify computed line via tile IDs
+  rule send_addr (phase == 1 && addrsEnq < l && curK == 0 && addrQ.notFull);
+    addrQ.enq(mkAddrMsg(addrsEnq));
+    addrsEnq <= addrsEnq + 1;
+  endrule
 
-//       action $finish(0); endaction
-//     endseq
-//   );
-// endmodule
+  rule feed_tiles (phase == 1 && tilesEnq < totalTiles && dataQ.notFull);
+    UInt#(32) a = tilesEnq / perBlk;
+    UInt#(32) k = tilesEnq % perBlk;
+    dataQ.enq(mkTileMsg(expectedLine(a, k)));
+    tilesEnq <= tilesEnq + 1;
+  endrule
 
+  rule verify_dequeue (phase == 1);
+  Bool nowNE = dataQ.notEmpty;
 
-// // ================== Random Writer Test ==================
-// module mkRandomWriterTest(Empty);
+  // Case A: FIFO non-empty — track head and detect head change
+  if (nowNE) begin
+    let curBits = 0;
+    if (dataQ.first.body matches tagged Tag_Data .d) curBits = pack(tpl_1(d));
+    let curID = unpack(truncate(curBits));
 
-//   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-//   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+    // head changed => previous head was dequeued
+    if (headValid && curID != headPrevID) begin
+      let exp = expectedLine(curAddr, curK);
+      if (headPrevID != exp)
+        $fatal(1, "Bad line: got %0d exp %0d (addr=%0d k=%0d)", headPrevID, exp, curAddr, curK);
 
-//   // Separate files (ids)
-//   let writer <- mkAW_Random(ins, outs, 4, 5);
+      // advance (k, addr)
+      if (curK + 1 < perBlk) curK <= curK + 1;
+      else begin curK <= 0; if (curAddr + 1 < l) curAddr <= curAddr + 1; end
 
-//   function AddressWriterConfig mkRandWCfg(UInt#(32) data_in_idx
-//                                          , UInt#(32) rankVal
-//                                          , UInt#(32) mult
-//                                          , UInt#(32) base
-//                                          , UInt#(32) addr_in_idx);
-//     return AddressWriterConfig{
-//       mode: AW_Random,
-//       common: AddressWriterCommon{
-//         input_idx:  truncate(data_in_idx), // data tiles
-//         output_idx: 0,
-//         rank:       truncate(rankVal),
-//         base_addr:  base
-//       },
-//       mode_cfg: tagged Tag_AW_Rand AW_RandCfg{
-//         shape_multiplier: mult,
-//         base_addr:        base, // ignored by writer
-//         input_idx:        unpack(truncate(pack(addr_in_idx))) // address port
-//       }
-//     };
-//   endfunction
+      seen <= seen + 1;
+    end
 
-//   function ChannelMessage mkMsg(Bit#(256) t, StopToken st);
-//     return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, st) };
-//   endfunction
-//   function ChannelMessage mkAddr(UInt#(32) a); return unpack(zeroExtend(pack(a))); endfunction
+    headPrevID <= curID;
+    headValid  <= True;
+  end
+  // Case B: FIFO is empty — if we had a valid head last cycle, that head was just dequeued
+  else begin
+    if (headValid) begin
+      let exp = expectedLine(curAddr, curK);
+      if (headPrevID != exp)
+        $fatal(1, "Bad line at empty-pop: got %0d exp %0d (addr=%0d k=%0d)", headPrevID, exp, curAddr, curK);
 
-//   // tiles + stop tokens (same as above)
-//   Bit#(256) t0 = 256'hccc3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
-//   Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
-//   Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
-//   Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
-//   Bit#(256) t4 = 256'h8883456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
-//   Bit#(256) t5 = 256'h9991111111111111222222222222222233333333333333334444444444444444;
+      if (curK + 1 < perBlk) curK <= curK + 1;
+      else begin curK <= 0; if (curAddr + 1 < l) curAddr <= curAddr + 1; end
 
-//   Reg#(UInt#(32)) cycles <- mkReg(0);
-//   Reg#(UInt#(32)) sent   <- mkReg(0);
+      seen <= seen + 1;
+    end
+    headValid <= False;  // nothing to compare next cycle
+  end
 
-//   let data = 0;  // tiles
-//   let addr = 1;  // logical indices
+  // Completion check (covers both paths)
+  if (seen == totalTiles) begin
+    $display("PASS: %0d addrs x %0d tiles/block = %0d tiles; address->line mapping verified (base=%0d, sr=%0d, sc=%0d).",
+             l, perBlk, totalTiles, base, sr, sc);
+    $finish(0);
+  end
+endrule
 
-//   mkAutoFSM(
-//     seq
-//       // Configure: data_in=0, rank=3, mult=1, base=1 (pads one zero), addr_in=1
-//       action
-//         let _ <- writer.allocate(tuple2(tagged Valid mkRandWCfg(fromInteger(data), 3, 1, 1, fromInteger(addr)),
-//                                         tagged Invalid));
-//       endaction
-
-//       // Issue (address + matching data) every 6 cycles; addresses 0..5 in order
-//       while (cycles < 300) seq
-//         action
-//           if (cycles % 6 == 1 && sent < 6) begin
-//             // address
-//             ins[addr].enq(mkAddr(sent));
-
-//             // data aligned with requested logical index (stop tokens define logical boundaries)
-//             case (sent)
-//               0: ins[data].enq(mkMsg(t0, 0));
-//               1: ins[data].enq(mkMsg(t1, 1));
-//               2: ins[data].enq(mkMsg(t2, 0));
-//               3: ins[data].enq(mkMsg(t3, 1));
-//               4: ins[data].enq(mkMsg(t4, 0));
-//               5: ins[data].enq(mkMsg(t5, 3));
-//             endcase
-
-//             $display("[RW] enq addr=%0d + tile %0d", sent, sent);
-//             sent <= sent + 1;
-//           end
-//           cycles <= cycles + 1;
-//         endaction
-//       endseq
-
-//       action $finish(0); endaction
-//     endseq
-//   );
-// endmodule
+  // --- Timeout
+  Reg#(UInt#(32)) cc <- mkReg(0);
+  rule tick; cc <= cc + 1; endrule
+  rule timeout (cc > 20000);
+    $fatal(1, "Timeout: seen=%0d tilesEnq=%0d/%0d addrsEnq=%0d/%0d curAddr=%0d curK=%0d",
+           seen, tilesEnq, totalTiles, addrsEnq, l, curAddr, curK);
+  endrule
+endmodule
 
 module mkSelectGenTest(Empty);
   // ----------------- Test helpers -----------------

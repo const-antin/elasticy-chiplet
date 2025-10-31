@@ -84,7 +84,7 @@ typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vecto
 typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_DynState deriving (Bits, FShow);
 typedef struct { UInt#(32) r; UInt#(32) c; } AR_RandState deriving (Bits, FShow);
 typedef struct { UInt#(32) seen; } AW_LinearState deriving (Bits, FShow);
-typedef struct { } AW_RandState deriving (Bits, FShow);
+typedef struct { UInt#(32) seen; UInt#(32) curAddr; } AW_RandState deriving (Bits, FShow);
 typedef struct { Int#(32) nextIdx; } SelectGenState deriving (Bits, FShow);
 typedef struct { Int#(32) nextIdx; } MetaDataGenState deriving (Bits, FShow);
 
@@ -720,130 +720,168 @@ module mkAW_Linear#(
     endmethod
 endmodule
 
-// ================== Dynamic Writer (pulse-gated, stride-aware) ==================
-// module mkAW_Dynamic#(
-//     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-//     Reg#(SelectedIOUnit) selected_io_unit
-// )(ReconfigurableIOUnitChild_IFC#(AW_DynamicCfg, AW_DynamicState));
+// ================== Random Writer (pulse-gated, stride-aware) ==================
+module mkAW_Random#(
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
+    Reg#(SelectedIOUnit) selected_io_unit
+)(ReconfigurableIOUnitChild_IFC#(AW_RandCfg, AW_RandState));
 
-//     let allocated = selected_io_unit == AW_Dynamic_Selected;
-//     Wire#(Bool) activityWire <- mkDWire(False);
+    let allocated = selected_io_unit == AW_Random_Selected;
+    Wire#(Bool) activityWire <- mkDWire(False);
 
-//     // --- cfg regs (unchanged API) ---
-//     Reg#(PortID)                    input_data_idx     <- mkReg(0);
-//     Reg#(PortID)                    input_addr_idx     <- mkReg(0);
-//     Reg#(Vector#(8, UInt#(32)))     tensor_shape  <- mkReg(replicate(0));
-//     Reg#(Int#(32))                  base_addr      <- mkReg(0);
-//     Reg#(Int#(32))                  file_path_id  <- mkReg(0);
-//     Reg#(Int#(32))                  scale_row     <- mkReg(0);
-//     Reg#(Int#(32))                  scale_col     <- mkReg(0);
+    // --- cfg regs (unchanged API) ---
+    Reg#(PortID)                    input_data_idx     <- mkReg(0);
+    Reg#(PortID)                    input_addr_idx     <- mkReg(0);
+    Reg#(Vector#(8, UInt#(32)))     tensor_shape  <- mkReg(replicate(0));
+    Reg#(Int#(32))                  base_addr      <- mkReg(0);
+    Reg#(Int#(32))                  file_path_id  <- mkReg(0);
+    Reg#(Int#(32))                  scale_row     <- mkReg(0);
+    Reg#(Int#(32))                  scale_col     <- mkReg(0);
 
-//     // --- local state ---
-//     Reg#(Bool)                      opened        <- mkReg(False);
-//     Reg#(Bool)                      metaReady     <- mkReg(False);
-//     Reg#(Bool)                      doneWriting   <- mkReg(False);
+    // --- local state ---
+    Reg#(Bool)                      opened        <- mkReg(False);
+    Reg#(Bool)                      metaReady     <- mkReg(False);
+    Reg#(Bool)                      doneWriting   <- mkReg(False);
 
-//     Reg#(UInt#(32))                 totalNeeded   <- mkReg(0);
-//     Reg#(UInt#(32))                 seen          <- mkReg(0);
-//     Reg#(Bool) append_mode <- mkReg(False);         // desired open mode for next init
+    Reg#(UInt#(32))                 totalNeeded   <- mkReg(0);
+    Reg#(UInt#(32))                 seen          <- mkReg(0);
+    // per-address block state
+    Reg#(Bool)      haveAddr  <- mkReg(False);
+    Reg#(UInt#(32))       curAddr   <- mkReg(0);
+    Reg#(UInt#(32))    sr_u      <- mkReg(0);
+    Reg#(UInt#(32))    sc_u      <- mkReg(0);
+    Reg#(UInt#(32)) blkTiles  <- mkReg(0);     // sr * sc
+    Reg#(UInt#(32)) blkCount  <- mkReg(0);     // tiles consumed for current address
+    Reg#(Bool) append_mode    <- mkReg(False);         // desired open mode for next init
+    Reg#(File) fh             <- mkRegU();
 
-//     Reg#(File)                      fh            <- mkRegU();
+    // ---- helpers ----
+    function UInt#(32) prodActive(Vector#(8, UInt#(32)) ts);
+        UInt#(32) p = 1;
+        for (Integer d=0; d<8; d=d+1) begin
+            if (ts[d] != 0) p = p * ts[d];
+        end
+        return p;
+    endfunction
 
-//     // ---- helpers ----
-//     function UInt#(32) prodActive(Vector#(8, UInt#(32)) ts);
-//         UInt#(32) p = 1;
-//         for (Integer d=0; d<8; d=d+1) begin
-//         if (ts[d] != 0) p = p * ts[d];
-//         end
-//         return p;
-//     endfunction
+    function UInt#(32) toU32(Int#(32) x); return unpack(pack(x)); endfunction
 
-//     // ---- open once ----
-//     rule init (!opened && allocated);
-//         String mode = append_mode ? "a" : "w";
-//         let f <- $fopen(pathForId(file_path_id), mode);
-//         if (f == InvalidFile) $fatal(1, "AW_Dynamic: open %0s failed", pathForId(file_path_id));
-//         fh         <= f;
-//         opened     <= True;
-//         doneWriting<= False;
-//         metaReady  <= False;
-//     endrule
+    // ---- open once ----
+    rule init (!opened && allocated);
+        String mode = append_mode ? "a" : "w";
+        let f <- $fopen(pathForId(file_path_id), mode);
+        if (f == InvalidFile) $fatal(1, "AW_Random: open %0s failed", pathForId(file_path_id));
+        fh         <= f;
+        opened     <= True;
+        doneWriting<= False;
+        metaReady  <= False;
+        haveAddr   <= False;
+    endrule
 
-//     // ---- derive extent/active/total from tensor_shape ----
-//     rule derive_meta (opened && !metaReady);
-//         Vector#(8, UInt#(32)) ext = replicate(1);
-//         Vector#(8, Bool)      act = replicate(False);
-//         for (Integer d=0; d<8; d=d+1) begin
-//             let t = tensor_shape[d];
-//             act[d] = (t != 0);
-//             ext[d] = (t != 0) ? t : 1;
-//         end
-//         totalNeeded<= prodActive(tensor_shape);
-//         metaReady  <= True;
-//     endrule
+    // ---- derive extent/active/total from tensor_shape ----
+    rule derive_meta (opened && !metaReady);
+        let logicalTiles = prodActive(tensor_shape);
+        let sr = toU32(scale_row);
+        let sc = toU32(scale_col);
+        sr_u      <= sr;
+        sc_u      <= sc;
+        blkTiles    <= sr * sc;
+        totalNeeded <= logicalTiles * (sr * sc);
+        metaReady   <= True;
+        activityWire <= True;
+    endrule
 
-//     // ---- consume exactly totalNeeded tiles; write one line per tile ----
-//     rule run (allocated && opened && metaReady && !doneWriting);
-//         let m = ins[input_idx].first;
-//         if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
-//             $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
-//             ins[input_idx].deq;
-//             seen <= seen + 1;
-//             activityWire <= True;
+    // ---- latch next logical address (starts a new block) ----
+    rule recv_addr (allocated && opened && metaReady && !doneWriting && !haveAddr);
+        let m = ins[input_addr_idx].first;
+        if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Scalar .addr) begin
+            // address is only a delimiter here; data tiles are already physical
+            curAddr  <= unpack(zeroExtend(pack(addr)));
+            haveAddr <= True;
+            blkCount <= 0;
+        end
+        ins[input_addr_idx].deq;
+        activityWire <= True;
+    endrule
 
-//             if (seen + 1 == totalNeeded) begin
-//                 $fclose(fh);
-//                 doneWriting <= True;
-//                 $display("AW_Linear: wrote %0d tiles", totalNeeded);
-//             end
-//         end else begin
-//             // drop non-data safely
-//             ins[input_idx].deq;
-//             activityWire <= True;
-//         end
-//     endrule
+    // ---- consume tiles for current block; write one full tile per line ----
+    rule write_block_tile (allocated && opened && metaReady && !doneWriting && haveAddr);
+        let m = ins[input_data_idx].first;
+        if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
+            let row  = blkCount / sc_u;
+            let col  = blkCount % sc_u;
 
-//     // ---- allocate (leave signature untouched) ----
-//     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
-//         if (allocated && opened) begin
-//             // best-effort close on reconfig
-//             $fclose(fh);
-//             opened <= False;
-//         end
+            let base_u   = toU32(base_addr);
+            UInt#(32) addr_u   = curAddr;
+            let line     = base_u + (addr_u * blkTiles) + (row * sc_u) + col;
+            $display("AW_Random: addr=%0d row=%0d col=%0d -> line=%0d", addr_u, row, col, line);
+            // write entire tile as one line
+            $fwrite(fh, "%h\n", tile);
 
-//         if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AW_Random .x) begin
-//             input_data_idx <= x.input_data_idx;
-//             input_addr_idx <= x.input_addr_idx;
-//             tensor_shape  <= x.tensor_shape;
-//             base_addr      <= x.base_addr;
-//             file_path_id  <= x.file_path_id;
-//             scale_row     <= x.scale_row;
-//             scale_col     <= x.scale_col;
+            ins[input_data_idx].deq;
+            seen     <= seen + 1;
+            blkCount <= blkCount + 1;
+            activityWire <= True;
 
-//             // no state import/export for this simple writer
-//             if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AW_Random .x) begin
-//                 // state default
-//                 seen <= x.seen;
-//                 append_mode <= True;
-//             end else begin
-//                 // state default
-//                 metaReady <= False;
-//                 seen <= 0;
-//                 append_mode <= False;
-//             end
-//         end
+            if (blkCount + 1 == blkTiles) begin
+                haveAddr <= False;   // finished this address's block
+            end
 
-//         Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
-//         if (allocated) begin 
-//             state = tagged Valid tagged Tag_AW_Random AW_RandomState {seen: seen};
-//         end
-//         return state;
-//     endmethod
+            if (seen + 1 == totalNeeded) begin
+                $fclose(fh);
+                doneWriting <= True;
+                $display("AW_Random: wrote %0d tiles (blocks of %0d)", totalNeeded, blkTiles);
+            end
+        end else begin
+            // drop non-tile safely
+            ins[input_data_idx].deq;
+            activityWire <= True;
+        end
+    endrule
 
-//     method Bool active();
-//         return activityWire;
-//     endmethod
-// endmodule
+    // ---- allocate ----
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
+        if (allocated && opened) begin
+            $fclose(fh);
+            opened <= False;
+        end
+
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AW_Random .x) begin
+            input_data_idx <= x.input_data_idx;
+            input_addr_idx <= x.input_addr_idx;
+            tensor_shape  <= x.tensor_shape;
+            base_addr      <= x.base_addr;
+            file_path_id  <= x.file_path_id;
+            scale_row     <= x.scale_row;
+            scale_col     <= x.scale_col;
+
+            // no state import/export for this simple writer
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AW_Random .x) begin
+                // state default
+                seen <= x.seen;
+                curAddr <= x.curAddr;
+                haveAddr <= True;
+                append_mode <= True;
+            end else begin
+                // state default
+                metaReady <= False;
+                seen <= 0;
+                append_mode <= False;
+                haveAddr <= False;
+            end
+        end
+
+        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_AW_Random AW_RandState {seen: seen, curAddr: curAddr};
+        end
+        return state;
+    endmethod
+
+    method Bool active();
+        return activityWire;
+    endmethod
+endmodule
 
 // ================== SelectGen child (stub) ==================
 
