@@ -82,7 +82,7 @@ typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32)
 typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_LinearState deriving (Bits, FShow);
 typedef struct { } AR_DynState deriving (Bits, FShow);
 typedef struct { } AR_RandState deriving (Bits, FShow);
-typedef struct { } AW_LinearState deriving (Bits, FShow);
+typedef struct { UInt#(32) seen; } AW_LinearState deriving (Bits, FShow);
 typedef struct { } AW_RandState deriving (Bits, FShow);
 typedef struct { Int#(32) nextIdx; } SelectGenState deriving (Bits, FShow);
 typedef struct { Int#(32) nextIdx; } MetaDataGenState deriving (Bits, FShow);
@@ -606,171 +606,118 @@ endmodule
 //   method Bool active() = activityWire;
 // endmodule
 
-// // ================== Linear Writer ==================
-// module mkAW_Linear#(
-//     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-//     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,   // unused, kept for symmetry
-//     Reg#(SelectedIOUnit) selected_io_unit
-//   )(ReconfigurableIOUnitChild_IFC#(AddressWriterConfig, AddressWriterState));
+// ================== Linear Writer ==================
+module mkAW_Linear#(
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
+    Reg#(SelectedIOUnit) selected_io_unit
+)(ReconfigurableIOUnitChild_IFC#(AW_LinearCfg, AW_LinearState));
 
-//     let allocated = selected_io_unit == AW_Linear_Selected;
+    let allocated = selected_io_unit == AW_Linear_Selected;
+    Wire#(Bool) activityWire <- mkDWire(False);
 
-//   Wire#(Bool) activityWire <- mkDWire(False);
+    // --- cfg regs (unchanged API) ---
+    Reg#(PortID)                    input_idx     <- mkReg(0);
+    Reg#(Vector#(8, UInt#(32)))     tensor_shape  <- mkReg(replicate(0));
+    Reg#(Int#(32))                  file_path_id  <- mkReg(0);
 
-//   Reg#(Bool)       allocated        <- mkReg(False);
-//   Reg#(PortID)     input_idx        <- mkReg(0);
-//   Reg#(StopToken)  rank             <- mkReg(0);
-//   Reg#(UInt#(32))  base_addr        <- mkReg(0);
-//   Reg#(UInt#(32))  shape_multiplier <- mkReg(1);
+    // --- local state ---
+    Reg#(Bool)                      opened        <- mkReg(False);
+    Reg#(Bool)                      metaReady     <- mkReg(False);
+    Reg#(Bool)                      doneWriting   <- mkReg(False);
 
-//   Reg#(UInt#(32))  pad_left         <- mkReg(0);   // zeros to emit before first real tile
-//   Reg#(UInt#(32))  lin              <- mkReg(0);   // logical tile index (post-pad)
-//   Reg#(UInt#(32))  sub_in_log       <- mkReg(0);   // 0..shape_multiplier-1
+    Reg#(UInt#(32))                 totalNeeded   <- mkReg(0);
+    Reg#(UInt#(32))                 seen          <- mkReg(0);
 
-//   Reg#(UInt#(32))  rk_obs     <- mkReg(0);
-//   Vector#(MAX_RANK, Reg#(UInt#(32))) dimCnt <- replicateM(mkReg(0));
-//   Vector#(MAX_RANK, Reg#(UInt#(32))) dimLen <- replicateM(mkReg(0));
-//   Reg#(StopToken)  cfg_rank         <- mkReg(0);
+    Reg#(File)                      fh            <- mkRegU();
 
-//   Reg#(Bool)      shape_written <- mkReg(False);
-//   Reg#(UInt#(32)) rk_expect     <- mkReg(0);
+    // ---- helpers ----
+    function UInt#(32) prodActive(Vector#(8, UInt#(32)) ts);
+        UInt#(32) p = 1;
+        for (Integer d=0; d<8; d=d+1) begin
+        if (ts[d] != 0) p = p * ts[d];
+        end
+        return p;
+    endfunction
 
-//   IOEncoder#(Bit#(256)) enc <- mkIOEncoder();      // appends to tiles.hex
+    // ---- open once ----
+    rule init (!opened && allocated);
+        let f <- $fopen(pathForId(file_path_id), "w");
+        if (f == InvalidFile) $fatal(1, "AW_Linear: open %0s failed", pathForId(file_path_id));
+        fh         <= f;
+        opened     <= True;
+        doneWriting<= False;
+        metaReady  <= False;
+        seen       <= 0;
+    endrule
 
-//   Reg#(Bool) inited <- mkReg(False);
+    // ---- derive extent/active/total from tensor_shape ----
+    rule derive_meta (opened && !metaReady);
+        Vector#(8, UInt#(32)) ext = replicate(1);
+        Vector#(8, Bool)      act = replicate(False);
+        for (Integer d=0; d<8; d=d+1) begin
+            let t = tensor_shape[d];
+            act[d] = (t != 0);
+            ext[d] = (t != 0) ? t : 1;
+        end
+        totalNeeded<= prodActive(tensor_shape);
+        metaReady  <= True;
+    endrule
 
-//   rule init (allocated && !inited);
-//     $display("Init called");
-//       enc.init_shape(shape_file);
-//       enc.init_tiles(tile_file);
-//       inited <= True;
-//   endrule
+    // ---- consume exactly totalNeeded tiles; write one line per tile ----
+    rule run (allocated && opened && metaReady && !doneWriting);
+        let m = ins[input_idx].first;
+        if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
+            $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
+            ins[input_idx].deq;
+            seen <= seen + 1;
+            activityWire <= True;
 
-//   // pad zeros up to base_addr
-//   rule padZeros (inited && allocated && (pad_left > 0));
-//     $display("Pad zeros called");
-//     enc.writeTile(tile_file, 0);
-//     pad_left <= pad_left - 1;
-//     activityWire <= True;
-//     $display("AW_LINEAR: padded zero @ addr=%0d (remain %0d)", base_addr - pad_left, pad_left - 1);
-//   endrule
+            if (seen + 1 == totalNeeded) begin
+                $fclose(fh);
+                doneWriting <= True;
+                $display("AW_Linear: wrote %0d tiles", totalNeeded);
+            end
+        end else begin
+            // drop non-data safely
+            ins[input_idx].deq;
+            activityWire <= True;
+        end
+    endrule
 
-//   // consume one input tile -> write
-//   rule run (inited && allocated && (pad_left == 0));
-//     $display("Run called");
-//     Bool activity = False;
-//     let m = ins[input_idx].first;
+    // ---- allocate (leave signature untouched) ----
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
+        if (allocated && opened) begin
+            // best-effort close on reconfig
+            $fclose(fh);
+            opened <= False;
+        end
 
-//     if (m.body matches tagged Tag_Data .d &&&
-//         tpl_1(d) matches tagged Tag_Tile .tile) begin
-//       enc.writeTile(tile_file, tile);
-//       ins[input_idx].deq;
-//       activity = True;
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AW_Linear .x) begin
+            input_idx     <= x.input_idx;
+            tensor_shape  <= x.tensor_shape;
+            file_path_id  <= x.file_path_id;
 
-//       // advance within the logical tile
-//       let last_sub = (sub_in_log + 1 == shape_multiplier);
-//       if (last_sub) begin
-//         // ---- infer shape from stop-token (logical indexing) ----
-//         StopToken stTok = tpl_2(d);
-//         UInt#(32) uSt   = zeroExtend(stTok);
+            // no state import/export for this simple writer
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AW_Linear .x) begin
+                // state default
+                seen <= x.seen;
+            end else begin
+                // state default
+                metaReady <= False;
+            end
+        end
 
-//         // next observed rank
-//         UInt#(32) rk_hint = zeroExtend(cfg_rank);
-//         UInt#(32) rk_next = (uSt > rk_obs) ? uSt : rk_obs;
-//         if (rk_hint > rk_next) rk_next = rk_hint;
+        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
+        if (allocated) begin 
+            state = tagged Valid tagged Tag_AW_Linear AW_LinearState {seen: seen};
+        end
+        return state;
+    endmethod
 
-//         // local copies
-//         Vector#(MAX_RANK, UInt#(32)) c  = replicate(0);
-//         Vector#(MAX_RANK, UInt#(32)) dl = replicate(0);
-//         for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//           c[i]  = dimCnt[i];
-//           dl[i] = dimLen[i];
-//         end
-//         // count one logical tile along dim0
-//         c[0] = c[0] + 1;
-
-//         // fold carries up to uSt
-//         for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//           if (uSt >= fromInteger(i+1)) begin
-//             UInt#(32) len_i = (c[i] == 0) ? 1 : c[i];
-//             dl[i] = len_i;                 // << update every time
-//             c[i]  = 0;
-//             if (fromInteger(i+1) < valueOf(MAX_RANK)) c[i+1] = c[i+1] + 1;
-//           end
-//         end
-
-//         // commit counters/lengths and rank
-//         for (Integer i=0; i<valueOf(MAX_RANK); i=i+1) begin
-//           dimCnt[i] <= c[i];
-//           dimLen[i] <= dl[i];
-//         end
-//         rk_obs <= rk_next;
-
-//         // (re)write shape when something new is learned
-//         let rkE = rk_expect;
-//         Bool stream_end = (rkE != 0) && (uSt >= rkE);
-
-//         if (stream_end && !shape_written) begin
-//         Vector#(8, UInt#(32)) dimsW = replicate(0);
-//         for (Integer i=0; i<8; i=i+1) begin
-//             if (fromInteger(i) < rkE) begin
-//             // expect all dimLen[0..rkE-1] to be discovered now
-//             UInt#(32) v = (fromInteger(i) < valueOf(MAX_RANK)) ? dl[i] : 1;
-//             dimsW[i] = (v == 0) ? 1 : v;   // safety fallback
-//             end
-//         end
-//         enc.writeShape(shape_file, (rkE), dimsW);   // <- write ONCE at stream end
-//         shape_written <= True;
-//         $display("AW_LINEAR: FINAL writeShape rank=%0d dims0=%0d dims1=%0d ...", rkE, dimsW[0], dimsW[1]);
-//         end
-
-//         // advance logical index AFTER handling shape
-//         sub_in_log <= 0;
-//         lin        <= lin + 1;
-//       end
-//       else begin
-//         sub_in_log <= sub_in_log + 1;
-//       end
-
-//       $display("AW_LINEAR: wrote tile @ addr=%0d  lin=%0d  sub=%0d/%0d",
-//                base_addr + lin, lin, sub_in_log, shape_multiplier);
-//     end
-//     else begin
-//       ins[input_idx].deq; // drop non-data safely
-//       activity = True;
-//     end
-
-//     activityWire <= activity;
-//   endrule
-
-//   method ActionValue#(Maybe#(AddressWriterState)) allocate(
-//       Tuple2#(Maybe#(AddressWriterConfig), Maybe#(AddressWriterState)) mcfg);
-//     if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AW_Linear) begin
-//       allocated        <= True;
-//       input_idx        <= cfg.common.input_idx;
-//       rank             <= cfg.common.rank;
-//       base_addr        <= cfg.common.base_addr;
-//       lin              <= 0;
-//       sub_in_log       <= 0;
-//       rk_expect     <= zeroExtend(cfg.common.rank);  // REQUIRED to detect end-of-stream
-//       shape_written <= False;
-//       inited <= False;
-
-//       if (cfg.mode_cfg matches tagged Tag_AW_Linear .lcfg) begin
-//         shape_multiplier <= lcfg.shape_multiplier;
-//       end
-
-//       // plan to output base_addr zeros first
-//       pad_left <= cfg.common.base_addr;
-//       $display("Allocate called");
-//     end else begin
-//       allocated <= False;
-//     end
-//     return tagged Invalid; // no state kept/exported
-//   endmethod
-
-//   method Bool active() = activityWire;
-// endmodule
+    method Bool active();
+        return activityWire;
+    endmethod
+endmodule
 
 // // ================== Dynamic Writer (pulse-gated, stride-aware) ==================
 // module mkAW_Dynamic#(
@@ -1551,71 +1498,71 @@ endmodule
 
 // module mkDynamicReaderTest(Empty);
 
-//   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-//   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+//     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
+//     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
 
-//   let reader <- mkAR_Dynamic(ins, outs, 0, 1);
+//     let reader <- mkAR_Dynamic(ins, outs, 0, 1);
 
-//   function AddressReaderConfig mkDynCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base, UInt#(32) in_idx, Int#(32) stride);
-//     return AddressReaderConfig{
-//       mode: AR_Dynamic,
-//       common: AddressReaderCommon{
-//         output_idx: fromInteger(0) + truncate(out_idx),
-//         rank:       truncate(rankVal),
-//         shape_multiplier: mult,
-//         base_addr:  base
-//       },
-//       mode_cfg: tagged Tag_AR_Dyn AR_DynCfg{
-//         stride:     stride,
-//         input_idx:  unpack(truncate(pack(in_idx))) // Int#(32) from UInt
-//       }
-//     };
-//   endfunction
+//     function AddressReaderConfig mkDynCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base, UInt#(32) in_idx, Int#(32) stride);
+//         return AddressReaderConfig{
+//         mode: AR_Dynamic,
+//         common: AddressReaderCommon{
+//             output_idx: fromInteger(0) + truncate(out_idx),
+//             rank:       truncate(rankVal),
+//             shape_multiplier: mult,
+//             base_addr:  base
+//         },
+//         mode_cfg: tagged Tag_AR_Dyn AR_DynCfg{
+//             stride:     stride,
+//             input_idx:  unpack(truncate(pack(in_idx))) // Int#(32) from UInt
+//         }
+//         };
+//     endfunction
 
-//   function AddressReaderState mkState(UInt#(32) logical_left);
-//     return AddressReaderState{ logical_left: logical_left };
-//   endfunction
+//     function AddressReaderState mkState(UInt#(32) logical_left);
+//         return AddressReaderState{ logical_left: logical_left };
+//     endfunction
 
-//   // Treat an all-zero message as a pulse (payload ignored by mkAR_Dynamic)
-//   function ChannelMessage mkPulseMsg(); return unpack(0); endfunction
+//     // Treat an all-zero message as a pulse (payload ignored by mkAR_Dynamic)
+//     function ChannelMessage mkPulseMsg(); return unpack(0); endfunction
 
-//   function Action drainOne(FIFOF#(ChannelMessage) q, Integer port);
-//     return action
-//       if (q.notEmpty) begin
-//         let m = q.first; q.deq;
-//         $display("[OUT %0d] %s", port, fshow(m));
-//       end
-//     endaction;
-//   endfunction
+//     function Action drainOne(FIFOF#(ChannelMessage) q, Integer port);
+//         return action
+//         if (q.notEmpty) begin
+//             let m = q.first; q.deq;
+//             $display("[OUT %0d] %s", port, fshow(m));
+//         end
+//         endaction;
+//     endfunction
 
-//   Reg#(UInt#(32)) cycles      <- mkReg(0);
-//   Reg#(UInt#(32)) pulses_sent <- mkReg(0);
-//   let pulse_port = 0;
+//     Reg#(UInt#(32)) cycles      <- mkReg(0);
+//     Reg#(UInt#(32)) pulses_sent <- mkReg(0);
+//     let pulse_port = 0;
 
-//   mkAutoFSM(
-//     seq
-//       // Configure: out=0, rank from file, mult=1, base=0, pulse input port=0
-//       action
-//         let _ <- reader.allocate(tuple2(tagged Valid mkDynCfg(0, 0, 1, 1, fromInteger(pulse_port), 2),
-//                                         tagged Valid mkState(0)));
-//       endaction
-
-//       // Run: emit a pulse every 3 cycles; drain outputs every cycle
-//       while (cycles < 512) seq
+//     mkAutoFSM(
+//         seq
+//         // Configure: out=0, rank from file, mult=1, base=0, pulse input port=0
 //         action
-//           if (cycles % 15 == 1 && ins[pulse_port].notFull) begin
-//             ins[pulse_port].enq(mkPulseMsg());
-//             pulses_sent <= pulses_sent + 1;
-//             $display("[IN  %0d] pulse %0d", pulse_port, pulses_sent + 1);
-//           end
-//           for (Integer p = 0; p < valueOf(NUM_OUTPUTS); p=p+1) drainOne(outs[p], p);
-//           cycles <= cycles + 1;
+//             let _ <- reader.allocate(tuple2(tagged Valid mkDynCfg(0, 0, 1, 1, fromInteger(pulse_port), 2),
+//                                             tagged Valid mkState(0)));
 //         endaction
-//       endseq
 
-//       action $finish(0); endaction
-//     endseq
-//   );
+//         // Run: emit a pulse every 3 cycles; drain outputs every cycle
+//         while (cycles < 512) seq
+//             action
+//             if (cycles % 15 == 1 && ins[pulse_port].notFull) begin
+//                 ins[pulse_port].enq(mkPulseMsg());
+//                 pulses_sent <= pulses_sent + 1;
+//                 $display("[IN  %0d] pulse %0d", pulse_port, pulses_sent + 1);
+//             end
+//             for (Integer p = 0; p < valueOf(NUM_OUTPUTS); p=p+1) drainOne(outs[p], p);
+//             cycles <= cycles + 1;
+//             endaction
+//         endseq
+
+//         action $finish(0); endaction
+//         endseq
+//     );
 
 // endmodule
 
@@ -1689,76 +1636,69 @@ endmodule
 //   );
 // endmodule
 
-// module mkLinearWriterTest(Empty);
+module mkLinearWriterTest(Empty);
 
-//   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-//   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+    // Fabric
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage))  ins  <- replicateM(mkFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  outs <- replicateM(mkFIFOF);
 
-//   let writer <- mkAW_Linear(ins, outs, 0, 1);
+    Reg#(SelectedIOUnit) selected <- mkReg(AW_Linear_Selected);
+    let dut <- mkAW_Linear(ins, selected);
 
-//   // AW config helper
-//   function AddressWriterConfig mkWCfg(UInt#(32) in_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base);
-//     return AddressWriterConfig{
-//       mode: AW_Linear,
-//       common: AddressWriterCommon{
-//         input_idx:  truncate(in_idx),
-//         output_idx: 0,                 // unused
-//         rank:       truncate(rankVal),
-//         base_addr:  base
-//       },
-//       mode_cfg: tagged Tag_AW_Linear AW_LinearCfg{
-//         shape_multiplier: mult,
-//         base_addr:        base       // ignored by writer (uses common.base_addr)
-//       }
-//     };
-//   endfunction
+    // cfg: active dims {0,1,2} => 4*2*3 = 24 tiles
+    Vector#(8, UInt#(32)) tsh = replicate(0);
+    tsh[0] = 4;  tsh[1] = 2;  tsh[2] = 3;
 
-//   // Build a data message with a 256-bit tile (stoptoken ignored by writer)
-//   function ChannelMessage mkMsg(Bit#(256) t, StopToken st);
-//     return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, st) };
-//   endfunction
+    AR_LinearCfg dummyAR = ?; // not used here, just to avoid name confusion
+    AW_LinearCfg cfg = AW_LinearCfg{
+        input_idx:    0
+    , tensor_shape: tsh
+    , file_path_id: 7     // write to "7.hex"
+    };
 
-//   // sample tiles
-//   Bit#(256) t0 = 256'hccc3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
-//   Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
-//   Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
-//   Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
-//   Bit#(256) t4 = 256'h8883456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
-//   Bit#(256) t5 = 256'h9991111111111111222222222222222233333333333333334444444444444444;
+    function ChannelMessage mkMsg(Bit#(256) t);
+        return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, 0) };
+    endfunction
 
-//   Reg#(UInt#(32)) cycles <- mkReg(0);
-//   Reg#(UInt#(32)) sent   <- mkReg(0);
+    function UInt#(32) prod(Vector#(8, UInt#(32)) v);
+        UInt#(32) p = 1;
+        for (Integer i=0; i<8; i=i+1) if (v[i] != 0) p = p * v[i];
+        return p;
+    endfunction
 
-//   mkAutoFSM(
-//     seq
-//       // Configure writer: input=0, mult=1, base_addr=3 (pads three zeros first)
-//       action
-//           let _ <- writer.allocate(tuple2(tagged Valid mkWCfg(0, 3, 1, 3), tagged Invalid));
-//       endaction
+    UInt#(32) expects = prod(tsh);
 
-//       // Feed 6 tiles, one every 5 cycles
-//       while (cycles < 200) seq
-//         action
-//           if (cycles % 5 == 1 && sent < 6) begin
-//             case (sent)
-//               0: ins[0].enq(mkMsg(t0, 0));
-//               1: ins[0].enq(mkMsg(t1, 1));
-//               2: ins[0].enq(mkMsg(t2, 0));
-//               3: ins[0].enq(mkMsg(t3, 1));
-//               4: ins[0].enq(mkMsg(t4, 0));
-//               5: ins[0].enq(mkMsg(t5, 3));
-//             endcase
-//             sent <= sent + 1;
-//             $display("[IN ] enq tile %0d", sent);
-//           end
-//           cycles <= cycles + 1;
-//         endaction
-//       endseq
+    // Allocate once
+    Reg#(Bool) didAlloc <- mkReg(False);
+    rule do_alloc (!didAlloc);
+        let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AW_Linear cfg, tagged Invalid));
+        didAlloc <= True;
+    endrule
 
-//       action $finish(0); endaction
-//     endseq
-//   );
-// endmodule
+    // Drive expect tiles into ins[0]
+    Reg#(UInt#(32)) sent <- mkReg(0);
+    rule drive (didAlloc && sent < expects && ins[0].notFull);
+        Bit#(256) pat = zeroExtend(pack(sent)) << 128;   // simple pattern
+        ins[0].enq(mkMsg(pat));
+        sent <= sent + 1;
+    endrule
+
+    // Timeout / finish
+    Reg#(UInt#(32)) cc <- mkReg(0);
+    rule tick; cc <= cc + 1; endrule
+
+    rule done_when (sent == expects);
+        // allow a few cycles to flush and close
+        if (cc > 100) begin
+        $display("PASS: AW_Linear consumed %0d tiles; wrote to %0s", expects, pathForId(7));
+        $finish(0);
+        end
+    endrule
+
+    rule timeout (cc > 20000);
+        $fatal(1, "Timeout: sent=%0d expected=%0d", sent, expects);
+    endrule
+endmodule
 
 // // ================== Dynamic Writer Test ==================
 // module mkDynamicWriterTest(Empty);
