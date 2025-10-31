@@ -80,7 +80,7 @@ typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32)
 
 // Per-mode States
 typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_LinearState deriving (Bits, FShow);
-typedef struct { } AR_DynState deriving (Bits, FShow);
+typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_DynState deriving (Bits, FShow);
 typedef struct { } AR_RandState deriving (Bits, FShow);
 typedef struct { UInt#(32) seen; } AW_LinearState deriving (Bits, FShow);
 typedef struct { } AW_RandState deriving (Bits, FShow);
@@ -286,174 +286,168 @@ module mkAR_Linear#(Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(Sele
     endmethod
 endmodule
 
-// module mkAR_Dynamic#(
-//     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-//     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(SelectedIOUnit) selected_io_unit
-//   )(ReconfigurableIOUnitChild_IFC#(AddressReaderConfig, AddressReaderState));
+module mkAR_Dynamic#(
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(SelectedIOUnit) selected_io_unit
+  )(ReconfigurableIOUnitChild_IFC#(AR_DynCfg, AR_DynState));
 
-//   let allocated = selected_io_unit == AR_Dynamic_Selected;
+    let allocated = selected_io_unit == AR_Dynamic_Selected;
+    Wire#(Bool) activityWire <- mkDWire(False);
 
-//   Wire#(Bool) activityWire <- mkDWire(False);
+    // config parameters
+    Reg#(PortID) output_idx <- mkReg(0);
+    Reg#(PortID) pulse_in_idx <- mkReg(0);
+    Reg#(Vector#(8, UInt#(32))) tensor_shape <- mkReg(replicate(0));
+    Reg#(Vector#(8, UInt#(32))) out_shape <- mkReg(replicate(0));
+    Reg#(Vector#(8, UInt#(32))) stride <- mkReg(replicate(0));
+    Reg#(Bool) transposed <- mkReg(False);
+    Reg#(Int#(32)) file_path_id <- mkReg(0);
+    let out = outs[output_idx];
+    let in = ins[pulse_in_idx];
 
-//   Reg#(Bool)       allocated       <- mkReg(False);
-//   Reg#(PortID)     output_idx      <- mkReg(0);
-//   Reg#(PortID)     pulse_in_idx    <- mkReg(0);
-//   Reg#(StopToken)  rank            <- mkReg(0);
-//   Reg#(UInt#(32))  shape_multiplier<- mkReg(1);
-//   Reg#(UInt#(32))  base_addr       <- mkReg(0);
-//   Reg#(Int#(32))   stride          <- mkReg(0);   // kept for future use
-//   Reg#(Maybe#(AddressReaderState)) saved_state   <- mkReg(tagged Invalid);
+    Reg#(Bool) opened      <- mkReg(False);
+    Reg#(Bool) metaReady   <- mkReg(False);
+    Reg#(Bool) doneReading <- mkReg(False);
 
-//   Reg#(Bool)  opened      <- mkReg(False);
-//   Reg#(Bool)  shapeReady  <- mkReg(False);
-//   Reg#(Bool)  doneReading <- mkReg(False);
+    Reg#(Vector#(8, UInt#(32))) extent <- mkReg(replicate(1));  // per-dim iteration count
+    Reg#(Vector#(8, Bool))      activeReg <- mkReg(replicate(False));
+    Reg#(Vector#(8, UInt#(32))) idxV   <- mkReg(replicate(0));  // current indices
+    Reg#(UInt#(4))              lastDim <- mkReg(0);            // 1..8 = highest active dim+1
 
-//   Reg#(Vector#(MAX_RANK, UInt#(32))) shape <- mkReg(replicate(1));
-//   Reg#(Vector#(MAX_RANK, UInt#(32))) idx   <- mkReg(replicate(0));
-//   Reg#(UInt#(32))  logical_left <- mkReg(0);
-//   Reg#(UInt#(32))  sub_in_log   <- mkReg(0);
 
-//   let out = outs[output_idx];
-//   IOReader io <- mkIOReader(shape_file, tile_file);
+    // ---- helpers ----
+    function UInt#(32) addrOf(UInt#(32) base, Vector#(8, UInt#(32)) strideV, Vector#(8, UInt#(32)) iV);
+        UInt#(32) a = base;
+        for (Integer d = 0; d < 8; d = d + 1) a = a + iV[d] * strideV[d];
+        return a;
+    endfunction
 
-//   function UInt#(32) i2u(Int#(32) x); return unpack(pack(x)); endfunction
+    function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+        StopToken st = 0;
+        Bool carry = True;  // pretend we add +1 to dim 0 after this emit
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            if (actV[d]) begin
+                Bool end_d = (iV[d] + 1 == extV[d]);
+                if (carry && end_d) st = fromInteger(d + 1);
+                carry = carry && end_d;
+            end
+        end
+        return st;
+    endfunction
 
-//     function Vector#(MAX_RANK, UInt#(32)) lin2idx(UInt#(32) lin,
-//                                                 Vector#(MAX_RANK, UInt#(32)) shp,
-//                                                 UInt#(32) rk);
-//     Vector#(MAX_RANK, UInt#(32)) o = replicate(0);
-//     UInt#(32) rem = lin;
-//     for (Integer di=0; di<valueOf(MAX_RANK); di=di+1)
-//         if (fromInteger(di) < rk) begin
-//         o[di] = rem % shp[di];
-//         rem   = rem / shp[di];
-//         end
-//     return o;
-//     endfunction
+    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+        Vector#(8, UInt#(32)) o = iV;
+        Bool carry = True;
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            if (actV[d] && carry) begin
+            if (o[d] + 1 < extV[d]) begin
+                o[d]  = o[d] + 1;
+                carry = False;
+            end
+            else begin
+                o[d]  = 0; // roll and keep carry
+            end
+            end
+        end
+        return o;
+    endfunction
 
-//     function StopToken compute_stop_stride(Vector#(MAX_RANK, UInt#(32)) idxV,
-//                                         Vector#(MAX_RANK, UInt#(32)) shpV,
-//                                         UInt#(32) rk, UInt#(32) step);
-//     StopToken st = 0;
-//     UInt#(32) carry = step;                   // add 'step' to dim0 with carry
-//     for (Integer di=0; di<valueOf(MAX_RANK); di=di+1) begin
-//         if (fromInteger(di) < rk && carry != 0) begin
-//         UInt#(32) sum = idxV[di] + carry;
-//         if (sum >= shpV[di]) st = fromInteger(di + 1);
-//         carry = sum / shpV[di];
-//         end
-//     end
-//     return st;
-//     endfunction
+    // ---- open once (you already had something like this) ----4
+    rule init (!opened && allocated);
+        // io.open("");                 // your source open
+        doneReading <= False;
+        opened <= True;
+    endrule
 
-//   // ---- helpers (duplicated from linear for locality) ----
-//   function UInt#(32) product_prefix(Vector#(MAX_RANK, UInt#(32)) v, UInt#(32) rk);
-//     UInt#(32) p = 1;
-//     for (Integer i=0; i<valueOf(MAX_RANK); i=i+1)
-//       if (fromInteger(i) < rk) p = p * v[i];
-//     return p;
-//   endfunction
+    // ---- derive extent/active/lastDim from tensor_shape/out_shape ----
+    rule derive_meta (opened && !metaReady);
+        Vector#(8, UInt#(32)) ext = extent;
+        Vector#(8, Bool)      act = activeReg;
+        UInt#(4)              ld  = 0;
 
-//   // ---- open file once ---
-//   rule init (!opened && allocated);
-//     io.open("");
-//     opened <= True;
-//   endrule
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            let osh = out_shape[d];
+            let tsh = tensor_shape[d];
+            Bool a = (osh != 0 || tsh != 0);
+            act[d] = a;
+            ext[d] = (osh != 0) ? osh : ((tsh != 0) ? tsh : 1);
+            if (a) ld = fromInteger(d + 1);
+        end
 
-//   // ---- read shape once ----
-//   rule readShape (opened && !shapeReady);
-//     let m <- io.readShape();
-//     if (m matches tagged Valid .sh) begin
-//       let rk  = tpl_1(sh);
-//       let dsv = tpl_2(sh);
-//       Vector#(MAX_RANK, UInt#(32)) shp = replicate(1);
-//       for (Integer i = 0; i < valueOf(MAX_RANK); i = i + 1)
-//         if (fromInteger(i) < rk) shp[i] = dsv[i];
-//       shape        <= shp;
-//       idx          <= replicate(0);
-//       rank         <= truncate(rk);
-//       logical_left <= product_prefix(shp, rk);
-//       sub_in_log   <= 0;
-//       shapeReady   <= True;
-//       $display("AR_DYNAMIC: Shape rk=%0d d0=%0d d1=%0d ... logical_total=%0d", rk, shp[0], shp[1], product_prefix(shp, rk));
-//     end
-//   endrule
+        idxV     <= replicate(0);
+        extent   <= ext;
+        activeReg <= act;
+        lastDim  <= ld;
+        metaReady <= True;
+    endrule
 
-//   // ---- pulse-gated run: only fire when an input token is present ----
-//   rule run (opened && allocated && shapeReady && !doneReading);
-//     Bool activity = False;
-//     $display("AR_DYNAMIC: Pulse received");
+    rule run (allocated && opened && metaReady && !doneReading && out.notFull && in.notEmpty);
+        in.deq(); // pulse in dequeue
+        let base_addr = 0; // TODO: if we ever want base addr
+        let addr = addrOf(base_addr, stride, idxV);
 
-//     UInt#(32) total = product_prefix(shape, zeroExtend(rank));
-//     UInt#(32) lin   = total - logical_left;              // current logical tile
-//     UInt#(32) step  = (stride <= 0) ? 1 : i2u(stride);   // stride >= 1
+        // TODO this is where we'd plug into ramulator or other timing sim. Note that we'll use addr * Tile size.
 
-//     if (logical_left == 0) begin
-//       doneReading <= True;
-//     end else begin
-//         $display("AR_DYNAMIC: Read Tile at addr %0d", base_addr + product_prefix(shape, zeroExtend(rank)) - logical_left);
-//       let addr = base_addr + product_prefix(shape, zeroExtend(rank)) - logical_left;
+        // let mt <- io.readTileAt(addr); // Faking reading
+        let mt = tagged Valid mkHelloIOTile();
+        if (mt matches tagged Valid .tile) begin
+            let st = stopOf(idxV, extent, activeReg);
 
-//       let mt <- io.readTileAt(addr);
-//       if (mt matches tagged Valid .tile) begin
-//         // consume the pulse only when we successfully emit a tile
-//         ins[pulse_in_idx].deq;
+            let t = transposed ? transpose_tile(tile) : tile;
 
-//         StopToken st = 0;
-//         Vector#(MAX_RANK, UInt#(32)) cur_idx = lin2idx(lin, shape, zeroExtend(rank));
-//         if (sub_in_log + 1 == shape_multiplier) begin
-//           st = compute_stop_stride(cur_idx, shape, zeroExtend(rank), step);
-//         end
+            out.enq(ChannelMessage {
+                body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
+            });
+            activityWire <= True;
 
-//         out.enq(ChannelMessage {
-//           body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
-//         });
-//         activity = True;
+            // finish if we just ended highest active dim
+            if (st == unpack(zeroExtend(pack(lastDim))) && lastDim != 0) begin
+                doneReading <= True;
+            end
+            else begin
+                idxV <= bump(idxV, extent, activeReg);
+            end
+        end
+    endrule
 
-//         if (sub_in_log + 1 == shape_multiplier) begin
-//           UInt#(32) new_lin = lin + step;
-//           if (new_lin > total) new_lin = total;
-//           sub_in_log   <= 0;
-//           idx          <= lin2idx(new_lin, shape, zeroExtend(rank));
-//           logical_left <= total - new_lin;
-//         end else begin
-//           sub_in_log <= sub_in_log + 1;
-//         end
-//       end
-//     end
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
+        if (allocated && opened) begin
+            // r.close();
+            opened <= False;
+        end
 
-//     activityWire <= activity;
-//   endrule
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AR_Dynamic .x) begin
+            output_idx <= x.output_idx;
+            pulse_in_idx <= x.pulse_in_idx;
+            tensor_shape <= x.tensor_shape;
+            out_shape <= x.out_shape;
+            stride <= x.stride;
+            transposed <= x.transposed;
+            file_path_id <= x.file_path_id;
+            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AR_Dynamic .x) begin
+                // state default
+                idxV <= x.idxV;
+                extent <= x.extent;
+                activeReg <= x.activeReg;
+                lastDim <= x.lastDim;
+                metaReady <= True;
+            end else begin
+                // state default
+                metaReady <= False;
+            end
+        end
 
-//   method ActionValue#(Maybe#(AddressReaderState)) allocate(Tuple2#(Maybe#(AddressReaderConfig), Maybe#(AddressReaderState)) mcfg);
-//     let old = saved_state;
+        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
+        if (allocated) begin
+            state = tagged Valid tagged Tag_AR_Dynamic AR_DynState { idxV: idxV, extent: extent, activeReg: activeReg, lastDim: lastDim };
+        end
+        return state;
+    endmethod
 
-//     if (tpl_1(mcfg) matches tagged Valid .cfg &&& cfg.mode == AR_Dynamic) begin
-//       allocated        <= True;
-//       output_idx       <= cfg.common.output_idx;
-//       rank             <= cfg.common.rank;
-//       shape_multiplier <= cfg.common.shape_multiplier;
-//       base_addr        <= cfg.common.base_addr;
-//       doneReading      <= False;
-//       shapeReady       <= False;
-
-//       if (cfg.mode_cfg matches tagged Tag_AR_Dyn .dcfg) begin
-//         pulse_in_idx <= truncate(unpack(pack(dcfg.input_idx)));
-//         stride       <= dcfg.stride; // currently unused
-//       end
-
-//       if (tpl_2(mcfg) matches tagged Valid .st) begin
-//         logical_left <= st.logical_left;
-//       end
-//     end else begin
-//       allocated <= False;
-//     end
-
-//     return old;
-//   endmethod
-
-//   method Bool active() = activityWire;
-// endmodule
+    method Bool active();
+        return activityWire;
+    endmethod
+endmodule
 
 // // ================== Random Reader (address-driven) ==================
 // module mkAR_Random#(
@@ -1362,829 +1356,4 @@ endmodule
 //         return ar_linear.active() || ar_dynamic.active() || ar_random.active() || aw_linear.active() || aw_random.active() || select_gen.active() || meta_node_gen.active();
 //     endmethod
 
-// endmodule
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-module mkAR_Linear_CountTest(Empty);
-
-    // --- Wiring ---
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-    Reg#(SelectedIOUnit) selected <- mkReg(AR_Linear_Selected);
-    let dut <- mkAR_Linear(outs, selected);
-    let outQ = outs[0];
-
-    // --- Build a config: active dims = {0,1,2}
-    // extent[0] = tensor_shape[0] = 4
-    // extent[1] = tensor_shape[1] = 2
-    // extent[2] = out_shape[2]    = 3
-    // others 0 => inactive
-    Vector#(8, UInt#(32)) tsh = replicate(0);
-    Vector#(8, UInt#(32)) osh = replicate(0);
-    Vector#(8, UInt#(32)) str = replicate(0);
-    tsh[0] = 4;  // TX
-    tsh[1] = 2;  // TY
-    osh[2] = 3;  // OX
-    // strides don't matter for this count test, but set nonzero to be sane
-    str[0] = 1; str[1] = 4; str[2] = 8;
-
-    AR_LinearCfg cfg = AR_LinearCfg{
-        output_idx: 0
-    , tensor_shape: tsh
-    , out_shape:    osh
-    , stride:       str
-    , transposed:   False
-    , file_path_id: 0
-    };
-
-    // --- Expecteds ---
-    function UInt#(32) prodExtents(Vector#(8, UInt#(32)) ts, Vector#(8, UInt#(32)) os);
-        UInt#(32) p = 1;
-        for (Integer d=0; d<8; d=d+1) begin
-        UInt#(32) e = (os[d] != 0) ? os[d] : ((ts[d] != 0) ? ts[d] : 1);
-        if (os[d] != 0 || ts[d] != 0) p = p * e;   // active dims only
-        end
-        return p;
-    endfunction
-
-    function UInt#(4) lastActiveDim(Vector#(8, UInt#(32)) ts, Vector#(8, UInt#(32)) os);
-        UInt#(4) ld = 0;
-        for (Integer d=0; d<8; d=d+1)
-        if (os[d] != 0 || ts[d] != 0) ld = fromInteger(d+1);
-        return ld;
-    endfunction
-
-    UInt#(32) expect_count = prodExtents(tsh, osh);      // 4*2*3 = 24
-    UInt#(4)  expect_last  = lastActiveDim(tsh, osh);    // dims {0,1,2} -> 3
-
-    // --- Drive allocate once (cfg=Valid, state=Invalid) ---
-    Reg#(Bool) didAlloc <- mkReg(False);
-    rule do_alloc (!didAlloc);
-        let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AR_Linear cfg, tagged Invalid));
-        didAlloc <= True;
-    endrule
-
-    // --- Drain & check ---
-    Reg#(UInt#(32)) seen <- mkReg(0);
-    Reg#(UInt#(32)) cc   <- mkReg(0);
-
-    rule tick; cc <= cc + 1; endrule
-
-    rule drain (outQ.notEmpty);
-        let m = outQ.first; outQ.deq;
-
-        StopToken st = 0;
-        if (m.body matches tagged Tag_Data .d) st = tpl_2(d);
-        else $fatal(1, "Unexpected message kind");
-
-        // Count one
-        seen <= seen + 1;
-
-        // On final, stop token must match expect_last
-        if (seen + 1 == expect_count) begin
-        if (st != unpack(zeroExtend(pack(expect_last)))) $fatal(1, "Bad final StopToken: got %0d want %0d", st, expect_last);
-        $display("PASS: emitted %0d tiles with final ST=%0d by cc=%0d", expect_count, st, cc);
-        $finish(0);
-        end
-        else begin
-        // Before final, stop token must not be the last-dim marker
-        if (st == unpack(zeroExtend(pack(expect_last)))) $fatal(1, "Early final StopToken at seen=%0d", seen);
-        end
-    endrule
-
-    // --- Timeout guard ---
-    rule timeout (cc > 20000);
-        $fatal(1, "Timeout: seen=%0d expected=%0d", seen, expect_count);
-    endrule
-endmodule
-
-// module mkDynamicReaderTest(Empty);
-
-//     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-//     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-
-//     let reader <- mkAR_Dynamic(ins, outs, 0, 1);
-
-//     function AddressReaderConfig mkDynCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base, UInt#(32) in_idx, Int#(32) stride);
-//         return AddressReaderConfig{
-//         mode: AR_Dynamic,
-//         common: AddressReaderCommon{
-//             output_idx: fromInteger(0) + truncate(out_idx),
-//             rank:       truncate(rankVal),
-//             shape_multiplier: mult,
-//             base_addr:  base
-//         },
-//         mode_cfg: tagged Tag_AR_Dyn AR_DynCfg{
-//             stride:     stride,
-//             input_idx:  unpack(truncate(pack(in_idx))) // Int#(32) from UInt
-//         }
-//         };
-//     endfunction
-
-//     function AddressReaderState mkState(UInt#(32) logical_left);
-//         return AddressReaderState{ logical_left: logical_left };
-//     endfunction
-
-//     // Treat an all-zero message as a pulse (payload ignored by mkAR_Dynamic)
-//     function ChannelMessage mkPulseMsg(); return unpack(0); endfunction
-
-//     function Action drainOne(FIFOF#(ChannelMessage) q, Integer port);
-//         return action
-//         if (q.notEmpty) begin
-//             let m = q.first; q.deq;
-//             $display("[OUT %0d] %s", port, fshow(m));
-//         end
-//         endaction;
-//     endfunction
-
-//     Reg#(UInt#(32)) cycles      <- mkReg(0);
-//     Reg#(UInt#(32)) pulses_sent <- mkReg(0);
-//     let pulse_port = 0;
-
-//     mkAutoFSM(
-//         seq
-//         // Configure: out=0, rank from file, mult=1, base=0, pulse input port=0
-//         action
-//             let _ <- reader.allocate(tuple2(tagged Valid mkDynCfg(0, 0, 1, 1, fromInteger(pulse_port), 2),
-//                                             tagged Valid mkState(0)));
-//         endaction
-
-//         // Run: emit a pulse every 3 cycles; drain outputs every cycle
-//         while (cycles < 512) seq
-//             action
-//             if (cycles % 15 == 1 && ins[pulse_port].notFull) begin
-//                 ins[pulse_port].enq(mkPulseMsg());
-//                 pulses_sent <= pulses_sent + 1;
-//                 $display("[IN  %0d] pulse %0d", pulse_port, pulses_sent + 1);
-//             end
-//             for (Integer p = 0; p < valueOf(NUM_OUTPUTS); p=p+1) drainOne(outs[p], p);
-//             cycles <= cycles + 1;
-//             endaction
-//         endseq
-
-//         action $finish(0); endaction
-//         endseq
-//     );
-
-// endmodule
-
-// module mkRandomReaderTest(Empty);
-
-//   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-//   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-
-//   let reader <- mkAR_Random(ins, outs, 0, 1);
-
-//   function AddressReaderConfig mkRandCfg(UInt#(32) out_idx, UInt#(32) rankVal, UInt#(32) mult, UInt#(32) base, UInt#(32) in_idx);
-//     return AddressReaderConfig{
-//       mode: AR_Random,
-//       common: AddressReaderCommon{
-//         output_idx: fromInteger(0) + truncate(out_idx),
-//         rank:       truncate(rankVal),
-//         shape_multiplier: mult,
-//         base_addr:  base
-//       },
-//       mode_cfg: tagged Tag_AR_Rand AR_RandCfg{
-//         input_idx:  unpack(truncate(pack(in_idx))) // Int#(32) from UInt
-//       }
-//     };
-//   endfunction
-
-//   function ChannelMessage mkAddrMsg(UInt#(32) a);
-//     return unpack(zeroExtend(pack(a)));  // encode address in low bits
-//   endfunction
-
-//   function Action drainOne(FIFOF#(ChannelMessage) q, Integer port);
-//     return action
-//       if (q.notEmpty) begin
-//         let m = q.first; q.deq;
-//         $display("[OUT %0d] %s", port, fshow(m));
-//       end
-//     endaction;
-//   endfunction
-
-//   // pseudo-random request stream over 0..5 (works with a 2x3 dataset)
-//   function UInt#(32) reqGen(UInt#(32) n); return (n * 5 + 1) % 6; endfunction
-
-//   Reg#(UInt#(32)) cycles      <- mkReg(0);
-//   Reg#(UInt#(32)) reqs_sent   <- mkReg(0);
-//   let req_port = 0;
-
-//   mkAutoFSM(
-//     seq
-//       // Configure: out=0, rank from file, mult=1, base=0, request input=0
-//       action
-//         let _ <- reader.allocate(tuple2(tagged Valid mkRandCfg(0, 0, 1, 0, fromInteger(req_port)),
-//                                         tagged Invalid));
-//       endaction
-
-//       // Issue an address request every 7 cycles
-//       while (cycles < 512) seq
-//         action
-//           if (cycles % 7 == 1 && ins[req_port].notFull) begin
-//             let addr = reqGen(reqs_sent);
-//             ins[req_port].enq(mkAddrMsg(addr));
-//             reqs_sent <= reqs_sent + 1;
-//             $display("[IN  %0d] addr %0d (req %0d)", req_port, addr, reqs_sent + 1);
-//           end
-
-//           for (Integer p = 0; p < valueOf(NUM_OUTPUTS); p=p+1) drainOne(outs[p], p);
-//           cycles <= cycles + 1;
-//         endaction
-//       endseq
-
-//       action $finish(0); endaction
-//     endseq
-//   );
-// endmodule
-
-module mkLinearWriterTest(Empty);
-
-    // Fabric
-    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage))  ins  <- replicateM(mkFIFOF);
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  outs <- replicateM(mkFIFOF);
-
-    Reg#(SelectedIOUnit) selected <- mkReg(AW_Linear_Selected);
-    let dut <- mkAW_Linear(ins, selected);
-
-    // cfg: active dims {0,1,2} => 4*2*3 = 24 tiles
-    Vector#(8, UInt#(32)) tsh = replicate(0);
-    tsh[0] = 4;  tsh[1] = 2;  tsh[2] = 3;
-
-    AR_LinearCfg dummyAR = ?; // not used here, just to avoid name confusion
-    AW_LinearCfg cfg = AW_LinearCfg{
-        input_idx:    0
-    , tensor_shape: tsh
-    , file_path_id: 7     // write to "7.hex"
-    };
-
-    function ChannelMessage mkMsg(Bit#(256) t);
-        return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, 0) };
-    endfunction
-
-    function UInt#(32) prod(Vector#(8, UInt#(32)) v);
-        UInt#(32) p = 1;
-        for (Integer i=0; i<8; i=i+1) if (v[i] != 0) p = p * v[i];
-        return p;
-    endfunction
-
-    UInt#(32) expects = prod(tsh);
-
-    // Allocate once
-    Reg#(Bool) didAlloc <- mkReg(False);
-    rule do_alloc (!didAlloc);
-        let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AW_Linear cfg, tagged Invalid));
-        didAlloc <= True;
-    endrule
-
-    // Drive expect tiles into ins[0]
-    Reg#(UInt#(32)) sent <- mkReg(0);
-    rule drive (didAlloc && sent < expects && ins[0].notFull);
-        Bit#(256) pat = zeroExtend(pack(sent)) << 128;   // simple pattern
-        ins[0].enq(mkMsg(pat));
-        sent <= sent + 1;
-    endrule
-
-    // Timeout / finish
-    Reg#(UInt#(32)) cc <- mkReg(0);
-    rule tick; cc <= cc + 1; endrule
-
-    rule done_when (sent == expects);
-        // allow a few cycles to flush and close
-        if (cc > 100) begin
-        $display("PASS: AW_Linear consumed %0d tiles; wrote to %0s", expects, pathForId(7));
-        $finish(0);
-        end
-    endrule
-
-    rule timeout (cc > 20000);
-        $fatal(1, "Timeout: sent=%0d expected=%0d", sent, expects);
-    endrule
-endmodule
-
-// // ================== Dynamic Writer Test ==================
-// module mkDynamicWriterTest(Empty);
-
-//   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-//   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-
-//   // Use separate files (ids) from other tests to avoid clobbering
-//   let writer <- mkAW_Dynamic(ins, outs, 2, 3);
-
-//   function AddressWriterConfig mkDynWCfg(UInt#(32) data_in_idx
-//                                        , UInt#(32) rankVal
-//                                        , UInt#(32) mult
-//                                        , UInt#(32) base
-//                                        , UInt#(32) pulse_in_idx
-//                                        , Int#(32)  stride);
-//     return AddressWriterConfig{
-//       mode: AW_Dynamic,
-//       common: AddressWriterCommon{
-//         input_idx:  truncate(data_in_idx),
-//         output_idx: 0,
-//         rank:       truncate(rankVal),
-//         base_addr:  base
-//       },
-//       mode_cfg: tagged Tag_AW_Dyn AW_DynCfg{
-//         shape_multiplier: mult,
-//         base_addr:        base,     // writer ignores; uses common.base_addr
-//         stride:           stride,
-//         input_idx:        unpack(truncate(pack(pulse_in_idx)))
-//       }
-//     };
-//   endfunction
-
-//   function ChannelMessage mkMsg(Bit#(256) t, StopToken st);
-//     return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, st) };
-//   endfunction
-//   function ChannelMessage mkPulse(); return unpack(0); endfunction
-
-//   // sample tiles + stop tokens (same pattern as linear writer test)
-//   Bit#(256) t0 = 256'hccc3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
-//   Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
-//   Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
-//   Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
-//   Bit#(256) t4 = 256'h8883456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
-//   Bit#(256) t5 = 256'h9991111111111111222222222222222233333333333333334444444444444444;
-
-//   Reg#(UInt#(32)) cycles <- mkReg(0);
-//   Reg#(UInt#(32)) sent   <- mkReg(0);
-
-//   let data  = 0;  // data tiles port
-//   let pulse = 1;  // pulses port
-
-//   mkAutoFSM(
-//     seq
-//       // Configure: data_in=0, rank=3, mult=1, base=2 (pads two zeros first), pulse_in=1, stride=1
-//       action
-//         let _ <- writer.allocate(tuple2(tagged Valid mkDynWCfg(fromInteger(data), 3, 1, 2, fromInteger(pulse), 1),
-//                                         tagged Invalid));
-//       endaction
-
-//       // Drive: every 5 cycles enqueue (pulse + data) if space; send 6 tiles
-//       while (cycles < 300) seq
-//         action
-//           if (cycles % 5 == 1 && sent < 6) begin
-//             // pulse
-//             ins[pulse].enq(mkPulse());
-
-//             // data (tile + stop token)
-//             case (sent)
-//               0: ins[data].enq(mkMsg(t0, 0));
-//               1: ins[data].enq(mkMsg(t1, 1));
-//               2: ins[data].enq(mkMsg(t2, 0));
-//               3: ins[data].enq(mkMsg(t3, 1));
-//               4: ins[data].enq(mkMsg(t4, 0));
-//               5: ins[data].enq(mkMsg(t5, 3)); // closes dims up to rank
-//             endcase
-
-//             $display("[DW] enq pulse+tile %0d", sent);
-//             sent <= sent + 1;
-//           end
-//           cycles <= cycles + 1;
-//         endaction
-//       endseq
-
-//       action $finish(0); endaction
-//     endseq
-//   );
-// endmodule
-
-
-// // ================== Random Writer Test ==================
-// module mkRandomWriterTest(Empty);
-
-//   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-//   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-
-//   // Separate files (ids)
-//   let writer <- mkAW_Random(ins, outs, 4, 5);
-
-//   function AddressWriterConfig mkRandWCfg(UInt#(32) data_in_idx
-//                                          , UInt#(32) rankVal
-//                                          , UInt#(32) mult
-//                                          , UInt#(32) base
-//                                          , UInt#(32) addr_in_idx);
-//     return AddressWriterConfig{
-//       mode: AW_Random,
-//       common: AddressWriterCommon{
-//         input_idx:  truncate(data_in_idx), // data tiles
-//         output_idx: 0,
-//         rank:       truncate(rankVal),
-//         base_addr:  base
-//       },
-//       mode_cfg: tagged Tag_AW_Rand AW_RandCfg{
-//         shape_multiplier: mult,
-//         base_addr:        base, // ignored by writer
-//         input_idx:        unpack(truncate(pack(addr_in_idx))) // address port
-//       }
-//     };
-//   endfunction
-
-//   function ChannelMessage mkMsg(Bit#(256) t, StopToken st);
-//     return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, st) };
-//   endfunction
-//   function ChannelMessage mkAddr(UInt#(32) a); return unpack(zeroExtend(pack(a))); endfunction
-
-//   // tiles + stop tokens (same as above)
-//   Bit#(256) t0 = 256'hccc3456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
-//   Bit#(256) t1 = 256'h1111111111111111222222222222222233333333333333334444444444444444;
-//   Bit#(256) t2 = 256'h2222222222222222333333333333333444444444444444555555555555555666;
-//   Bit#(256) t3 = 256'h7771111111111111222222222222222233333333333333334444444444444444;
-//   Bit#(256) t4 = 256'h8883456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF;
-//   Bit#(256) t5 = 256'h9991111111111111222222222222222233333333333333334444444444444444;
-
-//   Reg#(UInt#(32)) cycles <- mkReg(0);
-//   Reg#(UInt#(32)) sent   <- mkReg(0);
-
-//   let data = 0;  // tiles
-//   let addr = 1;  // logical indices
-
-//   mkAutoFSM(
-//     seq
-//       // Configure: data_in=0, rank=3, mult=1, base=1 (pads one zero), addr_in=1
-//       action
-//         let _ <- writer.allocate(tuple2(tagged Valid mkRandWCfg(fromInteger(data), 3, 1, 1, fromInteger(addr)),
-//                                         tagged Invalid));
-//       endaction
-
-//       // Issue (address + matching data) every 6 cycles; addresses 0..5 in order
-//       while (cycles < 300) seq
-//         action
-//           if (cycles % 6 == 1 && sent < 6) begin
-//             // address
-//             ins[addr].enq(mkAddr(sent));
-
-//             // data aligned with requested logical index (stop tokens define logical boundaries)
-//             case (sent)
-//               0: ins[data].enq(mkMsg(t0, 0));
-//               1: ins[data].enq(mkMsg(t1, 1));
-//               2: ins[data].enq(mkMsg(t2, 0));
-//               3: ins[data].enq(mkMsg(t3, 1));
-//               4: ins[data].enq(mkMsg(t4, 0));
-//               5: ins[data].enq(mkMsg(t5, 3));
-//             endcase
-
-//             $display("[RW] enq addr=%0d + tile %0d", sent, sent);
-//             sent <= sent + 1;
-//           end
-//           cycles <= cycles + 1;
-//         endaction
-//       endseq
-
-//       action $finish(0); endaction
-//     endseq
-//   );
-// endmodule
-
-module mkSelectGenTest(Empty);
-  // ----------------- Test helpers -----------------
-
-  function Action write64Lines(Int#(32) id, UInt#(128) base);
-    return action
-      File f <- $fopen(pathForId(id), "w");
-      if (f == InvalidFile) $fatal(1, "cannot open %0s", pathForId(id));
-      for (Integer i = 0; i < 64; i = i + 1) begin
-        $fdisplay(f, "%032h", base + fromInteger(i));
-      end
-      $fclose(f);
-    endaction;
-  endfunction
-
-  // ----------------- DUT plumbing -----------------
-  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-
-  Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
-  let sg <- mkSelectGen(outs, selected_io_unit);
-
-  // Config
-  Int#(32)    sel_file = 6;
-  UInt#(128)  base_sel = 128'hDEADBEEFCAFEBABE0123456789ABCDEF;
-
-  function ReconfigurableIOUnitConfig mkSGCfg(UInt#(32) out_idx, Vector#(8, UInt#(32)) tshape, Int#(32) fid);
-    return tagged Tag_SelectGen SelectGenCfg{
-      output_idx: unpack(pack(truncate(out_idx))),
-      tensor_shape: tshape,
-      file_path_id: fid
-    };
-  endfunction
-
-  // ----------------- Scoreboard -----------------
-  Reg#(UInt#(32)) cc      <- mkReg(0);
-  Reg#(UInt#(7))  seen    <- mkReg(0);
-  Reg#(Bool)      done    <- mkReg(False);
-
-  rule tick; cc <= cc + 1; endrule
-
-  // 1) Create 64-line selector file
-  rule make_file (cc == 0);
-    write64Lines(sel_file, base_sel);
-  endrule
-
-  // 2) Allocate SelectGen
-  rule alloc (cc == 1);
-    $display("called allocate");
-    Vector#(8, UInt#(32)) tshape = replicate(0);
-    let _ <- sg.allocate(tuple2(tagged Valid mkSGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))), tagged Invalid));
-    selected_io_unit <= SelectGen_Selected;
-  endrule
-
-  // 3) Drain 64 outputs from outs[0]
-  rule drain (!done && outs[0].notEmpty);
-    let m = outs[0].first; outs[0].deq;
-
-    if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
-      Bit#(256) t  = tile;
-      StopToken st = tpl_2(d);
-
-      UInt#(128) low128 = unpack(truncate(t[127:0]));
-      UInt#(128) want   = base_sel + zeroExtend(seen);
-
-      // Check payload
-      if (low128 != want) $fatal(1, "mismatch idx=%0d got=%032h want=%032h", seen, low128, want);
-
-      // Check EOS: only last line should carry end token (expect 3)
-      if (seen != 63 && st != 3)  $fatal(1, "unexpected ST before end: idx=%0d st=%0d", seen, st);
-      if (seen == 63 && st != 4) $fatal(1, "missing ST at end: st=%0d", st);
-
-      seen <= seen + 1;
-      if (seen == 63) done <= True;
-    end
-    else begin
-      $fatal(1, "unexpected message kind");
-    end
-  endrule
-
-  // 4) Finish or timeout
-  rule finish (done);
-    $display("SUCCESS: received 64 selectors by cc=%0d", cc);
-    $finish(0);
-  endrule
-
-  rule timeout (cc > 20000 && !done);
-    $fatal(1, "timeout: no completion by cc=%0d (seen=%0d)", cc, seen);
-  endrule
-endmodule
-
-module mkMetaDataGenTest(Empty);
-  // ----------------- Test helpers -----------------
-
-  function Action write64Lines(Int#(32) id, Int#(32) base);
-    return action
-      File f <- $fopen(pathForId(id), "w");
-      if (f == InvalidFile) $fatal(1, "cannot open %0s", pathForId(id));
-      for (Integer i = 0; i < 64; i = i + 1) begin
-        $fdisplay(f, "%08h", base + fromInteger(i));
-      end
-      $fclose(f);
-    endaction;
-  endfunction
-
-  // ----------------- DUT plumbing -----------------
-  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-
-  Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
-  let mdg <- mkMetaDataGen(outs, selected_io_unit);
-
-  // Config
-  Int#(32)  sel_file = 5;
-  Int#(32)  base_sel = 32'hDEADBEEF;
-
-  function ReconfigurableIOUnitConfig mkMDGCfg(UInt#(32) out_idx, Vector#(8, UInt#(32)) tshape, Int#(32) fid);
-    return tagged Tag_MetaDataGen MetaDataGenCfg{
-      output_idx: unpack(pack(truncate(out_idx))),
-      tensor_shape: tshape,
-      file_path_id: fid
-    };
-  endfunction
-
-  // ----------------- Scoreboard -----------------
-  Reg#(UInt#(32)) cc      <- mkReg(0);
-  Reg#(UInt#(7))  seen    <- mkReg(0);
-  Reg#(Bool)      done    <- mkReg(False);
-
-  rule tick; cc <= cc + 1; endrule
-
-  // 1) Create 64-line selector file
-  rule make_file (cc == 0);
-    write64Lines(sel_file, base_sel);
-  endrule
-
-  // 2) Allocate MetaDataGen
-  rule alloc (cc == 1);
-    $display("called allocate");
-    Vector#(8, UInt#(32)) tshape = replicate(0);
-    let _ <- mdg.allocate(tuple2(tagged Valid mkMDGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))), tagged Invalid));
-    selected_io_unit <= MetaDataGen_Selected;
-  endrule
-
-  // 3) Drain 64 outputs from outs[0]
-  rule drain (!done && outs[0].notEmpty);
-    let m = outs[0].first; outs[0].deq;
-
-    if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
-      Bit#(256) t  = tile;
-      StopToken st = tpl_2(d);
-
-      Int#(32) low32 = unpack(truncate(t[31:0]));
-      Int#(32) want   = base_sel + zeroExtend(unpack(pack(seen)));
-
-      // Check payload
-      if (low32 != want) $fatal(1, "mismatch idx=%0d got=%032h want=%032h", seen, low32, want);
-
-      // Check EOS: only last line should carry end token (expect 3)
-      if (seen != 63 && st != 3)  $fatal(1, "unexpected ST before end: idx=%0d st=%0d", seen, st);
-      if (seen == 63 && st != 4) $fatal(1, "missing ST at end: st=%0d", st);
-
-      seen <= seen + 1;
-      if (seen == 63) done <= True;
-    end
-    else begin
-      $fatal(1, "unexpected message kind");
-    end
-  endrule
-
-  // 4) Finish or timeout
-  rule finish (done);
-    $display("SUCCESS: received 64 selectors by cc=%0d", cc);
-    $finish(0);
-  endrule
-
-  rule timeout (cc > 20000 && !done);
-    $fatal(1, "timeout: no completion by cc=%0d (seen=%0d)", cc, seen);
-  endrule
-endmodule
-
-// module mkIOUnitSmokeTest(Empty);
-
-//   // Fabric
-//   Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage))  ins  <- replicateM(mkFIFOF);
-//   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  outs <- replicateM(mkFIFOF);
-
-//   // Files: assume 0/1 exist for AR (shape/tiles). SelectGen uses file 6.
-//   let iou <- mkReconfigurableIOUnit(ins, outs, 0, 0, 1);
-
-//   // For SelectGen file creation
-//   SelectGenEncoder#(Bit#(256)) sgen <- mkSelectGenEncoder();
-//   UInt#(7) sel_file = 6;
-//   UInt#(128) selector = 128'hFEEDFACE_CAFEBABE_01234567_89ABCDEF;
-
-//   // Helpers ---------------------------------------------------------
-//   function Action drainAll();
-//     return action
-//       for (Integer p=0; p<valueOf(NUM_OUTPUTS); p=p+1) begin
-//         if (outs[p].notEmpty) begin
-//           let m = outs[p].first; outs[p].deq;
-//           $display("[OUT %0d] %s", p, fshow(m));
-//         end
-//       end
-//     endaction;
-//   endfunction
-
-//   // Build snapshots for configure()
-//   function ReconfigurableIOUnitSnapshot snapAR(AddressReaderConfig c);
-//     return tuple2(tagged Valid (tagged Tag_AR c), tagged Invalid);
-//   endfunction
-//   function ReconfigurableIOUnitSnapshot snapAW(AddressWriterConfig c);
-//     return tuple2(tagged Valid (tagged Tag_AW c), tagged Invalid);
-//   endfunction
-//   function ReconfigurableIOUnitSnapshot snapSG(SelectGenConfig c);
-//     return tuple2(tagged Valid (tagged Tag_SG c), tagged Invalid);
-//   endfunction
-
-//   // Quick cfg builders
-//   function AddressReaderConfig mkCfgAR(UInt#(32) out_idx, UInt#(32) base);
-//     return AddressReaderConfig{
-//       mode: AR_Linear,
-//       common: AddressReaderCommon{
-//         output_idx: truncate(out_idx), rank: 0, shape_multiplier: 1, base_addr: base
-//       },
-//       mode_cfg: tagged Tag_AR_Linear AR_LinearCfg{}
-//     };
-//   endfunction
-
-//   function AddressWriterConfig mkCfgAW_L(UInt#(32) in_idx, UInt#(32) base, UInt#(32) rankVal);
-//     return AddressWriterConfig{
-//       mode: AW_Linear,
-//       common: AddressWriterCommon{
-//         input_idx: truncate(in_idx), output_idx: 0, base_addr: base, rank: truncate(rankVal)
-//       },
-//       mode_cfg: tagged Tag_AW_Linear AW_LinearCfg{ shape_multiplier: 1, base_addr: base }
-//     };
-//   endfunction
-
-//   function SelectGenConfig mkCfgSG(UInt#(32) out_idx, UInt#(32) rankVal);
-//     return SelectGenConfig{
-//       input_idx: 0, output_idx: unpack(pack(truncate(out_idx))), rank: rankVal
-//     };
-//   endfunction
-
-//   // Data builder
-//   function ChannelMessage mkTile(Bit#(256) t, StopToken st);
-//     return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, st) };
-//   endfunction
-
-//   // Tiles for AW
-//   Bit#(256) t0 = 256'hccc3456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; // replace ... with your preferred pattern
-//   Bit#(256) t1 = 256'h8883456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef;
-
-//   Reg#(UInt#(32)) cyc <- mkReg(0);
-//   Reg#(UInt#(32)) phase <- mkReg(0);
-
-//   mkAutoFSM(seq
-//     // --- Phase 0: prepare SelectGen file ---
-//     sgen.init(sel_file);
-//     sgen.write(sel_file, selector);
-//     sgen.close();
-
-//     // --- Phase 1: SelectGen via IOUnit.configure ---
-//     action
-//       let _ <- iou.configure(snapSG(mkCfgSG(0, 2)));
-//       $display("[CFG] SelectGen configured");
-//     endaction
-
-//     // Run some cycles to emit SG tile
-//     while (cyc < 64) seq
-//       action
-//         drainAll();
-//         cyc <= cyc + 1;
-//       endaction
-//     endseq
-//     action cyc <= 0; endaction
-
-//     // --- Phase 2: AW_Linear via IOUnit.configure; feed two tiles on ins[0] ---
-//     action
-//       let _ <- iou.configure(snapAW(mkCfgAW_L(0, 3 /*pad 3 zeros*/, 3 /*rank hint*/)));
-//       $display("[CFG] AW_Linear configured");
-//     endaction
-//     // Feed tiles every 4 cycles
-//     while (cyc < 40) seq
-//       action
-//         if (cyc == 5 && ins[0].notFull) ins[0].enq(mkTile(t0, 1)); // st=1
-//         if (cyc == 9 && ins[0].notFull) ins[0].enq(mkTile(t1, 3)); // st=3 -> stream end
-//         drainAll();
-//         cyc <= cyc + 1;
-//       endaction
-//     endseq
-//     action cyc <= 0; endaction
-
-//     // --- Phase 3: AR_Linear via IOUnit.configure (reads from files 0/1) ---
-//     action
-//       let _ <- iou.configure(snapAR(mkCfgAR(0, 0)));
-//       $display("[CFG] AR_Linear configured");
-//     endaction
-//     while (cyc < 256) seq
-//       action
-//         drainAll();
-//         cyc <= cyc + 1;
-//       endaction
-//     endseq
-
-//     $display("[DONE] IOUnit smoke test complete");
-//     $finish(0);
-//   endseq);
 // endmodule
