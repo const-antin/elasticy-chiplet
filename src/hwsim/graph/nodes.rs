@@ -2508,6 +2508,7 @@ pub struct SelectGen {
     pub file_path_id: usize,
     // pub data: Option<ArrayD<Scalar>>,
     pub tile_size: Option<[SymTileDim; 2]>,
+    pub tensor_shape_tiled: Option<Vec<SymTileDim>>,
 }
 
 impl SelectGen {
@@ -2519,6 +2520,7 @@ impl SelectGen {
             file_path_id,
             // data: None,
             tile_size: None,
+            tensor_shape_tiled: None,
         }
     }
 
@@ -2527,6 +2529,7 @@ impl SelectGen {
         output: EdgeID,
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
+        tensor_shape_tiled: Vec<SymTileDim>,
     ) -> Self {
         Self {
             input,
@@ -2535,6 +2538,7 @@ impl SelectGen {
             file_path_id,
             // data: None,
             tile_size: Some(tile_size),
+            tensor_shape_tiled: Some(tensor_shape_tiled),
         }
     }
 }
@@ -2566,6 +2570,7 @@ pub struct MetaDataGen {
     pub file_path_id: usize,
     // pub data: Option<ArrayD<Scalar>>,
     pub tile_size: Option<[SymTileDim; 2]>,
+    pub tensor_shape_tiled: Option<Vec<SymTileDim>>,
 }
 
 impl MetaDataGen {
@@ -2577,6 +2582,7 @@ impl MetaDataGen {
             file_path_id,
             // data: None,
             tile_size: None,
+            tensor_shape_tiled: None,
         }
     }
 
@@ -2585,6 +2591,7 @@ impl MetaDataGen {
         output: EdgeID,
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
+        tensor_shape_tiled: Vec<SymTileDim>,
     ) -> Self {
         Self {
             input,
@@ -2593,6 +2600,7 @@ impl MetaDataGen {
             file_path_id,
             // data: None,
             tile_size: Some(tile_size),
+            tensor_shape_tiled: Some(tensor_shape_tiled),
         }
     }
 }

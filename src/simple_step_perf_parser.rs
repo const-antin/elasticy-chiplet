@@ -1086,6 +1086,11 @@ pub fn parse_to_nodes_graph(
                     output_channel,
                     operation.id as usize,
                     to_symbolic(&select_gen.dtype),
+                    select_gen
+                        .tensor_shape_tiled
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::MetadataGen(metadata_gen)) => {
@@ -1099,6 +1104,11 @@ pub fn parse_to_nodes_graph(
                     output_channel,
                     operation.id as usize,
                     to_symbolic(&metadata_gen.dtype),
+                    metadata_gen
+                        .tensor_shape_tiled
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoadRef(load_ref)) => {
