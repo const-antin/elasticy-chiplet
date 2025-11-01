@@ -692,7 +692,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
         let scaled_base_addr = ChannelID::new();
         let mul_offset = nodes::Map::new_with_tile_size(
-            vec![node.input],
+            vec![node.get_inputs()[1]],
             scaled_base_addr,
             TypelessFunction {
                 operations: vec![(
@@ -713,7 +713,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         );
 
         let mut my_writer = node.clone();
-        my_writer.input = scaled_base_addr;
+        my_writer.input = vec![node.get_inputs()[0], scaled_base_addr];
         my_writer.tile_size = Some(Downtiler::crop_shape(&new_dim));
         my_writer
             .tensor_shape_tiled

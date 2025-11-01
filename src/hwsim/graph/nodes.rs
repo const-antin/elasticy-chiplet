@@ -476,7 +476,8 @@ impl Node for AddressWriter {
 
 #[derive(Debug, Clone)]
 pub struct RandomAddressWriter {
-    pub input: EdgeID,
+    // Data at 0, addresses at 1
+    pub input: Vec<EdgeID>,
     pub output: EdgeID,
     pub id: usize,
     pub file_path_id: usize,
@@ -490,7 +491,7 @@ pub struct RandomAddressWriter {
 
 impl RandomAddressWriter {
     pub fn new(
-        input: EdgeID,
+        input: Vec<EdgeID>,
         output: EdgeID,
         file_path_id: usize,
         tensor_shape_tiled: Vec<SymTileDim>,
@@ -512,7 +513,7 @@ impl RandomAddressWriter {
     }
 
     pub fn new_with_tile_size(
-        input: EdgeID,
+        input: Vec<EdgeID>,
         output: EdgeID,
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
@@ -541,7 +542,7 @@ impl Node for RandomAddressWriter {
     impl_default_functions!(visit_random_address_writer);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
+        self.input.clone()
     }
 
     fn get_outputs(&self) -> Vec<EdgeID> {

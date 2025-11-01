@@ -2,7 +2,7 @@
 
 use dam::channel::ChannelID;
 
-use crate::hwsim::graph::nodes::{Reassemble, Broadcast, Node};
+use crate::hwsim::graph::{nodes::{Broadcast, Node, Reassemble}, tile::{SymTileDim}};
 
 pub struct ReassembleToTreePass {}
 
@@ -46,7 +46,7 @@ impl ReassembleToTreePass {
             output: ChannelID,
             rank: usize,
             id_ctr: &mut usize,
-            tile_size: Option<[usize; 2]>,
+            tile_size: Option<[SymTileDim; 2]>,
             nodes_vec: &mut Vec<Box<dyn Node>>,
             selector_wires: &mut Vec<ChannelID>,
         ) {
@@ -130,7 +130,7 @@ impl ReassembleToTreePass {
             node.output,
             rank,
             &mut id_ctr,
-            tile_size,
+            tile_size.clone(),
             &mut nodes_vec,
             &mut selector_wires,
         );

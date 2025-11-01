@@ -63,6 +63,17 @@ impl From<SymTileDim> for i32 {
     }
 }
 
+pub fn to_usize_vec(v: &Vec<SymTileDim>) -> Option<Vec<usize>> {
+    let mut result = Vec::new();
+    for dim in v {
+        match dim {
+            SymTileDim::Static(val) => result.push(*val),
+            SymTileDim::Dynamic(_) => return None,
+        }
+    }
+    Some(result)
+}
+
 pub fn to_symbolic(datatype_pb: &Option<DataType>) -> [SymTileDim; 2] {
     match datatype_pb.clone().unwrap().r#type.clone().unwrap() {
         Type::F32(f32_tile) => {

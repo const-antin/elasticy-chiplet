@@ -738,7 +738,7 @@ pub fn parse_to_nodes_graph(
                 };
                 // Create a RandomAddressWriter node for RandomOffChipStore
                 nodes.push(Box::new(RandomAddressWriter::new_with_tile_size(
-                    wdata_channel,
+                    vec![wdata_channel, waddr_channel],
                     output_channel,
                     operation.id as usize,
                     [

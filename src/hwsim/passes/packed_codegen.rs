@@ -13,6 +13,7 @@ use std::path::Path;
 
 use dam::channel::ChannelID;
 use crate::hwsim::{
+    graph::tile::to_usize_vec,
     graph::{nodes, nodes::Node},
     passes::nodetype::NodeType,
 };
@@ -263,8 +264,8 @@ pub fn collect_meta_cfg_for_group(
             let pad = match tr.elem { Some(crate::hwsim::scalar::Scalar::I32(v)) => Some(v as i64), _ => None };
             m.insert(id, MetaCfg::TiledReshape{
                 chunk_size: tr.chunk_size as i32,
-                num_cols: tr.rank_1_elements as i32,
-                num_rows: tr.rank_2_elements as i32,
+                num_cols: (i32::from(tr.rank_1_elements.clone())),
+                num_rows: (i32::from(tr.rank_2_elements.clone())),
                 pad_value: pad, input_idx: ii as i32, output_idx: oo as i32
             });
             continue;
@@ -337,7 +338,7 @@ pub fn collect_io_cfg_for_group(
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AddressReader>() {
             let oo = *ch_k.get(&ar.get_outputs()[0]).unwrap() as i32;
             // Default linear read
-            m.insert(id, IOCfg::ARLinear{ output_idx: oo, tensor_shape: ar.tensor_shape_tiled.clone(), out_shape: ar.out_shape_tiled.clone(), stride: ar.stride_tiled.clone(), transposed: ar.transposed_read, file_path_id: ar.file_path_id as i32 });
+            m.insert(id, IOCfg::ARLinear{ output_idx: oo, tensor_shape: to_usize_vec(&ar.tensor_shape_tiled).unwrap(), out_shape: to_usize_vec(&ar.out_shape_tiled).unwrap(), stride: to_usize_vec(&ar.stride_tiled).unwrap(), transposed: ar.transposed_read, file_path_id: ar.file_path_id as i32 });
             continue;
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::AddressReaderRef>() {
@@ -345,7 +346,7 @@ pub fn collect_io_cfg_for_group(
             let pulse_i = *ch_k.get(&dl.get_inputs()[0]).unwrap() as i32;
             // Use pulse on input port 0, stride=1 by default
             m.insert(id, IOCfg::ARDynamic{
-                output_idx: oo, pulse_in_idx: pulse_i, tensor_shape: dl.tensor_shape_tiled.clone(), out_shape: dl.out_shape_tiled.clone(), stride: dl.stride_tiled.clone(), transposed: dl.transposed_read, file_path_id: dl.file_path_id as i32
+                output_idx: oo, pulse_in_idx: pulse_i, tensor_shape: to_usize_vec(&dl.tensor_shape_tiled).unwrap(), out_shape: to_usize_vec(&dl.out_shape_tiled).unwrap(), stride: to_usize_vec(&dl.stride_tiled).unwrap(), transposed: dl.transposed_read, file_path_id: dl.file_path_id as i32
             });
             continue;
         }
@@ -354,30 +355,31 @@ pub fn collect_io_cfg_for_group(
             let address_i = *ch_k.get(&dl.get_outputs()[0]).unwrap() as i32;
             // Use pulse on input port 0, stride=1 by default
             m.insert(id, IOCfg::ARRandom{
-                output_idx: oo, addr_in_idx: address_i, rank: dl.rank as u32, transposed: dl.transposed_read, base_addr: dl.base_addr_byte_offset as i32, file_path_id: dl.file_path_id as i32
+                output_idx: oo, addr_in_idx: address_i, transposed: dl.transposed_read, base_addr: dl.base_addr_byte_offset as i32, file_path_id: dl.file_path_id as i32, scale_row: (dl.scale_row).unwrap() as i32, scale_col: dl.scale_col.unwrap() as i32
             });
             continue;
         }
         if let Some(aw) = n.as_any().downcast_ref::<nodes::AddressWriter>() {
-            let ii = *ch_k.get(&aw.get_inputs()[0]).unwrap() as i32;
-            m.insert(id, IOCfg::AWLinear{ input_idx: ii, tensor_shape: aw.tensor_shape_tiled.clone(), file_path_id: aw.file_path_id as i32 });
+            let i1 = *ch_k.get(&aw.get_inputs()[0]).unwrap() as i32;
+            m.insert(id, IOCfg::AWLinear{ input_idx: i1, tensor_shape: to_usize_vec(&aw.tensor_shape_tiled).unwrap(), file_path_id: aw.file_path_id as i32 });
             continue;
         }
         if let Some(aw) = n.as_any().downcast_ref::<nodes::RandomAddressWriter>() {
-            let ii = *ch_k.get(&aw.get_inputs()[0]).unwrap() as i32;
-            m.insert(id, IOCfg::AWRandom{ input_idx: ii, tensor_shape: aw.tensor_shape_tiled.clone(), base_addr: aw.base_addr_byte as i32, file_path_id: aw.file_path_id as i32, scale_row: aw.scale_row as i32, scale_col: aw.scale_col as i32 });
+            let i0 = *ch_k.get(&aw.get_inputs()[0]).unwrap() as i32;
+            let i1 = *ch_k.get(&aw.get_inputs()[1]).unwrap() as i32;
+            m.insert(id, IOCfg::AWRandom{ input_data_idx: i0, input_addr_idx: i1, tensor_shape: to_usize_vec(&aw.tensor_shape_tiled).unwrap(), base_addr: aw.base_addr_byte as i32, file_path_id: aw.file_path_id as i32, scale_row: aw.scale_row.unwrap() as i32, scale_col: aw.scale_col.unwrap() as i32 });
             continue;
         }
         if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
             let oo = *ch_k.get(&sg.get_outputs()[0]).unwrap() as i32;
             let (_sid,tp) = pick_target(n);
-            m.insert(id, IOCfg::SG{ output_idx: oo, file_path_id: sg.file_path_id as i32});
+            m.insert(id, IOCfg::SG{ output_idx: oo, tensor_shape: to_usize_vec(&sg.tensor_shape_tiled.clone().unwrap()).unwrap(), file_path_id: sg.file_path_id as i32});
             continue; 
         }
         if let Some(md) = n.as_any().downcast_ref::<nodes::MetaDataGen>() {
             let oo = *ch_k.get(&md.get_outputs()[0]).unwrap() as i32;
             let (_sid,tp) = pick_target(n);
-            m.insert(id, IOCfg::MetaDataGen{ output_idx: oo, file_path_id: md.file_path_id as i32 });
+            m.insert(id, IOCfg::MetaDataGen{ output_idx: oo, tensor_shape: to_usize_vec(&md.tensor_shape_tiled.clone().unwrap()).unwrap(), file_path_id: md.file_path_id as i32 });
             continue;
         }
     }
@@ -986,7 +988,6 @@ impl ConvertPackedToDynamicBluespecPass {
             self.emit_typedef_for_template(template, nts)
         );
         
-        let io_count = nts.iter().filter(|n| matches!(n, NodeType::IO)).count() as u32;
         // Your existing “unit module” emitter (with explicit bypass FIFOs if you chose that version)
         let (unit_src, _confirmed) = emit_unit_module_for_template(template, nts); // <- from earlier message
 
@@ -1012,7 +1013,7 @@ impl ConvertPackedToDynamicBluespecPass {
         n.as_any().downcast_ref::<nodes::Accum>().is_some()
             || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some()
     }
-    fn is_io(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::AddressReader>().is_some() || n.as_any().downcast_ref::<nodes::AddressWriter>().is_some() || n.as_any().downcast_ref::<nodes::DynOffChipLoad>().is_some() || n.as_any().downcast_ref::<nodes::SelectGen>().is_some() }
+    fn is_io(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::AddressReader>().is_some() || n.as_any().downcast_ref::<nodes::AddressReaderRef>().is_some() || n.as_any().downcast_ref::<nodes::RandomAddressReader>().is_some() || n.as_any().downcast_ref::<nodes::AddressWriter>().is_some() || n.as_any().downcast_ref::<nodes::RandomAddressWriter>().is_some() || n.as_any().downcast_ref::<nodes::MetaDataGen>().is_some() || n.as_any().downcast_ref::<nodes::SelectGen>().is_some() }
     fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() }
     fn is_matmul(n:&Box<dyn Node>)->bool{
         if n.as_any().downcast_ref::<nodes::MatmulT>().is_some() { return true; }
