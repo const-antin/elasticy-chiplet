@@ -44,7 +44,7 @@ module mkReconfigurableMetaGroup#(
     let mu1 <- mkReconfigurableMetaUnit(map(inputAdapterToFIFOF, inputs), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), 0);
     let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]), 1);
     let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(reconfigurationFIFOToFIFOF, internal_fifos[2]), 2);
-    let mu4 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[2]), map(reconfigurationFIFOToFIFOF, internal_fifos[3]), 3);
+    let mu4 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[2]), map(outputUnitToFIFOF, output_units), 3);
 
     function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
     function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));

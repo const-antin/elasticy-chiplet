@@ -303,7 +303,7 @@ typedef struct {
     Bool ready; // This indicates that the instruction is ready without an initial pulse
 } ReconfigurableScalarGroupConfig deriving (Bits, FShow);
 
-typedef 6 NUM_SCALAR_GROUP_STAGES;
+typedef 5 NUM_SCALAR_GROUP_STAGES;
 typedef struct {
     Maybe#(ReconfigurableComputeUnitState) cu1;
     Maybe#(ReconfigurableMetaUnitState) mu2;
@@ -345,7 +345,7 @@ instance HasStreamID#(ReconfigurableMatmulGroupConfig);
     function StreamID getStreamID(ReconfigurableMatmulGroupConfig x) = x.id;
 endinstance
 
-typedef 4 NUM_MATMUL_GROUP_STAGES;
+typedef 2 NUM_MATMUL_GROUP_STAGES;
 typedef struct {
     Maybe#(ReconfigurableMatmulUnitState) cu1;
     Maybe#(ReconfigurableMetaUnitState) mu2;
@@ -372,7 +372,18 @@ instance HasStreamID#(ReconfigurableMemoryGroupConfig);
     function StreamID getStreamID(ReconfigurableMemoryGroupConfig x) = x.id;
 endinstance
 
-typedef 6 NUM_MEMORY_GROUP_STAGES;
+function ReconfigurableMemoryGroupConfig createEmptyReconfigurableMemoryGroupConfig(StreamID id);
+    return ReconfigurableMemoryGroupConfig {
+        memu1: tagged Invalid,
+        metau2: tagged Invalid,
+        metau3: tagged Invalid,
+        id: id,
+        ready: False,
+        targets: replicate(tagged Invalid)
+    };
+endfunction
+
+typedef 2 NUM_MEMORY_GROUP_STAGES;
 typedef struct {
     Maybe#(ReconfigurableMemoryUnitState) memu1;
     Maybe#(ReconfigurableMetaUnitState) metau2;
@@ -400,7 +411,7 @@ instance HasStreamID#(ReconfigurableMetaGroupConfig);
     function StreamID getStreamID(ReconfigurableMetaGroupConfig x) = x.id;
 endinstance
 
-typedef 6 NUM_META_GROUP_STAGES;
+typedef 3 NUM_META_GROUP_STAGES;
 typedef struct {
     Maybe#(ReconfigurableMetaUnitState) mu1;
     Maybe#(ReconfigurableMetaUnitState) mu2;
@@ -412,6 +423,18 @@ typedef struct {
 } ReconfigurableMetaGroupState deriving (Bits, FShow);
 
 typedef Tuple2#(ReconfigurableMetaGroupConfig, ReconfigurableMetaGroupState) ReconfigurableMetaGroupSnapshot;
+
+function ReconfigurableMetaGroupConfig createEmptyReconfigurableMetaGroupConfig(StreamID id);
+    return ReconfigurableMetaGroupConfig {
+        mu1: tagged Invalid,
+        mu2: tagged Invalid,
+        mu3: tagged Invalid,
+        mu4: tagged Invalid,
+        id: id,
+        targets: replicate(tagged Invalid),
+        ready: False
+    };
+endfunction
 
 // IO GROUP
 typedef struct {
@@ -427,7 +450,7 @@ instance HasStreamID#(ReconfigurableIOGroupConfig);
     function StreamID getStreamID(ReconfigurableIOGroupConfig x) = x.id;
 endinstance
 
-typedef 6 NUM_IO_GROUP_STAGES;
+typedef 2 NUM_IO_GROUP_STAGES;
 typedef struct {
     Maybe#(ReconfigurableIOUnitState) iou1;
     Maybe#(ReconfigurableMetaUnitState) mu2;

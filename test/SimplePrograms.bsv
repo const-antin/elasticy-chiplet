@@ -37,6 +37,31 @@ module mkUnaryMapEncoder(Empty);
     );
 endmodule
 
+module mkScalarAndPMUTest(Empty);
+    InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
+
+    let instr_1_cfg = createEmptyReconfigurableMetaGroupConfig(StreamID {id: 0, compute_type: ComputeType_MU});
+    instr_1_cfg.mu1 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 4};
+    instr_1_cfg.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    instr_1_cfg.mu3 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 1, max: 16};
+    instr_1_cfg.ready = True;
+    instr_1_cfg.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0};
+    let instr_1 = tagged Tag_MetaGroup instr_1_cfg;
+
+    // let instr_2_cfg = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 0, compute_type: ComputeType_CU});
+    // instr_2_cfg.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    // let instr_2 = tagged Tag_ScalarGroup instr_2_cfg;
+
+    mkAutoFSM( 
+        seq
+            encoder.writeInstruction(instr_1);
+            // encoder.writeInstruction(instr_2);
+            // encoder.writeInstruction(instr_3);
+            encoder.close();
+        endseq
+    );
+endmodule
+
 module mkSingleScalarGroupEncoder(Empty);
     InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
 

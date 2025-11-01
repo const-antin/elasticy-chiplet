@@ -1,9 +1,13 @@
 import Vector::*;
 import FIFO::*;
+import FIFOF::*;
 import GetPut::*;
+import ClientServer::*;
 import InputAdapter::*;
 import StmtFSM::*;
 import Types::*;
+import RegFileOfFIFOs::*;
+import FIFONto1::*;
 
 interface PreemptionTable_IFC#(
     numeric type num_entries, 
@@ -14,48 +18,86 @@ interface PreemptionTable_IFC#(
 endinterface
 
 module mkPreemptionTable#(
-    Vector#(num_ports, Get#(ChannelMessage)) into_preempt,
-    Vector#(num_ports, Put#(ChannelMessage)) from_preempt,
-    Vector#(num_ports, Get#(GlobalPortID)) preempt_request
-) (PreemptionTable_IFC#(num_entries, depth, num_ports));
+    Vector#(num_ports, FIFOF#(ChannelMessage)) into_preempt,
+    Vector#(num_ports, FIFO#(ChannelMessage)) from_preempt,
+    Vector#(num_ports, FIFOF#(GlobalPortID)) preempt_request,
+    function UInt#(TLog#(num_entries)) idToStorageLocation(GlobalPortID x)
+) (PreemptionTable_IFC#(num_entries, depth, num_ports))
+    provisos(
+        Add#(a__, 1, num_entries),
+        Add#(b__, 1, depth),
+        Add#(c__, TLog#(num_entries), TLog#(TMul#(num_entries, depth))),
+        Add#(d__, TLog#(TAdd#(depth, 1)), TLog#(TMul#(num_entries, depth))),
+        Add#(e__, TLog#(num_ports), 32),  // Ensure we can fit num_ports in computation
+        Add#(f__, 16, 32),                 // Ensure we can extend sid.id to 32 bits
+        Add#(g__, TLog#(num_entries), 32)  // Ensure we can truncate result to num_entries
+    );
 
-    Vector#(num_entries, FIFO#(ChannelMessage)) storage <- replicateM(mkSizedFIFO(valueOf(depth)));
-    Vector#(num_entries, Reg#(Maybe#(GlobalPortID))) active_read <- replicateM(mkReg(tagged Invalid));
+    // Use RegFileOfFIFOs for storage
+    RegFileOfFIFOs#(num_entries, depth, ChannelMessage) storage <- mkRegFileOfFIFOs();
+    FIFONto1_IFC#(num_ports, ChannelMessage) input_arbiter <- mkFIFONto1(into_preempt);
+    FIFONto1_IFC#(num_ports, GlobalPortID) preempt_request_arbiter <- mkFIFONto1(preempt_request);
 
-    Reg#(Bool) init <- mkReg(False);
+    // Track which FIFO each port should read from
+    Reg#(Vector#(num_ports, Maybe#(GlobalPortID))) active_read <- mkReg(replicate(tagged Invalid));
 
-    function UInt#(SizeOf#(GlobalPortID)) idToStorageLocation(x);
-        UInt#(SizeOf#(GlobalPortID)) pid = extend(x.pid);
-        UInt#(SizeOf#(GlobalPortID)) sid = extend(x.sid.id);
-        return fromInteger(valueOf(num_ports)) * sid + pid;
-    endfunction 
+    // Initialize all FIFOs in storage to empty state
+    Reg#(Bool) initialized <- mkReg(False);
+    Reg#(UInt#(TLog#(num_entries))) init_idx <- mkReg(0);
 
-    for (Int#(32) i = 0; i < fromInteger(valueOf(num_ports)); i = i + 1) begin 
-        rule into;
-            let in <- into_preempt[i].get();
-            let id = in.id;
-            storage[idToStorageLocation(id)].enq(in);
-            $display("Storing %s into slot %id", fshow(in), id);
-        endrule 
+    rule initialize if (!initialized);
+        storage.clear(truncate(init_idx));
+        if (init_idx == fromInteger(valueOf(num_entries) - 1)) begin
+            initialized <= True;
+        end else begin
+            init_idx <= init_idx + 1;
+        end
+    endrule
 
-        rule outof if (active_read[i] matches tagged Valid .read_from);
-            let next <- toGet(storage[idToStorageLocation(read_from)]).get();
-            $display("Sending out of %d", i, fshow(next));
-            from_preempt[i].put(unpack(pack(next)));
-        endrule
+    rule handle_input if (initialized); 
+        let {p, in} = input_arbiter.outWithIndex.first();
+        let loc = idToStorageLocation(in.id);
+        if (storage.notFull(loc)) begin
+            storage.enq(loc, in);
+            input_arbiter.outWithIndex.deq();
+            $display("PreemptionTable: Stored message to FIFO %d for port %d", loc, p);
+        end else begin 
+            $display("PreemptionTable: Storage full for port %d", p);
+        end 
+    endrule
 
-        rule handle_request;
-            let req <- preempt_request[i].get();
-            $display("Got preempt request from %d for ", i, fshow(req));
-            active_read[i] <= tagged Valid req;
-        endrule 
-    end 
+    rule handle_request if (initialized); 
+        let {p, req} = preempt_request_arbiter.outWithIndex.first();
+        preempt_request_arbiter.outWithIndex.deq();
+        let new_active_read = active_read;
+        new_active_read[p] = tagged Valid req;
+        active_read <= new_active_read;
+    endrule 
+
+    function entry_is_active_and_nonempty(x) = isValid(x) &&& storage.notEmpty(idToStorageLocation(fromMaybe(?, x)));
+    function find_active_and_nonempty_read(x) = findIndex(entry_is_active_and_nonempty, x);
+
+    // (* preempts = "handle_request, (handle_input, handle_output)" *)
+    (* preempts = "handle_request, (handle_input, handle_output)" *)
+    rule handle_output if (initialized &&& find_active_and_nonempty_read(active_read) matches tagged Valid .i);
+        let read_from = active_read[i].Valid;
+        let loc = idToStorageLocation(read_from);
+        let next = storage.first(loc);
+        storage.deq(loc);
+        from_preempt[i].enq(next);
+        $display("[PreemptionTable] Port %0d: Sent message from FIFO %0d", i, loc);
+    endrule
+
 endmodule 
 
+typedef 512 PREEMPTION_TABLE_TEST_SIZE;
+typedef 2 PREEMPTION_TABLE_TEST_NUM_PORTS;
+typedef 2 PREEMPTION_TABLE_TEST_DEPTH;
+
 module mkPreemptionTableTest();
-    Vector#(2, FIFO#(ChannelMessage)) into_preempt <- replicateM(mkFIFO);
-    Vector#(2, FIFO#(ChannelMessage)) from_preempt <- replicateM(mkFIFO);
-    Vector#(2, FIFO#(GlobalPortID)) preempt_request <- replicateM(mkFIFO);
+    Vector#(PREEMPTION_TABLE_TEST_NUM_PORTS, FIFOF#(ChannelMessage)) into_preempt <- replicateM(mkFIFOF);
+    Vector#(PREEMPTION_TABLE_TEST_NUM_PORTS, FIFOF#(ChannelMessage)) from_preempt <- replicateM(mkFIFOF);
+    Vector#(PREEMPTION_TABLE_TEST_NUM_PORTS, FIFOF#(GlobalPortID)) preempt_request <- replicateM(mkFIFOF);
 
     let sid_zero = InstructionIdx { id: 0, compute_type: ComputeType_IO };
     let sid_one = InstructionIdx { id: 1, compute_type: ComputeType_IO };
@@ -65,8 +107,12 @@ module mkPreemptionTableTest();
     ChannelMessage cmsg = ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 4, 0), id: GlobalPortID {sid: sid_zero, pid: 0}, ctr: 0};
     ChannelMessage cmsg2 = ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 5, 0), id: GlobalPortID {sid: sid_one, pid: 0}, ctr: 0};
 
-    PreemptionTable_IFC#(5, 2, 2) pt <- mkPreemptionTable(
-        map(toGet, into_preempt), map(toPut, from_preempt), map(toGet, preempt_request)
+    function UInt#(TLog#(PREEMPTION_TABLE_TEST_SIZE)) idToStorageLocation(GlobalPortID x); 
+        return truncate(x.sid.id * fromInteger(valueOf(PREEMPTION_TABLE_TEST_NUM_PORTS)) + extend(x.pid));
+    endfunction
+
+    PreemptionTable_IFC#(PREEMPTION_TABLE_TEST_SIZE, PREEMPTION_TABLE_TEST_DEPTH, PREEMPTION_TABLE_TEST_NUM_PORTS) pt <- mkPreemptionTable(
+        into_preempt, map(fifofToFifo, from_preempt), preempt_request, idToStorageLocation
     );
 
     mkAutoFSM (
@@ -83,6 +129,7 @@ module mkPreemptionTableTest();
                         end 
                     endaction 
                     from_preempt[0].deq();
+                    $display("Received it back");
                 endseq 
                 seq 
                     preempt_request[1].enq(sid1pid0);
@@ -95,6 +142,7 @@ module mkPreemptionTableTest();
                         end 
                     endaction 
                     from_preempt[1].deq();
+                    $display("Received it back");
                 endseq 
             endpar 
             $display("SUCCESS");
