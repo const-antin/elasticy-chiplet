@@ -1257,10 +1257,7 @@ mod test {
     use prost::Message;
 
     use crate::hwsim::passes::{
-        broadcast_to_tree::BroadcastToTreePass, contract_experts::ContractExperts,
-        downtiler::Downtiler, packed_codegen::ConvertPackedToDynamicBluespecPass,
-        partition_to_tree::PartitionToTreePass, push_transpose::PushTranspose,
-        reassemble_to_tree::ReassembleToTreePass,
+        broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, packed_codegen::ConvertPackedToDynamicBluespecPass, partition_to_tree::PartitionToTreePass, push_transpose::PushTranspose, reassemble_to_tree::ReassembleToTreePass
     };
 
     use super::*;
@@ -1317,6 +1314,13 @@ mod test {
     fn parse_and_compile_qwen_attention_dynamic_par() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_qwen_attention_dynamic_par --exact --show-output
         let file_name = "hwsim_qwen_attention_3897_3960_timing_dyn.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_simple_gemm() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_simple_gemm --exact --show-output
+        let file_name = "examples/simple_gemm_hwsim_timing_1030.pb";
         parse_and_compile(file_name);
     }
 
@@ -1388,7 +1392,7 @@ mod test {
         // This pass will break if you have mixed matmulT and matmul
         // This transposes every single matmuls
         // For attention test cases, don't run this pass as all the matmuls are already transposed.
-        // let mut nodes = PushTranspose::push_transpose(nodes);
+        nodes = PushTranspose::push_transpose(nodes);
         // println!("✓ Successfully pushed the transposition up the graph");
         // if write_dot_graph {
         //     use crate::hwsim::dot::graph_dot::DotGenerator;
