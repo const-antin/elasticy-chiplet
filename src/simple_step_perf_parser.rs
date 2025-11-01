@@ -1678,7 +1678,7 @@ mod test {
 
         // Only run when the packing changes
         let tpl = GenerateTemplatesPass::new("");
-        tpl.run(&packed_groups);
+        tpl.run_if_changed_from_groups(&packed_groups);
 
         let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
             hardware_tile_size,

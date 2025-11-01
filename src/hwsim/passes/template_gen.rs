@@ -3,6 +3,7 @@
 // Emits:   ./<name>/templates/Reconfigurable_<T>.bsv   (one per template)
 //          ./<name>/templates/Reconfigurable_Any.bsv
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::collections::HashSet;
 
@@ -300,5 +301,54 @@ impl GenerateTemplatesPass {
         let any_src = emit_any_union(&to_import);
         std::fs::write(self.out_dir.join("Reconfigurable_Any.bsv"), any_src).unwrap();
         to_import
+    }
+
+    fn current_template_idents(&self) -> HashSet<String> {
+        let mut set = HashSet::new();
+        if let Ok(entries) = fs::read_dir(&self.out_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                    // Match Reconfigurable_<IDENT>.bsv and extract <IDENT>
+                    if let Some(stem) = fname.strip_prefix("Reconfigurable_").and_then(|s| s.strip_suffix(".bsv")) {
+                        if stem != "Any" { set.insert(stem.to_string()); }
+                    }
+                }
+            }
+        }
+        set
+    }
+
+    /// Compute desired template idents from packed groups (group names already match template names)
+    fn desired_template_idents_from_groups(
+        &self,
+        groups: &[(String, Vec<usize>, Vec<NodeType>)]
+    ) -> HashSet<String> {
+        groups.iter()
+            .map(|(name, _, _)| name.replace('-', "_"))
+            .collect()
+    }
+
+    /// Conditionally regenerate templates only if the set of templates differs.
+    /// Returns true if (re)generated, false if skipped.
+    pub fn run_if_changed_from_groups(
+        &self,
+        groups: &[(String, Vec<usize>, Vec<NodeType>)]
+    ) -> bool {
+        let want = self.desired_template_idents_from_groups(groups);
+        let have = self.current_template_idents();
+
+        if want == have && !have.is_empty() {
+            println!("--------------------------------------------------\n✅ Templates unchanged; reusing existing files in {}/\n--------------------------------------------------", self.out_dir.display());
+            return false;
+        }
+
+        println!("🔁 TEMPLATE SET CHANGED:");
+        println!("   Previous: {:?}", have);
+        println!("   New     : {:?}", want);
+        // Re-emit exactly the templates referenced by `groups`
+        self.run(groups);
+        println!("✅ Rebuilt templates and Reconfigurable_Any.bsv in {}/", self.out_dir.display());
+        true
     }
 }
