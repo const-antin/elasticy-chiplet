@@ -20,6 +20,7 @@ pub mod push_transpose;
 pub mod reassemble_to_tree;
 pub mod rewrite_flatmap;
 pub mod throughput_ilses;
+pub mod template_gen;
 
 use std::collections::HashMap;
 

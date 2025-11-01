@@ -1257,7 +1257,7 @@ mod test {
     use prost::Message;
 
     use crate::hwsim::passes::{
-        broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, packed_codegen::ConvertPackedToDynamicBluespecPass, partition_to_tree::PartitionToTreePass, push_transpose::PushTranspose, reassemble_to_tree::ReassembleToTreePass
+        broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, packed_codegen::ConvertPackedToDynamicBluespecPass, partition_to_tree::PartitionToTreePass, push_transpose::PushTranspose, reassemble_to_tree::ReassembleToTreePass, template_gen::GenerateTemplatesPass
     };
 
     use super::*;
@@ -1675,6 +1675,10 @@ mod test {
             Ok(_) => println!("✓ Successfully wrote {}_packing.txt", file_name),
             Err(e) => eprintln!("✗ Failed to write {}_packing.txt: {}", file_name, e),
         }
+
+        // Only run when the packing changes
+        let tpl = GenerateTemplatesPass::new("");
+        tpl.run(&packed_groups);
 
         let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
             hardware_tile_size,
