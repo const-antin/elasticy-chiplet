@@ -45,7 +45,8 @@ impl NodeTypeVisitor {
             | Operation::Cos(_)
             | Operation::Tanh(_)
             | Operation::Modulo(..)
-            | Operation::Silu(_) => NodeType::ElementWise,
+            | Operation::Silu(_)
+            | Operation::IsEqual(_, _) => NodeType::ElementWise,
 
             Operation::Matmul(..) | Operation::MatmulT(..) => NodeType::Matmul,
 
@@ -70,7 +71,19 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::IO)
     }
 
+    fn visit_address_reader_ref(&mut self, _node: &nodes::AddressReaderRef) -> Box<dyn Any> {
+        Box::new(NodeType::IO)
+    }
+
     fn visit_address_writer(&mut self, _node: &nodes::AddressWriter) -> Box<dyn Any> {
+        Box::new(NodeType::IO)
+    }
+
+    fn visit_random_address_reader(&mut self, _node: &nodes::RandomAddressReader) -> Box<dyn Any> {
+        Box::new(NodeType::IO)
+    }
+
+    fn visit_random_address_writer(&mut self, _node: &nodes::RandomAddressWriter) -> Box<dyn Any> {
         Box::new(NodeType::IO)
     }
 
@@ -104,7 +117,15 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
+    fn visit_expand_ref(&mut self, _node: &nodes::ExpandRef) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
     fn visit_flatmap(&mut self, _node: &nodes::FlatMap) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_flatmap_counter(&mut self, _node: &nodes::FlatmapCounter) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
 
@@ -186,6 +207,10 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_select_gen(&mut self, _node: &nodes::SelectGen) -> Box<dyn Any> {
+        Box::new(NodeType::IO)
+    }
+
+    fn visit_meta_data_gen(&mut self, _node: &nodes::MetaDataGen) -> Box<dyn Any> {
         Box::new(NodeType::IO)
     }
 
