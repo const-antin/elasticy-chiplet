@@ -601,10 +601,15 @@ module mkReconfigurableComputeUnitTest (Empty);
         0
     );
 
+    function UInt#(3) idToStorageLocation(GlobalPortID x);
+        return truncate(x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
+    endfunction
+
     PreemptionTable_IFC#(8, 5, NUM_PORTS) preemption_table <- mkPreemptionTable(
-        map(toGet, into_preempt),
-        map(toPut, from_preempt),
-        map(toGet, preemptrequest)
+        into_preempt,
+        map(fifofToFifo, from_preempt),
+        preemptrequest,
+        idToStorageLocation
     );
 
     ReconfigurableComputeUnitSnapshot cfg_a = tuple2(

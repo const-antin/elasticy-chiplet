@@ -215,7 +215,15 @@ endmodule
 module mkCPMUGrid(Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)));
   Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus = newVector;
 
-  let _ = c_grid_create(fromInteger(valueOf(NUM_PMUS_X)), fromInteger(valueOf(NUM_PMUS_Y)));
+  // Ensure C grid is created as a runtime side-effect (not optimized away)
+  Reg#(Bool) rg_inited <- mkReg(False);
+  Reg#(int)  rg_dummy  <- mkReg(0);
+
+  (* no_implicit_conditions *)
+  rule init_grid (!rg_inited);
+    rg_dummy  <= c_grid_create(fromInteger(valueOf(NUM_PMUS_X)), fromInteger(valueOf(NUM_PMUS_Y)));
+    rg_inited <= True;
+  endrule
 
   // 2D vector of cells - created during elaboration when C grid exists
   for (Integer y = 0; y < valueOf(NUM_PMUS_Y); y = y + 1) begin
@@ -227,7 +235,7 @@ module mkCPMUGrid(Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)));
 
   // one global tick per cycle (compute then commit)
   (* fire_when_enabled, no_implicit_conditions *)
-  rule tick_grid;
+  rule tick_grid (rg_inited);
     c_grid_tick_compute();
     c_grid_tick_commit();
     c_grid_tick();

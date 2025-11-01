@@ -23,12 +23,15 @@ import ReconfigurableIOGroup::*;
 import ReconfigurableMatmulGroup::*;
 import ReconfigurableMemoryGroup::*;
 import ReconfigurableMetaGroup::*;
+import CPMUGrid::*;
+import PMU::*;
 
 typedef 10 NUM_ENTRIES_SCALAR_PCU;
 typedef 10 NUM_ENTRIES_MMU;
 typedef 10 NUM_ENTRIES_PMU;
 typedef 10 NUM_ENTRIES_IO;
 typedef 10 NUM_ENTRIES_META;
+typedef TAdd#(TAdd#(NUM_ENTRIES_SCALAR_PCU, NUM_ENTRIES_MMU), TAdd#(NUM_ENTRIES_PMU, NUM_ENTRIES_IO)) NUM_ENTRIES_TOTAL;
 
 typedef TMul#(NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y) NUM_SCALAR_PCUS;
 typedef TMul#(NUM_SCALAR_PCUS, NUM_PORTS) NUM_SCALAR_PCUS_PORTS;
@@ -52,15 +55,21 @@ typedef TMul#(NUM_X_RESOURCES, NUM_Y_RESOURCES) NUM_RESOURCES;
 typedef TAdd#(NUM_SCALAR_PCUS_PORTS, TAdd#(NUM_IO_PORTS, TAdd#(NUM_MMUS_PORTS, TAdd#(NUM_PMUS_PORTS, NUM_META_PORTS)))) TOTAL_PORTS;
 typedef TMax#(TMax#(NUM_SCALAR_PCUS_PORTS, NUM_IO_PORTS), TMax#(NUM_MMUS_PORTS, TMax#(NUM_PMUS_PORTS, NUM_META_PORTS))) TOTAL_PORTS_MAX;
 
+// Interconnect offsets
 typedef 0 IO_UNIT_X_OFFSET;
 typedef 1 SCALAR_PCU_UNIT_X_OFFSET;
 typedef 2 MMU_UNIT_X_OFFSET;
 typedef 3 PMU_UNIT_X_OFFSET;
 typedef 4 META_UNIT_X_OFFSET;
-
 typedef 5 NUM_COMPUTE_TYPES;
-
 typedef 4 INTERCONNECT_BUFFER_DEPTH;
+
+// Preemption table offsets
+typedef 0 IO_UNIT_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(TMul#(NUM_ENTRIES_IO, NUM_PORTS), IO_UNIT_PREEMPTION_TABLE_OFFSET) SCALAR_PCU_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(TMul#(NUM_ENTRIES_SCALAR_PCU, NUM_PORTS), SCALAR_PCU_PREEMPTION_TABLE_OFFSET) MMU_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(TMul#(NUM_ENTRIES_MMU, NUM_PORTS), MMU_PREEMPTION_TABLE_OFFSET) PMU_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(TMul#(NUM_ENTRIES_PMU, NUM_PORTS), PMU_PREEMPTION_TABLE_OFFSET) META_PREEMPTION_TABLE_OFFSET;
 
 // Map from (compute type, cx, cy) to global (x, y)
 function Tuple2#(XLoc, YLoc) compute_type_to_coord(ComputeType t, XLoc x, YLoc y);
@@ -74,20 +83,30 @@ function Tuple2#(XLoc, YLoc) compute_type_to_coord(ComputeType t, XLoc x, YLoc y
 endfunction 
 
 module mkReconfigurableFabric (Empty);
-    
     // Wiring for the preemption table.
     Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) topreempt <- replicateM(mkPipelineFIFOF);
     Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) frompreempt <- replicateM(mkPipelineFIFOF);
     Vector#(TOTAL_PORTS, FIFOF#(GlobalPortID)) preempt_request <- replicateM(mkFIFOF);
 
+    function UInt#(TLog#(NUM_ENTRIES_TOTAL)) idToStorageLocation(GlobalPortID x);
+        case (x.sid.compute_type) matches
+            ComputeType_IO: return truncate(fromInteger(valueOf(IO_UNIT_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
+            ComputeType_CU: return truncate(fromInteger(valueOf(IO_UNIT_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
+            ComputeType_MMU: return truncate(fromInteger(valueOf(MMU_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
+            ComputeType_MU: return truncate(fromInteger(valueOf(META_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
+            ComputeType_PMU: return truncate(fromInteger(valueOf(PMU_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
+        endcase 
+    endfunction
+
     PreemptionTable_IFC#(
-        TMul#(TAdd#(TAdd#(NUM_ENTRIES_SCALAR_PCU, NUM_ENTRIES_MMU), TAdd#(NUM_ENTRIES_PMU, NUM_ENTRIES_IO)), NUM_PORTS), 
+        NUM_ENTRIES_TOTAL, 
         5,
             TOTAL_PORTS
         ) p_table <- mkPreemptionTable(
-            map(toGet, topreempt),
-            map(toPut, frompreempt),
-            map(toGet, preempt_request)
+            topreempt,
+            map(fifofToFifo, frompreempt),
+            preempt_request,
+            idToStorageLocation
     );
 
     // Wiring for the interconnect
@@ -181,6 +200,7 @@ module mkReconfigurableFabric (Empty);
         end
     end
 
+    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
     Vector#(NUM_PMUS, Reg#(NodeState)) active_pmu <- replicateM(mkRegU);
     Vector#(NUM_PMUS, ReconfigurableMemoryGroup) pmu_units = newVector;
     Integer pmu_index_base = mmu_index_base + valueOf(NUM_MMUS_PORTS);
@@ -245,7 +265,8 @@ module mkReconfigurableFabric (Empty);
         map(getReconfigureScalar, scalar_units),
         lookup_request_arbiter.out,
         lookup_response, 
-        invalidate_target
+        invalidate_target,
+        ComputeType_CU
     );
 
     Scheduler#(TMul#(NUM_MMUS_X, NUM_MMUS_Y), NUM_ENTRIES_MMU, ReconfigurableMatmulGroupConfig, ReconfigurableMatmulGroupState) mmu_scheduler <- mkScheduler(
@@ -254,7 +275,8 @@ module mkReconfigurableFabric (Empty);
         map(getReconfigureMMU, mmu_units),
         lookup_request_arbiter.out,
         lookup_response,
-        invalidate_target
+        invalidate_target,
+        ComputeType_MMU
     );
 
     Scheduler#(TMul#(NUM_PMUS_X, NUM_PMUS_Y), NUM_ENTRIES_PMU, ReconfigurableMemoryGroupConfig, ReconfigurableMemoryGroupState) pmu_scheduler <- mkScheduler(
@@ -263,7 +285,8 @@ module mkReconfigurableFabric (Empty);
         map(getReconfigurePMU, pmu_units),
         lookup_request_arbiter.out,
         lookup_response,
-        invalidate_target
+        invalidate_target,
+        ComputeType_PMU
     );
 
     Scheduler#(TMul#(NUM_IO_X, NUM_IO_Y), NUM_ENTRIES_IO, ReconfigurableIOGroupConfig, ReconfigurableIOGroupState) io_scheduler <- mkScheduler(
@@ -272,7 +295,8 @@ module mkReconfigurableFabric (Empty);
         map(getReconfigureIO, io_units),
         lookup_request_arbiter.out,
         lookup_response,
-        invalidate_target
+        invalidate_target,
+        ComputeType_IO
     );
 
     Scheduler#(TMul#(NUM_META_X, NUM_META_Y), NUM_ENTRIES_META, ReconfigurableMetaGroupConfig, ReconfigurableMetaGroupState) meta_scheduler <- mkScheduler(
@@ -281,7 +305,8 @@ module mkReconfigurableFabric (Empty);
         map(getReconfigureMeta, meta_units),
         lookup_request_arbiter.out,
         lookup_response,
-        invalidate_target
+        invalidate_target,
+        ComputeType_MU
     );
 
     // Instruction Loading

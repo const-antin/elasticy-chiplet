@@ -30,7 +30,8 @@ module mkScheduler#(
     
     FIFOF#(StreamID) request_from_ic, // Interconnect enqueues lookup requests here
     Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
-    Reg#(Maybe#(StreamID)) invalidate_target // This is where to route the packages to. This one has to be combinational on the other side!
+    Reg#(Maybe#(StreamID)) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
+    ComputeType my_compute_type
 ) (Scheduler#(num_resources, num_slots, config_type, state_type)) provisos 
     (Add#(a__, TLog#(num_slots), 16), 
     Add#(b__, TLog#(num_resources), 32), 
@@ -112,16 +113,16 @@ module mkScheduler#(
     endrule
 
     rule handle_inputs if (started);
-        if (unblock_token_in.notEmpty &&& ready.notFull) begin 
-            $display("Got unblock token from interconnect: ", fshow(unblock_token_in.first));
+        if (unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.compute_type == my_compute_type) begin 
+            $display("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type));
             $display("Moving node into ready");
             let x = unblock_token_in.first;
             unblock_token_in.deq;
             ready.push(tuple2(x, False));
             $display("Node %d is now ready", x.id);
         end 
-        else if (request_from_ic.notEmpty) begin 
-            $display("Got new address request from interconnect: ", fshow(request_from_ic.first));
+        else if (request_from_ic.notEmpty &&& request_from_ic.first.compute_type == my_compute_type) begin 
+            $display("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type));
             let sid = request_from_ic.first;
             if (!blocked.sub(truncate(sid.id)) &&& ready.notFull) begin 
                 $display("We moved the node %s into ready because there is a request and its not blocked", fshow(sid.id));
@@ -251,7 +252,7 @@ module mkSchedulerTest (Empty);
     function m_configure(x, y) = x.configure(y);
 
     Scheduler#(TEST_NUM_PCUS, NUM_ENTRIES, ReconfigurableScalarGroupConfig, ReconfigurableScalarGroupState) scheduler <- mkScheduler(
-        unblock_token_in, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic, invalidate_target
+        unblock_token_in, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic, invalidate_target, ComputeType_CU
     );
     
     mkAutoFSM(

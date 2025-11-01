@@ -4,6 +4,7 @@ import StmtFSM::*;
 
 interface FIFONto1_IFC#(numeric type n, type t);
     interface FIFOF#(t) out;
+    interface FIFOF#(Tuple2#(UInt#(TLog#(n)), t)) outWithIndex;
 endinterface
 
 // n to 1 FIFOF arbiter with priority to the first one that is not empty
@@ -39,6 +40,34 @@ module mkFIFONto1#(Vector#(n, FIFOF#(t)) in) (FIFONto1_IFC#(n, t));
         method Bool notFull();
             return False;
         endmethod 
+    endinterface 
+
+    interface FIFOF outWithIndex;
+        method Bool notEmpty();
+            return notEmpty;
+        endmethod 
+
+        method Tuple2#(UInt#(TLog#(n)), t) first() if (notEmpty);
+            return tuple2(notEmptyIdx.Valid, in[notEmptyIdx.Valid].first);
+        endmethod 
+
+        method Action deq() if (notEmpty);
+            in[notEmptyIdx.Valid].deq;
+        endmethod 
+
+        method Action clear();
+            $display("FIFONto1: clear not implemented");
+            $finish(-1);
+        endmethod 
+
+        method Action enq(Tuple2#(UInt#(TLog#(n)), t) item);
+            $display("FIFONto1: enq not implemented");
+            $finish(-1);
+        endmethod 
+
+        method Bool notFull();
+            return False;
+        endmethod  
     endinterface 
 endmodule
 

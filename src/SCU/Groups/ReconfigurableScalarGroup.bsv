@@ -194,8 +194,13 @@ module mkEmpty (Empty);
 
     Reg#(UInt#(32)) i <- mkReg(0);
 
-    PreemptionTable_IFC#(8, 4, 4) pt <- mkPreemptionTable(
-        map(toGet, topreempt_fifo), map(toPut, frompreempt_fifo), map(toGet, preempt_fifo)
+
+    function UInt#(4) idToStorageLocation(GlobalPortID x);
+        return truncate(x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
+    endfunction
+
+    PreemptionTable_IFC#(10, NUM_PORTS, NUM_PORTS) pt <- mkPreemptionTable(
+        topreempt_fifo, map(fifofToFifo, frompreempt_fifo), preempt_fifo, idToStorageLocation
     );
 
     function make_input(Integer i);
