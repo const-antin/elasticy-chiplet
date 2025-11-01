@@ -181,6 +181,7 @@ endinterface
 module mkReconfigurableMemoryUnit#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
+    Bit#(4) id,
     Int#(32) x,
     Int#(32) y
 ) (ReconfigurableMemoryUnit_IFC);
