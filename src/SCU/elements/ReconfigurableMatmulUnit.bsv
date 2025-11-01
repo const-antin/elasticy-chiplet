@@ -15,6 +15,22 @@ import ReconfigurableScalarUnit::*;
 typedef 4 BINARYMAP_NUM_INPUTS;
 typedef 4 BINARYMAP_NUM_OUTPUTS;
     
+
+module mkMatmulALU(ALU);
+    Reg#(void) done <- mkRegU;
+
+    method ActionValue#(Tile) compute_unary(Tile x, Opcode opc);
+        Tile result = ?;
+        return result;
+    endmethod
+
+    method ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc);
+        Tile result = ?;
+        result = matmul_t_tile(x, y);
+        return result;
+    endmethod
+endmodule 
+
 interface ReconfigurableMatmulUnit;
     method ActionValue#(Maybe#(ReconfigurableMatmulUnitState)) configure(ReconfigurableMatmulUnitSnapshot new_config);
     method Bool active();
@@ -26,7 +42,7 @@ module mkReconfigurableMatmulUnit#(
     Bit#(4) id
 ) (ReconfigurableMatmulUnit);
 
-    ALU alu <- mkALU();
+    ALU alu <- mkMatmulALU();
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(SelectedCU) selected_cu <- mkReg(None_Selected);
     

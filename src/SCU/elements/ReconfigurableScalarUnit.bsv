@@ -37,13 +37,22 @@ module mkALU(ALU);
     Reg#(void) done <- mkRegU;
 
     method ActionValue#(Tile) compute_unary(Tile x, Opcode opc);
-        done <= ?;
-        return x;
+        Tile result = ?;
+        case (opc) matches 
+            NEGATE_BF16: result = negate_tile(x);
+        endcase 
+        return result;
     endmethod
 
     method ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc);
-        done <= ?;
-        return x;
+        Tile result = ?;
+        case (opc) matches 
+            ADD_BF16: result = add_tile(x, y);
+            SUB_BF16: result = sub_tile(x, y);
+            MUL_BF16: result = mul_tile(x, y);
+            DIV_BF16: result = div_tile(x, y);
+        endcase 
+        return result;
     endmethod
 endmodule 
 
@@ -67,7 +76,7 @@ module mkAccum#(
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
-    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(Opcode) opc <- mkReg(ADD_BF16);
     let allocated = selected_cu == Accum_Selected;
     
     Reg#(Maybe#(Tile)) acc <- mkReg(tagged Invalid);
@@ -167,7 +176,7 @@ module mkUnaryMap#(
     let allocated = selected_cu == UnaryMap_Selected;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
-    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(Opcode) opc <- mkReg(ADD_BF16);
     
     Wire#(Bool) activityWire <- mkDWire(False);
  
@@ -245,7 +254,7 @@ module mkUnaryMapBypassTest (Empty);
 
     ReconfigurableComputeUnitConfig cfg = tagged Tag_UnaryMap 
         UnaryMapConfig {
-            opc: NEGATE_FP32, 
+            opc: NEGATE_BF16, 
             input_idx: 0,
             output_idx: 0
         };
@@ -288,7 +297,7 @@ module mkBinaryMap#(
     let allocated = selected_cu == BinaryMap_Selected;
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
-    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(Opcode) opc <- mkReg(ADD_BF16);
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -393,7 +402,7 @@ module mkAccumBigTile#(
     let allocated = selected_cu == AccumBigTile_Selected;
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) output_idx <- mkReg(replicate(0));
-    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(Opcode) opc <- mkReg(ADD_BF16);
 
     let input_fifo = input_fifos[input_idx[0]];
     let partial_input_fifo = input_fifos[input_idx[1]];
@@ -615,7 +624,7 @@ module mkReconfigurableComputeUnitTest (Empty);
     ReconfigurableComputeUnitSnapshot cfg_a = tuple2(
         tagged Valid tagged Tag_BinaryMap 
                 BinaryMapConfig {
-                    opc: ADD_FP32,
+                    opc: ADD_BF16,
                     input_idx: cons(0, cons(1, nil)),
                     output_idx: 0
                 }
@@ -625,7 +634,7 @@ module mkReconfigurableComputeUnitTest (Empty);
     ReconfigurableComputeUnitSnapshot cfg_b = tuple2(
         tagged Valid tagged Tag_UnaryMap 
             UnaryMapConfig {
-                opc: NEGATE_FP32, 
+                opc: NEGATE_BF16, 
                 input_idx: 0,
                 output_idx: 0
             }
@@ -698,7 +707,7 @@ module mkAccumTest (Empty);
             action 
             let state <- accum.allocate(tuple2(
                 tagged Valid tagged Tag_Accum AccumulateConfig {
-                    opc: ADD_FP32,
+                    opc: ADD_BF16,
                     rank: 0,
                     input_idx: 0,
                     output_idx: 0
