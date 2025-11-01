@@ -33,7 +33,6 @@ module mkMemoryUnit#(
 
     // avoid shadowing
     Reg#(UInt#(32))  rg_rank            <- mkReg(1);
-    Reg#(Bool)       rg_allocated       <- mkReg(False);
     Reg#(Int#(32))   rg_data_in_idx     <- mkReg(0);
     Reg#(Int#(32))   rg_token_in_idx    <- mkReg(1);
     Reg#(Int#(32))   rg_token_out_idx   <- mkReg(0);
@@ -45,7 +44,7 @@ module mkMemoryUnit#(
 
     // ================== INPUT -> C grid ==================
     // Send DATA (PUT port 0) from inputs[rg_data_in_idx]
-    rule send_data_in (rg_allocated && (c_grid_can_put(x, y, 0)));
+    rule send_data_in (c_grid_can_put(x, y, 0));
         ChannelMessage m = ?;
         case (rg_data_in_idx)
                 0: begin
@@ -80,7 +79,7 @@ module mkMemoryUnit#(
     endrule
 
     // Send TOKEN (PUT port 1) from inputs[rg_token_in_idx]
-    rule send_token_in (rg_allocated && (c_grid_can_put(x, y, 1)));
+    rule send_token_in (c_grid_can_put(x, y, 1));
         ChannelMessage m = ?;
         case (rg_token_in_idx)
         0: begin
@@ -116,7 +115,7 @@ module mkMemoryUnit#(
 
     // ================== C grid -> OUTPUT ==================
     // Drain TOKEN_OUT (GET port 0) into outputs[rg_token_out_idx]
-    rule recv_token_out (rg_allocated && (c_grid_can_get(x, y, 0)));
+    rule recv_token_out (c_grid_can_get(x, y, 0));
         let w = truncate(c_grid_get_bits(x, y, 0));
         let m = c2ch(w);                 // must be Msg_Token or Msg_End per C side
         case (rg_token_out_idx)
@@ -128,7 +127,7 @@ module mkMemoryUnit#(
     endrule
 
     // Drain DATA_OUT (GET port 1) into outputs[rg_data_out_idx]
-    rule recv_data_out (rg_allocated && (c_grid_can_get(x, y, 1)));
+    rule recv_data_out (c_grid_can_get(x, y, 1));
         let w = truncate(c_grid_get_bits(x, y, 1));
         let m = c2ch(w);                 // must be Msg_Data or Msg_End per C side
         case (rg_data_out_idx)
@@ -153,14 +152,12 @@ module mkMemoryUnit#(
                     rg_token_in_idx <= buff.token_input_idx;
                     rg_token_out_idx<= buff.token_output_idx;
                     rg_data_out_idx <= buff.data_output_idx;
-                    rg_allocated    <= True;
                     state            = tagged Valid ReconfigurableMemoryUnitState{};
                     rg_prev_location  <= buff.prevLocation;
                 end
             endcase
         end
         else begin
-            rg_allocated <= False;
             state           = tagged Invalid;
         end
 
