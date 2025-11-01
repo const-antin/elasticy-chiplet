@@ -70,8 +70,8 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> (St
             SK::CU => "mkReconfigurableComputeUnit",
             SK::MU => "mkReconfigurableMetaUnit",
             SK::IO => "mkReconfigurableIOUnit",
-            SK::MMU => "mkReconfigurableMMUUnit",
-            SK::PMU => "mkReconfigurablePMUUnit",
+            SK::MMU => "mkReconfigurableMatmulUnit",
+            SK::PMU => "mkReconfigurableMemoryUnit",
         };
         let id = s;
         let cu_input = if s == 0 {
@@ -372,13 +372,13 @@ pub fn collect_io_cfg_for_group(
         }
         if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
             let oo = *ch_k.get(&sg.get_outputs()[0]).unwrap() as i32;
-            let (_sid,tp) = pick_target(n);
+            let (_sid,_tp) = pick_target(n);
             m.insert(id, IOCfg::SG{ output_idx: oo, tensor_shape: to_usize_vec(&sg.tensor_shape_tiled.clone().unwrap()).unwrap(), file_path_id: sg.file_path_id as i32});
             continue; 
         }
         if let Some(md) = n.as_any().downcast_ref::<nodes::MetaDataGen>() {
             let oo = *ch_k.get(&md.get_outputs()[0]).unwrap() as i32;
-            let (_sid,tp) = pick_target(n);
+            let (_sid,_tp) = pick_target(n);
             m.insert(id, IOCfg::MetaDataGen{ output_idx: oo, tensor_shape: to_usize_vec(&md.tensor_shape_tiled.clone().unwrap()).unwrap(), file_path_id: md.file_path_id as i32 });
             continue;
         }
@@ -952,7 +952,7 @@ impl ConvertPackedToDynamicBluespecPass {
             MMUCfg::Matmul { lhs_idx, rhs_idx, out_idx } => {
                 let ins = Self::bsv_list(&[Self::bsv_i32(*lhs_idx), Self::bsv_i32(*rhs_idx)]);
                 format!(
-                    "tagged Valid (tagged Tag_Matmul BinaryMapConfig {{ \
+                    "tagged Valid (BinaryMapConfig {{ \
                     input_idx: vecFromListPad({}, 0), output_idx: {} }})",
                     ins, Self::bsv_i32(*out_idx)
                 )
@@ -967,8 +967,8 @@ impl ConvertPackedToDynamicBluespecPass {
         let (mut cu_counter, mut mu_counter, mut io_counter, mut pmu_counter, mut mmu_counter) = (1,1,1,1,1);
         for nt in node_types { let (name, cfg, st) = match nt { 
             NodeType::ElementWise => { let n=format!("cu{}", cu_counter); cu_counter+=1; (n, "Maybe#(ReconfigurableComputeUnitConfig)", "Maybe#(ReconfigurableComputeUnitState)") } 
-            NodeType::PMU => { let n=format!("pmu{}", pmu_counter); pmu_counter+=1; (n, "Maybe#(ReconfigurablePMUConfig)", "Maybe#(ReconfigurablePMUState)") } 
-            NodeType::Matmul => { let n=format!("mmu{}", mmu_counter); mmu_counter+=1; (n, "Maybe#(ReconfigurableMMUConfig)", "Maybe#(ReconfigurableMMUState)") } 
+            NodeType::PMU => { let n=format!("pmu{}", pmu_counter); pmu_counter+=1; (n, "Maybe#(ReconfigurableMemoryUnitConfig)", "Maybe#(ReconfigurableMemoryUnitState)") } 
+            NodeType::Matmul => { let n=format!("mmu{}", mmu_counter); mmu_counter+=1; (n, "Maybe#(ReconfigurableMatmulUnitConfig)", "Maybe#(ReconfigurableMatmulUnitState)") } 
             NodeType::Meta => { let n=format!("mu{}", mu_counter); mu_counter+=1; (n, "Maybe#(ReconfigurableMetaUnitConfig)", "Maybe#(ReconfigurableMetaUnitState)") } 
             NodeType::IO => { let n=format!("io{}", io_counter); io_counter+=1; (n, "Maybe#(ReconfigurableIOUnitConfig)", "Maybe#(ReconfigurableIOUnitState)") }
         }; 
@@ -994,8 +994,8 @@ impl ConvertPackedToDynamicBluespecPass {
         format!(
             "package Reconfigurable_{T};\n\n\
             import Types::*;\nimport ActivityTypes::*;\nimport Parameters::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\n\
-            import ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurablePMUUnit::*;\n\
-            import InputAdapter::*;\nimport ReconfigurationFIFO::*;\nimport OutputUnit::*;\nimport FIFO::*; import FIFOF::*; import GetPut::*;\n\n\
+            import ReconfigurableMetaUnit::*;\nimport ReconfigurableScalarUnit::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableMatmulUnit::*;\nimport ReconfigurableMemoryUnit::*;\n\
+            import InputAdapter::*;\nimport ReconfigurationFIFO::*;\nimport Configs::*; import OutputUnit::*;\nimport FIFO::*; import FIFOF::*; import GetPut::*;\n\n\
             {typedefs}\n\
             {unit}\n\
             endpackage\n",
@@ -1046,7 +1046,7 @@ impl ConvertPackedToDynamicBluespecPass {
 
         // header
         let mut pkg = String::new();
-        pkg.push_str("package PackedConfigs;\nimport Reconfigurable_Any::*;\nimport SerDesInstruction::*;\nimport Types::*;\nimport Parameters::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport StmtFSM::*;\nimport ReconfigurablePMUUnit::*;\nimport ReconfigurableMMU::*;\nimport ReconfigurableMU::*;\nimport ReconfigurableCU::*;\nimport ReconfigurableIOUnit::*;\nimport ReconfigurableTileUnit::*;\n");
+        pkg.push_str("package PackedConfigs;\nimport Reconfigurable_Any::*;\nimport SerDesInstruction::*;\nimport Types::*;\nimport Parameters::*;\nimport Configs::*;\nimport Operation::*;\nimport Vector::*;\nimport List::*;\nimport StmtFSM::*;\nimport ReconfigurableMemoryUnit::*;\nimport ReconfigurableMatmulUnit::*;\nimport ReconfigurableMetaUnit::*;\nimport ReconfigurableScalarUnit::*;\nimport ReconfigurableIOUnit::*;\n");
 
         // let mut template_nts: HashMap<String, Vec<NodeType>> = HashMap::new();
         

@@ -1432,8 +1432,6 @@ mod test {
         let hardware_tile_size = 8;
         let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
-        // // Remove high fan-out broadcasts
-        // let nodes = BroadcastToTreePass::run(nodes);
 
         // // Print some node details
         // // for (i, node) in nodes.iter().enumerate().take(5) {
@@ -1688,6 +1686,6 @@ mod test {
         // let mut bluespec_pass = ConvertToDynamicBluespecPass::new(hardware_tile_size, file_name.replace(".pb", "").to_string() + "/");
         // bluespec_pass.convert_to_bluespec(&nodes);
 
-        // println!("✅ Parser test completed successfully!");
+        println!("✅ Parser test completed successfully!");
     }
 }
