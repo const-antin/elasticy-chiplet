@@ -8,7 +8,7 @@
 #define FRPS 2 // frames per set
 #define MAX_ENTRIES (SETS*FRPS)
 #define NUM_PMUS 4
-#define TILE_SIZE 4
+#define TILE_SIZE 16
 #define BFS_DEPTH 1
 #define ST_VAL(stop) ((stop).st)
 
@@ -30,7 +30,7 @@ typedef enum {
 } MsgTag;
 
 typedef struct { int8_t st; /* stop token bits */ } StopToken;
-typedef struct { /* opaque tile */ uint32_t word[TILE_SIZE * TILE_SIZE]; } Tile;
+typedef struct { /* opaque tile */ uint16_t word[TILE_SIZE * TILE_SIZE]; } Tile;
 
 typedef struct { StorageAddr loc; bool deallocate; } RequestStorageAddr;
 typedef struct { Tile t; StopToken st; } TaggedTile;

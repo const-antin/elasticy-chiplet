@@ -12,6 +12,11 @@ typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Selector;
 
+// THIS MUST BE CHANGED IN SYNC WITH CPMUGrid.bsv AND grid.c AND types.h
+typedef 4096 TILE_SIZE_PMU;  
+typedef Bit#(4192) CMsgBits; // TILE_SIZE_PMU + 32 + 32 + 8 + 8 + 16 
+typedef 4192 CmsgBitsWidth;
+
 typedef Vector#(TILE_SIZE, Vector#(TILE_SIZE, FloatingPoint#(8, 7))) BF16Tile;
 
 function Tile scalar_to_tile(Scalar s);

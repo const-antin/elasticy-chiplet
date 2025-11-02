@@ -19,13 +19,13 @@ typedef 4 BINARYMAP_NUM_OUTPUTS;
 module mkMatmulALU(ALU);
     Reg#(void) done <- mkRegU;
 
-    method ActionValue#(Tile) compute_unary(Tile x, Opcode opc);
-        Tile result = ?;
+    method Tile compute_unary(Tile x, Opcode opc);
+        Tile result = 0;
         return result;
     endmethod
 
-    method ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc);
-        Tile result = ?;
+    method Tile compute_binary(Tile x, Tile y, Opcode opc);
+        Tile result = 0;
         result = matmul_t_tile(x, y);
         return result;
     endmethod

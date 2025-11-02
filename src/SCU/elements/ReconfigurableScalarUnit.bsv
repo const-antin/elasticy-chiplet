@@ -29,23 +29,23 @@ typedef enum {
 } SelectedCU deriving (Bits, Eq, FShow);
 
 interface ALU;
-    method ActionValue#(Tile) compute_unary(Tile x, Opcode opc);
-    method ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc);
+    method Tile compute_unary(Tile x, Opcode opc);
+    method Tile compute_binary(Tile x, Tile y, Opcode opc);
 endinterface
 
 module mkALU(ALU);
     Reg#(void) done <- mkRegU;
 
-    method ActionValue#(Tile) compute_unary(Tile x, Opcode opc);
-        Tile result = ?;
+    method Tile compute_unary(Tile x, Opcode opc);
+        Tile result = 0;
         case (opc) matches 
             NEGATE_BF16: result = negate_tile(x);
         endcase 
         return result;
     endmethod
 
-    method ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc);
-        Tile result = ?;
+    method Tile compute_binary(Tile x, Tile y, Opcode opc);
+        Tile result = 0;
         case (opc) matches 
             ADD_BF16: result = add_tile(x, y);
             SUB_BF16: result = sub_tile(x, y);
@@ -63,7 +63,7 @@ endinterface
 
 module mkAccum#(
     // Interface to ALU
-    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
+    function Tile compute_binary(Tile x, Tile y, Opcode opc),
 
     // General IO
     Vector#(ACCUM_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos,  
@@ -107,7 +107,7 @@ module mkAccum#(
         end else if (in.notEmpty &&& in.first.body matches tagged Tag_Data .current &&& acc matches tagged Valid .tile) begin 
             let data = tpl_1(current);
             let tile2 = data.Tag_Tile;
-            Tile out_tile <- compute_binary(tile, tile2, opc);
+            Tile out_tile = compute_binary(tile, tile2, opc);
             let st = tpl_2(current);
 
             if (st >= rank &&& out.notFull) begin 
@@ -165,7 +165,7 @@ endinterface
 
 module mkUnaryMap#(
     // ALU Interface
-    function ActionValue#(Tile) compute_unary(Tile x, Opcode opc),
+    function Tile compute_unary(Tile x, Opcode opc),
     // General IO
     Vector#(UNARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(UNARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
@@ -191,7 +191,7 @@ module mkUnaryMap#(
             // $display("Computing in unarymap");
             let data = tpl_1(current);
             let tile = data.Tag_Tile;
-            let out <- compute_unary(tile, opc);
+            let out = compute_unary(tile, opc);
             // $display("UnaryMap: Output: ", fshow(out));
             output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current)), id: input_fifo.first.id});
             input_fifo.deq;
@@ -286,7 +286,7 @@ endinterface
 
 module mkBinaryMap#(
     // Interface to ALU
-    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
+    function Tile compute_binary(Tile x, Tile y, Opcode opc),
     // General IO
     Vector#(BINARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(BINARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
@@ -312,7 +312,7 @@ module mkBinaryMap#(
             let data2 = tpl_1(current_2);
             let tile1 = data1.Tag_Tile;
             let tile2 = data2.Tag_Tile;
-            let out <- compute_binary(tile1, tile2, opc);
+            let out = compute_binary(tile1, tile2, opc);
             output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current_1)), id: input_fifo1.first.id});
             input_fifo1.deq;
             input_fifo2.deq;
@@ -389,7 +389,7 @@ endinterface
 
 module mkAccumBigTile#(
     // Interface to ALU
-    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
+    function Tile compute_binary(Tile x, Tile y, Opcode opc),
 
     // General IO
     Vector#(ACCUM_BIG_TILE_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
@@ -441,7 +441,7 @@ module mkAccumBigTile#(
         else if (input_fifo.notEmpty &&& partial_input_fifo.notEmpty &&& partial_output_fifo.notFull &&& state == AccumBigTile_Accum) begin 
             let cur = input_fifo.first;
             let acc = partial_input_fifo.first;
-            let out <- compute_binary(tpl_1(cur.body.Tag_Data).Tag_Tile, tpl_1(acc.body.Tag_Data).Tag_Tile, opc);
+            let out = compute_binary(tpl_1(cur.body.Tag_Data).Tag_Tile, tpl_1(acc.body.Tag_Data).Tag_Tile, opc);
 
             input_fifo.deq;
             partial_input_fifo.deq;

@@ -181,7 +181,8 @@ time-build:
 # ================================================================
 # Verilog
 # ================================================================
-V_DIRS = -vdir verilog_RTL -bdir build_v -info-dir build_v
+V_BUILD_DIR ?= build_v
+V_DIRS = -vdir $(V_BUILD_DIR)/rtl -bdir $(V_BUILD_DIR) -info-dir $(V_BUILD_DIR)
 V_SIM_EXE = $(TOPMODULE)_v_sim
 
 .PHONY: v_all
