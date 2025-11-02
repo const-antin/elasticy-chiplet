@@ -25,6 +25,8 @@ import ReconfigurableMemoryGroup::*;
 import ReconfigurableMetaGroup::*;
 import CPMUGrid::*;
 import PMU::*;
+import CommitToFIFO::*;
+import CommitIfc::*;
 
 typedef 10 NUM_ENTRIES_SCALAR_PCU;
 typedef 10 NUM_ENTRIES_MMU;
@@ -162,11 +164,25 @@ module mkReconfigurableFabric (Empty);
         for (Integer j = 0; j < valueOf(NUM_SCALAR_PCUS_Y); j = j + 1) begin 
             Integer unit_idx = i * valueOf(NUM_SCALAR_PCUS_Y) + j;
             Integer port_base = pcu_index_base + unit_idx * valueOf(NUM_PORTS);
-            scalar_units[unit_idx] <- mkReconfigurableScalarGroup(
-                takeAt(port_base, input_adapters),
-                takeAt(port_base, outputs),
-                active_scalar[unit_idx]
-            );
+            scalar_units[unit_idx] <- mkReconfigurableScalarGroup;
+
+            Vector#(NUM_PORTS, InputAdapter_IFC) in_ifcs = takeAt(port_base, input_adapters);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
+            Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+
+            for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
+                mkConnection(toGet(in_ifcs[k].fifof), toPut(in_send[k].fifof));
+                mkConnection(in_send[k].send, scalar_units[unit_idx].recvs[k]);
+                mkConnection(scalar_units[unit_idx].sends[k], out_recv[k].recv);
+                mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
+                mkConnection(in_ifcs[k].configure, scalar_units[unit_idx].configure_inputs[k].configure_input);
+                mkConnection(scalar_units[unit_idx].counter_inputs[k].counter_input, in_ifcs[k].get_ctr);
+            end
+
+            rule update_activity_scalar;
+                active_scalar[unit_idx] <= scalar_units[unit_idx].get_activity;
+            endrule
         end 
     end 
 
@@ -177,11 +193,25 @@ module mkReconfigurableFabric (Empty);
         for (Integer j = 0; j < valueOf(NUM_IO_Y); j = j + 1) begin
             Integer unit_idx = i * valueOf(NUM_IO_Y) + j;
             Integer port_base = io_index_base + unit_idx * valueOf(NUM_PORTS);
-            io_units[unit_idx] <- mkReconfigurableIOGroup(
-                takeAt(port_base, input_adapters),
-                takeAt(port_base, outputs),
-                active_io[unit_idx]
-            );
+            io_units[unit_idx] <- mkReconfigurableIOGroup;
+
+            Vector#(NUM_PORTS, InputAdapter_IFC) in_ifcs = takeAt(port_base, input_adapters);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
+            Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+
+            for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
+                mkConnection(toGet(in_ifcs[k].fifof), toPut(in_send[k].fifof));
+                mkConnection(in_send[k].send, io_units[unit_idx].recvs[k]);
+                mkConnection(io_units[unit_idx].sends[k], out_recv[k].recv);
+                mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
+                mkConnection(in_ifcs[k].configure, io_units[unit_idx].configure_inputs[k].configure_input);
+                mkConnection(io_units[unit_idx].counter_inputs[k].counter_input, in_ifcs[k].get_ctr);
+            end
+
+            rule update_activity_io;
+                active_io[unit_idx] <= io_units[unit_idx].get_activity;
+            endrule
         end
     end
 
@@ -192,11 +222,25 @@ module mkReconfigurableFabric (Empty);
         for (Integer j = 0; j < valueOf(NUM_MMUS_Y); j = j + 1) begin
             Integer unit_idx = i * valueOf(NUM_MMUS_Y) + j;
             Integer port_base = mmu_index_base + unit_idx * valueOf(NUM_PORTS);
-            mmu_units[unit_idx] <- mkReconfigurableMatmulGroup(
-                takeAt(port_base, input_adapters),
-                takeAt(port_base, outputs),
-                active_mmu[unit_idx]
-            );
+            mmu_units[unit_idx] <- mkReconfigurableMatmulGroup;
+
+            Vector#(NUM_PORTS, InputAdapter_IFC) in_ifcs = takeAt(port_base, input_adapters);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
+            Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+
+            for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
+                mkConnection(toGet(in_ifcs[k].fifof), toPut(in_send[k].fifof));
+                mkConnection(in_send[k].send, mmu_units[unit_idx].recvs[k]);
+                mkConnection(mmu_units[unit_idx].sends[k], out_recv[k].recv);
+                mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
+                mkConnection(in_ifcs[k].configure, mmu_units[unit_idx].configure_inputs[k].configure_input);
+                mkConnection(mmu_units[unit_idx].counter_inputs[k].counter_input, in_ifcs[k].get_ctr);
+            end
+
+            rule update_activity_mmu;
+                active_mmu[unit_idx] <= mmu_units[unit_idx].get_activity;
+            endrule
         end
     end
 
@@ -208,13 +252,25 @@ module mkReconfigurableFabric (Empty);
         for (Integer j = 0; j < valueOf(NUM_PMUS_Y); j = j + 1) begin
             Integer unit_idx = i * valueOf(NUM_PMUS_Y) + j;
             Integer port_base = pmu_index_base + unit_idx * valueOf(NUM_PORTS);
-            pmu_units[unit_idx] <- mkReconfigurableMemoryGroup(
-                takeAt(port_base, input_adapters),
-                takeAt(port_base, outputs),
-                active_pmu[unit_idx],
-                fromInteger(i),
-                fromInteger(j)
-            );
+            pmu_units[unit_idx] <- mkReconfigurableMemoryGroup;
+
+            Vector#(NUM_PORTS, InputAdapter_IFC) in_ifcs = takeAt(port_base, input_adapters);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
+            Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+
+            for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
+                mkConnection(toGet(in_ifcs[k].fifof), toPut(in_send[k].fifof));
+                mkConnection(in_send[k].send, pmu_units[unit_idx].recvs[k]);
+                mkConnection(pmu_units[unit_idx].sends[k], out_recv[k].recv);
+                mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
+                mkConnection(in_ifcs[k].configure, pmu_units[unit_idx].configure_inputs[k].configure_input);
+                mkConnection(pmu_units[unit_idx].counter_inputs[k].counter_input, in_ifcs[k].get_ctr);
+            end
+
+            rule update_activity_pmu;
+                active_pmu[unit_idx] <= pmu_units[unit_idx].get_activity;
+            endrule
         end
     end
 
@@ -225,11 +281,25 @@ module mkReconfigurableFabric (Empty);
         for (Integer j = 0; j < valueOf(NUM_META_Y); j = j + 1) begin
             Integer unit_idx = i * valueOf(NUM_META_Y) + j;
             Integer port_base = meta_index_base + unit_idx * valueOf(NUM_PORTS);
-            meta_units[unit_idx] <- mkReconfigurableMetaGroup(
-                takeAt(port_base, input_adapters),
-                takeAt(port_base, outputs),
-                active_meta[unit_idx]
-            );
+            meta_units[unit_idx] <- mkReconfigurableMetaGroup;
+
+            Vector#(NUM_PORTS, InputAdapter_IFC) in_ifcs = takeAt(port_base, input_adapters);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
+            Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+
+            for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
+                mkConnection(toGet(in_ifcs[k].fifof), toPut(in_send[k].fifof));
+                mkConnection(in_send[k].send, meta_units[unit_idx].recvs[k]);
+                mkConnection(meta_units[unit_idx].sends[k], out_recv[k].recv);
+                mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
+                mkConnection(in_ifcs[k].configure, meta_units[unit_idx].configure_inputs[k].configure_input);
+                mkConnection(meta_units[unit_idx].counter_inputs[k].counter_input, in_ifcs[k].get_ctr);
+            end
+
+            rule update_activity_meta;
+                active_meta[unit_idx] <= meta_units[unit_idx].get_activity;
+            endrule
         end
     end
 

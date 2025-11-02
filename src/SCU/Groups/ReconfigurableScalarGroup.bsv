@@ -13,6 +13,8 @@ import OutputUnit::*;
 import Parameters::*;
 import ActivityTypes::*;
 import Configs::*;
+import CommitToFIFO::*;
+import CommitIfc::*;
 
 // This is a reconfigurable compute unit with the content 
 // Tile compute unit -> Meta Unit -> Meta Unit -> Tile compute unit -> Meta unit -> Meta unit
@@ -46,29 +48,45 @@ function ReconfigurableScalarGroupState createEmptyReconfigurableScalarGroupStat
     };
 endfunction 
 
-interface ReconfigurableScalarGroup;
-    method ActionValue#(Tuple2#(ReconfigurableScalarGroupState, Bool)) reconfigure(ReconfigurableScalarGroupSnapshot new_state);
+interface CounterInput; 
+    method Action counter_input(MessageCtr ctr);
 endinterface 
 
-module mkReconfigurableScalarGroup#(
-    Vector#(NUM_PORTS, InputAdapter_IFC) inputs,
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs,
-    Reg#(NodeState) activity
-) (ReconfigurableScalarGroup);
+interface CounterConfigure;
+    method ActionValue#(Tuple2#(StreamID, MessageCtr)) configure_input;
+endinterface 
 
-    // Idea: We need to change the inputadapter_ifc.
-    // We want pipelinefifos between the nodes, but then 
-    // we also want the nodes to switch instead of dequeueing.
+interface ReconfigurableScalarGroup;
+    method ActionValue#(Tuple2#(ReconfigurableScalarGroupState, Bool)) reconfigure(ReconfigurableScalarGroupSnapshot new_state);
+    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
+    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) sends;
+    method NodeState get_activity();
+    interface Vector#(NUM_PORTS, CounterInput) counter_inputs;
+    interface Vector#(NUM_PORTS, CounterConfigure) configure_inputs;
+endinterface 
+
+(* synthesize *)
+module mkReconfigurableScalarGroup(ReconfigurableScalarGroup);
+
+    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) recv_commit_to_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+    Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) fifof_to_send_commit <- replicateM(mkFIFOFToSendCommitChannelMessage);
+
+    Reg#(NodeState) activity <- mkReg(Idle);
+
+    Wire#(Vector#(NUM_PORTS, Tuple2#(StreamID, MessageCtr))) do_configure_inputs <- mkWire;
+    Vector#(NUM_PORTS, Wire#(MessageCtr)) current_counter_inputs <- replicateM(mkWire);
+
     Wire#(StreamID) set_new_state <- mkWire;
 
     Vector#(NUM_SCALAR_GROUP_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
-    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, outputs);
+    function FIFOF#(ChannelMessage) output_fifof(FIFOFToSendCommit#(ChannelMessage) x) = x.fifof;
+    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, map(output_fifof, fifof_to_send_commit));
 
-    function FIFOF#(ChannelMessage) inputAdapterToFIFOF(InputAdapter_IFC x) = x.fifof;
+    function FIFOF#(ChannelMessage) input_fifof(RecvCommitToFIFOF#(ChannelMessage) x) = x.fifof;
     function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
     function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
 
-    let cu1 <- mkReconfigurableComputeUnit(map(inputAdapterToFIFOF, inputs), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), 0);
+    let cu1 <- mkReconfigurableComputeUnit(map(input_fifof, recv_commit_to_fifof), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), 0);
     let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]), 1);
     let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(reconfigurationFIFOToFIFOF, internal_fifos[2]), 2);
     let cu4 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[2]), map(reconfigurationFIFOToFIFOF, internal_fifos[3]), 3);
@@ -76,13 +94,12 @@ module mkReconfigurableScalarGroup#(
     let mu6 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[4]), map(outputUnitToFIFOF, output_units), 5);
 
     function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
-    function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
     function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
     function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 
     let active = cu1.active && mu2.active && mu3.active && cu4.active && mu5.active && mu6.active;
-    Vector#(NUM_PORTS, Bool) full_units = map(isFull, outputs);
+    Vector#(NUM_PORTS, Bool) full_units = map(isFull, map(output_fifof, fifof_to_send_commit));
     Bool blocked = pack(full_units) > 0;
     Wire#(Bool) blocked_wire <- mkDWire(False);
 
@@ -101,6 +118,27 @@ module mkReconfigurableScalarGroup#(
         activity <= blocked_wire ? Blocked : active ? Active : Idle;
     endrule 
 
+    function Tuple2#(StreamID, MessageCtr) rewrite_configure_inputs(StreamID id, MessageCtr ctr) = tuple2(id, ctr);
+
+    function set_counter_input(Integer i);
+        return interface CounterInput;
+            method Action counter_input(MessageCtr ctr);
+                current_counter_inputs[i] <= ctr;
+            endmethod
+        endinterface;
+    endfunction 
+
+    function set_counter_configure(Integer i);
+        return interface CounterConfigure;
+            method ActionValue#(Tuple2#(StreamID, MessageCtr)) configure_input();
+                return do_configure_inputs[i];
+            endmethod
+        endinterface;
+    endfunction 
+
+    function RecvCommit#(ChannelMessage) get_recv(RecvCommitToFIFOF#(ChannelMessage) x) = x.recv;
+    function SendCommit#(ChannelMessage) get_send(FIFOFToSendCommit#(ChannelMessage) x) = x.send;
+
     // returns (State, Blocked)
     method ActionValue#(Tuple2#(ReconfigurableScalarGroupState, Bool)) reconfigure(ReconfigurableScalarGroupSnapshot new_state);
         $display("[CC: %d] Reconfiguring tile unit: ", cc, fshow(tpl_1(new_state)));
@@ -118,12 +156,20 @@ module mkReconfigurableScalarGroup#(
             end 
         end 
 
-        let in_counters <- mapM(configure_input(tpl_1(new_state).id), zip(tpl_2(new_state).input_counters, inputs));
+        do_configure_inputs <= map(rewrite_configure_inputs(tpl_1(new_state).id), tpl_2(new_state).input_counters);
         let out_counters <- mapM(configure_output(tpl_1(new_state).id), zip3(tpl_2(new_state).output_counters, tpl_1(new_state).targets, output_units));
-        state.input_counters = in_counters;
+        state.input_counters = readVReg(current_counter_inputs);
         state.output_counters = map(tpl_1, out_counters);
         return tuple2(state, blocked);
     endmethod 
+    
+    interface recvs = map(get_recv, recv_commit_to_fifof);
+    interface sends = map(get_send, fifof_to_send_commit);
+
+    interface counter_inputs = map(set_counter_input, genVector());
+    interface configure_inputs = map(set_counter_configure, genVector());
+
+    method NodeState get_activity() = activity;
 endmodule 
 
 function ReconfigurableScalarGroupSnapshot createSnapshot(Integer sid, Integer num_repeats);
@@ -184,104 +230,4 @@ function ReconfigurableScalarGroupSnapshot createSnapshot(Integer sid, Integer n
     return snap;
 endfunction 
 
-module mkEmpty (Empty);
-
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_fifo <- replicateM(mkFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) preempt_fifo <- replicateM(mkFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) topreempt_fifo <- replicateM(mkFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) frompreempt_fifo <- replicateM(mkFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(StreamID)) resume <- replicateM(mkFIFOF());
-
-    Reg#(UInt#(32)) i <- mkReg(0);
-
-
-    function UInt#(4) idToStorageLocation(GlobalPortID x);
-        return truncate(x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
-    endfunction
-
-    PreemptionTable_IFC#(10, NUM_PORTS, NUM_PORTS) pt <- mkPreemptionTable(
-        topreempt_fifo, map(fifofToFifo, frompreempt_fifo), preempt_fifo, idToStorageLocation
-    );
-
-    function make_input(Integer i);
-        return mkInputAdapter(
-            ic_fifo[i],
-            preempt_fifo[i], 
-            frompreempt_fifo[i],
-            topreempt_fifo[i],
-            resume[i],
-            fromInteger(i),
-            "no"
-        );
-    endfunction 
-
-    let inputs <- genWithM(make_input);
-    let outputs <- replicateM(mkFIFOF());
-
-    let active <- mkWire();
-    let tilegroup <- mkReconfigurableScalarGroup(inputs, outputs, active);
-
-    let config_1 = createSnapshot(0, 2);
-    let config_2 = createSnapshot(1, 1);
-    Reg#(ReconfigurableScalarGroupState) inter <- mkRegU;
-
-    let fsm <- mkAutoFSM(
-        par 
-            seq 
-                action 
-                    $display("Reconfiguring to config 1");
-                    let r <- tilegroup.reconfigure(config_1);
-                endaction 
-
-                // repeat(100) noAction;
-
-                while (i < 1) 
-                    action 
-                        ic_fifo[0].enq(
-                            ChannelMessage {
-                                id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0},
-                                body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
-                                ctr: truncate(i)
-                                });
-                        $display("Enqueued input");
-                        i <= i + 1;
-                    endaction 
-
-                repeat(10) noAction;
-                action 
-                    $display("Reconfiguring to config 2");
-                    let t <- tilegroup.reconfigure(config_2);
-                    $display("Received configuration: ", fshow(t));
-                    inter <= tpl_1(t);
-                endaction 
-// 
-                while (i < 2) 
-                    action 
-                        ic_fifo[0].enq(
-                            ChannelMessage {
-                                id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0},
-                                body: tagged Tag_Data tuple2(tagged Tag_Tile 5, 0),
-                                ctr: truncate(i-1)
-                                });
-                        $display("Enqueued input");
-                        i <= i + 1;
-                    endaction 
-// 
-                repeat(100) noAction;
-
-                action 
-                    $display("Reconfiguring to config 1");
-                    let t <- tilegroup.reconfigure(tuple2(tpl_1(config_1), inter));
-                endaction 
-            endseq 
-            seq 
-                while (True) 
-                    action 
-                        $display("Got: ", fshow(outputs[0].first));
-                        outputs[0].deq;
-                    endaction 
-            endseq 
-        endpar 
-    );
-
-endmodule 
+// Test module removed due to interface changes

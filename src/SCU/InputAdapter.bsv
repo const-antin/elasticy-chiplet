@@ -7,7 +7,8 @@ import Types::*;
 
 interface InputAdapter_IFC;
     interface FIFOF#(ChannelMessage) fifof;
-    method ActionValue#(MessageCtr) configure(StreamID sid_, MessageCtr ctr_);
+    method Action configure(Tuple2#(StreamID, MessageCtr) x);
+    method MessageCtr get_ctr();
 endinterface
 
 typedef enum {
@@ -117,12 +118,16 @@ module mkInputAdapter#(
 
     endinterface
 
-    method ActionValue#(MessageCtr) configure(StreamID sid_, MessageCtr ctr_);
+    method Action configure(Tuple2#(StreamID, MessageCtr) x);
+        let {sid_, ctr_} = x;
         $display("Configured input to sid %d and ctr: %d, currently at %d", sid_.id, ctr_, ctr);
         sid <= tagged Valid sid_;
         ctr <= ctr_;
         preempt_request.enq(GlobalPortID {sid: sid_, pid: pid});
         configuring.send();
+    endmethod
+
+    method MessageCtr get_ctr();
         return ctr;
     endmethod
 endmodule
@@ -150,15 +155,15 @@ module mkInputAdapterTest (Empty);
             seq
                 action 
                     
-                    let t <-  input_adapter.configure(sid_zero, 0);
-                    t0 <= t;
+                    input_adapter.configure(tuple2(sid_zero, 0));
+                    t0 <= input_adapter.get_ctr();
                 endaction 
                 enq_to_ic(ChannelMessage {ctr: 0, id: GlobalPortID {sid: sid_zero, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0)});
                 enq_to_ic(ChannelMessage {ctr: 1, id: GlobalPortID {sid: sid_zero, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0)});
                 enq_to_ic(ChannelMessage {ctr: 2, id: GlobalPortID {sid: sid_zero, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0)});
                 action 
-                    let t <- input_adapter.configure(sid_one, 0);
-                    t1 <= t;
+                    input_adapter.configure(tuple2(sid_one, 0));
+                    t1 <= input_adapter.get_ctr();
                 endaction 
                 enq_to_ic(ChannelMessage {ctr: 3, id: GlobalPortID {sid: sid_zero, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 3, 0)});
                 enq_to_ic(ChannelMessage {ctr: 4, id: GlobalPortID {sid: sid_zero, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 4, 0)});
@@ -169,7 +174,7 @@ module mkInputAdapterTest (Empty);
                 enq_to_ic(ChannelMessage {ctr: 4, id: GlobalPortID {sid: sid_one, pid: 0}, body: tagged Tag_Data tuple2(tagged Tag_Tile 9, 0)});
                 noAction();
                 action 
-                    let x <- input_adapter.configure(sid_zero, t1);
+                    let x <- input_adapter.configure(tuple2(sid_zero, t1));
                 endaction 
             endseq
             seq
