@@ -19,8 +19,16 @@ from sim import (
 
 @dataclass
 class HWSimConfig:
+    """
+    * `select_gen_hex_len`: If max number of branches is 128, the select_gen_hex_len should be 128 // 4
+    (This is because we are treating the selection as a bitvector (base=2), and storing it as a hex string (base=16).
+        As hex string has 4 bits per character and a bitvector has 1 bit per element, we divide by 4.)
+    """
+
     hw_tile_size: int
     hex_file_dim_max: int
+    select_gen_hex_len: int
+    metadata_gen_hex_len: int
 
 
 def tile_data(
@@ -869,11 +877,27 @@ def serialize(
                     value = int(bits, 2)
 
                     # Write as hex (without 0x prefix)
-                    data_hex_file.write(f"{value:022x}\n")
-            print(f"Saved select gen data to {data_hex_file_path}")
+                    data_hex_file.write(
+                        f"{value:0{hwsim_config.select_gen_hex_len}x}\n"
+                    )
 
-            # 22 (SelectGen) => Max 128 bits
-            # 6 (MetadataGen) => Max 32 bits
+            # don't need shape metadata hex file, but we'll add it
+            metadata_hex_file_path = f"{op.instance_id}_metadata.hex"
+            with open(metadata_hex_file_path, "w") as data_hex_file:
+                shape_tiled = op.underlying.shape[:-1]  # + [1,1]
+                rank = len(shape_tiled)
+                data_hex_file.write(f"{rank:0{hwsim_config.metadata_gen_hex_len}x}\n")
+
+                for dim_i in reversed(shape_tiled):
+                    data_hex_file.write(
+                        f"{dim_i:0{hwsim_config.metadata_gen_hex_len}x}\n"
+                    )
+
+                # Pad remaining dimensions with zeros up to dim[7] (total 8 dimensions)
+                for i in range(len(shape_tiled), hwsim_config.hex_file_dim_max):
+                    data_hex_file.write(f"{0:0{hwsim_config.metadata_gen_hex_len}x}\n")
+            print(f"Saved select gen metadata to {metadata_hex_file_path}")
+
             operator.select_gen.CopyFrom(selectgen_pb)
         elif isinstance(op, MetadataGen):
             metadatagen_pb = ops_pb2.MetadataGen()
@@ -897,12 +921,33 @@ def serialize(
             print(f"Saved {str(op)} data to {file_path}")
 
             data_hex_file_path = f"{op.instance_id}.hex"
+            print(f"MetadataGen underlying shape: {op.underlying.shape}")
             with open(data_hex_file_path, "w") as data_hex_file:
                 for element in op.underlying:
                     # Convert element to integer and write as hex
-                    value = int(element)
-                    data_hex_file.write(f"{value:032x}\n")
+                    value = int(element)  # converts torch.int64 into Python int
+                    data_hex_file.write(
+                        f"{value:0{hwsim_config.metadata_gen_hex_len}x}\n"
+                    )
             print(f"Saved metadata gen data to {data_hex_file_path}")
+
+            metadata_hex_file_path = f"{op.instance_id}_metadata.hex"
+            with open(metadata_hex_file_path, "w") as data_hex_file:
+                shape_tiled = op.underlying.shape  # + [1,1]
+                rank = len(shape_tiled)
+
+                data_hex_file.write(f"{rank:0{hwsim_config.metadata_gen_hex_len}x}\n")
+
+                for dim_i in reversed(shape_tiled):
+                    data_hex_file.write(
+                        f"{dim_i:0{hwsim_config.metadata_gen_hex_len}x}\n"
+                    )
+
+                # Pad remaining dimensions with zeros up to dim[7] (total 8 dimensions)
+                for i in range(len(shape_tiled), hwsim_config.hex_file_dim_max):
+                    data_hex_file.write(f"{0:0{hwsim_config.metadata_gen_hex_len}x}\n")
+
+            print(f"Saved metadata gen data to {metadata_hex_file_path}")
 
             operator.metadata_gen.CopyFrom(metadatagen_pb)
         elif isinstance(op, CacheReadAddrGen):

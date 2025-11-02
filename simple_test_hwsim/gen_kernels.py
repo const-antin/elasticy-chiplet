@@ -12,6 +12,7 @@ from dyn_tiling.test_weight_stationary_hwsim_gemm_dyn_tile import (
 from dyn_tiling.test_weight_stationary_hwsim_gemm_revet import run_ws_tile_mn_mk_revet
 from rewrite.broadcast import infer_broadcast
 from sim import HBMConfig, SimConfig, serialize, simulate
+from sim.hwsim_ser import serialize as hwsim_serialize
 from step_py.ops import (
     DynOffChipStore,
     FlatPartition,
@@ -134,6 +135,7 @@ def test_gemm_tile():
     #     f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_gemm_{'full' if functional_sim else 'timing'}.pb",
     #     functional_sim,
     # )
+
     hwsim_serialize(
         step_graph,
         f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_gemm_hwsim_{'full' if functional_sim else 'timing'}_1030.pb",
@@ -141,6 +143,8 @@ def test_gemm_tile():
         hwsim_config=HWSimConfig(
             hw_tile_size=16,
             hex_file_dim_max=8,
+            select_gen_hex_len=128 // 4,
+            metadata_gen_hex_len=32 // 4,
         ),
     )
 
@@ -256,39 +260,51 @@ def test_partition():
 
     infer_broadcast(step_graph)
 
-    save_graph_format(
-        step_graph,
-        "/home/ginasohn/step_tl/simple_test_hwsim/partition/simple_partition",
-        ["png"],
-    )
+    # save_graph_format(
+    #     step_graph,
+    #     "/home/ginasohn/step_tl/simple_test_hwsim/partition/simple_partition",
+    #     ["png"],
+    # )
 
     functional_sim = True
     # When you are only doing the timing simulation, you will still need the SelectGen_0.npy
 
-    serialize(
+    # serialize(
+    #     step_graph,
+    #     f"/home/ginasohn/step_tl/simple_test_hwsim/partition/simple_partition_{'full' if functional_sim else 'timing'}.pb",
+    #     functional_sim,
+    # )
+
+    hwsim_serialize(
         step_graph,
-        f"/home/ginasohn/step_tl/simple_test_hwsim/partition/simple_partition_{'full' if functional_sim else 'timing'}.pb",
+        f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_partition_1101.pb",
         functional_sim,
-    )
-
-    cycles, duration_ms, duration_s = simulate(
-        step_graph,
-        False,  # logging
-        HBMConfig(64, 32, 2, 2, 1, 14),
-        SimConfig(
-            channel_depth=None,
-            functional_sim=functional_sim,
-            mock_bf16=mock_bf16,
+        hwsim_config=HWSimConfig(
+            hw_tile_size=16,
+            hex_file_dim_max=8,
+            select_gen_hex_len=128 // 4,
+            metadata_gen_hex_len=32 // 4,
         ),
-        "/home/ginasohn/step_tl/graph.pb",
     )
 
-    for i in range(n_routed_experts):
-        check_gold_tensor(expert_store[i].store_file_name, per_expert_input[i])
-        np.save(
-            f"/home/ginasohn/step_tl/simple_test_hwsim/partition/expert_{i}.npy",
-            per_expert_input[i],
-        )
+    # cycles, duration_ms, duration_s = simulate(
+    #     step_graph,
+    #     False,  # logging
+    #     HBMConfig(64, 32, 2, 2, 1, 14),
+    #     SimConfig(
+    #         channel_depth=None,
+    #         functional_sim=functional_sim,
+    #         mock_bf16=mock_bf16,
+    #     ),
+    #     "/home/ginasohn/step_tl/graph.pb",
+    # )
+
+    # for i in range(n_routed_experts):
+    #     check_gold_tensor(expert_store[i].store_file_name, per_expert_input[i])
+    #     np.save(
+    #         f"/home/ginasohn/step_tl/simple_test_hwsim/partition/expert_{i}.npy",
+    #         per_expert_input[i],
+    #     )
 
 
 def test_reassemble():
@@ -408,18 +424,30 @@ def test_reassemble():
 
     infer_broadcast(step_graph)
 
-    save_graph_format(
-        step_graph,
-        "/home/ginasohn/step_tl/simple_test_hwsim/reassemble/simple_kernel_reassemble",
-        ["png"],
-    )
+    # save_graph_format(
+    #     step_graph,
+    #     "/home/ginasohn/step_tl/simple_test_hwsim/reassemble/simple_kernel_reassemble",
+    #     ["png"],
+    # )
 
     functional_sim = False
 
-    serialize(
+    # serialize(
+    #     step_graph,
+    #     f"/home/ginasohn/step_tl/simple_test_hwsim/reassemble/simple_reassemble_{'full' if functional_sim else 'timing'}.pb",
+    #     functional_sim,
+    # )
+
+    hwsim_serialize(
         step_graph,
-        f"/home/ginasohn/step_tl/simple_test_hwsim/reassemble/simple_reassemble_{'full' if functional_sim else 'timing'}.pb",
+        f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_reassemble_1101.pb",
         functional_sim,
+        hwsim_config=HWSimConfig(
+            hw_tile_size=16,
+            hex_file_dim_max=8,
+            select_gen_hex_len=128 // 4,
+            metadata_gen_hex_len=32 // 4,
+        ),
     )
 
     # cycles, duration_ms, duration_s = simulate(
