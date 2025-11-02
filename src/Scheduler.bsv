@@ -56,7 +56,12 @@ module mkScheduler#(
             y: unpack(resize(pack(y_val)))
         };
     endfunction
-    function UInt#(TLog#(num_resources)) entryToLinear(Entry entry) = unpack(resize(pack(entry.x * fromInteger(valueOf(num_resources)) + entry.y)));
+    function UInt#(TLog#(num_resources)) entryToLinear(Entry entry);
+        UInt#(32) xw = unpack(zeroExtend(pack(entry.x)));
+        UInt#(32) yw = unpack(zeroExtend(pack(entry.y)));
+        UInt#(32) nr = fromInteger(valueOf(num_resources));
+        return unpack(resize(pack(xw * nr + yw)));
+    endfunction
 
     Reg#(Bool) started <- mkReg(False);
 

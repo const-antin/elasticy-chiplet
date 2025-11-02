@@ -1,6 +1,6 @@
 import Types::*;
 
-typedef 5 IC_MAX_WIDTH;
+typedef 20 IC_MAX_WIDTH;
 typedef 5 IC_MAX_HEIGHT;
 typedef UInt#(4) CreditCount;
 
