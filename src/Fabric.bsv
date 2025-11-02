@@ -56,8 +56,8 @@ typedef TAdd#(NUM_SCALAR_PCUS_PORTS, TAdd#(NUM_IO_PORTS, TAdd#(NUM_MMUS_PORTS, T
 typedef TMax#(TMax#(NUM_SCALAR_PCUS_PORTS, NUM_IO_PORTS), TMax#(NUM_MMUS_PORTS, TMax#(NUM_PMUS_PORTS, NUM_META_PORTS))) TOTAL_PORTS_MAX;
 
 // Interconnect offsets
-typedef 0 IO_UNIT_X_OFFSET;
-typedef 1 SCALAR_PCU_UNIT_X_OFFSET;
+typedef 0 SCALAR_PCU_UNIT_X_OFFSET;
+typedef 1 IO_UNIT_X_OFFSET;
 typedef 2 MMU_UNIT_X_OFFSET;
 typedef 3 PMU_UNIT_X_OFFSET;
 typedef 4 META_UNIT_X_OFFSET;
@@ -91,7 +91,7 @@ module mkReconfigurableFabric (Empty);
     function UInt#(TLog#(NUM_ENTRIES_TOTAL)) idToStorageLocation(GlobalPortID x);
         case (x.sid.compute_type) matches
             ComputeType_IO: return truncate(fromInteger(valueOf(IO_UNIT_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
-            ComputeType_CU: return truncate(fromInteger(valueOf(IO_UNIT_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
+            ComputeType_CU: return truncate(fromInteger(valueOf(SCALAR_PCU_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
             ComputeType_MMU: return truncate(fromInteger(valueOf(MMU_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
             ComputeType_MU: return truncate(fromInteger(valueOf(META_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
             ComputeType_PMU: return truncate(fromInteger(valueOf(PMU_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
@@ -266,6 +266,9 @@ module mkReconfigurableFabric (Empty);
         lookup_request_arbiter.out,
         lookup_response, 
         invalidate_target,
+        valueOf(SCALAR_PCU_UNIT_X_OFFSET),
+        valueOf(NUM_COMPUTE_TYPES),
+        valueOf(NUM_X_RESOURCES),
         ComputeType_CU
     );
 
@@ -276,6 +279,9 @@ module mkReconfigurableFabric (Empty);
         lookup_request_arbiter.out,
         lookup_response,
         invalidate_target,
+        valueOf(MMU_UNIT_X_OFFSET),
+        valueOf(NUM_COMPUTE_TYPES),
+        valueOf(NUM_X_RESOURCES),
         ComputeType_MMU
     );
 
@@ -286,6 +292,9 @@ module mkReconfigurableFabric (Empty);
         lookup_request_arbiter.out,
         lookup_response,
         invalidate_target,
+        valueOf(PMU_UNIT_X_OFFSET),
+        valueOf(NUM_COMPUTE_TYPES),
+        valueOf(NUM_X_RESOURCES),
         ComputeType_PMU
     );
 
@@ -296,6 +305,9 @@ module mkReconfigurableFabric (Empty);
         lookup_request_arbiter.out,
         lookup_response,
         invalidate_target,
+        valueOf(IO_UNIT_X_OFFSET),
+        valueOf(NUM_COMPUTE_TYPES),
+        valueOf(NUM_X_RESOURCES),
         ComputeType_IO
     );
 
@@ -306,6 +318,9 @@ module mkReconfigurableFabric (Empty);
         lookup_request_arbiter.out,
         lookup_response,
         invalidate_target,
+        valueOf(META_UNIT_X_OFFSET),
+        valueOf(NUM_COMPUTE_TYPES),
+        valueOf(NUM_X_RESOURCES),
         ComputeType_MU
     );
 

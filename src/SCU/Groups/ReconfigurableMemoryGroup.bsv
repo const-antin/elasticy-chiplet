@@ -28,8 +28,8 @@ module mkReconfigurableMemoryGroup#(
     Vector#(NUM_PORTS, InputAdapter_IFC) inputs,
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs,
     Reg#(NodeState) activity,
-    Int#(32) x,
-    Int#(32) y
+    Integer x,
+    Integer y
 ) (ReconfigurableMemoryGroup);
 
     // Idea: We need to change the inputadapter_ifc.
@@ -44,7 +44,7 @@ module mkReconfigurableMemoryGroup#(
     function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
     function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
 
-    let memu1 <- mkReconfigurableMemoryUnit(map(inputAdapterToFIFOF, inputs), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), x, y);
+    let memu1 <- mkReconfigurableMemoryUnit(map(inputAdapterToFIFOF, inputs), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), fromInteger(x), fromInteger(y), 0);
     let metau2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]), 1);
     let metau3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(outputUnitToFIFOF, output_units), 2);
 

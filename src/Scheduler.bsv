@@ -31,6 +31,11 @@ module mkScheduler#(
     FIFOF#(StreamID) request_from_ic, // Interconnect enqueues lookup requests here
     Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
     Reg#(Maybe#(StreamID)) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
+
+    Integer unit_base_offset, // Global unit index offset for this compute type
+    Integer num_resource_types, // Global interconnect width
+    Integer num_x_resources_total, // Global interconnect width
+
     ComputeType my_compute_type
 ) (Scheduler#(num_resources, num_slots, config_type, state_type)) provisos 
     (Add#(a__, TLog#(num_slots), 16), 
@@ -41,11 +46,10 @@ module mkScheduler#(
     Bits#(state_type, d__),
     HasStreamID#(config_type));
 
-    function Entry linearToEntry(StreamID sid, UInt#(TLog#(num_resources)) id); 
-        Integer num_res = valueOf(num_resources);
-        UInt#(32) id_extended = extend(id);
-        UInt#(32) x_val = id_extended / fromInteger(num_res);
-        UInt#(32) y_val = id_extended % fromInteger(num_res);
+    function Entry idxToGlobalEntry(StreamID sid, UInt#(TLog#(num_resources)) local_idx); 
+        UInt#(32) global_idx = fromInteger(unit_base_offset) + fromInteger(num_resource_types) * extend(local_idx);
+        UInt#(32) x_val = global_idx % fromInteger(num_x_resources_total);
+        UInt#(32) y_val = global_idx / fromInteger(num_x_resources_total);
         return Entry { 
             sid: sid, 
             x: unpack(resize(pack(x_val))), 
@@ -106,39 +110,46 @@ module mkScheduler#(
         end 
 
         if (needs_response) begin 
-            response_to_ic <= tagged Valid linearToEntry(next_node, idx);
+            response_to_ic <= tagged Valid idxToGlobalEntry(next_node, idx);
         end 
 
         w_new <= tagged Valid idx;
     endrule
 
-    rule handle_inputs if (started);
-        if (unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.compute_type == my_compute_type) begin 
-            $display("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type));
-            $display("Moving node into ready");
-            let x = unblock_token_in.first;
-            unblock_token_in.deq;
-            ready.push(tuple2(x, False));
-            $display("Node %d is now ready", x.id);
-        end 
-        else if (request_from_ic.notEmpty &&& request_from_ic.first.compute_type == my_compute_type) begin 
-            $display("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type));
-            let sid = request_from_ic.first;
-            if (!blocked.sub(truncate(sid.id)) &&& ready.notFull) begin 
-                $display("We moved the node %s into ready because there is a request and its not blocked", fshow(sid.id));
-                request_from_ic.deq;
-                ready.push(tuple2(sid, True));
-            end else begin 
-                if (!ready.notFull) begin 
-                    $display("We did not move the node %s into ready because there is no space", fshow(sid.id));
-                    $finish(-1);
-                end else begin
-                    $display("Tossing this one because there node is blocked from its output anyways ");
-                end 
-                request_from_ic.deq;
-            end 
-        end 
+    rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.compute_type == my_compute_type);
+        $display("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type));
+        $display("Moving node into ready");
+        let x = unblock_token_in.first;
+        unblock_token_in.deq;
+        ready.push(tuple2(x, False));
+        $display("Node %d is now ready", x.id);
     endrule 
+
+    function already_allocated(StreamID sid, Maybe#(StreamID) mapped) = isValid(mapped) &&& mapped.Valid == sid;
+
+    (* descending_urgency = "handle_unblock, handle_request" *)
+    rule handle_request if (started &&& request_from_ic.notEmpty &&& request_from_ic.first.compute_type == my_compute_type);
+        $display("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type));
+        let sid = request_from_ic.first;
+        let allocated = findIndex(already_allocated(sid), presently_mapped);
+        if (allocated matches tagged Valid .v) begin 
+            $display("Node %d is already allocated", sid.id);
+            request_from_ic.deq;
+            response_to_ic <= tagged Valid idxToGlobalEntry(sid, v);
+        end else if (!blocked.sub(truncate(sid.id)) &&& ready.notFull) begin // TODO: This node should also not be allocated
+            $display("We moved the node %s into ready because there is a request and its not blocked", fshow(sid.id));
+            request_from_ic.deq;
+            ready.push(tuple2(sid, True));
+        end else begin 
+            if (!ready.notFull) begin 
+                $display("We did not move the node %s into ready because there is no space", fshow(sid.id));
+                $finish(-1);
+            end else begin
+                $display("Tossing this one because there node is blocked from its output anyways ");
+            end 
+            request_from_ic.deq;
+        end 
+    endrule
 
     rule accept_active if (started);
         Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) new_activity = activity;
@@ -252,7 +263,7 @@ module mkSchedulerTest (Empty);
     function m_configure(x, y) = x.configure(y);
 
     Scheduler#(TEST_NUM_PCUS, NUM_ENTRIES, ReconfigurableScalarGroupConfig, ReconfigurableScalarGroupState) scheduler <- mkScheduler(
-        unblock_token_in, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic, invalidate_target, ComputeType_CU
+        unblock_token_in, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic, invalidate_target, 0, 1, valueOf(NUM_ENTRIES), ComputeType_CU
     );
     
     mkAutoFSM(

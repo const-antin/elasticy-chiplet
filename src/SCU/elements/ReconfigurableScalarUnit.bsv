@@ -11,6 +11,7 @@ import ReconfigurationFIFO::*;
 import ConfigReg::*;
 import Configs::*;
 
+
 typedef 4 ACCUM_NUM_INPUTS;
 typedef 4 ACCUM_NUM_OUTPUTS; 
 typedef 4 UNARYMAP_NUM_INPUTS;

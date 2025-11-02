@@ -74,7 +74,7 @@ module mkReconfigurableMetaGroup#(
 
     // returns (State, Blocked)
     method ActionValue#(Tuple2#(ReconfigurableMetaGroupState, Bool)) reconfigure(ReconfigurableMetaGroupSnapshot new_state);
-        $display("[CC: %d] Reconfiguring tile unit: ", cc, fshow(tpl_1(new_state)));
+        $display("[CC: %d] Reconfiguring meta unit: ", cc, fshow(tpl_1(new_state)));
         ReconfigurableMetaGroupState state = unpack(0);
         state.mu1 <- mu1.configure(tuple2(tpl_1(new_state).mu1, tpl_2(new_state).mu1));
         state.mu2 <- mu2.configure(tuple2(tpl_1(new_state).mu2, tpl_2(new_state).mu2));
