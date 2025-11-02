@@ -26,8 +26,6 @@ BDPI_OBJ ?=                # e.g. c_mem.o
 
 BDPI := 1
 BDPI_SRCS := $(wildcard src/C_PMU/*.c) $(wildcard dpi/*.c)
-BDPI_OBJS := $(patsubst %.c,build_b_sim/%.o,$(BDPI_SRCS))
-BDPI_CFLAGS ?= -fPIC -O3 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Idpi
 
 # Extra defs passed to bsc compile/link (for -D BDPI_MEM)
 BSC_DEFS :=
@@ -44,11 +42,6 @@ BSC_DEFS :=
 #   BDPI_INCLUDE ?= $(BLUESPECDIR)/Include
 #   BDPI_CFLAGS  ?= -fPIC -O3 -I$(BDPI_INCLUDE)
 # endif
-ifeq ($(BDPI),1)
-build_b_sim/%.o : %.c
-	@mkdir -p $(dir $@)
-	$(CC) -c $(BDPI_CFLAGS) $< -o $@
-endif
 ifneq ($(BDPI),1)
   $(info Using BlueSpec Memory)
 endif
@@ -60,16 +53,16 @@ endif
 # FASTEST MODE (for rapid iteration)
 BSC_COMP_FLAGS_FASTEST = -aggressive-conditions -no-warn-action-shadowing -show-range-conflict \
 	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "-lm" \
-	-steps-max-intervals 10000000
+	-steps-max-intervals 10000000 -sched-dot -show-schedule
 
-BSC_LINK_FLAGS_FASTEST = -Xc "-lm" -Xl "-fuse-ld=lld" +RTS -K2G -RTS -cpp +RTS -K2G -RTS
+BSC_LINK_FLAGS_FASTEST = -parallel-sim-link $(NPROC) -Xc "-lm" -Xl "-fuse-ld=lld" +RTS -K2G -RTS -cpp +RTS -K2G -RTS
 
 # FAST MODE (recommended for development)
 BSC_COMP_FLAGS_FAST = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
 	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "-lm" \
-	-steps-max-intervals 10000000
+	-steps-max-intervals 10000000 -sched-dot -show-schedule
 
-BSC_LINK_FLAGS_FAST = -keep-fires -Xc "-lm" -Xl "-fuse-ld=lld" -cpp +RTS -K2G -RTS
+BSC_LINK_FLAGS_FAST = -keep-fires -parallel-sim-link $(NPROC) -Xc "-lm" -Xl "-fuse-ld=lld" -cpp +RTS -K2G -RTS
 
 # DEBUG MODE (your original flags - slow but full featured)
 BSC_COMP_FLAGS_DEBUG = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
@@ -77,15 +70,19 @@ BSC_COMP_FLAGS_DEBUG = -keep-fires -aggressive-conditions -no-warn-action-shadow
 	-show-range-conflict -show-schedule -Xc "-lm" -steps-max-intervals 10000000 \
 	-v -show-stats -sched-dot
 
-BSC_LINK_FLAGS_DEBUG = -keep-fires -Xc "-lm" -show-stats -Xl "-fuse-ld=lld" -cpp +RTS -K2G -RTS
+BSC_LINK_FLAGS_DEBUG = -keep-fires -parallel-sim-link $(NPROC) -Xc "-lm" -show-stats -Xl "-fuse-ld=lld" -cpp +RTS -K2G -RTS
 
 # DEFAULT TO FAST MODE
 BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_FAST)
 BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FAST)
 
+# VERILOG COMPILATION FLAGS (without Bluesim-specific options)
+BSC_VERILOG_FLAGS = -aggressive-conditions -no-warn-action-shadowing \
+	-show-range-conflict -steps-max-intervals 10000000 +RTS -K2G -RTS
+
 # BSC_PATHS = -p src:src/SCU/Groups:src/SCU/elements:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
 BSC_PATHS = -p $(shell find src -type d | tr '\n' ':')$(RESOURCES_DIR):+
-V_SIM ?= iverilog
+V_SIM ?= verilator
 
 # ================================================================
 # QUICK BUILD TARGETS
@@ -116,12 +113,28 @@ default: dev
 # ================================================================
 # Bluesim
 # ================================================================
-B_SIM_DIRS = -simdir build_b_sim -bdir build_b_sim -info-dir build_b_sim
-B_SIM_BUILD_DIR ?= build_b_sim
-V_BUILD_DIR ?= build_v
+# Extract base name from source file (without path and extension)
+TOPFILE_BASE = $(basename $(notdir $(TOPFILE)))
+
+# Build directory names based on source file and module
+B_SIM_BUILD_DIR ?= build_b_sim_$(TOPFILE_BASE)_$(TOPMODULE)
+V_BUILD_DIR ?= build_v_$(TOPFILE_BASE)_$(TOPMODULE)
 BIN_DIR ?= bin
-BUILD_DIR ?= build_b_sim
+BUILD_DIR ?= $(B_SIM_BUILD_DIR)
+
+B_SIM_DIRS = -simdir $(B_SIM_BUILD_DIR) -bdir $(B_SIM_BUILD_DIR) -info-dir $(B_SIM_BUILD_DIR)
 B_SIM_EXE = $(TOPMODULE)_b_sim
+
+# BDPI objects and flags (must be after build directories are defined)
+BDPI_OBJS := $(patsubst %.c,$(B_SIM_BUILD_DIR)/%.o,$(BDPI_SRCS))
+BDPI_CFLAGS ?= -fPIC -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Idpi
+
+# BDPI object compilation pattern rule
+ifeq ($(BDPI),1)
+$(B_SIM_BUILD_DIR)/%.o : %.c
+	@mkdir -p $(dir $@)
+	$(CC) -c $(BDPI_CFLAGS) $< -o $@
+endif
 
 .PHONY: b_all
 b_all: b_compile b_link b_sim
@@ -181,7 +194,7 @@ time-build:
 # ================================================================
 # Verilog
 # ================================================================
-V_DIRS = -vdir verilog_RTL -bdir build_v -info-dir build_v
+V_DIRS = -vdir verilog_RTL_$(TOPFILE_BASE)_$(TOPMODULE) -bdir $(V_BUILD_DIR) -info-dir $(V_BUILD_DIR)
 V_SIM_EXE = $(TOPMODULE)_v_sim
 
 .PHONY: v_all
@@ -189,9 +202,9 @@ v_all: v_compile v_link v_sim
 
 .PHONY: v_compile
 v_compile:
-	mkdir -p $(V_BUILD_DIR) $(V_BUILD_DIR)/rtl $(BIN_DIR)
+	mkdir -p $(V_BUILD_DIR) $(V_BUILD_DIR)/rtl verilog_RTL_$(TOPFILE_BASE)_$(TOPMODULE) $(BIN_DIR)
 	@echo Compiling for Verilog ...
-	bsc -u -verilog $(V_DIRS) $(BSC_COMP_FLAGS) -use-dpi $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
+	bsc -u -verilog $(V_DIRS) $(BSC_VERILOG_FLAGS) -use-dpi $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
 	@echo Compiling for Verilog finished
 
 .PHONY: v_link
@@ -227,19 +240,27 @@ endif
 # ================================================================
 .PHONY: clean
 clean:
-	rm -rf build_b_sim/* build_v/* *~ src/*~ $(BDPI_OBJ)
+	rm -rf build_b_sim* build_v* verilog_RTL* *~ src/*~ $(BDPI_OBJ)
 
 .PHONY: full_clean
 full_clean:
-	rm -rf build_b_sim build_v verilog_RTL *~ src/*~ $(BDPI_OBJ)
+	rm -rf build_b_sim* build_v* verilog_RTL* *~ src/*~ $(BDPI_OBJ)
 	rm -f *$(TOPMODULE)* *.vcd
+
+.PHONY: clean_current
+clean_current:
+	rm -rf $(B_SIM_BUILD_DIR) $(V_BUILD_DIR) verilog_RTL_$(TOPFILE_BASE)_$(TOPMODULE)
+	rm -f $(B_SIM_EXE) $(V_SIM_EXE)
 
 # ================================================================
 # HELP
 # ================================================================
 .PHONY: help
 help:
-	@echo "Bluespec Build Targets (fastest to slowest):"
+	@echo "Bluespec Build System"
+	@echo "Build directories: build_b_sim_<source>_<module> and build_v_<source>_<module>"
+	@echo ""
+	@echo "Build Targets (fastest to slowest):"
 	@echo ""
 	@echo "DEVELOPMENT (use these):"
 	@echo "  lightning    - Ultra-fast build (minimal features)"
@@ -258,10 +279,11 @@ help:
 	@echo "  b_sim_vcd    - Run simulation with VCD dump"
 	@echo ""
 	@echo "UTILITIES:"
-	@echo "  time-build   - Time the build to measure performance"
-	@echo "  clean        - Clean build files"
-	@echo "  full_clean   - Clean everything"
-	@echo "  help         - Show this help"
+	@echo "  time-build     - Time the build to measure performance"
+	@echo "  clean          - Clean all build files"
+	@echo "  clean_current  - Clean only current module's build files"
+	@echo "  full_clean     - Clean everything"
+	@echo "  help           - Show this help"
 	@echo ""
 	@echo "EXAMPLES:"
 	@echo "  make              # Fast development build"
