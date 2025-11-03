@@ -4,7 +4,8 @@ from networkx import MultiDiGraph
 from dynamic_par.hwsim.flashattn_hwim import build_flashattn_graph
 from rewrite.broadcast import infer_broadcast
 from sim import HBMConfig, SimConfig, serialize, simulate
-from sim.hwsim_ser import HWSimConfig, serialize as hw_serialize
+from sim.hwsim_ser import HWSimConfig
+from sim.hwsim_ser import serialize as hw_serialize
 from step_py.ops import *
 from step_py.utility_ops import *
 from step_py.functions import accum_fn, init_fn, map_fn
@@ -123,74 +124,83 @@ def build_static_coarse_par(
         for i in range(par_factor)
     ]
 
-    # output shape: [1, 1, 16] x par_factor (tile: [1,1])
+    # output shape: [1, 16] x par_factor (tile: [1,1])
     # (after flatten): [16] x par_factor
     load_idx = [
         Flatten(
             graph=step_graph,
-            # input=MetadataGen(
-            #     tensor=idx[i],
-            # ),
-            input=LinearOffChipLoad(
-                underlying=idx[i].unsqueeze(0),
-                stride=(16, 1),
-                out_shape_tiled=(1, 16),
-                tile_row=1,
-                tile_col=1,
-                par_dispatch=par_dispatch,
-                mock_bf16=False,
-                save_npy=True,
+            input=MetadataGen(
+                tensor=idx[i],
             ),
             min_rank=0,
-            max_rank=2,
+            max_rank=1,
+            # input=LinearOffChipLoad(
+            #     underlying=idx[i].unsqueeze(0),
+            #     stride=(16, 1),
+            #     out_shape_tiled=(1, 16),
+            #     tile_row=1,
+            #     tile_col=1,
+            #     par_dispatch=par_dispatch,
+            #     mock_bf16=False,
+            #     save_npy=True,
+            # ),
+            # min_rank=0,
+            # max_rank=2,
+            # # output shape: [1, 1, 16] x par_factor (tile: [1,1])
         )
         for i in range(par_factor)
     ]
 
-    # output shape: [1, 1, 16] x par_factor (tile: [1,1])
+    # output shape: [1, 16] x par_factor (tile: [1,1])
     # (after flatten): [16] x par_factor
     load_seq_len = [
         Flatten(
             graph=step_graph,
-            # input=MetadataGen(
-            #     tensor=seq_len[i],
-            # ),
-            input=LinearOffChipLoad(
-                underlying=seq_len[i].unsqueeze(0),
-                stride=(16, 1),
-                out_shape_tiled=(1, 16),
-                tile_row=1,
-                tile_col=1,
-                par_dispatch=par_dispatch,
-                mock_bf16=False,
-                save_npy=True,
+            input=MetadataGen(
+                tensor=seq_len[i],
             ),
             min_rank=0,
-            max_rank=2,
+            max_rank=1,
+            # input=LinearOffChipLoad(
+            #     underlying=seq_len[i].unsqueeze(0),
+            #     stride=(16, 1),
+            #     out_shape_tiled=(1, 16),
+            #     tile_row=1,
+            #     tile_col=1,
+            #     par_dispatch=par_dispatch,
+            #     mock_bf16=False,
+            #     save_npy=True,
+            # ),
+            # min_rank=0,
+            # max_rank=2,
+            # # output shape: [1, 1, 16] x par_factor (tile: [1,1])
         )
         for i in range(par_factor)
     ]
 
-    # output shape: [1, 1, 16] x par_factor (tile: [1,1])
+    # output shape: [1, 16] x par_factor (tile: [1,1])
     # (after flatten): [16] x par_factor
     load_offset = [
         Flatten(
             graph=step_graph,
-            # input=MetadataGen(
-            #     tensor=offset[i],
-            # ),
-            input=LinearOffChipLoad(
-                underlying=offset[i].unsqueeze(0),
-                stride=(16, 1),
-                out_shape_tiled=(1, 16),
-                tile_row=1,
-                tile_col=1,
-                par_dispatch=par_dispatch,
-                mock_bf16=False,
-                save_npy=True,
+            input=MetadataGen(
+                tensor=offset[i],
             ),
             min_rank=0,
-            max_rank=2,
+            max_rank=1,
+            # input=LinearOffChipLoad(
+            #     underlying=offset[i].unsqueeze(0),
+            #     stride=(16, 1),
+            #     out_shape_tiled=(1, 16),
+            #     tile_row=1,
+            #     tile_col=1,
+            #     par_dispatch=par_dispatch,
+            #     mock_bf16=False,
+            #     save_npy=True,
+            # ),
+            # min_rank=0,
+            # max_rank=2,
+            # # output shape: [1, 1, 16] x par_factor (tile: [1,1])
         )
         for i in range(par_factor)
     ]
@@ -361,11 +371,17 @@ def run_static_coarse_par(
     elif simulate_rust == "serialize":
         serialize(step_graph, "/home/ginasohn/step_tl/graph.pb", False)
     elif simulate_rust == "hw_serialize":
-        hw_serialize(step_graph, "/home/ginasohn/step_tl/graph.pb", False, HWSimConfig {
-            "channel_depth": 64,
-            "mock_bf16": mock_bf16,
-            "config_dict": channel_dict,
-        })
+        hw_serialize(
+            step_graph,
+            "/home/ginasohn/step_tl/graph.pb",
+            False,
+            HWSimConfig(
+                hw_tile_size=16,
+                hex_file_dim_max=8,
+                select_gen_hex_len=128 // 4,
+                metadata_gen_hex_len=32 // 4,
+            ),
+        )
 
     # Gold check
     if check_gold:

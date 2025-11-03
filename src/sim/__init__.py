@@ -1081,6 +1081,8 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             np.save(file_path, op.underlying.detach().contiguous().numpy())
             print(f"Saved {str(op)} data to {file_path}")
 
+            selectgen_pb.tensor_shape_tiled.extend(list(op.underlying.shape[:-1]))
+
             selectgen_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             operator.select_gen.CopyFrom(selectgen_pb)
@@ -1095,6 +1097,8 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                 dtype_pb.scalar_u64.CopyFrom(datatype_pb2.ScalarU64())
             else:
                 raise ValueError(f"Unsupported dtype: {op.underlying.dtype}")
+
+            metadatagen_pb.tensor_shape_tiled.extend(list(op.underlying.shape))
 
             metadatagen_pb.dtype.CopyFrom(dtype_pb)
 
