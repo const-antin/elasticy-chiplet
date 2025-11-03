@@ -45,6 +45,11 @@ endinterface
 module mkFIFOFToSendCommit (FIFOFToSendCommit#(t)) provisos (Bits#(t, a__));
     // Stateless handshake bridge: one-cycle handoff; producer can enqueue when empty or acked
     FIFOF#(t) inner_fifo <- mkPipelineFIFOF;
+    PulseWire deq_pulse <- mkPulseWireOR;
+
+    rule deq if (deq_pulse);
+        inner_fifo.deq();
+    endrule
 
     interface SendCommit send;
         method t dataout();
@@ -53,7 +58,7 @@ module mkFIFOFToSendCommit (FIFOFToSendCommit#(t)) provisos (Bits#(t, a__));
 
         method Action ack();
             if (inner_fifo.notEmpty()) begin
-                inner_fifo.deq();
+                deq_pulse.send();
             end 
         endmethod
     endinterface
