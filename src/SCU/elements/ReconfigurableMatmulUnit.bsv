@@ -19,7 +19,7 @@ typedef 4 BINARYMAP_NUM_OUTPUTS;
 
 module mkMatmulALU(ALU);
     // Reg#(void) done <- mkRegU;
-    TileMMU_IFC tmmu <- mkTileMMU_Pure();
+    // TileMMU_IFC tmmu <- mkTileMMU_Pure();
 
     method Tile compute_unary(Tile x, Opcode opc);
         Tile result = 0;
@@ -27,10 +27,10 @@ module mkMatmulALU(ALU);
     endmethod
 
     method Tile compute_binary(Tile x, Tile y, Opcode opc);
-        // Tile result = 0;
-        // result = mmul(x, y);
-        // return result;
-        return tmmu.mmul(x, y);
+        Tile result = 0;
+        result = mmul(x, y);
+        return result;
+        // return tmmu.mmul(x, y);
     endmethod
 endmodule 
 
