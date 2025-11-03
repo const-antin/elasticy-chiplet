@@ -1297,7 +1297,7 @@ mod test {
     fn parse_and_compile_mixtral_dynamic_tile_size() {
         // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
 
-        let file_name = "small_mixtral_dyn_tile_1103.pb";
+        let file_name = "small_mixtral_dyn_tile_b64_1103.pb";
         // parse_and_compile(file_name);
         let hwtile_size = 16;
         test_parsing_downtile(file_name, hwtile_size, false);
