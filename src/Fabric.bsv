@@ -84,6 +84,12 @@ function Tuple2#(XLoc, YLoc) compute_type_to_coord(ComputeType t, XLoc x, YLoc y
     endcase
 endfunction 
 
+(* synthesize *)
+module mkFabricInterconnect (InterconnectIfc#(NUM_X_RESOURCES, NUM_Y_RESOURCES));
+    InterconnectIfc#(NUM_X_RESOURCES, NUM_Y_RESOURCES) interconnect <- mkInterconnect(fromInteger(valueOf(INTERCONNECT_BUFFER_DEPTH)));
+    return interconnect;
+endmodule
+
 module mkReconfigurableFabric (Empty);
     // Wiring for the preemption table.
     Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) topreempt <- replicateM(mkPipelineFIFOF);
@@ -112,7 +118,7 @@ module mkReconfigurableFabric (Empty);
     );
 
     // Wiring for the interconnect
-    Vector#(TOTAL_PORTS_MAX, InterconnectIfc#(NUM_X_RESOURCES, NUM_Y_RESOURCES)) interconnects <- replicateM(mkInterconnect(valueOf(INTERCONNECT_BUFFER_DEPTH)));
+    Vector#(TOTAL_PORTS_MAX, InterconnectIfc#(NUM_X_RESOURCES, NUM_Y_RESOURCES)) interconnects <- replicateM(mkFabricInterconnect);
 
     Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) outputs = newVector;
     Vector#(TOTAL_PORTS, InputAdapter_IFC) input_adapters = newVector;

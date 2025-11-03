@@ -1,6 +1,7 @@
 import CommitIfc::*;
 import Types::*;
 import FIFOF::*;
+import SpecialFIFOs::*;
 
 interface RecvCommitToFIFOF#(type t);
     interface FIFOF#(t) fifof;
@@ -42,32 +43,22 @@ interface FIFOFToSendCommit#(type t);
 endinterface 
 
 module mkFIFOFToSendCommit (FIFOFToSendCommit#(t)) provisos (Bits#(t, a__));
-    Wire#(Maybe#(t)) data <- mkDWire(tagged Invalid);
-    Wire#(Bool) acknowledged <- mkDWire(False);
+    // Stateless handshake bridge: one-cycle handoff; producer can enqueue when empty or acked
+    FIFOF#(t) inner_fifo <- mkPipelineFIFOF;
 
     interface SendCommit send;
-        method t dataout() if (data matches tagged Valid .v);
-            return v;
+        method t dataout();
+            return inner_fifo.first();
         endmethod
 
         method Action ack();
-            acknowledged <= True;
+            if (inner_fifo.notEmpty()) begin
+                inner_fifo.deq();
+            end 
         endmethod
     endinterface
 
-    interface FIFOF fifof;
-        method Action deq() if (isValid(data));
-            acknowledged <= True;
-        endmethod 
-
-        method Bool notEmpty();
-            return isValid(data);
-        endmethod 
-
-        method t first() if (data matches tagged Valid .v);
-            return v;
-        endmethod 
-    endinterface
+    interface FIFOF fifof = inner_fifo;
 endmodule
 
 (* synthesize *)
@@ -80,4 +71,23 @@ endmodule
 module mkFIFOFToRecvCommitChannelMessage(RecvCommitToFIFOF#(ChannelMessage));
     RecvCommitToFIFOF#(ChannelMessage) _temp <- mkRecvCommitToFIFOF;
     return _temp;
+endmodule
+
+module mkTestNotFullPropagation(Empty);
+    FIFOFToSendCommit#(ChannelMessage) send <- mkFIFOFToSendCommit;
+
+    Reg#(Bool) not_full <- mkReg(True);
+
+    rule attach_not_full; 
+        if (not_full) begin
+            send.send.ack();
+        end else begin
+            // nothing ;
+        end
+        not_full <= !not_full;
+    endrule 
+
+    rule print_not_full;
+        $display("Not full: %d", send.fifof.notFull());
+    endrule 
 endmodule

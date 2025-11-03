@@ -24,11 +24,11 @@ endinterface
 // XY routing: 
 // First route x, then route y.
 module mkRouter#(
-    Integer x_loc_int,
-    Integer y_loc_int
+    UInt#(32) x_loc_int,
+    UInt#(32) y_loc_int
 ) (Router#(data_t)) provisos (Bits#(data_t, data_t_size));
-    XLoc x_loc = fromInteger(x_loc_int);
-    YLoc y_loc = fromInteger(y_loc_int);
+    XLoc x_loc = truncate(x_loc_int);
+    YLoc y_loc = truncate(y_loc_int);
     FIFOF#(Flit#(data_t)) bottom_in <- mkPipelineFIFOF;
     FIFOF#(Flit#(data_t)) left_in <- mkPipelineFIFOF;
     FIFOF#(Flit#(data_t)) right_in <- mkPipelineFIFOF;
@@ -152,12 +152,12 @@ interface InputUnitIfc;
 endinterface
 
 module mkInputUnit#(
-    Integer initial_credit,
+    UInt#(32) initial_credit,
     Integer x, Integer y
 ) (InputUnitIfc);
 
     FIFOF#(DataWithTarget) data_in <- mkFIFOF;
-    Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
+    Reg#(CreditCount) credit_reg[2] <- mkCReg(2, truncate(initial_credit));
 
     method ActionValue#(DataFlit) get_next() if (credit_reg[1] > 0);
         credit_reg[1] <= credit_reg[1] - 1;
@@ -223,13 +223,29 @@ module mkOutputUnit#(Integer x, Integer y) (OutputUnitIfc);
     
 endmodule
 
+(* synthesize *)
+module mkChannelMessageRouter#(UInt#(32) x, UInt#(32) y) (
+    Router#(ChannelMessage)
+    );
+    let r <- mkRouter(x, y);
+    return r;
+endmodule
+
+(* synthesize *)
+module mkCreditRouter#(UInt#(32) x, UInt#(32) y) (
+    Router#(Credit)
+    );
+    let r <- mkRouter(x, y);
+    return r;
+endmodule
+
 interface InterconnectIfc#(numeric type width, numeric type height);
     interface Vector#(height, Vector#(width, Put#(DataWithTarget))) put;
     interface Vector#(height, Vector#(width, Get#(ChannelMessage))) get;
 endinterface
 
 module mkInterconnect#(
-    Integer initial_credit
+    UInt#(32) initial_credit
 ) (InterconnectIfc#(width, height));
     Vector#(height, Vector#(width, InputUnitIfc)) input_units = newVector;
     Vector#(height, Vector#(width, OutputUnitIfc)) output_units = newVector;
@@ -239,8 +255,8 @@ module mkInterconnect#(
     // xy == top left
     for (Integer y = 0; y < valueOf(height); y = y + 1) begin
         for (Integer x = 0; x < valueOf(width); x = x + 1) begin
-            data_routers[y][x] <- mkRouter(x, y);
-            credit_routers[y][x] <- mkRouter(x, y);
+            data_routers[y][x] <- mkChannelMessageRouter(fromInteger(x), fromInteger(y));
+            credit_routers[y][x] <- mkCreditRouter(fromInteger(x), fromInteger(y));
             input_units[y][x] <- mkInputUnit(initial_credit, x, y);
             output_units[y][x] <- mkOutputUnit(x, y);
             mkConnection(input_units[y][x].get_next(), data_routers[y][x].put_ext());

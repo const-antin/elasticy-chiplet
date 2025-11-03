@@ -3,20 +3,20 @@ package Parameters;
 typedef 128 NUM_PCU_INSTRUCTIONS;
 typedef 128 NUM_PMU_INSTRUCTIONS;
 
-typedef 4 NUM_SCALAR_PCUS_X;
-typedef 4 NUM_SCALAR_PCUS_Y; 
+typedef 1 NUM_SCALAR_PCUS_X;
+typedef 1 NUM_SCALAR_PCUS_Y; 
 
-typedef 4 NUM_IO_X; 
+typedef 1 NUM_IO_X; 
 typedef 1 NUM_IO_Y; 
 
-typedef 4 NUM_MMUS_X; 
-typedef 4 NUM_MMUS_Y; 
+typedef 1 NUM_MMUS_X; 
+typedef 1 NUM_MMUS_Y; 
 
-typedef 4 NUM_PMUS_X; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
-typedef 4 NUM_PMUS_Y;
+typedef 1 NUM_PMUS_X; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
+typedef 1 NUM_PMUS_Y;
 
-typedef 4 NUM_META_X;
-typedef 4 NUM_META_Y;
+typedef 1 NUM_META_X;
+typedef 1 NUM_META_Y;
 
 typedef 4 NUM_INPUTS_PER_STAGE;
 typedef 4 NUM_OUTPUTS_PER_STAGE;
