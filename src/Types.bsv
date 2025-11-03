@@ -2,6 +2,7 @@ package Types;
 
 import Parameters::*;
 import Vector::*;
+import FloatingPoint::*;
 
 typedef UInt#(8) StopToken;
 typedef Int#(16) Scalar;
@@ -11,70 +12,113 @@ typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Selector;
 
-function Tile scalar_to_tile(Scalar s);
-    Vector#(TMul#(TILE_SIZE, TILE_SIZE), Scalar) v = replicate(s);
-    return unpack(pack(v));
-endfunction
+// THIS MUST BE CHANGED IN SYNC WITH CPMUGrid.bsv AND grid.c AND types.h
+typedef 256 TILE_SIZE_PMU;  
+typedef Bit#(352) CMsgBits; // TILE_SIZE_PMU + 32 + 32 + 8 + 8 + 16 
+typedef 352 CmsgBitsWidth;
+
+typedef Vector#(TILE_SIZE, Vector#(TILE_SIZE, FloatingPoint#(8, 7))) BF16Tile;
+
+// function Tile scalar_to_tile(Scalar s);
+//     Vector#(TMul#(TILE_SIZE, TILE_SIZE), Scalar) v = replicate(s);
+//     return unpack(pack(v));
+// endfunction
 
 typedef 16 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
 typedef 8 STOPTOKEN_W;    // bits in StopToken
 
 typedef Bit#(2) Dir;
 
-/*
+function Tile scalar_to_tile(Scalar s);
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Bit#(SCALAR_W) sb = pack(s);
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1)
+    out[((i+1)*w)-1 : (i*w)] = sb;
+  return out;
+endfunction
+
 function Tile add_tile (Tile a, Tile b);
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            a[i][j] = a[i][j] + b[i][j];
-        end
-    end
-    return a;
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1) begin
+    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    out[((i+1)*w)-1 : (i*w)] = pack(ax + bx);
+  end
+  return out;
 endfunction
 
 function Tile sub_tile (Tile a, Tile b);
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            a[i][j] = a[i][j] - b[i][j];
-        end
-    end
-    return a;
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1) begin
+    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    out[((i+1)*w)-1 : (i*w)] = pack(ax - bx);
+  end
+  return out;
 endfunction
 
 function Tile mul_tile (Tile a, Tile b);
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            a[i][j] = a[i][j] * b[i][j];
-        end
-    end
-    return a;
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1) begin
+    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    out[((i+1)*w)-1 : (i*w)] = pack(ax * bx);
+  end
+  return out;
 endfunction
 
 function Tile div_tile (Tile a, Tile b);
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            a[i][j] = a[i][j] / b[i][j];
-        end
-    end
-    return a;
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1) begin
+    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    out[((i+1)*w)-1 : (i*w)] = pack(ax / bx);
+  end
+  return out;
 endfunction
-*/
+
+function Tile negate_tile (Tile a);
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1) begin
+    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    out[((i+1)*w)-1 : (i*w)] = pack(-ax);
+  end
+  return out;
+endfunction
 
 // a * b^T
-/*
 function Tile matmul_t_tile(Tile a, Tile b);
-    Tile result = replicate(replicate(0));
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            Scalar sum = 0;
-            for (Integer k = 0; k < valueOf(TILE_SIZE); k = k + 1) begin
-                sum = sum + a[i][k] * b[j][k];
-            end
-            result[i][j] = sum;
-        end
+  Integer w  = valueOf(SCALAR_W);
+  Integer ts = valueOf(TILE_SIZE);
+  Tile out = 0;
+  for (Integer i = 0; i < ts; i = i + 1) begin
+    for (Integer j = 0; j < ts; j = j + 1) begin
+      FloatingPoint#(8,7) sum = 0;
+      for (Integer k = 0; k < ts; k = k + 1) begin
+        Integer ia = (i*ts + k);
+        Integer ib = (j*ts + k); // b^T
+        FloatingPoint#(8,7) av = unpack(a[((ia+1)*w)-1 : (ia*w)]);
+        FloatingPoint#(8,7) bv = unpack(b[((ib+1)*w)-1 : (ib*w)]);
+        sum = sum + (av * bv);
+      end
+      Integer oi = (i*ts + j);
+      out[((oi+1)*w)-1 : (oi*w)] = pack(sum);
     end
-    return result;
+  end
+  return out;
 endfunction
-*/
 
 // import "BDPI" function Tile matmul_t_tile_c(Tile a, Tile b, Int#(32) tile_size);
 // import "BDPI" function Tile add_tile_c(Tile a, Tile b, Int#(32) tile_size);
@@ -82,61 +126,6 @@ endfunction
 // import "BDPI" function Tile mul_tile_c(Tile a, Tile b, Int#(32) tile_size);
 // import "BDPI" function Tile div_tile_c(Tile a, Tile b, Int#(32) tile_size);
 // import "BDPI" function Tile silu_tile_c(Tile a, Int#(32) tile_size);
-
-function Tile matmul_t_tile(Tile a, Tile b);
-    Tile a_packed = pack(a);
-    Tile b_packed = pack(b);
-
-    // let v = matmul_t_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
-
-    return a;
-endfunction
-
-function Tile add_tile(Tile a, Tile b);
-    Tile a_packed = pack(a);
-    Tile b_packed = pack(b);
-
-    // let v = add_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
-
-    return a;
-endfunction
-
-function Tile sub_tile(Tile a, Tile b);
-    Tile a_packed = pack(a);
-    Tile b_packed = pack(b);
-
-    // let v = sub_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
-
-    return a;
-endfunction
-
-function Tile mul_tile(Tile a, Tile b);
-    Tile a_packed = pack(a);
-    Tile b_packed = pack(b);
-
-    // let v = mul_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
-
-    return a;
-endfunction
-
-function Tile div_tile(Tile a, Tile b);
-    Tile a_packed = pack(a);
-    Tile b_packed = pack(b);
-
-    // let v = div_tile_c(a_packed, b_packed, fromInteger(valueOf(TILE_SIZE)));
-
-    return a;
-endfunction
-
-function Tile silu_tile(Tile a);
-    Tile a_packed = pack(a);
-    // let v = silu_tile_c(a_packed, fromInteger(valueOf(TILE_SIZE)));
-    return a;
-endfunction
-
-function Tile retile_row_tile(Tile a, Tile b);
-    return a;
-endfunction
 
 /*
 function Tile matmul_tile (Tile a, Tile b);

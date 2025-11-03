@@ -16,7 +16,7 @@ typedef struct {
 } CPortMsg;
 #pragma pack(pop)
 
-typedef uint8_t CMsgBits[524];
+typedef uint8_t CMsgBits[352];
 
 // Opaque API (use these from the test)
 Grid* grid_create(void) {
@@ -178,8 +178,8 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
     if (port==0) fifo_deq(&p->ports.token_out,&m);
     else         fifo_deq(&p->ports.data_out, &m);
 
-    // Clear the entire 80-byte (640-bit) buffer
-    memset(resultptr, 0, 528);
+    // Clear the entire 44-byte (352-bit) buffer
+    memset(resultptr, 0, 352);
 
     switch (m.tag) {
     case MSG_TOKEN:

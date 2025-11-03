@@ -8,7 +8,7 @@
 #define FRPS 2 // frames per set
 #define MAX_ENTRIES (SETS*FRPS)
 #define NUM_PMUS 4
-#define TILE_SIZE 16
+#define TILE_SIZE 4
 #define BFS_DEPTH 1
 #define ST_VAL(stop) ((stop).st)
 
