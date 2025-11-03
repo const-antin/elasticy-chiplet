@@ -62,6 +62,10 @@ BSC_COMP_FLAGS_FASTEST = -aggressive-conditions -no-warn-action-shadowing -show-
 	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "-lm" \
 	-steps-max-intervals 10000000
 
+BSC_COMP_FLAGS_AREA = -no-warn-action-shadowing -show-range-conflict \
+	-parallel-sim-link $(NPROC) -cpp +RTS -K2G -RTS -Xc "-lm" \
+	-steps-max-intervals 10000000
+
 BSC_LINK_FLAGS_FASTEST = -Xc "-lm" -Xl "-fuse-ld=lld" +RTS -K2G -RTS -cpp +RTS -K2G -RTS
 
 # FAST MODE (recommended for development)
@@ -80,8 +84,8 @@ BSC_COMP_FLAGS_DEBUG = -keep-fires -aggressive-conditions -no-warn-action-shadow
 BSC_LINK_FLAGS_DEBUG = -keep-fires -Xc "-lm" -show-stats -Xl "-fuse-ld=lld" -cpp +RTS -K2G -RTS
 
 # DEFAULT TO FAST MODE
-BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_FAST)
-BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FAST)
+BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_AREA)
+BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FASTEST)
 
 # BSC_PATHS = -p src:src/SCU/Groups:src/SCU/elements:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
 BSC_PATHS = -p $(shell find src -type d | tr '\n' ':')$(RESOURCES_DIR):+

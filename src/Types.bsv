@@ -19,96 +19,105 @@ typedef 4192 CmsgBitsWidth;
 
 typedef Vector#(TILE_SIZE, Vector#(TILE_SIZE, FloatingPoint#(8, 7))) BF16Tile;
 
-function Tile scalar_to_tile(Scalar s);
-    Vector#(TMul#(TILE_SIZE, TILE_SIZE), Scalar) v = replicate(s);
-    return unpack(pack(v));
-endfunction
+// function Tile scalar_to_tile(Scalar s);
+//     Vector#(TMul#(TILE_SIZE, TILE_SIZE), Scalar) v = replicate(s);
+//     return unpack(pack(v));
+// endfunction
 
 typedef 16 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
 typedef 8 STOPTOKEN_W;    // bits in StopToken
 
 typedef Bit#(2) Dir;
 
-function Tile add_tile (Tile a, Tile b);
-    BF16Tile result = replicate(replicate(0));
-    BF16Tile a_bf16 = unpack(a);
-    BF16Tile b_bf16 = unpack(b);
+function Tile scalar_to_tile(Scalar s);
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Bit#(SCALAR_W) sb = pack(s);
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1)
+    out[((i+1)*w)-1 : (i*w)] = sb;
+  return out;
+endfunction
 
-    for (Int#(32) i = 0; i < fromInteger(valueOf(TILE_SIZE)); i = i + 1) begin
-        for (Int#(32) j = 0; j < fromInteger(valueOf(TILE_SIZE)); j = j + 1) begin
-            result[i][j] = a_bf16[i][j] + b_bf16[i][j];
-        end
-    end
-    return pack(result);
+function Tile add_tile (Tile a, Tile b);
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1) begin
+    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    out[((i+1)*w)-1 : (i*w)] = pack(ax + bx);
+  end
+  return out;
 endfunction
 
 function Tile sub_tile (Tile a, Tile b);
-    BF16Tile result = replicate(replicate(0));
-    BF16Tile a_bf16 = unpack(a);
-    BF16Tile b_bf16 = unpack(b);
-
-    for (Int#(32) i = 0; i < fromInteger(valueOf(TILE_SIZE)); i = i + 1) begin
-        for (Int#(32) j = 0; j < fromInteger(valueOf(TILE_SIZE)); j = j + 1) begin
-            result[i][j] = a_bf16[i][j] - b_bf16[i][j];
-        end
-    end
-    return pack(result);
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1) begin
+    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    out[((i+1)*w)-1 : (i*w)] = pack(ax - bx);
+  end
+  return out;
 endfunction
 
 function Tile mul_tile (Tile a, Tile b);
-    BF16Tile result = replicate(replicate(0));
-    BF16Tile a_bf16 = unpack(a);
-    BF16Tile b_bf16 = unpack(b);
-
-    for (Int#(32) i = 0; i < fromInteger(valueOf(TILE_SIZE)); i = i + 1) begin
-        for (Int#(32) j = 0; j < fromInteger(valueOf(TILE_SIZE)); j = j + 1) begin
-            result[i][j] = a_bf16[i][j] * b_bf16[i][j];
-        end
-    end
-    return pack(result);
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1) begin
+    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    out[((i+1)*w)-1 : (i*w)] = pack(ax * bx);
+  end
+  return out;
 endfunction
 
 function Tile div_tile (Tile a, Tile b);
-    BF16Tile result = replicate(replicate(0));
-    BF16Tile a_bf16 = unpack(a);
-    BF16Tile b_bf16 = unpack(b);
-
-    for (Int#(32) i = 0; i < fromInteger(valueOf(TILE_SIZE)); i = i + 1) begin
-        for (Int#(32) j = 0; j < fromInteger(valueOf(TILE_SIZE)); j = j + 1) begin
-            result[i][j] = a_bf16[i][j] / b_bf16[i][j];
-        end
-    end
-    return pack(result);
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1) begin
+    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    out[((i+1)*w)-1 : (i*w)] = pack(ax / bx);
+  end
+  return out;
 endfunction
 
 function Tile negate_tile (Tile a);
-    BF16Tile result = replicate(replicate(0));
-    BF16Tile a_bf16 = unpack(a);
-
-    for (Int#(32) i = 0; i < fromInteger(valueOf(TILE_SIZE)); i = i + 1) begin
-        for (Int#(32) j = 0; j < fromInteger(valueOf(TILE_SIZE)); j = j + 1) begin
-            result[i][j] = -a_bf16[i][j];
-        end
-    end
-    return pack(result);
+  Integer w = valueOf(SCALAR_W);
+  Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+  Tile out = 0;
+  for (Integer i = 0; i < n; i = i + 1) begin
+    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    out[((i+1)*w)-1 : (i*w)] = pack(-ax);
+  end
+  return out;
 endfunction
 
 // a * b^T
 function Tile matmul_t_tile(Tile a, Tile b);
-    BF16Tile result = replicate(replicate(0));
-    BF16Tile a_bf16 = unpack(a);
-    BF16Tile b_bf16 = unpack(b);
-
-    for (Int#(32) i = 0; i < fromInteger(valueOf(TILE_SIZE)); i = i + 1) begin
-        for (Int#(32) j = 0; j < fromInteger(valueOf(TILE_SIZE)); j = j + 1) begin
-            FloatingPoint#(8, 7) sum = 0;
-            for (Int#(32) k = 0; k < fromInteger(valueOf(TILE_SIZE)); k = k + 1) begin
-                sum = sum + a_bf16[i][k] * b_bf16[j][k];
-            end
-            result[i][j] = sum;
-        end
+  Integer w  = valueOf(SCALAR_W);
+  Integer ts = valueOf(TILE_SIZE);
+  Tile out = 0;
+  for (Integer i = 0; i < ts; i = i + 1) begin
+    for (Integer j = 0; j < ts; j = j + 1) begin
+      FloatingPoint#(8,7) sum = 0;
+      for (Integer k = 0; k < ts; k = k + 1) begin
+        Integer ia = (i*ts + k);
+        Integer ib = (j*ts + k); // b^T
+        FloatingPoint#(8,7) av = unpack(a[((ia+1)*w)-1 : (ia*w)]);
+        FloatingPoint#(8,7) bv = unpack(b[((ib+1)*w)-1 : (ib*w)]);
+        sum = sum + (av * bv);
+      end
+      Integer oi = (i*ts + j);
+      out[((oi+1)*w)-1 : (oi*w)] = pack(sum);
     end
-    return pack(result);
+  end
+  return out;
 endfunction
 
 // import "BDPI" function Tile matmul_t_tile_c(Tile a, Tile b, Int#(32) tile_size);

@@ -11,13 +11,15 @@ import ReconfigurationFIFO::*;
 import ConfigReg::*;
 import Configs::*;
 import ReconfigurableScalarUnit::*;
+import TileMMU_Pure::*;
 
 typedef 4 BINARYMAP_NUM_INPUTS;
 typedef 4 BINARYMAP_NUM_OUTPUTS;
     
 
 module mkMatmulALU(ALU);
-    Reg#(void) done <- mkRegU;
+    // Reg#(void) done <- mkRegU;
+    TileMMU_IFC tmmu <- mkTileMMU_Pure();
 
     method Tile compute_unary(Tile x, Opcode opc);
         Tile result = 0;
@@ -25,9 +27,10 @@ module mkMatmulALU(ALU);
     endmethod
 
     method Tile compute_binary(Tile x, Tile y, Opcode opc);
-        Tile result = 0;
-        result = matmul_t_tile(x, y);
-        return result;
+        // Tile result = 0;
+        // result = mmul(x, y);
+        // return result;
+        return tmmu.mmul(x, y);
     endmethod
 endmodule 
 

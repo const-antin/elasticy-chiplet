@@ -33,9 +33,8 @@ interface ALU;
     method Tile compute_binary(Tile x, Tile y, Opcode opc);
 endinterface
 
+(* synthesize *)
 module mkALU(ALU);
-    Reg#(void) done <- mkRegU;
-
     method Tile compute_unary(Tile x, Opcode opc);
         Tile result = 0;
         case (opc) matches 
