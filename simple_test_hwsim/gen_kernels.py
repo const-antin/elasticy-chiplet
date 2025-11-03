@@ -277,7 +277,7 @@ def test_partition():
 
     hwsim_serialize(
         step_graph,
-        f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_partition_1101.pb",
+        f"/home/ginasohn/step_tl/simple_test_hwsim/partition/simple_partition_1101.pb",
         functional_sim,
         hwsim_config=HWSimConfig(
             hw_tile_size=16,
@@ -440,7 +440,7 @@ def test_reassemble():
 
     hwsim_serialize(
         step_graph,
-        f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_reassemble_1101.pb",
+        f"/home/ginasohn/step_tl/simple_test_hwsim/reassemble/simple_reassemble_1101.pb",
         functional_sim,
         hwsim_config=HWSimConfig(
             hw_tile_size=16,

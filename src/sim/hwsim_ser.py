@@ -94,6 +94,7 @@ def serialize(
                 offchipstore_pb.store_path = op.store_file_name
             offchipstore_pb.par_dispatch = op.par_dispatch
 
+            """
             if hwsim_config is not None:
                 shape_logical_tile = op.tensor_shape_tiled
 
@@ -125,7 +126,7 @@ def serialize(
                     ):
                         hex_file.write("00000000\n")
                 print(f"Saved shape metadata to {hex_file_path}")
-
+            """
             operator.off_chip_store.CopyFrom(offchipstore_pb)
         elif isinstance(op, DynOffChipStore):
             dyn_offchipstore_pb = ops_pb2.DynOffChipStore()
@@ -175,6 +176,7 @@ def serialize(
                 np.save(file_path, op.underlying.detach().contiguous().numpy())
                 print(f"Saved {str(op)} data to {file_path}")
 
+            """  
             if hwsim_config is not None:
                 shape_logical_tile = op.tensor_shape_tiled
 
@@ -231,7 +233,7 @@ def serialize(
                         data_hex_file.write(f"{hex_bytes}\n")
 
                 print(f"Saved reshaped data to {data_hex_file_path}")
-
+            """
             operator.linear_off_chip_load.CopyFrom(linear_off_chip_load_pb)
         elif isinstance(op, LinearOffChipLoadRef):
             linear_off_chip_load_ref_pb = ops_pb2.LinearOffChipLoadRef()
