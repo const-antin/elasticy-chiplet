@@ -1033,6 +1033,7 @@ impl ConvertPackedToDynamicBluespecPass {
             let targets_list = targets_elems.iter().rev().fold("Nil".to_string(), |acc, (_k, s)| format!("Cons({}, {})", s, acc));
 
             fields.push(format!("    id: InstructionIdx{{ id:{}, compute_type: {} }},", sid, group_ctoks[sid]));
+            fields.push(format!("    ready: False,"));
             fields.push(format!("    targets: vecFromListPad({}, tagged Invalid)", targets_list));
 
             pkg.push_str(&format!(

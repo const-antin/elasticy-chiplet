@@ -55,11 +55,6 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> (St
 
     let io_stage_total = stages.iter().filter(|s| matches!(s.kind, SK::IO)).count() as u32;
 
-    // detect if any PMU stage exists -> we need extra Int#(32) x,y params
-    let has_pmu = stages.iter().any(|st| matches!(st.kind, SK::PMU));
-    let extra_params_sig = if has_pmu { ",\n  Int#(32) x,\n  Int#(32) y" } else { "" };
-    let extra_params_inst = if has_pmu { ", x, y" } else { "" };
-
     // instantiate stage modules: inputs = stage_in[s]; outputs = stage_out[s]
     let stage_insts = stages.iter().enumerate().map(|(s, st)| {
         let call = match st.kind {
@@ -71,103 +66,148 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> (St
         };
         let id = s;
         let cu_input = if s == 0 {
-            format!("map(inputAdapterToFIFOF, inputs)")
+            format!("map(input_fifof, recv_commit_to_fifof)")
         } else {
-            format!("map(reconfigurationFIFOToFIFOF, pipe[{sq}])", sq=s-1)
+            format!("map(reconfigurationFIFOToFIFOF, internal_fifos[{sq}])", sq=s-1)
         };
 
         let cu_output = if s == stages.len() - 1 {
             format!("map(outputUnitToFIFOF, output_units)")
         } else {
-            format!("map(reconfigurationFIFOToFIFOF, pipe[{s}])", s=s)
+            format!("map(reconfigurationFIFOToFIFOF, internal_fifos[{s}])", s=s)
         };
 
-        format!("let {n} <- {call}({cu_input}, {cu_output}, {id}{extra});",
-            n=st.name, call=call, id=id,
-            extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
-    }).collect::<Vec<_>>().join("\n  ");
+        format!("    let {n} <- {call}({cu_input}, {cu_output}, {id});",
+            n=st.name, call=call, id=id)
+    }).collect::<Vec<_>>().join("\n");
 
     let active_concat = stages.iter().map(|st| format!("{}.active", st.name)).collect::<Vec<_>>().join(" && ");
 
     // configure lines (apply cfg/state to each stage)
     let cfg_apply = stages.iter().map(|st|
-        format!("st.{f} <- {n}.configure(tuple2(tpl_1(ns).{f}, tpl_2(ns).{f}));", f=&st.field, n=&st.name)
-    ).collect::<Vec<_>>().join("\n    ");
+        format!("state.{f} <- {n}.configure(tuple2(tpl_1(new_state).{f}, tpl_2(new_state).{f}));", f=&st.field, n=&st.name)
+    ).collect::<Vec<_>>().join("\n        ");
 
     let module_src = format!(r#"
 typedef {NST} NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
-interface {t}_IFC;
-  method ActionValue#(Tuple2#(Reconfigurable{t}_State, Bool))
-    reconfigure(Tuple2#(Reconfigurable{t}_Config, Reconfigurable{t}_State) ns);
-endinterface
+interface CounterInput; 
+    method Action counter_input(MessageCtr ctr);
+endinterface 
 
-module mk{t}#(
-  Vector#(NUM_PORTS,  InputAdapter_IFC) inputs,
-  Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs{extra_sig}, 
-  Wire#(NodeState) activity
-) ({t}_IFC);
+interface CounterConfigure;
+    method ActionValue#(Tuple2#(StreamID, MessageCtr)) configure_input;
+endinterface 
 
-  Wire#(StreamID) set_new_state <- mkWire;
+interface Reconfigurable{t};
+    method ActionValue#(Tuple2#(Reconfigurable{t}_State, Bool)) reconfigure(Reconfigurable{t}_Snapshot new_state);
+    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
+    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) sends;
+    method NodeState get_activity();
+    interface Vector#(NUM_PORTS, CounterInput) counter_inputs;
+    interface Vector#(NUM_PORTS, CounterConfigure) configure_inputs;
+endinterface 
 
-  // Banks between stages (edge outputs)
-  Vector#(NUM_PIPE, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage)))
-    pipe <- replicateM(replicateM(mkReconfigurationFIFO));
-  Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, outputs);
+(* synthesize *)
+module mkReconfigurable{t}(Reconfigurable{t});
 
-  function FIFOF#(ChannelMessage) inputAdapterToFIFOF(InputAdapter_IFC x) = x.fifof;
-  function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
-  function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
+    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) recv_commit_to_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+    Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) fifof_to_send_commit <- replicateM(mkFIFOFToSendCommitChannelMessage);
 
-  // Stages (always instantiated)
-  {stage_insts}
+    Reg#(NodeState) activity <- mkReg(Idle);
 
-  function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
-  function ActionValue#(MessageCtr) configure_input(StreamID id, Tuple2#(MessageCtr, InputAdapter_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
-  function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
+    Wire#(Vector#(NUM_PORTS, Tuple2#(StreamID, MessageCtr))) do_configure_inputs <- mkWire;
+    Vector#(NUM_PORTS, Wire#(MessageCtr)) current_counter_inputs <- replicateM(mkWire);
 
-  function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
+    Wire#(StreamID) set_new_state <- mkWire;
 
-  let active = {active_concat}; // cu1.active && mu2.active && ...
-  Vector#(NUM_PORTS, Bool) full_units = map(isFull, outputs);
-  Bool blocked = pack(full_units) > 0;
-  Wire#(Bool) blocked_wire <- mkDWire(False);
+    Vector#(NUM_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
+    function FIFOF#(ChannelMessage) output_fifof(FIFOFToSendCommit#(ChannelMessage) x) = x.fifof;
+    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, map(output_fifof, fifof_to_send_commit));
 
-  (* no_implicit_conditions *)
-  rule get_blocked;
-      blocked_wire <= blocked;
-  endrule     
+    function FIFOF#(ChannelMessage) input_fifof(RecvCommitToFIFOF#(ChannelMessage) x) = x.fifof;
+    function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
+    function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
 
-  (* no_implicit_conditions *)
-  rule set_activity;
-      activity <= blocked_wire ? Blocked : active ? Active : Idle;
-  endrule 
+    // Stages (always instantiated)
+    {stage_insts}
 
-  method ActionValue#(Tuple2#(Reconfigurable{t}_State, Bool)) reconfigure(Reconfigurable{t}_Snapshot ns);
-    Reconfigurable{t}_State st = unpack(0);
+    function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
+    function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
-    // configure stages (state + cfg)
-    {cfg_apply}
+    function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 
-    // snapshot main inter-stage banks (pipe)
-    for (Integer i = 0; i < valueOf(NUM_PIPE); i = i + 1)
-      for (Integer j = 0; j < valueOf(NUM_PORTS); j = j + 1)
-        st.fifo_state[i][j] <- pipe[i][j].get_reconfigure(tpl_2(ns).fifo_state[i][j]);
+    let active = {active_concat};
+    Vector#(NUM_PORTS, Bool) full_units = map(isFull, map(output_fifof, fifof_to_send_commit));
+    Bool blocked = pack(full_units) > 0;
+    Wire#(Bool) blocked_wire <- mkDWire(False);
 
-    let in_counters <- mapM(configure_input(tpl_1(ns).id), zip(tpl_2(ns).input_counters, inputs));
-    let out_counters <- mapM(configure_output(tpl_1(ns).id), zip3(tpl_2(ns).output_counters, tpl_1(ns).targets, output_units));
-    st.input_counters = in_counters;
-    st.output_counters = map(tpl_1, out_counters);
-    return tuple2(st, blocked);
-  endmethod
+    (* no_implicit_conditions *)
+    rule get_blocked;
+        blocked_wire <= blocked;
+    endrule     
+
+    (* no_implicit_conditions *)
+    rule set_activity;
+        activity <= blocked_wire ? Blocked : active ? Active : Idle;
+    endrule 
+
+    function Tuple2#(StreamID, MessageCtr) rewrite_configure_inputs(StreamID id, MessageCtr ctr) = tuple2(id, ctr);
+
+    function set_counter_input(Integer i);
+        return interface CounterInput;
+            method Action counter_input(MessageCtr ctr);
+                current_counter_inputs[i] <= ctr;
+            endmethod
+        endinterface;
+    endfunction 
+
+    function set_counter_configure(Integer i);
+        return interface CounterConfigure;
+            method ActionValue#(Tuple2#(StreamID, MessageCtr)) configure_input();
+                return do_configure_inputs[i];
+            endmethod
+        endinterface;
+    endfunction 
+
+    function RecvCommit#(ChannelMessage) get_recv(RecvCommitToFIFOF#(ChannelMessage) x) = x.recv;
+    function SendCommit#(ChannelMessage) get_send(FIFOFToSendCommit#(ChannelMessage) x) = x.send;
+
+    // returns (State, Blocked)
+    method ActionValue#(Tuple2#(Reconfigurable{t}_State, Bool)) reconfigure(Reconfigurable{t}_Snapshot new_state);
+        Reconfigurable{t}_State state = unpack(0);
+
+        // configure stages (state + cfg)
+        {cfg_apply}
+
+        // snapshot main inter-stage banks (pipe)
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_STAGES)); i = i + 1) begin
+            for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
+                state.fifo_state[i][j] <- internal_fifos[i][j].get_reconfigure(tpl_2(new_state).fifo_state[i][j]);
+            end 
+        end 
+
+        do_configure_inputs <= map(rewrite_configure_inputs(tpl_1(new_state).id), tpl_2(new_state).input_counters);
+        let out_counters <- mapM(configure_output(tpl_1(new_state).id), zip3(tpl_2(new_state).output_counters, tpl_1(new_state).targets, output_units));
+        state.input_counters = readVReg(current_counter_inputs);
+        state.output_counters = map(tpl_1, out_counters);
+        return tuple2(state, blocked);
+    endmethod 
+    
+    interface recvs = map(get_recv, recv_commit_to_fifof);
+    interface sends = map(get_send, fifof_to_send_commit);
+
+    interface counter_inputs = map(set_counter_input, genVector());
+    interface configure_inputs = map(set_counter_configure, genVector());
+
+    method NodeState get_activity() = activity;
 endmodule
 "#,
         t=t, NST=nst,
         stage_insts=stage_insts,
         active_concat=active_concat,
-        cfg_apply=cfg_apply, 
-        extra_sig = extra_params_sig);
+        cfg_apply=cfg_apply);
 
     (module_src, io_stage_total)
 }
@@ -219,7 +259,11 @@ typedef struct {{
 {sts}
 }} Reconfigurable{T}_State deriving (Bits, FShow);
 
-typedef Tuple2#(Reconfigurable{T}_Config, Reconfigurable{T}_State) Reconfigurable{T}_Snapshot;",
+typedef Tuple2#(Reconfigurable{T}_Config, Reconfigurable{T}_State) Reconfigurable{T}_Snapshot;
+
+instance HasStreamID#(Reconfigurable{T}_Config);
+    function StreamID getStreamID(Reconfigurable{T}_Config x) = x.id;
+endinstance",
         T = template_name.replace('-', "_"),
         cfgs = config_fields.join("\n"),
         sts = state_fields.join("\n"),
@@ -232,6 +276,16 @@ fn emit_package_for_template(template: &str, nts: &[NodeType]) -> String {
     let t = template.replace('-', "_");
     let typedefs = emit_typedef_for_template(template, nts);
     let (unit_src, _confirmed) = emit_unit_module_for_template(template, nts);
+    
+    // Generate empty fields for helper functions
+    let stages = build_stages(nts);
+    let empty_config_fields: Vec<String> = stages.iter().map(|st| {
+        format!("        {}: tagged Invalid,", st.field)
+    }).collect();
+    let empty_state_fields: Vec<String> = stages.iter().map(|st| {
+        format!("        {}: tagged Invalid,", st.field)
+    }).collect();
+    
     format!(
 "package Reconfigurable_{T};
 
@@ -239,13 +293,37 @@ import Types::*; import ActivityTypes::*; import Parameters::*; import Operation
 import Vector::*; import List::*;
 import ReconfigurableMetaUnit::*; import ReconfigurableScalarUnit::*;
 import ReconfigurableIOUnit::*; import ReconfigurableMatmulUnit::*; import ReconfigurableMemoryUnit::*;
-import InputAdapter::*; import ReconfigurationFIFO::*; import Configs::*; import OutputUnit::*;
+import ReconfigurationFIFO::*; import Configs::*; import OutputUnit::*;
 import FIFO::*; import FIFOF::*; import GetPut::*;
+import CommitToFIFO::*;
+import CommitIfc::*;
+import PreemptionTable::*;
 
 {typedefs}
+
+function Reconfigurable{T}_Config createEmptyReconfigurable{T}_Config(StreamID id);
+    return Reconfigurable{T}_Config {{
+{empty_config_fields}
+        id: id,
+        ready: False,
+        targets: replicate(tagged Invalid)
+    }};
+endfunction 
+
+function Reconfigurable{T}_State createEmptyReconfigurable{T}_State();
+    return Reconfigurable{T}_State {{
+{empty_state_fields}
+        fifo_state: replicate(replicate(tagged Invalid)),
+        input_counters: replicate(0),
+        output_counters: replicate(0)
+    }};
+endfunction 
+
 {unit}
 endpackage
-", T=t, typedefs=typedefs, unit=unit_src)
+", T=t, typedefs=typedefs, unit=unit_src, 
+        empty_config_fields=empty_config_fields.join("\n"),
+        empty_state_fields=empty_state_fields.join("\n"))
 }
 
 // ---------------- ANY-UNION EMITTER (lives with templates) ----------------
