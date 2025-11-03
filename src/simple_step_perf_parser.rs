@@ -1508,12 +1508,12 @@ mod test {
 
         // Run packing
         println!("Running pack_graph...");
-        // use crate::hwsim::passes::packing_sweep::run_template_sweep;
-        // let (nodes, packed_groups) = run_template_sweep(nodes);
+        use crate::hwsim::passes::packing_sweep::run_template_sweep;
+        let (nodes, packed_groups) = run_template_sweep(nodes);
 
-        use crate::hwsim::passes::packing_sweep::rescore_and_display;
-        let (nodes, packed_groups) =
-            rescore_and_display(nodes, "packing_sweep_results_detailed.csv");
+        // use crate::hwsim::passes::packing_sweep::rescore_and_display;
+        // let (nodes, packed_groups) =
+        //     rescore_and_display(nodes, "packing_sweep_results_detailed.csv");
 
         // use crate::hwsim::passes::packing::pack_graph;
         // let (nodes, packed_groups) = pack_graph(nodes);
