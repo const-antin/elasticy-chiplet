@@ -1089,7 +1089,18 @@ pub fn rescore_and_display(graph: Vec<Box<dyn Node>>, csv_filename: &str) -> (Ve
         })
         .collect();
 
-    pack_graph_with_best_templates(graph, &winning_templates)
+    let (nodes, mut packed_groups) = pack_graph_with_best_templates(graph, &winning_templates);
+
+    use std::collections::HashSet;
+    let used: HashSet<String> = packed_groups.iter().map(|(n, _, _)| n.clone()).collect();
+    for tpl in &winning_templates {
+        if !used.contains(&tpl.name) {
+            // empty group = template selected but not instantiated
+            packed_groups.push((tpl.name.clone(), Vec::<usize>::new(), tpl.types.clone()));
+        }
+    }
+
+    (nodes, packed_groups)
 }
 
 
@@ -1199,5 +1210,16 @@ pub fn run_template_sweep(graph: Vec<Box<dyn Node>>) -> (Vec<Box<dyn Node>>, Vec
         .collect();
     
     // Pack the graph with the winning templates
-    pack_graph_with_best_templates(graph, &winning_templates)
+    let (nodes, mut packed_groups) = pack_graph_with_best_templates(graph, &winning_templates);
+
+    use std::collections::HashSet;
+    let used: HashSet<String> = packed_groups.iter().map(|(n, _, _)| n.clone()).collect();
+    for tpl in &winning_templates {
+        if !used.contains(&tpl.name) {
+            // empty group = template selected but not instantiated
+            packed_groups.push((tpl.name.clone(), Vec::<usize>::new(), tpl.types.clone()));
+        }
+    }
+
+    (nodes, packed_groups)
 }
