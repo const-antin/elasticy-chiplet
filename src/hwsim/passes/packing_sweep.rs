@@ -228,6 +228,41 @@ pub fn generate_all_template_variants() -> Vec<GroupTemplate> {
 // METRICS AND EVALUATION
 // ============================================================================
 
+#[derive(Clone, Debug)]
+pub struct ScoreConfig {
+    // Area weights (relative). From your LUTs; memory/IO are conservative guesses.
+    pub w_scalar: f64,   // ~53.76
+    pub w_matmul: f64,   // ~233.06
+    pub w_meta: f64,     // ~23.23
+    pub w_memory: f64,   // SRAM-dominant → smaller LUT pressure
+    pub w_io: f64,
+
+    // Objective weights
+    pub a_area_idle: f64,     // area-weighted unused fraction
+    pub a_mm_convex: f64,     // extra penalty for idle matmuls
+    pub a_mem_convex: f64,    // extra penalty for idle memory
+    pub a_groups: f64,        // per-group reconfig cost
+    pub a_pack_gap: f64,      // (1 - pack_rate) penalty
+    pub a_meta_chain1: f64,   // META_CHAIN_1 spam penalty per group
+
+    // Shape / floors
+    pub p_convex: f64,        // convexity exponent (>1)
+    pub u_mm_min: f64,        // hard floor on matmul util
+    pub u_mem_min: f64,       // hard floor on memory util
+    pub hard_penalty: f64,    // big penalty if floors violated
+}
+
+impl Default for ScoreConfig {
+    fn default() -> Self {
+        Self {
+            w_scalar: 53.76, w_matmul: 233.06, w_meta: 23.23, w_memory: 80.0, w_io: 20.0,
+            a_area_idle: 1.0, a_mm_convex: 2.0, a_mem_convex: 0.6,
+            a_groups: 0.25, a_pack_gap: 0.10, a_meta_chain1: 0.05,
+            p_convex: 2.0, u_mm_min: 0.60, u_mem_min: 0.50, hard_penalty: 1e6,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PackingMetrics {
     pub total_nodes: usize,
@@ -241,15 +276,59 @@ pub struct PackingMetrics {
 }
 
 impl PackingMetrics {
-    pub fn score(&self) -> f64 { // TODO: SCORING IS SUBJECTIVE, WHAT IS BEST?? -> score based on area, make it parameterizable based on size of units, somehow mix in utilization
-        // Lower is better: prioritize packing more nodes, then fewer groups
-        let pack_rate = self.packed_nodes as f64 / self.total_nodes as f64;
-        let avg_utilization = self.utilization_by_template.values().sum::<f64>() 
-            / self.utilization_by_template.len().max(1) as f64;
-        
-        // Score: maximize pack_rate and utilization, minimize groups
-        // Negate because lower is better
-        -(pack_rate * 100.0 + avg_utilization * 10.0 - self.num_groups as f64 * 1.0)
+    pub fn score(&self) -> f64 {
+        self.score_with(&ScoreConfig::default())
+    }
+
+    pub fn score_with(&self, c: &ScoreConfig) -> f64 {
+        // Helpers
+        let f = |nt: NodeType| -> f64 {
+            self.node_type_utilization.get(&nt).copied().unwrap_or(0.0).clamp(0.0, 100.0) / 100.0
+        };
+        let pack_rate = if self.total_nodes > 0 {
+            self.packed_nodes as f64 / self.total_nodes as f64
+        } else { 0.0 };
+
+        // 1) Area-weighted idle fraction (big blocks dominate)
+        let w_sum =
+            c.w_scalar + c.w_matmul + c.w_meta + c.w_memory + c.w_io;
+        let unused_area =
+            c.w_scalar * (1.0 - f(NodeType::ElementWise)) +
+            c.w_matmul * (1.0 - f(NodeType::Matmul)) +
+            c.w_meta   * (1.0 - f(NodeType::Meta)) +
+            c.w_memory * (1.0 - f(NodeType::PMU)) +          // PMU ~ memory unit here
+            c.w_io     * (1.0 - f(NodeType::IO));
+        let area_idle = if w_sum > 0.0 { unused_area / w_sum } else { 1.0 };
+
+        // 2) Convex "don’t waste matmuls/memory"
+        let u_mm  = f(NodeType::Matmul);
+        let u_mem = f(NodeType::PMU);
+        let mm_idle  = (1.0 - u_mm).powf(c.p_convex);
+        let mem_idle = (1.0 - u_mem).powf(c.p_convex);
+
+        // Optional hard floors
+        let mut hard = 0.0;
+        if u_mm  < c.u_mm_min  { hard += c.hard_penalty; }
+        if u_mem < c.u_mem_min { hard += c.hard_penalty; }
+
+        // 3) Reconfig cost (fewer groups better)
+        let groups_pen = self.num_groups as f64 * c.a_groups;
+
+        // 4) Penalize META_CHAIN_1 proliferation (lots of tiny metas)
+        let meta_chain1 = self.groups_by_template.get("META_CHAIN_1").copied().unwrap_or(0) as f64;
+        let meta_chain_pen = meta_chain1 * c.a_meta_chain1;
+
+        // 5) Mild penalty for leaving nodes unpacked
+        let pack_gap = (1.0 - pack_rate) * c.a_pack_gap;
+
+        // Final (lower is better)
+        hard
+        + c.a_area_idle * area_idle
+        + c.a_mm_convex * mm_idle
+        + c.a_mem_convex * mem_idle
+        + groups_pen
+        + meta_chain_pen
+        + pack_gap
     }
     
     pub fn print_report(&self) {
@@ -600,32 +679,48 @@ pub fn pack_graph_with_templates(
         })
         .collect();
     
-    let mut node_type_counts: HashMap<NodeType, usize> = HashMap::new();
-    for node in graph.iter() {
-        let node_type = node_to_nodetype(node);
-        *node_type_counts.entry(node_type).or_insert(0) += 1;
-    }
-    let mut packed_node_type_counts: HashMap<NodeType, usize> = HashMap::new();
+    // let mut node_type_counts: HashMap<NodeType, usize> = HashMap::new();
+    // for node in graph.iter() {
+    //     let node_type = node_to_nodetype(node);
+    //     *node_type_counts.entry(node_type).or_insert(0) += 1;
+    // }
+    // let mut packed_node_type_counts: HashMap<NodeType, usize> = HashMap::new();
     
-    for (i, node) in graph.iter().enumerate() {
-        let node_type = node_to_nodetype(node);
-        *node_type_counts.entry(node_type).or_insert(0) += 1;
-        if packed.contains(&i) {
-            *packed_node_type_counts.entry(node_type).or_insert(0) += 1;
-        }
-    }
+    // for (i, node) in graph.iter().enumerate() {
+    //     let node_type = node_to_nodetype(node);
+    //     *node_type_counts.entry(node_type).or_insert(0) += 1;
+    //     if packed.contains(&i) {
+    //         *packed_node_type_counts.entry(node_type).or_insert(0) += 1;
+    //     }
+    // }
     
-    (PackingMetrics {
+    // (PackingMetrics {
+    //     total_nodes: graph.len(),
+    //     packed_nodes: packed.len(),
+    //     num_groups: groups.len(),
+    //     groups_by_template,
+    //     utilization_by_template: utilization_averages,
+    //     node_type_counts,
+    //     packed_node_type_counts,
+    //     node_type_utilization,
+    // }, 
+    // groups_for_return)
+    let node_type_counts = node_type_slots_available.clone();   // "Total slots"
+    let packed_node_type_counts = node_type_slots_used.clone(); // "Used slots"
+
+    (
+    PackingMetrics {
         total_nodes: graph.len(),
         packed_nodes: packed.len(),
         num_groups: groups.len(),
         groups_by_template,
         utilization_by_template: utilization_averages,
-        node_type_counts,
-        packed_node_type_counts,
-        node_type_utilization,
-    }, 
-    groups_for_return)
+        node_type_counts,                 // now slots, not raw graph nodes
+        packed_node_type_counts,          // slots used
+        node_type_utilization,            // 100 * used/available per type
+    },
+    groups_for_return
+    )
 }
 
 pub fn pack_graph_with_best_templates(

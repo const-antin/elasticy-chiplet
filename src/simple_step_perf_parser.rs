@@ -1320,7 +1320,7 @@ mod test {
     #[test]
     fn parse_and_compile_simple_gemm() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_simple_gemm --exact --show-output
-        let file_name = "examples/simple_gemm_hwsim_timing_1030.pb";
+        let file_name = "examples/simple_gemm_hwsim_1103.pb";
         parse_and_compile(file_name);
     }
 
