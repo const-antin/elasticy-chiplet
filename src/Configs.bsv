@@ -153,27 +153,27 @@ typedef union tagged {
 typedef Tuple2#(Maybe#(ReconfigurableMetaUnitConfig), Maybe#(ReconfigurableMetaUnitState)) ReconfigurableMetaUnitSnapshot;
 
 typedef enum {
-    ADD_FP32,
-    SUB_FP32,
-    MUL_FP32,
-    DIV_FP32,
-    LT_FP32,
-    MAX_FP32,
-    MIN_FP32,
-    EXP_FP32,
-    POW_FP32,
-    COS_FP32,
-    SIN_FP32,
-    LEQ_FP32,
-    MODULO_FP32,
-    NEGATE_FP32,
+    ADD_BF16,
+    SUB_BF16,
+    MUL_BF16,
+    DIV_BF16,
+    LT_BF16,
+    MAX_BF16,
+    MIN_BF16,
+    EXP_BF16,
+    POW_BF16,
+    COS_BF16,
+    SIN_BF16,
+    LEQ_BF16,
+    MODULO_BF16,
+    NEGATE_BF16,
     ID,
-    SQUARE_FP32,
-    TANH_FP32,
-    MATMUL_FP32,
-    MATMUL_T_FP32,
-    SCALE_ADD_FP32,
-    SILU_FP32
+    SQUARE_BF16,
+    TANH_BF16,
+    MATMUL_BF16,
+    MATMUL_T_BF16,
+    SCALE_ADD_BF16,
+    SILU_BF16
 } Opcode deriving (Bits, Eq, FShow);
 
 typedef struct {

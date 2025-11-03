@@ -178,7 +178,7 @@ function ReconfigurableScalarGroupSnapshot createSnapshot(Integer sid, Integer n
     config_1.id = (StreamID {id: fromInteger(sid), compute_type: ComputeType_CU});
     config_1.cu1 = tagged Valid tagged Tag_UnaryMap 
             UnaryMapConfig {
-                opc: NEGATE_FP32, 
+                opc: NEGATE_BF16, 
                 input_idx: 0,
                 output_idx: 0
             };
@@ -196,7 +196,7 @@ function ReconfigurableScalarGroupSnapshot createSnapshot(Integer sid, Integer n
             };
     config_1.cu4 = tagged Valid tagged Tag_UnaryMap 
             UnaryMapConfig {
-                opc: NEGATE_FP32, 
+                opc: NEGATE_BF16, 
                 input_idx: 0,
                 output_idx: 0
         };

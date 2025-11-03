@@ -30,20 +30,17 @@ typedef enum {
 } SelectedCU deriving (Bits, Eq, FShow);
 
 interface ALU;
-    method ActionValue#(Tile) compute_unary(Tile x, Opcode opc);
-    method ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc);
+    method Tile compute_unary(Tile x, Opcode opc);
+    method Tile compute_binary(Tile x, Tile y, Opcode opc);
 endinterface
 
+(* synthesize *)
 module mkALU(ALU);
-    Reg#(void) done <- mkRegU;
-
-    method ActionValue#(Tile) compute_unary(Tile x, Opcode opc);
-        done <= ?;
+    method Tile compute_unary(Tile x, Opcode opc);
         return x;
     endmethod
 
-    method ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc);
-        done <= ?;
+    method Tile compute_binary(Tile x, Tile y, Opcode opc);
         return x;
     endmethod
 endmodule 
@@ -55,7 +52,7 @@ endinterface
 
 module mkAccum#(
     // Interface to ALU
-    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
+    function Tile compute_binary(Tile x, Tile y, Opcode opc),
 
     // General IO
     Vector#(ACCUM_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos,  
@@ -68,7 +65,7 @@ module mkAccum#(
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
-    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(Opcode) opc <- mkReg(ADD_BF16);
     let allocated = selected_cu == Accum_Selected;
     
     Reg#(Maybe#(Tile)) acc <- mkReg(tagged Invalid);
@@ -99,7 +96,7 @@ module mkAccum#(
         end else if (in.notEmpty &&& in.first.body matches tagged Tag_Data .current &&& acc matches tagged Valid .tile) begin 
             let data = tpl_1(current);
             let tile2 = data.Tag_Tile;
-            Tile out_tile <- compute_binary(tile, tile2, opc);
+            Tile out_tile = compute_binary(tile, tile2, opc);
             let st = tpl_2(current);
 
             if (st >= rank &&& out.notFull) begin 
@@ -157,7 +154,7 @@ endinterface
 
 module mkUnaryMap#(
     // ALU Interface
-    function ActionValue#(Tile) compute_unary(Tile x, Opcode opc),
+    function Tile compute_unary(Tile x, Opcode opc),
     // General IO
     Vector#(UNARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(UNARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
@@ -168,7 +165,7 @@ module mkUnaryMap#(
     let allocated = selected_cu == UnaryMap_Selected;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
-    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(Opcode) opc <- mkReg(ADD_BF16);
     
     Wire#(Bool) activityWire <- mkDWire(False);
  
@@ -183,7 +180,7 @@ module mkUnaryMap#(
             // $display("Computing in unarymap");
             let data = tpl_1(current);
             let tile = data.Tag_Tile;
-            let out <- compute_unary(tile, opc);
+            let out = compute_unary(tile, opc);
             // $display("UnaryMap: Output: ", fshow(out));
             output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current)), id: input_fifo.first.id});
             input_fifo.deq;
@@ -246,7 +243,7 @@ module mkUnaryMapBypassTest (Empty);
 
     ReconfigurableComputeUnitConfig cfg = tagged Tag_UnaryMap 
         UnaryMapConfig {
-            opc: NEGATE_FP32, 
+            opc: NEGATE_BF16, 
             input_idx: 0,
             output_idx: 0
         };
@@ -278,7 +275,7 @@ endinterface
 
 module mkBinaryMap#(
     // Interface to ALU
-    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
+    function Tile compute_binary(Tile x, Tile y, Opcode opc),
     // General IO
     Vector#(BINARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(BINARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
@@ -289,7 +286,7 @@ module mkBinaryMap#(
     let allocated = selected_cu == BinaryMap_Selected;
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
-    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(Opcode) opc <- mkReg(ADD_BF16);
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -304,7 +301,7 @@ module mkBinaryMap#(
             let data2 = tpl_1(current_2);
             let tile1 = data1.Tag_Tile;
             let tile2 = data2.Tag_Tile;
-            let out <- compute_binary(tile1, tile2, opc);
+            let out = compute_binary(tile1, tile2, opc);
             output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current_1)), id: input_fifo1.first.id});
             input_fifo1.deq;
             input_fifo2.deq;
@@ -381,7 +378,7 @@ endinterface
 
 module mkAccumBigTile#(
     // Interface to ALU
-    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
+    function Tile compute_binary(Tile x, Tile y, Opcode opc),
 
     // General IO
     Vector#(ACCUM_BIG_TILE_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
@@ -394,7 +391,7 @@ module mkAccumBigTile#(
     let allocated = selected_cu == AccumBigTile_Selected;
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) output_idx <- mkReg(replicate(0));
-    Reg#(Opcode) opc <- mkReg(ADD_FP32);
+    Reg#(Opcode) opc <- mkReg(ADD_BF16);
 
     let input_fifo = input_fifos[input_idx[0]];
     let partial_input_fifo = input_fifos[input_idx[1]];
@@ -433,7 +430,7 @@ module mkAccumBigTile#(
         else if (input_fifo.notEmpty &&& partial_input_fifo.notEmpty &&& partial_output_fifo.notFull &&& state == AccumBigTile_Accum) begin 
             let cur = input_fifo.first;
             let acc = partial_input_fifo.first;
-            let out <- compute_binary(tpl_1(cur.body.Tag_Data).Tag_Tile, tpl_1(acc.body.Tag_Data).Tag_Tile, opc);
+            let out = compute_binary(tpl_1(cur.body.Tag_Data).Tag_Tile, tpl_1(acc.body.Tag_Data).Tag_Tile, opc);
 
             input_fifo.deq;
             partial_input_fifo.deq;
@@ -616,7 +613,7 @@ module mkReconfigurableComputeUnitTest (Empty);
     ReconfigurableComputeUnitSnapshot cfg_a = tuple2(
         tagged Valid tagged Tag_BinaryMap 
                 BinaryMapConfig {
-                    opc: ADD_FP32,
+                    opc: ADD_BF16,
                     input_idx: cons(0, cons(1, nil)),
                     output_idx: 0
                 }
@@ -626,7 +623,7 @@ module mkReconfigurableComputeUnitTest (Empty);
     ReconfigurableComputeUnitSnapshot cfg_b = tuple2(
         tagged Valid tagged Tag_UnaryMap 
             UnaryMapConfig {
-                opc: NEGATE_FP32, 
+                opc: NEGATE_BF16, 
                 input_idx: 0,
                 output_idx: 0
             }
@@ -699,7 +696,7 @@ module mkAccumTest (Empty);
             action 
             let state <- accum.allocate(tuple2(
                 tagged Valid tagged Tag_Accum AccumulateConfig {
-                    opc: ADD_FP32,
+                    opc: ADD_BF16,
                     rank: 0,
                     input_idx: 0,
                     output_idx: 0

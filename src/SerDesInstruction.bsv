@@ -127,7 +127,7 @@ module mkUnaryMapEncoder(Empty);
     instr_1.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
 
     let instr_2 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 1, compute_type: ComputeType_CU});
-    instr_2.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_FP32, input_idx: 0, output_idx: 0};
+    instr_2.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0};
     instr_2.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_CU}, pid: 0};
 
     let instr_3 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 2, compute_type: ComputeType_CU});

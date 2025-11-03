@@ -16,7 +16,7 @@ typedef struct {
 } CPortMsg;
 #pragma pack(pop)
 
-typedef uint8_t CMsgBits[80];
+typedef uint8_t CMsgBits[524];
 
 // Opaque API (use these from the test)
 Grid* grid_create(void) {
@@ -147,7 +147,7 @@ void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st
       m.tag = 0;
       m.data.t  = pm.tile;
       m.data.st = (StopToken){ .st = pm.st };
-      printf("C: c_grid_get_bits got STOP TOKEN %u from PMU(%d,%d) at cycle %d\n", pm.st, x, y, p->cycle); fflush(stdout);
+    //   printf("C: c_grid_get_bits got STOP TOKEN %u from PMU(%d,%d) at cycle %d\n", pm.st, x, y, p->cycle); fflush(stdout);
       break;
     case 1: // C_TOKEN
         printf("Case 1: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); fflush(stdout);
@@ -179,7 +179,7 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
     else         fifo_deq(&p->ports.data_out, &m);
 
     // Clear the entire 80-byte (640-bit) buffer
-    memset(resultptr, 0, 80);
+    memset(resultptr, 0, 528);
 
     switch (m.tag) {
     case MSG_TOKEN:
@@ -209,8 +209,7 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
         resultptr[2] = 0;                                    // id = 0 for data
         resultptr[3] = 0;                                    // dealloc=0, pad=0
         
-        // Copy tile data: 512 bits = 64 bytes starting at word 4
-        memcpy(&resultptr[4], &m.data.t, 64);  // sizeof(Tile) should be 64 bytes
+        memcpy(&resultptr[4], &m.data.t, sizeof(Tile));  // sizeof(Tile) should be 64 bytes
         
         printf("C: DATA packed - [0-3] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
                resultptr[0], resultptr[1], resultptr[2], resultptr[3]);

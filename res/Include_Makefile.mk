@@ -73,8 +73,8 @@ BSC_COMP_FLAGS_DEBUG = -keep-fires -aggressive-conditions -no-warn-action-shadow
 BSC_LINK_FLAGS_DEBUG = -keep-fires -parallel-sim-link $(NPROC) -Xc "-lm" -show-stats -Xl "-fuse-ld=lld" -cpp +RTS -K2G -RTS
 
 # DEFAULT TO FAST MODE
-BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_FAST)
-BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FAST)
+BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_AREA)
+BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FASTEST)
 
 # VERILOG COMPILATION FLAGS (without Bluesim-specific options)
 BSC_VERILOG_FLAGS = -aggressive-conditions -no-warn-action-shadowing \

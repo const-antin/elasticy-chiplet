@@ -18,9 +18,9 @@ typedef struct {
     // CTag       tag;        // few bits
 } CPortMsg deriving (Bits, Eq);
 
-typedef 352 CmsgBitsWidth;// TODO: Change this to be dynamically sized = 32 + 32 + 32 + 8 + 16 + TileBits
+// typedef 352 CmsgBitsWidth;// TODO: Change this to be dynamically sized = 32 + 32 + 32 + 8 + 16 + TileBits
 // Seems to be some sort of error with using SizeOf#(Tile) directly here but its an error in BlueSpecs compiler
-typedef Bit#(CmsgBitsWidth) CMsgBits; 
+// typedef Bit#(CmsgBitsWidth) CMsgBits; 
 
 // --------- pack/unpack ----------
 function CPortMsg ch2c(ChannelMessage m);
@@ -61,7 +61,7 @@ function ChannelMessage c2ch(CMsgBits bits);
     Bit#(32) id_bits = bits[63:32];       // word[2]: id
     UInt#(8) st_bits = unpack(bits[71:64]); // word[1]: st (as signed int)  
     Bit#(8) dealloc_bits = bits[79:72];  // word[3] low byte: dealloc
-    Bit#(256) tile_bits = bits[351:96];  // words[4-19]: tile
+    Bit#(TILE_SIZE_PMU) tile_bits = bits[valueOf(TILE_SIZE_PMU) + 96 - 1 : 96];  // words[4-19]: tile
     
     // Convert tag to CTag enum
     Bit#(2) tag_truncated = truncate(tag_bits);
@@ -92,7 +92,7 @@ endfunction
 import "BDPI" function int      c_grid_create       (int w, int h);
 import "BDPI" function Action   c_grid_tick_compute ();
 import "BDPI" function Action   c_grid_tick_commit  ();
-import "BDPI" function Action   c_grid_put_bits(Bit#(32) x, Bit#(32) y, Bit#(32) port, Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Bit#(256) tile);
+import "BDPI" function Action   c_grid_put_bits(Bit#(32) x, Bit#(32) y, Bit#(32) port, Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Bit#(TILE_SIZE_PMU) tile);
 import "BDPI" function Bool     c_grid_can_get      (int x,int y,int port);
 import "BDPI" function Bool     c_grid_can_put      (int x,int y,int port);
 import "BDPI" function Bit#(CmsgBitsWidth) c_grid_get_bits (int x,int y,int port);

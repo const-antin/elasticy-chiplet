@@ -120,6 +120,7 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     Message m;
     fifo_peek(&p->ports.data_in, &m);
     if (m.tag != MSG_DATA) {
+        // printf("[PMU %d, %d] received non-DATA message on data_in\n", p->coords.x, p->coords.y);
         return;
     }
     StopEval se = processStopToken(m.data.st, p->rank);
