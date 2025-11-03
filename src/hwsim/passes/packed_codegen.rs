@@ -7,6 +7,7 @@ use std::path::Path;
 use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
+use crate::hwsim::graph::function::TypelessFunction;
 use crate::hwsim::{
     graph::tile::to_usize_vec,
     graph::{nodes, nodes::Node},
@@ -243,21 +244,42 @@ pub fn collect_io_cfg_for_group(
 // -------------------- Compute CFG --------------------
 #[derive(Clone, Debug)]
 pub enum ComputeCfg {
-    UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32 },
+    UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: i16 },
     BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32 },
     Accum    { opc_tok: String, rank: u32, input_idx: i32, output_idx: i32 },
     AccumBigTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
 }
 
 fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str {
-    use crate::hwsim::graph::function::Operation::*;
+    use crate::hwsim::graph::function::{Operation::*, BaseOp};
     match op {
-        Add(..) => "ADD_FP32", Sub(..)=>"SUB_FP32", Mul(..)=>"MUL_FP32", Div(..)=>"DIV_FP32",
-        Lt(..)=>"LT_FP32", Leq(..)=>"LEQ_FP32", Max(..)=>"MAX_FP32", Min(..)=>"MIN_FP32",
-        Exp(..)=>"EXP_FP32", Pow(..)=>"POW_FP32", Cos(..)=>"COS_FP32", Sin(..)=>"SIN_FP32",
-        Tanh(..)=>"TANH_FP32", Silu(..)=>"SILU_FP32", Identity(..)=>"ID", Square(..)=>"SQUARE_FP32",
-        Matmul(..)=>"MATMUL_FP32", MatmulT(..)=>"MATMUL_T_FP32", ScaleAdd(..)=>"SCALE_ADD_FP32",
-        _ => "ID",
+        // binary arithmetic: choose CONST variant if either operand is a Constant
+        Add(a, b) => match (a, b) {
+            (BaseOp::Constant(_), _) | (_, BaseOp::Constant(_)) => "ADD_CONST_BF16",
+            _ => "ADD_BF16",
+        },
+        Sub(a, b) => match (a, b) {
+            (BaseOp::Constant(_), _) | (_, BaseOp::Constant(_)) => "SUB_CONST_BF16",
+            _ => "SUB_BF16",
+        },
+        Mul(a, b) => match (a, b) {
+            (BaseOp::Constant(_), _) | (_, BaseOp::Constant(_)) => "MUL_CONST_BF16",
+            _ => "MUL_BF16",
+        },
+        Div(a, b) => match (a, b) {
+            (BaseOp::Constant(_), _) | (_, BaseOp::Constant(_)) => "DIV_CONST_BF16",
+            _ => "DIV_BF16",
+        },
+
+        // other ops unchanged
+        Exp(..) => "EXP_BF16",
+        Silu(..) => "SILU_BF16",
+        RowWiseSum(..) => "ROWWISE_SUM_BF16",
+        IsEqual(..) => "ISEQUAL_BF16",
+        MatmulT(..) => "MATMUL_T_BF16",
+        MaskRow(..) => "MASK_ROW_BF16",
+        RetileRow(..) => "RETILE_ROW_BF16",
+        _ => "UNKNOWN_OP",
     }
 }
 
@@ -268,6 +290,35 @@ fn op_is_matmul(op: &crate::hwsim::graph::function::Operation) -> bool {
 
 fn map_is_matmul(m: &nodes::Map) -> bool {
     !m.func.operations.is_empty() && op_is_matmul(&m.func.operations[0].0)
+}
+
+fn extract_constant_from_typeless(f: &TypelessFunction) -> i16 {
+    use crate::hwsim::graph::function::{Operation, BaseOp, Value};
+    if let Some((op, _)) = f.operations.get(0) {
+        match op {
+            // unsigned / integer constants
+            Operation::Mul(_, BaseOp::Constant(Value::UInt(v)))
+            | Operation::Sub(_, BaseOp::Constant(Value::UInt(v)))
+            | Operation::Add(_, BaseOp::Constant(Value::UInt(v)))
+            | Operation::Div(_, BaseOp::Constant(Value::UInt(v))) => *v as i16,
+
+            // signed 32-bit constant (if your Value enum has this variant)
+            Operation::Mul(_, BaseOp::Constant(Value::Int(v)))
+            | Operation::Sub(_, BaseOp::Constant(Value::Int(v)))
+            | Operation::Add(_, BaseOp::Constant(Value::Int(v)))
+            | Operation::Div(_, BaseOp::Constant(Value::Int(v))) => *v as i16,
+
+             Operation::Mul(_, BaseOp::Constant(Value::Float(v)))
+            | Operation::Sub(_, BaseOp::Constant(Value::Float(v)))
+            | Operation::Add(_, BaseOp::Constant(Value::Float(v)))
+            | Operation::Div(_, BaseOp::Constant(Value::Float(v))) => *v as i16,
+
+            // fallback: no constant in the matched op
+            _ => 0,
+        }
+    } else {
+        0
+    }
 }
 
 pub fn collect_compute_cfg_for_group(
@@ -285,7 +336,8 @@ pub fn collect_compute_cfg_for_group(
             if u.func.n_inputs == 1 {   
                 let ii = *ch_k.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let oo = *ch_k.get(&u.get_outputs()[0]).expect("port missing") as i32;
-                m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo });
+                let constant = extract_constant_from_typeless(&u.func);
+                m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo, constant });
                 continue;
             } else if u.func.n_inputs == 2 {
                 let i0 = *ch_k.get(&u.get_inputs()[0]).expect("port missing") as i32;
@@ -628,6 +680,7 @@ pub fn assign_edge_ports(
 // -------------------- BSV HELPERS FOR CODEGEN --------------------
 
 fn bsv_i32(x: i32) -> String { format!("fromInteger({})", x) }
+fn bsv_i16(x: i16) -> String { format!("fromInteger({})", x) }
 fn bsv_u32(x: u32) -> String { format!("fromInteger({})", x) }
 fn bsv_bool(b: bool) -> String { if b { "True".into() } else { "False".into() } }
 fn bsv_maybe_u32(x: Option<u32>) -> String { match x { Some(v)=>format!("tagged Valid {}", bsv_u32(v)), None=>"tagged Invalid".into() } }
@@ -707,8 +760,8 @@ fn emit_meta_union(meta: &MetaCfg) -> String {
 
 fn emit_compute_union(c: &ComputeCfg) -> String {
     match c {
-        ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx} =>
-            format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, input_idx: {}, output_idx: {} }})", opc_tok, bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} =>
+            format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, input_idx: {}, output_idx: {}, constant: {} }})", opc_tok, bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_i16(*constant)),
         ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx} => {
             let lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
             format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})", opc_tok, lst, bsv_i32(*output_idx))
