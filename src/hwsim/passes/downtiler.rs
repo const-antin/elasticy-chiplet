@@ -742,7 +742,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // Before downtile: 3 => 0 1 2 S1
         // After downtile: 3 => 0 1 2 S3
 
-        // No need to change the
+        // tile: [1,1] => [PR,PC]
+        // stream: [Dn,...D0] => [Dn,...D0, 1, 1] (should output S3 instead of S1 and increment any other stop tokens by 2)
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let mut my_flatmap_counter = node.clone();
         my_flatmap_counter.tile_size = Some(Downtiler::crop_shape(&new_dim));
@@ -757,6 +758,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             node.split_dims[0] == 0,
             "We don't support higher-rank reshapes yet."
         );
+
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         // println!("Reshape: new dim: {:?}", new_dim);
 
@@ -824,7 +826,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let sel_tile_size = self.get_scaled_shape_of_input(node.sel).unwrap();
         assert!(sel_tile_size[0] == SymTileDim::Static(1));
         assert!(sel_tile_size[1] == SymTileDim::Static(1));
-        // TODO: This wouldn't work if the hardware tile size is not same as the number of experts
 
         let repeat_y = repeat_dim(
             node.sel,
@@ -857,20 +858,37 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
     fn visit_select_gen(&mut self, node: &nodes::SelectGen) -> Box<dyn std::any::Any> {
         let mut my_select_gen = node.clone();
-        my_select_gen.tile_size = Some(Downtiler::crop_shape(
-            &self.scale_shape(&node.get_tile_size().unwrap()),
-        ));
-        // [1,1] => [1,1,PR,PC]
+
+        // tile_size: [1,N] => [16,16]
+        // we don't further downtile as we know it can be packed into one hardware tile
+        my_select_gen.tile_size = Some([
+            SymTileDim::Static(self.hardware_tile_size),
+            SymTileDim::Static(self.hardware_tile_size),
+        ]);
+
+        // tensor_shape_tiled: [B] => [B, 1, 1]
+        // we assume the multihot vector can be packed into one hardware tile
+        let mut org_tensor_shape = node.tensor_shape_tiled.clone().unwrap();
+        org_tensor_shape.extend([SymTileDim::Static(1), SymTileDim::Static(1)].to_vec());
+
+        my_select_gen.tensor_shape_tiled = Some(org_tensor_shape);
 
         return Box::new(vec![Box::new(my_select_gen) as Box<dyn Node>]);
     }
 
     fn visit_meta_data_gen(&mut self, node: &nodes::MetaDataGen) -> Box<dyn std::any::Any> {
         let mut my_meta_data_gen = node.clone();
-        my_meta_data_gen.tile_size = Some(Downtiler::crop_shape(
-            &self.scale_shape(&node.get_tile_size().unwrap()),
-        ));
-        // [1,1] => [1,1,PR,PC]
+
+        let downtiled_shape = self.scale_shape(&node.get_tile_size().unwrap());
+
+        // tile_size: [1,1] => [PR,PC]
+        // If we want to preserve the information it's reading in scalars, we can leave this as 1x1
+        my_meta_data_gen.tile_size = Some(Downtiler::crop_shape(&downtiled_shape));
+
+        // tensor_shape_tiled: [B] => [B, 1, 1]
+        let mut org_tensor_shape = node.tensor_shape_tiled.clone().unwrap();
+        org_tensor_shape.extend(downtiled_shape[0..2].to_vec());
+        my_meta_data_gen.tensor_shape_tiled = Some(org_tensor_shape);
 
         return Box::new(vec![Box::new(my_meta_data_gen) as Box<dyn Node>]);
     }
@@ -937,6 +955,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             .iter()
             .map(|dim| dim.clone() * logical_physical_scale.clone())
             .collect();
+        my_address_reader_ref
+            .stride_tiled
+            .extend([new_dim[1].clone(), SymTileDim::Static(1)].to_vec());
 
         // Handle the permutation between physical tiles within each logical tiles
         // per-physical tile permutation will be done in the hardware

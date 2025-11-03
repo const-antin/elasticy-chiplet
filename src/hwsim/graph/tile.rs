@@ -135,7 +135,8 @@ pub fn to_symbolic(datatype_pb: &Option<DataType>) -> [SymTileDim; 2] {
         }
         Type::MultiHot(multi_hot) => [
             SymTileDim::Static(1),
-            SymTileDim::Static(multi_hot.width as usize),
+            SymTileDim::Static(1),
+            // SymTileDim::Static(multi_hot.width as usize),
         ],
         Type::Index(index) => [
             SymTileDim::Static(1),

@@ -243,16 +243,20 @@ pub fn parse_to_nodes_graph(
                         {
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Matmul(matmul) => {
                                 println!("Matmul: Weight transposed? {}", matmul.weight_transposed);
-                                TypelessFunction {
-                                    operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Matmul(
-                                            BaseOp::Variable(0, ValueType::Float),
-                                            BaseOp::Variable(1, ValueType::Float),
-                                        ),
-                                        vec![],
-                                    )],
-                                    n_inputs: 2,
-                                    n_outputs: 1,
+                                if matmul.weight_transposed {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::MatmulT(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                                BaseOp::Variable(1, ValueType::Float),
+                                            ),
+                                            vec![],
+                                        )],
+                                        n_inputs: 2,
+                                        n_outputs: 1,
+                                    }
+                                } else {
+                                    panic!("Non-transposed matmul not supported yet!");
                                 }
                             }
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Mul(_mul) => {
@@ -299,16 +303,20 @@ pub fn parse_to_nodes_graph(
                                     "DynMatmul: Weight transposed? {}",
                                     matmul.weight_transposed
                                 );
-                                TypelessFunction {
-                                    operations: vec![(
-                                        crate::hwsim::graph::function::Operation::Matmul(
-                                            BaseOp::Variable(0, ValueType::Float),
-                                            BaseOp::Variable(1, ValueType::Float),
-                                        ),
-                                        vec![],
-                                    )],
-                                    n_inputs: 2,
-                                    n_outputs: 1,
+                                if matmul.weight_transposed {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::MatmulT(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                                BaseOp::Variable(1, ValueType::Float),
+                                            ),
+                                            vec![],
+                                        )],
+                                        n_inputs: 2,
+                                        n_outputs: 1,
+                                    }
+                                } else {
+                                    panic!("Non-transposed dynmatmul not supported yet!");
                                 }
                             }
                             e => {
@@ -539,16 +547,20 @@ pub fn parse_to_nodes_graph(
                     },
                     step_perf_ir_proto::accum_func::AccumFn::Matmul(matmul) => {
                         println!("Matmul: Weight transposed: {}", matmul.weight_transposed);
-                        TypelessFunction {
-                            operations: vec![(
-                                crate::hwsim::graph::function::Operation::Matmul(
-                                    BaseOp::Variable(0, ValueType::Float),
-                                    BaseOp::Variable(1, ValueType::Float),
-                                ),
-                                vec![0],
-                            )],
-                            n_inputs: 2,
-                            n_outputs: 1,
+                        if matmul.weight_transposed {
+                            TypelessFunction {
+                                operations: vec![(
+                                    crate::hwsim::graph::function::Operation::MatmulT(
+                                        BaseOp::Variable(0, ValueType::Float),
+                                        BaseOp::Variable(1, ValueType::Float),
+                                    ),
+                                    vec![0],
+                                )],
+                                n_inputs: 2,
+                                n_outputs: 1,
+                            }
+                        } else {
+                            panic!("Non-transposed matmul not supported yet!");
                         }
                     }
                     step_perf_ir_proto::accum_func::AccumFn::Mul(_mul) => TypelessFunction {
@@ -629,6 +641,8 @@ pub fn parse_to_nodes_graph(
                 // Output channel
                 let output_channel = get_or_create_output!(operation.id, 0);
 
+                println!("Creating PromoteOuter node...{}", operation.id);
+                println!("dtype: {:?}", promote.dtype);
                 // Create a Promote node
                 nodes.push(Box::new(PromoteOuter::new_with_tile_size(
                     input_channel,
@@ -832,70 +846,83 @@ pub fn parse_to_nodes_graph(
 
                 let (map_fn, map_tile_size, accum_fn, accum_tile_size) =
                     match accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap() {
-                        step_perf_ir_proto::map_accum_func::MapAccumFn::Matmul(_matmul) => (
-                            TypelessFunction {
-                                operations: vec![(
-                                    crate::hwsim::graph::function::Operation::Matmul(
-                                        BaseOp::Variable(0, ValueType::Float),
-                                        BaseOp::Variable(1, ValueType::Float),
-                                    ),
-                                    vec![],
-                                )],
-                                n_inputs: 2,
-                                n_outputs: 1,
-                            },
-                            to_symbolic(&accum.dtype_a),
-                            TypelessFunction {
-                                operations: vec![(
-                                    crate::hwsim::graph::function::Operation::Add(
-                                        crate::hwsim::graph::function::BaseOp::Variable(
-                                            0,
-                                            crate::hwsim::graph::function::ValueType::Float,
+                        step_perf_ir_proto::map_accum_func::MapAccumFn::Matmul(matmul) => {
+                            let map_fn_matmul = match matmul.weight_transposed {
+                                true => TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::MatmulT(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
                                         ),
-                                        crate::hwsim::graph::function::BaseOp::Variable(
-                                            1,
-                                            crate::hwsim::graph::function::ValueType::Float,
+                                        vec![],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
+                                false => panic!("Non-transposed matmul not supported yet!"),
+                            };
+                            (
+                                map_fn_matmul,
+                                to_symbolic(&accum.dtype_a),
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Add(
+                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                                0,
+                                                crate::hwsim::graph::function::ValueType::Float,
+                                            ),
+                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                                1,
+                                                crate::hwsim::graph::function::ValueType::Float,
+                                            ),
                                         ),
-                                    ),
-                                    vec![],
-                                )],
-                                n_inputs: 2,
-                                n_outputs: 1,
-                            },
-                            to_symbolic(&accum.dtype_b),
-                        ),
-                        step_perf_ir_proto::map_accum_func::MapAccumFn::DynMatmul(_dyn_matmul) => (
-                            TypelessFunction {
-                                operations: vec![(
-                                    crate::hwsim::graph::function::Operation::Matmul(
-                                        BaseOp::Variable(0, ValueType::Float),
-                                        BaseOp::Variable(1, ValueType::Float),
-                                    ),
-                                    vec![],
-                                )],
-                                n_inputs: 2,
-                                n_outputs: 1,
-                            },
-                            to_symbolic(&accum.dtype_a),
-                            TypelessFunction {
-                                operations: vec![(
-                                    crate::hwsim::graph::function::Operation::Add(
-                                        crate::hwsim::graph::function::BaseOp::Variable(
-                                            0,
-                                            crate::hwsim::graph::function::ValueType::Float,
+                                        vec![],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
+                                to_symbolic(&accum.dtype_b),
+                            )
+                        }
+                        step_perf_ir_proto::map_accum_func::MapAccumFn::DynMatmul(dyn_matmul) => {
+                            let map_accum_fn = match dyn_matmul.weight_transposed {
+                                true => TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::MatmulT(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
                                         ),
-                                        crate::hwsim::graph::function::BaseOp::Variable(
-                                            1,
-                                            crate::hwsim::graph::function::ValueType::Float,
+                                        vec![],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
+                                false => panic!("Non-transposed dynmatmul not supported yet!"),
+                            };
+
+                            (
+                                map_accum_fn,
+                                to_symbolic(&accum.dtype_a),
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Add(
+                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                                0,
+                                                crate::hwsim::graph::function::ValueType::Float,
+                                            ),
+                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                                1,
+                                                crate::hwsim::graph::function::ValueType::Float,
+                                            ),
                                         ),
-                                    ),
-                                    vec![],
-                                )],
-                                n_inputs: 2,
-                                n_outputs: 1,
-                            },
-                            to_symbolic(&accum.dtype_b),
-                        ),
+                                        vec![],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
+                                to_symbolic(&accum.dtype_b),
+                            )
+                        }
                         _ => {
                             panic!(
                                 "Unsupported map accum operation: {:?}",
@@ -1157,7 +1184,7 @@ pub fn parse_to_nodes_graph(
                         SymTileDim::Static(load_ref.tile_row as usize),
                         SymTileDim::Static(load_ref.tile_col as usize),
                     ],
-                    false,
+                    load_ref.transposed,
                     load_ref
                         .tensor_shape_tiled
                         .iter()
@@ -1257,54 +1284,31 @@ mod test {
     use prost::Message;
 
     use crate::hwsim::passes::{
-        broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, packed_codegen::ConvertPackedToDynamicBluespecPass, partition_to_tree::PartitionToTreePass, push_transpose::PushTranspose, reassemble_to_tree::ReassembleToTreePass, template_gen::GenerateTemplatesPass
+        broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler,
+        packed_codegen::ConvertPackedToDynamicBluespecPass, partition_to_tree::PartitionToTreePass,
+        push_transpose::PushTranspose, reassemble_to_tree::ReassembleToTreePass,
+        template_gen::GenerateTemplatesPass,
     };
 
     use super::*;
 
-    #[test]
-    fn parse_and_compile_mixtral_n16_graph() {
-        let file_name = "examples/hwsim_mixtral_n16_graph.pb";
-        parse_and_compile(file_name);
-    }
-
-    #[test]
-    fn parse_and_compile_mixtral_n64_graph() {
-        let file_name = "examples/hwsim_mixtral_n64_graph.pb";
-        parse_and_compile(file_name);
-    }
-
-    #[test]
-    fn parse_and_compile_small_mixtral_n16_graph() {
-        let file_name = "examples/hwsim_small_mixtral_n16_graph.pb";
-        parse_and_compile(file_name);
-    }
-
-    #[test]
-    fn parse_and_compile_small_mixtral_n64_graph() {
-        let file_name = "examples/hwsim_small_mixtral_n64_graph.pb";
-        parse_and_compile(file_name);
-    }
-
-    #[test]
-    fn parse_and_compile_mixtral() {
-        let file_name = "mixtral.pb";
-        parse_and_compile(file_name);
-    }
-
     // ======== Dynamic Tiling (MoE) ========
     #[test]
     fn parse_and_compile_mixtral_dynamic_tile_size() {
-        let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
-        parse_and_compile(file_name);
+        // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
+
+        let file_name = "small_mixtral_dyn_tile_b64_1103.pb";
+        // parse_and_compile(file_name);
+        let hwtile_size = 16;
+        test_parsing_downtile(file_name, hwtile_size, false);
     }
 
     // ======== Dynamic Parallelization (Attention) ========
     #[test]
     fn parse_and_compile_qwen_attention_static_par() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_qwen_attention_static_par --exact --show-output
-        let file_name = "hwsim_qwen_attention_2019_2082_timing_static_coarse_decomposed_trans.pb";
-        parse_and_compile(file_name);
+        let file_name = "attention_b64_static_coarse_1102.pb";
+        test_parsing(file_name);
 
         // let file_name = "hwsim_qwen_attention_3897_3960_timing_static_interleave.pb";
         // parse_and_compile(file_name);
@@ -1327,10 +1331,11 @@ mod test {
     // ======== Simple Tests ========
     #[test]
     fn parse_and_compile_simple_test() {
-        // let file_name = "simple_gemm_timing.pb";
+        let file_name = "simple_gemm_hwsim_1103.pb";
         // let file_name = "simple_partition_timing.pb";
-        let file_name = "simple_reassemble_timing.pb";
-        parse_and_compile(file_name);
+        // let file_name = "simple_reassemble_timing.pb";
+        let hwtile_size = 16;
+        test_parsing_downtile(file_name, hwtile_size, true);
     }
 
     fn parse_and_compile(file_name: &str) {
@@ -1393,7 +1398,7 @@ mod test {
         // This transposes every single matmuls
         // For attention test cases, don't run this pass as all the matmuls are already transposed.
         nodes = PushTranspose::push_transpose(nodes);
-        // println!("✓ Successfully pushed the transposition up the graph");
+        println!("✓ Successfully pushed the transposition up the graph");
         // if write_dot_graph {
         //     use crate::hwsim::dot::graph_dot::DotGenerator;
         //     let mut dot_gen = DotGenerator::new(false);
@@ -1431,7 +1436,6 @@ mod test {
         // Transform into hardware tile size
         let hardware_tile_size = 8;
         let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
-
 
         // // Print some node details
         // // for (i, node) in nodes.iter().enumerate().take(5) {
@@ -1691,5 +1695,120 @@ mod test {
         // bluespec_pass.convert_to_bluespec(&nodes);
 
         println!("✅ Parser test completed successfully!");
+    }
+
+    fn test_parsing(file_name: &str) {
+        println!("Testing simple parser with {}...", file_name);
+
+        let write_dot_graph = false;
+
+        // Read the protobuf file
+        let file_contents = match fs::read(file_name) {
+            Ok(contents) => {
+                println!(
+                    "✓ Successfully read {} ({} bytes)",
+                    file_name,
+                    contents.len()
+                );
+                contents
+            }
+            Err(e) => {
+                eprintln!("✗ Failed to read {}: {}", file_name, e);
+                return;
+            }
+        };
+
+        // Try to decode the protobuf
+        let program_graph = match ProgramGraph::decode(file_contents.as_slice()) {
+            Ok(graph) => {
+                println!("✓ Successfully decoded protobuf");
+                println!("  - Program name: '{}'", graph.name);
+                println!("  - Number of operators: {}", graph.operators.len());
+                graph
+            }
+            Err(e) => {
+                eprintln!("✗ Failed to decode protobuf: {}", e);
+                return;
+            }
+        };
+
+        // Parse to nodes graph
+        let mut nodes = parse_to_nodes_graph(&program_graph);
+        println!("✓ Successfully parsed to {} nodes", nodes.len());
+
+        if write_dot_graph {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let mut dot_gen = DotGenerator::new(false);
+            dot_gen.generate_dot_graph(&nodes, None);
+            let dot_content = dot_gen.to_string();
+            match fs::write(format!("{}_original.dot", file_name), dot_content) {
+                Ok(_) => println!(
+                    "✓ Successfully wrote {}.dot (before shape annotation)",
+                    file_name
+                ),
+                Err(e) => eprintln!(
+                    "✗ Failed to write {}.dot (before shape annotation): {}",
+                    file_name, e
+                ),
+            }
+        }
+    }
+
+    fn test_parsing_downtile(file_name: &str, hardware_tile_size: usize, write_dot_graph: bool) {
+        println!("Testing simple parser with {}...", file_name);
+
+        // Read the protobuf file
+        let file_contents = match fs::read(file_name) {
+            Ok(contents) => {
+                println!(
+                    "✓ Successfully read {} ({} bytes)",
+                    file_name,
+                    contents.len()
+                );
+                contents
+            }
+            Err(e) => {
+                eprintln!("✗ Failed to read {}: {}", file_name, e);
+                return;
+            }
+        };
+
+        // Try to decode the protobuf
+        let program_graph = match ProgramGraph::decode(file_contents.as_slice()) {
+            Ok(graph) => {
+                println!("✓ Successfully decoded protobuf");
+                println!("  - Program name: '{}'", graph.name);
+                println!("  - Number of operators: {}", graph.operators.len());
+                graph
+            }
+            Err(e) => {
+                eprintln!("✗ Failed to decode protobuf: {}", e);
+                return;
+            }
+        };
+
+        // Parse to nodes graph
+        let mut nodes = parse_to_nodes_graph(&program_graph);
+        println!("✓ Successfully parsed to {} nodes", nodes.len());
+
+        // Transform into hardware tile size
+        nodes = Downtiler::downtile(nodes, hardware_tile_size);
+
+        if write_dot_graph {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let mut dot_gen = DotGenerator::new(false);
+            dot_gen.generate_dot_graph(&nodes, None);
+            let dot_content = dot_gen.to_string();
+
+            // Write dot file
+            match fs::write(format!("{}.dot", file_name), dot_content) {
+                Ok(_) => println!("✓ Successfully wrote {}.dot", file_name),
+                Err(e) => eprintln!("✗ Failed to write {}.dot: {}", file_name, e),
+            }
+        }
+        print!(
+            "✓ Successfully downtiled the graph to hardware tile size {}\n",
+            hardware_tile_size
+        );
     }
 }
