@@ -923,12 +923,12 @@ pub fn parse_to_nodes_graph(
                                 to_symbolic(&accum.dtype_b),
                             )
                         }
-                        _ => {
-                            panic!(
-                                "Unsupported map accum operation: {:?}",
-                                accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap()
-                            );
-                        }
+                        // _ => {
+                        //     panic!(
+                        //         "Unsupported map accum operation: {:?}",
+                        //         accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap()
+                        //     );
+                        // }
                     };
 
                 nodes.push(Box::new(Map::new_with_tile_size(
@@ -1440,7 +1440,7 @@ mod test {
 
         // Transform into hardware tile size
         let hardware_tile_size = 16;
-        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
         // // Print some node details
         // // for (i, node) in nodes.iter().enumerate().take(5) {
@@ -1738,7 +1738,7 @@ mod test {
         };
 
         // Parse to nodes graph
-        let mut nodes = parse_to_nodes_graph(&program_graph);
+        let nodes = parse_to_nodes_graph(&program_graph);
         println!("✓ Successfully parsed to {} nodes", nodes.len());
 
         if write_dot_graph {
