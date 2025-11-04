@@ -689,11 +689,11 @@ fn bsv_bf16(x: f32) -> String {
         // preserve sign + set BF16 exponent=all ones; make a quiet NaN if mant!=0
         let sign = ((bits >> 31) as u16) << 15;
         let bf16 = if mant != 0 { sign | 0x7fc0u16 } else { sign | 0x7f80u16 };
-        return format!("fromInteger(16'h{:04x})", bf16);
+        return format!("16'h{:04x}", bf16);
     }
     // round-to-nearest-even: add 0x00008000 then truncate low 16 bits
     let rounded = ((bits as u32).wrapping_add(0x00008000) >> 16) as u16;
-    format!("fromInteger(16'h{:04x})", rounded)
+    format!("16'h{:04x}", rounded)
 }
 fn bsv_u32(x: u32) -> String { format!("fromInteger({})", x) }
 fn bsv_bool(b: bool) -> String { if b { "True".into() } else { "False".into() } }
@@ -795,10 +795,10 @@ fn emit_io_union(c: &IOCfg) -> String {
             format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_vec_i32(&out_shape), bsv_vec_i32(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id)),
         IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id} =>
-            format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynamicCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
+            format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
                 bsv_i32(*output_idx), bsv_i32(*pulse_in_idx), bsv_vec_i32(&tensor_shape), bsv_vec_i32(&out_shape), bsv_vec_i32(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id)),
         IOCfg::ARRandom{output_idx, addr_in_idx, transposed, base_addr, file_path_id, scale_row, scale_col} =>
-            format!("tagged Valid (tagged Tag_AR_Random AR_RandomCfg{{output_idx: {}, addr_in_idx: {}, transposed: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
+            format!("tagged Valid (tagged Tag_AR_Random AR_RandCfg{{output_idx: {}, addr_in_idx: {}, transposed: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
                 bsv_i32(*output_idx), bsv_i32(*addr_in_idx), bsv_bool(*transposed), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),
         IOCfg::AWLinear{input_idx, tensor_shape, file_path_id} =>
             format!("tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{{input_idx: {}, tensor_shape: {}, file_path_id: {}}})",
@@ -807,7 +807,7 @@ fn emit_io_union(c: &IOCfg) -> String {
             format!("tagged Valid (tagged Tag_AW_Random AW_RandomCfg{{input_data_idx: {}, input_addr_idx: {}, tensor_shape: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
                 bsv_i32(*input_data_idx), bsv_i32(*input_addr_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),
         IOCfg::SG{output_idx,tensor_shape, file_path_id} =>
-            format!("tagged Valid (tagged Tag_SG SelectGenConfig {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
+            format!("tagged Valid (tagged Tag_SelectGen SelectGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
         IOCfg::MetaDataGen{output_idx, tensor_shape, file_path_id} =>
             format!("tagged Valid (tagged Tag_MetaDataGen MetaDataGenConfig {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
