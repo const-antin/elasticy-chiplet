@@ -1,7 +1,7 @@
-| Model             | tiling| Folder (Has Date Info)                                | batch | parsing| downtiling| test |
+| Model             | tiling| Folder (Has Date Info)                                | batch | Functional Correctness | parsing & downtiling| test |
 |---|---|---|---|---|---|---|
-| SmallerMixtral    | dyn   |`dyn_tiling/hwsim_result/20251103/small_mixtral_b64/` | 64    | ✅    | ✅        | `dyn_tiling/test_mixtral_sweep_hwsim_b64.py::test_gemm_dyn_tile` |
-| SmallerMixtral    | 16    |`dyn_tiling/hwsim_result/20251103/small_mixtral_b64/` | 64    |     |         | `dyn_tiling/test_mixtral_sweep_hwsim_b64.py::test_gemm_revet_sweep` |
+| SmallerMixtral    | dyn   |`dyn_tiling/hwsim_result/20251103/small_mixtral_b64_dyn/` | 64    | ✅ | ✅        | `dyn_tiling/test_mixtral_sweep_hwsim_b64.py::test_gemm_dyn_tile` |
+| SmallerMixtral    | 16    |`dyn_tiling/hwsim_result/20251103/small_mixtral_b64/` | 64    | ✅ |         | `dyn_tiling/test_mixtral_sweep_hwsim_b64.py::test_gemm_revet_sweep` |
 | SmallerMixtral    | 64    |`dyn_tiling/hwsim_result/20251103/small_mixtral_b64/` | 64    |     |         | `dyn_tiling/test_mixtral_sweep_hwsim_b64.py::test_gemm_revet_sweep` |
 | SmallerMixtral    |       |                                                | 1024  |       |           | `dyn_tiling/test_mixtral_sweep_hwsim_b1024.py` |
 | Mixtral8x7b       |       |                                               | 64    |       |           | `dyn_tiling/test_mixtral_sweep_hwsim_b64.py` |

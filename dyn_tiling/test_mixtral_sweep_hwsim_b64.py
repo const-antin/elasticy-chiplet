@@ -249,8 +249,8 @@ def test_gemm_revet_sweep():
                 input_tensor,
                 expert_indices,
                 model_config,
-                "full",
-                True,
+                "hw_serialize",  # "full", "timing", "serialize", "hw_serialize"
+                False,
                 mock_bf16,
                 # logging=f"expert_par_gemm_n{tile_N}_f{tile_F}",
             )
