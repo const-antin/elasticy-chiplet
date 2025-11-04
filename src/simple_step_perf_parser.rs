@@ -1297,10 +1297,10 @@ mod test {
     fn parse_and_compile_mixtral_dynamic_tile_size() {
         // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
 
-        let file_name = "small_mixtral_dyn_tile_b64_1103.pb";
+        let file_name = "examples/small_mixtral_dyn_tile_b64_1103.pb";
         // parse_and_compile(file_name);
-        let hwtile_size = 16;
-        test_parsing_downtile(file_name, hwtile_size, false);
+        // let hwtile_size = 16;
+        parse_and_compile(file_name);
     }
 
     // ======== Dynamic Parallelization (Attention) ========
@@ -1397,8 +1397,8 @@ mod test {
         // This pass will break if you have mixed matmulT and matmul
         // This transposes every single matmuls
         // For attention test cases, don't run this pass as all the matmuls are already transposed.
-        nodes = PushTranspose::push_transpose(nodes);
-        println!("✓ Successfully pushed the transposition up the graph");
+        // nodes = PushTranspose::push_transpose(nodes);
+        // println!("✓ Successfully pushed the transposition up the graph");
         // if write_dot_graph {
         //     use crate::hwsim::dot::graph_dot::DotGenerator;
         //     let mut dot_gen = DotGenerator::new(false);
@@ -1434,7 +1434,7 @@ mod test {
         // }
 
         // Transform into hardware tile size
-        let hardware_tile_size = 8;
+        let hardware_tile_size = 16;
         let mut nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
         // // Print some node details
@@ -1512,12 +1512,12 @@ mod test {
 
         // Run packing
         println!("Running pack_graph...");
-        use crate::hwsim::passes::packing_sweep::run_template_sweep;
-        let (nodes, packed_groups) = run_template_sweep(nodes);
+        // use crate::hwsim::passes::packing_sweep::run_template_sweep;
+        // let (nodes, packed_groups) = run_template_sweep(nodes);
 
-        // use crate::hwsim::passes::packing_sweep::rescore_and_display;
-        // let (nodes, packed_groups) =
-        //     rescore_and_display(nodes, "packing_sweep_results_detailed.csv");
+        use crate::hwsim::passes::packing_sweep::rescore_and_display;
+        let (nodes, packed_groups) =
+            rescore_and_display(nodes, "packing_sweep_results_detailed.csv");
 
         // use crate::hwsim::passes::packing::pack_graph;
         // let (nodes, packed_groups) = pack_graph(nodes);

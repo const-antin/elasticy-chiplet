@@ -117,6 +117,10 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
+    fn visit_promote_outer(&mut self, _node: &nodes::PromoteOuter) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
     fn visit_expand_ref(&mut self, _node: &nodes::ExpandRef) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }

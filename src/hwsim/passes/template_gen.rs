@@ -55,6 +55,10 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> (St
 
     let io_stage_total = stages.iter().filter(|s| matches!(s.kind, SK::IO)).count() as u32;
 
+    let has_pmu = stages.iter().any(|st| matches!(st.kind, SK::PMU));
+    let extra_params_sig = if has_pmu { "#(Int#(32) x, Int#(32) y)" } else { "" };
+    let extra_params_inst = if has_pmu { ", x, y" } else { "" };
+
     // instantiate stage modules: inputs = stage_in[s]; outputs = stage_out[s]
     let stage_insts = stages.iter().enumerate().map(|(s, st)| {
         let call = match st.kind {
@@ -77,8 +81,8 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> (St
             format!("map(reconfigurationFIFOToFIFOF, internal_fifos[{s}])", s=s)
         };
 
-        format!("    let {n} <- {call}({cu_input}, {cu_output}, {id});",
-            n=st.name, call=call, id=id)
+        format!("    let {n} <- {call}({cu_input}, {cu_output}, {id}{extra});",
+            n=st.name, call=call, id=id, extra=if matches!(st.kind, SK::PMU) { extra_params_inst } else { "".into() })
     }).collect::<Vec<_>>().join("\n");
 
     let active_concat = stages.iter().map(|st| format!("{}.active", st.name)).collect::<Vec<_>>().join(" && ");
@@ -110,7 +114,7 @@ interface Reconfigurable{t};
 endinterface 
 
 (* synthesize *)
-module mkReconfigurable{t}(Reconfigurable{t});
+module mkReconfigurable{t}{extra_sig}(Reconfigurable{t});
 
     Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) recv_commit_to_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
     Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) fifof_to_send_commit <- replicateM(mkFIFOFToSendCommitChannelMessage);
@@ -207,7 +211,8 @@ endmodule
         t=t, NST=nst,
         stage_insts=stage_insts,
         active_concat=active_concat,
-        cfg_apply=cfg_apply);
+        cfg_apply=cfg_apply, 
+        extra_sig = extra_params_sig);
 
     (module_src, io_stage_total)
 }
