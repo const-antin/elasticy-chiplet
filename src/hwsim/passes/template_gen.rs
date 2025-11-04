@@ -70,7 +70,7 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> (St
         };
         let id = s;
         let cu_input = if s == 0 {
-            format!("map(input_fifof, recv_commit_to_fifof)")
+            format!("map(inputAdapterToFIFOF, input_adapters)")
         } else {
             format!("map(reconfigurationFIFOToFIFOF, internal_fifos[{sq}])", sq=s-1)
         };
@@ -111,7 +111,6 @@ endinterface
 (* synthesize *)
 module mkReconfigurable{t}{extra_sig}(Reconfigurable{t});
 
-    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) recv_commit_to_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
     Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) fifof_to_send_commit <- replicateM(mkFIFOFToSendCommitChannelMessage);
 
     Reg#(NodeState) activity <- mkReg(Idle);
@@ -139,7 +138,7 @@ module mkReconfigurable{t}{extra_sig}(Reconfigurable{t});
     function FIFOF#(ChannelMessage) output_fifof(FIFOFToSendCommit#(ChannelMessage) x) = x.fifof;
     Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, map(output_fifof, fifof_to_send_commit));
 
-    function FIFOF#(ChannelMessage) input_fifof(RecvCommitToFIFOF#(ChannelMessage) x) = x.fifof;
+    function FIFOF#(ChannelMessage) inputAdapterToFIFOF(InputAdapter_IFC x) = x.fifof;
     function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
     function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
 
