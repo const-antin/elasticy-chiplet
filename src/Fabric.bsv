@@ -89,12 +89,6 @@ module mkFabricInterconnect (InterconnectIfc#(NUM_X_RESOURCES, NUM_Y_RESOURCES))
     return interconnect;
 endmodule
 
-module mkReconfigurableFabric (Empty);
-    // Wiring for the preemption table.
-    Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) topreempt <- replicateM(mkPipelineFIFOF);
-    Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) frompreempt <- replicateM(mkPipelineFIFOF);
-    Vector#(TOTAL_PORTS, FIFOF#(GlobalPortID)) preempt_request <- replicateM(mkFIFOF);
-
     function UInt#(TLog#(NUM_ENTRIES_TOTAL)) idToStorageLocation(GlobalPortID x);
         case (x.sid.compute_type) matches
             ComputeType_IO: return truncate(fromInteger(valueOf(IO_UNIT_PREEMPTION_TABLE_OFFSET)) + x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
@@ -105,17 +99,42 @@ module mkReconfigurableFabric (Empty);
         endcase 
     endfunction
 
-    PreemptionTable_IFC#(
-        NUM_ENTRIES_TOTAL, 
-        5,
-            TOTAL_PORTS
-        ) p_table <- mkPreemptionTable(
-            topreempt,
-            map(fifofToFifo, frompreempt),
-            preempt_request,
-            idToStorageLocation
-    );
 
+(* synthesize *)
+module mkFabricPreemptionTable (PreemptionTable_IFC#(NUM_ENTRIES_TOTAL, 5, TOTAL_PORTS));
+    PreemptionTable_IFC#(NUM_ENTRIES_TOTAL, 5, TOTAL_PORTS) p_table <- mkPreemptionTable(idToStorageLocation);
+    return p_table;
+endmodule
+
+module mkReconfigurableFabric (Empty);
+    // Wiring for the preemption table.
+    Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) topreempt <- replicateM(mkPipelineFIFOF);
+    Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) frompreempt <- replicateM(mkPipelineFIFOF);
+    Vector#(TOTAL_PORTS, FIFOF#(GlobalPortID)) preempt_request <- replicateM(mkFIFOF);
+
+    let p_table <- mkFabricPreemptionTable;
+
+    // Nto1: topreempt (N FIFOFs) -> p_table.into_preempt (single input)
+    FIFONto1_IFC#(TOTAL_PORTS, ChannelMessage) topreempt_arbiter <- mkFIFONto1;
+    for (Int#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
+        mkConnection(topreempt_arbiter.inputs[i], topreempt[i]);
+    end 
+    mkConnection(topreempt_arbiter.outWithIndex, p_table.into_preempt);
+
+    // Nto1: preempt_request (N FIFOFs) -> p_table.preempt_request (single input)
+    FIFONto1_IFC#(TOTAL_PORTS, GlobalPortID) preempt_request_arbiter <- mkFIFONto1;
+    for (Int#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
+        mkConnection(preempt_request_arbiter.inputs[i], preempt_request[i]);
+    end 
+    mkConnection(preempt_request_arbiter.outWithIndex, p_table.preempt_request);
+
+    // 1toN: p_table.from_preempt (single output) -> frompreempt (N FIFOFs)
+    FIFO1ToN_IFC#(TOTAL_PORTS, ChannelMessage) frompreempt_demux <- mkFIFO1ToN;
+    for (Int#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
+        mkConnection(frompreempt_demux.outputs[i], frompreempt[i]);
+    end 
+    mkConnection(p_table.from_preempt, frompreempt_demux.in);
+    
     // Wiring for the interconnect
     Vector#(TOTAL_PORTS_MAX, InterconnectIfc#(NUM_X_RESOURCES, NUM_Y_RESOURCES)) interconnects <- replicateM(mkFabricInterconnect);
 
@@ -435,8 +454,14 @@ module mkReconfigurableFabric (Empty);
     endfunction
 
     // Scheduling Logic
-    let unblock_tokens_arbiter <- mkFIFONto1(unblock_tokens);
-    let lookup_request_arbiter <- mkFIFONto1(lookup_request);
+    FIFONto1_IFC#(TOTAL_PORTS, StreamID) unblock_tokens_arbiter <- mkFIFONto1;
+    for (Int#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
+        mkConnection(unblock_tokens_arbiter.inputs[i], unblock_tokens[i]);
+    end 
+    FIFONto1_IFC#(TOTAL_PORTS, StreamID) lookup_request_arbiter <- mkFIFONto1;
+    for (Int#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
+        mkConnection(lookup_request_arbiter.inputs[i], lookup_request[i]);
+    end 
 
     // Build the scheduler
     Scheduler#(TMul#(NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y), NUM_ENTRIES_SCALAR_PCU, ReconfigurableScalarGroupConfig, ReconfigurableScalarGroupState) scalar_scheduler <- mkScheduler(

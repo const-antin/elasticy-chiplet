@@ -1,14 +1,25 @@
 import FIFOF::*;
+import SpecialFIFOs::*;
 import Vector::*;
 import StmtFSM::*;
+import CommitToFIFO::*;
+import CommitIfc::*;
+import Connectable::*;
 
 interface FIFONto1_IFC#(numeric type n, type t);
+    interface Vector#(n, RecvCommit#(t)) inputs;
     interface FIFOF#(t) out;
     interface FIFOF#(Tuple2#(UInt#(TLog#(n)), t)) outWithIndex;
 endinterface
 
 // n to 1 FIFOF arbiter with priority to the first one that is not empty
-module mkFIFONto1#(Vector#(n, FIFOF#(t)) in) (FIFONto1_IFC#(n, t));
+module mkFIFONto1 (FIFONto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
+    function toRecvCommit(x) = x.recv;
+    function FIFOF#(t) toFIFOF(RecvCommitToFIFOF#(t) x) = x.fifof;
+
+    Vector#(n, RecvCommitToFIFOF#(t)) in_conv <- replicateM(mkRecvCommitToFIFOF);
+    Vector#(n, RecvCommit#(t)) recvs = map(toRecvCommit, in_conv);
+    Vector#(n, FIFOF#(t)) in = map(toFIFOF, in_conv);
 
     function notEmpty_fn(x) = x.notEmpty;
     let notEmptyIdx = findIndex(notEmpty_fn, in);
@@ -28,12 +39,10 @@ module mkFIFONto1#(Vector#(n, FIFOF#(t)) in) (FIFONto1_IFC#(n, t));
         endmethod 
 
         method Action clear();
-            $display("FIFONto1: clear not implemented");
             $finish(-1);
         endmethod 
 
         method Action enq(t item);
-            $display("FIFONto1: enq not implemented");
             $finish(-1);
         endmethod 
 
@@ -69,12 +78,46 @@ module mkFIFONto1#(Vector#(n, FIFOF#(t)) in) (FIFONto1_IFC#(n, t));
             return False;
         endmethod  
     endinterface 
+
+    interface inputs = recvs;
 endmodule
+
+interface FIFO1ToN_IFC#(numeric type n, type t);
+    interface FIFOF#(Tuple2#(UInt#(TLog#(n)), t)) in;
+    interface Vector#(n, SendCommit#(t)) outputs;
+endinterface
+
+module mkFIFO1ToN (FIFO1ToN_IFC#(n, t)) provisos (Bits#(t, a__));
+    let fifo <- mkPipelineFIFOF;
+    PulseWire deq_pulse <- mkPulseWireOR;
+    rule deq if (deq_pulse);
+        fifo.deq();
+    endrule
+
+    function create_interface(i); 
+        return interface SendCommit#(t);
+            method Action ack();
+                if (fifo.notEmpty &&& fromInteger(i) == fifo.first().fst) begin
+                    deq_pulse.send();
+                end
+            endmethod 
+
+            method t dataout() if (fromInteger(i) == fifo.first().fst);
+                return fifo.first().snd;
+            endmethod 
+        endinterface;
+    endfunction 
+
+    interface FIFOF in = fifo;
+    interface outputs = genWith(create_interface);
+endmodule
+
 
 module mkTest (Empty);
 
     Vector#(3, FIFOF#(Int#(32))) in <- replicateM(mkFIFOF);
-    let arbiter <- mkFIFONto1(in);
+    FIFONto1_IFC#(3, Int#(32)) arbiter <- mkFIFONto1;
+    mkConnection(in, arbiter.inputs);
 
     mkAutoFSM(
         par
