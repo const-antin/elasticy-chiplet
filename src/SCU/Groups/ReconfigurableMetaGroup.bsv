@@ -1,14 +1,9 @@
-import ReconfigurableScalarUnit::*;
 import ReconfigurableMetaUnit::*;
 import Vector::*;
-import GetPut::*;
 import FIFOF::*;
 import Types::*;
-import FIFO::*;
 import InputAdapter::*;
 import ReconfigurationFIFO::*;
-import StmtFSM::*;
-import PreemptionTable::*;
 import OutputUnit::*;
 import Parameters::*;
 import ActivityTypes::*;
@@ -20,13 +15,6 @@ import CommitIfc::*;
 // Tile compute unit -> Meta Unit -> Meta Unit -> Tile compute unit -> Meta unit -> Meta unit
 
 // Stages defined in Configs
-interface CounterInput; 
-    method Action counter_input(MessageCtr ctr);
-endinterface 
-
-interface CounterConfigure;
-    method ActionValue#(Tuple2#(StreamID, MessageCtr)) configure_input;
-endinterface 
 
 interface ReconfigurableMetaGroup;
     method ActionValue#(Tuple2#(ReconfigurableMetaGroupState, Bool)) reconfigure(ReconfigurableMetaGroupSnapshot new_state);
@@ -46,11 +34,7 @@ module mkReconfigurableMetaGroup(ReconfigurableMetaGroup);
     Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) recv_commit_to_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
     Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) fifof_to_send_commit <- replicateM(mkFIFOFToSendCommitChannelMessage);
 
-    Vector#(NUM_PORTS, Wire#(ChannelMessage)) outputs_wire <- replicateM(mkWire);
-    Vector#(NUM_PORTS, Wire#(Bool)) acknowledged_wire <- replicateM(mkDWire(False));
-
-    Wire#(Vector#(NUM_PORTS, Tuple2#(StreamID, MessageCtr))) do_configure_inputs <- mkWire;
-    Vector#(NUM_PORTS, Wire#(MessageCtr)) current_counter_inputs <- replicateM(mkWire);
+ 
 
     Reg#(NodeState) activity <- mkReg(Idle);
 
@@ -77,7 +61,6 @@ module mkReconfigurableMetaGroup(ReconfigurableMetaGroup);
     // Idea: We need to change the inputadapter_ifc.
     // We want pipelinefifos between the nodes, but then 
     // we also want the nodes to switch instead of dequeueing.
-    Wire#(StreamID) set_new_state <- mkWire;
 
     function FIFOF#(ChannelMessage) output_fifof(FIFOFToSendCommit#(ChannelMessage) x) = x.fifof;
     function FIFOF#(ChannelMessage) input_fifof(RecvCommitToFIFOF#(ChannelMessage) x) = x.fifof;
@@ -85,7 +68,6 @@ module mkReconfigurableMetaGroup(ReconfigurableMetaGroup);
     Vector#(NUM_META_GROUP_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
     Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, map(output_fifof, fifof_to_send_commit));
 
-    function FIFOF#(ChannelMessage) inputAdapterToFIFOF(InputAdapter_IFC x) = x.fifof;
     function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
     function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
 
@@ -94,7 +76,6 @@ module mkReconfigurableMetaGroup(ReconfigurableMetaGroup);
     let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(reconfigurationFIFOToFIFOF, internal_fifos[2]), 2);
     let mu4 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[2]), map(outputUnitToFIFOF, output_units), 3);
 
-    function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
     function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
     function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
@@ -121,24 +102,6 @@ module mkReconfigurableMetaGroup(ReconfigurableMetaGroup);
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
     function SendCommit#(t) get_send(FIFOFToSendCommit#(t) x) = x.send;
-
-    function Tuple2#(StreamID, MessageCtr) rewrite_configure_inputs(StreamID id, MessageCtr ctr) = tuple2(id, ctr);
-
-    function set_counter_input(Integer i);
-        return interface CounterInput;
-            method Action counter_input(MessageCtr ctr);
-                current_counter_inputs[i] <= ctr;
-            endmethod
-        endinterface;
-    endfunction 
-
-    function set_counter_configure(Integer i);
-        return interface CounterConfigure;
-            method ActionValue#(Tuple2#(StreamID, MessageCtr)) configure_input();
-                return do_configure_inputs[i];
-            endmethod
-        endinterface;
-    endfunction 
 
     // returns (State, Blocked)
     method ActionValue#(Tuple2#(ReconfigurableMetaGroupState, Bool)) reconfigure(ReconfigurableMetaGroupSnapshot new_state);

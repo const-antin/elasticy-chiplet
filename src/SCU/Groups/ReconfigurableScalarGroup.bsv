@@ -1,21 +1,17 @@
 import ReconfigurableScalarUnit::*;
 import ReconfigurableMetaUnit::*;
 import Vector::*;
-import GetPut::*;
 import FIFOF::*;
 import Types::*;
-import FIFO::*;
 import InputAdapter::*;
 import ReconfigurationFIFO::*;
 import StmtFSM::*;
-import PreemptionTable::*;
 import OutputUnit::*;
 import Parameters::*;
 import ActivityTypes::*;
 import Configs::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
-import Connectable::*;
 
 // This is a reconfigurable compute unit with the content 
 // Tile compute unit -> Meta Unit -> Meta Unit -> Tile compute unit -> Meta unit -> Meta unit
@@ -49,13 +45,7 @@ function ReconfigurableScalarGroupState createEmptyReconfigurableScalarGroupStat
     };
 endfunction 
 
-interface CounterInput; 
-    method Action counter_input(MessageCtr ctr);
-endinterface 
-
-interface CounterConfigure;
-    method ActionValue#(Tuple2#(StreamID, MessageCtr)) configure_input;
-endinterface 
+ 
 
 interface ReconfigurableScalarGroup;
     method ActionValue#(Tuple2#(ReconfigurableScalarGroupState, Bool)) reconfigure(ReconfigurableScalarGroupSnapshot new_state);
@@ -112,7 +102,6 @@ module mkReconfigurableScalarGroup(ReconfigurableScalarGroup);
     let mu5 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[3]), map(reconfigurationFIFOToFIFOF, internal_fifos[4]), 4);
     let mu6 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[4]), map(outputUnitToFIFOF, output_units), 5);
 
-    function get_reconfigure(x) = tpl_1(x).get_reconfigure(tpl_2(x));
     function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
     function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
