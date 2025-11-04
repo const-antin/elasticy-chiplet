@@ -1,2 +1,0 @@
-batch,tile_N,tile_F,flops,padded_flops,cycles,duration_s,off_chip_traffic_bytes,on_chip_requirement_bytes
-64,16,64,2466594816,822198272,77190,40,66257152,2380938
