@@ -137,18 +137,60 @@ module mkReconfigurableFabric (Empty);
         );
         outputs[i] = out_translator.put;
         
-        // Map port i to interconnect and coordinates
-        // Each unit has NUM_PORTS ports, so unit_idx = i / NUM_PORTS
+        // Map port i to source (x,y) in interconnect using per-type grids
         UInt#(32) ic_idx = i % fromInteger(valueOf(MAX_NUM_PORTS));
-        UInt#(32) unit_idx = i / fromInteger(valueOf(NUM_PORTS));
-        UInt#(32) x_coord = unit_idx % fromInteger(valueOf(NUM_X_RESOURCES));
-        UInt#(32) y_coord = unit_idx / fromInteger(valueOf(NUM_X_RESOURCES));
+
+        // Determine compute type segment and local unit index
+        UInt#(32) scalar_ports = fromInteger(valueOf(NUM_SCALAR_PCUS_PORTS));
+        UInt#(32) io_ports     = fromInteger(valueOf(NUM_IO_PORTS));
+        UInt#(32) mmu_ports    = fromInteger(valueOf(NUM_MMUS_PORTS));
+        UInt#(32) pmu_ports    = fromInteger(valueOf(NUM_PMUS_PORTS));
+        // meta is remainder
+
+        XLoc x;
+        YLoc y;
+        if (i < scalar_ports) begin
+            UInt#(32) local_port_idx = i;
+            UInt#(32) unit_idx = local_port_idx / fromInteger(valueOf(NUM_PORTS));
+            UInt#(32) lx = unit_idx % fromInteger(valueOf(NUM_SCALAR_PCUS_X));
+            UInt#(32) ly = unit_idx / fromInteger(valueOf(NUM_SCALAR_PCUS_X));
+            let coords = compute_type_to_coord(ComputeType_CU, unpack(resize(pack(lx))), unpack(resize(pack(ly))));
+            x = tpl_1(coords); y = tpl_2(coords);
+        end else if (i < scalar_ports + io_ports) begin
+            UInt#(32) local_port_idx = i - scalar_ports;
+            UInt#(32) unit_idx = local_port_idx / fromInteger(valueOf(NUM_PORTS));
+            UInt#(32) lx = unit_idx % fromInteger(valueOf(NUM_IO_X));
+            UInt#(32) ly = unit_idx / fromInteger(valueOf(NUM_IO_X));
+            let coords = compute_type_to_coord(ComputeType_IO, unpack(resize(pack(lx))), unpack(resize(pack(ly))));
+            x = tpl_1(coords); y = tpl_2(coords);
+        end else if (i < scalar_ports + io_ports + mmu_ports) begin
+            UInt#(32) local_port_idx = i - (scalar_ports + io_ports);
+            UInt#(32) unit_idx = local_port_idx / fromInteger(valueOf(NUM_PORTS));
+            UInt#(32) lx = unit_idx % fromInteger(valueOf(NUM_MMUS_X));
+            UInt#(32) ly = unit_idx / fromInteger(valueOf(NUM_MMUS_X));
+            let coords = compute_type_to_coord(ComputeType_MMU, unpack(resize(pack(lx))), unpack(resize(pack(ly))));
+            x = tpl_1(coords); y = tpl_2(coords);
+        end else if (i < scalar_ports + io_ports + mmu_ports + pmu_ports) begin
+            UInt#(32) local_port_idx = i - (scalar_ports + io_ports + mmu_ports);
+            UInt#(32) unit_idx = local_port_idx / fromInteger(valueOf(NUM_PORTS));
+            UInt#(32) lx = unit_idx % fromInteger(valueOf(NUM_PMUS_X));
+            UInt#(32) ly = unit_idx / fromInteger(valueOf(NUM_PMUS_X));
+            let coords = compute_type_to_coord(ComputeType_PMU, unpack(resize(pack(lx))), unpack(resize(pack(ly))));
+            x = tpl_1(coords); y = tpl_2(coords);
+        end else begin
+            UInt#(32) local_port_idx = i - (scalar_ports + io_ports + mmu_ports + pmu_ports);
+            UInt#(32) unit_idx = local_port_idx / fromInteger(valueOf(NUM_PORTS));
+            UInt#(32) lx = unit_idx % fromInteger(valueOf(NUM_META_X));
+            UInt#(32) ly = unit_idx / fromInteger(valueOf(NUM_META_X));
+            let coords = compute_type_to_coord(ComputeType_MU, unpack(resize(pack(lx))), unpack(resize(pack(ly))));
+            x = tpl_1(coords); y = tpl_2(coords);
+        end
         
         mkConnection(out_translator.get, 
-            interconnects[ic_idx].put[y_coord][x_coord]
+            interconnects[ic_idx].put[y][x]
         );
 
-        mkConnection(interconnects[ic_idx].get[y_coord][x_coord], toPut(f_in));
+        mkConnection(interconnects[ic_idx].get[y][x], toPut(f_in));
         inputs_ic[i] = f_in;
     end 
 

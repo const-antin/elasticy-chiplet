@@ -3,11 +3,11 @@ package Parameters;
 typedef 128 NUM_PCU_INSTRUCTIONS;
 typedef 128 NUM_PMU_INSTRUCTIONS;
 
-typedef 2 NUM_SCALAR_PCUS_X;
+typedef 1 NUM_SCALAR_PCUS_X;
 typedef 1 NUM_SCALAR_PCUS_Y; 
 
-typedef 0 NUM_IO_X; 
-typedef 0 NUM_IO_Y; 
+typedef 1 NUM_IO_X; 
+typedef 1 NUM_IO_Y; 
 
 typedef 1 NUM_MMUS_X; 
 typedef 1 NUM_MMUS_Y; 
