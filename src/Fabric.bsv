@@ -106,6 +106,31 @@ module mkFabricPreemptionTable (PreemptionTable_IFC#(NUM_ENTRIES_TOTAL, 5, TOTAL
     return p_table;
 endmodule
 
+(* synthesize *)
+module mkAllPortStreamIDArbiter (FIFONto1_IFC#(TOTAL_PORTS, StreamID));
+    FIFONto1_IFC#(TOTAL_PORTS, StreamID) arbiter <- mkFIFONto1;
+    return arbiter;
+endmodule 
+
+(* synthesize *)
+module mkToPreemptArbiter (FIFONto1_IFC#(TOTAL_PORTS, ChannelMessage));
+    FIFONto1_IFC#(TOTAL_PORTS, ChannelMessage) arbiter <- mkFIFONto1;
+    return arbiter;
+endmodule
+
+(* synthesize *)
+module mkPreemptRequestArbiter (FIFONto1_IFC#(TOTAL_PORTS, GlobalPortID));
+    FIFONto1_IFC#(TOTAL_PORTS, GlobalPortID) arbiter <- mkFIFONto1;
+    return arbiter;
+endmodule
+
+(* synthesize *)
+module mkFromPreemptDemux (FIFO1ToN_IFC#(TOTAL_PORTS, ChannelMessage));
+    FIFO1ToN_IFC#(TOTAL_PORTS, ChannelMessage) demux <- mkFIFO1ToN;
+    return demux;
+endmodule
+
+
 module mkReconfigurableFabric (Empty);
     // Wiring for the preemption table.
     Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) topreempt <- replicateM(mkPipelineFIFOF);
@@ -115,21 +140,21 @@ module mkReconfigurableFabric (Empty);
     let p_table <- mkFabricPreemptionTable;
 
     // Nto1: topreempt (N FIFOFs) -> p_table.into_preempt (single input)
-    FIFONto1_IFC#(TOTAL_PORTS, ChannelMessage) topreempt_arbiter <- mkFIFONto1;
+    FIFONto1_IFC#(TOTAL_PORTS, ChannelMessage) topreempt_arbiter <- mkToPreemptArbiter;
     for (Int#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
         mkConnection(topreempt_arbiter.inputs[i], topreempt[i]);
     end 
     mkConnection(topreempt_arbiter.outWithIndex, p_table.into_preempt);
 
     // Nto1: preempt_request (N FIFOFs) -> p_table.preempt_request (single input)
-    FIFONto1_IFC#(TOTAL_PORTS, GlobalPortID) preempt_request_arbiter <- mkFIFONto1;
+    FIFONto1_IFC#(TOTAL_PORTS, GlobalPortID) preempt_request_arbiter <- mkPreemptRequestArbiter;
     for (Int#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
         mkConnection(preempt_request_arbiter.inputs[i], preempt_request[i]);
     end 
     mkConnection(preempt_request_arbiter.outWithIndex, p_table.preempt_request);
 
     // 1toN: p_table.from_preempt (single output) -> frompreempt (N FIFOFs)
-    FIFO1ToN_IFC#(TOTAL_PORTS, ChannelMessage) frompreempt_demux <- mkFIFO1ToN;
+    FIFO1ToN_IFC#(TOTAL_PORTS, ChannelMessage) frompreempt_demux <- mkFromPreemptDemux;
     for (Int#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
         mkConnection(frompreempt_demux.outputs[i], frompreempt[i]);
     end 
@@ -454,11 +479,11 @@ module mkReconfigurableFabric (Empty);
     endfunction
 
     // Scheduling Logic
-    FIFONto1_IFC#(TOTAL_PORTS, StreamID) unblock_tokens_arbiter <- mkFIFONto1;
+    FIFONto1_IFC#(TOTAL_PORTS, StreamID) unblock_tokens_arbiter <- mkAllPortStreamIDArbiter;
     for (Int#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
         mkConnection(unblock_tokens_arbiter.inputs[i], unblock_tokens[i]);
     end 
-    FIFONto1_IFC#(TOTAL_PORTS, StreamID) lookup_request_arbiter <- mkFIFONto1;
+    FIFONto1_IFC#(TOTAL_PORTS, StreamID) lookup_request_arbiter <- mkAllPortStreamIDArbiter;
     for (Int#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
         mkConnection(lookup_request_arbiter.inputs[i], lookup_request[i]);
     end 
