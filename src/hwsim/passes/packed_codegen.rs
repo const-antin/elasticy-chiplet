@@ -1152,6 +1152,7 @@ module mkPackedConfigsSmoke(Empty);
         endcase
         idx <= idx + 1;
       endaction
+    action encoder.close(); endaction
     action $display("PackedConfigs: touched all configs (0..{num})"); $finish(0); endaction
   endseq);
 endmodule
