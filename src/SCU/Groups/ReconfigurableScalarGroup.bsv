@@ -15,6 +15,7 @@ import ActivityTypes::*;
 import Configs::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
+import Connectable::*;
 
 // This is a reconfigurable compute unit with the content 
 // Tile compute unit -> Meta Unit -> Meta Unit -> Tile compute unit -> Meta unit -> Meta unit
@@ -58,11 +59,15 @@ endinterface
 
 interface ReconfigurableScalarGroup;
     method ActionValue#(Tuple2#(ReconfigurableScalarGroupState, Bool)) reconfigure(ReconfigurableScalarGroupSnapshot new_state);
-    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
-    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) sends;
+    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs; // from interconnect
+    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) sends; // to interconnect
     method NodeState get_activity();
-    interface Vector#(NUM_PORTS, CounterInput) counter_inputs;
-    interface Vector#(NUM_PORTS, CounterConfigure) configure_inputs;
+
+    // External preemption table wiring owned by group
+    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) topreempt;
+    interface Vector#(NUM_PORTS, SendCommit#(GlobalPortID)) preempt_request;
+    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) frompreempt;
+    interface Vector#(NUM_PORTS, SendCommit#(StreamID)) unblock_token_out;
 endinterface 
 
 (* synthesize *)
@@ -71,12 +76,26 @@ module mkReconfigurableScalarGroup(ReconfigurableScalarGroup);
     Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) recv_commit_to_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
     Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) fifof_to_send_commit <- replicateM(mkFIFOFToSendCommitChannelMessage);
 
+    Vector#(NUM_PORTS, FIFOFToSendCommit#(GlobalPortID)) preempt_request_fifof <- replicateM(mkFIFOFToSendCommit);
+    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frompreempt_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+    Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) topreempt_fifof <- replicateM(mkFIFOFToSendCommitChannelMessage);
+    Vector#(NUM_PORTS, FIFOFToSendCommit#(StreamID)) unblock_token_out_fifof <- replicateM(mkFIFOFToSendCommit);
+
+    Vector#(NUM_PORTS, InputAdapter_IFC) input_adapters = newVector;
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+        input_adapters[i] <- mkInputAdapter(
+            recv_commit_to_fifof[i].fifof,
+            preempt_request_fifof[i].fifof,
+            frompreempt_fifof[i].fifof,
+            topreempt_fifof[i].fifof,
+            unblock_token_out_fifof[i].fifof,
+            fromInteger(i),
+            "InputAdapter"
+        );
+    end 
+
     Reg#(NodeState) activity <- mkReg(Idle);
 
-    Wire#(Vector#(NUM_PORTS, Tuple2#(StreamID, MessageCtr))) do_configure_inputs <- mkWire;
-    Vector#(NUM_PORTS, Wire#(MessageCtr)) current_counter_inputs <- replicateM(mkWire);
-
-    Wire#(StreamID) set_new_state <- mkWire;
 
     Vector#(NUM_SCALAR_GROUP_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
     function FIFOF#(ChannelMessage) output_fifof(FIFOFToSendCommit#(ChannelMessage) x) = x.fifof;
@@ -118,26 +137,8 @@ module mkReconfigurableScalarGroup(ReconfigurableScalarGroup);
         activity <= blocked_wire ? Blocked : active ? Active : Idle;
     endrule 
 
-    function Tuple2#(StreamID, MessageCtr) rewrite_configure_inputs(StreamID id, MessageCtr ctr) = tuple2(id, ctr);
-
-    function set_counter_input(Integer i);
-        return interface CounterInput;
-            method Action counter_input(MessageCtr ctr);
-                current_counter_inputs[i] <= ctr;
-            endmethod
-        endinterface;
-    endfunction 
-
-    function set_counter_configure(Integer i);
-        return interface CounterConfigure;
-            method ActionValue#(Tuple2#(StreamID, MessageCtr)) configure_input();
-                return do_configure_inputs[i];
-            endmethod
-        endinterface;
-    endfunction 
-
-    function RecvCommit#(ChannelMessage) get_recv(RecvCommitToFIFOF#(ChannelMessage) x) = x.recv;
-    function SendCommit#(ChannelMessage) get_send(FIFOFToSendCommit#(ChannelMessage) x) = x.send;
+    function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
+    function SendCommit#(t) get_send(FIFOFToSendCommit#(t) x) = x.send;
 
     // returns (State, Blocked)
     method ActionValue#(Tuple2#(ReconfigurableScalarGroupState, Bool)) reconfigure(ReconfigurableScalarGroupSnapshot new_state);
@@ -156,9 +157,14 @@ module mkReconfigurableScalarGroup(ReconfigurableScalarGroup);
             end 
         end 
 
-        do_configure_inputs <= map(rewrite_configure_inputs(tpl_1(new_state).id), tpl_2(new_state).input_counters);
+        let sid = tpl_1(new_state).id;
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            input_adapters[i].configure(tuple2(sid, tpl_2(new_state).input_counters[i]));
+            state.input_counters[i] = input_adapters[i].get_ctr();
+        end 
+        
+
         let out_counters <- mapM(configure_output(tpl_1(new_state).id), zip3(tpl_2(new_state).output_counters, tpl_1(new_state).targets, output_units));
-        state.input_counters = readVReg(current_counter_inputs);
         state.output_counters = map(tpl_1, out_counters);
         return tuple2(state, blocked);
     endmethod 
@@ -166,8 +172,10 @@ module mkReconfigurableScalarGroup(ReconfigurableScalarGroup);
     interface recvs = map(get_recv, recv_commit_to_fifof);
     interface sends = map(get_send, fifof_to_send_commit);
 
-    interface counter_inputs = map(set_counter_input, genVector());
-    interface configure_inputs = map(set_counter_configure, genVector());
+    interface topreempt = map(get_send, topreempt_fifof);
+    interface preempt_request = map(get_send, preempt_request_fifof);
+    interface frompreempt = map(get_recv, frompreempt_fifof);
+    interface unblock_token_out = map(get_send, unblock_token_out_fifof);
 
     method NodeState get_activity() = activity;
 endmodule 
@@ -231,3 +239,20 @@ function ReconfigurableScalarGroupSnapshot createSnapshot(Integer sid, Integer n
 endfunction 
 
 // Test module removed due to interface changes
+module mkReconfigurableScalarGroupTest(Empty);
+    let group <- mkReconfigurableScalarGroup;
+    
+    ReconfigurableScalarGroupConfig cfg = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 0, compute_type: ComputeType_CU});
+    ReconfigurableScalarGroupState state = createEmptyReconfigurableScalarGroupState();
+    ReconfigurableScalarGroupSnapshot snapshot = tuple2(cfg, state);
+
+    mkAutoFSM(
+        seq 
+            action 
+                let x <- group.reconfigure(snapshot);
+                $display("Reconfigured: ", fshow(x));
+            endaction 
+            
+        endseq
+    );
+endmodule 

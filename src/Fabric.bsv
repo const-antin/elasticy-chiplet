@@ -8,7 +8,6 @@ import SpecialFIFOs::*;
 import Scheduler::*;
 import GetPut::*;
 import Interconnect::*;
-import InputAdapter::*;
 import Connectable::*;
 import InterconnectTypes::*;
 import PreemptionTable::*;
@@ -28,11 +27,11 @@ import PMU::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
 
-typedef 10 NUM_ENTRIES_SCALAR_PCU;
-typedef 10 NUM_ENTRIES_MMU;
-typedef 10 NUM_ENTRIES_PMU;
-typedef 10 NUM_ENTRIES_IO;
-typedef 10 NUM_ENTRIES_META;
+typedef 5 NUM_ENTRIES_SCALAR_PCU;
+typedef 5 NUM_ENTRIES_MMU;
+typedef 5 NUM_ENTRIES_PMU;
+typedef 5 NUM_ENTRIES_IO;
+typedef 5 NUM_ENTRIES_META;
 typedef TAdd#(TAdd#(NUM_ENTRIES_SCALAR_PCU, NUM_ENTRIES_MMU), TAdd#(NUM_ENTRIES_PMU, NUM_ENTRIES_IO)) NUM_ENTRIES_TOTAL;
 
 typedef TMul#(NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y) NUM_SCALAR_PCUS;
@@ -121,7 +120,7 @@ module mkReconfigurableFabric (Empty);
     Vector#(TOTAL_PORTS_MAX, InterconnectIfc#(NUM_X_RESOURCES, NUM_Y_RESOURCES)) interconnects <- replicateM(mkFabricInterconnect);
 
     Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) outputs = newVector;
-    Vector#(TOTAL_PORTS, InputAdapter_IFC) input_adapters = newVector;
+    Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) inputs_ic = newVector;
 
     Vector#(TOTAL_PORTS, FIFOF#(StreamID)) unblock_tokens <- replicateM(mkPipelineFIFOF);
     Vector#(TOTAL_PORTS, FIFOF#(StreamID)) lookup_request <- replicateM(mkPipelineFIFOF);
@@ -149,17 +148,8 @@ module mkReconfigurableFabric (Empty);
             interconnects[ic_idx].put[y_coord][x_coord]
         );
 
-        input_adapters[i] <- mkInputAdapter(
-                    f_in,
-                    preempt_request[i],
-                    frompreempt[i],
-                    topreempt[i],
-                    unblock_tokens[i],
-                    truncate(i),
-                    "InputAdapter"
-        );
-                
         mkConnection(interconnects[ic_idx].get[y_coord][x_coord], toPut(f_in));
+        inputs_ic[i] = f_in;
     end 
 
     // Build all Reconfigurable Units
@@ -172,18 +162,34 @@ module mkReconfigurableFabric (Empty);
             Integer port_base = pcu_index_base + unit_idx * valueOf(NUM_PORTS);
             scalar_units[unit_idx] <- mkReconfigurableScalarGroup;
 
-            Vector#(NUM_PORTS, InputAdapter_IFC) in_ifcs = takeAt(port_base, input_adapters);
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
             Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
             Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
 
             for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
-                mkConnection(toGet(in_ifcs[k].fifof), toPut(in_send[k].fifof));
+                // Interconnect -> group.recvs
+                mkConnection(toGet(ic_ins[k]), toPut(in_send[k].fifof));
                 mkConnection(in_send[k].send, scalar_units[unit_idx].recvs[k]);
                 mkConnection(scalar_units[unit_idx].sends[k], out_recv[k].recv);
                 mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
-                mkConnection(in_ifcs[k].configure, scalar_units[unit_idx].configure_inputs[k].configure_input);
-                mkConnection(scalar_units[unit_idx].counter_inputs[k].counter_input, in_ifcs[k].get_ctr);
+
+                // Preemption wiring bridges
+                let to_pre_bridge <- mkFIFOFToRecvCommitChannelMessage;
+                mkConnection(scalar_units[unit_idx].topreempt[k], to_pre_bridge.recv);
+                mkConnection(toGet(to_pre_bridge.fifof), toPut(topreempt[port_base + k]));
+
+                let from_pre_send <- mkFIFOFToSendCommitChannelMessage;
+                mkConnection(toGet(frompreempt[port_base + k]), toPut(from_pre_send.fifof));
+                mkConnection(from_pre_send.send, scalar_units[unit_idx].frompreempt[k]);
+
+                RecvCommitToFIFOF#(GlobalPortID) preq_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(scalar_units[unit_idx].preempt_request[k], preq_bridge.recv);
+                mkConnection(toGet(preq_bridge.fifof), toPut(preempt_request[port_base + k]));
+
+                RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(scalar_units[unit_idx].unblock_token_out[k], unblk_bridge.recv);
+                mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[port_base + k]));
             end
 
             rule update_activity_scalar;
@@ -201,18 +207,32 @@ module mkReconfigurableFabric (Empty);
             Integer port_base = io_index_base + unit_idx * valueOf(NUM_PORTS);
             io_units[unit_idx] <- mkReconfigurableIOGroup;
 
-            Vector#(NUM_PORTS, InputAdapter_IFC) in_ifcs = takeAt(port_base, input_adapters);
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
             Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
             Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
 
             for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
-                mkConnection(toGet(in_ifcs[k].fifof), toPut(in_send[k].fifof));
+                mkConnection(toGet(ic_ins[k]), toPut(in_send[k].fifof));
                 mkConnection(in_send[k].send, io_units[unit_idx].recvs[k]);
                 mkConnection(io_units[unit_idx].sends[k], out_recv[k].recv);
                 mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
-                mkConnection(in_ifcs[k].configure, io_units[unit_idx].configure_inputs[k].configure_input);
-                mkConnection(io_units[unit_idx].counter_inputs[k].counter_input, in_ifcs[k].get_ctr);
+
+                let to_pre_bridge <- mkFIFOFToRecvCommitChannelMessage;
+                mkConnection(io_units[unit_idx].topreempt[k], to_pre_bridge.recv);
+                mkConnection(toGet(to_pre_bridge.fifof), toPut(topreempt[port_base + k]));
+
+                let from_pre_send <- mkFIFOFToSendCommitChannelMessage;
+                mkConnection(toGet(frompreempt[port_base + k]), toPut(from_pre_send.fifof));
+                mkConnection(from_pre_send.send, io_units[unit_idx].frompreempt[k]);
+
+                RecvCommitToFIFOF#(GlobalPortID) preq_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(io_units[unit_idx].preempt_request[k], preq_bridge.recv);
+                mkConnection(toGet(preq_bridge.fifof), toPut(preempt_request[port_base + k]));
+
+                RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(io_units[unit_idx].unblock_token_out[k], unblk_bridge.recv);
+                mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[port_base + k]));
             end
 
             rule update_activity_io;
@@ -230,18 +250,32 @@ module mkReconfigurableFabric (Empty);
             Integer port_base = mmu_index_base + unit_idx * valueOf(NUM_PORTS);
             mmu_units[unit_idx] <- mkReconfigurableMatmulGroup;
 
-            Vector#(NUM_PORTS, InputAdapter_IFC) in_ifcs = takeAt(port_base, input_adapters);
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
             Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
             Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
 
             for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
-                mkConnection(toGet(in_ifcs[k].fifof), toPut(in_send[k].fifof));
+                mkConnection(toGet(ic_ins[k]), toPut(in_send[k].fifof));
                 mkConnection(in_send[k].send, mmu_units[unit_idx].recvs[k]);
                 mkConnection(mmu_units[unit_idx].sends[k], out_recv[k].recv);
                 mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
-                mkConnection(in_ifcs[k].configure, mmu_units[unit_idx].configure_inputs[k].configure_input);
-                mkConnection(mmu_units[unit_idx].counter_inputs[k].counter_input, in_ifcs[k].get_ctr);
+
+                let to_pre_bridge <- mkFIFOFToRecvCommitChannelMessage;
+                mkConnection(mmu_units[unit_idx].topreempt[k], to_pre_bridge.recv);
+                mkConnection(toGet(to_pre_bridge.fifof), toPut(topreempt[port_base + k]));
+
+                let from_pre_send <- mkFIFOFToSendCommitChannelMessage;
+                mkConnection(toGet(frompreempt[port_base + k]), toPut(from_pre_send.fifof));
+                mkConnection(from_pre_send.send, mmu_units[unit_idx].frompreempt[k]);
+
+                RecvCommitToFIFOF#(GlobalPortID) preq_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(mmu_units[unit_idx].preempt_request[k], preq_bridge.recv);
+                mkConnection(toGet(preq_bridge.fifof), toPut(preempt_request[port_base + k]));
+
+                RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(mmu_units[unit_idx].unblock_token_out[k], unblk_bridge.recv);
+                mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[port_base + k]));
             end
 
             rule update_activity_mmu;
@@ -260,18 +294,32 @@ module mkReconfigurableFabric (Empty);
             Integer port_base = pmu_index_base + unit_idx * valueOf(NUM_PORTS);
             pmu_units[unit_idx] <- mkReconfigurableMemoryGroup;
 
-            Vector#(NUM_PORTS, InputAdapter_IFC) in_ifcs = takeAt(port_base, input_adapters);
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
             Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
             Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
 
             for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
-                mkConnection(toGet(in_ifcs[k].fifof), toPut(in_send[k].fifof));
+                mkConnection(toGet(ic_ins[k]), toPut(in_send[k].fifof));
                 mkConnection(in_send[k].send, pmu_units[unit_idx].recvs[k]);
                 mkConnection(pmu_units[unit_idx].sends[k], out_recv[k].recv);
                 mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
-                mkConnection(in_ifcs[k].configure, pmu_units[unit_idx].configure_inputs[k].configure_input);
-                mkConnection(pmu_units[unit_idx].counter_inputs[k].counter_input, in_ifcs[k].get_ctr);
+
+                let to_pre_bridge <- mkFIFOFToRecvCommitChannelMessage;
+                mkConnection(pmu_units[unit_idx].topreempt[k], to_pre_bridge.recv);
+                mkConnection(toGet(to_pre_bridge.fifof), toPut(topreempt[port_base + k]));
+
+                let from_pre_send <- mkFIFOFToSendCommitChannelMessage;
+                mkConnection(toGet(frompreempt[port_base + k]), toPut(from_pre_send.fifof));
+                mkConnection(from_pre_send.send, pmu_units[unit_idx].frompreempt[k]);
+
+                RecvCommitToFIFOF#(GlobalPortID) preq_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(pmu_units[unit_idx].preempt_request[k], preq_bridge.recv);
+                mkConnection(toGet(preq_bridge.fifof), toPut(preempt_request[port_base + k]));
+
+                RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(pmu_units[unit_idx].unblock_token_out[k], unblk_bridge.recv);
+                mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[port_base + k]));
             end
 
             rule update_activity_pmu;
@@ -289,18 +337,32 @@ module mkReconfigurableFabric (Empty);
             Integer port_base = meta_index_base + unit_idx * valueOf(NUM_PORTS);
             meta_units[unit_idx] <- mkReconfigurableMetaGroup;
 
-            Vector#(NUM_PORTS, InputAdapter_IFC) in_ifcs = takeAt(port_base, input_adapters);
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
             Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
             Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
 
             for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
-                mkConnection(toGet(in_ifcs[k].fifof), toPut(in_send[k].fifof));
+                mkConnection(toGet(ic_ins[k]), toPut(in_send[k].fifof));
                 mkConnection(in_send[k].send, meta_units[unit_idx].recvs[k]);
                 mkConnection(meta_units[unit_idx].sends[k], out_recv[k].recv);
                 mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
-                mkConnection(in_ifcs[k].configure, meta_units[unit_idx].configure_inputs[k].configure_input);
-                mkConnection(meta_units[unit_idx].counter_inputs[k].counter_input, in_ifcs[k].get_ctr);
+
+                let to_pre_bridge <- mkFIFOFToRecvCommitChannelMessage;
+                mkConnection(meta_units[unit_idx].topreempt[k], to_pre_bridge.recv);
+                mkConnection(toGet(to_pre_bridge.fifof), toPut(topreempt[port_base + k]));
+
+                let from_pre_send <- mkFIFOFToSendCommitChannelMessage;
+                mkConnection(toGet(frompreempt[port_base + k]), toPut(from_pre_send.fifof));
+                mkConnection(from_pre_send.send, meta_units[unit_idx].frompreempt[k]);
+
+                RecvCommitToFIFOF#(GlobalPortID) preq_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(meta_units[unit_idx].preempt_request[k], preq_bridge.recv);
+                mkConnection(toGet(preq_bridge.fifof), toPut(preempt_request[port_base + k]));
+
+                RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(meta_units[unit_idx].unblock_token_out[k], unblk_bridge.recv);
+                mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[port_base + k]));
             end
 
             rule update_activity_meta;
@@ -345,6 +407,7 @@ module mkReconfigurableFabric (Empty);
         valueOf(SCALAR_PCU_UNIT_X_OFFSET),
         valueOf(NUM_COMPUTE_TYPES),
         valueOf(NUM_X_RESOURCES),
+        valueOf(NUM_SCALAR_PCUS_X),
         ComputeType_CU
     );
 
@@ -358,6 +421,7 @@ module mkReconfigurableFabric (Empty);
         valueOf(MMU_UNIT_X_OFFSET),
         valueOf(NUM_COMPUTE_TYPES),
         valueOf(NUM_X_RESOURCES),
+        valueOf(NUM_MMUS_X),
         ComputeType_MMU
     );
 
@@ -371,6 +435,7 @@ module mkReconfigurableFabric (Empty);
         valueOf(PMU_UNIT_X_OFFSET),
         valueOf(NUM_COMPUTE_TYPES),
         valueOf(NUM_X_RESOURCES),
+        valueOf(NUM_PMUS_X),
         ComputeType_PMU
     );
 
@@ -384,6 +449,7 @@ module mkReconfigurableFabric (Empty);
         valueOf(IO_UNIT_X_OFFSET),
         valueOf(NUM_COMPUTE_TYPES),
         valueOf(NUM_X_RESOURCES),
+        valueOf(NUM_IO_X),
         ComputeType_IO
     );
 
@@ -397,6 +463,7 @@ module mkReconfigurableFabric (Empty);
         valueOf(META_UNIT_X_OFFSET),
         valueOf(NUM_COMPUTE_TYPES),
         valueOf(NUM_X_RESOURCES),
+        valueOf(NUM_META_X),
         ComputeType_MU
     );
 

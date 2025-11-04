@@ -1,0 +1,244 @@
+import Vector::*;
+import Routing::*;
+import Types::*;
+import Parameters::*;
+import FIFO::*;
+import FIFOF::*;
+import SpecialFIFOs::*;
+import Scheduler::*;
+import GetPut::*;
+import Interconnect::*;
+import Connectable::*;
+import InterconnectTypes::*;
+import PreemptionTable::*;
+import StmtFSM::*;
+import ActivityTypes::*;
+import SerDesInstruction::*;
+import DReg::*;
+import FIFONto1::*;
+import Configs::*;
+import ReconfigurableScalarGroup::*;
+import CommitToFIFO::*;
+import CommitIfc::*;
+
+typedef 5 NUM_ENTRIES_SCALAR_PCU;
+typedef 5 NUM_ENTRIES_MMU;
+typedef 5 NUM_ENTRIES_PMU;
+typedef 5 NUM_ENTRIES_IO;
+typedef 5 NUM_ENTRIES_META;
+typedef NUM_ENTRIES_SCALAR_PCU NUM_ENTRIES_TOTAL;
+
+typedef TMul#(NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y) NUM_SCALAR_PCUS;
+typedef TMul#(NUM_SCALAR_PCUS, NUM_PORTS) NUM_SCALAR_PCUS_PORTS;
+
+typedef TMul#(NUM_IO_X, NUM_IO_Y) NUM_IO;
+typedef TMul#(NUM_IO, NUM_PORTS) NUM_IO_PORTS;
+
+typedef TMul#(NUM_MMUS_X, NUM_MMUS_Y) NUM_MMUS;
+typedef TMul#(NUM_MMUS, NUM_PORTS) NUM_MMUS_PORTS;
+
+typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) NUM_PMUS;
+typedef TMul#(NUM_PMUS, NUM_PORTS) NUM_PMUS_PORTS;
+
+typedef TMul#(NUM_META_X, NUM_META_Y) NUM_META;
+typedef TMul#(NUM_META, NUM_PORTS) NUM_META_PORTS;
+
+typedef TAdd#(TAdd#(NUM_SCALAR_PCUS_X, NUM_IO_X), TAdd#(NUM_MMUS_X, TAdd#(NUM_PMUS_X, NUM_META_X))) NUM_X_RESOURCES;
+typedef TMax#(TMax#(NUM_SCALAR_PCUS_Y, NUM_IO_Y), TMax#(NUM_MMUS_Y, TMax#(NUM_PMUS_Y, NUM_META_Y))) NUM_Y_RESOURCES;
+typedef TMul#(NUM_X_RESOURCES, NUM_Y_RESOURCES) NUM_RESOURCES;
+
+typedef NUM_SCALAR_PCUS_PORTS TOTAL_PORTS;
+typedef NUM_SCALAR_PCUS_PORTS TOTAL_PORTS_MAX;
+
+// Interconnect offsets
+typedef 0 SCALAR_PCU_UNIT_X_OFFSET;
+typedef 1 IO_UNIT_X_OFFSET;
+typedef 2 MMU_UNIT_X_OFFSET;
+typedef 3 PMU_UNIT_X_OFFSET;
+typedef 4 META_UNIT_X_OFFSET;
+typedef 1 NUM_COMPUTE_TYPES;
+typedef 4 INTERCONNECT_BUFFER_DEPTH;
+
+// Preemption table offsets
+typedef 0 IO_UNIT_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(TMul#(NUM_ENTRIES_IO, NUM_PORTS), IO_UNIT_PREEMPTION_TABLE_OFFSET) SCALAR_PCU_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(TMul#(NUM_ENTRIES_SCALAR_PCU, NUM_PORTS), SCALAR_PCU_PREEMPTION_TABLE_OFFSET) MMU_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(TMul#(NUM_ENTRIES_MMU, NUM_PORTS), MMU_PREEMPTION_TABLE_OFFSET) PMU_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(TMul#(NUM_ENTRIES_PMU, NUM_PORTS), PMU_PREEMPTION_TABLE_OFFSET) META_PREEMPTION_TABLE_OFFSET;
+
+// Map from (compute type, cx, cy) to global (x, y)
+function Tuple2#(XLoc, YLoc) compute_type_to_coord(ComputeType t, XLoc x, YLoc y);
+    case (t) matches
+        ComputeType_IO: return tuple2(fromInteger(valueOf(IO_UNIT_X_OFFSET)) + fromInteger(valueOf(NUM_COMPUTE_TYPES)) * x, y);
+        ComputeType_CU: return tuple2(fromInteger(valueOf(SCALAR_PCU_UNIT_X_OFFSET)) + fromInteger(valueOf(NUM_COMPUTE_TYPES)) * x, y);
+        ComputeType_MMU: return tuple2(fromInteger(valueOf(MMU_UNIT_X_OFFSET)) + fromInteger(valueOf(NUM_COMPUTE_TYPES)) * x, y);
+        ComputeType_MU: return tuple2(fromInteger(valueOf(META_UNIT_X_OFFSET)) + fromInteger(valueOf(NUM_COMPUTE_TYPES)) * x, y);
+        ComputeType_PMU: return tuple2(fromInteger(valueOf(PMU_UNIT_X_OFFSET)) + fromInteger(valueOf(NUM_COMPUTE_TYPES)) * x, y);
+    endcase
+endfunction 
+
+(* synthesize *)
+module mkFabricInterconnect (InterconnectIfc#(NUM_X_RESOURCES, NUM_Y_RESOURCES));
+    InterconnectIfc#(NUM_X_RESOURCES, NUM_Y_RESOURCES) interconnect <- mkInterconnect(fromInteger(valueOf(INTERCONNECT_BUFFER_DEPTH)));
+    return interconnect;
+endmodule
+
+module mkReconfigurableFabric (Empty);
+    // Wiring for the preemption table.
+    Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) topreempt <- replicateM(mkPipelineFIFOF);
+    Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) frompreempt <- replicateM(mkPipelineFIFOF);
+    Vector#(TOTAL_PORTS, FIFOF#(GlobalPortID)) preempt_request <- replicateM(mkFIFOF);
+
+    function UInt#(TLog#(NUM_ENTRIES_TOTAL)) idToStorageLocation(GlobalPortID x);
+        return truncate(x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
+    endfunction
+
+    PreemptionTable_IFC#(
+        NUM_ENTRIES_TOTAL, 
+        5,
+            TOTAL_PORTS
+        ) p_table <- mkPreemptionTable(
+            topreempt,
+            map(fifofToFifo, frompreempt),
+            preempt_request,
+            idToStorageLocation
+    );
+
+    // Wiring for the interconnect
+    Vector#(TOTAL_PORTS_MAX, InterconnectIfc#(NUM_X_RESOURCES, NUM_Y_RESOURCES)) interconnects <- replicateM(mkFabricInterconnect);
+
+    Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) outputs = newVector;
+    Vector#(TOTAL_PORTS, FIFOF#(ChannelMessage)) inputs_ic = newVector;
+
+    Vector#(TOTAL_PORTS, FIFOF#(StreamID)) unblock_tokens <- replicateM(mkPipelineFIFOF);
+    Vector#(TOTAL_PORTS, FIFOF#(StreamID)) lookup_request <- replicateM(mkPipelineFIFOF);
+
+    Reg#(Maybe#(Entry)) lookup_response <- mkDReg(tagged Invalid);
+    Reg#(Maybe#(StreamID)) invalidate_target <- mkDReg(tagged Invalid);
+
+    for (UInt#(32) i = 0; i < fromInteger(valueOf(TOTAL_PORTS)); i = i + 1) begin
+        FIFOF#(ChannelMessage) f_in <- mkPipelineFIFOF;
+        let out_translator <- mkRoutingTranslator(
+            lookup_request[i],
+            lookup_response,
+            invalidate_target
+        );
+        outputs[i] = out_translator.put;
+        
+        // Map port i to interconnect and coordinates
+        // Each unit has NUM_PORTS ports, so unit_idx = i / NUM_PORTS
+        UInt#(32) ic_idx = i % fromInteger(valueOf(MAX_NUM_PORTS));
+        UInt#(32) unit_idx = i / fromInteger(valueOf(NUM_PORTS));
+        UInt#(32) x_coord = unit_idx % fromInteger(valueOf(NUM_X_RESOURCES));
+        UInt#(32) y_coord = unit_idx / fromInteger(valueOf(NUM_X_RESOURCES));
+        
+        mkConnection(out_translator.get, 
+            interconnects[ic_idx].put[y_coord][x_coord]
+        );
+
+        mkConnection(interconnects[ic_idx].get[y_coord][x_coord], toPut(f_in));
+        inputs_ic[i] = f_in;
+    end 
+
+    // Build all Reconfigurable Units
+    Vector#(NUM_SCALAR_PCUS, Reg#(NodeState)) active_scalar <- replicateM(mkRegU);
+    Vector#(NUM_SCALAR_PCUS, ReconfigurableScalarGroup) scalar_units = newVector;
+    Integer pcu_index_base = 0;
+    for (Integer i = 0; i < valueOf(NUM_SCALAR_PCUS_X); i = i + 1) begin 
+        for (Integer j = 0; j < valueOf(NUM_SCALAR_PCUS_Y); j = j + 1) begin 
+            Integer unit_idx = i * valueOf(NUM_SCALAR_PCUS_Y) + j;
+            Integer port_base = pcu_index_base + unit_idx * valueOf(NUM_PORTS);
+            scalar_units[unit_idx] <- mkReconfigurableScalarGroup;
+
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
+            Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
+            Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) in_send <- replicateM(mkFIFOFToSendCommitChannelMessage);
+            Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) out_recv <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+
+            for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
+                // Interconnect -> group.recvs
+                mkConnection(toGet(ic_ins[k]), toPut(in_send[k].fifof));
+                mkConnection(in_send[k].send, scalar_units[unit_idx].recvs[k]);
+                mkConnection(scalar_units[unit_idx].sends[k], out_recv[k].recv);
+                mkConnection(toGet(out_recv[k].fifof), toPut(outs[k]));
+
+                // Preemption wiring bridges
+                let to_pre_bridge <- mkFIFOFToRecvCommitChannelMessage;
+                mkConnection(scalar_units[unit_idx].topreempt[k], to_pre_bridge.recv);
+                mkConnection(toGet(to_pre_bridge.fifof), toPut(topreempt[port_base + k]));
+
+                let from_pre_send <- mkFIFOFToSendCommitChannelMessage;
+                mkConnection(toGet(frompreempt[port_base + k]), toPut(from_pre_send.fifof));
+                mkConnection(from_pre_send.send, scalar_units[unit_idx].frompreempt[k]);
+
+                RecvCommitToFIFOF#(GlobalPortID) preq_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(scalar_units[unit_idx].preempt_request[k], preq_bridge.recv);
+                mkConnection(toGet(preq_bridge.fifof), toPut(preempt_request[port_base + k]));
+
+                RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+                mkConnection(scalar_units[unit_idx].unblock_token_out[k], unblk_bridge.recv);
+                mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[port_base + k]));
+            end
+
+            rule update_activity_scalar;
+                active_scalar[unit_idx] <= scalar_units[unit_idx].get_activity;
+            endrule
+        end 
+    end 
+
+    // IO units removed
+
+    // MMU units removed
+
+    // PMU units removed
+
+    // META units removed
+
+    function getReconfigureScalar(ReconfigurableScalarGroup x);
+        ReconfigurableScalarGroup ifc = x;
+        return ifc.reconfigure;
+    endfunction
+    // Non-scalar reconfigure helpers removed
+
+    // Scheduling Logic
+    let unblock_tokens_arbiter <- mkFIFONto1(unblock_tokens);
+    let lookup_request_arbiter <- mkFIFONto1(lookup_request);
+
+    // Build the scheduler
+    Scheduler#(TMul#(NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y), NUM_ENTRIES_SCALAR_PCU, ReconfigurableScalarGroupConfig, ReconfigurableScalarGroupState) scalar_scheduler <- mkScheduler(
+        unblock_tokens_arbiter.out,
+        active_scalar,
+        map(getReconfigureScalar, scalar_units),
+        lookup_request_arbiter.out,
+        lookup_response, 
+        invalidate_target,
+        valueOf(SCALAR_PCU_UNIT_X_OFFSET),
+        valueOf(NUM_COMPUTE_TYPES),
+        valueOf(NUM_X_RESOURCES),
+        valueOf(NUM_SCALAR_PCUS_X),
+        ComputeType_CU
+    );
+
+    // Non-scalar schedulers removed
+
+    // Instruction Loading
+    InstructionDecoder#(AnyGroupConfig, NUM_ENTRIES_SCALAR_PCU) i_reader <- mkInstructionDecoder;
+
+    mkAutoFSM(
+        seq
+            while (i_reader.hasMore()) action 
+                let instr <- i_reader.readInstruction();
+                case (instr) matches
+                    tagged Tag_ScalarGroup .cfg: begin
+                        scalar_scheduler.write_config(cfg, cfg.ready);
+                    end
+                endcase
+                $display("Writing config: ", fshow(instr));
+            endaction
+            scalar_scheduler.start();
+            $display("Started execution.");
+            while (True) noAction;
+        endseq 
+    );
+
+endmodule

@@ -97,6 +97,7 @@ module mkInputAdapter#(
             end else if (frominterconnect.notEmpty &&& frominterconnect.first.ctr == ctr &&& isValid(sid) &&& frominterconnect.first.id.sid == sid.Valid) begin 
                 frominterconnect.deq;
             end
+            $display("Dequeued input message in input adapter.");
             ctr <= ctr + 1;
         endmethod
 

@@ -68,6 +68,7 @@ module mkPreemptionTable#(
 
     rule handle_request if (initialized); 
         let {p, req} = preempt_request_arbiter.outWithIndex.first();
+        $display("[PreemptionTable] Handling request from port %d for %s", p, fshow(req));
         preempt_request_arbiter.outWithIndex.deq();
         let new_active_read = active_read;
         new_active_read[p] = tagged Valid req;

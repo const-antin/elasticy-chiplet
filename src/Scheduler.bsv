@@ -35,6 +35,7 @@ module mkScheduler#(
     Integer unit_base_offset, // Global unit index offset for this compute type
     Integer num_resource_types, // Global interconnect width
     Integer num_x_resources_total, // Global interconnect width
+    Integer num_x_for_this_type, // X dimension (count) of units for THIS compute type
 
     ComputeType my_compute_type
 ) (Scheduler#(num_resources, num_slots, config_type, state_type)) provisos 
@@ -47,9 +48,13 @@ module mkScheduler#(
     HasStreamID#(config_type));
 
     function Entry idxToGlobalEntry(StreamID sid, UInt#(TLog#(num_resources)) local_idx); 
-        UInt#(32) global_idx = fromInteger(unit_base_offset) + fromInteger(num_resource_types) * extend(local_idx);
-        UInt#(32) x_val = global_idx % fromInteger(num_x_resources_total);
-        UInt#(32) y_val = global_idx / fromInteger(num_x_resources_total);
+        // Map linear local_idx across this compute type's grid using its per-type X dimension,
+        // then embed into global coords using the compute-type stride and base offset.
+        UInt#(32) li = extend(local_idx);
+        UInt#(32) lx = li % fromInteger(num_x_for_this_type);
+        UInt#(32) ly = li / fromInteger(num_x_for_this_type);
+        UInt#(32) x_val = fromInteger(unit_base_offset) + fromInteger(num_resource_types) * lx;
+        UInt#(32) y_val = ly;
         return Entry { 
             sid: sid, 
             x: unpack(resize(pack(x_val))), 
@@ -121,6 +126,7 @@ module mkScheduler#(
         w_new <= tagged Valid idx;
     endrule
 
+    (* descending_urgency = "handle_unblock, schedule_it" *)
     rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.compute_type == my_compute_type);
         $display("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type));
         $display("Moving node into ready");
@@ -268,7 +274,7 @@ module mkSchedulerTest (Empty);
     function m_configure(x, y) = x.configure(y);
 
     Scheduler#(TEST_NUM_PCUS, NUM_ENTRIES, ReconfigurableScalarGroupConfig, ReconfigurableScalarGroupState) scheduler <- mkScheduler(
-        unblock_token_in, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic, invalidate_target, 0, 1, valueOf(NUM_ENTRIES), ComputeType_CU
+        unblock_token_in, activity_in, map(m_configure, allocate), request_from_ic, response_to_ic, invalidate_target, 0, 1, valueOf(NUM_ENTRIES), valueOf(TEST_NUM_PCUS), ComputeType_CU
     );
     
     mkAutoFSM(
