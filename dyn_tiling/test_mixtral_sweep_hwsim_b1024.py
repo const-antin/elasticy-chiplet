@@ -50,8 +50,8 @@ def test_gemm_revet_sweep():
     model_config = Mixtral8x7b()
 
     # tile_Ns = [1024, 256]  # For the batch dim (256 or 1024)
-    # tile_Ns = [256]
-    tile_Ns = [1024]
+    tile_Ns = [256]
+    # tile_Ns = [1024]
     tile_Fs = [64]  # For the model_config.moe_inter_dim
 
     # ------------ Expert Indices ------------
