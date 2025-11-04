@@ -81,7 +81,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     # - tensor shape: [B, n_activated_experts, n_routed_experts]
     # - stream shape: [1, B * n_activated_experts] (tile: Multihot)
     # - stream shape: [1, B, n_activated_experts] (tile: Multihot)
-    print("expert_onehot shape:", expert_onehot.shape)
+    # print("expert_onehot shape:", expert_onehot.shape)
     weight_select_gen = ReshapePadStream(
         graph=step_graph,
         input=SelectGen(
@@ -95,7 +95,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
         pad_fn=None,
         have_pad_stream=False,
     )
-    print(f"weight_select_gen shape: {weight_select_gen.data_stream().shape}")
+    # print(f"weight_select_gen shape: {weight_select_gen.data_stream().shape}")
 
     # ------------ Stage 3: Load the weights for expert weighted sum ------------
     # - tensor shape: [B, n_activated_experts]

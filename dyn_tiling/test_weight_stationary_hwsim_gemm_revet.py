@@ -7,7 +7,9 @@ from step_py.kernels.linear import LinearTileConfig
 from step_py.utility_ops import *
 from step_py.ops import *
 import numpy as np
-from sim import SimConfig, simulate, HBMConfig
+from sim import SimConfig, simulate, HBMConfig, serialize
+from sim.hwsim_ser import serialize as hw_serialize
+from sim.hwsim_ser import HWSimConfig
 from step_py.functions import map_accum_fn, map_fn, init_fn, accum_fn
 from utils.gold_checking import check_gold_tensor
 from utils.draw_graph import save_graph_format
@@ -79,9 +81,20 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     )
 
     # - tensor shape: [B, n_activated_experts, n_routed_experts]
+    # - stream shape: [1, B * n_activated_experts] (tile: Multihot)
     # - stream shape: [1, B, n_activated_experts] (tile: Multihot)
-    weight_select_gen = SelectGen(
-        is_multihot=True, tensor=expert_onehot, n=model_config.n_activated_experts
+    weight_select_gen = ReshapePadStream(
+        graph=step_graph,
+        input=SelectGen(
+            is_multihot=True,
+            tensor=expert_onehot.reshape(-1, model_config.n_routed_experts),
+            n=model_config.n_routed_experts,
+        ),
+        chunk_size=model_config.n_activated_experts,
+        reshape_rank=0,
+        write_back_mu=False,
+        pad_fn=None,
+        have_pad_stream=False,
     )
 
     # ------------ Stage 3: Load the weights for expert weighted sum ------------
@@ -224,8 +237,8 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # ------------ Stage 6: Load up parameters ------------
     # - tensor shape: [D, F]
     # - ref stream shape:    [(Dyn + tile_N -1) // tile_N]
-    # - per tensor stream shape:                          [F // tile_F, 1] (tile: [D, tile_F])
-    # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
+    # - per tensor stream shape:                          [F // tile_F, 1] (tile: [tile_F, D])
+    # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [tile_F, D])
     up_loads = [
         LinearOffChipLoadRef(
             graph=step_graph,
@@ -237,14 +250,15 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             tile_col=tile_F,
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
+            transposed=True,
         )
         for i in range(model_config.n_routed_experts)
     ]
 
     unit_expert_on_chip += up_loads[0].on_chip_requirement()
 
-    # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
-    # - output stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F]    (tile: [D, tile_F])
+    # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [tile_F, D])
+    # - output stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F]    (tile: [tile_F, D])
     ready_up_loads = [
         Flatten(
             graph=step_graph,
@@ -257,14 +271,14 @@ def ws_tile_mn_mk_gemm_reshape_revet(
 
     # ------------ Stage 7: Compute the up features ------------
     # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_N, D])
-    # - weight stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [D, tile_F])
+    # - weight stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_F, D])
     # - output stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_N, tile_F])
     up_feature_streams = [
         BinaryMap(
             step_graph,
             feature,
             weight,
-            map_fn.Matmul(weight_transposed=False),
+            map_fn.Matmul(weight_transposed=True),
             False,
             up_compute_bw,
         )
@@ -274,8 +288,8 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # ------------ Stage 8: Load gate parameters ------------
     # - tensor shape: [D, F]
     # - ref stream shape:    [(Dyn + tile_N -1) // tile_N]
-    # - per tensor stream shape:                          [F // tile_F, 1] (tile: [D, tile_F])
-    # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
+    # - per tensor stream shape:                          [F // tile_F, 1] (tile: [tile_F, D])
+    # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [tile_F, D])
     gate_loads = [
         LinearOffChipLoadRef(
             graph=step_graph,
@@ -287,14 +301,15 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             tile_col=tile_F,
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
+            transposed=True,
         )
         for i in range(model_config.n_routed_experts)
     ]
 
     unit_expert_on_chip += gate_loads[0].on_chip_requirement()
 
-    # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
-    # - output stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F]    (tile: [D, tile_F])
+    # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [tile_F, D])
+    # - output stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F]    (tile: [tile_F, D])
     ready_gate_loads = [
         Flatten(
             graph=step_graph,
@@ -307,14 +322,14 @@ def ws_tile_mn_mk_gemm_reshape_revet(
 
     # ------------ Stage 8: Compute the gate features ------------
     # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_N, D])
-    # - weight stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [D, tile_F])
+    # - weight stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_F, D])
     # - output stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_N, tile_F])
     pre_act_gate_feature_streams = [
         BinaryMap(
             step_graph,
             feature,
             weight,
-            map_fn.Matmul(weight_transposed=False),
+            map_fn.Matmul(weight_transposed=True),
             False,
             gate_compute_bw,
         )
@@ -349,8 +364,8 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # ------------ Stage 11: Load down parameters ------------
     # - tensor shape: [F, D]
     # - ref stream shape:    [(Dyn + tile_N -1) // tile_N]
-    # - per tensor stream shape:                          [F // tile_F, 1] (tile: [tile_F, D])
-    # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [tile_F, D])
+    # - per tensor stream shape:                          [F // tile_F, 1] (tile: [D, tile_F])
+    # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
     down_loads = [
         LinearOffChipLoadRef(
             graph=step_graph,
@@ -362,14 +377,15 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             tile_col=D,
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
+            transposed=True,
         )
         for i in range(model_config.n_routed_experts)
     ]
 
     unit_expert_on_chip += down_loads[0].on_chip_requirement()
 
-    # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [tile_F, D])
-    # - output stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_F, D])
+    # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
+    # - output stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [D, tile_F])
     ready_down_loads = [
         Flatten(
             graph=step_graph,
@@ -382,14 +398,14 @@ def ws_tile_mn_mk_gemm_reshape_revet(
 
     # ------------ Stage 12: Compute the down features ------------
     # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_N, tile_F])
-    # - weight stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_F, D])
+    # - weight stream shape:  [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [D, tile_F])
     # - output stream shape:  [(Dyn + tile_N -1) // tile_N]              (tile: [tile_N, D])
     chunked_down_feature_streams = [
         BinaryMapAccum(
             step_graph,
             feature,
             weight,
-            map_accum_fn.Matmul(weight_transposed=False),
+            map_accum_fn.Matmul(weight_transposed=True),
             init_fn.Zero(shape=(tile_N, D), dtype=Float32()),
             1,
             False,
@@ -625,7 +641,20 @@ def call_ws_tile_mn_mk_gemm_reshape_revet(
                 "/home/ginasohn/step_tl/graph.pb",
                 logging,
             )
-
+    elif simulate_rust == "serialize":
+        serialize(step_graph, "/home/ginasohn/step_tl/graph.pb", False)
+    elif simulate_rust == "hw_serialize":
+        hw_serialize(
+            step_graph,
+            "/home/ginasohn/step_tl/graph.pb",
+            False,
+            HWSimConfig(
+                hw_tile_size=16,
+                hex_file_dim_max=8,
+                select_gen_hex_len=128 // 4,
+                metadata_gen_hex_len=32 // 4,
+            ),
+        )
     return (
         output,
         total_off_chip_traffic,
@@ -782,13 +811,13 @@ def run_ws_tile_mn_mk_revet(
     # For Gate & Up linear, we use TileMN. For Down linear, we use TileMK.
 
     # ------------ Compute Bandwidths ------------
-    GATE_COMPUTE_BW = 4096
-    UP_COMPUTE_BW = 4096
-    ACT_FN_COMPUTE_BW = 4096
-    MULT_COMPUTE_BW = 4096
-    DOWN_COMPUTE_BW = 4096
-    WEIGHT_SCALE_COMPUTE_BW = 4096
-    ACCUM_COMPUTE_BW = 4096
+    GATE_COMPUTE_BW = 6400
+    UP_COMPUTE_BW = 6400
+    ACT_FN_COMPUTE_BW = 6400
+    MULT_COMPUTE_BW = 6400
+    DOWN_COMPUTE_BW = 6400
+    WEIGHT_SCALE_COMPUTE_BW = 6400
+    ACCUM_COMPUTE_BW = 6400
 
     # ------------ Input generation ------------
     input_tensor = torch.randn(B, model_config.dim)

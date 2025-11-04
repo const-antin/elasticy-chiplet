@@ -42,6 +42,7 @@ class Mixtral8x7b:
     moe_inter_dim = 14336  # https://huggingface.co/mistralai/Mixtral-8x7B-Instruct-v0.1/blob/main/config.json#L11
 
 
+"""
 def test_gemm_sweep():
     mock_bf16 = True
     # ------------ Model Configuration ------------
@@ -186,10 +187,11 @@ def test_gemm_sweep():
                 print(f"Results written to {out_file}")
             except Exception as e:
                 print(f"Error writing CSV file: {e}")
+"""
 
 
 def test_gemm_revet_sweep():
-    mock_bf16 = True
+    mock_bf16 = False
     # ------------ Model Configuration ------------
     model_config = SmallerMixtral()
     # model_config = TinyMixtral()
@@ -254,101 +256,101 @@ def test_gemm_revet_sweep():
             )
 
             # ------------ substitue symbols in the off_chip_traffic and on_chip_requirement ------------
-            num_tiles = [
-                (routed_toks + tile_N - 1) // tile_N
-                for routed_toks in expert_counts.tolist()
-            ]
-            after_pad_batch_dim = [num_tiles_i * tile_N for num_tiles_i in num_tiles]
+            # num_tiles = [
+            #     (routed_toks + tile_N - 1) // tile_N
+            #     for routed_toks in expert_counts.tolist()
+            # ]
+            # after_pad_batch_dim = [num_tiles_i * tile_N for num_tiles_i in num_tiles]
 
-            padded_rows = [
-                total_toks - raw_toks
-                for total_toks, raw_toks in zip(
-                    after_pad_batch_dim, expert_counts.tolist()
-                )
-            ]
+            # padded_rows = [
+            #     total_toks - raw_toks
+            #     for total_toks, raw_toks in zip(
+            #         after_pad_batch_dim, expert_counts.tolist()
+            #     )
+            # ]
 
-            flops = sum(
-                [
-                    (
-                        2 * b * model_config.dim * model_config.moe_inter_dim * 3
-                    )  # 3 (Linear layers)
-                    + b * model_config.moe_inter_dim  # 1 (Element-wise mult)
-                    + (
-                        8 * b * model_config.dim * model_config.moe_inter_dim
-                    )  # silu_flops: 1(neg)+4(exp)+1(add)+1(div)+1(mul)= 8 FLOPs per element
-                    for b in after_pad_batch_dim
-                ]
-            )
+            # flops = sum(
+            #     [
+            #         (
+            #             2 * b * model_config.dim * model_config.moe_inter_dim * 3
+            #         )  # 3 (Linear layers)
+            #         + b * model_config.moe_inter_dim  # 1 (Element-wise mult)
+            #         + (
+            #             8 * b * model_config.dim * model_config.moe_inter_dim
+            #         )  # silu_flops: 1(neg)+4(exp)+1(add)+1(div)+1(mul)= 8 FLOPs per element
+            #         for b in after_pad_batch_dim
+            #     ]
+            # )
 
-            padded_flops = sum(
-                [
-                    (
-                        2 * b * model_config.dim * model_config.moe_inter_dim * 3
-                    )  # 3 (Linear layers)
-                    + b * model_config.moe_inter_dim  # 1 (Element-wise mult)
-                    + (
-                        8 * b * model_config.dim * model_config.moe_inter_dim
-                    )  # silu_flops: 1(neg)+4(exp)+1(add)+1(div)+1(mul)= 8 FLOPs per element
-                    for b in padded_rows
-                ]
-            )
+            # padded_flops = sum(
+            #     [
+            #         (
+            #             2 * b * model_config.dim * model_config.moe_inter_dim * 3
+            #         )  # 3 (Linear layers)
+            #         + b * model_config.moe_inter_dim  # 1 (Element-wise mult)
+            #         + (
+            #             8 * b * model_config.dim * model_config.moe_inter_dim
+            #         )  # silu_flops: 1(neg)+4(exp)+1(add)+1(div)+1(mul)= 8 FLOPs per element
+            #         for b in padded_rows
+            #     ]
+            # )
 
-            # --------------- off-chip traffic ---------------
-            free_symbols = sorted(off_chip_traffic.free_symbols, key=str)
+            # # --------------- off-chip traffic ---------------
+            # free_symbols = sorted(off_chip_traffic.free_symbols, key=str)
 
-            sub_dict = {
-                symbol: value
-                for symbol, value in zip(free_symbols, expert_counts.tolist())
-            }
+            # sub_dict = {
+            #     symbol: value
+            #     for symbol, value in zip(free_symbols, expert_counts.tolist())
+            # }
 
-            off_chip_traffic_val = off_chip_traffic.subs(sub_dict)
+            # off_chip_traffic_val = off_chip_traffic.subs(sub_dict)
 
-            # --------------- On-chip requirement ---------------
-            on_chip_requirement_val = (
-                on_chip_requirement
-                - expert_counts.tolist().count(0) * unit_expert_on_chip
-            )
-            # subtract the on-chip requirement for unselected experts
+            # # --------------- On-chip requirement ---------------
+            # on_chip_requirement_val = (
+            #     on_chip_requirement
+            #     - expert_counts.tolist().count(0) * unit_expert_on_chip
+            # )
+            # # subtract the on-chip requirement for unselected experts
 
-            dict_to_append = {
-                "batch": B,
-                "tile_N": tile_N,
-                "tile_F": tile_F,
-                "flops": flops,
-                "padded_flops": padded_flops,
-                "cycles": cycles,
-                "duration_s": duration_s,
-                "off_chip_traffic_bytes": off_chip_traffic_val,
-                "on_chip_requirement_bytes": on_chip_requirement_val,
-            }
-            print(dict_to_append)
-            results.append(dict_to_append)
+            # dict_to_append = {
+            #     "batch": B,
+            #     "tile_N": tile_N,
+            #     "tile_F": tile_F,
+            #     "flops": flops,
+            #     "padded_flops": padded_flops,
+            #     "cycles": cycles,
+            #     "duration_s": duration_s,
+            #     "off_chip_traffic_bytes": off_chip_traffic_val,
+            #     "on_chip_requirement_bytes": on_chip_requirement_val,
+            # }
+            # print(dict_to_append)
+            # results.append(dict_to_append)
 
-            if out_file is not None:
-                try:
-                    with open(out_file, "w", newline="", encoding="utf-8") as csvfile:
-                        fieldnames = [
-                            "batch",
-                            "tile_N",
-                            "tile_F",
-                            "flops",
-                            "padded_flops",
-                            "cycles",
-                            "duration_s",
-                            "off_chip_traffic_bytes",
-                            "on_chip_requirement_bytes",
-                        ]
-                        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+            # if out_file is not None:
+            #     try:
+            #         with open(out_file, "w", newline="", encoding="utf-8") as csvfile:
+            #             fieldnames = [
+            #                 "batch",
+            #                 "tile_N",
+            #                 "tile_F",
+            #                 "flops",
+            #                 "padded_flops",
+            #                 "cycles",
+            #                 "duration_s",
+            #                 "off_chip_traffic_bytes",
+            #                 "on_chip_requirement_bytes",
+            #             ]
+            #             writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
 
-                        writer.writeheader()
+            #             writer.writeheader()
 
-                        # Write data rows
-                        for result in results:
-                            writer.writerow(result)
+            #             # Write data rows
+            #             for result in results:
+            #                 writer.writerow(result)
 
-                    print(f"Results written to {out_file}")
-                except Exception as e:
-                    print(f"Error writing CSV file: {e}")
+            #         print(f"Results written to {out_file}")
+            #     except Exception as e:
+            #         print(f"Error writing CSV file: {e}")
 
 
 def test_gemm_dyn_tile():
