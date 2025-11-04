@@ -649,6 +649,7 @@ class LinearOffChipLoadRef(StepOps):
     n_byte: int
     par_dispatch: int
     _stream: Stream
+    transposed: bool
 
     def __init__(
         self,
@@ -661,6 +662,7 @@ class LinearOffChipLoadRef(StepOps):
         tile_col: int,
         par_dispatch: int,
         mock_bf16: bool = False,
+        transposed: bool = False,
     ):
         super().__init__()
 
@@ -678,6 +680,7 @@ class LinearOffChipLoadRef(StepOps):
         self.tile_row = tile_row
         self.tile_col = tile_col
         self.par_dispatch = par_dispatch
+        self.transposed = transposed
 
         ref_node = ref if isinstance(ref, StepOps) else ref[0]
         graph.add_edge(ref_node, self)
@@ -691,7 +694,7 @@ class LinearOffChipLoadRef(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float32(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=ref_stream.shape + self.out_shape_tiled
@@ -701,7 +704,7 @@ class LinearOffChipLoadRef(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float16(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=ref_stream.shape + self.out_shape_tiled

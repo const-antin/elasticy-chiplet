@@ -120,7 +120,7 @@ def test_b64_static_coarse():
                 num_token_list[i], model_config.head_dim
             )
 
-        simulate_mode = "serialize"  # "full", "timing", "serialize", None
+        simulate_mode = "timing"  # "full", "timing", "serialize", "hw_serialize" None
         static_coarse_cycles, duration_ms, duration_s = run_static_coarse_par(
             batch=batch,
             cache_row_offset_tiled=cache_row_offset_tiled,

@@ -78,7 +78,7 @@ def test_gemm_tile():
         max_rank=1,
     )
 
-    # output stream: [1, M // tile_m, N // tile_n, 1] (tile shape: [tile_k, tile_n])
+    # output stream: [1, M // tile_m, N // tile_n, 1] (tile shape: [tile_n, tile_k])
     load_weight = LinearOffChipLoad(
         underlying=weight_tensor,
         stride=(0, 1, N // tile_n),
@@ -91,10 +91,11 @@ def test_gemm_tile():
         tile_col=tile_n,
         par_dispatch=4,
         mock_bf16=mock_bf16,
+        transposed=True,
     )
 
-    # input stream: [1, M // tile_m, N // tile_n, 1] (tile shape: [tile_k, tile_n])
-    # output stream: [1, M // tile_m, N // tile_n] (tile shape: [tile_k, tile_n])
+    # input stream: [1, M // tile_m, N // tile_n, 1] (tile shape: [tile_n, tile_k]])
+    # output stream: [1, M // tile_m, N // tile_n] (tile shape: [tile_n, tile_k])
     formatted_weight = Flatten(
         step_graph,
         load_weight,
@@ -103,13 +104,13 @@ def test_gemm_tile():
     )
 
     # input stream: [1, M // tile_m, N // tile_n] (tile shape: [tile_m, tile_k])
-    #               [1, M // tile_m, N // tile_n] (tile shape: [tile_k, tile_n])
+    #               [1, M // tile_m, N // tile_n] (tile shape: [tile_n, tile_k])
     # output stream: [1, M // tile_m, N // tile_n] (tile shape: [tile_m, tile_n])
     gemm = BinaryMap(
         step_graph,
         formatted_inut,
         formatted_weight,
-        map_fn.Matmul(),
+        map_fn.Matmul(weight_transposed=True),
         True,
         compute_bw=1024,
     )
@@ -122,23 +123,23 @@ def test_gemm_tile():
 
     infer_broadcast(step_graph)
 
-    # save_graph_format(
-    #     step_graph,
-    #     "/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_kernel_gemm",
-    #     ["png"],
-    # )
+    save_graph_format(
+        step_graph,
+        "/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_kernel_gemm",
+        ["png"],
+    )
 
     functional_sim = False
 
     # serialize(
     #     step_graph,
-    #     f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_gemm_{'full' if functional_sim else 'timing'}.pb",
+    #     f"/home/ginasohn/step_tl/graph.pb",
     #     functional_sim,
     # )
 
     hwsim_serialize(
         step_graph,
-        f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_gemm_hwsim_{'full' if functional_sim else 'timing'}_1030.pb",
+        f"/home/ginasohn/step_tl/simple_test_hwsim/gemm/simple_gemm_hwsim_1103.pb",
         functional_sim,
         hwsim_config=HWSimConfig(
             hw_tile_size=16,
@@ -160,9 +161,9 @@ def test_gemm_tile():
     #     "/home/ginasohn/step_tl/graph.pb",
     # )
 
-    # if functional_sim:
-    #     check_gold_tensor(output_stream.store_file_name, gold)
-    #     np.save("simple_test_hwsim/gemm/output.npy", gold)
+    if functional_sim:
+        check_gold_tensor(output_stream.store_file_name, gold)
+        np.save("simple_test_hwsim/gemm/output.npy", gold)
 
 
 def test_partition():

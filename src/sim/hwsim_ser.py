@@ -261,6 +261,7 @@ def serialize(
             linear_off_chip_load_ref_pb.tile_col = op.tile_col
             linear_off_chip_load_ref_pb.n_byte = op.n_byte
             linear_off_chip_load_ref_pb.par_dispatch = op.par_dispatch
+            linear_off_chip_load_ref_pb.transposed = op.transposed
 
             linear_off_chip_load_ref_pb.dtype.CopyFrom(
                 to_pb_datatype(op.stream.stream_dtype)
@@ -739,8 +740,9 @@ def serialize(
                 promote_outer_pb.input_id = op.input.instance_id
 
             promote_outer_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
-
+            # print(f"PromoteOuter {op.instance_id}: {promote_outer_pb.dtype}")
             operator.promote_outer.CopyFrom(promote_outer_pb)
+            # print(f"PromoteOuter {op.instance_id}: {promote_outer_pb}")
         elif isinstance(op, Flatten):
             flatten_pb = ops_pb2.Flatten()
 
@@ -875,13 +877,18 @@ def serialize(
             with open(data_hex_file_path, "w") as data_hex_file:
                 for row in op.underlying:
                     # Convert row to integer (treating as big-endian bitvector)
-                    bits = "".join(str(int(bit)) for bit in row)
+                    # print(row)
+                    # print(type(row))
+
+                    bits = "".join(str(bit.item()) for bit in row)
+                    # print(f"Bits: {bits}")
                     value = int(bits, 2)
 
                     # Write as hex (without 0x prefix)
                     data_hex_file.write(
                         f"{value:0{hwsim_config.select_gen_hex_len}x}\n"
                     )
+            print(f"Saved select gen data to {data_hex_file_path}")
 
             # don't need shape metadata hex file, but we'll add it
             metadata_hex_file_path = f"{op.instance_id}_metadata.hex"
@@ -904,18 +911,9 @@ def serialize(
         elif isinstance(op, MetadataGen):
             metadatagen_pb = ops_pb2.MetadataGen()
 
-            if op.underlying.dtype == torch.int64:
-                dtype_pb = datatype_pb2.DataType()
-                dtype_pb.scalar_i64.CopyFrom(datatype_pb2.ScalarI64())
-            elif op.underlying.dtype == torch.uint64:
-                dtype_pb = datatype_pb2.DataType()
-                dtype_pb.scalar_u64.CopyFrom(datatype_pb2.ScalarU64())
-            else:
-                raise ValueError(f"Unsupported dtype: {op.underlying.dtype}")
-
             metadatagen_pb.tensor_shape_tiled.extend(list(op.underlying.shape))
 
-            metadatagen_pb.dtype.CopyFrom(dtype_pb)
+            metadatagen_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             file_path = f"{str(op)}.npy"
             metadatagen_pb.npy_path = file_path
