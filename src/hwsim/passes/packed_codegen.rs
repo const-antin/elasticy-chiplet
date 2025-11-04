@@ -29,6 +29,10 @@ pub enum MetaCfg {
     RepeatStatic{ input_idx: i32, output_idx: i32, num_repeats: i32 },
     TiledReshape{ chunk_size: i32, num_cols: i32, num_rows: i32, pad_value: Option<i64>, input_idx: i32, output_idx: i32 },
     RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
+    FlatMapCounter{ input_idx: i32, output_idx: i32 },
+    // These are for debugging in hardware, don't exist in STEP
+    Counter{}, 
+    Printer{},
 }
 
 pub fn collect_meta_cfg_for_group(
@@ -69,6 +73,12 @@ pub fn collect_meta_cfg_for_group(
             let ss = *ch_k.get(&pt.get_inputs()[1]).expect("port missing") as u32;
             let outs = pt.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             m.insert(id, MetaCfg::Partition{ input_idx: ii, sel_idx: ss, output_idx: outs, min_sel_idx: pt.min_sel_idx as i32 });
+            continue;
+        }
+        if let Some(pt) = n.as_any().downcast_ref::<nodes::FlatmapCounter>() {
+            let ii = *ch_k.get(&pt.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&pt.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::FlatMapCounter{ input_idx: ii, output_idx: oo });
             continue;
         }
         if let Some(ra) = n.as_any().downcast_ref::<nodes::Reassemble>() {
@@ -769,6 +779,14 @@ fn emit_meta_union(meta: &MetaCfg) -> String {
         }
         MetaCfg::RetileStreamify{filter_mask, split_row, input_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_RetileStreamify TiledRetileStreamifyConfig {{ filter_mask: {}, split_row: {}, input_idx: {}, output_idx: {} }})", bsv_bool(*filter_mask), bsv_bool(*split_row), bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        MetaCfg::FlatMapCounter{input_idx, output_idx} => {
+            format!("tagged Valid (tagged Tag_FlatMapCounter FlatMapCounterConfig {{ input_idx: {}, output_idx: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*output_idx))
+        }
+        MetaCfg::Counter {  }=>
+            "ERROR: COUNTER DOESNT EXIST IN STEP".to_string(),
+        MetaCfg::Printer {  }=>
+            "ERROR: PRINTER DOESNT EXIST IN STEP".to_string(),
     }
 }
 

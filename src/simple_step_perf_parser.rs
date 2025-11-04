@@ -1285,8 +1285,7 @@ mod test {
 
     use crate::hwsim::passes::{
         broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler,
-        packed_codegen::ConvertPackedToDynamicBluespecPass, partition_to_tree::PartitionToTreePass,
-        push_transpose::PushTranspose, reassemble_to_tree::ReassembleToTreePass,
+        packed_codegen::ConvertPackedToDynamicBluespecPass, partition_to_tree::PartitionToTreePass, reassemble_to_tree::ReassembleToTreePass,
         template_gen::GenerateTemplatesPass,
     };
 
@@ -1294,7 +1293,7 @@ mod test {
 
     // ======== Dynamic Tiling (MoE) ========
     #[test]
-    fn parse_and_compile_mixtral_dynamic_tile_size() {
+    fn parse_and_compile_mixtral_dynamic() {
         // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
 
         let file_name = "examples/small_mixtral_dyn_tile_b64_1103.pb";
@@ -1302,22 +1301,24 @@ mod test {
         // let hwtile_size = 16;
         parse_and_compile(file_name);
     }
-
-    // ======== Dynamic Parallelization (Attention) ========
+    
     #[test]
-    fn parse_and_compile_qwen_attention_static_par() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_qwen_attention_static_par --exact --show-output
-        let file_name = "attention_b64_static_coarse_1102.pb";
-        test_parsing(file_name);
+    fn parse_and_compile_small_mixtral_16_static() {
+        // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
 
-        // let file_name = "hwsim_qwen_attention_3897_3960_timing_static_interleave.pb";
+        let file_name = "examples/small_mixtral_static_16_b64_1103.pb";
         // parse_and_compile(file_name);
+        // let hwtile_size = 16;
+        parse_and_compile(file_name);
     }
 
     #[test]
-    fn parse_and_compile_qwen_attention_dynamic_par() {
-        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_qwen_attention_dynamic_par --exact --show-output
-        let file_name = "hwsim_qwen_attention_3897_3960_timing_dyn.pb";
+    fn parse_and_compile_small_mixtral_64_static() {
+        // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
+
+        let file_name = "examples/small_mixtral_static_64_b64_1103.pb";
+        // parse_and_compile(file_name);
+        // let hwtile_size = 16;
         parse_and_compile(file_name);
     }
 
@@ -1328,14 +1329,18 @@ mod test {
         parse_and_compile(file_name);
     }
 
-    // ======== Simple Tests ========
     #[test]
-    fn parse_and_compile_simple_test() {
-        let file_name = "simple_gemm_hwsim_1103.pb";
-        // let file_name = "simple_partition_timing.pb";
-        // let file_name = "simple_reassemble_timing.pb";
-        let hwtile_size = 16;
-        test_parsing_downtile(file_name, hwtile_size, true);
+    fn parse_and_compile_partition() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_partition --exact --show-output
+        let file_name = "examples/simple_partition_1101.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_reassemble() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_reassemble --exact --show-output
+        let file_name = "examples/simple_reassemble_1101.pb";
+        parse_and_compile(file_name);
     }
 
     fn parse_and_compile(file_name: &str) {
