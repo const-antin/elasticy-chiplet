@@ -797,6 +797,36 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             repeatstatic_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             operator.repeat_static.CopyFrom(repeatstatic_pb)
+        elif isinstance(op, RepeatRef):
+            repeatref_pb = ops_pb2.RepeatRef()
+
+            if isinstance(op._input, Tuple):
+                input_node, idx = op._input
+                repeatref_pb.input_stream_idx = idx
+                repeatref_pb.input_id = input_node.instance_id
+                repeatref_pb.dtype.CopyFrom(
+                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
+                )
+            else:
+                repeatref_pb.input_id = op._input.instance_id
+                repeatref_pb.dtype.CopyFrom(
+                    to_pb_datatype(op._input.stream.stream_dtype)
+                )
+
+            if isinstance(op.ref, Tuple):
+                ref_node, idx = op.ref
+                repeatref_pb.ref_stream_idx = idx
+                repeatref_pb.ref_id = ref_node.instance_id
+                repeatref_pb.ref_dtype.CopyFrom(
+                    to_pb_datatype(ref_node.stream_idx(idx).stream_dtype)
+                )
+            else:
+                repeatref_pb.ref_id = op.ref.instance_id
+                repeatref_pb.ref_dtype.CopyFrom(
+                    to_pb_datatype(op.ref.stream.stream_dtype)
+                )
+
+            operator.repeat_ref.CopyFrom(repeatref_pb)
         elif isinstance(op, Broadcast):
             broadcast_pb = ops_pb2.Broadcast()
 
