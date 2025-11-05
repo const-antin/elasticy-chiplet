@@ -20,6 +20,7 @@ interface PreemptionTable_IFC#(
     interface RecvCommit#(Tuple2#(UInt#(TLog#(num_ports)), GlobalPortID)) preempt_request;
     interface SendCommit#(Tuple2#(UInt#(TLog#(num_ports)), ChannelMessage)) from_preempt;
     interface RecvCommit#(Tuple2#(UInt#(TLog#(num_ports)), ChannelMessage)) into_preempt;
+    method Bool is_initialized();
 endinterface
 
 module mkPreemptionTable#(
@@ -79,7 +80,7 @@ module mkPreemptionTable#(
         active_read <= new_active_read;
     endrule 
 
-    function entry_is_active_and_nonempty(x) = isValid(x) &&& storage.notEmpty(idToStorageLocation());
+    function entry_is_active_and_nonempty(x) = isValid(x) &&& storage.notEmpty(idToStorageLocation(x.Valid));
     function find_active_and_nonempty_read(x) = findIndex(entry_is_active_and_nonempty, x);
 
     // (* preempts = "handle_request, (handle_input, handle_output)" *)
@@ -93,6 +94,9 @@ module mkPreemptionTable#(
         $display("[PreemptionTable] Port %0d: Sent message from FIFO %0d, Message: %s", i, loc, fshow(next));
     endrule
 
+    method Bool is_initialized();
+        return initialized;
+    endmethod
 
     interface RecvCommit preempt_request = preempt_request_recv.recv;
     interface SendCommit from_preempt = from_preempt_send.send;
