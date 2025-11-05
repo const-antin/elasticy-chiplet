@@ -17,11 +17,12 @@ import SerDesInstruction::*;
 import DReg::*;
 import FIFONto1::*;
 import Configs::*;
-import ReconfigurableScalarGroup::*;
-import ReconfigurableIOGroup::*;
-import ReconfigurableMatmulGroup::*;
-import ReconfigurableMemoryGroup::*;
-import ReconfigurableMetaGroup::*;
+import Reconfigurable_Any::*;
+import Reconfigurable_COMPUTE_DIRECT::*;
+import Reconfigurable_IO_3META::*;
+import Reconfigurable_META_CHAIN_3::*;
+import Reconfigurable_PMU_3META_COMPUTE::*;
+import Reconfigurable_MATMUL_0PRE_0POST::*;
 import CPMUGrid::*;
 import PMU::*;
 import CommitToFIFO::*;
@@ -240,13 +241,13 @@ module mkReconfigurableFabric (Empty);
 
     // Build all Reconfigurable Units
     Vector#(NUM_SCALAR_PCUS, Reg#(NodeState)) active_scalar <- replicateM(mkRegU);
-    Vector#(NUM_SCALAR_PCUS, ReconfigurableScalarGroup) scalar_units = newVector;
+    Vector#(NUM_SCALAR_PCUS, ReconfigurableCOMPUTE_DIRECT) scalar_units = newVector;
     Integer pcu_index_base = 0;
     for (Integer i = 0; i < valueOf(NUM_SCALAR_PCUS_X); i = i + 1) begin 
         for (Integer j = 0; j < valueOf(NUM_SCALAR_PCUS_Y); j = j + 1) begin 
             Integer unit_idx = i * valueOf(NUM_SCALAR_PCUS_Y) + j;
             Integer port_base = pcu_index_base + unit_idx * valueOf(NUM_PORTS);
-            scalar_units[unit_idx] <- mkReconfigurableScalarGroup;
+            scalar_units[unit_idx] <- mkReconfigurableCOMPUTE_DIRECT;
 
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
@@ -285,13 +286,13 @@ module mkReconfigurableFabric (Empty);
     end 
 
     Vector#(NUM_IO, Reg#(NodeState)) active_io <- replicateM(mkRegU);
-    Vector#(NUM_IO, ReconfigurableIOGroup) io_units = newVector;
+    Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
     Integer io_index_base = pcu_index_base + valueOf(NUM_SCALAR_PCUS_PORTS);
     for (Integer i = 0; i < valueOf(NUM_IO_X); i = i + 1) begin
         for (Integer j = 0; j < valueOf(NUM_IO_Y); j = j + 1) begin
             Integer unit_idx = i * valueOf(NUM_IO_Y) + j;
             Integer port_base = io_index_base + unit_idx * valueOf(NUM_PORTS);
-            io_units[unit_idx] <- mkReconfigurableIOGroup;
+            io_units[unit_idx] <- mkReconfigurableIO_3META;
 
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
@@ -328,13 +329,13 @@ module mkReconfigurableFabric (Empty);
     end
 
     Vector#(NUM_MMUS, Reg#(NodeState)) active_mmu <- replicateM(mkRegU);
-    Vector#(NUM_MMUS, ReconfigurableMatmulGroup) mmu_units = newVector;
+    Vector#(NUM_MMUS, ReconfigurableMATMUL_0PRE_0POST) mmu_units = newVector;
     Integer mmu_index_base = io_index_base + valueOf(NUM_IO_PORTS);
     for (Integer i = 0; i < valueOf(NUM_MMUS_X); i = i + 1) begin
         for (Integer j = 0; j < valueOf(NUM_MMUS_Y); j = j + 1) begin
             Integer unit_idx = i * valueOf(NUM_MMUS_Y) + j;
             Integer port_base = mmu_index_base + unit_idx * valueOf(NUM_PORTS);
-            mmu_units[unit_idx] <- mkReconfigurableMatmulGroup;
+            mmu_units[unit_idx] <- mkReconfigurableMATMUL_0PRE_0POST;
 
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
@@ -372,13 +373,13 @@ module mkReconfigurableFabric (Empty);
 
     Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
     Vector#(NUM_PMUS, Reg#(NodeState)) active_pmu <- replicateM(mkRegU);
-    Vector#(NUM_PMUS, ReconfigurableMemoryGroup) pmu_units = newVector;
+    Vector#(NUM_PMUS, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     Integer pmu_index_base = mmu_index_base + valueOf(NUM_MMUS_PORTS);
     for (Integer i = 0; i < valueOf(NUM_PMUS_X); i = i + 1) begin
         for (Integer j = 0; j < valueOf(NUM_PMUS_Y); j = j + 1) begin
             Integer unit_idx = i * valueOf(NUM_PMUS_Y) + j;
             Integer port_base = pmu_index_base + unit_idx * valueOf(NUM_PORTS);
-            pmu_units[unit_idx] <- mkReconfigurableMemoryGroup;
+            pmu_units[unit_idx] <- mkReconfigurablePMU_3META_COMPUTE(fromInteger(i), fromInteger(j));
 
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
@@ -415,13 +416,13 @@ module mkReconfigurableFabric (Empty);
     end
 
     Vector#(NUM_META, Reg#(NodeState)) active_meta <- replicateM(mkRegU);
-    Vector#(NUM_META, ReconfigurableMetaGroup) meta_units = newVector;
+    Vector#(NUM_META, ReconfigurableMETA_CHAIN_3) meta_units = newVector;
     Integer meta_index_base = pmu_index_base + valueOf(NUM_PMUS_PORTS);
     for (Integer i = 0; i < valueOf(NUM_META_X); i = i + 1) begin
         for (Integer j = 0; j < valueOf(NUM_META_Y); j = j + 1) begin
             Integer unit_idx = i * valueOf(NUM_META_Y) + j;
             Integer port_base = meta_index_base + unit_idx * valueOf(NUM_PORTS);
-            meta_units[unit_idx] <- mkReconfigurableMetaGroup;
+            meta_units[unit_idx] <- mkReconfigurableMETA_CHAIN_3;
 
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outs = takeAt(port_base, outputs);
             Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) ic_ins = takeAt(port_base, inputs_ic);
@@ -457,24 +458,24 @@ module mkReconfigurableFabric (Empty);
         end
     end
 
-    function getReconfigureScalar(ReconfigurableScalarGroup x);
-        ReconfigurableScalarGroup ifc = x;
+    function getReconfigureCOMPUTE_DIRECT(ReconfigurableCOMPUTE_DIRECT x);
+        ReconfigurableCOMPUTE_DIRECT ifc = x;
         return ifc.reconfigure;
     endfunction
-    function getReconfigureIO(ReconfigurableIOGroup x);
-        ReconfigurableIOGroup ifc = x;
+    function getReconfigureIO_3META(ReconfigurableIO_3META x);
+        ReconfigurableIO_3META ifc = x;
         return ifc.reconfigure;
     endfunction
-    function getReconfigureMMU(ReconfigurableMatmulGroup x);
-        ReconfigurableMatmulGroup ifc = x;
+    function getReconfigureMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST x);
+        ReconfigurableMATMUL_0PRE_0POST ifc = x;
         return ifc.reconfigure;
     endfunction
-    function getReconfigurePMU(ReconfigurableMemoryGroup x);
-        ReconfigurableMemoryGroup ifc = x;
+    function getReconfigurePMU_3META_COMPUTE(ReconfigurablePMU_3META_COMPUTE x);
+        ReconfigurablePMU_3META_COMPUTE ifc = x;
         return ifc.reconfigure;
     endfunction
-    function getReconfigureMeta(ReconfigurableMetaGroup x);
-        ReconfigurableMetaGroup ifc = x;
+    function getReconfigureMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3 x);
+        ReconfigurableMETA_CHAIN_3 ifc = x;
         return ifc.reconfigure;
     endfunction
 
@@ -489,10 +490,10 @@ module mkReconfigurableFabric (Empty);
     end 
 
     // Build the scheduler
-    Scheduler#(TMul#(NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y), NUM_ENTRIES_SCALAR_PCU, ReconfigurableScalarGroupConfig, ReconfigurableScalarGroupState) scalar_scheduler <- mkScheduler(
+    Scheduler#(TMul#(NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y), NUM_ENTRIES_SCALAR_PCU, ReconfigurableCOMPUTE_DIRECT_Config, ReconfigurableCOMPUTE_DIRECT_State) scalar_scheduler <- mkScheduler(
         unblock_tokens_arbiter.out,
         active_scalar,
-        map(getReconfigureScalar, scalar_units),
+        map(getReconfigureCOMPUTE_DIRECT, scalar_units),
         lookup_request_arbiter.out,
         lookup_response, 
         invalidate_target,
@@ -503,10 +504,10 @@ module mkReconfigurableFabric (Empty);
         ComputeType_CU
     );
 
-    Scheduler#(TMul#(NUM_MMUS_X, NUM_MMUS_Y), NUM_ENTRIES_MMU, ReconfigurableMatmulGroupConfig, ReconfigurableMatmulGroupState) mmu_scheduler <- mkScheduler(
+    Scheduler#(TMul#(NUM_MMUS_X, NUM_MMUS_Y), NUM_ENTRIES_MMU, ReconfigurableMATMUL_0PRE_0POST_Config, ReconfigurableMATMUL_0PRE_0POST_State) mmu_scheduler <- mkScheduler(
         unblock_tokens_arbiter.out,
         active_mmu,
-        map(getReconfigureMMU, mmu_units),
+        map(getReconfigureMATMUL_0PRE_0POST, mmu_units),
         lookup_request_arbiter.out,
         lookup_response,
         invalidate_target,
@@ -517,10 +518,10 @@ module mkReconfigurableFabric (Empty);
         ComputeType_MMU
     );
 
-    Scheduler#(TMul#(NUM_PMUS_X, NUM_PMUS_Y), NUM_ENTRIES_PMU, ReconfigurableMemoryGroupConfig, ReconfigurableMemoryGroupState) pmu_scheduler <- mkScheduler(
+    Scheduler#(TMul#(NUM_PMUS_X, NUM_PMUS_Y), NUM_ENTRIES_PMU, ReconfigurablePMU_3META_COMPUTE_Config, ReconfigurablePMU_3META_COMPUTE_State) pmu_scheduler <- mkScheduler(
         unblock_tokens_arbiter.out,
         active_pmu,
-        map(getReconfigurePMU, pmu_units),
+        map(getReconfigurePMU_3META_COMPUTE, pmu_units),
         lookup_request_arbiter.out,
         lookup_response,
         invalidate_target,
@@ -531,10 +532,10 @@ module mkReconfigurableFabric (Empty);
         ComputeType_PMU
     );
 
-    Scheduler#(TMul#(NUM_IO_X, NUM_IO_Y), NUM_ENTRIES_IO, ReconfigurableIOGroupConfig, ReconfigurableIOGroupState) io_scheduler <- mkScheduler(
+    Scheduler#(TMul#(NUM_IO_X, NUM_IO_Y), NUM_ENTRIES_IO, ReconfigurableIO_3META_Config, ReconfigurableIO_3META_State) io_scheduler <- mkScheduler(
         unblock_tokens_arbiter.out,
         active_io,
-        map(getReconfigureIO, io_units),
+        map(getReconfigureIO_3META, io_units),
         lookup_request_arbiter.out,
         lookup_response,
         invalidate_target,
@@ -545,10 +546,10 @@ module mkReconfigurableFabric (Empty);
         ComputeType_IO
     );
 
-    Scheduler#(TMul#(NUM_META_X, NUM_META_Y), NUM_ENTRIES_META, ReconfigurableMetaGroupConfig, ReconfigurableMetaGroupState) meta_scheduler <- mkScheduler(
+    Scheduler#(TMul#(NUM_META_X, NUM_META_Y), NUM_ENTRIES_META, ReconfigurableMETA_CHAIN_3_Config, ReconfigurableMETA_CHAIN_3_State) meta_scheduler <- mkScheduler(
         unblock_tokens_arbiter.out,
         active_meta,
-        map(getReconfigureMeta, meta_units),
+        map(getReconfigureMETA_CHAIN_3, meta_units),
         lookup_request_arbiter.out,
         lookup_response,
         invalidate_target,
@@ -569,19 +570,19 @@ module mkReconfigurableFabric (Empty);
             while (i_reader.hasMore()) action 
                 let instr <- i_reader.readInstruction();
                 case (instr) matches
-                    tagged Tag_ScalarGroup .cfg: begin
+                    tagged Tag_COMPUTE_DIRECT .cfg: begin
                         scalar_scheduler.write_config(cfg, cfg.ready);
                     end
-                    tagged Tag_MatmulGroup .cfg: begin
+                    tagged Tag_MATMUL_0PRE_0POST .cfg: begin
                         mmu_scheduler.write_config(cfg, cfg.ready);
                     end
-                    tagged Tag_MemoryGroup .cfg: begin
+                    tagged Tag_PMU_3META_COMPUTE .cfg: begin
                         pmu_scheduler.write_config(cfg, cfg.ready);
                     end
-                    tagged Tag_IOGroup .cfg: begin
+                    tagged Tag_IO_3META .cfg: begin
                         io_scheduler.write_config(cfg, cfg.ready);
                     end
-                    tagged Tag_MetaGroup .cfg: begin
+                    tagged Tag_META_CHAIN_3 .cfg: begin
                         meta_scheduler.write_config(cfg, cfg.ready);
                     end
                 endcase

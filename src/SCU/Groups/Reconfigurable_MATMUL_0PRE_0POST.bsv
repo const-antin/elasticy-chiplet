@@ -1,25 +1,66 @@
-import ReconfigurableMetaUnit::*;
-import Vector::*;
+package Reconfigurable_MATMUL_0PRE_0POST;
+
+import Types::*; import ActivityTypes::*; import Parameters::*; import Operation::*;
+import Vector::*; import List::*;
+import ReconfigurableMetaUnit::*; import ReconfigurableScalarUnit::*;
+import ReconfigurableIOUnit::*; import ReconfigurableMatmulUnit::*; import ReconfigurableMemoryUnit::*;
+import ReconfigurationFIFO::*; import Configs::*; import OutputUnit::*;
 import FIFOF::*;
-import Types::*;
-import InputAdapter::*;
-import ReconfigurationFIFO::*;
-import OutputUnit::*;
-import Parameters::*;
-import ActivityTypes::*;
-import Configs::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
+import InputAdapter::*;
 
-// This is a reconfigurable compute unit with the content 
-// Tile compute unit -> Meta Unit -> Meta Unit -> Tile compute unit -> Meta unit -> Meta unit
+// Configuration for MATMUL_0PRE_0POST
+typedef struct {
+    Maybe#(ReconfigurableMatmulUnitConfig) mmu1;
+    Maybe#(ReconfigurableComputeUnitConfig) cu1;
+    StreamID id;
+    Bool ready;
+    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+} ReconfigurableMATMUL_0PRE_0POST_Config deriving (Bits, FShow);
 
-// Stages defined in Configs
+typedef struct {
+    Maybe#(ReconfigurableMatmulUnitState) mmu1;
+    Maybe#(ReconfigurableComputeUnitState) cu1;
+    Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;
+    Vector#(NUM_PORTS, MessageCtr) input_counters;
+    Vector#(NUM_PORTS, MessageCtr) output_counters;
+} ReconfigurableMATMUL_0PRE_0POST_State deriving (Bits, FShow);
 
-interface ReconfigurableMetaGroup;
-    method ActionValue#(Tuple2#(ReconfigurableMetaGroupState, Bool)) reconfigure(ReconfigurableMetaGroupSnapshot new_state);
-    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs; // from interconnect
-    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) sends; // to interconnect
+typedef Tuple2#(ReconfigurableMATMUL_0PRE_0POST_Config, ReconfigurableMATMUL_0PRE_0POST_State) ReconfigurableMATMUL_0PRE_0POST_Snapshot;
+
+instance HasStreamID#(ReconfigurableMATMUL_0PRE_0POST_Config);
+    function StreamID getStreamID(ReconfigurableMATMUL_0PRE_0POST_Config x) = x.id;
+endinstance
+
+function ReconfigurableMATMUL_0PRE_0POST_Config createEmptyReconfigurableMATMUL_0PRE_0POST_Config(StreamID id);
+    return ReconfigurableMATMUL_0PRE_0POST_Config {
+        mmu1: tagged Invalid,
+        cu1: tagged Invalid,
+        id: id,
+        ready: False,
+        targets: replicate(tagged Invalid)
+    };
+endfunction 
+
+function ReconfigurableMATMUL_0PRE_0POST_State createEmptyReconfigurableMATMUL_0PRE_0POST_State();
+    return ReconfigurableMATMUL_0PRE_0POST_State {
+        mmu1: tagged Invalid,
+        cu1: tagged Invalid,
+        fifo_state: replicate(replicate(tagged Invalid)),
+        input_counters: replicate(0),
+        output_counters: replicate(0)
+    };
+endfunction 
+
+
+typedef 2 NUM_STAGES;
+typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
+
+interface ReconfigurableMATMUL_0PRE_0POST;
+    method ActionValue#(Tuple2#(ReconfigurableMATMUL_0PRE_0POST_State, Bool)) reconfigure(ReconfigurableMATMUL_0PRE_0POST_Snapshot new_state);
+    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
+    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) sends;
     method NodeState get_activity();
 
     interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) topreempt;
@@ -29,16 +70,12 @@ interface ReconfigurableMetaGroup;
 endinterface 
 
 (* synthesize *)
-module mkReconfigurableMetaGroup(ReconfigurableMetaGroup);
+module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
 
-    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) recv_commit_to_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
     Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) fifof_to_send_commit <- replicateM(mkFIFOFToSendCommitChannelMessage);
-
- 
 
     Reg#(NodeState) activity <- mkReg(Idle);
 
-    // Internal adapters
     Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
     Vector#(NUM_PORTS, FIFOFToSendCommit#(GlobalPortID)) preempt_request_fifof <- replicateM(mkFIFOFToSendCommit);
     Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frompreempt_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
@@ -58,37 +95,26 @@ module mkReconfigurableMetaGroup(ReconfigurableMetaGroup);
         );
     end
 
-    // Idea: We need to change the inputadapter_ifc.
-    // We want pipelinefifos between the nodes, but then 
-    // we also want the nodes to switch instead of dequeueing.
-
+    Vector#(NUM_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
     function FIFOF#(ChannelMessage) output_fifof(FIFOFToSendCommit#(ChannelMessage) x) = x.fifof;
-    function FIFOF#(ChannelMessage) input_fifof(RecvCommitToFIFOF#(ChannelMessage) x) = x.fifof;
-
-    Vector#(NUM_META_GROUP_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
     Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, map(output_fifof, fifof_to_send_commit));
 
+    function FIFOF#(ChannelMessage) inputAdapterToFIFOF(InputAdapter_IFC x) = x.fifof;
     function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
     function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
 
-    let mu1 <- mkReconfigurableMetaUnit(map(input_fifof, recv_commit_to_fifof), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), 0);
-    let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]), 1);
-    let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(reconfigurationFIFOToFIFOF, internal_fifos[2]), 2);
-    let mu4 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[2]), map(outputUnitToFIFOF, output_units), 3);
+    // Stages (always instantiated)
+    let mmu1 <- mkReconfigurableMatmulUnit(map(inputAdapterToFIFOF, input_adapters), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), 0);
+    let cu1 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(outputUnitToFIFOF, output_units), 1);
 
     function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
     function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 
-    let active = mu1.active && mu2.active && mu3.active && mu4.active;
+    let active = mmu1.active && cu1.active;
     Vector#(NUM_PORTS, Bool) full_units = map(isFull, map(output_fifof, fifof_to_send_commit));
     Bool blocked = pack(full_units) > 0;
     Wire#(Bool) blocked_wire <- mkDWire(False);
-
-    Reg#(UInt#(64)) cc <- mkReg(0);
-    rule ccplus; 
-        cc <= cc + 1;
-    endrule     
 
     (* no_implicit_conditions *)
     rule get_blocked;
@@ -104,20 +130,19 @@ module mkReconfigurableMetaGroup(ReconfigurableMetaGroup);
     function SendCommit#(t) get_send(FIFOFToSendCommit#(t) x) = x.send;
 
     // returns (State, Blocked)
-    method ActionValue#(Tuple2#(ReconfigurableMetaGroupState, Bool)) reconfigure(ReconfigurableMetaGroupSnapshot new_state);
-        $display("[CC: %d] Reconfiguring meta unit: ", cc, fshow(tpl_1(new_state)));
-        ReconfigurableMetaGroupState state = unpack(0);
-        state.mu1 <- mu1.configure(tuple2(tpl_1(new_state).mu1, tpl_2(new_state).mu1));
-        state.mu2 <- mu2.configure(tuple2(tpl_1(new_state).mu2, tpl_2(new_state).mu2));
-        state.mu3 <- mu3.configure(tuple2(tpl_1(new_state).mu3, tpl_2(new_state).mu3));
-        state.mu4 <- mu4.configure(tuple2(tpl_1(new_state).mu4, tpl_2(new_state).mu4));
+    method ActionValue#(Tuple2#(ReconfigurableMATMUL_0PRE_0POST_State, Bool)) reconfigure(ReconfigurableMATMUL_0PRE_0POST_Snapshot new_state);
+        ReconfigurableMATMUL_0PRE_0POST_State state = unpack(0);
 
-        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_META_GROUP_STAGES)); i = i + 1) begin // TODO: Rewrite this into a map 
+        // configure stages (state + cfg)
+        state.mmu1 <- mmu1.configure(tuple2(tpl_1(new_state).mmu1, tpl_2(new_state).mmu1));
+        state.cu1 <- cu1.configure(tuple2(tpl_1(new_state).cu1, tpl_2(new_state).cu1));
+
+        // snapshot main inter-stage banks (pipe)
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_STAGES)); i = i + 1) begin
             for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
                 state.fifo_state[i][j] <- internal_fifos[i][j].get_reconfigure(tpl_2(new_state).fifo_state[i][j]);
             end 
         end 
-
         let sid = tpl_1(new_state).id;
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             input_adapters[i].configure(tuple2(sid, tpl_2(new_state).input_counters[i]));
@@ -127,7 +152,7 @@ module mkReconfigurableMetaGroup(ReconfigurableMetaGroup);
         state.output_counters = map(tpl_1, out_counters);
         return tuple2(state, blocked);
     endmethod 
-
+    
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, fifof_to_send_commit);
     interface topreempt = map(get_send, topreempt_fifof);
@@ -137,3 +162,5 @@ module mkReconfigurableMetaGroup(ReconfigurableMetaGroup);
 
     method NodeState get_activity() = activity;
 endmodule
+
+endpackage

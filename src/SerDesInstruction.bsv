@@ -4,7 +4,6 @@ import RegFile::*;
 import Vector::*;
 import Types::*;
 import Configs::*;
-import ReconfigurableScalarGroup::*;
 
 // Module to encode and write instructions to a hex file
 // Parametric over bit vector width to support arbitrary length
@@ -118,42 +117,42 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
     endmethod
 endmodule
 
-module mkUnaryMapEncoder(Empty);
-    InstructionEncoder#(ReconfigurableScalarGroupConfig) encoder <- mkInstructionEncoder;
+// module mkUnaryMapEncoder(Empty);
+//     InstructionEncoder#(ReconfigurableScalarGroupConfig) encoder <- mkInstructionEncoder;
 
-    let instr_1 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 0, compute_type: ComputeType_CU});
-    instr_1.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
-    instr_1.ready = True;
-    instr_1.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
+//     let instr_1 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 0, compute_type: ComputeType_CU});
+//     instr_1.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
+//     instr_1.ready = True;
+//     instr_1.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
 
-    let instr_2 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 1, compute_type: ComputeType_CU});
-    instr_2.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0};
-    instr_2.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_CU}, pid: 0};
+//     let instr_2 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 1, compute_type: ComputeType_CU});
+//     instr_2.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0};
+//     instr_2.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_CU}, pid: 0};
 
-    let instr_3 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 2, compute_type: ComputeType_CU});
-    instr_3.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+//     let instr_3 = createEmptyReconfigurableScalarGroupConfig(StreamID {id: 2, compute_type: ComputeType_CU});
+//     instr_3.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
 
-    mkAutoFSM( 
-        seq
-            encoder.writeInstruction(instr_1);
-            encoder.writeInstruction(instr_2);
-            encoder.writeInstruction(instr_3);
-            encoder.close();
-        endseq
-    );
-endmodule
+//     mkAutoFSM( 
+//         seq
+//             encoder.writeInstruction(instr_1);
+//             encoder.writeInstruction(instr_2);
+//             encoder.writeInstruction(instr_3);
+//             encoder.close();
+//         endseq
+//     );
+// endmodule
 
-module mkTmpDecoder(Empty);
-    InstructionDecoder#(ReconfigurableScalarGroupConfig, 512) decoder <- mkInstructionDecoder;
-    mkAutoFSM( 
-        seq
-            action
-                let instr <- decoder.readInstruction();
-                $display("Read instruction: %0s", fshow(instr));
-            endaction
-        endseq
-    );
-endmodule
+// module mkTmpDecoder(Empty);
+//     InstructionDecoder#(ReconfigurableScalarGroupConfig, 512) decoder <- mkInstructionDecoder;
+//     mkAutoFSM( 
+//         seq
+//             action
+//                 let instr <- decoder.readInstruction();
+//                 $display("Read instruction: %0s", fshow(instr));
+//             endaction
+//         endseq
+//     );
+// endmodule
 
 // 
 // module mkInstructionEncoderTest(Empty);
