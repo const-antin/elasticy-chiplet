@@ -747,8 +747,8 @@ fn bsv_vec_i32(items: &[usize]) -> String {
 
 // -------------------- EMITTERS FOR UNIONS (CODEGEN) --------------------
 
-fn emit_meta_union(meta: &MetaCfg) -> String {
-    match meta {
+fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
+    let cfg = match meta {
         MetaCfg::AccumRetile{rank,input_idx,output_idx} =>
             format!("tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {{ rank: {}, input_idx: {}, output_idx: {} }})", bsv_u32(*rank), bsv_i32(*input_idx), bsv_i32(*output_idx)),
         MetaCfg::Broadcast{input_idx,output_idx} => {
@@ -787,7 +787,9 @@ fn emit_meta_union(meta: &MetaCfg) -> String {
             "ERROR: COUNTER DOESNT EXIST IN STEP".to_string(),
         MetaCfg::Printer {  }=>
             "ERROR: PRINTER DOESNT EXIST IN STEP".to_string(),
-    }
+    };
+    let out_bool = matches!(meta, MetaCfg::Counter { });
+    (cfg, out_bool)
 }
 
 fn emit_compute_union(c: &ComputeCfg) -> String {
@@ -807,10 +809,10 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
     }
 }
 
-fn emit_io_union(c: &IOCfg) -> String {
-    match c {
+fn emit_io_union(c: &IOCfg) -> (String, bool) {
+    let result = match c {
         IOCfg::ARLinear{output_idx, tensor_shape, out_shape, stride, transposed, file_path_id} =>
-            format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
+            format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_vec_i32(&out_shape), bsv_vec_i32(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id)),
         IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id} =>
             format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
@@ -830,7 +832,12 @@ fn emit_io_union(c: &IOCfg) -> String {
         IOCfg::MetaDataGen{output_idx, tensor_shape, file_path_id} =>
             format!("tagged Valid (tagged Tag_MetaDataGen MetaDataGenConfig {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
-    }
+    };
+    let out_bool = match c {
+        IOCfg::ARLinear{..} => true, 
+        _ => false,
+    };
+    (result, out_bool)
 }
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
@@ -988,10 +995,11 @@ impl ConvertPackedToDynamicBluespecPass {
         let all: HashSet<ChannelID> = ins.union(&outs).cloned().collect();
         self.channel_map = all.iter().enumerate().map(|(i,ch)| (ch.clone(), i as i32)).collect();
         let ch_to_dst = Self::build_ch_to_dst(nodes, groups);
-
+        
         // Group Configurations
         pkg.push_str("\n// Group Configurations\n");
         for (sid, (gname, node_ids, nts)) in groups.iter().enumerate() {
+            let mut ready_signal = false;
             let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &ch_k);
             let comp_by = collect_compute_cfg_for_group(nodes, node_ids, &ch_k);
             let io_by   = collect_io_cfg_for_group(nodes, node_ids, &ch_k, &ch_to_dst, sid);
@@ -1021,9 +1029,13 @@ impl ConvertPackedToDynamicBluespecPass {
                             let cfg = if let Some(meta) = meta_by.get(&id) {
                                 emit_meta_union(meta)
                             } else {
-                                format!("tagged Invalid /* missing meta cfg id {} */", id)
+                                (format!("tagged Invalid /* missing meta cfg id {} */", id), false)
                             };
-                            fields.push(format!("    {}: {},", name, cfg));
+                            fields.push(format!("    {}: {},", name, cfg.0));
+                            ready_signal = ready_signal || cfg.1;
+                            // if i_io == 0 && i_pmu == 0 && i_mmu == 0 && i_cu == 0 && i_meta == 1 {
+                            //     fields.push(format!("    ready: {},", bsv_bool(cfg.1)));
+                            // }
                         } else {
                             fields.push(format!("    {}: tagged Invalid /* no meta node in group */,", name));
                         }
@@ -1039,6 +1051,9 @@ impl ConvertPackedToDynamicBluespecPass {
                                 format!("tagged Invalid /* missing compute cfg id {} */", id)
                             };
                             fields.push(format!("    {}: {},", name, cfg));
+                            // if i_io == 0 && i_pmu == 0 && i_mmu == 0 && i_cu == 1 && i_meta == 0 {
+                            //     fields.push(format!("    ready: False,"));
+                            // }
                         } else {
                             fields.push(format!("    {}: tagged Invalid /* no compute node in group */,", name));
                         }
@@ -1054,6 +1069,7 @@ impl ConvertPackedToDynamicBluespecPass {
                                 format!("tagged Invalid /* missing pmu cfg id {} */", id)
                             };
                             fields.push(format!("    {}: {},", name, cfg));
+                            // fields.push(format!("    ready: False,"));
                         } else {
                             fields.push(format!("    {}: tagged Invalid /* no pmu node in group */,", name));
                         }
@@ -1076,6 +1092,7 @@ impl ConvertPackedToDynamicBluespecPass {
                                 format!("tagged Invalid /* missing mmu cfg id {} */", id)
                             };
                             fields.push(format!("    {}: {},", name, cfg));
+                            // fields.push(format!("    ready: False,"));
                         } else {
                             fields.push(format!("    {}: tagged Invalid /* no mmu node in group */,", name));
                         }
@@ -1088,9 +1105,11 @@ impl ConvertPackedToDynamicBluespecPass {
                             let cfg = if let Some(ic) = io_by.get(&id) {
                                 emit_io_union(ic)
                             } else {
-                                format!("tagged Invalid /* missing IO cfg id {} */", id)
+                                (format!("tagged Invalid /* missing IO cfg id {} */", id), false)
                             };
-                            fields.push(format!("    {}: {},", name, cfg));
+                            fields.push(format!("    {}: {},", name, cfg.0));
+                            ready_signal = ready_signal || cfg.1;
+                            // fields.push(format!("    ready: {},", bsv_bool(cfg.1)));
                         } else {
                             fields.push(format!("    {}: tagged Invalid /* no IO node in group */,", name));
                         }
@@ -1118,8 +1137,8 @@ impl ConvertPackedToDynamicBluespecPass {
             let targets_list = targets_elems.iter().rev().fold("Nil".to_string(), |acc, (_k, s)| format!("Cons({}, {})", s, acc));
 
             fields.push(format!("    id: InstructionIdx{{ id:{}, compute_type: {} }},", sid, group_ctoks[sid]));
-            fields.push(format!("    ready: False,"));
             fields.push(format!("    targets: vecFromListPad({}, tagged Invalid)", targets_list));
+            fields.push(format!("    ready: {},", bsv_bool(ready_signal)));
 
             pkg.push_str(&format!(
                 "Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n",
