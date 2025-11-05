@@ -126,12 +126,13 @@ module mkScheduler#(
     endrule
 
     (* descending_urgency = "handle_unblock, schedule_it" *)
-    rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.compute_type == my_compute_type);
+    rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.id)) == True);
         $display("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type));
         $display("Moving node into ready");
         let x = unblock_token_in.first;
         unblock_token_in.deq;
         ready.push(tuple2(x, False));
+        blocked.upd(truncate(x.id), False);
         $display("Node %d is now ready", x.id);
     endrule 
 

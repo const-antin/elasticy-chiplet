@@ -54,34 +54,35 @@ module mkDoubleMatmulEncoder (Empty);
     InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
 
     let triplegen_cfg = createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID {id: 0, compute_type: ComputeType_MU});
-    triplegen_cfg.mu1 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 2};
-    triplegen_cfg.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 1, max: 2};
-    // triplegen_cfg.mu3 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 2, max: 64};
+    triplegen_cfg.mu1 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 1};
+    triplegen_cfg.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 1, max: 1};
+    triplegen_cfg.mu3 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 2, max: 1};
     triplegen_cfg.ready = True;
-    triplegen_cfg.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MMU}, pid: 0};
-    triplegen_cfg.targets[1] = tagged Valid GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MMU}, pid: 1};
-    // triplegen_cfg.targets[2] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MMU}, pid: 2};
+    triplegen_cfg.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MMU}, pid: 0};
+    triplegen_cfg.targets[1] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MMU}, pid: 1};
+    triplegen_cfg.targets[2] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_MMU}, pid: 2};
     let triplegen = tagged Tag_META_CHAIN_3 triplegen_cfg;
 
-    let mmu1_cfg = createEmptyReconfigurableMATMUL_0PRE_0POST_Config(StreamID {id: 0, compute_type: ComputeType_MMU});
+    let mmu1_cfg = createEmptyReconfigurableMATMUL_0PRE_0POST_Config(StreamID {id: 1, compute_type: ComputeType_MMU});
     mmu1_cfg.mmu1 = tagged Valid BinaryMapConfig {opc: MATMUL_BF16, input_idx: cons(0, cons(1, nil)), output_idx: 0};
-    mmu1_cfg.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0};
+    mmu1_cfg.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_MMU}, pid: 0};
     let mmu1 = tagged Tag_MATMUL_0PRE_0POST mmu1_cfg;
 
-    // let mmu2_cfg = createEmptyReconfigurableMATMUL_0PRE_0POST_Config(StreamID {id: 0, compute_type: ComputeType_MMU});
-    // mmu2_cfg.mmu1 = tagged Valid BinaryMapConfig {opc: MATMUL_BF16, input_idx: cons(0, cons(2, nil)), output_idx: 0};
-    // mmu2_cfg.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0};
-    // let mmu2 = tagged Tag_MATMUL_0PRE_0POST mmu2_cfg;
+    let mmu2_cfg = createEmptyReconfigurableMATMUL_0PRE_0POST_Config(StreamID {id: 2, compute_type: ComputeType_MMU});
+    mmu2_cfg.mmu1 = tagged Valid BinaryMapConfig {opc: MATMUL_BF16, input_idx: cons(0, cons(2, nil)), output_idx: 0};
+    mmu2_cfg.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0};
+    let mmu2 = tagged Tag_MATMUL_0PRE_0POST mmu2_cfg;
 
     let printer_cfg = createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID {id: 1, compute_type: ComputeType_MU});
     printer_cfg.mu1 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    // printer_cfg.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 1};
     let printer = tagged Tag_META_CHAIN_3 printer_cfg;
     
     mkAutoFSM(
         seq
             encoder.writeInstruction(triplegen);
             encoder.writeInstruction(mmu1);
-            // encoder.writeInstruction(mmu2);
+            encoder.writeInstruction(mmu2);
             encoder.writeInstruction(printer);
             encoder.close();
         endseq

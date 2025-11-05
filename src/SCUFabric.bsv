@@ -59,12 +59,12 @@ typedef 4 META_UNIT_X_OFFSET;
 typedef 1 NUM_COMPUTE_TYPES;
 typedef 4 INTERCONNECT_BUFFER_DEPTH;
 
-// Preemption table offsets
+// Preemption table offsets (index by sid only, ignore pid)
 typedef 0 IO_UNIT_PREEMPTION_TABLE_OFFSET;
-typedef TAdd#(TMul#(NUM_ENTRIES_IO, NUM_PORTS), IO_UNIT_PREEMPTION_TABLE_OFFSET) SCALAR_PCU_PREEMPTION_TABLE_OFFSET;
-typedef TAdd#(TMul#(NUM_ENTRIES_SCALAR_PCU, NUM_PORTS), SCALAR_PCU_PREEMPTION_TABLE_OFFSET) MMU_PREEMPTION_TABLE_OFFSET;
-typedef TAdd#(TMul#(NUM_ENTRIES_MMU, NUM_PORTS), MMU_PREEMPTION_TABLE_OFFSET) PMU_PREEMPTION_TABLE_OFFSET;
-typedef TAdd#(TMul#(NUM_ENTRIES_PMU, NUM_PORTS), PMU_PREEMPTION_TABLE_OFFSET) META_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(NUM_ENTRIES_IO, IO_UNIT_PREEMPTION_TABLE_OFFSET) SCALAR_PCU_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(NUM_ENTRIES_SCALAR_PCU, SCALAR_PCU_PREEMPTION_TABLE_OFFSET) MMU_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(NUM_ENTRIES_MMU, MMU_PREEMPTION_TABLE_OFFSET) PMU_PREEMPTION_TABLE_OFFSET;
+typedef TAdd#(NUM_ENTRIES_PMU, PMU_PREEMPTION_TABLE_OFFSET) META_PREEMPTION_TABLE_OFFSET;
 
 // Map from (compute type, cx, cy) to global (x, y)
 function Tuple2#(XLoc, YLoc) compute_type_to_coord(ComputeType t, XLoc x, YLoc y);
@@ -90,7 +90,8 @@ module mkReconfigurableFabric (Empty);
     Vector#(TOTAL_PORTS, FIFOF#(GlobalPortID)) preempt_request <- replicateM(mkFIFOF);
 
     function UInt#(TLog#(NUM_ENTRIES_TOTAL)) idToStorageLocation(GlobalPortID x);
-        return truncate(x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
+        // sid-only indexing (pid ignored)
+        return truncate(zeroExtend(x.sid.id));
     endfunction
 
     PreemptionTable_IFC#(

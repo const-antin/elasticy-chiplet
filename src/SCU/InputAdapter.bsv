@@ -52,7 +52,7 @@ module mkInputAdapter#(
 
     (* descending_urgency = "loop_preempt_to_preempt, loop_unblock_preempt, loop_interconnect_to_preempt, loop_unblock_interconnect" *)
     rule loop_preempt_to_preempt if (!configuring &&& frompreempt.notEmpty &&& isValid(sid) &&& frompreempt.first.id.sid != sid.Valid &&& topreempt.notFull);
-        $display("Looping back from preempt");
+        $display("Looping back from preempt: My SID is %s, but input is: %s", fshow(sid.Valid), fshow(frompreempt.first));
         frompreempt.deq;
         topreempt.enq(frompreempt.first);
         bypassing.send(); 
@@ -66,7 +66,7 @@ module mkInputAdapter#(
     endrule
 
     rule loop_interconnect_to_preempt if (!configuring &&& frominterconnect.notEmpty &&& unblock_token_out.notFull &&& isValid(sid) &&& frominterconnect.first.id.sid != sid.Valid &&& topreempt.notFull);
-        $display("Looping back from interconnect into preempt");
+        $display("Looping back from interconnect into preempt: My SID is %s, but input is: %s", fshow(sid.Valid), fshow(frominterconnect.first));
         frominterconnect.deq;
         topreempt.enq(frominterconnect.first);
         bypassing.send(); 
