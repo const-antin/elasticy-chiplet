@@ -826,6 +826,8 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                     to_pb_datatype(op.ref.stream.stream_dtype)
                 )
 
+            repeatref_pb.rank = op.stream.rank
+
             operator.repeat_ref.CopyFrom(repeatref_pb)
         elif isinstance(op, Broadcast):
             broadcast_pb = ops_pb2.Broadcast()
