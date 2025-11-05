@@ -90,8 +90,9 @@ module mkRegFileOfFIFOs(RegFileOfFIFOs#(num_fifos, fifo_depth, fifo_type))
         if (next_read == fromInteger(valueOf(fifo_depth)))
             next_read = 0;
         read_ptrs.upd(fifo_sel, next_read);
-        counts.upd(fifo_sel, count - 1);
-        not_empty[fifo_sel] <= False;
+        let next_count = count - 1;
+        counts.upd(fifo_sel, next_count);
+        not_empty[fifo_sel] <= (next_count > 0);
     endmethod
     
     method fifo_type first(UInt#(TLog#(num_fifos)) fifo_sel);
@@ -112,6 +113,7 @@ module mkRegFileOfFIFOs(RegFileOfFIFOs#(num_fifos, fifo_depth, fifo_type))
         read_ptrs.upd(fifo_sel, 0);
         write_ptrs.upd(fifo_sel, 0);
         counts.upd(fifo_sel, 0);
+        not_empty[fifo_sel] <= False;
     endmethod
 endmodule
 
