@@ -47,9 +47,15 @@ module mkPreemptionTable#(
 
     // Initialize all FIFOs in storage to empty state
     Reg#(Bool) initialized <- mkReg(False);
+    Reg#(UInt#(TLog#(num_entries))) init_idx <- mkReg(0);
 
     rule initialize if (!initialized);
         storage.clear(truncate(init_idx));
+        if (init_idx == fromInteger(valueOf(num_entries) - 1)) begin
+            initialized <= True;
+        end else begin
+            init_idx <= init_idx + 1;
+        end
     endrule
 
     rule handle_input if (initialized); 
@@ -73,7 +79,7 @@ module mkPreemptionTable#(
         active_read <= new_active_read;
     endrule 
 
-    function entry_is_active_and_nonempty(x) = isValid(x) &&& storage.notEmpty(idToStorageLocation(x.Valid));
+    function entry_is_active_and_nonempty(x) = isValid(x) &&& storage.notEmpty(idToStorageLocation());
     function find_active_and_nonempty_read(x) = findIndex(entry_is_active_and_nonempty, x);
 
     // (* preempts = "handle_request, (handle_input, handle_output)" *)
