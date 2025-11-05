@@ -49,6 +49,11 @@ module mkPreemptionTable#(
     // Initialize all FIFOs in storage to empty state
     Reg#(Bool) initialized <- mkReg(False);
     Reg#(UInt#(TLog#(num_entries))) init_idx <- mkReg(0);
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule ccplus;
+        cc <= cc + 1;
+    endrule
 
     rule initialize if (!initialized);
         storage.clear(truncate(init_idx));
@@ -65,15 +70,17 @@ module mkPreemptionTable#(
         if (storage.notFull(loc)) begin
             storage.enq(loc, in);
             into_preempt_recv.fifof.deq();
-            $display("PreemptionTable: Stored message to FIFO %d for port %d", loc, p);
+            $display("[CC: %d] PreemptionTable: Stored message to FIFO %d for port %d, msg: %s", cc, loc, p, fshow(in));
         end else begin 
-            $display("PreemptionTable: Storage full for port %d", p);
+            $display("[CC: %d] PreemptionTable: Storage full for port %d", cc, p);
         end 
     endrule
 
+    // (* preempts = "handle_input, handle_request" *)
+    // (* preempts = "handle_request, (handle_input, handle_output)" *)
     rule handle_request if (initialized); 
         let {p, req} = preempt_request_recv.fifof.first();
-        $display("[PreemptionTable] Handling request from port %d for %s", p, fshow(req));
+        $display("[CC: %d] PreemptionTable: Handling request from port %d for %s", cc, p, fshow(req));
         preempt_request_recv.fifof.deq();
         let new_active_read = active_read;
         new_active_read[p] = tagged Valid req;
@@ -83,7 +90,7 @@ module mkPreemptionTable#(
     function entry_is_active_and_nonempty(x) = isValid(x) &&& storage.notEmpty(idToStorageLocation(x.Valid));
     function find_active_and_nonempty_read(x) = findIndex(entry_is_active_and_nonempty, x);
 
-    // (* preempts = "handle_request, (handle_input, handle_output)" *)
+    // (* preempts = "handle_output, handle_input" *)
     (* preempts = "handle_request, (handle_input, handle_output)" *)
     rule handle_output if (initialized &&& find_active_and_nonempty_read(active_read) matches tagged Valid .i);
         let read_from = active_read[i].Valid;
@@ -91,7 +98,7 @@ module mkPreemptionTable#(
         let next = storage.first(loc);
         storage.deq(loc);
         from_preempt_send.fifof.enq(tuple2(i, next));
-        $display("[PreemptionTable] Port %0d: Sent message from FIFO %0d, Message: %s", i, loc, fshow(next));
+        $display("[CC: %d] PreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", cc, i, loc, fshow(next));
     endrule
 
     method Bool is_initialized();
