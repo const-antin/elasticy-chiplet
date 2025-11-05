@@ -589,6 +589,7 @@ module mkReconfigurableFabric (Empty);
                 endcase
                 $display("Writing config: ", fshow(instr));
             endaction
+            while (!p_table.is_initialized()) noAction;
             scalar_scheduler.start();
             mmu_scheduler.start();
             pmu_scheduler.start();
