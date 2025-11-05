@@ -101,19 +101,24 @@ def build_flashattn_graph(
         write_back_mu=False,
         compute_bw=compute_bw["decompose"],
     )
-    k_cache_addr_repeat = ExpandRef(
+    # k_cache_addr_repeat = ExpandRef(
+    #     graph=step_graph,
+    #     input=ReshapePadStream(
+    #         graph=step_graph,
+    #         input=k_cache_load_mul_offset,
+    #         chunk_size=1,
+    #         reshape_rank=0,
+    #         write_back_mu=False,
+    #         pad_fn=None,
+    #         have_pad_stream=False,
+    #     ),
+    #     ref=k_cache_load_couter,
+    #     expand_rank=1,
+    # )
+    k_cache_addr_repeat = RepeatRef(
         graph=step_graph,
-        input=ReshapePadStream(
-            graph=step_graph,
-            input=k_cache_load_mul_offset,
-            chunk_size=1,
-            reshape_rank=0,
-            write_back_mu=False,
-            pad_fn=None,
-            have_pad_stream=False,
-        ),
+        input=k_cache_load_mul_offset,
         ref=k_cache_load_couter,
-        expand_rank=1,
     )
     k_cache_load_addr = BinaryMap(
         graph=step_graph,
@@ -142,19 +147,24 @@ def build_flashattn_graph(
         graph=step_graph,
         input=(seq_len_metadata, next(seq_len_counter)),
     )
-    seq_len_expaned_for_partition_key = ExpandRef(
+    # seq_len_expaned_for_partition_key = ExpandRef(
+    #     graph=step_graph,
+    #     input=ReshapePadStream(
+    #         graph=step_graph,
+    #         input=(seq_len_metadata, next(seq_len_counter)),
+    #         chunk_size=1,
+    #         reshape_rank=0,
+    #         write_back_mu=False,
+    #         pad_fn=None,
+    #         have_pad_stream=False,
+    #     ),
+    #     ref=counter_for_partition_key,
+    #     expand_rank=1,
+    # )
+    seq_len_expaned_for_partition_key = RepeatRef(
         graph=step_graph,
-        input=ReshapePadStream(
-            graph=step_graph,
-            input=(seq_len_metadata, next(seq_len_counter)),
-            chunk_size=1,
-            reshape_rank=0,
-            write_back_mu=False,
-            pad_fn=None,
-            have_pad_stream=False,
-        ),
+        input=(seq_len_metadata, next(seq_len_counter)),
         ref=counter_for_partition_key,
-        expand_rank=1,
     )
     get_last_tile_idx_for_partition_key = UnaryMap(
         graph=step_graph,
@@ -332,19 +342,24 @@ def build_flashattn_graph(
         write_back_mu=False,
         compute_bw=compute_bw["decompose"],
     )
-    v_cache_addr_repeat = ExpandRef(
+    # v_cache_addr_repeat = ExpandRef(
+    #     graph=step_graph,
+    #     input=ReshapePadStream(
+    #         graph=step_graph,
+    #         input=v_cache_load_mul_offset,
+    #         chunk_size=1,
+    #         reshape_rank=0,
+    #         write_back_mu=False,
+    #         pad_fn=None,
+    #         have_pad_stream=False,
+    #     ),
+    #     ref=v_cache_load_couter,
+    #     expand_rank=1,
+    # )
+    v_cache_addr_repeat = RepeatRef(
         graph=step_graph,
-        input=ReshapePadStream(
-            graph=step_graph,
-            input=v_cache_load_mul_offset,
-            chunk_size=1,
-            reshape_rank=0,
-            write_back_mu=False,
-            pad_fn=None,
-            have_pad_stream=False,
-        ),
+        input=v_cache_load_mul_offset,
         ref=v_cache_load_couter,
-        expand_rank=1,
     )
     v_cache_load_addr = BinaryMap(
         graph=step_graph,
@@ -378,19 +393,24 @@ def build_flashattn_graph(
         graph=step_graph,
         input=(seq_len_metadata, next(seq_len_counter)),
     )
-    seq_len_expaned_for_partition_value = ExpandRef(
+    # seq_len_expaned_for_partition_value = ExpandRef(
+    #     graph=step_graph,
+    #     input=ReshapePadStream(
+    #         graph=step_graph,
+    #         input=(seq_len_metadata, next(seq_len_counter)),
+    #         chunk_size=1,
+    #         reshape_rank=0,
+    #         write_back_mu=False,
+    #         pad_fn=None,
+    #         have_pad_stream=False,
+    #     ),
+    #     ref=counter_for_partition_value,
+    #     expand_rank=1,
+    # )
+    seq_len_expaned_for_partition_value = RepeatRef(
         graph=step_graph,
-        input=ReshapePadStream(
-            graph=step_graph,
-            input=(seq_len_metadata, next(seq_len_counter)),
-            chunk_size=1,
-            reshape_rank=0,
-            write_back_mu=False,
-            pad_fn=None,
-            have_pad_stream=False,
-        ),
+        input=(seq_len_metadata, next(seq_len_counter)),
         ref=counter_for_partition_value,
-        expand_rank=1,
     )
     get_last_tile_idx_for_partition_value = UnaryMap(
         graph=step_graph,
@@ -587,12 +607,17 @@ def build_flashattn_graph(
 
     # ------------ Stage 7: Format query ------------
     # input shape:  [DynB, 1]    (tile: [query_per_kvhead,D])
+    # input shape:  [DynB]    (tile: [query_per_kvhead,D])
     # output shape: [DynB, DynN] (tile: [query_per_kvhead,D])
-    expanded_query = ExpandRef(
+    expanded_query = RepeatRef(
         graph=step_graph,
-        input=query,
+        input=Flatten(
+            graph=step_graph,
+            input=query,  # [DynB, 1] (tile: [query_per_kvhead,D])
+            min_rank=0,
+            max_rank=1,
+        ),
         ref=formatted_k_cache,
-        expand_rank=1,
     )
 
     # ------------ Stage 8: QKT ------------
