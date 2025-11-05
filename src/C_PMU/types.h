@@ -4,8 +4,8 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-#define SETS 2
-#define FRPS 2 // frames per set
+#define SETS 8
+#define FRPS 8 // frames per set
 #define MAX_ENTRIES (SETS*FRPS)
 #define NUM_PMUS 4
 #define TILE_SIZE 4
