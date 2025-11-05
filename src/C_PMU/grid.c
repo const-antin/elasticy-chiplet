@@ -9,14 +9,13 @@
 typedef struct {
   uint32_t tag;          // 0=C_DATA, 1=C_TOKEN, 2=C_END
   uint32_t id;           // when TOKEN
-  int8_t  st;           // StopToken
-  uint8_t  dealloc;      // when TOKEN (0/1)
-  uint8_t  pad[2];      // padding to align to 8 bytes
+  int32_t  st;           // StopToken
+  uint32_t  dealloc;      // when TOKEN (0/1)
   Tile     tile;         // when DATA
 } CPortMsg;
 #pragma pack(pop)
 
-typedef uint8_t CMsgBits[352];
+typedef uint8_t CMsgBits[384]; // 128 + Tile size
 
 // Opaque API (use these from the test)
 Grid* grid_create(void) {
@@ -135,7 +134,6 @@ void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st
         .st = st,
         .id = id,
         .dealloc = dealloc,
-        .pad = {0,0},
         .tile = tile
     };
   PMU* p = at(x,y);
@@ -179,7 +177,7 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
     else         fifo_deq(&p->ports.data_out, &m);
 
     // Clear the entire 44-byte (352-bit) buffer
-    memset(resultptr, 0, 352);
+    memset(resultptr, 0, 384);
 
     switch (m.tag) {
     case MSG_TOKEN:
@@ -187,11 +185,11 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
                m.tk.id, m.tk.deallocate, m.tk.st.st);
                
         // Pack according to BlueSpec struct layout:
-        // Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Bit#(16) pad, Tile tile
+        // Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Tile tile
         resultptr[0] = 1;                                    // tag = C_TOKEN
-        resultptr[1] = (unsigned int)(int32_t)m.tk.st.st;    // st as signed int32 -> unsigned
-        resultptr[2] = m.tk.id;                              // id
-        resultptr[3] = (m.tk.deallocate ? 1 : 0);           // dealloc + pad=0
+        resultptr[1] = m.tk.id;
+        resultptr[2] = (unsigned int)(int32_t)m.tk.st.st;    // st as signed int32 -> unsigned
+        resultptr[3] = (m.tk.deallocate ? 1 : 0);           // deallocate
         // tile starts at resultptr[4], but TOKEN doesn't use tile data
         
         printf("C: TOKEN packed - [0-3] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
@@ -205,8 +203,8 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
            ((uint32_t*)&m.data.t)[2], ((uint32_t*)&m.data.t)[3]);
         
         resultptr[0] = 0;                                    // tag = C_DATA
-        resultptr[1] = (unsigned int)(int32_t)m.data.st.st;  // st as signed int32 -> unsigned
-        resultptr[2] = 0;                                    // id = 0 for data
+        resultptr[1] = 0;                                    // id = 0 for data
+        resultptr[2] = (unsigned int)(int32_t)m.data.st.st;  // st as signed int32 -> unsigned
         resultptr[3] = 0;                                    // dealloc=0, pad=0
         
         memcpy(&resultptr[4], &m.data.t, sizeof(Tile));  // sizeof(Tile) should be 64 bytes

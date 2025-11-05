@@ -11,9 +11,8 @@ typedef enum { C_DATA, C_TOKEN, C_END } CTag deriving (Bits, Eq);
 typedef struct {
     Bit#(32)   tag;
     Bit#(32)   id;         // TOKEN
-    UInt#(8)   st;         // DATA/TOKEN
-    Bit#(8)    dealloc;    // TOKEN
-    Bit#(16)   pad;
+    UInt#(32)   st;         // DATA/TOKEN
+    Bit#(32)    dealloc;    // TOKEN
     Tile       tile;       // used when tag==C_DATA
     // CTag       tag;        // few bits
 } CPortMsg deriving (Bits, Eq);
@@ -30,27 +29,27 @@ function CPortMsg ch2c(ChannelMessage m);
       UInt#(8) st = unpack(pack(tpl_2(pair)));
       case (d) matches
         tagged Tag_Tile   .t: return CPortMsg {
-          tag:      zeroExtend(pack(C_DATA)), st:st,
-          id:0,     dealloc:0,                 pad:0,  tile:t
+          tag:      zeroExtend(pack(C_DATA)), st:unpack(zeroExtend(pack(st))),
+          id:0,     dealloc:0,              tile:t
         };
         tagged Tag_Ref    .r: return CPortMsg {
-          tag:      zeroExtend(pack(C_TOKEN)), st:st,
+          tag:      zeroExtend(pack(C_TOKEN)), st:unpack(zeroExtend(pack(st))),
           id:       tpl_1(r),
-          dealloc:  zeroExtend(pack(tpl_2(r))), // Bool -> Bit#(8)
-          pad:0, tile:0
+          dealloc:  zeroExtend(pack(tpl_2(r))), // Bool -> Bit#(32)
+          tile:0
         };
         tagged Tag_Scalar .*: return CPortMsg {
           tag:      zeroExtend(pack(C_END)), st:0,
-          id:0,     dealloc:0,                 pad:0,   tile:0
+          id:0,     dealloc:0,                 tile:0
         };
       endcase
     end
     tagged Tag_Instruction .*: return CPortMsg {
-      tag:zeroExtend(pack(C_END)), st:0, id:0, dealloc:0, pad:0, tile:0
+      tag:zeroExtend(pack(C_END)), st:0, id:0, dealloc:0, tile:0
     };
     tagged Tag_EndToken: begin
         return CPortMsg {
-            tag:zeroExtend(pack(C_END)), st:0, id:0, dealloc:0, pad:0, tile:0
+            tag:zeroExtend(pack(C_END)), st:0, id:0, dealloc:0, tile:0
         };
     end
   endcase
@@ -59,10 +58,10 @@ endfunction
 function ChannelMessage c2ch(CMsgBits bits);
     Bit#(32) tag_bits = bits[31:0];        // word[0]: tag
     Bit#(32) id_bits = bits[63:32];       // word[2]: id
-    UInt#(8) st_bits = unpack(bits[71:64]); // word[1]: st (as signed int)  
-    Bit#(8) dealloc_bits = bits[79:72];  // word[3] low byte: dealloc
-    Bit#(TILE_SIZE_PMU) tile_bits = bits[valueOf(TILE_SIZE_PMU) + 96 - 1 : 96];  // words[4-19]: tile
-    
+    UInt#(32) st_bits = unpack(bits[95:64]); // word[1]: st (as signed int)  
+    Bit#(32) dealloc_bits = bits[127:96];  // word[3] low byte: dealloc
+    Bit#(TILE_SIZE_PMU) tile_bits = bits[valueOf(TILE_SIZE_PMU) + 127 - 1 : 127];  // words[4-19]: tile
+
     // Convert tag to CTag enum
     Bit#(2) tag_truncated = truncate(tag_bits);
     CTag t = unpack(tag_truncated);
@@ -73,13 +72,13 @@ function ChannelMessage c2ch(CMsgBits bits);
     case (t)
         C_DATA: begin
             Tile tile_unpacked = unpack(tile_bits);
-            StopToken st = unpack(pack(st_bits)); // st_bits is already Int#(32) which matches StopToken
+            StopToken st = unpack(truncate(pack(st_bits))); // st_bits is already Int#(32) which matches StopToken
             return ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile tile_unpacked, st)};
         end
         C_TOKEN: begin
             Bit#(32) id_truncated = truncate(id_bits);
             Bool deallocate = (dealloc_bits != 0);
-            StopToken st = unpack(pack(st_bits));
+            StopToken st = unpack(truncate(pack(st_bits)));
             return ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Ref tuple2(id_truncated, deallocate), st)};
         end
         C_END: begin
@@ -105,9 +104,9 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     method Action put(Int#(32) i, ChannelMessage m);
         let pm = ch2c(m);
         if (i == 0) begin
-            c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, unpack(pack(pm.st)), pm.id, pm.dealloc, pm.tile);
+            c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, unpack(truncate(pack(pm.st))), pm.id, truncate(pm.dealloc), pm.tile);
         end else begin
-            c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, unpack(pack(pm.st)), pm.id, pm.dealloc, pm.tile);
+            c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, unpack(truncate(pack(pm.st))), pm.id, truncate(pm.dealloc), pm.tile);
         end
     endmethod
     method ActionValue#(ChannelMessage) get(Int#(32) i);
@@ -136,7 +135,7 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
       end
     endcase
     let pm = ch2c(m);
-    c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, unpack(pack(pm.st)), pm.id, pm.dealloc, pm.tile);
+    c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, unpack(truncate(pack(pm.st))), pm.id, truncate(pm.dealloc), pm.tile);
   endmethod
   method ActionValue#(ChannelMessage) get_token() if (c_grid_can_get(fromInteger(x), fromInteger(y), 0));
     CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 0);
@@ -200,7 +199,7 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     //   end
     // endcase
     let pm = ch2c(m);
-    c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, unpack(pack(pm.st)), pm.id, pm.dealloc, pm.tile);
+    c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, unpack(truncate(pack(pm.st))), pm.id, truncate(pm.dealloc), pm.tile);
   endmethod
   method ActionValue#(ChannelMessage) get_data() if (c_grid_can_get(fromInteger(x), fromInteger(y), 1));
     CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 1);
