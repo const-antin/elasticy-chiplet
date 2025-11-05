@@ -14,8 +14,8 @@ typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Selector;
 
 // THIS MUST BE CHANGED IN SYNC WITH CPMUGrid.bsv AND grid.c AND types.h
 typedef 256 TILE_SIZE_PMU;  
-typedef Bit#(352) CMsgBits; // TILE_SIZE_PMU + 32 + 32 + 8 + 8 + 16 
-typedef 352 CmsgBitsWidth;
+typedef Bit#(384) CMsgBits; // TILE_SIZE_PMU + 128
+typedef 384 CmsgBitsWidth;
 
 typedef Vector#(TILE_SIZE, Vector#(TILE_SIZE, FloatingPoint#(8, 7))) BF16Tile;
 
