@@ -194,7 +194,7 @@ pub fn collect_io_cfg_for_group(
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::RandomAddressReader>() {
             let oo = *ch_k.get(&dl.get_outputs()[0]).unwrap() as i32;
-            let address_i = *ch_k.get(&dl.get_outputs()[0]).unwrap() as i32;
+            let address_i = *ch_k.get(&dl.get_inputs()[0]).unwrap() as i32;
             m.insert(id, IOCfg::ARRandom{
                 output_idx: oo, addr_in_idx: address_i,
                 transposed:  dl.transposed_read,
@@ -401,11 +401,10 @@ pub fn collect_pmu_cfg_for_group(
         let id = n.get_id();
         if let Some(b) = n.as_any().downcast_ref::<nodes::Bufferize>() {
             let di = *ch_k.get(&b.get_inputs()[0]).expect("port missing") as i32;
-            let do_ = *ch_k.get(&b.get_outputs()[0]).expect("port missing") as i32;
+            let do_ = *ch_k.get(&b.get_outputs()[1]).expect("port missing") as i32;
 
-            // TODO: derive properly from IR when available
-            let ti = 1; // token input fifo index (placeholder)
-            let to = 1; // token output fifo index (placeholder)
+            let ti = *ch_k.get(&b.get_inputs()[1]).expect("port missing") as i32;
+            let to = *ch_k.get(&b.get_outputs()[0]).expect("port missing") as i32;
             let rk = b.rank as u32;
 
             m.insert(id, PMUCfg::Bufferize{
@@ -1137,8 +1136,8 @@ impl ConvertPackedToDynamicBluespecPass {
             let targets_list = targets_elems.iter().rev().fold("Nil".to_string(), |acc, (_k, s)| format!("Cons({}, {})", s, acc));
 
             fields.push(format!("    id: InstructionIdx{{ id:{}, compute_type: {} }},", sid, group_ctoks[sid]));
-            fields.push(format!("    targets: vecFromListPad({}, tagged Invalid)", targets_list));
-            fields.push(format!("    ready: {},", bsv_bool(ready_signal)));
+            fields.push(format!("    targets: vecFromListPad({}, tagged Invalid),", targets_list));
+            fields.push(format!("    ready: {}", bsv_bool(ready_signal)));
 
             pkg.push_str(&format!(
                 "Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n",
@@ -1175,7 +1174,7 @@ impl ConvertPackedToDynamicBluespecPass {
         let smoke = format!(r#"
 (* synthesize *)
 module mkPackedConfigsSmoke(Empty);
-  InstructionEncoder#(AnyReconfigurableConfig) encoder <- mkInstructionEncoder;
+  InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);
   function UInt#(32) divB(UInt#(32) x); return x / fromInteger({block}); endfunction
   function UInt#(32) modB(UInt#(32) x); return x % fromInteger({block}); endfunction

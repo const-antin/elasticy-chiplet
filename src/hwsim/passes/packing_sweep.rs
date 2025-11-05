@@ -1096,7 +1096,7 @@ pub fn rescore_and_display(graph: Vec<Box<dyn Node>>, csv_filename: &str) -> (Ve
     for tpl in &winning_templates {
         if !used.contains(&tpl.name) {
             // empty group = template selected but not instantiated
-            packed_groups.push((tpl.name.clone(), Vec::<usize>::new(), tpl.types.clone()));
+            // packed_groups.push((tpl.name.clone(), Vec::<usize>::new(), tpl.types.clone()));
         }
     }
 
