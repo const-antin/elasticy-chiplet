@@ -1,8 +1,5 @@
 use crate::hwsim::graph::nodes::{
-    next_id, Accum, AddressReader, AddressReaderRef, AddressWriter, Broadcast, ExpandRef,
-    FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter,
-    RandomAddressReader, RandomAddressWriter, Reassemble, RepeatStatic, Reshape, RetileStreamify,
-    SelectGen,
+    next_id, Accum, AddressReader, AddressReaderRef, AddressWriter, Broadcast, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressReader, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, ProgramGraph,
@@ -67,7 +64,7 @@ pub fn parse_to_nodes_graph(
         match &operation.op_type {
             Some(step_perf_ir_proto::operation::OpType::Unarymap(unary)) => {
                 // Input channel
-                let input = get_or_create_input!(unary.input_id, 0);
+                let input = get_or_create_input!(unary.input_id, unary.stream_idx.unwrap_or(0));
                 // Output channel
                 let output = get_or_create_output!(operation.id, 0);
 
@@ -84,7 +81,7 @@ pub fn parse_to_nodes_graph(
                                             crate::hwsim::graph::function::Operation::Silu(
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
-                                            vec![],
+                                            vec![0],
                                         )],
                                         n_inputs: 1,
                                         n_outputs: 1,
@@ -96,7 +93,7 @@ pub fn parse_to_nodes_graph(
                                             crate::hwsim::graph::function::Operation::Exp(
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
-                                            vec![],
+                                            vec![0],
                                         )],
                                         n_inputs: 1,
                                         n_outputs: 1,
@@ -104,14 +101,12 @@ pub fn parse_to_nodes_graph(
                                 }
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::RowWiseSum(_) => {
                                     TypelessFunction {
-                                        operations: vec![
-                                        //     (
-                                        //     crate::hwsim::graph::function::Operation::Exp(
-                                        //         BaseOp::Variable(0, ValueType::Float),
-                                        //     ),
-                                        //     vec![],
-                                        // )
-                                        ],
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::RowWiseSum(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
                                         n_inputs: 1,
                                         n_outputs: 1,
                                     }
@@ -141,7 +136,7 @@ pub fn parse_to_nodes_graph(
                                                 mul_constant.constant.unwrap() as u32,
                                             )),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -156,7 +151,7 @@ pub fn parse_to_nodes_graph(
                                                 sub_constant.constant.unwrap() as u32,
                                             )),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -182,7 +177,7 @@ pub fn parse_to_nodes_graph(
                                             crate::hwsim::graph::function::Operation::MaskRow(
                                                 BaseOp::Variable(0, ValueType::UInt),
                                             ),
-                                            vec![],
+                                            vec![0],
                                         )],
                                         n_inputs: 1,
                                         n_outputs: 1,
@@ -250,7 +245,7 @@ pub fn parse_to_nodes_graph(
                                                 BaseOp::Variable(0, ValueType::Float),
                                                 BaseOp::Variable(1, ValueType::Float),
                                             ),
-                                            vec![],
+                                            vec![0],
                                         )],
                                         n_inputs: 2,
                                         n_outputs: 1,
@@ -266,7 +261,7 @@ pub fn parse_to_nodes_graph(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -279,7 +274,7 @@ pub fn parse_to_nodes_graph(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -292,7 +287,7 @@ pub fn parse_to_nodes_graph(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -310,7 +305,7 @@ pub fn parse_to_nodes_graph(
                                                 BaseOp::Variable(0, ValueType::Float),
                                                 BaseOp::Variable(1, ValueType::Float),
                                             ),
-                                            vec![],
+                                            vec![0],
                                         )],
                                         n_inputs: 2,
                                         n_outputs: 1,
@@ -348,7 +343,7 @@ pub fn parse_to_nodes_graph(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -383,7 +378,7 @@ pub fn parse_to_nodes_graph(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -854,7 +849,7 @@ pub fn parse_to_nodes_graph(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -876,7 +871,7 @@ pub fn parse_to_nodes_graph(
                                                 crate::hwsim::graph::function::ValueType::Float,
                                             ),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -892,7 +887,7 @@ pub fn parse_to_nodes_graph(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -915,7 +910,7 @@ pub fn parse_to_nodes_graph(
                                                 crate::hwsim::graph::function::ValueType::Float,
                                             ),
                                         ),
-                                        vec![],
+                                        vec![0],
                                     )],
                                     n_inputs: 2,
                                     n_outputs: 1,
@@ -923,12 +918,12 @@ pub fn parse_to_nodes_graph(
                                 to_symbolic(&accum.dtype_b),
                             )
                         }
-                        // _ => {
-                        //     panic!(
-                        //         "Unsupported map accum operation: {:?}",
-                        //         accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap()
-                        //     );
-                        // }
+                        _ => {
+                            panic!(
+                                "Unsupported map accum operation: {:?}",
+                                accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap()
+                            );
+                        }
                     };
 
                 nodes.push(Box::new(Map::new_with_tile_size(
@@ -1239,6 +1234,26 @@ pub fn parse_to_nodes_graph(
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
                 )))
             }
+            Some(step_perf_ir_proto::operation::OpType::RepeatRef(repeat_ref)) => {
+                // Input channel
+                let input_channel = get_or_create_input!(
+                    repeat_ref.input_id,
+                    repeat_ref.input_stream_idx.unwrap_or(0)
+                );
+                let ref_channel =
+                    get_or_create_input!(repeat_ref.ref_id, repeat_ref.ref_stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a RepeatRef node
+                nodes.push(Box::new(RepeatRef::new_with_tile_size(
+                    input_channel,
+                    ref_channel,
+                    output_channel,
+                    repeat_ref.rank as usize,
+                    to_symbolic(&repeat_ref.dtype),
+                )))
+            }
             /*
             Some(step_perf_ir_proto::operation::OpType::DynLinearOffChipLoad(dyn_load)) => {
                 todo!("TODO: This is an actual dynamic-shaped tensor. ")
@@ -1284,9 +1299,7 @@ mod test {
     use prost::Message;
 
     use crate::hwsim::passes::{
-        broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler,
-        packed_codegen::ConvertPackedToDynamicBluespecPass, partition_to_tree::PartitionToTreePass, reassemble_to_tree::ReassembleToTreePass,
-        template_gen::GenerateTemplatesPass,
+        broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, exp_silu_pass::SiluToExpPass, exp_taylor_pass::ExpToTaylorPass, packed_codegen::ConvertPackedToDynamicBluespecPass, partition_to_tree::PartitionToTreePass, reassemble_to_tree::ReassembleToTreePass, template_gen::GenerateTemplatesPass
     };
 
     use super::*;
@@ -1317,6 +1330,15 @@ mod test {
         // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
 
         let file_name = "examples/small_mixtral_static_64_b64_1103.pb";
+        // parse_and_compile(file_name);
+        // let hwtile_size = 16;
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_attention_dynamic_seq_length() {
+        // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
+        let file_name = "examples/attention_dynamic_seq_len.pb";
         // parse_and_compile(file_name);
         // let hwtile_size = 16;
         parse_and_compile(file_name);
@@ -1506,6 +1528,10 @@ mod test {
                 ),
             }
         }
+
+        // Remove silu and exp
+        nodes = SiluToExpPass::run(nodes);
+        nodes = ExpToTaylorPass::run(nodes);
 
         // Remove high fan-out partitions
         let max_fan = 3; // can't be this big if I want to only have 4 connections in and out of a packed group -> would need 5 (selector wire)

@@ -45,6 +45,8 @@ impl NodeTypeVisitor {
             | Operation::Cos(_)
             | Operation::Tanh(_)
             | Operation::Modulo(..)
+            | Operation::MaskRow(..)
+            | Operation::RowWiseSum(..)
             | Operation::Silu(_)
             | Operation::IsEqual(_, _) => NodeType::ElementWise,
 
@@ -114,10 +116,6 @@ impl NodeVisitor for NodeTypeVisitor {
     // }
 
     fn visit_enumerate(&mut self, _node: &nodes::Enumerate) -> Box<dyn Any> {
-        Box::new(NodeType::Meta)
-    }
-
-    fn visit_promote_outer(&mut self, _node: &nodes::PromoteOuter) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
 
@@ -231,6 +229,10 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_parallelize(&mut self, _node: &nodes::Parallelize) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_promote_outer(&mut self, node: &nodes::PromoteOuter) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
 

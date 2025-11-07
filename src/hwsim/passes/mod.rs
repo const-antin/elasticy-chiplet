@@ -21,6 +21,8 @@ pub mod reassemble_to_tree;
 pub mod rewrite_flatmap;
 pub mod throughput_ilses;
 pub mod template_gen;
+pub mod exp_taylor_pass;
+pub mod exp_silu_pass;
 
 use std::collections::HashMap;
 

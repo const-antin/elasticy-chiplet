@@ -60,10 +60,13 @@ impl<'a> Downtiler<'a> {
             match dim {
                 SymTileDim::Static(val) => {
                     // Check constraints only for static dimensions
-                    assert!(
-                        *val >= self.hardware_tile_size && *val % self.hardware_tile_size == 0
-                            || *val == 1
-                    );
+                    // assert!(
+                    //     *val >= self.hardware_tile_size && *val % self.hardware_tile_size == 0
+                    //         || *val == 1,
+                    //     "val: {} hardware_tile_size: {}",
+                    //     val,
+                    //     self.hardware_tile_size
+                    // );
 
                     let fold_dim = (*val + self.hardware_tile_size - 1) / self.hardware_tile_size;
                     (SymTileDim::Static(fold_dim), self.hardware_tile_size)
@@ -118,6 +121,116 @@ impl<'a> Downtiler<'a> {
             shape[shape.len() - 2].clone(),
             shape[shape.len() - 1].clone(),
         ]
+    }
+
+    fn handle_implicit_broadcast_map_elementwise(
+        &self,
+        node: &nodes::Map,
+    ) -> Box<dyn std::any::Any> {
+        assert_eq!(
+            node.inputs.len(),
+            2,
+            "We only support implicit broadcast for binary elementwise operations for now. {:?}",
+            node
+        );
+        let lhs = node.get_inputs()[0];
+        let rhs = node.get_inputs()[1];
+
+        let lhs_shape = self.get_original_shape_of_input(lhs).unwrap();
+        let rhs_shape = self.get_original_shape_of_input(rhs).unwrap();
+
+        let mut nodes = vec![];
+
+        // [LR // PR, 1] => [LR // PR, 1, LC // PC] => [LR // PR, LC // PC]
+        if lhs_shape[1] == SymTileDim::Static(1)
+            && rhs_shape[1] != SymTileDim::Static(1)
+            && lhs_shape[0] == rhs_shape[0]
+        {
+            // LHS is broadcasted along columns
+            // We need to insert a RepeatStatic or ExpandRef before the Map node for LHS
+            match rhs_shape[1] {
+                SymTileDim::Static(_n) => {
+                    let rhs_downtiled = self.scale_shape(&rhs_shape);
+
+                    let n = match &rhs_downtiled[1] {
+                        SymTileDim::Static(val) => *val,
+                        SymTileDim::Dynamic(_) => panic!("Something went wrong while tiling the Map node with implicit broadcast: {:?}", node),
+                    };
+                    // Insert RepeatStatic
+                    let repeated_lhs = ChannelID::new();
+                    let flatten_lhs = ChannelID::new();
+                    let rpt = nodes::RepeatStatic::new_with_tile_size(
+                        lhs,
+                        n,
+                        repeated_lhs,
+                        Downtiler::crop_shape(&self.scale_shape(&lhs_shape)),
+                    );
+                    let flatten = nodes::Flatten::new_with_tile_size(
+                        repeated_lhs,
+                        flatten_lhs,
+                        vec![1],
+                        Downtiler::crop_shape(&self.scale_shape(&lhs_shape)),
+                    );
+                    let mut my_map = node.clone();
+                    my_map.inputs = vec![flatten_lhs, rhs];
+                    my_map.tile_size = Some(Downtiler::crop_shape(&self.scale_shape(&rhs_shape)));
+                    nodes.push(Box::new(rpt) as Box<dyn Node>);
+                    nodes.push(Box::new(flatten) as Box<dyn Node>);
+                    nodes.push(Box::new(my_map) as Box<dyn Node>);
+                }
+                SymTileDim::Dynamic(_) => {
+                    // Insert ExpandRef
+                    todo!()
+                }
+            }
+        } else if rhs_shape[1] == SymTileDim::Static(1)
+            && lhs_shape[1] != SymTileDim::Static(1)
+            && lhs_shape[0] == rhs_shape[0]
+        {
+            // RHS is broadcasted along columns
+            // We need to insert a RepeatStatic or ExpandRef before the Map node for RHS
+            match lhs_shape[1] {
+                SymTileDim::Static(_n) => {
+                    let lhs_downtiled = self.scale_shape(&lhs_shape);
+
+                    let n = match &lhs_downtiled[1] {
+                        SymTileDim::Static(val) => *val,
+                        SymTileDim::Dynamic(_) => panic!("Something went wrong while tiling the Map node with implicit broadcast: {:?}", node),
+                    };
+                    // Insert RepeatStatic
+                    let repeated_rhs = ChannelID::new();
+                    let flatten_rhs = ChannelID::new();
+                    let rpt = nodes::RepeatStatic::new_with_tile_size(
+                        rhs,
+                        n,
+                        repeated_rhs,
+                        Downtiler::crop_shape(&self.scale_shape(&rhs_shape)),
+                    );
+                    let flatten = nodes::Flatten::new_with_tile_size(
+                        repeated_rhs,
+                        flatten_rhs,
+                        vec![1],
+                        Downtiler::crop_shape(&self.scale_shape(&lhs_shape)),
+                    );
+                    let mut my_map = node.clone();
+                    my_map.inputs = vec![lhs, flatten_rhs];
+                    my_map.tile_size = Some(Downtiler::crop_shape(&self.scale_shape(&lhs_shape)));
+                    nodes.push(Box::new(rpt) as Box<dyn Node>);
+                    nodes.push(Box::new(flatten) as Box<dyn Node>);
+                    nodes.push(Box::new(my_map) as Box<dyn Node>);
+                }
+                SymTileDim::Dynamic(_) => {
+                    // Insert ExpandRef
+                    todo!()
+                }
+            }
+        } else {
+            panic!(
+                "Unsupported implicit broadcast case for Map node: {:?}",
+                node
+            );
+        }
+        return Box::new(nodes);
     }
 }
 
@@ -187,6 +300,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_map(&mut self, node: &nodes::Map) -> Box<dyn std::any::Any> {
+        println!("Downtiling Map node: {:?}", node);
         assert!(node.func.operations.len() == 1);
         match &node.func.operations[0].0 {
             Operation::Add(_, _)
@@ -206,6 +320,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::Cos(_)
             | Operation::Tanh(_)
             | Operation::Silu(_)
+            | Operation::IsEqual(_, _)
             | Operation::Identity(_)
             | Operation::Modulo(_, _) => {
                 /*
@@ -229,6 +344,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 // If both tile sizes are the same, we can just scale it for scalar operations.
                 // If one input is a scalar, we have to repeat by x_scaling_factor * y_scaling_factor
 
+                println!("Tiling Map node: {:?}", node);
                 // Separate scalar and tiled inputs
                 let (scalar_inputs, tiled_inputs): (Vec<_>, Vec<_>) =
                     node.get_inputs().into_iter().partition(|input| {
@@ -238,9 +354,18 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
                 // For tiled inputs, we need to check if all the tiled inputs have the same shape
                 let first_tiled = tiled_inputs.first();
+                // if let Some(first) = first_tiled {
+                //     let first_shape = self.get_original_shape_of_input(*first);
+                //     assert!(tiled_inputs.iter().all(|x| self.get_original_shape_of_input(*x) == first_shape), "Shape of all tiled inputs has to be equal for Map with Operator {:?}, but got shapes {:?}", node.func.operations[0], node.inputs.iter().map(|i| self.get_original_shape_of_input(*i)).collect::<Vec<_>>());
+                // }
                 if let Some(first) = first_tiled {
                     let first_shape = self.get_original_shape_of_input(*first);
-                    assert!(tiled_inputs.iter().all(|x| self.get_original_shape_of_input(*x) == first_shape), "Shape of all tiled inputs has to be equal for Map with Operator {:?}, but got shapes {:?}", node.func.operations[0], node.inputs.iter().map(|i| self.get_original_shape_of_input(*i)).collect::<Vec<_>>());
+                    if !(tiled_inputs
+                        .iter()
+                        .all(|x| self.get_original_shape_of_input(*x) == first_shape))
+                    {
+                        return self.handle_implicit_broadcast_map_elementwise(node);
+                    }
                 }
 
                 // Apply tiling to the map node
@@ -329,6 +454,149 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             }
             Operation::Matmul(_base_op, _base_op1) => {
                 panic!("Cannot tile a matmul without transposing things")
+            }
+            Operation::RowWiseSum(_) => {
+                /*
+                In logical tiles:
+                - Input stream shape: [Dn, ... , D0] (tile: [LR, LC])
+                - Output stream shape: [Dn, ... , D0] (tile: [LR, 1])
+
+                In physical tiles:
+                - Input stream shape: [Dn, ... , D0, LR // PR, LC // PC] (tile: [PR, PC])
+                - Output stream shape: [Dn, ... , D0, LR // PR, 1] (tile: [PR, PC])
+                  (We assume the reduced result is broadcasted within the physical tile)
+                 */
+                let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+
+                // Insert a Accum(1D) node to reduce physical tiles in the same row
+                // input stream: [Dn, ... , D0, LR // PR, LC // PC]
+                // output stream: [Dn, ... , D0, LR // PR]
+                // tile: [PR, PC]
+                let reduce_tiles = ChannelID::new();
+                let accum_tiles = nodes::Accum::new_with_tile_size(
+                    vec![node.inputs[0]],
+                    reduce_tiles,
+                    TypelessFunction {
+                        operations: vec![(
+                            Operation::Add(
+                                BaseOp::Variable(0, ValueType::Float),
+                                BaseOp::Variable(1, ValueType::Float),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 2,
+                        n_outputs: 1,
+                    },
+                    1,
+                    Scalar::FP32(0.0),
+                    Downtiler::crop_shape(&new_dim),
+                );
+
+                // RepeatStatic to recover the dimension that disappeared due to reduction
+                // input stream: [Dn, ... , D0, LR // PR]
+                // output stream: [Dn, ... , D0, LR // PR, 1]
+                // tile: [PR, PC]
+                let repeat_tiles_out = ChannelID::new();
+                let repeat_1_tiles = nodes::RepeatStatic::new_with_tile_size(
+                    reduce_tiles,
+                    1,
+                    repeat_tiles_out,
+                    Downtiler::crop_shape(&new_dim),
+                );
+
+                // Insert a UnaryMap node to reduce within the physical tile
+                // input stream: [Dn, ... , D0, LR // PR, 1]
+                // output stream: [Dn, ... , D0, LR // PR, 1]
+                // tile: [PR, PC]
+                let accum_within_tile = nodes::Map::new_with_tile_size(
+                    vec![repeat_tiles_out],
+                    node.output,
+                    TypelessFunction {
+                        operations: vec![(
+                            Operation::RowWiseSum(BaseOp::Variable(0, ValueType::Float)),
+                            vec![0],
+                        )],
+                        n_inputs: 1,
+                        n_outputs: 1,
+                    },
+                    Downtiler::crop_shape(&new_dim),
+                );
+
+                Box::new(vec![
+                    Box::new(accum_tiles) as Box<dyn Node>,
+                    Box::new(repeat_1_tiles) as Box<dyn Node>,
+                    Box::new(accum_within_tile) as Box<dyn Node>,
+                ])
+            }
+            Operation::MaskRow(_) => {
+                /*
+                Logical Tile
+                - Input: [Dn, ... , D0] (tile: [1,1])
+                - Output: [Dn, ... , D0] (tile: [LR, 1])
+
+                Physical Tile
+                - Input: [Dn, ... , D0, 1, 1] (tile: [PR,PC])
+                - Output: [Dn, ... , D0, LR // PR, 1] (tile: [PR, PC])
+                */
+
+                // For simplicity, we will just try to match the stream shape while invoking the MaskRow operation
+                // as the resulting stream is not used in any computation directly.
+                let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+
+                let to_flatten = ChannelID::new();
+                let mut my_maskrow = node.clone();
+                my_maskrow.tile_size = Some(Downtiler::crop_shape(&new_dim));
+                my_maskrow.output = to_flatten;
+
+                // flatten
+                // - Input: [Dn, ... , D0, 1, 1] (tile: [PR,PC])
+                // - Output: [Dn, ... , D0] (tile: [PR,PC])
+                let to_next_flatten = ChannelID::new();
+                let to_repeat = ChannelID::new();
+                let flatten0 = nodes::Flatten::new_with_tile_size(
+                    to_flatten,
+                    to_next_flatten,
+                    vec![1],
+                    Downtiler::crop_shape(&new_dim),
+                );
+                let flatten1 = nodes::Flatten::new_with_tile_size(
+                    to_next_flatten,
+                    to_repeat,
+                    vec![1],
+                    Downtiler::crop_shape(&new_dim),
+                );
+                // RepeatStatic x 2
+                // assert that new_dim[0] is static
+                // - Input: [Dn, ... , D0] (tile: [PR,PC])
+                // - Output: [Dn, ... , D0, LR//PR] (tile: [PR,PC])
+                // - Output: [Dn, ... , D0, LR//PR, 1] (tile: [PR,PC])
+                let repeat_factor = match &new_dim[0] {
+                    SymTileDim::Static(m) => *m,
+                    SymTileDim::Dynamic(_) => panic!(
+                        "Don't support dynamic tiling for MaskRow for now: {:?}",
+                        node
+                    ),
+                };
+                let to_next_repeat = ChannelID::new();
+                let repeat0 = nodes::RepeatStatic::new_with_tile_size(
+                    to_repeat,
+                    repeat_factor,
+                    to_next_repeat,
+                    Downtiler::crop_shape(&new_dim),
+                );
+                let repeat1 = nodes::RepeatStatic::new_with_tile_size(
+                    to_next_repeat,
+                    1,
+                    node.output,
+                    Downtiler::crop_shape(&new_dim),
+                );
+                Box::new(vec![
+                    Box::new(my_maskrow) as Box<dyn Node>,
+                    Box::new(flatten0) as Box<dyn Node>,
+                    Box::new(flatten1) as Box<dyn Node>,
+                    Box::new(repeat0) as Box<dyn Node>,
+                    Box::new(repeat1) as Box<dyn Node>,
+                ])
             }
             Operation::MatmulT(_base_op, _base_op1) => {
                 /*
@@ -690,30 +958,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             }
         };
 
-        let scaled_base_addr = ChannelID::new();
-        let mul_offset = nodes::Map::new_with_tile_size(
-            vec![node.get_inputs()[1]],
-            scaled_base_addr,
-            TypelessFunction {
-                operations: vec![(
-                    crate::hwsim::graph::function::Operation::Mul(
-                        BaseOp::Variable(0, ValueType::UInt),
-                        BaseOp::Constant(Value::UInt((scale_row * scale_col) as u32)),
-                    ),
-                    vec![],
-                )],
-                n_inputs: 2,
-                n_outputs: 1,
-            },
-            // [1,1] => [1,1,PR,PC]
-            [
-                SymTileDim::Static(self.hardware_tile_size),
-                SymTileDim::Static(self.hardware_tile_size),
-            ],
-        );
-
         let mut my_writer = node.clone();
-        my_writer.input = vec![node.get_inputs()[0], scaled_base_addr];
         my_writer.tile_size = Some(Downtiler::crop_shape(&new_dim));
         my_writer
             .tensor_shape_tiled
@@ -721,10 +966,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         my_writer.scale_col = Some(scale_col);
         my_writer.scale_row = Some(scale_row);
 
-        Box::new(vec![
-            Box::new(mul_offset) as Box<dyn Node>,
-            Box::new(my_writer) as Box<dyn Node>,
-        ])
+        Box::new(vec![Box::new(my_writer) as Box<dyn Node>])
     }
 
     fn visit_flatten(&mut self, node: &nodes::Flatten) -> Box<dyn std::any::Any> {
@@ -893,6 +1135,59 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         return Box::new(vec![Box::new(my_meta_data_gen) as Box<dyn Node>]);
     }
 
+    fn visit_repeat_ref(&mut self, node: &nodes::RepeatRef) -> Box<dyn std::any::Any> {
+        /*
+        Logical Tile
+        - Input: [Dn, ..., D0] (tile size: [LR, LC])
+        - Ref:   [Dn, ..., D0, D_new] (tile size: [LR_Ref, LC_Ref])
+        - Output: [Dn, ..., D0, D_new] (tile size: [LR, LC])
+
+        Physical Tile
+        - Input: [Dn, ..., D0, LR//PR, LC//PC] (tile size: [PR, PC])
+        - Ref:   [Dn, ..., D0, D_new, LR_Ref//PR, LC_Ref//PC] (tile size: [PR, PC])
+        - Output: [Dn, ..., D0, D_new, LR//PR, LC//PC] (tile size: [PR, PC])
+         */
+
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+
+        // 1. Bufferize input on rank 2 (software tile size)
+        let data_input = node.input;
+        let buf_to_repeat = ChannelID::new();
+        let repeat_to_buf = ChannelID::new();
+        let final_output = node.output;
+
+        let bufferize_input = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+            vec![data_input],
+            vec![buf_to_repeat],
+            vec![repeat_to_buf],
+            vec![final_output],
+            2,
+            vec![],
+            false,
+            None,
+            next_id(),
+            Downtiler::crop_shape(&new_dim),
+        );
+
+        // 2. RepeatRef on the bufferized stream
+        // - Ref:   [Dn, ..., D0, D_new, LR_Ref//PR, LC_Ref//PC] (tile size: [PR, PC])
+        // - buf:  [Dn, ..., D0]
+        let ref_input = node.count;
+
+        let rpt = nodes::RepeatRef::new_with_tile_size(
+            buf_to_repeat,
+            ref_input,
+            repeat_to_buf,
+            2,
+            Downtiler::crop_shape(&new_dim),
+        );
+
+        Box::new(vec![
+            Box::new(bufferize_input) as Box<dyn Node>,
+            Box::new(rpt) as Box<dyn Node>,
+        ])
+    }
+
     fn visit_repeat_static(&mut self, node: &nodes::RepeatStatic) -> Box<dyn std::any::Any> {
         // 1. We need to bufferize the stream on rank 2 (software tile size)
         // 2. We need to repeat the bufferize stream repeat_static.count times
@@ -1003,34 +1298,34 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             }
         };
 
-        let scaled_base_addr = ChannelID::new();
-        let mul_offset = nodes::Map::new_with_tile_size(
-            vec![node.input],
-            scaled_base_addr,
-            TypelessFunction {
-                operations: vec![(
-                    crate::hwsim::graph::function::Operation::Mul(
-                        BaseOp::Variable(0, ValueType::UInt),
-                        BaseOp::Constant(Value::UInt((scale_row * scale_col) as u32)),
-                    ),
-                    vec![],
-                )],
-                n_inputs: 2,
-                n_outputs: 1,
-            },
-            // [1,1] => [1,1,PR,PC]
-            [
-                SymTileDim::Static(self.hardware_tile_size),
-                SymTileDim::Static(self.hardware_tile_size),
-            ],
-        );
+        // let scaled_base_addr = ChannelID::new();
+        // let mul_offset = nodes::Map::new_with_tile_size(
+        //     vec![node.input],
+        //     scaled_base_addr,
+        //     TypelessFunction {
+        //         operations: vec![(
+        //             crate::hwsim::graph::function::Operation::Mul(
+        //                 BaseOp::Variable(0, ValueType::UInt),
+        //                 BaseOp::Constant(Value::UInt((scale_row * scale_col) as u32)),
+        //             ),
+        //             vec![],
+        //         )],
+        //         n_inputs: 2,
+        //         n_outputs: 1,
+        //     },
+        //     // [1,1] => [1,1,PR,PC]
+        //     [
+        //         SymTileDim::Static(self.hardware_tile_size),
+        //         SymTileDim::Static(self.hardware_tile_size),
+        //     ],
+        // );
 
         // ----- Option 1 ------
         // Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
 
         // ----- Option 2 ------
         let mut my_random_address_reader = node.clone();
-        my_random_address_reader.input = scaled_base_addr;
+        // my_random_address_reader.input = scaled_base_addr;
         my_random_address_reader.tile_size = Some(Downtiler::crop_shape(&new_dim));
 
         my_random_address_reader
@@ -1058,7 +1353,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // });
         // println!("Shape after downtiling: {:?}", my_random_address_reader.shape);
         Box::new(vec![
-            Box::new(mul_offset) as Box<dyn Node>,
+            // Box::new(mul_offset) as Box<dyn Node>,
             Box::new(my_random_address_reader) as Box<dyn Node>,
         ])
     }
