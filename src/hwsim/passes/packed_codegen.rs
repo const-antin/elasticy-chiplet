@@ -343,13 +343,13 @@ pub fn collect_compute_cfg_for_group(
         if let Some(u) = n.as_any().downcast_ref::<nodes::Map>() {
             if map_is_matmul(u) { continue; }
             let opc = opcode_tok(&u.func.operations[0].0).to_string();
-            if u.func.n_inputs == 1 {   
+            if n.get_inputs().len() == 1 {   
                 let ii = *ch_k.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let oo = *ch_k.get(&u.get_outputs()[0]).expect("port missing") as i32;
                 let constant = extract_constant_from_typeless(&u.func);
                 m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo, constant: constant });
                 continue;
-            } else if u.func.n_inputs == 2 {
+            } else if n.get_inputs().len() == 2 {
                 let i0 = *ch_k.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let i1 = *ch_k.get(&u.get_inputs()[1]).expect("port missing") as i32;
                 let oo = *ch_k.get(&u.get_outputs()[0]).expect("port missing") as i32;
@@ -492,6 +492,41 @@ fn seed_specials(
     used_in:  &mut HashMap<usize,u32>,
     ch_k: &mut HashMap<ChannelID,u32>,
 ) {
+    // Partition: reserve [0..m-1] on PT output/consumer side
+    for &nid in node_ids_all {
+        if let Some(pt) = nodes[nid].as_any().downcast_ref::<nodes::Partition>() {
+            let m = pt.get_outputs().len() as u32;
+            assert!(m <= max_ports, "Partition needs {} ports (> MAX_PORTS={})", m, max_ports);
+            let reserved: Vec<u32> = (0..m).collect();
+            for ch in pt.get_outputs() {
+                let other = ends.get(&ch).and_then(|e| e.cons).expect("Partition output must have a consumer inside set");
+                let mut chosen = None;
+                for &k in &reserved {
+                    let bit = 1u32 << k;
+                    let out_m = used_out.entry(nid ).or_insert(0);
+                    let in_m  = used_in .entry(other).or_insert(0);
+                    if (*out_m & bit)==0 && (*in_m & bit)==0 {
+                        *out_m |= bit; *in_m |= bit; chosen = Some(k); break;
+                    }
+                }
+                if let Some(k) = chosen {
+                    ch_k.insert(ch.clone(), k);
+                } else {
+                    let k0 = reserved[0];
+                    let bit0 = 1u32 << k0;
+                    *used_out.entry(nid).or_insert(0) &= !bit0;
+                    let in_m = used_in.entry(other).or_insert(0);
+                    if (*in_m & bit0)==0 {
+                        *used_out.entry(nid).or_insert(0) |= bit0; *in_m |= bit0;
+                        ch_k.insert(ch.clone(), k0);
+                    } else {
+                        panic!("Partition seeding failed to free a reserved port");
+                    }
+                }
+            }
+        }
+    }
+
     // Reassemble: reserve [0..m-1] on producer/RA-input side
     for &nid in node_ids_all {
         if let Some(ra) = nodes[nid].as_any().downcast_ref::<nodes::Reassemble>() {
@@ -527,40 +562,7 @@ fn seed_specials(
         }
     }
 
-    // Partition: reserve [0..m-1] on PT output/consumer side
-    for &nid in node_ids_all {
-        if let Some(pt) = nodes[nid].as_any().downcast_ref::<nodes::Partition>() {
-            let m = pt.get_outputs().len() as u32;
-            assert!(m <= max_ports, "Partition needs {} ports (> MAX_PORTS={})", m, max_ports);
-            let reserved: Vec<u32> = (0..m).collect();
-            for ch in pt.get_outputs() {
-                let other = ends.get(&ch).and_then(|e| e.cons).expect("Partition output must have a consumer inside set");
-                let mut chosen = None;
-                for &k in &reserved {
-                    let bit = 1u32 << k;
-                    let out_m = used_out.entry(nid ).or_insert(0);
-                    let in_m  = used_in .entry(other).or_insert(0);
-                    if (*out_m & bit)==0 && (*in_m & bit)==0 {
-                        *out_m |= bit; *in_m |= bit; chosen = Some(k); break;
-                    }
-                }
-                if let Some(k) = chosen {
-                    ch_k.insert(ch.clone(), k);
-                } else {
-                    let k0 = reserved[0];
-                    let bit0 = 1u32 << k0;
-                    *used_out.entry(nid).or_insert(0) &= !bit0;
-                    let in_m = used_in.entry(other).or_insert(0);
-                    if (*in_m & bit0)==0 {
-                        *used_out.entry(nid).or_insert(0) |= bit0; *in_m |= bit0;
-                        ch_k.insert(ch.clone(), k0);
-                    } else {
-                        panic!("Partition seeding failed to free a reserved port");
-                    }
-                }
-            }
-        }
-    }
+    
 }
 
 fn finalize_single_ended(
