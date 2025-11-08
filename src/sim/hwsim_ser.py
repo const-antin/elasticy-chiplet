@@ -262,6 +262,7 @@ def serialize(
             linear_off_chip_load_ref_pb.n_byte = op.n_byte
             linear_off_chip_load_ref_pb.par_dispatch = op.par_dispatch
             linear_off_chip_load_ref_pb.transposed = op.transposed
+            linear_off_chip_load_ref_pb.trigger_rank = op.trigger_rank
 
             linear_off_chip_load_ref_pb.dtype.CopyFrom(
                 to_pb_datatype(op.stream.stream_dtype)

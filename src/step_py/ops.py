@@ -650,6 +650,9 @@ class LinearOffChipLoadRef(StepOps):
     par_dispatch: int
     _stream: Stream
     transposed: bool
+    trigger_rank: (
+        int  # number of the inner dimensions that are used to trigger the load
+    )
 
     def __init__(
         self,
@@ -663,11 +666,13 @@ class LinearOffChipLoadRef(StepOps):
         par_dispatch: int,
         mock_bf16: bool = False,
         transposed: bool = False,
+        trigger_rank: int = 0,
     ):
         super().__init__()
 
         self.ref = ref
         self.underlying = underlying
+        self.trigger_rank = trigger_rank
         self.tensor_shape_tiled = tuple(
             list(underlying.shape[:-2])
             + [
@@ -686,6 +691,11 @@ class LinearOffChipLoadRef(StepOps):
         graph.add_edge(ref_node, self)
 
         ref_stream: Stream = get_stream(ref)
+        ref_stream_shape = (
+            ref_stream.shape[: -self.trigger_rank]
+            if self.trigger_rank > 0
+            else ref_stream.shape
+        )
         if underlying.dtype == torch.float32:
             if mock_bf16:
                 self.n_byte = 2  # we will use this to mimic bfloat16
@@ -697,7 +707,7 @@ class LinearOffChipLoadRef(StepOps):
                 shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
-                stream_dtype=stream_dtype, shape=ref_stream.shape + self.out_shape_tiled
+                stream_dtype=stream_dtype, shape=ref_stream_shape + self.out_shape_tiled
             )
         elif underlying.dtype == torch.float16:
             self.n_byte = 2
@@ -707,7 +717,7 @@ class LinearOffChipLoadRef(StepOps):
                 shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
-                stream_dtype=stream_dtype, shape=ref_stream.shape + self.out_shape_tiled
+                stream_dtype=stream_dtype, shape=ref_stream_shape + self.out_shape_tiled
             )
         else:
             raise ValueError(f"Unsupported dtype: {underlying.dtype}")
@@ -736,7 +746,7 @@ class LinearOffChipLoadRef(StepOps):
 
     def __str__(self):
         cls = self.__class__.__name__
-        return f"{cls}_{self.instance_id}"
+        return f"{cls}_{self.instance_id} (rank={self.trigger_rank})"
 
     def replace_input(
         self,

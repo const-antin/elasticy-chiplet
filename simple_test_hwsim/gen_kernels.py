@@ -13,12 +13,15 @@ from dyn_tiling.test_weight_stationary_hwsim_gemm_revet import run_ws_tile_mn_mk
 from rewrite.broadcast import infer_broadcast
 from sim import HBMConfig, SimConfig, serialize, simulate
 from sim.hwsim_ser import serialize as hwsim_serialize
+from step_py.datatype import Float32
 from step_py.ops import (
     DynOffChipStore,
     FlatPartition,
     FlatReassemble,
     LinearOffChipLoad,
+    LinearOffChipLoadRef,
     PromoteOuter,
+    BinaryMapAccum,
     RepeatStatic,
     BinaryMap,
     OffChipStore,
@@ -26,7 +29,7 @@ from step_py.ops import (
     Flatten,
     ReshapePadStream,
 )
-from step_py.functions import map_fn
+from step_py.functions import init_fn, map_fn, map_accum_fn
 from step_py.utility_ops import SelectGen
 from utils.draw_graph import save_graph_format
 from utils.gold_checking import check_gold_tensor
@@ -469,3 +472,188 @@ def test_reassemble():
     #         "/home/ginasohn/step_tl/simple_test_hwsim/reassemble/output.npy",
     #         gold_tensor,
     #     )
+
+
+def test_simple_example():
+    mock_bf16 = False
+
+    # ======== Input configs ========
+    B = 8
+    HID = 128
+    INTER = 64
+    tile_hid = 32
+    tile_b = 32
+    n_routed_experts = 2
+
+    # ======== Select data generation ========
+    expert_indices = torch.tensor(
+        [
+            [0, 1],
+            [1, 0],
+            [0, 1],
+            [1, 0],
+            [1, 0],
+            [1, 0],
+            [0, 1],
+            [1, 0],
+        ]
+    )
+    # [B, n_activated_experts]
+
+    # 5, 3
+
+    # ======== Input Tensor generation ========
+    torch.manual_seed(5)
+    input_tensor = torch.randn(B * tile_b, HID)
+
+    step_graph = MultiDiGraph()
+
+    # stream shape: [1, B] (tile: Multihot)
+    load_control = SelectGen(
+        is_multihot=True,
+        tensor=topk_to_multihot(expert_indices, n_routed_experts),
+        n=n_routed_experts,
+    )
+
+    # underlying: [B*tile_b, HID]
+    # output stream: [1, B, HID // tile_hid] (tile: [tile_b, tile_hid])
+    load_input = LinearOffChipLoad(
+        underlying=input_tensor,  # [B*tile_b, HID]
+        stride=(HID // tile_hid, 1),
+        out_shape_tiled=(B, HID // tile_hid),
+        tile_row=tile_b,
+        tile_col=tile_hid,
+        par_dispatch=4,
+        mock_bf16=mock_bf16,
+    )
+
+    # partition
+    # input: [1, B, HID // tile_hid] (tile: [tile_b, tile_hid])
+    # select: [1, B] (tile: multihot)
+    # output: [Dyn, HID // tile_hid] x n_routed_experts (tile: [tile_b, tile_hid])
+    partition = FlatPartition(
+        step_graph,
+        load_input,
+        load_control,
+        partition_rank=1,
+        switch_cycles=[1] * n_routed_experts,
+        write_back_mu=False,
+        num_consumers=n_routed_experts,
+    )
+
+    output_streams = []
+    for i in range(n_routed_experts):
+        # underlying weight: [HID, INTER]
+        # ref (partition,i): [Dyn, HID // tile_hid]
+        # output: [Dyn, HID // tile_hid, 1] (tile: [INTER, tile_hid])
+        # output: [Dyn, HID // tile_hid] (tile: [INTER, tile_hid])
+        weight_load = Flatten(
+            graph=step_graph,
+            input=LinearOffChipLoadRef(
+                graph=step_graph,
+                underlying=torch.randn(HID, INTER),
+                ref=(partition, i),
+                stride=(1, 1),
+                out_shape_tiled=(HID // tile_hid, 1),
+                tile_row=tile_hid,
+                tile_col=INTER,
+                par_dispatch=4,
+                mock_bf16=mock_bf16,
+                transposed=True,
+                trigger_rank=1,
+            ),
+            min_rank=0,
+            max_rank=1,
+        )
+
+        # input: [Dyn, HID // tile_hid] x n_routed_experts (tile: [tile_b, tile_hid])
+        # weight: [Dyn, HID // tile_hid] (tile: [INTER, tile_hid])
+        # output: [Dyn] x n_routed_experts (tile: [tile_b, INTER])
+        # output: [Dyn, 1] x n_routed_experts (tile: [tile_b, INTER])
+        matmul = ReshapePadStream(
+            graph=step_graph,
+            input=BinaryMapAccum(
+                graph=step_graph,
+                in1=(partition, i),
+                in2=weight_load,
+                fn=map_accum_fn.Matmul(weight_transposed=True),
+                init_fn=init_fn.Zero(shape=(tile_b, INTER), dtype=Float32()),
+                rank=1,
+                write_back_mu=False,
+                compute_bw=1024,
+            ),
+            chunk_size=1,
+            reshape_rank=0,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
+        )
+        output_streams.append(matmul)
+
+    # input: [Dyn, 1] x n_routed_experts (tile: [tile_b, INTER])
+    # select: [1, B] (tile: multihot)
+    # output: [1, B, dyn, 1] (tile: [tile_b, INTER])
+    # output: [1, B, 1, 1] (tile: [tile_b, INTER])
+    reassemble = FlatReassemble(
+        graph=step_graph,
+        inputs=output_streams,
+        control=load_control,
+        reassemble_rank=1,
+        switch_cycles=[1] * n_routed_experts,
+        write_back_mu=True,
+    )
+    reassemble.stream.shape = (
+        reassemble.stream.shape[:-2] + (1,) + reassemble.stream.shape[-1:]
+    )
+
+    flatten_out = Flatten(
+        graph=step_graph,
+        input=reassemble,
+        min_rank=0,
+        max_rank=1,
+    )
+
+    store = OffChipStore(
+        step_graph,
+        flatten_out,
+        par_dispatch=4,
+        store_file_name=f"expert_matmul_{i}",
+    )
+
+    infer_broadcast(step_graph)
+
+    save_graph_format(
+        step_graph,
+        "/home/ginasohn/step_tl/simple_test_hwsim/paper_plot/simple_plot",
+        ["png"],
+    )
+
+    # serialize(
+    #     step_graph,
+    #     f"/home/ginasohn/step_tl/simple_test_hwsim/partition/simple_partition_{'full' if functional_sim else 'timing'}.pb",
+    #     functional_sim,
+    # )
+
+    hwsim_serialize(
+        step_graph,
+        f"/home/ginasohn/step_tl/simple_test_hwsim/paper_plot/simple_plot_example.pb",
+        False,
+        hwsim_config=HWSimConfig(
+            hw_tile_size=16,
+            hex_file_dim_max=8,
+            select_gen_hex_len=128 // 4,
+            metadata_gen_hex_len=32 // 4,
+        ),
+    )
+
+    # cycles, duration_ms, duration_s = simulate(
+    #     step_graph,
+    #     False,  # logging
+    #     HBMConfig(64, 32, 2, 2, 1, 14),
+    #     SimConfig(
+    #         channel_depth=None,
+    #         functional_sim=False,
+    #         mock_bf16=mock_bf16,
+    #     ),
+    #     "/home/ginasohn/step_tl/graph.pb",
+    # )
