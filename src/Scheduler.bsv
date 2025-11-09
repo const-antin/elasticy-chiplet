@@ -15,20 +15,23 @@ import Configs::*;
 
 typedef 16 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
 
-interface Scheduler#(numeric type num_resources, numeric type num_slots, type config_type, type state_type);
+interface Scheduler#(numeric type num_resources, numeric type num_slots, type config_type);
     method Action write_config(config_type cfg, Bool ready);
     method Action start();
     method Bool is_allocated(StreamID sid); 
 endinterface
 
 module mkScheduler#(
-    FIFOF#(StreamID) unblock_token_in, // This comes from compute units that received unblock tokens
+    FIFOF#(GlobalPortID) unblock_token_in, // This comes from compute units that received unblock tokens
 
     Vector#(num_resources, Reg#(NodeState)) activity_in, // Is a compute unit active rn? If no, why not?
-    Vector#(num_resources, function ActionValue#(Tuple2#(state_type, Bool)) configure(Tuple2#(config_type, state_type) s)) allocate, // Methods to change allocation on the compute units
+    Vector#(num_resources, function ActionValue#(Bool) configure(config_type s)) allocate, // Methods to change allocation on the compute units
     
-    FIFOF#(StreamID) request_from_ic, // Interconnect enqueues lookup requests here
-    Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
+    FIFOF#(GlobalPortID) request_from_ic, // Interconnect enqueues lookup requests here
+    FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) request_to_preemption_table, // (X,Y of new node, address of instruction, am i freshly scheduling this node?)
+    Reg#(Maybe#(GlobalPortID)) request_broadcast_to_nodes,
+
+    // Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
     Reg#(Maybe#(StreamID)) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
 
     Integer unit_base_offset, // Global unit index offset for this compute type
@@ -37,46 +40,46 @@ module mkScheduler#(
     Integer num_x_for_this_type, // X dimension (count) of units for THIS compute type
 
     ComputeType my_compute_type
-) (Scheduler#(num_resources, num_slots, config_type, state_type)) provisos 
+) (Scheduler#(num_resources, num_slots, config_type)) provisos 
     (Add#(a__, TLog#(num_slots), 16), 
     Add#(b__, TLog#(num_resources), 32), 
     FShow#(config_type), 
-    FShow#(state_type), 
     Bits#(config_type, c__), 
-    Bits#(state_type, d__),
     HasStreamID#(config_type));
 
-    function Entry idxToGlobalEntry(StreamID sid, UInt#(TLog#(num_resources)) local_idx); 
-        // Map linear local_idx across this compute type's grid using its per-type X dimension,
-        // then embed into global coords using the compute-type stride and base offset.
-        UInt#(32) li = extend(local_idx);
-        UInt#(32) lx = li % fromInteger(num_x_for_this_type);
-        UInt#(32) ly = li / fromInteger(num_x_for_this_type);
+    // function Entry idxToGlobalEntry(StreamID sid, UInt#(TLog#(num_resources)) local_idx); 
+    //     // Map linear local_idx across this compute type's grid using its per-type X dimension,
+    //     // then embed into global coords using the compute-type stride and base offset.
+    //     UInt#(32) li = extend(local_idx);
+    //     UInt#(32) lx = li % fromInteger(num_x_for_this_type);
+    //     UInt#(32) ly = li / fromInteger(num_x_for_this_type);
+    //     UInt#(32) x_val = fromInteger(unit_base_offset) + fromInteger(num_resource_types) * lx;
+    //     UInt#(32) y_val = ly;
+    //     return Entry { 
+    //         sid: sid, 
+    //         x: unpack(resize(pack(x_val))), 
+    //         y: unpack(resize(pack(y_val)))
+    //     };
+    // endfunction
+// 
+    function Tuple2#(XLoc, YLoc) idToGlobalCoords(UInt#(TLog#(num_resources)) idx);
+        UInt#(32) li = extend(idx);
+        UInt#(32) lx = li; // % fromInteger(num_x_for_this_type); // TODO: FIXME
+        UInt#(32) ly = 0 ; // li; // / fromInteger(num_x_for_this_type); // TODO: FIXME
         UInt#(32) x_val = fromInteger(unit_base_offset) + fromInteger(num_resource_types) * lx;
         UInt#(32) y_val = ly;
-        return Entry { 
-            sid: sid, 
-            x: unpack(resize(pack(x_val))), 
-            y: unpack(resize(pack(y_val)))
-        };
+        return tuple2(unpack(resize(pack(x_val))), unpack(resize(pack(y_val))));
     endfunction
-    function UInt#(TLog#(num_resources)) entryToLinear(Entry entry);
-        UInt#(32) xw = unpack(zeroExtend(pack(entry.x)));
-        UInt#(32) yw = unpack(zeroExtend(pack(entry.y)));
-        UInt#(32) nr = fromInteger(valueOf(num_resources));
-        return unpack(resize(pack(xw * nr + yw)));
-    endfunction
-
+    
     Reg#(Bool) started <- mkReg(False);
 
     RegFile#(UInt#(TLog#(num_slots)), config_type) configs <- mkRegFile(0, fromInteger(valueOf(num_slots)));
-    RegFile#(UInt#(TLog#(num_slots)), state_type) states  <- mkRegFile(0, fromInteger(valueOf(num_slots)));
     RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)));
 
-    Stack#(num_slots, Tuple2#(StreamID, Bool)) ready <- mkStack(valueOf(num_slots)); // Ready | Needs response on interconnect bus
+    Stack#(num_slots, Tuple2#(GlobalPortID, Bool)) ready <- mkStack(valueOf(num_slots)); // Ready | Needs response on interconnect bus
 
     Reg#(Vector#(num_resources, Bool)) last_blocked <- mkReg(replicate(False));
-    Reg#(Vector#(num_resources, Maybe#(StreamID))) presently_mapped <- mkReg(replicate(tagged Invalid));
+    Reg#(Vector#(num_resources, Maybe#(GlobalPortID))) presently_mapped <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE))) activity <- mkReg(replicate(0));
 
     Wire#(Maybe#(UInt#(TLog#(num_resources)))) w_new <- mkDWire(tagged Invalid);
@@ -94,11 +97,9 @@ module mkScheduler#(
         ready.pop;
 
         presently_mapped[idx] <= tagged Valid next_node;
-        let next_config = configs.sub(truncate(next_node.id));
-        let next_state = states.sub(truncate(next_node.id));
+        let next_config = configs.sub(truncate(next_node.sid.id));
         $display("Next config: %s", fshow(next_config));
-        $display("Next state: %s", fshow(next_state));
-        let {old_state, old_is_blocked} <- allocate[idx](tuple2(next_config, next_state));
+        let old_is_blocked <- allocate[idx](next_config);
         let reason = activity_in[idx];
 
         if (old_is_blocked != last_blocked[idx]) begin 
@@ -106,10 +107,9 @@ module mkScheduler#(
             $display("Old is blocked: %d", old_is_blocked);
             $display("Last blocked: %d", last_blocked[idx]);
         end 
-        if (presently_mapped[idx] matches tagged Valid .v) begin 
-            $display("Old state: %s", fshow(old_state));
+        if (presently_mapped[idx] matches tagged Valid .g) begin 
+            let v = g.sid;
             invalidate_target <= tagged Valid v;
-            states.upd(truncate(v.id), old_state); // Put config back into list, its not ready
             blocked.upd(truncate(v.id), old_is_blocked);
             if (old_is_blocked) begin 
                 $display("Prior node %d is seen as blocked", v.id);
@@ -118,42 +118,41 @@ module mkScheduler#(
             end 
         end 
 
-        if (needs_response) begin 
-            response_to_ic <= tagged Valid idxToGlobalEntry(next_node, idx);
-        end 
-
+        let coords = idToGlobalCoords(idx);
+        request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, next_node));
         w_new <= tagged Valid idx;
     endrule
 
     (* descending_urgency = "handle_unblock, schedule_it" *)
-    rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.id)) == True);
+    rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == True);
         $display("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type));
         $display("Moving node into ready");
         let x = unblock_token_in.first;
         unblock_token_in.deq;
         ready.push(tuple2(x, False));
-        blocked.upd(truncate(x.id), False);
-        $display("Node %d is now ready", x.id);
+        blocked.upd(truncate(x.sid.id), False);
+        $display("Node %d is now ready", x.sid.id);
     endrule 
 
-    function already_allocated(StreamID sid, Maybe#(StreamID) mapped) = isValid(mapped) &&& mapped.Valid == sid;
+    function Bool already_allocated(GlobalPortID id, Maybe#(GlobalPortID) mapped) = isValid(mapped) &&& mapped.Valid.sid == id.sid;
 
     (* descending_urgency = "handle_unblock, handle_request" *)
-    rule handle_request if (started &&& request_from_ic.notEmpty &&& request_from_ic.first.compute_type == my_compute_type);
+    rule handle_request if (started &&& request_from_ic.notEmpty &&& request_from_ic.first.sid.compute_type == my_compute_type);
         $display("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type));
-        let sid = request_from_ic.first;
-        let allocated = findIndex(already_allocated(sid), presently_mapped);
+        let id = request_from_ic.first;
+        let allocated = findIndex(already_allocated(id), presently_mapped);
         if (allocated matches tagged Valid .v) begin 
-            $display("Node %d is already allocated", sid.id);
+            $display("Node %d is already allocated", id.sid.id);
             request_from_ic.deq;
-            response_to_ic <= tagged Valid idxToGlobalEntry(sid, v);
-        end else if (!blocked.sub(truncate(sid.id)) &&& ready.notFull) begin // TODO: This node should also not be allocated
-            $display("We moved the node %s into ready because there is a request and its not blocked", fshow(sid.id));
+            // TODO: Enter the correct port id
+            request_broadcast_to_nodes <= tagged Valid id;
+        end else if (!blocked.sub(truncate(id.sid.id)) &&& ready.notFull) begin // TODO: This node should also not be allocated
+            $display("We moved the node %s into ready because there is a request and its not blocked", fshow(id.sid.id));
             request_from_ic.deq;
-            ready.push(tuple2(sid, True));
+            ready.push(tuple2(id, True));
         end else begin 
             if (!ready.notFull) begin 
-                $display("We did not move the node %s into ready because there is no space", fshow(sid.id));
+                $display("We did not move the node %s into ready because there is no space", fshow(id.sid.id));
                 $finish(-1);
             end else begin
                 $display("Tossing this one because there node is blocked from its output anyways ");
@@ -190,10 +189,9 @@ module mkScheduler#(
         UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
         $display("Writing to id %d: Instruction", id, fshow(cfg));
         configs.upd(id, cfg);
-        states.upd(id, unpack(0));
         blocked.upd(id, False);
         if (is_ready)
-            ready.push(tuple2(getStreamID(cfg), False));
+            ready.push(tuple2(GlobalPortID {sid: getStreamID(cfg), pid: 0}, False));
     endmethod
 
     method Action start();
@@ -201,9 +199,10 @@ module mkScheduler#(
     endmethod 
 
     method Bool is_allocated(StreamID sid); 
-        function eq(x, y);
+        function Bool eq(StreamID x, Maybe#(GlobalPortID) y);
             Bool p = False;
-            if (y matches tagged Valid .v) begin 
+            if (y matches tagged Valid .g) begin 
+                let v = g.sid;
                 p = x == v;
             end 
             return p;
@@ -211,5 +210,9 @@ module mkScheduler#(
 
         return pack(map(eq(sid), presently_mapped)) > 0;
     endmethod 
+
+endmodule
+
+module mkEmpty (Empty);
 
 endmodule

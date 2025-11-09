@@ -20,15 +20,15 @@ interface PreemptionTable_IFC#(
     );
 
     interface RecvCommit#(Tuple3#(XLoc, YLoc, GlobalPortID)) preempt_request;
-    interface SendCommit#(DataFlit) from_preempt;
-    interface RecvCommit#(DataFlit) into_preempt;
+    interface SendCommit#(DataWithTarget) from_preempt;
+    interface RecvCommit#(ChannelMessage) into_preempt;
     method Bool is_initialized();
 endinterface
 
 module mkPreemptionTable#(
     function UInt#(TLog#(num_entries)) idToStorageLocation(GlobalPortID x),
     function GlobalPortID storageLocationToId(UInt#(TLog#(num_entries)) x),
-    function UInt#(TLog#(num_ports)) locationToLinear(XLoc x, YLoc y)
+    function UInt#(32) locationToLinear(XLoc x, YLoc y)
 ) (PreemptionTable_IFC#(num_entries, depth, num_ports))
     provisos(
         Add#(a__, 1, num_entries),
@@ -41,8 +41,8 @@ module mkPreemptionTable#(
     );
 
     RecvCommitToFIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) preempt_request_recv <- mkRecvCommitToFIFOF;
-    FIFOFToSendCommit#(DataFlit) from_preempt_send <- mkFIFOFToSendCommit;
-    RecvCommitToFIFOF#(DataFlit) into_preempt_recv <- mkRecvCommitToFIFOF;
+    FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
+    RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
 
     // Use RegFileOfFIFOs for storage
     RegFileOfFIFOs#(num_entries, depth, ChannelMessage) storage <- mkRegFileOfFIFOs();
@@ -51,7 +51,6 @@ module mkPreemptionTable#(
     Reg#(Vector#(num_ports, Maybe#(Tuple3#(XLoc, YLoc, GlobalPortID)))) active_read <- mkReg(replicate(tagged Invalid));
 
     // Initialize all FIFOs in storage to empty state
-    Reg#(Bool) cleared <- mkReg(False);
     Reg#(Bool) initialized <- mkReg(False);
     Reg#(UInt#(TLog#(num_entries))) init_idx <- mkReg(0);
     Reg#(UInt#(64)) cc <- mkReg(0);
@@ -60,20 +59,11 @@ module mkPreemptionTable#(
         cc <= cc + 1;
     endrule
 
-    rule initialize if (!initialized && !cleared);
+    rule initialize if (!initialized);
         storage.clear(truncate(init_idx));
         if (init_idx == fromInteger(valueOf(num_entries) - 1)) begin
-            cleared <= True;
-            init_idx <= 0;
-        end else begin
-            init_idx <= init_idx + 1;
-        end
-    endrule
-
-    rule send_dividers if (!initialized && cleared);
-        storage.enq(truncate(init_idx), ChannelMessage {body: tagged Tag_Divider, id: storageLocationToId(init_idx)});
-        if (init_idx == fromInteger(valueOf(num_entries) - 1)) begin
             initialized <= True;
+            init_idx <= 0;
         end else begin
             init_idx <= init_idx + 1;
         end
@@ -81,9 +71,9 @@ module mkPreemptionTable#(
 
     rule handle_input if (initialized); 
         let in = into_preempt_recv.fifof.first();
-        let loc = idToStorageLocation(in.data.id);
+        let loc = idToStorageLocation(in.id);
         if (storage.notFull(loc)) begin
-            storage.enq(loc, in.data);
+            storage.enq(loc, in);
             into_preempt_recv.fifof.deq();
             $display("[CC: %d] PreemptionTable: Stored message to FIFO %d for port %d, msg: %s", cc, loc, fshow(in));
         end else begin 
@@ -111,13 +101,14 @@ module mkPreemptionTable#(
         let {x, y, id} = active_read[i].Valid;
         let is_empty = !storage.notEmpty(idToStorageLocation(id));
         if (is_empty) begin 
+            from_preempt_send.fifof.enq(DataWithTarget {data: ChannelMessage {body: tagged Tag_Divider, id: id}, x: x, y: y});
             active_read[i] <= tagged Invalid;
             $display("[CC: %d] PreemptionTable: Port %0d: Storage empty, deactivating", cc, i);
         end else begin 
             let loc = idToStorageLocation(id);
             let next = storage.first(loc);
             storage.deq(loc);
-            from_preempt_send.fifof.enq(DataFlit {data: next, src_x: x, src_y: y, x: x, y: y});
+            from_preempt_send.fifof.enq(DataWithTarget {data: next, x: x, y: y});
             $display("[CC: %d] PreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", cc, i, loc, fshow(next));
         end 
     endrule
@@ -140,13 +131,13 @@ module mkPreemptionTableTest(Empty);
     function locationToLinear(x, y) = 1;
     PreemptionTable_IFC#(NUM_ENTRIES_TEST, 5, NUM_PORTS_TEST) preemption_table <- mkPreemptionTable(idToStorageLocation, storageLocationToId, locationToLinear);
 
-    FIFOF#(DataFlit) into_preempt <- mkFIFOF();
-    FIFOF#(DataFlit) from_preempt <- mkFIFOF();
+    FIFOF#(ChannelMessage) into_preempt <- mkFIFOF();
+    FIFOF#(DataWithTarget) from_preempt <- mkFIFOF();
     FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) preempt_request <- mkFIFOF();
     
     FIFOFToSendCommit#(Tuple3#(XLoc, YLoc, GlobalPortID)) preempt_request_send <- mkFIFOFToSendCommit();
-    RecvCommitToFIFOF#(DataFlit) from_preempt_recv <- mkRecvCommitToFIFOF();
-    FIFOFToSendCommit#(DataFlit) into_preempt_send <- mkFIFOFToSendCommit();
+    RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
+    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
 
     mkConnection(preemption_table.preempt_request, preempt_request_send.send);
     mkConnection(preemption_table.from_preempt, from_preempt_recv.recv);
@@ -160,8 +151,8 @@ module mkPreemptionTableTest(Empty);
                 from_preempt_recv.fifof.deq();
             endaction 
 
-            into_preempt_send.fifof.enq(DataFlit {data: ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}}, src_x: 0, src_y: 0, x: 0, y: 0});
-            into_preempt_send.fifof.enq(DataFlit {data: ChannelMessage {body: tagged Tag_Divider, id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}}, src_x: 0, src_y: 0, x: 0, y: 0});
+            into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}});
+            into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Divider, id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}});
 
             noAction();
             noAction();

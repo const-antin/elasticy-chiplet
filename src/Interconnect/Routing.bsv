@@ -19,28 +19,28 @@ typedef 4 MAX_NUM_PORTS;
 typedef UInt#(TLog#(MAX_NUM_PORTS)) Port_T;
 
 typedef struct {
-    StreamID sid;
+    GlobalPortID id;
     XLoc x;
     YLoc y;
 } Entry deriving (Bits, Eq, FShow);
 
 typedef union tagged {
     Entry Tag_Entry;
-    StreamID Tag_Requested;
+    GlobalPortID Tag_Requested;
     void Tag_Invalid;
 } InternalTableState deriving (Bits, Eq, FShow);
 
 interface RoutingTranslator;
     interface Get#(DataWithTarget) get;
-    interface FIFOF#(ChannelMessage) put;
+    interface FIFOF#(Tuple2#(ChannelMessage, Bool)) put;
 endinterface 
 
 module mkRoutingTranslator#(
-    FIFOF#(StreamID) lookup_request,
+    FIFOF#(GlobalPortID) lookup_request,
     Reg#(Maybe#(Entry)) lookup_response,
     Reg#(Maybe#(StreamID)) invalidate_target) (RoutingTranslator);
 
-    FIFOF#(ChannelMessage) in <- mkPipelineFIFOF;
+    FIFOF#(Tuple2#(ChannelMessage, Bool)) in <- mkPipelineFIFOF;
 
     Reg#(InternalTableState) store_target <- mkReg(tagged Tag_Invalid); // previous from each direction, PMU, PCU0, PCU1, PCU2
 
@@ -51,25 +51,24 @@ module mkRoutingTranslator#(
     rule run;
         InternalTableState new_target = store_target;
         
-        if (in.notEmpty &&& lookup_request.notFull) begin 
+        if (in.notEmpty &&& !in.first.snd &&& lookup_request.notFull) begin 
             // Entry old / outdated? Enqueue request 
-            let r_sid = in.first.id.sid;
-            if (new_target matches tagged Tag_Entry .e &&& e.sid != r_sid) begin 
-                new_target = tagged Tag_Requested r_sid;
-                lookup_request.enq(r_sid);
+            if (new_target matches tagged Tag_Entry .e &&& e.id != in.first.fst.id) begin 
+                new_target = tagged Tag_Requested in.first.fst.id;
+                lookup_request.enq(in.first.fst.id);
                 $display("Requested. New target: ", fshow(new_target));
-            end else if (new_target matches tagged Tag_Requested .r &&& r != r_sid) begin 
-                new_target = tagged Tag_Requested r_sid;
-                lookup_request.enq(r_sid);
+            end else if (new_target matches tagged Tag_Requested .r &&& r != in.first.fst.id) begin 
+                new_target = tagged Tag_Requested in.first.fst.id;
+                lookup_request.enq(in.first.fst.id);
                 $display("Requested. New target: ", fshow(new_target));
             end else if (new_target matches tagged Tag_Invalid) begin 
-                new_target = tagged Tag_Requested r_sid;
-                lookup_request.enq(r_sid);
+                new_target = tagged Tag_Requested in.first.fst.id;
+                lookup_request.enq(in.first.fst.id);
                 $display("Requested. New target: ", fshow(new_target));
             end 
         end 
 
-        if (new_target matches tagged Tag_Requested .req &&& lookup_response matches tagged Valid .e &&& e.sid == req) begin 
+        if (new_target matches tagged Tag_Requested .req &&& lookup_response matches tagged Valid .e &&& e.id == req) begin 
             $display("Processed response");
             new_target = tagged Tag_Entry e;
         end 
@@ -78,7 +77,7 @@ module mkRoutingTranslator#(
         if (invalidate_target matches tagged Valid .tid) begin 
             $display("Found an invalidate target: ", fshow(tid));
             $display("Current target: ", fshow(new_target));
-            if (new_target matches tagged Tag_Entry .e &&& tid == e.sid) begin 
+            if (new_target matches tagged Tag_Entry .e &&& tid == e.id.sid) begin 
                 new_target = tagged Tag_Invalid;
                 $display("Invalidated target");
             end 
@@ -92,11 +91,24 @@ module mkRoutingTranslator#(
         store_target <= new_target;
     endrule
 
+    function Bool is_entry(GlobalPortID x);
+        if (store_target matches tagged Tag_Entry .e &&& e.id == x) begin 
+            return True;
+        end else begin 
+            return False;
+        end
+    endfunction
+
     interface Get get;
-        method ActionValue#(DataWithTarget) get if (store_target matches tagged Tag_Entry .e &&& e.sid == in.first.id.sid);
+        method ActionValue#(DataWithTarget) get if (
+            in.first.snd || is_entry(in.first.fst.id));
             deq_pulse.send;
+            if (in.first.snd) begin 
+                return DataWithTarget {data: in.first.fst, x: 0, y: 0}; // preemption table
+            end else begin
             // in.deq;
-            return DataWithTarget {data: in.first, x: e.x, y: e.y};
+                return DataWithTarget {data: in.first.fst, x: store_target.Tag_Entry.x, y: store_target.Tag_Entry.y};
+            end 
         endmethod 
     endinterface 
 
@@ -117,9 +129,9 @@ module mkRoutingTranslatorTest (Empty);
     mkAutoFSM(
         seq 
             action 
-                trans.put.enq(ChannelMessage {
+                trans.put.enq(tuple2(ChannelMessage {
                     id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 2}
-                });
+                }, False));
                 $display("Enqueued");
             endaction 
             while (!request.notEmpty) action 
@@ -127,7 +139,7 @@ module mkRoutingTranslatorTest (Empty);
                 $display("Waiting");
             endaction
             action 
-                response <= tagged Valid Entry {sid: StreamID {id: 1, compute_type: ComputeType_MU}, x: 2, y: 2};
+                response <= tagged Valid Entry {id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 2}, x: 2, y: 2};
                 $display("Set response");
             endaction 
             action 
