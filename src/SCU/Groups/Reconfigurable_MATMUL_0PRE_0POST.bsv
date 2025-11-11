@@ -33,7 +33,6 @@ function ReconfigurableMATMUL_0PRE_0POST_State createEmptyReconfigurableMATMUL_0
     };
 endfunction 
 
-
 typedef 2 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 

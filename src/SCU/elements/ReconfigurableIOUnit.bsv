@@ -581,8 +581,7 @@ module mkAR_Random#(
 
     rule compute (allocated && opened && metaReady && !reconfiguring);
         Vector#(NUM_INPUTS, Bool) dequeues = replicate(False);
-        Vector#(NUM_OUTPUTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
-        Bool any_activity = False;
+        Vector#(NUM_OUTPUTS, Maybe#(ChannelMessage)) outputs = replicate(tagged Invalid);
 
         // Latch next logical address if we don't have a request
         if (!haveReq &&& ins[addr_in_idx].notEmpty) begin
@@ -595,7 +594,7 @@ module mkAR_Random#(
                     r <= 0; c <= 0;
                     haveReq <= True;
                     dequeues[addr_in_idx] = True;
-                    any_activity = True;
+                    activityWire <= True;
                 end
             end
         end
@@ -607,11 +606,11 @@ module mkAR_Random#(
             if (mt matches tagged Valid .tile) begin
                 let st = stopFor(r, c, sr_u, sc_u);
                 GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_IO}, pid: 0};
-                staging[output_idx] = tagged Valid ChannelMessage {
+                outputs[output_idx] = tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, 0, unpack(zeroExtend(stage_position)) + 1),
                     id: gen_id
                 };
-                any_activity = True;
+                activityWire <= True;
 
                 // advance (row-major over the block)
                 if (c + 1 < sc_u) begin
@@ -629,7 +628,7 @@ module mkAR_Random#(
 
         // Pass through other input ports (not addr_in_idx) to corresponding output ports
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_INPUTS)); i = i + 1) begin
-            if (i != extend(addr_in_idx) &&& ins[i].notEmpty) begin
+            if (i != extend(addr_in_idx) &&& ins[i].notEmpty &&& outs[i].notFull) begin
                 let imsg = ins[i].first;
                 // Map input port to output port (assuming same index for pass-through)
                 UInt#(32) out_port = i;
@@ -637,27 +636,24 @@ module mkAR_Random#(
                     if (imsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& imsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
                         // Increment stage and pass through
                         let {inner_data, inner_count, st} = inner_tuple;
-                        staging[out_port] = tagged Valid ChannelMessage {
+                        outputs[out_port] = tagged Valid ChannelMessage {
                             body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
                             id: imsg.id
                         };
                         dequeues[i] = True;
-                        any_activity = True;
+                        activityWire <= True;
                     end else begin
                         // Pass through all other data
-                        staging[out_port] = tagged Valid imsg;
+                        outputs[out_port] = tagged Valid imsg;
                         dequeues[i] = True;
-                        any_activity = True;
+                        activityWire <= True;
                     end
                 end
             end
         end
 
         input_used <= dequeues;
-        compute_outputs <= staging;
-        if (any_activity) begin
-            activityWire <= True;
-        end
+        compute_outputs <= outputs;
     endrule
 
     rule passthrough if (allocated && !reconfiguring);
@@ -799,28 +795,22 @@ module mkAW_Linear#(
         metaReady  <= True;
     endrule
 
-    // ---- consume exactly totalNeeded tiles; write one line per tile ----
-    rule run (allocated && opened && metaReady && !doneWriting && !reconfiguring);
-        Bool activity = False;
+    Wire#(Vector#(NUM_INPUTS, Bool)) input_used <- mkDWire(replicate(False));
 
-        Vector#(NUM_INPUTS, Bool) output_full = newVector;
-        Vector#(NUM_INPUTS, Maybe#(ChannelMessage)) inner_inputs = replicate(tagged Invalid);
-        for (Integer i = 0; i < valueOf(NUM_INPUTS); i = i + 1) begin
-            if (ins[i].notEmpty) begin
-                inner_inputs[i] = tagged Valid ins[i].first;
-            end
-        end
+    // ---- consume exactly totalNeeded tiles; write one line per tile ----
+    rule compute (allocated && opened && metaReady && !doneWriting && !reconfiguring);
         Vector#(NUM_INPUTS, Bool) dequeues = replicate(False);
 
         // Handle input for selected slot
-        if (inner_inputs[input_idx] matches tagged Valid .inmsg) begin
+        if (ins[input_idx].notEmpty) begin
+            let inmsg = ins[input_idx].first;
             if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
                 let {inner_data, inner_count, st} = inner_tuple;
                 if (inner_data matches tagged Tag_Tile .tile) begin
                     $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
                     dequeues[input_idx] = True;
                     seen <= seen + 1;
-                    activity = True;
+                    activityWire <= True;
 
                     if (seen + 1 == totalNeeded) begin
                         $fclose(fh);
@@ -831,20 +821,19 @@ module mkAW_Linear#(
             end else begin
                 // drop non-matching messages safely
                 dequeues[input_idx] = True;
-                activity = True;
+                activityWire <= True;
             end
         end
 
-        // Pass through other ports (but AW_Linear has no outputs, so this is just for consistency)
-        // AW_Linear only consumes, doesn't pass through
+        input_used <= dequeues;
+    endrule
 
-        // Commit the changes
+    rule passthrough if (allocated && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_INPUTS)); i = i + 1) begin
-            if (dequeues[i] &&& ins[i].notEmpty) begin
+            if (input_used[i] &&& ins[i].notEmpty) begin
                 ins[i].deq;
             end
         end
-        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);

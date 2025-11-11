@@ -15,6 +15,12 @@ module mkInterconnect_3x3_5(InterconnectIfc#(3, 3));
     return ic;
 endmodule
 
+(* synthesize *)
+module mkInterconnect_5x4_5(InterconnectIfc#(5, 4));
+    let ic <- mkInterconnect(5);
+    return ic;
+endmodule
+
 // (* synthesize *)
 // module mkReconfigurableCOMPUTE_DIRECT_synth(ReconfigurableCOMPUTE_DIRECT);
 //     let g <- mkReconfigurableCOMPUTE_DIRECT;
