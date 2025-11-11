@@ -60,7 +60,6 @@ module mkReconfigurableMatmulUnit#(
     
     method ActionValue#(Maybe#(ReconfigurableMatmulUnitState)) set_new_config(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
         reconfiguring.send();  // Prevent pass_none and other rules from firing
-        last_cfg <= cfg;
         // Only BinaryMap is supported internally; cfg is already BinaryMapConfig (aliased type)
         let state <- binarymap.set_new_config_raw(cfg);
         selected_cu <= isValid(cfg) ? BinaryMap_Selected : None_Selected;
