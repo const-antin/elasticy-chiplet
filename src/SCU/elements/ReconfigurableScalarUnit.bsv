@@ -1,5 +1,4 @@
 import Types::*;
-import InputAdapter::*;
 import Vector::*;
 import Parameters::*;
 import GetPut::*;
@@ -10,6 +9,7 @@ import StmtFSM::*;
 import ReconfigurationFIFO::*;
 import ConfigReg::*;
 import Configs::*;
+import SpecialFIFOs::*;
 
 
 typedef 4 ACCUM_NUM_INPUTS;
@@ -46,7 +46,8 @@ module mkALU(ALU);
 endmodule 
 
 interface Accum_IFC;
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    method Action set_state(ReconfigurableComputeUnitState state);
     method Bool active();
 endinterface
 
@@ -57,7 +58,9 @@ module mkAccum#(
     // General IO
     Vector#(ACCUM_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos,  
     Vector#(ACCUM_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedCU) selected_cu
+    Reg#(SelectedCU) selected_cu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (Accum_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
@@ -72,74 +75,105 @@ module mkAccum#(
     
     Wire#(Bool) activityWire <- mkDWire(False);
 
-    let in = input_fifos[input_idx];
-    let out = output_fifos[output_idx];
+    Wire#(Bool) input_used <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
-    rule run if (allocated && !reconfiguring);
-        Bool activity = False;
-        if (in.notEmpty &&& in.first.body matches tagged Tag_Data .current &&& acc matches tagged Invalid) begin 
-            let data = tpl_1(current);
-            let st = tpl_2(current);
-            Tile out_tile = data.Tag_Tile;
+    rule run_accum if (allocated && !reconfiguring);
+        // Only operate on our selected input port
+        if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull
+            &&& input_fifos[input_idx].first.body matches tagged Tag_Inner .inner_tuple
+            &&& isValid(my_id)
+            &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
 
-            if (st >= rank &&& out.notFull) begin 
-                let out_rank = st - rank;
-                acc <= tagged Invalid;
-                out.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out_tile, out_rank), id: in.first.id});
-                in.deq;
-                activity = True;
-            end else begin
-                in.deq;
-                acc <= tagged Valid out_tile;
-                activity = True;
-            end
-        end else if (in.notEmpty &&& in.first.body matches tagged Tag_Data .current &&& acc matches tagged Valid .tile) begin 
-            let data = tpl_1(current);
-            let tile2 = data.Tag_Tile;
-            Tile out_tile = compute_binary(tile, tile2, opc);
-            let st = tpl_2(current);
-
-            if (st >= rank &&& out.notFull) begin 
-                in.deq;
-                let out_rank = st - rank;
-                acc <= tagged Invalid;
-                out.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out_tile, out_rank), id: in.first.id});
-                activity = True;
-            end else begin
-                in.deq;
-                acc <= tagged Valid out_tile;
-                activity = True;
-            end
-        end else if (in.notEmpty &&& out.notFull &&& in.first.body matches tagged Tag_EndToken) begin 
-            in.deq;
-            out.enq(ChannelMessage {body: tagged Tag_EndToken, id: in.first.id});
-            activity = True;
-        end 
-        
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(ACCUM_NUM_OUTPUTS)); i = i + 1) begin
-            if (i != extend(output_idx) &&& i != extend(input_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end
-        end
-        activityWire <= activity;
-    endrule
-
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
-        reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin 
-            rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
-            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Accum .s) begin 
-                acc <= s.acc;
+            // If accumulator is invalid, start new accumulation
+            if (acc matches tagged Invalid) begin
+                let in_tile = tpl_1(inner_tuple).Tag_Tile;
+                acc <= tagged Valid in_tile;
+                compute_output <= tagged Invalid;
             end 
+            // If accumulator is valid, perform reduction and decide if output
+            else if (acc matches tagged Valid .cur_acc) begin
+                let in_tile = tpl_1(inner_tuple).Tag_Tile;
+                let new_acc = compute_binary(cur_acc, in_tile, opc);
+                // If the stage counter >= rank, produce output and clear accumulator
+                if (tpl_3(inner_tuple) >= rank) begin
+                    let out_rank = tpl_3(inner_tuple) - rank;
+                    compute_output <= tagged Valid ChannelMessage {
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile new_acc, tpl_2(inner_tuple) + 1, out_rank),
+                        id: input_fifos[input_idx].first.id
+                    };
+                    acc <= tagged Invalid;
+                end else begin
+                    acc <= tagged Valid new_acc;
+                    compute_output <= tagged Invalid;
+                end
+            end
+            input_used <= True; // mark input for dequeue in passthrough
+            activityWire <= True;
+        end 
+        // Also, if we get an EndToken, forward as output and clear accumulator
+        else if (input_fifos[input_idx].notEmpty 
+                &&& input_fifos[input_idx].first.body matches tagged Tag_EndToken
+                &&& isValid(my_id)) begin
+            compute_output <= tagged Valid ChannelMessage {
+                body: tagged Tag_EndToken,
+                id: input_fifos[input_idx].first.id
+            };
+            acc <= tagged Invalid;
+            input_used <= True;
+            activityWire <= True;
         end
+    endrule 
 
+    rule passthrough if (!reconfiguring && allocated); 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
+            let pred_a = truncate(i) == output_idx &&& isValid(compute_output) &&& output_fifos[i].notFull;
+            let pred_b = truncate(i) == input_idx &&& input_used &&& input_fifos[i].notEmpty;
+            if (pred_a || pred_b) begin 
+                if (pred_a) begin 
+                    output_fifos[i].enq(compute_output.Valid);
+                end
+                if (pred_b) begin 
+                    input_fifos[i].deq;
+                end
+            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    // This is a message for this compute unit - only passthrough if not on input/output ports
+                    if (truncate(i) != input_idx &&& truncate(i) != output_idx) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
+            // you probably want to set the activitywire even when passing through
+        end 
+    endrule
+    
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+        reconfiguring.send();
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin 
+            rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
+        end 
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
         if (allocated) begin 
-            state = tagged Valid tagged Tag_Accum AccumulateState {acc: acc};
+            state = tagged Valid tagged Tag_Accum AccumulateState { acc: acc };
         end
         return state;
+    endmethod 
+
+    method Action set_state(ReconfigurableComputeUnitState state);
+        reconfiguring.send();
+        if (state matches tagged Tag_Accum .s) begin 
+            acc <= s.acc;
+        end 
     endmethod
     
     method Bool active();
@@ -148,7 +182,8 @@ module mkAccum#(
 endmodule
 
 interface UnaryMap_IFC;
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    method Action set_state(ReconfigurableComputeUnitState state);
     method Bool active();
 endinterface
 
@@ -158,7 +193,9 @@ module mkUnaryMap#(
     // General IO
     Vector#(UNARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(UNARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedCU) selected_cu
+    Reg#(SelectedCU) selected_cu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (UnaryMap_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
@@ -168,51 +205,73 @@ module mkUnaryMap#(
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
     
     Wire#(Bool) activityWire <- mkDWire(False);
- 
-    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
-    rule map_attach_inputs if (allocated && !reconfiguring);
-        Bool activity = False;
-        // $display("Running unary map");
-        // $display("Unany: Allocated: %d, Input_fifo not empty: %d, Output_fifo not full: %d", allocated, input_fifo.notEmpty, output_fifo.notFull);
-        if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_Data .current) begin 
-            // $display("Computing in unarymap");
-            let data = tpl_1(current);
-            let tile = data.Tag_Tile;
-            let out = compute_unary(tile, opc);
-            // $display("UnaryMap: Output: ", fshow(out));
-            output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current)), id: input_fifo.first.id});
-            input_fifo.deq;
-            activity = True;
-        end else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken) begin 
-            input_fifo.deq;
-            output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
-            activity = True;
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
+    Wire#(Bool) input_used <- mkDWire(False);
+
+    rule compute if (allocated && !reconfiguring); 
+        if (input_fifos[input_idx].notEmpty 
+        &&& output_fifos[output_idx].notFull
+        &&& input_fifos[input_idx].first.body matches tagged Tag_Inner .inner_tuple
+        &&& isValid(my_id)
+        &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+            compute_output <= tagged Valid ChannelMessage {
+                body: tagged Tag_Inner tuple3(tagged Tag_Tile compute_unary(tpl_1(inner_tuple).Tag_Tile, opc), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1),
+                id: input_fifos[input_idx].first.id
+            };
+            input_used <= True;
+            activityWire <= True;
         end 
-        
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(UNARYMAP_NUM_INPUTS)); i = i + 1) begin
-            if (i != extend(output_idx) &&& i != extend(input_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end
-        end
-        activityWire <= activity;
     endrule 
 
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+    rule passthrough if (!reconfiguring && allocated); 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
+            let pred_a = truncate(i) == output_idx &&& isValid(compute_output) &&& output_fifos[i].notFull;
+            let pred_b = truncate(i) == input_idx &&& input_used &&& input_fifos[i].notEmpty;
+            if (pred_a || pred_b) begin 
+                if (pred_a) begin 
+                    output_fifos[i].enq(compute_output.Valid);
+                end
+                if (pred_b) begin 
+                    input_fifos[i].deq;
+                end
+            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    // This is a message for this compute unit - only passthrough if not on input/output ports
+                    if (truncate(i) != input_idx &&& truncate(i) != output_idx) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
+            // you probably want to set the activitywire even when passing through
+        end 
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_UnaryMap .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_UnaryMap .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
         end
-
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
         if (allocated) begin 
             state = tagged Valid tagged Tag_UnaryMap UnaryMapState {};
         end
         return state;
-
+    endmethod
+    
+    method Action set_state(ReconfigurableComputeUnitState state);
+        reconfiguring.send();
+        // UnaryMap currently has no internal state to restore
+        noAction;
     endmethod
     
     method Bool active();
@@ -228,17 +287,22 @@ module mkUnaryMapBypassTest (Empty);
     function FIFOF#(ChannelMessage) tofifof(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
 
     Reg#(SelectedCU) selected_cu <- mkReg(UnaryMap_Selected);
+    Reg#(Maybe#(GlobalPortID)) dummy_id <- mkReg(tagged Invalid);
     let bypass <- mkUnaryMap(
         cu.compute_unary,
         map(tofifof, input_fifos),
         map(tofifof, output_fifos),
-        selected_cu
+        selected_cu,
+        dummy_id,
+        0
     );
     let bypass2 <- mkBinaryMap(
         cu.compute_binary,
         map(tofifof, input_fifos),
         map(tofifof, output_fifos),
-        selected_cu
+        selected_cu,
+        dummy_id,
+        0
     );
 
     ReconfigurableComputeUnitConfig cfg = tagged Tag_UnaryMap 
@@ -251,7 +315,7 @@ module mkUnaryMapBypassTest (Empty);
     mkAutoFSM (
         par 
         seq 
-            action let x <- bypass.allocate(tuple2(tagged Valid cfg, tagged Invalid)); endaction 
+            action let x <- bypass.set_new_config(tagged Valid cfg); endaction 
             tofifof(input_fifos[0]).enq(unpack(0));
         endseq 
         seq 
@@ -268,8 +332,10 @@ module mkUnaryMapBypassTest (Empty);
 endmodule 
 
 interface BinaryMap_IFC;
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
-    method ActionValue#(Maybe#(BinaryMapState)) allocate_raw(Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) new_config);
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    method Action set_state(ReconfigurableComputeUnitState state);
+    method ActionValue#(Maybe#(BinaryMapState)) set_new_config_raw(Maybe#(BinaryMapConfig) new_config);
+    method Action set_state_raw(Maybe#(BinaryMapState) state);
     method Bool active();
 endinterface
 
@@ -279,7 +345,9 @@ module mkBinaryMap#(
     // General IO
     Vector#(BINARYMAP_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(BINARYMAP_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedCU) selected_cu
+    Reg#(SelectedCU) selected_cu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (BinaryMap_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
@@ -289,50 +357,91 @@ module mkBinaryMap#(
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
     
     Wire#(Bool) activityWire <- mkDWire(False);
+    Wire#(Vector#(2, Bool)) input_used <- mkDWire(replicate(False));
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
-    let input_fifo1 = input_fifos[input_idx[0]];
-    let input_fifo2 = input_fifos[input_idx[1]];
-    let output_fifo = output_fifos[output_idx];
-
-    rule run if (allocated && input_idx[0] != input_idx[1] && !reconfiguring);
-        Bool activity = False;
-        if (input_fifo1.notEmpty &&& input_fifo2.notEmpty &&& output_fifo.notFull &&& input_fifo1.first.body matches tagged Tag_Data .current_1 &&& input_fifo2.first.body matches tagged Tag_Data .current_2) begin 
-            let data1 = tpl_1(current_1);
-            let data2 = tpl_1(current_2);
-            let tile1 = data1.Tag_Tile;
-            let tile2 = data2.Tag_Tile;
-            let out = compute_binary(tile1, tile2, opc);
-            output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, tpl_2(current_1)), id: input_fifo1.first.id});
-            input_fifo1.deq;
-            input_fifo2.deq;
-            activity = True;
-        end else if (input_fifo1.notEmpty &&& input_fifo2.notEmpty &&& output_fifo.notFull &&& input_fifo1.first.body matches tagged Tag_EndToken &&& input_fifo2.first.body matches tagged Tag_EndToken) begin 
-            input_fifo1.deq;
-            input_fifo2.deq;
-            output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo1.first.id});
-            activity = True;
-        end else if (input_fifo1.notEmpty &&& input_fifo2.notEmpty) begin 
-            input_fifo1.deq;
-            input_fifo2.deq;
-            output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo1.first.id});
-            activity = True;
-            $display("Error in Map: Invalid combination of inputs. Left: %s, Right: %s", fshow(input_fifo1.first), fshow(input_fifo2.first));
-            $finish(-1);
-        end
-        
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(BINARYMAP_NUM_INPUTS)); i = i + 1) begin
-            if (i != extend(output_idx) &&& i != extend(input_idx[0]) &&& i != extend(input_idx[1]) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
+    rule compute if (allocated && input_idx[0] != input_idx[1] && !reconfiguring); 
+        if (input_fifos[input_idx[0]].notEmpty 
+        &&& input_fifos[input_idx[1]].notEmpty
+        &&& output_fifos[output_idx].notFull
+        &&& input_fifos[input_idx[0]].first.body matches tagged Tag_Inner .inner_tuple1
+        &&& input_fifos[input_idx[1]].first.body matches tagged Tag_Inner .inner_tuple2
+        &&& isValid(my_id)
+        &&& input_fifos[input_idx[0]].first.id.sid == my_id.Valid.sid
+        &&& input_fifos[input_idx[1]].first.id.sid == my_id.Valid.sid
+        &&& tpl_3(inner_tuple1) == unpack(zeroExtend(stage_position))
+        &&& tpl_3(inner_tuple2) == unpack(zeroExtend(stage_position))) begin
+            let {inner_data1, inner_count1, st1} = inner_tuple1;
+            let {inner_data2, inner_count2, st2} = inner_tuple2;
+            if (inner_data1 matches tagged Tag_Tile .tile1 &&& inner_data2 matches tagged Tag_Tile .tile2) begin
+                let out = compute_binary(tile1, tile2, opc);
+                compute_output <= tagged Valid ChannelMessage {
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile out, inner_count1, unpack(zeroExtend(stage_position)) + 1),
+                    id: input_fifos[input_idx[0]].first.id
+                };
+                $display("Running compute case 1. Input a: ", fshow(input_fifos[input_idx[0]].first));
+                $display("Running compute case 1. Input b: ", fshow(input_fifos[input_idx[1]].first));
+                input_used <= cons(True, cons(True, nil));
+                activityWire <= True;
             end
-        end     
-        activityWire <= activity;
+        end else if (input_fifos[input_idx[0]].notEmpty 
+        &&& input_fifos[input_idx[1]].notEmpty
+        &&& output_fifos[output_idx].notFull
+        &&& input_fifos[input_idx[0]].first.body matches tagged Tag_EndToken
+        &&& input_fifos[input_idx[1]].first.body matches tagged Tag_EndToken) begin
+            compute_output <= tagged Valid ChannelMessage {
+                body: tagged Tag_EndToken,
+                id: input_fifos[input_idx[0]].first.id
+            };
+            $display("Running compute case 2");
+            input_used <= cons(True, cons(True, nil));
+            activityWire <= True;
+        end
+    endrule 
+
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            Bool cond3_val = False;
+            if (truncate(i) == output_idx &&& isValid(compute_output)) cond1_val = True;
+            if (truncate(i) == input_idx[0] &&& input_used[0]) cond2_val = True;
+            if (truncate(i) == input_idx[1] &&& input_used[1]) cond3_val = True;
+            let combined_cond = cond1_val || cond2_val || cond3_val;
+            // $display("Loop i=", i, ": cond1=", fshow(cond1_val), " cond2=", fshow(cond2_val), " cond3=", fshow(cond3_val), " combined=", fshow(combined_cond));
+            if (combined_cond) begin 
+                // $display("Hit inner case for i: ", i);
+                if (truncate(i) == output_idx &&& compute_output matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    // $display("There is a compute output here");
+                    output_fifos[i].enq(outmsg);
+                end
+                if (cond2_val || cond3_val) begin
+                    // $display("Dequeueing a compute input here (input_idx[%d])", i);
+                    input_fifos[i].deq;
+                end 
+            end else 
+            if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    if (truncate(i) != input_idx[0] &&& truncate(i) != input_idx[1] &&& truncate(i) != output_idx) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
+        end
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_BinaryMap .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_BinaryMap .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
         end
 
@@ -342,20 +451,26 @@ module mkBinaryMap#(
         end
         return state;
     endmethod 
-
-    method ActionValue#(Maybe#(BinaryMapState)) allocate_raw(Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) new_config);
+    
+    method Action set_state(ReconfigurableComputeUnitState state);
         reconfiguring.send();
-        if (tpl_1(new_config) matches tagged Valid .x) begin 
-            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
-        end
-        
-        Maybe#(BinaryMapState) state = tagged Invalid;
-        if (allocated) begin 
-            state = tagged Valid BinaryMapState {};
-        end
-        return state;
+        // BinaryMap currently has no internal state to restore
+        noAction;
     endmethod
     
+    method ActionValue#(Maybe#(BinaryMapState)) set_new_config_raw(Maybe#(BinaryMapConfig) new_config);
+        reconfiguring.send();
+        if (new_config matches tagged Valid .x) begin 
+            input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
+        end
+        return tagged Invalid;
+    endmethod 
+    
+    method Action set_state_raw(Maybe#(BinaryMapState) state);
+        reconfiguring.send();
+    endmethod
+
+
     method Bool active();
         return activityWire;
     endmethod
@@ -372,7 +487,8 @@ module mkScan#(Vector#(2, Wire#(ChannelMessage)) inputs_to_alu, Wire#(Opcode) op
 endmodule 
 
 interface AccumBigTile_IFC;
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    method Action set_state(ReconfigurableComputeUnitState state);
     method Bool active();
 endinterface
 
@@ -383,7 +499,9 @@ module mkAccumBigTile#(
     // General IO
     Vector#(ACCUM_BIG_TILE_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(ACCUM_BIG_TILE_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedCU) selected_cu
+    Reg#(SelectedCU) selected_cu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (AccumBigTile_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
@@ -393,59 +511,53 @@ module mkAccumBigTile#(
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) output_idx <- mkReg(replicate(0));
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
 
-    let input_fifo = input_fifos[input_idx[0]];
-    let partial_input_fifo = input_fifos[input_idx[1]];
-    let partial_output_fifo = output_fifos[output_idx[0]];
-    let output_fifo = output_fifos[output_idx[1]];
-
     Reg#(AccumBigTileState) state <- mkReg(AccumBigTile_Fill);
     
     Wire#(Bool) activityWire <- mkDWire(False);
+    Wire#(Vector#(2, Bool)) input_used <- mkDWire(replicate(False));
+    Wire#(Vector#(2, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
-    rule run if (allocated &&& input_idx[0] != input_idx[1] &&& output_idx[0] != output_idx[1] && !reconfiguring);
-        Bool activity = False;
-        // Foward end
-        if (input_fifo.notEmpty &&& partial_output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken) begin 
-            input_fifo.deq;
-            partial_output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
-            activity = True;
+    rule compute if (allocated &&& input_idx[0] != input_idx[1] &&& output_idx[0] != output_idx[1] && !reconfiguring);
+        // Forward end
+        if (input_fifos[input_idx[0]].notEmpty &&& output_fifos[output_idx[0]].notFull &&& input_fifos[input_idx[0]].first.body matches tagged Tag_EndToken) begin 
+            compute_outputs[0] <= tagged Valid ChannelMessage {body: tagged Tag_EndToken, id: input_fifos[input_idx[0]].first.id};
+            input_used[0] <= True;
+            activityWire <= True;
         end // Forward end (2)
-        else if (partial_input_fifo.notEmpty &&& output_fifo.notFull &&& partial_input_fifo.first.body matches tagged Tag_EndToken) begin 
-            partial_input_fifo.deq;
-            output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: partial_input_fifo.first.id});
-            activity = True;
+        else if (input_fifos[input_idx[1]].notEmpty &&& output_fifos[output_idx[1]].notFull &&& input_fifos[input_idx[1]].first.body matches tagged Tag_EndToken) begin 
+            compute_outputs[1] <= tagged Valid ChannelMessage {body: tagged Tag_EndToken, id: input_fifos[input_idx[1]].first.id};
+            input_used[1] <= True;
+            activityWire <= True;
         end // fill
-        else if (input_fifo.notEmpty &&& partial_output_fifo.notFull &&& state == AccumBigTile_Fill) begin 
-            let cur = input_fifo.first;
-            input_fifo.deq;
+        else if (input_fifos[input_idx[0]].notEmpty &&& output_fifos[output_idx[0]].notFull &&& state == AccumBigTile_Fill) begin 
+            let cur = input_fifos[input_idx[0]].first;
             let st = tpl_2(cur.body.Tag_Data);
-            partial_output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile tpl_1(cur.body.Tag_Data).Tag_Tile, st), id: cur.id});
+            compute_outputs[0] <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile tpl_1(cur.body.Tag_Data).Tag_Tile, st), id: cur.id};
+            input_used[0] <= True;
             if (st >= rank) begin
                 state <= AccumBigTile_Drain;
             end else if (st == 2) begin 
                 state <= AccumBigTile_Accum;
             end
-            activity = True;
+            activityWire <= True;
         end // accumulate 
-        else if (input_fifo.notEmpty &&& partial_input_fifo.notEmpty &&& partial_output_fifo.notFull &&& state == AccumBigTile_Accum) begin 
-            let cur = input_fifo.first;
-            let acc = partial_input_fifo.first;
+        else if (input_fifos[input_idx[0]].notEmpty &&& input_fifos[input_idx[1]].notEmpty &&& output_fifos[output_idx[0]].notFull &&& state == AccumBigTile_Accum) begin 
+            let cur = input_fifos[input_idx[0]].first;
+            let acc = input_fifos[input_idx[1]].first;
             let out = compute_binary(tpl_1(cur.body.Tag_Data).Tag_Tile, tpl_1(acc.body.Tag_Data).Tag_Tile, opc);
-
-            input_fifo.deq;
-            partial_input_fifo.deq;
 
             let st = tpl_2(cur.body.Tag_Data);
             if (st >= rank) begin
                 state <= AccumBigTile_Drain;
             end
 
-            partial_output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, st), id: cur.id});
-            activity = True;
+            compute_outputs[0] <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, st), id: cur.id};
+            input_used[0] <= True;
+            input_used[1] <= True;
+            activityWire <= True;
         end // drain
-        else if (partial_input_fifo.notEmpty &&& output_fifo.notFull &&& state == AccumBigTile_Drain) begin 
-            let cur_in = partial_input_fifo.first.body;
-            partial_input_fifo.deq;
+        else if (input_fifos[input_idx[1]].notEmpty &&& output_fifos[output_idx[1]].notFull &&& state == AccumBigTile_Drain) begin 
+            let cur_in = input_fifos[input_idx[1]].first.body;
 
             let data = cur_in.Tag_Data;
             let st = tpl_2(data);
@@ -461,35 +573,69 @@ module mkAccumBigTile#(
                 state <= AccumBigTile_Fill;
             end
 
-            output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile tpl_1(data).Tag_Tile, out_st), id: partial_input_fifo.first.id});
-            activity = True;
+            compute_outputs[1] <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile tpl_1(data).Tag_Tile, out_st), id: input_fifos[input_idx[1]].first.id};
+            input_used[1] <= True;
+            activityWire <= True;
         end
+    endrule
 
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(ACCUM_BIG_TILE_NUM_INPUTS)); i = i + 1) begin
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            Bool cond3_val = False;
+            Bool cond4_val = False;
+            if (truncate(i) == output_idx[0] &&& isValid(compute_outputs[0])) cond1_val = True;
+            if (truncate(i) == output_idx[1] &&& isValid(compute_outputs[1])) cond2_val = True;
+            if (truncate(i) == input_idx[0] &&& input_used[0]) cond3_val = True;
+            if (truncate(i) == input_idx[1] &&& input_used[1]) cond4_val = True;
+            let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val;
+            if (combined_cond) begin 
+                if (truncate(i) == output_idx[0] &&& compute_outputs[0] matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
+                end
+                if (truncate(i) == output_idx[1] &&& compute_outputs[1] matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
+                end
+                if (cond3_val || cond4_val) begin
+                    input_fifos[i].deq;
+                end
+            end else 
             if (i != extend(output_idx[0]) &&& i != extend(output_idx[1]) &&& i != extend(input_idx[0]) &&& i != extend(input_idx[1]) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end
-        end
-        activityWire <= activity;
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: input_fifos[i].first.id
+                    };
+                    output_fifos[i].enq(outmsg);
+                    input_fifos[i].deq;
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
+        end 
     endrule
     
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) allocate(ReconfigurableComputeUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .x) begin 
             rank <= x.rank; input_idx <= cons(x.input_idx, cons(x.partial_input_idx, nil)); output_idx <= cons(x.partial_output_idx, cons(x.output_idx, nil)); opc <= x.opc;
-            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .s) begin 
-                state <= s;
-            end 
         end
 
-        Maybe#(ReconfigurableComputeUnitState) state_ = tagged Invalid;
+        Maybe#(ReconfigurableComputeUnitState) st = tagged Invalid;
         if (allocated) begin 
-            state_ = tagged Valid tagged Tag_AccumBigTile state;
+            st = tagged Valid tagged Tag_AccumBigTile state;
         end
-        return state_;
-
+        return st;
+    endmethod
+    
+    method Action set_state(ReconfigurableComputeUnitState st);
+        reconfiguring.send();
+        if (st matches tagged Tag_AccumBigTile .s) begin 
+            state <= s;
+        end 
     endmethod
     
     method Bool active();
@@ -499,12 +645,13 @@ endmodule
 
 // Definition of encompassing unit 
 interface ReconfigurableComputeUnit_IFC;
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) configure(ReconfigurableComputeUnitSnapshot new_config);
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    method Action set_state(Maybe#(ReconfigurableComputeUnitState) state);
     method Bool active();
 endinterface 
 
-function SelectedCU get_selected_cu(ReconfigurableComputeUnitSnapshot snapshot);
-    if (tpl_1(snapshot) matches tagged Valid .v) begin 
+function SelectedCU get_selected_cu(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    if (new_config matches tagged Valid .v) begin 
         case (v) matches
             tagged Tag_Accum .x: return Accum_Selected;
             tagged Tag_UnaryMap .x: return UnaryMap_Selected;
@@ -519,6 +666,7 @@ endfunction
 module mkReconfigurableComputeUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs, 
+    Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) id
 ) (ReconfigurableComputeUnit_IFC);
 
@@ -528,10 +676,12 @@ module mkReconfigurableComputeUnit#(
 
     // TODO: Actually insert ALU logic
 
-    let accum <- mkAccum(alu.compute_binary, inputs, outputs, selected_cu);
-    let unarymap <- mkUnaryMap(alu.compute_unary, inputs, outputs, selected_cu);
-    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs, selected_cu);
-    let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs, selected_cu);
+    // Internal core IO, adapted from external IO
+    let accum <- mkAccum(alu.compute_binary, inputs, outputs, selected_cu, my_id, id);
+    let unarymap <- mkUnaryMap(alu.compute_unary, inputs, outputs, selected_cu, my_id, id);
+    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs, selected_cu, my_id, id);
+    // let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs, selected_cu, my_id, id);
+
 
     rule pass_none if (selected_cu == None_Selected && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
@@ -542,31 +692,38 @@ module mkReconfigurableComputeUnit#(
         end     
     endrule 
     
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) configure(ReconfigurableComputeUnitSnapshot new_config);
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();  // Prevent pass_none and other rules from firing
-        Vector#(4, Maybe#(ReconfigurableComputeUnitState)) c_old;
-        c_old[0] <- accum.allocate(new_config);
-        c_old[1] <- unarymap.allocate(new_config);
-        c_old[2] <- binarymap.allocate(new_config);
-        c_old[3] <- accumbigtile.allocate(new_config);
+        Vector#(3, Maybe#(ReconfigurableComputeUnitState)) c_old; // todo: change back to 4
+        c_old[0] <- accum.set_new_config(new_config);
+        c_old[1] <- unarymap.set_new_config(new_config);
+        c_old[2] <- binarymap.set_new_config(new_config);
+        // c_old[3] <- accumbigtile.set_new_config(new_config);
 
         selected_cu <= get_selected_cu(new_config);
-        if (tpl_1(new_config) matches tagged Valid .v) begin 
-            $display("Put Compute Unit into configuration ", fshow(v));
-        end 
 
         Maybe#(ReconfigurableComputeUnitState) c_to_store = tagged Invalid;
-        for (UInt#(32) i = 0; i < 4; i = i + 1) begin 
+        for (UInt#(32) i = 0; i < 3; i = i + 1) begin 
             if (c_old[i] matches tagged Valid .c) begin 
                 c_to_store = c_old[i];
             end 
         end
 
         return c_to_store;
-    endmethod
+    endmethod 
+    
+    method Action set_state(Maybe#(ReconfigurableComputeUnitState) state);
+        reconfiguring.send();
+        if (state matches tagged Valid .v) begin
+            accum.set_state(v);
+            unarymap.set_state(v);
+            binarymap.set_state(v);
+            // accumbigtile.set_state(v);
+        end
+    endmethod 
     
     method Bool active();
-        return accum.active() || unarymap.active() || binarymap.active() || accumbigtile.active();
+        return accum.active() || unarymap.active() || binarymap.active() ; //|| accumbigtile.active();
     endmethod
 endmodule 
 // 
@@ -645,11 +802,11 @@ endmodule
 //                 action 
 //                     interconnect[0].enq(ChannelMessage{
 //                         body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
-//                         id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_CU }, pid:0}
+//                         id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid:0}
 //                     });
 //                     interconnect[1].enq(ChannelMessage{
 //                         body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0),
-//                         id: GlobalPortID{sid: InstructionIdx { id: 1, compute_type: ComputeType_CU }, pid:1}
+//                         id: GlobalPortID{sid: StreamID { id: 1, compute_type: ComputeType_CU }, pid:1}
 //                     });
 //                     $display("Sent input ");
 //                 endaction 
@@ -664,7 +821,7 @@ endmodule
 //                 action 
 //                     interconnect[0].enq(ChannelMessage{
 //                         body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0),
-//                         id: GlobalPortID{sid: InstructionIdx { id: 1, compute_type: ComputeType_CU }, pid:0}
+//                         id: GlobalPortID{sid: StreamID { id: 1, compute_type: ComputeType_CU }, pid:0}
 //                     });
 //                     $display("Sent input (2)");
 //                 endaction
@@ -705,8 +862,8 @@ endmodule
 //             ));
 //             endaction 
 //             action 
-//                 input_fifos[0].enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 10), id: GlobalPortID {sid: InstructionIdx { id: 0, compute_type: ComputeType_CU }, pid: 0}});
-//                 input_fifos[1].enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0), id: GlobalPortID {sid: InstructionIdx { id: 0, compute_type: ComputeType_CU }, pid: 1}});
+//                 input_fifos[0].enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 10), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0}});
+//                 input_fifos[1].enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 1}});
 //             endaction
 //             endseq 
 //             action 

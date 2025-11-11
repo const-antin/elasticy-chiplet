@@ -4,6 +4,7 @@ import GetPut::*;
 import StmtFSM::*;
 import FIFOF::*;
 import FShow::*;
+import Parameters::*;
 
 interface OutputUnit_IFC;
     method ActionValue#(Tuple2#(MessageCtr, Bool)) configure(StreamID old_id, MessageCtr new_ctr, Maybe#(GlobalPortID) new_id);

@@ -1,5 +1,13 @@
 package Parameters;
 
+typedef UInt#(8) StopToken;
+typedef Int#(16) Scalar;
+
+typedef 4 TILE_SIZE;
+typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
+typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
+typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Selector;
+
 typedef 128 NUM_PCU_INSTRUCTIONS;
 typedef 128 NUM_PMU_INSTRUCTIONS;
 
@@ -54,5 +62,59 @@ typedef 1 PRINT_DEBUG_OPERATION; // 0: no printing, 1: print debug operation
 typedef 1 PRINT_ENQUEUE; // 0: dont print every enqueue, 1: print every enqueue of each operation
 
 typedef 1 USE_RAMULATOR;
+
+// PORTID 
+typedef UInt#(
+    TLog#(
+        TMax#(
+            TMax#(
+                TMax#(NUM_INPUTS_PER_PCU, NUM_OUTPUTS_PER_PCU), 
+                TMax#(NUM_INPUTS_PER_PMU, NUM_OUTPUTS_PER_PMU)
+            ),
+            TMax#(
+                NUM_SYSTEM_OUTPUTS, 
+                NUM_SYSTEM_INPUTS)
+        )
+    )
+) PortID;
+
+typedef enum {
+    ComputeType_IO, 
+    ComputeType_PMU, 
+    ComputeType_MMU, 
+    ComputeType_CU,
+    ComputeType_MU
+} ComputeType deriving (Bits, Eq, FShow);
+
+// StreamID 
+typedef struct {
+    UInt#(16) id;
+    ComputeType compute_type;
+} StreamID deriving (Bits, FShow, Eq);
+
+
+typedef struct {
+    StreamID instruction_idx;
+    PortID port_idx;
+} Instruction_Ptr deriving (Bits, FShow, Eq);
+
+typedef struct {
+    StreamID sid;
+    PortID pid;
+} GlobalPortID deriving (Bits, Eq, FShow);
+
+typedef UInt#(TLog#(TMax#(NUM_PMUS_X, NUM_PMUS_Y))) CoordType;
+
+typedef struct {
+    CoordType x;
+    CoordType y;
+} Coords deriving(Bits, Eq, FShow);
+
+// IO
+typedef struct {
+    UInt#(TLog#(SETS)) set;
+    FRAME_INDEX frame;
+    Coords coords;
+} StorageAddr deriving(Bits, Eq, FShow);
 
 endpackage

@@ -9,7 +9,7 @@ interface RecvCommitToFIFOF#(type t);
 endinterface 
 
 module mkRecvCommitToFIFOF (RecvCommitToFIFOF#(t)) provisos (Bits#(t, a__));
-    Wire#(Maybe#(t)) data <- mkDWire(tagged Invalid);
+    Wire#(Maybe#(t)) data <- mkUnsafeDWire(tagged Invalid);
     Wire#(Bool) accepted <- mkDWire(False);
 
     interface RecvCommit recv;
@@ -27,8 +27,8 @@ module mkRecvCommitToFIFOF (RecvCommitToFIFOF#(t)) provisos (Bits#(t, a__));
             accepted <= True;
         endmethod
 
-        method t first() if (data matches tagged Valid .v);
-            return v;
+        method t first() if (isValid(data));
+            return data.Valid;
         endmethod
 
         method Bool notEmpty();

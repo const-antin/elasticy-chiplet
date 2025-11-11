@@ -9,7 +9,7 @@ import StmtFSM::*;
 
 interface PCU_IFC;
     method Action put_instruction(PCUAndTargetConfig instruction);
-    method ActionValue#(InstructionIdx) get_instruction_request();
+    method ActionValue#(StreamID) get_instruction_request();
     method ActionValue#(ChannelMessage) get(Integer port);
     method Action put(Integer port, ChannelMessage msg);
     method Action done(); // get next done ack
@@ -17,9 +17,9 @@ endinterface
 
 typedef union tagged {
     void Tag_Idle;
-    InstructionIdx Tag_Requesting_Config;
-    InstructionIdx Tag_Waiting_For_Config;
-    Tuple2#(InstructionIdx, PCUAndTargetConfig) Tag_Computing;
+    StreamID Tag_Requesting_Config;
+    StreamID Tag_Waiting_For_Config;
+    Tuple2#(StreamID, PCUAndTargetConfig) Tag_Computing;
 } PCUState deriving (Bits, Eq, FShow);
 
 module mkPCU(PCU_IFC);
@@ -40,7 +40,7 @@ module mkPCU(PCU_IFC);
     Reg#(Vector#(NUM_INPUTS_PER_PCU, Bool)) done_inputs <- mkReg(replicate(False));
     Reg#(Vector#(NUM_OUTPUTS_PER_PCU, Bool)) done_outputs <- mkReg(replicate(False));
 
-    FIFO#(InstructionIdx) instruction_request <- mkFIFO;
+    FIFO#(StreamID) instruction_request <- mkFIFO;
     FIFO#(PCUAndTargetConfig) instruction_response <- mkFIFO;
 
     // Configure the PCU to the next instruction
@@ -204,7 +204,7 @@ module mkPCU(PCU_IFC);
     //     // $finish(-1);
     // endrule
 
-    method ActionValue#(InstructionIdx) get_instruction_request();
+    method ActionValue#(StreamID) get_instruction_request();
         instruction_request.deq;
         return instruction_request.first;
     endmethod

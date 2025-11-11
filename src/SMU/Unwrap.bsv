@@ -1,6 +1,7 @@
 package Unwrap;
 
 import Types::*;
+import Parameters::*;
 
 // Unwrap Data union types
 function Tile unwrapTile(Data d);

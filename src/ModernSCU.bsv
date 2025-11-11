@@ -8,6 +8,9 @@ import CommitToFIFO::*;
 import CommitIfc::*;
 import Reconfigurable_COMPUTE_DIRECT::*;
 import ActivityTypes::*;
+import Parameters::*;
+import Configs::*;
+import Reconfigurable_Any::*;
 
 interface PipelineCU;
     method Bool active();
@@ -17,12 +20,13 @@ module mkPipelineCU# (
     FIFOF#(ChannelMessage) input_fifo,
     FIFOF#(ChannelMessage) output_fifo,
     Reg#(Maybe#(GlobalPortID)) my_id,
+    PulseWire reconfiguring,
     Integer position
 ) (PipelineCU); 
 
     Wire#(Bool) is_active <- mkDWire(False);
 
-    rule compute_or_passthrough if (input_fifo.notEmpty);
+    rule compute_or_passthrough if (input_fifo.notEmpty &&! reconfiguring);
         is_active <= True;
 
         if (isValid(my_id) &&& my_id.Valid == input_fifo.first.id &&& 
@@ -58,6 +62,8 @@ interface ModernSCU;
     method ActionValue#(Bool) reconfigure_me(ReconfigurableCOMPUTE_DIRECT_Config new_config);
     method ActionValue#(GlobalPortID) get_configuration();
     method NodeState get_activity();
+
+    method StreamID unblock_token_out();
 endinterface
 
 (* synthesize *)
@@ -68,24 +74,21 @@ module mkModernSCU(ModernSCU);
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
     Reg#(Maybe#(GlobalPortID)) target <- mkRegU;
 
-    FIFOF#(GlobalPortID) pre_buffer <- mkPipelineFIFOF;
     FIFOF#(ChannelMessage) inner_fifo <- mkPipelineFIFOF;
     FIFOF#(ChannelMessage) inner_fifo_2 <- mkPipelineFIFOF;
     FIFOF#(ChannelMessage) output_fifo <- mkPipelineFIFOF;
+    FIFOF#(StreamID) unblock_token_out_fifo <- mkPipelineFIFOF;
 
     PulseWire send_pulse <- mkPulseWire;
-    let pipeline_cu <- mkPipelineCU(inner_fifo, inner_fifo_2, id, 0);
-    let pipeline_cu_2 <- mkPipelineCU(inner_fifo_2, output_fifo, id, 1);
+    let pipeline_cu <- mkPipelineCU(inner_fifo, inner_fifo_2, id, send_pulse, 0);
+    let pipeline_cu_2 <- mkPipelineCU(inner_fifo_2, output_fifo, id, send_pulse, 1);
 
     FIFOF#(GlobalPortID) configuration_send <- mkPipelineFIFOF;
 
     rule forward if (!send_pulse);
-        if (pre_buffer.notEmpty) begin 
-            // inner_fifo.enq(ChannelMessage {body: tagged Tag_Divider, id: pre_buffer.first});
-            pre_buffer.deq;
-        end else if (recv.fifof.notEmpty) begin 
+        if (recv.fifof.notEmpty) begin 
 
-            if (recv.fifof.first.body matches tagged Tag_Config) begin 
+            if (recv.fifof.first.body matches tagged Tag_State .state) begin 
                 // display
                 $display("Got config back: ");
                 recv.fifof.deq;
@@ -93,6 +96,9 @@ module mkModernSCU(ModernSCU);
                 $display("Got divider back: ");
                 recv.fifof.deq;
                 configuration_send.enq(id.Valid);
+            end else if (recv.fifof.first.body matches tagged Tag_Unblock .sid) begin 
+                unblock_token_out_fifo.enq(sid);
+                recv.fifof.deq;
             end else begin 
                 let msg = recv.fifof.first;
                 recv.fifof.deq;
@@ -142,16 +148,16 @@ module mkModernSCU(ModernSCU);
         id <= tagged Valid GlobalPortID {sid: new_config.id, pid: 0};
         if (isValid(id)) begin 
             $display("Enqueueing into pre-buffer: ", fshow(id.Valid));
-            pre_buffer.enq(id.Valid);
-            send.fifof.enq(tuple2(ChannelMessage {body: tagged Tag_Config, id: id.Valid}, True));
+            send.fifof.enq(tuple2(ChannelMessage {body: tagged Tag_State unpack(0), id: id.Valid}, True));
         end
+        send_pulse.send();
         return False;
     endmethod
 
     interface SendCommit snd = send.send;
     interface RecvCommit rcv = recv.recv;
 
-    method ActionValue#(GlobalPortID) get_configuration() if (!pre_buffer.notEmpty &&& !inner_fifo.notEmpty);
+    method ActionValue#(GlobalPortID) get_configuration() if (!inner_fifo.notEmpty);
         $display("Getting configuration");
         configuration_send.deq;
         return configuration_send.first;

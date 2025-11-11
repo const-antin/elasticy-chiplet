@@ -1,4 +1,3 @@
-import Types::*;
 import Parameters::*;
 import Vector::*;
 
@@ -13,18 +12,18 @@ typedef struct {
     StopToken rank;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-} AccumRetileConfig deriving (Bits, FShow);
+} AccumRetileConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
-} BroadcastConfig deriving (Bits, FShow);
+} BroadcastConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
     StopToken rank;
-} FlattenConfig deriving (Bits, FShow);
+} FlattenConfig deriving (Bits, FShow, Eq);
 
 typedef 128 MAX_PARTITION;
 typedef struct {
@@ -32,13 +31,13 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) sel_idx;
     Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
     UInt#(TLog#(MAX_PARTITION)) min_sel_idx;
-} PartitionConfig deriving (Bits, FShow);
+} PartitionConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
     StopToken rank;
-} PromoteConfig deriving (Bits, FShow);
+} PromoteConfig deriving (Bits, FShow, Eq);
 
 typedef 4 MAX_FANIN;
 typedef 4 REASSEMBLE_MAX_NUM_INPUTS;
@@ -51,13 +50,13 @@ typedef struct {
     UInt#(8) idx_lo;
     UInt#(8) idx_hi;
     Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION))) partition_indices;
-} ReassembleConfig deriving (Bits, FShow);
+} ReassembleConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
     UInt#(8) num_repeats;
-} RepeatStaticConfig deriving (Bits, FShow);
+} RepeatStaticConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(8) chunk_size;
@@ -66,23 +65,23 @@ typedef struct {
     Maybe#(Scalar) pad_value;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-} TiledReshapeConfig deriving (Bits, FShow);
+} TiledReshapeConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     Bool filter_mask;
     Bool split_row;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-} TiledRetileStreamifyConfig deriving (Bits, FShow);
+} TiledRetileStreamifyConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) output_idx;
     UInt#(16) max;
-} CounterConfig deriving (Bits, FShow);
+} CounterConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
-} PrinterConfig deriving (Bits, FShow);
+} PrinterConfig deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     AccumRetileConfig Tag_AccumRetile;
@@ -97,42 +96,42 @@ typedef union tagged {
     CounterConfig Tag_Counter;
 
     PrinterConfig Tag_Printer;
-} ReconfigurableMetaUnitConfig deriving (Bits, FShow);
+} ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
 // Definition of Meta-Node State 
 typedef struct {
     Tile acc;
     UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1)) col_ptr;
-} AccumRetileState deriving (Bits, FShow);
+} AccumRetileState deriving (Bits, FShow, Eq);
 
-typedef struct {} BroadcastState deriving (Bits, FShow);
+typedef struct {} BroadcastState deriving (Bits, FShow, Eq);
 
-typedef struct {} FlattenState deriving (Bits, FShow);
+typedef struct {} FlattenState deriving (Bits, FShow, Eq);
 
-typedef struct {} PartitionState deriving (Bits, FShow);
+typedef struct {} PartitionState deriving (Bits, FShow, Eq);
 
-typedef struct {} PromoteState deriving (Bits, FShow);
+typedef struct {} PromoteState deriving (Bits, FShow, Eq);
 
-typedef struct {} ReassembleState deriving (Bits, FShow);
+typedef struct {} ReassembleState deriving (Bits, FShow, Eq);
 
-typedef struct {} PrinterState deriving (Bits, FShow);
+typedef struct {} PrinterState deriving (Bits, FShow, Eq);
 
-typedef struct {UInt#(16) cur;} CounterState deriving (Bits, FShow);
+typedef struct {UInt#(16) cur;} CounterState deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(8) count;
-} RepeatStaticState deriving (Bits, FShow);
+} RepeatStaticState deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(8) col_this_rank;
     UInt#(8) count_this_rank;
     UInt#(8) row_this_rank;
     Bool started_padding;
-} TiledReshapeState deriving (Bits, FShow);
+} TiledReshapeState deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(TAdd#(TLog#(TILE_SIZE), 1)) col_idx;
-} TiledRetileStreamifyState deriving (Bits, FShow);
+} TiledRetileStreamifyState deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     AccumRetileState Tag_AccumRetile;
@@ -147,7 +146,7 @@ typedef union tagged {
     CounterState Tag_Counter;
 
     PrinterState Tag_Printer;
-} ReconfigurableMetaUnitState deriving (Bits, FShow);
+} ReconfigurableMetaUnitState deriving (Bits, FShow, Eq);
 
 // All data required to preempt/resume a meta-node
 typedef Tuple2#(Maybe#(ReconfigurableMetaUnitConfig), Maybe#(ReconfigurableMetaUnitState)) ReconfigurableMetaUnitSnapshot;
@@ -174,19 +173,19 @@ typedef enum {
     MATMUL_T_BF16,
     SCALE_ADD_BF16,
     SILU_BF16
-} Opcode deriving (Bits, Eq, FShow);
+} Opcode deriving (Bits, FShow, Eq);
 
 typedef struct {
     Opcode opc;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-} UnaryMapConfig deriving (Bits, Eq, FShow);
+} UnaryMapConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     Opcode opc;
     Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-} BinaryMapConfig deriving (Bits, Eq, FShow);
+} BinaryMapConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     Opcode opc;
@@ -195,7 +194,7 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) partial_input_idx;
     UInt#(TLog#(NUM_PORTS)) partial_output_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-} AccumulateBigTileConfig deriving (Bits, Eq, FShow);
+} AccumulateBigTileConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     Opcode opc;
@@ -203,37 +202,37 @@ typedef struct {
     Scalar init;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-} AccumulateConfig deriving (Bits, Eq, FShow);
+} AccumulateConfig deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     AccumulateBigTileConfig Tag_AccumBigTile;
     AccumulateConfig Tag_Accum;
     UnaryMapConfig Tag_UnaryMap;
     BinaryMapConfig Tag_BinaryMap;
-} ReconfigurableComputeUnitConfig deriving (Bits, Eq, FShow);
+} ReconfigurableComputeUnitConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
-} BinaryMapState deriving (Bits, Eq, FShow);
+} BinaryMapState deriving (Bits, FShow, Eq);
 
 typedef struct {
-} UnaryMapState deriving (Bits, Eq, FShow);
+} UnaryMapState deriving (Bits, FShow, Eq);
 
 typedef enum {
     AccumBigTile_Fill,
     AccumBigTile_Accum,
     AccumBigTile_Drain
-} AccumBigTileState deriving (Bits, Eq, FShow);
+} AccumBigTileState deriving (Bits, FShow, Eq);
 
 typedef struct {
     Maybe#(Tile) acc;
-} AccumulateState deriving (Bits, Eq, FShow);
+} AccumulateState deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     AccumBigTileState Tag_AccumBigTile;
     AccumulateState Tag_Accum;
     UnaryMapState Tag_UnaryMap;
     BinaryMapState Tag_BinaryMap;
-} ReconfigurableComputeUnitState deriving (Bits, Eq, FShow);
+} ReconfigurableComputeUnitState deriving (Bits, FShow, Eq);
 
 // All data required to preempt/resume a compute-node
 typedef Tuple2#(Maybe#(ReconfigurableComputeUnitConfig), Maybe#(ReconfigurableComputeUnitState)) ReconfigurableComputeUnitSnapshot;
@@ -244,31 +243,31 @@ typedef Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) ReconfigurableM
 
 typedef union tagged {
     BufferizeConfig Tag_Bufferize;
-} ReconfigurableMemoryUnitConfig deriving (Bits, FShow);
+} ReconfigurableMemoryUnitConfig deriving (Bits, FShow, Eq);
 
-typedef struct { } ReconfigurableMemoryUnitState deriving (Bits, FShow);
+typedef struct { } ReconfigurableMemoryUnitState deriving (Bits, FShow, Eq);
 
 typedef Tuple2#(Maybe#(ReconfigurableMemoryUnitConfig), Maybe#(ReconfigurableMemoryUnitState))
     ReconfigurableMemoryUnitSnapshot;
 
 // Per-mode cfgs
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_LinearCfg deriving (Bits, FShow);
-typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_DynCfg deriving (Bits, FShow);
+typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_LinearCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
-typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow);
-typedef struct { PortID input_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id;} AW_LinearCfg deriving (Bits, FShow);
-typedef struct { PortID input_data_idx; PortID input_addr_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AW_RandCfg deriving (Bits, FShow);
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } SelectGenCfg deriving (Bits, FShow);
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } MetaDataGenCfg deriving (Bits, FShow);
+typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID input_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id;} AW_LinearCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID input_data_idx; PortID input_addr_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AW_RandCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } SelectGenCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } MetaDataGenCfg deriving (Bits, FShow, Eq);
 
 // Per-mode States
-typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_LinearState deriving (Bits, FShow);
-typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_DynState deriving (Bits, FShow);
-typedef struct { UInt#(32) r; UInt#(32) c; } AR_RandState deriving (Bits, FShow);
-typedef struct { UInt#(32) seen; } AW_LinearState deriving (Bits, FShow);
-typedef struct { UInt#(32) seen; UInt#(32) curAddr; } AW_RandState deriving (Bits, FShow);
-typedef struct { Int#(32) nextIdx; } SelectGenState deriving (Bits, FShow);
-typedef struct { Int#(32) nextIdx; } MetaDataGenState deriving (Bits, FShow);
+typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_LinearState deriving (Bits, FShow, Eq);
+typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_DynState deriving (Bits, FShow, Eq);
+typedef struct { UInt#(32) r; UInt#(32) c; } AR_RandState deriving (Bits, FShow, Eq);
+typedef struct { UInt#(32) seen; } AW_LinearState deriving (Bits, FShow, Eq);
+typedef struct { UInt#(32) seen; UInt#(32) curAddr; } AW_RandState deriving (Bits, FShow, Eq);
+typedef struct { Int#(32) nextIdx; } SelectGenState deriving (Bits, FShow, Eq);
+typedef struct { Int#(32) nextIdx; } MetaDataGenState deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     AR_LinearCfg    Tag_AR_Linear;
@@ -278,7 +277,7 @@ typedef union tagged {
     AW_RandCfg      Tag_AW_Random;
     SelectGenCfg    Tag_SelectGen;
     MetaDataGenCfg  Tag_MetaDataGen;
-} ReconfigurableIOUnitConfig deriving (Bits, FShow);
+} ReconfigurableIOUnitConfig deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     AR_LinearState    Tag_AR_Linear;
@@ -288,7 +287,7 @@ typedef union tagged {
     AW_RandState      Tag_AW_Random;
     SelectGenState    Tag_SelectGen;
     MetaDataGenState  Tag_MetaDataGen;
-} ReconfigurableIOUnitState deriving (Bits, FShow);
+} ReconfigurableIOUnitState deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(32) rank;
@@ -297,4 +296,8 @@ typedef struct {
     Int#(32)  token_input_idx;
     Int#(32)  data_output_idx;
     Maybe#(StorageAddr) prevLocation;
-} BufferizeConfig deriving (Bits, FShow);
+} BufferizeConfig deriving (Bits, FShow, Eq);
+
+module mkEmpty (Empty); 
+
+endmodule 

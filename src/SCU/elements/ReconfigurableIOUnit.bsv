@@ -4,7 +4,6 @@ import FIFOF::*;
 import FIFO::*;
 import Types::*;
 import Parameters::*;
-import InputAdapter::*;
 import StmtFSM::*;
 import PreemptionTable::*;
 import Operation::*;
@@ -14,6 +13,7 @@ import SelectGenHelper::*;
 import MetaDataGenHelper::*;
 import Configs::*;
 import Transpose_tile::*;
+import SpecialFIFOs::*;
 
 // TODO SOMEDAY: If we can read select gen and meta data gen, we should presumably be able to write them as well. 
 
@@ -90,8 +90,12 @@ interface ReconfigurableIOUnitChild_IFC#(type cfgT, type stateT);
 endinterface
 
 // ================== Reader mode children (stubs) ==================
-module mkAR_Linear#(Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(SelectedIOUnit) selected_io_unit) 
-    (ReconfigurableIOUnitChild_IFC#(AR_LinearCfg, AR_LinearState));
+module mkAR_Linear#(
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, 
+    Reg#(SelectedIOUnit) selected_io_unit,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
+    ) (ReconfigurableIOUnitChild_IFC#(AR_LinearCfg, AR_LinearState));
 
     let allocated = selected_io_unit == AR_Linear_Selected;
     Wire#(Bool) activityWire <- mkDWire(False);
@@ -195,8 +199,11 @@ module mkAR_Linear#(Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(Sele
 
             let t = transposed ? transpose_tile(tile) : tile;
 
+            // Generate Tag_Inner message with appropriate stage
+            GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_IO}, pid: 0};
             out.enq(ChannelMessage {
-                body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
+                body: tagged Tag_Inner tuple3(tagged Tag_Tile t, 0, unpack(zeroExtend(stage_position)) + 1),
+                id: gen_id
             });
             activityWire <= True;
 
@@ -250,11 +257,15 @@ endmodule
 
 module mkAR_Dynamic#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(SelectedIOUnit) selected_io_unit
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, 
+    Reg#(SelectedIOUnit) selected_io_unit,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
   )(ReconfigurableIOUnitChild_IFC#(AR_DynCfg, AR_DynState));
 
     let allocated = selected_io_unit == AR_Dynamic_Selected;
     Wire#(Bool) activityWire <- mkDWire(False);
+    PulseWire reconfiguring <- mkPulseWire;
 
     // config parameters
     Reg#(PortID) output_idx <- mkReg(0);
@@ -264,8 +275,6 @@ module mkAR_Dynamic#(
     Reg#(Vector#(8, UInt#(32))) stride <- mkReg(replicate(0));
     Reg#(Bool) transposed <- mkReg(False);
     Reg#(Int#(32)) file_path_id <- mkReg(0);
-    let out = outs[output_idx];
-    let in = ins[pulse_in_idx];
 
     Reg#(Bool) opened      <- mkReg(False);
     Reg#(Bool) metaReady   <- mkReg(False);
@@ -343,36 +352,106 @@ module mkAR_Dynamic#(
         metaReady <= True;
     endrule
 
-    rule run (allocated && opened && metaReady && !doneReading && out.notFull && in.notEmpty);
-        in.deq(); // pulse in dequeue
-        let base_addr = 0; // TODO: if we ever want base addr
-        let addr = addrOf(base_addr, stride, idxV);
+    Wire#(Vector#(NUM_INPUTS, Bool)) input_used <- mkDWire(replicate(False));
+    Wire#(Vector#(NUM_OUTPUTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
-        // TODO this is where we'd plug into ramulator or other timing sim. Note that we'll use addr * Tile size.
+    rule compute (allocated && opened && metaReady && !doneReading && !reconfiguring);
+        Vector#(NUM_INPUTS, Bool) dequeues = replicate(False);
+        Vector#(NUM_OUTPUTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
 
-        // let mt <- io.readTileAt(addr); // Faking reading
-        let mt = tagged Valid mkHelloIOTile();
-        if (mt matches tagged Valid .tile) begin
-            let st = stopOf(idxV, extent, activeReg);
+        // Handle pulse input
+        if (ins[pulse_in_idx].notEmpty &&& outs[output_idx].notFull) begin
+            let pulse_msg = ins[pulse_in_idx].first;
+            if (pulse_msg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& pulse_msg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                // Pulse received, generate output
+                let base_addr = 0;
+                let addr = addrOf(base_addr, stride, idxV);
+                let mt = tagged Valid mkHelloIOTile();
+                if (mt matches tagged Valid .tile) begin
+                    let st = stopOf(idxV, extent, activeReg);
+                    let t = transposed ? transpose_tile(tile) : tile;
 
-            let t = transposed ? transpose_tile(tile) : tile;
+                    GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_IO}, pid: 0};
+                    staging[output_idx] = tagged Valid ChannelMessage {
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile t, 0, unpack(zeroExtend(stage_position)) + 1),
+                        id: gen_id
+                    };
+                    dequeues[pulse_in_idx] = True;
+                    activityWire <= True;
 
-            out.enq(ChannelMessage {
-                body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
-            });
-            activityWire <= True;
-
-            // finish if we just ended highest active dim
-            if (st == unpack(zeroExtend(pack(lastDim))) && lastDim != 0) begin
-                doneReading <= True;
-            end
-            else begin
-                idxV <= bump(idxV, extent, activeReg);
+                    if (st == unpack(zeroExtend(pack(lastDim))) && lastDim != 0) begin
+                        doneReading <= True;
+                    end else begin
+                        idxV <= bump(idxV, extent, activeReg);
+                    end
+                end
             end
         end
+
+        // Pass through other input ports (not pulse_in_idx) to corresponding output ports
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(pulse_in_idx) &&& ins[i].notEmpty) begin
+                let imsg = ins[i].first;
+                // Map input port to output port (assuming same index for pass-through)
+                UInt#(32) out_port = i;
+                if (out_port < fromInteger(valueOf(NUM_OUTPUTS)) &&& out_port != extend(output_idx)) begin
+                    if (imsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& imsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                        // Increment stage and pass through
+                        let {inner_data, inner_count, st} = inner_tuple;
+                        staging[out_port] = tagged Valid ChannelMessage {
+                            body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                            id: imsg.id
+                        };
+                        dequeues[i] = True;
+                        activityWire <= True;
+                    end else begin
+                        // Pass through all other data
+                        staging[out_port] = tagged Valid imsg;
+                        dequeues[i] = True;
+                        activityWire <= True;
+                    end
+                end
+            end
+        end
+
+        input_used <= dequeues;
+        compute_outputs <= staging;
+    endrule
+
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (i < fromInteger(valueOf(NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
+            if (i < fromInteger(valueOf(NUM_INPUTS)) &&& input_used[i]) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (cond1_val &&& i < fromInteger(valueOf(NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg &&& outs[i].notFull) begin
+                    outs[i].enq(msg);
+                end
+                if (cond2_val &&& i < fromInteger(valueOf(NUM_INPUTS)) &&& ins[i].notEmpty) begin
+                    ins[i].deq;
+                end
+            end else 
+            if (i < fromInteger(valueOf(NUM_INPUTS)) &&& i < fromInteger(valueOf(NUM_OUTPUTS)) &&& i != extend(pulse_in_idx) &&& i != extend(output_idx) &&& ins[i].notEmpty &&& outs[i].notFull) begin 
+                if (ins[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& ins[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: ins[i].first.id
+                    };
+                    outs[i].enq(outmsg);
+                    ins[i].deq;
+                end else begin 
+                    outs[i].enq(ins[i].first); // passthrough input to output
+                    ins[i].deq;
+                end 
+            end 
+        end 
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
+        reconfiguring.send();
         if (allocated && opened) begin
             // r.close();
             opened <= False;
@@ -414,11 +493,15 @@ endmodule
 // ================== Random Reader (address-driven) ==================
 module mkAR_Random#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, Reg#(SelectedIOUnit) selected_io_unit
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs, 
+    Reg#(SelectedIOUnit) selected_io_unit,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
   )(ReconfigurableIOUnitChild_IFC#(AR_DynCfg, AR_DynState));
 
-    let allocated = selected_io_unit == AR_Dynamic_Selected;
+    let allocated = selected_io_unit == AR_Random_Selected;
     Wire#(Bool) activityWire <- mkDWire(False);
+    PulseWire reconfiguring <- mkPulseWire;
 
     // config parameters
     Reg#(PortID) output_idx <- mkReg(0);
@@ -428,8 +511,6 @@ module mkAR_Random#(
     Reg#(Int#(32)) file_path_id <- mkReg(0);
     Reg#(Int#(32)) scale_row <- mkReg(0);
     Reg#(Int#(32)) scale_col <- mkReg(0);
-    let out = outs[output_idx];
-    let in = ins[addr_in_idx];
 
     Reg#(Bool) opened      <- mkReg(False);
     Reg#(Bool) metaReady   <- mkReg(False);
@@ -480,52 +561,120 @@ module mkAR_Random#(
         metaReady <= True;
     endrule
 
-    // Latch next logical address (address is in units of logical tiles)
-    rule recv_addr (allocated && opened && metaReady && !haveReq && in.notEmpty);
-        let m = in.first;
-        if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Scalar .s) begin
-            logicalAddr <= s;
-            blockBase   <= toU32(base_addr);   // added at physLine
-            r <= 0; c <= 0;
-            haveReq <= True;
-        end
-        in.deq;
-        activityWire <= True;
-    endrule
+    Wire#(Vector#(NUM_INPUTS, Bool)) input_used <- mkDWire(replicate(False));
+    Wire#(Vector#(NUM_OUTPUTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
-    // Emit next tile for current request (expands sr*sc tiles per logical address)
-    rule emit_block_tile (allocated && opened && metaReady && haveReq && out.notFull);
-        // Compute physical line; read the tile from backend (replace with your IO)
-        let line = physLine(blockBase, logicalAddr, sr_u, sc_u, r, c, transposed);
+    rule compute (allocated && opened && metaReady && !reconfiguring);
+        Vector#(NUM_INPUTS, Bool) dequeues = replicate(False);
+        Vector#(NUM_OUTPUTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
 
-        // TODO: replace this fake read with storage read:
-        // let mt <- io.readTileAt(line);
-        let mt = tagged Valid mkHelloIOTile();
-
-        if (mt matches tagged Valid .tile) begin
-            let st = stopFor(r, c, sr_u, sc_u);
-
-            out.enq(ChannelMessage {
-                body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st)
-            });
-            activityWire <= True;
-
-            // advance (row-major over the block)
-            if (c + 1 < sc_u) begin
-                c <= c + 1;
-            end else begin
-                c <= 0;
-                if (r + 1 < sr_u) begin
-                    r <= r + 1;
-                end else begin
-                    // finished this logical address
-                    haveReq <= False;
+        // Latch next logical address if we don't have a request
+        if (!haveReq &&& ins[addr_in_idx].notEmpty) begin
+            let addr_msg = ins[addr_in_idx].first;
+            if (addr_msg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& addr_msg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                let {inner_data, inner_count, st} = inner_tuple;
+                if (inner_data matches tagged Tag_Scalar .s) begin
+                    logicalAddr <= s;
+                    blockBase   <= toU32(base_addr);
+                    r <= 0; c <= 0;
+                    haveReq <= True;
+                    dequeues[addr_in_idx] = True;
+                    activityWire <= True;
                 end
             end
         end
+
+        // Emit next tile for current request
+        if (haveReq &&& outs[output_idx].notFull) begin
+            let line = physLine(blockBase, logicalAddr, sr_u, sc_u, r, c, transposed);
+            let mt = tagged Valid mkHelloIOTile();
+            if (mt matches tagged Valid .tile) begin
+                let st = stopFor(r, c, sr_u, sc_u);
+                GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_IO}, pid: 0};
+                staging[output_idx] = tagged Valid ChannelMessage {
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, 0, unpack(zeroExtend(stage_position)) + 1),
+                    id: gen_id
+                };
+                activityWire <= True;
+
+                // advance (row-major over the block)
+                if (c + 1 < sc_u) begin
+                    c <= c + 1;
+                end else begin
+                    c <= 0;
+                    if (r + 1 < sr_u) begin
+                        r <= r + 1;
+                    end else begin
+                        haveReq <= False;
+                    end
+                end
+            end
+        end
+
+        // Pass through other input ports (not addr_in_idx) to corresponding output ports
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_INPUTS)); i = i + 1) begin
+            if (i != extend(addr_in_idx) &&& ins[i].notEmpty) begin
+                let imsg = ins[i].first;
+                // Map input port to output port (assuming same index for pass-through)
+                UInt#(32) out_port = i;
+                if (out_port < fromInteger(valueOf(NUM_OUTPUTS)) &&& out_port != extend(output_idx)) begin
+                    if (imsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& imsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                        // Increment stage and pass through
+                        let {inner_data, inner_count, st} = inner_tuple;
+                        staging[out_port] = tagged Valid ChannelMessage {
+                            body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                            id: imsg.id
+                        };
+                        dequeues[i] = True;
+                        activityWire <= True;
+                    end else begin
+                        // Pass through all other data
+                        staging[out_port] = tagged Valid imsg;
+                        dequeues[i] = True;
+                        activityWire <= True;
+                    end
+                end
+            end
+        end
+
+        input_used <= dequeues;
+        compute_outputs <= staging;
+    endrule
+
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (i < fromInteger(valueOf(NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
+            if (i < fromInteger(valueOf(NUM_INPUTS)) &&& input_used[i]) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (cond1_val &&& i < fromInteger(valueOf(NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg &&& outs[i].notFull) begin
+                    outs[i].enq(msg);
+                end
+                if (cond2_val &&& i < fromInteger(valueOf(NUM_INPUTS)) &&& ins[i].notEmpty) begin
+                    ins[i].deq;
+                end
+            end else 
+            if (i < fromInteger(valueOf(NUM_INPUTS)) &&& i < fromInteger(valueOf(NUM_OUTPUTS)) &&& i != extend(addr_in_idx) &&& i != extend(output_idx) &&& ins[i].notEmpty &&& outs[i].notFull) begin 
+                if (ins[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& ins[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: ins[i].first.id
+                    };
+                    outs[i].enq(outmsg);
+                    ins[i].deq;
+                end else begin 
+                    outs[i].enq(ins[i].first); // passthrough input to output
+                    ins[i].deq;
+                end 
+            end 
+        end 
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) allocate(ReconfigurableIOUnitSnapshot snapshot);
+        reconfiguring.send();
         if (allocated && opened) begin
             // r.close();
             opened <= False;
@@ -567,7 +716,9 @@ endmodule
 // ================== Linear Writer ==================
 module mkAW_Linear#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-    Reg#(SelectedIOUnit) selected_io_unit
+    Reg#(SelectedIOUnit) selected_io_unit,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
 )(ReconfigurableIOUnitChild_IFC#(AW_LinearCfg, AW_LinearState));
 
     let allocated = selected_io_unit == AW_Linear_Selected;
@@ -624,23 +775,50 @@ module mkAW_Linear#(
 
     // ---- consume exactly totalNeeded tiles; write one line per tile ----
     rule run (allocated && opened && metaReady && !doneWriting);
-        let m = ins[input_idx].first;
-        if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
-            $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
-            ins[input_idx].deq;
-            seen <= seen + 1;
-            activityWire <= True;
+        Bool activity = False;
 
-            if (seen + 1 == totalNeeded) begin
-                $fclose(fh);
-                doneWriting <= True;
-                $display("AW_Linear: wrote %0d tiles", totalNeeded);
+        Vector#(NUM_INPUTS, Bool) output_full = newVector;
+        Vector#(NUM_INPUTS, Maybe#(ChannelMessage)) inner_inputs = replicate(tagged Invalid);
+        for (Integer i = 0; i < valueOf(NUM_INPUTS); i = i + 1) begin
+            if (ins[i].notEmpty) begin
+                inner_inputs[i] = tagged Valid ins[i].first;
             end
-        end else begin
-            // drop non-data safely
-            ins[input_idx].deq;
-            activityWire <= True;
         end
+        Vector#(NUM_INPUTS, Bool) dequeues = replicate(False);
+
+        // Handle input for selected slot
+        if (inner_inputs[input_idx] matches tagged Valid .inmsg) begin
+            if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                let {inner_data, inner_count, st} = inner_tuple;
+                if (inner_data matches tagged Tag_Tile .tile) begin
+                    $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
+                    dequeues[input_idx] = True;
+                    seen <= seen + 1;
+                    activity = True;
+
+                    if (seen + 1 == totalNeeded) begin
+                        $fclose(fh);
+                        doneWriting <= True;
+                        $display("AW_Linear: wrote %0d tiles", totalNeeded);
+                    end
+                end
+            end else begin
+                // drop non-matching messages safely
+                dequeues[input_idx] = True;
+                activity = True;
+            end
+        end
+
+        // Pass through other ports (but AW_Linear has no outputs, so this is just for consistency)
+        // AW_Linear only consumes, doesn't pass through
+
+        // Commit the changes
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_INPUTS)); i = i + 1) begin
+            if (dequeues[i] &&& ins[i].notEmpty) begin
+                ins[i].deq;
+            end
+        end
+        activityWire <= activity;
     endrule
 
     // ---- allocate (leave signature untouched) ----
@@ -684,7 +862,9 @@ endmodule
 // ================== Random Writer (pulse-gated, stride-aware) ==================
 module mkAW_Random#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins,
-    Reg#(SelectedIOUnit) selected_io_unit
+    Reg#(SelectedIOUnit) selected_io_unit,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
 )(ReconfigurableIOUnitChild_IFC#(AW_RandCfg, AW_RandState));
 
     let allocated = selected_io_unit == AW_Random_Selected;
@@ -752,52 +932,78 @@ module mkAW_Random#(
         activityWire <= True;
     endrule
 
-    // ---- latch next logical address (starts a new block) ----
-    rule recv_addr (allocated && opened && metaReady && !doneWriting && !haveAddr);
-        let m = ins[input_addr_idx].first;
-        if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Scalar .addr) begin
-            // address is only a delimiter here; data tiles are already physical
-            curAddr  <= unpack(zeroExtend(pack(addr)));
-            haveAddr <= True;
-            blkCount <= 0;
-        end
-        ins[input_addr_idx].deq;
-        activityWire <= True;
-    endrule
+    // Combined rule using edit-commit pattern
+    rule run (allocated && opened && metaReady && !doneWriting);
+        Bool activity = False;
 
-    // ---- consume tiles for current block; write one full tile per line ----
-    rule write_block_tile (allocated && opened && metaReady && !doneWriting && haveAddr);
-        let m = ins[input_data_idx].first;
-        if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
-            let row  = blkCount / sc_u;
-            let col  = blkCount % sc_u;
-
-            let base_u   = toU32(base_addr);
-            UInt#(32) addr_u   = curAddr;
-            let line     = base_u + (addr_u * blkTiles) + (row * sc_u) + col;
-            $display("AW_Random: addr=%0d row=%0d col=%0d -> line=%0d", addr_u, row, col, line);
-            // write entire tile as one line
-            $fwrite(fh, "%h\n", tile);
-
-            ins[input_data_idx].deq;
-            seen     <= seen + 1;
-            blkCount <= blkCount + 1;
-            activityWire <= True;
-
-            if (blkCount + 1 == blkTiles) begin
-                haveAddr <= False;   // finished this address's block
+        Vector#(NUM_INPUTS, Bool) output_full = newVector;
+        Vector#(NUM_INPUTS, Maybe#(ChannelMessage)) inner_inputs = replicate(tagged Invalid);
+        for (Integer i = 0; i < valueOf(NUM_INPUTS); i = i + 1) begin
+            if (ins[i].notEmpty) begin
+                inner_inputs[i] = tagged Valid ins[i].first;
             end
-
-            if (seen + 1 == totalNeeded) begin
-                $fclose(fh);
-                doneWriting <= True;
-                $display("AW_Random: wrote %0d tiles (blocks of %0d)", totalNeeded, blkTiles);
-            end
-        end else begin
-            // drop non-tile safely
-            ins[input_data_idx].deq;
-            activityWire <= True;
         end
+        Vector#(NUM_INPUTS, Bool) dequeues = replicate(False);
+
+        // Latch next logical address if we don't have one
+        if (!haveAddr &&& inner_inputs[input_addr_idx] matches tagged Valid .addr_msg) begin
+            if (addr_msg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& addr_msg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                let {inner_data, inner_count, st} = inner_tuple;
+                if (inner_data matches tagged Tag_Scalar .addr) begin
+                    curAddr  <= unpack(zeroExtend(pack(addr)));
+                    haveAddr <= True;
+                    blkCount <= 0;
+                    dequeues[input_addr_idx] = True;
+                    activity = True;
+                end
+            end
+        end
+
+        // Consume tiles for current block
+        if (haveAddr &&& inner_inputs[input_data_idx] matches tagged Valid .data_msg) begin
+            if (data_msg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& data_msg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                let {inner_data, inner_count, st} = inner_tuple;
+                if (inner_data matches tagged Tag_Tile .tile) begin
+                    let row  = blkCount / sc_u;
+                    let col  = blkCount % sc_u;
+
+                    let base_u   = toU32(base_addr);
+                    UInt#(32) addr_u   = curAddr;
+                    let line     = base_u + (addr_u * blkTiles) + (row * sc_u) + col;
+                    $display("AW_Random: addr=%0d row=%0d col=%0d -> line=%0d", addr_u, row, col, line);
+                    $fwrite(fh, "%h\n", tile);
+
+                    dequeues[input_data_idx] = True;
+                    seen     <= seen + 1;
+                    blkCount <= blkCount + 1;
+                    activity = True;
+
+                    if (blkCount + 1 == blkTiles) begin
+                        haveAddr <= False;
+                    end
+
+                    if (seen + 1 == totalNeeded) begin
+                        $fclose(fh);
+                        doneWriting <= True;
+                        $display("AW_Random: wrote %0d tiles (blocks of %0d)", totalNeeded, blkTiles);
+                    end
+                end
+            end else begin
+                // drop non-matching messages safely
+                dequeues[input_data_idx] = True;
+                activity = True;
+            end
+        end
+
+        // Pass through other ports (but AW_Random has no outputs, so this is just for consistency)
+
+        // Commit the changes
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_INPUTS)); i = i + 1) begin
+            if (dequeues[i] &&& ins[i].notEmpty) begin
+                ins[i].deq;
+            end
+        end
+        activityWire <= activity;
     endrule
 
     // ---- allocate ----
@@ -849,7 +1055,9 @@ endmodule
 // TODO: Tensor shape affects stop tokens in theory! If we have more than just a Batch dim. 
 module mkSelectGen#(
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,
-    Reg#(SelectedIOUnit) selected_io_unit
+    Reg#(SelectedIOUnit) selected_io_unit,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
   )(ReconfigurableIOUnitChild_IFC#(SelectGenCfg, SelectGenState));
 
     let allocated = selected_io_unit == SelectGen_Selected;
@@ -862,8 +1070,6 @@ module mkSelectGen#(
     Reg#(Int#(32)) nextIdx <- mkReg(0);
     Reg#(Bool) opened <- mkReg(False);
 
-    let out = outs[output_idx];
-
     // file-backed selector reader
     SelectGenReader r <- mkSelectGenReader();
 
@@ -875,12 +1081,15 @@ module mkSelectGen#(
     endrule
 
     // read once, emit once
-    rule stream (allocated && opened && r.ready() && nextIdx < 64);
+    rule stream (allocated && opened && r.ready() && nextIdx < 64 && outs[output_idx].notFull);
         let sel128 <- r.read(nextIdx);
         Bit#(256) tile = zeroExtend(pack(sel128));
         StopToken st = (nextIdx == 63) ? 4 : 3;
-        // StopToken st = 3;  // set your EOS token as needed
-        out.enq(ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st) });
+        GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_IO}, pid: 0};
+        outs[output_idx].enq(ChannelMessage { 
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, 0, unpack(zeroExtend(stage_position)) + 1),
+            id: gen_id
+        });
         nextIdx <= nextIdx + 1;
         activityWire <= True;
     endrule
@@ -925,7 +1134,9 @@ endmodule
 // TODO: Tensor shape affects stop tokens in theory! If we have more than just a Batch dim. 
 module mkMetaDataGen#(
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs,
-    Reg#(SelectedIOUnit) selected_io_unit
+    Reg#(SelectedIOUnit) selected_io_unit,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
   )(ReconfigurableIOUnitChild_IFC#(MetaDataGenCfg, MetaDataGenState));
 
     let allocated = selected_io_unit == MetaDataGen_Selected;
@@ -938,8 +1149,6 @@ module mkMetaDataGen#(
     Reg#(Int#(32)) nextIdx <- mkReg(0);
     Reg#(Bool) opened <- mkReg(False);
 
-    let out = outs[output_idx];
-
     // file-backed metadata reader
     MetaDataGenReader r <- mkMetaDataGenReader();
 
@@ -947,16 +1156,19 @@ module mkMetaDataGen#(
         r.open(pathForId(file_path_id));
         nextIdx <= 0;
         opened <= True;
-        $display("SELECTGEN: opened selector file id=%0d", file_path_id);
+        $display("METADATAGEN: opened metadata file id=%0d", file_path_id);
     endrule
 
     // read once, emit once
-    rule stream (allocated && opened && r.ready() && nextIdx < 64);
+    rule stream (allocated && opened && r.ready() && nextIdx < 64 && outs[output_idx].notFull);
         let sel128 <- r.read(nextIdx);
         Bit#(256) tile = zeroExtend(pack(sel128));
         StopToken st = (nextIdx == 63) ? 4 : 3;
-        // StopToken st = 3;  // set your EOS token as needed
-        out.enq(ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Tile tile, st) });
+        GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_IO}, pid: 0};
+        outs[output_idx].enq(ChannelMessage { 
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, 0, unpack(zeroExtend(stage_position)) + 1),
+            id: gen_id
+        });
         nextIdx <= nextIdx + 1;
         activityWire <= True;
     endrule
@@ -1014,26 +1226,55 @@ endfunction
 
 // ================== Top-level wrapper ==================
 interface ReconfigurableIOUnit_IFC;
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(ReconfigurableIOUnitConfig cfg);
+    method Action set_state(ReconfigurableIOUnitState st);
     method Bool active();
 endinterface
 
 module mkReconfigurableIOUnit#(
 Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
 Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
+Reg#(Maybe#(GlobalPortID)) my_id,
 Bit#(4) id
 ) (ReconfigurableIOUnit_IFC);
 
     Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
     PulseWire reconfiguring <- mkPulseWire;
+    Reg#(Maybe#(ReconfigurableIOUnitConfig)) last_cfg <- mkReg(tagged Invalid);
 
-    let ar_linear <- mkAR_Linear(outputs, selected_io_unit);
-    let ar_dynamic <- mkAR_Dynamic(inputs, outputs, selected_io_unit);
-    let ar_random <- mkAR_Random(inputs, outputs, selected_io_unit);
-    let aw_linear <- mkAW_Linear(inputs, selected_io_unit);
-    let aw_random <- mkAW_Random(inputs, selected_io_unit);
-    let select_gen <- mkSelectGen(outputs, selected_io_unit);
-    let meta_data_gen <- mkMetaDataGen(outputs, selected_io_unit);
+    // Core I/O FIFOs (Tag_Data world)
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) core_inputs  <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) core_outputs <- replicateM(mkPipelineFIFOF);
+
+    let ar_linear <- mkAR_Linear(outputs, selected_io_unit, my_id, id);
+    let ar_dynamic <- mkAR_Dynamic(core_inputs, core_outputs, selected_io_unit, my_id, id);
+    let ar_random <- mkAR_Random(core_inputs, core_outputs, selected_io_unit, my_id, id);
+    let aw_linear <- mkAW_Linear(core_inputs, selected_io_unit, my_id, id);
+    let aw_random <- mkAW_Random(core_inputs, selected_io_unit, my_id, id);
+    let select_gen <- mkSelectGen(outputs, selected_io_unit, my_id, id);
+    let meta_data_gen <- mkMetaDataGen(outputs, selected_io_unit, my_id, id);
+
+    // Pass through Tag_Inner messages directly (internal units now work with Tag_Inner)
+    rule adapt_in if (!reconfiguring);
+        for (Integer i = 0; i < valueOf(NUM_INPUTS); i = i + 1) begin
+            if (inputs[i].notEmpty &&& core_inputs[i].notFull) begin
+                let m = inputs[i].first;
+                inputs[i].deq;
+                core_inputs[i].enq(m);
+            end
+        end
+    endrule
+
+    // Pass through Tag_Inner messages directly
+    rule adapt_out if (!reconfiguring);
+        for (Integer i = 0; i < valueOf(NUM_OUTPUTS); i = i + 1) begin
+            if (core_outputs[i].notEmpty &&& outputs[i].notFull) begin
+                let m = core_outputs[i].first;
+                core_outputs[i].deq;
+                outputs[i].enq(m);
+            end
+        end
+    endrule
 
     rule pass_any if (selected_io_unit == None_Selected && !reconfiguring);
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
@@ -1044,21 +1285,23 @@ Bit#(4) id
         end
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) configure(ReconfigurableIOUnitSnapshot new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(ReconfigurableIOUnitConfig cfg);
         reconfiguring.send();
-        selected_io_unit <= get_selected_io(new_config);
-        if (tpl_1(new_config) matches tagged Valid .v) begin 
+        last_cfg <= tagged Valid cfg;
+        let snap = tuple2(tagged Valid cfg, tagged Invalid);
+        selected_io_unit <= get_selected_io(snap);
+        if (tpl_1(snap) matches tagged Valid .v) begin 
             $display("Put IO Unit into configuration ", fshow(v));
         end 
 
         Vector#(7, Maybe#(ReconfigurableIOUnitState)) c_old;
-        c_old[0] <- ar_linear.allocate(new_config);
-        c_old[1] <- ar_dynamic.allocate(new_config);
-        c_old[2] <- ar_random.allocate(new_config);
-        c_old[3] <- aw_linear.allocate(new_config);
-        c_old[4] <- aw_random.allocate(new_config);
-        c_old[5] <- select_gen.allocate(new_config);
-        c_old[6] <- meta_data_gen.allocate(new_config);
+        c_old[0] <- ar_linear.allocate(snap);
+        c_old[1] <- ar_dynamic.allocate(snap);
+        c_old[2] <- ar_random.allocate(snap);
+        c_old[3] <- aw_linear.allocate(snap);
+        c_old[4] <- aw_random.allocate(snap);
+        c_old[5] <- select_gen.allocate(snap);
+        c_old[6] <- meta_data_gen.allocate(snap);
 
         Maybe#(ReconfigurableIOUnitState) c_to_store = tagged Invalid;
         for (UInt#(32) i = 0; i < 7; i = i + 1) begin 
@@ -1068,6 +1311,21 @@ Bit#(4) id
         end
 
         return c_to_store;
+    endmethod
+
+    method Action set_state(ReconfigurableIOUnitState st);
+        reconfiguring.send();
+        if (last_cfg matches tagged Valid .cfg) begin
+            let snap = tuple2(tagged Valid cfg, tagged Valid st);
+            // Re-allocate with last config + provided state to push state into child logic
+            let _0 <- ar_linear.allocate(snap);
+            let _1 <- ar_dynamic.allocate(snap);
+            let _2 <- ar_random.allocate(snap);
+            let _3 <- aw_linear.allocate(snap);
+            let _4 <- aw_random.allocate(snap);
+            let _5 <- select_gen.allocate(snap);
+            let _6 <- meta_data_gen.allocate(snap);
+        end
     endmethod
 
     method Bool active();

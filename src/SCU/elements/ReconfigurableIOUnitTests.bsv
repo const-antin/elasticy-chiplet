@@ -5,7 +5,6 @@ import FIFOF::*;
 import FIFO::*;
 import Types::*;
 import Parameters::*;
-import InputAdapter::*;
 import StmtFSM::*;
 import PreemptionTable::*;
 import Operation::*;

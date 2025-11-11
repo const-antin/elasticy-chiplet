@@ -3,7 +3,7 @@ import FIFO::*;
 import FIFOF::*;
 import GetPut::*;
 import ClientServer::*;
-import InputAdapter::*;
+import Parameters::*;
 import StmtFSM::*;
 import Types::*;
 import RegFileOfFIFOs::*;

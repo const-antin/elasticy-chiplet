@@ -12,6 +12,7 @@ import Parameters::*;
 import Operation::*;
 import CPMUGrid::*;
 import Configs::*;
+import SpecialFIFOs::*;
 
 // -----------------------------------------------------------------------------
 // Defaults (may be overridden by enclosing package)
@@ -171,26 +172,72 @@ endmodule
 
 // -------------------- Reconfigurable wrapper --------------------
 interface ReconfigurableMemoryUnit_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) configure(ReconfigurableMemoryUnitSnapshot ns);
+    method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) set_new_config(ReconfigurableMemoryUnitConfig cfg);
+    method Action set_state(ReconfigurableMemoryUnitState st);
     method Bool active();
 endinterface
 
 module mkReconfigurableMemoryUnit#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
+    Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) id,
     Int#(32) x,
     Int#(32) y
 ) (ReconfigurableMemoryUnit_IFC);
 
-    let memoryunit <- mkMemoryUnit(inputs, outputs, x, y);
+    // Core uses Tag_Data world; add adapters to convert Tag_Inner <-> Tag_Data
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessage)) core_inputs <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) core_outputs <- replicateM(mkPipelineFIFOF);
+    Reg#(Maybe#(ReconfigurableMemoryUnitConfig)) last_cfg <- mkReg(tagged Invalid);
 
-    method ActionValue#(Maybe#(ReconfigurableMemoryUnitState))
-    configure(ReconfigurableMemoryUnitSnapshot ns);
-        let state <- memoryunit.allocate(ns); 
+    // Adapt incoming: Tag_Inner for my stream -> Tag_Data for core; otherwise passthrough
+    rule adapt_in;
+        for (Integer i = 0; i < valueOf(NUM_INPUTS); i = i + 1) begin
+            if (inputs[i].notEmpty) begin
+                let m = inputs[i].first;
+                if (m.body matches tagged Tag_Inner .d &&& isValid(my_id) &&& m.id.sid == my_id.Valid.sid &&& tpl_3(d) == unpack(zeroExtend(id))) begin
+                    inputs[i].deq;
+                    core_inputs[i].enq(ChannelMessage { body: tagged Tag_Data tuple2(tpl_1(d), tpl_2(d)), id: m.id, ctr: m.ctr });
+                end else begin
+                    if (outputs[i].notFull) begin
+                        outputs[i].enq(m);
+                        inputs[i].deq;
+                    end
+                end
+            end
+        end
+    endrule
+
+    // Adapt outgoing: Tag_Data from core -> Tag_Inner (stage+1)
+    rule adapt_out;
+        for (Integer i = 0; i < valueOf(NUM_OUTPUTS); i = i + 1) begin
+            if (core_outputs[i].notEmpty &&& outputs[i].notFull) begin
+                let m = core_outputs[i].first;
+                core_outputs[i].deq;
+                if (m.body matches tagged Tag_Data .d) begin
+                    outputs[i].enq(ChannelMessage { body: tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), unpack(zeroExtend(id)) + 1), id: m.id, ctr: m.ctr });
+                end else begin
+                    outputs[i].enq(m);
+                end
+            end
+        end
+    endrule
+
+    let memoryunit <- mkMemoryUnit(core_inputs, core_outputs, x, y);
+
+    method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) set_new_config(ReconfigurableMemoryUnitConfig cfg);
+        last_cfg <= tagged Valid cfg;
+        let state <- memoryunit.allocate(tuple2(tagged Valid cfg, tagged Invalid)); 
         return state;
     endmethod
-    
+
+    method Action set_state(ReconfigurableMemoryUnitState st);
+        if (last_cfg matches tagged Valid .cfg) begin
+            let _ <- memoryunit.allocate(tuple2(tagged Valid cfg, tagged Valid st));
+        end
+    endmethod
+
         method Bool active();
                 return True;
         endmethod

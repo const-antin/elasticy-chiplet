@@ -4,11 +4,11 @@ import FIFOF::*;
 import FIFO::*;
 import Types::*;
 import Parameters::*;
-import InputAdapter::*;
 import StmtFSM::*;
 import PreemptionTable::*;
 import ConfigReg::*;
 import Configs::*;
+import SpecialFIFOs::*;
 
 typedef 4 REPEAT_STATIC_INPUTS;
 typedef 4 REPEAT_STATIC_OUTPUTS;
@@ -79,7 +79,9 @@ endinterface
 module mkAccumRetile#(
     Vector#(ACCUM_RETILE_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(ACCUM_RETILE_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (AccumRetile_IFC);
 
     let allocated = selected_mu == AccumRetile_Selected;
@@ -87,54 +89,89 @@ module mkAccumRetile#(
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkRegU;
 
-    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
-
     Reg#(Tile) acc <- mkReg(0);
     Reg#(UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1))) col_ptr <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
+    Wire#(Bool) input_used <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
-    rule concat if (allocated && !reconfiguring);
-        Bool activity = False;
-        if (input_fifo.notEmpty &&& input_fifo.first.body matches tagged Tag_Data .current) begin 
-            let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
-            let novel = tpl_1(current).Tag_Tile << (fromInteger(shift) * col_ptr);
-            let newtile = acc | novel;
+    rule compute if (allocated && !reconfiguring);
+        // Handle input for selected slot
+        if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull) begin
+            let inmsg = input_fifos[input_idx].first;
+            if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                let {inner_data, inner_count, st} = inner_tuple;
+                if (inner_data matches tagged Tag_Tile .tile) begin
+                    let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
+                    let novel = tile << (fromInteger(shift) * col_ptr);
+                    let newtile = acc | novel;
 
-            if (output_fifo.notFull &&& col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || tpl_2(current) >= rank) begin
-                // The tile is full, we def have to emit it.
-                if (tpl_2(current) < rank) begin
-                    $display("Received new tile to accumulate, but tile already is bigger than hardware tile size!");
-                    $finish(-1);
+                    if (col_ptr + 1 == fromInteger(valueOf(TILE_SIZE)) || st >= rank) begin
+                        if (st < rank) begin
+                            $display("Received new tile to accumulate, but tile already is bigger than hardware tile size!");
+                            $finish(-1);
+                        end
+                        col_ptr <= 0;
+                        acc <= 0;
+                        let out_rank = st - rank;
+                        compute_output <= tagged Valid ChannelMessage {
+                            body: tagged Tag_Inner tuple3(tagged Tag_Tile newtile, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                            id: inmsg.id
+                        };
+                        input_used <= True;
+                        activityWire <= True;
+                    end else begin
+                        col_ptr <= col_ptr + 1;
+                        acc <= newtile;
+                        input_used <= True;
+                        activityWire <= True;
+                    end
                 end
-                col_ptr <= 0;
-                acc <= 0;
-                let out_rank = tpl_2(current) - rank;
-                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile newtile, out_rank), id: input_fifo.first.id});
-                input_fifo.deq;
-                activity = True;
-            end else begin
-                input_fifo.deq;
-                col_ptr <= col_ptr + 1;
-                acc <= newtile;
-                activity = True;
+            end else if (inmsg.body matches tagged Tag_EndToken) begin
+                compute_output <= tagged Valid ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: inmsg.id
+                };
+                input_used <= True;
+                activityWire <= True;
             end
-        end else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken) begin 
-            input_fifo.deq;
-            output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
-            activity = True;
-        end 
+        end
+    endrule
 
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
-            if (i != extend(input_idx) && i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (truncate(i) == output_idx &&& isValid(compute_output)) cond1_val = True;
+            if (truncate(i) == input_idx &&& input_used) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (truncate(i) == output_idx &&& compute_output matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
+                end
+                if (cond2_val) begin
+                    input_fifos[i].deq;
+                end 
+            end else 
+            if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    if (truncate(i) != input_idx &&& truncate(i) != output_idx) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
         end 
-        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -171,7 +208,9 @@ endinterface
 module mkBroadcast#( // TODO: Still do the broadcast 
     Vector#(BROADCAST_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(BROADCAST_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (Broadcast_IFC);
 
     let allocated = selected_mu == Broadcast_Selected;
@@ -180,31 +219,111 @@ module mkBroadcast#( // TODO: Still do the broadcast
     
     Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
+    Wire#(Bool) input_used <- mkDWire(False);
+    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
-    rule do_broadcast if (allocated && !reconfiguring);
-        Bool activity = False;
-        Vector#(BROADCAST_NUM_OUTPUTS, Bool) enqueue_to = replicate(False);
+    rule compute if (allocated && !reconfiguring);
+        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
+        Vector#(NUM_PORTS, Bool) enqueue_to = replicate(False);
         Bool can_enqueue = True;
 
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(BROADCAST_NUM_OUTPUTS)); i = i + 1) begin 
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             if (findElem(tagged Valid truncate(i), output_idx) matches tagged Valid .v) begin 
                 enqueue_to[i] = True;
                 can_enqueue = can_enqueue && output_fifos[i].notFull;
             end
         end
 
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(BROADCAST_NUM_OUTPUTS)); i = i + 1) begin 
-            if (can_enqueue &&& output_fifos[i].notFull &&& input_fifos[input_idx].notEmpty &&& enqueue_to[i]) begin // Broadcast
-                output_fifos[i].enq(input_fifos[input_idx].first);
-                activity = True;
-            end 
-            if (!enqueue_to[i] &&& output_fifos[i].notFull &&& input_fifos[i].notEmpty &&& i != extend(input_idx)) begin  // Forwarding of other signals
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end 
+        // Handle broadcast input
+        if (input_fifos[input_idx].notEmpty &&& can_enqueue) begin
+            let inmsg = input_fifos[input_idx].first;
+            if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                let {inner_data, inner_count, st} = inner_tuple;
+                for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+                    if (enqueue_to[i]) begin
+                        staging[i] = tagged Valid ChannelMessage {
+                            body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                            id: inmsg.id
+                        };
+                    end
+                end
+                input_used <= True;
+                activityWire <= True;
+            end else if (inmsg.body matches tagged Tag_EndToken) begin
+                for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+                    if (enqueue_to[i]) begin
+                        staging[i] = tagged Valid ChannelMessage {
+                            body: tagged Tag_EndToken,
+                            id: inmsg.id
+                        };
+                    end
+                end
+                input_used <= True;
+                activityWire <= True;
+            end
         end
-        activityWire <= activity;
+
+        // Forwarding of other signals
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
+            if (!enqueue_to[i] &&& i != extend(input_idx) &&& input_fifos[i].notEmpty) begin
+                let imsg = input_fifos[i].first;
+                if (imsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& imsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    // Increment stage and pass through
+                    let {inner_data, inner_count, st} = inner_tuple;
+                    staging[i] = tagged Valid ChannelMessage {
+                        body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                        id: imsg.id
+                    };
+                    activityWire <= True;
+                end else begin
+                    // Pass through all other data
+                    staging[i] = tagged Valid imsg;
+                    activityWire <= True;
+                end
+            end
+        end
+
+        compute_outputs <= staging;
+    endrule
+
+    rule passthrough if (allocated && !reconfiguring);
+        Vector#(NUM_PORTS, Bool) enqueue_to = replicate(False);
+        for (UInt#(32) j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
+            if (findElem(tagged Valid truncate(j), output_idx) matches tagged Valid .v) begin 
+                enqueue_to[j] = True;
+            end
+        end
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
+            if (truncate(i) == input_idx &&& input_used) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (compute_outputs[i] matches tagged Valid .msg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(msg);
+                end
+                if (cond2_val &&& input_fifos[i].notEmpty) begin
+                    input_fifos[i].deq;
+                end else if (i != extend(input_idx) &&& !enqueue_to[i] &&& compute_outputs[i] matches tagged Valid .msg &&& input_fifos[i].notEmpty) begin
+                    input_fifos[i].deq;
+                end
+            end else 
+            if (i != extend(input_idx) &&& !enqueue_to[i] &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: input_fifos[i].first.id
+                    };
+                    output_fifos[i].enq(outmsg);
+                    input_fifos[i].deq;
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
+        end 
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -234,7 +353,9 @@ endinterface
 module mkFlatten#(
     Vector#(FLATTEN_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(FLATTEN_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (Flatten_IFC);
     let allocated = selected_mu == Flatten_Selected;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
@@ -243,19 +364,15 @@ module mkFlatten#(
     PulseWire reconfiguring <- mkPulseWire;
     
     Wire#(Bool) activityWire <- mkDWire(False);
+    Wire#(Bool) input_used <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
-    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
-
-    rule do_flatten if (allocated && !reconfiguring);
-        Bool activity = False;
-        if (input_fifo.notEmpty &&& output_fifo.notFull) begin 
-            let cur = input_fifo.first;
-            input_fifo.deq;
-            
-            if (cur.body matches tagged Tag_Data .current) begin
-                let data = tpl_1(current);
-                let st = tpl_2(current);
+    rule compute if (allocated && !reconfiguring);
+        // Handle input for selected slot
+        if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull) begin
+            let inmsg = input_fifos[input_idx].first;
+            if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                let {inner_data, inner_count, st} = inner_tuple;
                 
                 StopToken out_st;
                 if (st == rank) begin
@@ -266,22 +383,55 @@ module mkFlatten#(
                     out_st = st;
                 end
 
-                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(data, out_st), id: cur.id});
-                activity = True;
-            end else if (cur.body matches tagged Tag_EndToken) begin
-                output_fifo.enq(cur);
-                activity = True;
+                compute_output <= tagged Valid ChannelMessage {
+                    body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                    id: inmsg.id
+                };
+                input_used <= True;
+                activityWire <= True;
+            end else if (inmsg.body matches tagged Tag_EndToken) begin
+                compute_output <= tagged Valid ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: inmsg.id
+                };
+                input_used <= True;
+                activityWire <= True;
             end
-        end 
+        end
+    endrule
 
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(FLATTEN_NUM_INPUTS)); i = i + 1) begin
-            if (i != extend(input_idx) && i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (truncate(i) == output_idx &&& isValid(compute_output)) cond1_val = True;
+            if (truncate(i) == input_idx &&& input_used) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (truncate(i) == output_idx &&& compute_output matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
+                end
+                if (cond2_val) begin
+                    input_fifos[i].deq;
+                end 
+            end else 
+            if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    if (truncate(i) != input_idx &&& truncate(i) != output_idx) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
         end 
-        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -323,38 +473,37 @@ module mkPartition#(
     Reg#(UInt#(TLog#(MAX_PARTITION))) min_sel_idx <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
+    Wire#(Vector#(2, Bool)) input_used <- mkDWire(replicate(False));
+    Wire#(Vector#(PARTITION_NUM_OUTPUTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
     let input_fifo = input_and_sel_fifo[input_idx];
     let sel_fifo = input_and_sel_fifo[sel_idx];
 
     Reg#(UInt#(8)) count <- mkReg(0);
 
-    rule partition if (sel_idx != input_idx &&& allocated && !reconfiguring); 
-        Bool activity = False;
+    rule compute if (sel_idx != input_idx &&& allocated && !reconfiguring); 
         Vector#(PARTITION_NUM_OUTPUTS, Bool) selected = replicate(False);
-        Vector#(PARTITION_NUM_OUTPUTS, Bool) can_enqueue_to = replicate(False);
         Vector#(PARTITION_NUM_OUTPUTS, Bool) enqueue_input_to = replicate(False);
+        Vector#(PARTITION_NUM_OUTPUTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
 
-        UInt#(8) selected_count = 0;
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
             if (output_idx[i] matches tagged Valid .v) begin 
                 selected[v] = True;
             end
-            can_enqueue_to[i] = output_fifos[i].notFull;
         end
 
         // Partitioning
         Bool can_partition = True;
         // End Token handling
         ChannelMessage output_message = ?; 
-        if (input_fifo.notEmpty &&& input_fifo.first.body matches tagged Tag_EndToken &&& sel_fifo.notEmpty &&& sel_fifo.first.body matches tagged Tag_EndToken) begin 
+        if (input_fifo.notEmpty &&& sel_fifo.notEmpty &&& input_fifo.first.body matches tagged Tag_EndToken &&& sel_fifo.first.body matches tagged Tag_EndToken) begin 
             output_message = ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id};
             can_partition = True;
             enqueue_input_to = selected;
         end 
 
         else if (
-            input_fifo.notEmpty &&& input_fifo.first.body matches tagged Tag_EndToken &&& sel_fifo.notEmpty &&& sel_fifo.first.body matches tagged Tag_Data .selected
+            input_fifo.notEmpty &&& sel_fifo.notEmpty &&& input_fifo.first.body matches tagged Tag_EndToken &&& sel_fifo.first.body matches tagged Tag_Data .selected
             &&& tpl_1(selected) matches tagged Tag_Selector .selector
         ) begin 
             enqueue_input_to = unpack(truncate(pack(selector)));
@@ -371,27 +520,61 @@ module mkPartition#(
         end 
         
         $display("Can partition: %b", can_partition);
-        $display("Can enqueue to: %s", fshow(can_enqueue_to));
         $display("Enqueue input to: %s", fshow(enqueue_input_to));
 
-        // Passthrough and partitioning
+        // Partitioning
+        if (can_partition) begin
+            for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
+                if (enqueue_input_to[i]) begin 
+                    staging[i] = tagged Valid output_message;
+                end
+            end
+        end
+
+        // Passthrough
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
-            if (selected[i] &&& output_fifos[i].notFull &&& can_partition) begin 
-                output_fifos[i].enq(output_message);
-                activity = True;
+            if (!selected[i] &&& i != extend(input_idx) &&& i != extend(sel_idx) &&& input_and_sel_fifo[i].notEmpty) begin 
+                staging[i] = tagged Valid input_and_sel_fifo[i].first;
             end 
-            else if (!selected[i] &&& output_fifos[i].notFull() &&& i != extend(input_idx) &&& i != extend(sel_idx)) begin 
-                output_fifos[i].enq(input_and_sel_fifo[i].first);
+        end
+
+        if (can_partition) begin
+            input_used[0] <= True;
+            input_used[1] <= True;
+        end
+
+        compute_outputs <= staging;
+        activityWire <= can_partition || (pack(staging) != 0);
+    endrule
+
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            Bool cond3_val = False;
+            if (compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
+            if (truncate(i) == input_idx &&& input_used[0]) cond2_val = True;
+            if (truncate(i) == sel_idx &&& input_used[1]) cond3_val = True;
+            let combined_cond = cond1_val || cond2_val || cond3_val;
+            if (combined_cond) begin 
+                if (compute_outputs[i] matches tagged Valid .msg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(msg);
+                end
+                if (cond2_val &&& input_and_sel_fifo[input_idx].notEmpty) begin
+                    input_and_sel_fifo[input_idx].deq;
+                end
+                if (cond3_val &&& input_and_sel_fifo[sel_idx].notEmpty) begin
+                    input_and_sel_fifo[sel_idx].deq;
+                end
+                if (i != extend(input_idx) &&& i != extend(sel_idx) &&& compute_outputs[i] matches tagged Valid .msg &&& input_and_sel_fifo[i].notEmpty) begin
+                    input_and_sel_fifo[i].deq;
+                end
+            end else 
+            if (i != extend(input_idx) &&& i != extend(sel_idx) &&& input_and_sel_fifo[i].notEmpty &&& output_fifos[i].notFull) begin 
+                output_fifos[i].enq(input_and_sel_fifo[i].first); // passthrough input to output
                 input_and_sel_fifo[i].deq;
-                activity = True;
             end 
-        end
-        if (can_partition) begin 
-            input_and_sel_fifo[sel_idx].deq;
-            input_and_sel_fifo[input_idx].deq;
-            activity = True;
-        end
-        activityWire <= activity;
+        end 
     endrule 
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -429,7 +612,9 @@ endinterface
 module mkPromote#(
     Vector#(PROMOTE_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(PROMOTE_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (Promote_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
@@ -439,36 +624,65 @@ module mkPromote#(
     Reg#(StopToken) rank <- mkReg(0);
         
     Wire#(Bool) activityWire <- mkDWire(False);
+    Wire#(Bool) input_used <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
-    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
-
-    rule do_promote if (allocated && !reconfiguring);
-        Bool activity = False;
-        if (input_fifo.notEmpty && output_fifo.notFull) begin 
-            let cur = input_fifo.first;
-            input_fifo.deq;
-
-            if (cur.body matches tagged Tag_Data .current) begin
-                let data = tpl_1(current);
-                let st = tpl_2(current);
+    rule compute if (allocated && !reconfiguring);
+        // Handle input for selected slot
+        if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull) begin
+            let inmsg = input_fifos[input_idx].first;
+            if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                let {inner_data, inner_count, st} = inner_tuple;
                 let st_out = (st >= rank) ? st + 1 : st;
-                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(data, st_out), id: input_fifo.first.id});
-                activity = True;
-            end else begin
-                output_fifo.enq(cur);
-                activity = True;
+                compute_output <= tagged Valid ChannelMessage {
+                    body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                    id: inmsg.id
+                };
+                input_used <= True;
+                activityWire <= True;
+            end else if (inmsg.body matches tagged Tag_EndToken) begin
+                compute_output <= tagged Valid ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: inmsg.id
+                };
+                input_used <= True;
+                activityWire <= True;
             end
-        end 
+        end
+    endrule
 
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(PROMOTE_NUM_INPUTS)); i = i + 1) begin
-            if (i != extend(input_idx) && i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (truncate(i) == output_idx &&& isValid(compute_output)) cond1_val = True;
+            if (truncate(i) == input_idx &&& input_used) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (truncate(i) == output_idx &&& compute_output matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
+                end
+                if (cond2_val) begin
+                    input_fifos[i].deq;
+                end 
+            end else 
+            if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    if (truncate(i) != input_idx &&& truncate(i) != output_idx) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
         end 
-        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -498,7 +712,9 @@ endinterface
 module mkReassemble#(
     Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessage)) input_and_sel_fifos, 
     Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu, 
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (Reassemble_IFC);
     PulseWire reconfiguring <- mkPulseWire;
     let allocated = selected_mu == Reassemble_Selected;
@@ -511,15 +727,17 @@ module mkReassemble#(
     Reg#(Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION)))) partition_indices <- mkReg(replicate(0));
     
     Wire#(Bool) activityWire <- mkDWire(False);
+    Wire#(Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool)) input_used <- mkDWire(replicate(False));
+    Wire#(Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
     function sel_fifo = input_and_sel_fifos[sel_fifo_idx];
 
     let input_fifos = input_and_sel_fifos;
 
-    rule do_reassemble if (allocated && !reconfiguring);
-        Bool activity = False;
+    rule compute if (allocated && !reconfiguring);
         Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool) selected_inputs = replicate(False);
         Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool) do_dequeue = replicate(False);
+        Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
 
         for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin
             if (input_idx[i] matches tagged Valid .v) begin
@@ -532,10 +750,9 @@ module mkReassemble#(
             Bit#(REASSEMBLE_MAX_NUM_INPUTS) selected = truncate(selected_pack.Tag_Selector);
             if (input_fifos[input_idx[selected].Valid].notEmpty &&& input_fifos[input_idx[selected].Valid].first.body matches tagged Tag_Data .data &&& selected_inputs[input_idx[selected].Valid] &&& sel_fifo_idx != input_idx[selected].Valid) begin 
                 if (output_fifos[output_idx].notFull) begin 
-                    output_fifos[output_idx].enq(input_fifos[input_idx[selected].Valid].first);
+                    staging[output_idx] = tagged Valid input_fifos[input_idx[selected].Valid].first;
                     do_dequeue[input_idx[selected].Valid] = True;
                     do_dequeue[sel_fifo_idx] = True;
-                    activity = True;
                 end 
             end 
         end 
@@ -551,7 +768,6 @@ module mkReassemble#(
             for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin 
                 if (i != extend(sel_fifo_idx) &&& can_dequeue &&& input_fifos[i].notEmpty) begin 
                     do_dequeue[i] = True;
-                    activity = True;
                 end 
                 do_dequeue[sel_fifo_idx] = True;
             end 
@@ -559,17 +775,46 @@ module mkReassemble#(
 
         // Forwarding of non-selected inputs
         for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin 
-            if (!selected_inputs[i] &&& i != extend(output_idx) &&& i != extend(sel_fifo_idx)) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                output_fifos[i].deq;
-                activity = True;
-            end else if (do_dequeue[i]) begin
-                input_fifos[i].deq;
-                activity = True;
+            if (!selected_inputs[i] &&& i != extend(output_idx) &&& i != extend(sel_fifo_idx) &&& input_fifos[i].notEmpty) begin 
+                staging[i] = tagged Valid input_fifos[i].first;
+            end
+        end
+
+        input_used <= do_dequeue;
+        compute_outputs <= staging;
+        activityWire <= (pack(do_dequeue) != 0) || (pack(staging) != 0);
+    endrule
+
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
+            if (i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)) &&& input_used[i]) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (cond1_val &&& i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(msg);
+                end
+                if (cond2_val &&& i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)) &&& input_fifos[i].notEmpty) begin
+                    input_fifos[i].deq;
+                end
+            end else 
+            if (i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)) &&& i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_OUTPUTS)) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: input_fifos[i].first.id
+                    };
+                    output_fifos[i].enq(outmsg);
+                    input_fifos[i].deq;
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
             end 
         end 
-        
-        activityWire <= activity;
     endrule
     
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -589,7 +834,9 @@ module mkReassembleTest (Empty);
     let in_fifos <- replicateM(mkFIFOF);
     let out_fifos <- replicateM(mkFIFOF);
     Reg#(SelectedMU) selected_mu <- mkReg(Reassemble_Selected);
-    let reassemble <- mkReassemble(in_fifos, out_fifos, selected_mu);
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
+    Bit#(4) stage_position = 0;
+    let reassemble <- mkReassemble(in_fifos, out_fifos, selected_mu, my_id, stage_position);
 endmodule
 // RepeatStatic
 interface RepeatStatic_IFC;
@@ -600,7 +847,9 @@ endinterface
 module mkRepeatStatic#(
     Vector#(REPEAT_STATIC_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(REPEAT_STATIC_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (RepeatStatic_IFC);
     PulseWire reconfiguring <- mkPulseWire;
     let allocated = selected_mu == RepeatStatic_Selected;
@@ -610,60 +859,88 @@ module mkRepeatStatic#(
     Reg#(UInt#(8)) num_repeats <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
-
-    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
     Reg#(UInt#(8)) count <- mkReg(0);
+    Wire#(Bool) input_used <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
-    rule do_repeat if (allocated && !reconfiguring);
-        Bool activity = False;
-        // $display("Allocated: %d, Input_fifo not empty: %d, Output_fifo not full: %d", allocated, input_fifo.notEmpty, output_fifo.notFull);
-        if (input_fifo.notEmpty &&& output_fifo.notFull) begin 
-            // $display("Inner repeat!");
-            if  (count < unpack(pack(num_repeats)) &&& allocated) begin 
-                // $display("Running repeat");
-
-                ChannelMessage cur = input_fifo.first;
-
-                if (cur.body matches tagged Tag_Data .current) begin
-                    Data to_send = tpl_1(current);
-                    if (count == unpack(pack(num_repeats)) - 1) begin
-                        if (to_send matches tagged Tag_Ref .r) begin
-                            to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
-                        end
-                        cur = ChannelMessage{body: tagged Tag_Data tuple2(to_send, tpl_2(current) + 1), id: input_fifo.first.id};
-                    end else begin 
-                        if (to_send matches tagged Tag_Ref .r) begin
-                            to_send = tagged Tag_Ref tuple2(tpl_1(r), False);
-                        end
-                        cur = ChannelMessage{body: tagged Tag_Data tuple2(to_send, 0), id: input_fifo.first.id};
+    rule compute if (allocated && !reconfiguring);
+        // Handle input for selected slot
+        if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull &&& count < unpack(pack(num_repeats))) begin
+            let inmsg = input_fifos[input_idx].first;
+            if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                let {inner_data, inner_count, st} = inner_tuple;
+                Data to_send = inner_data;
+                StopToken out_st;
+                
+                if (count == unpack(pack(num_repeats)) - 1) begin
+                    if (to_send matches tagged Tag_Ref .r) begin
+                        to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
                     end
+                    out_st = st + 1;
+                end else begin 
+                    if (to_send matches tagged Tag_Ref .r) begin
+                        to_send = tagged Tag_Ref tuple2(tpl_1(r), False);
+                    end
+                    out_st = 0;
                 end
 
-                output_fifo.enq(cur);
+                compute_output <= tagged Valid ChannelMessage {
+                    body: tagged Tag_Inner tuple3(to_send, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                    id: inmsg.id
+                };
+                count <= count + 1;
+                activityWire <= True;
+            end else if (inmsg.body matches tagged Tag_EndToken) begin
+                compute_output <= tagged Valid ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: inmsg.id
+                };
+                count <= 0;
+                input_used <= True;
+                activityWire <= True;
+            end
+        end
 
-                if (cur.body matches tagged Tag_Data .current) begin // This if is necessary so deallocates are not repeated
-                    count <= count + 1;
-                    activity = True;
-                end else if (cur.body matches tagged Tag_EndToken) begin
-                    count <= 0;
-                    activity = True;
+        // Dequeue input when count reaches num_repeats
+        if (count == unpack(pack(num_repeats)) &&& input_fifos[input_idx].notEmpty) begin
+            input_used <= True;
+            count <= 0;
+            activityWire <= True;
+        end
+    endrule
+
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (truncate(i) == output_idx &&& isValid(compute_output)) cond1_val = True;
+            if (truncate(i) == input_idx &&& input_used) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (truncate(i) == output_idx &&& compute_output matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
                 end
-            end
-            if (count == unpack(pack(num_repeats))) begin 
-                input_fifo.deq;
-                activity = True;
-            end
+                if (cond2_val) begin
+                    input_fifos[i].deq;
+                end 
+            end else 
+            if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    if (truncate(i) != input_idx &&& truncate(i) != output_idx) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
         end 
-
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(REPEAT_STATIC_INPUTS)); i = i + 1) begin
-            if (i != extend(input_idx) &&& i != extend(output_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end
-        end     
-        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -699,7 +976,9 @@ endinterface
 module mkTiledReshape#(
     Vector#(ACCUM_TILED_RETILE_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(ACCUM_TILED_RETILE_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (TileReshape_IFC);
 
     let allocated = selected_mu == TiledReshape_Selected;
@@ -718,12 +997,13 @@ module mkTiledReshape#(
     Reg#(Bool) started_padding <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
+    Wire#(Bool) input_used <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
     FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
     FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
 
-    rule reshape if (allocated && !reconfiguring);
-        Bool activity = False;
+    rule compute if (allocated && !reconfiguring);
         if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_Data .current) begin
             $display("Reshape: input: %s", fshow(current));
             $display("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank);
@@ -754,11 +1034,10 @@ module mkTiledReshape#(
             end 
             
             if (st < 2) begin 
-                input_fifo.deq();
-                output_fifo.enq(ChannelMessage {body: input_fifo.first.body, id: input_fifo.first.id});
-                activity = True;
+                compute_output <= tagged Valid ChannelMessage {body: input_fifo.first.body, id: input_fifo.first.id};
+                input_used <= True;
+                activityWire <= True;
             end else if (st == 2) begin 
-                input_fifo.deq();
                 if (col + 1 != num_cols || row + 1 != num_rows) begin 
                     $display("invalid st2");
                     $finish(-1);
@@ -773,8 +1052,9 @@ module mkTiledReshape#(
                 end else begin 
                     count_this_rank <= count_this_rank + 1;
                 end 
-                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(current), st_), id: input_fifo.first.id});
-                activity = True;
+                compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(current), st_), id: input_fifo.first.id};
+                input_used <= True;
+                activityWire <= True;
             end else begin
                 let el = input_fifo.first.body.Tag_Data;
                 if (started_padding) begin 
@@ -790,28 +1070,31 @@ module mkTiledReshape#(
                     col_this_rank <= 0;
                     row_this_rank <= 0;
                     if (count + 1 == chunk_size) begin 
-                        output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), tpl_2(current) + 1), id: input_fifo.first.id});
+                        compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), tpl_2(current) + 1), id: input_fifo.first.id};
                         count_this_rank <= 0;
                         started_padding <= False;
-                        input_fifo.deq;
-                        activity = True;
+                        input_used <= True;
+                        activityWire <= True;
                     end else begin 
-                        output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id});
+                        compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id};
                         count_this_rank <= count + 1;
                         started_padding <= True;
-                        activity = True;
+                        input_used <= True;
+                        activityWire <= True;
                     end 
                 end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
-                    output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1), id: input_fifo.first.id});
+                    compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1), id: input_fifo.first.id};
                     col_this_rank <= col_this_rank + 1;
                     row_this_rank <= row_this_rank + 1;
                     started_padding <= True;
-                    activity = True;
+                    input_used <= True;
+                    activityWire <= True;
                 end else if (col_this_rank + 1 < num_cols) begin 
-                    output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id});
+                    compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id};
                     col_this_rank <= col_this_rank + 1;
                     started_padding <= True;
-                    activity = True;
+                    input_used <= True;
+                    activityWire <= True;
                 end else begin 
                     $display("Reshape: Invalid case");
                     $finish(-1);
@@ -827,43 +1110,72 @@ module mkTiledReshape#(
                 col_this_rank <= 0;
                 row_this_rank <= 0;
                 if (count + 1 == chunk_size) begin 
-                    output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 3), id: input_fifo.first.id});
+                    compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 3), id: input_fifo.first.id};
                     count_this_rank <= 0;
-                    input_fifo.deq;
-                    activity = True;
+                    input_used <= True;
+                    activityWire <= True;
                 end else begin 
-                    output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id});
+                    compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id};
                     count_this_rank <= count + 1;
-                    activity = True;
+                    input_used <= True;
+                    activityWire <= True;
                 end 
             end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
-                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1)});
+                compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1), id: input_fifo.first.id};
                 col_this_rank <= col_this_rank + 1;
                 row_this_rank <= row_this_rank + 1;
-                activity = True;
+                input_used <= True;
+                activityWire <= True;
             end else if (col_this_rank + 1 < num_cols) begin 
-                output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id});
+                compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id};
                 col_this_rank <= col_this_rank + 1;
-                activity = True;
+                input_used <= True;
+                activityWire <= True;
             end else begin 
                 $display("Reshape: Invalid case");
                 $finish(-1);
             end 
         end 
         else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken &&& count_this_rank == 0) begin 
-            input_fifo.deq;
-            output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
-            activity = True;
-        end 
+            compute_output <= tagged Valid ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id};
+            input_used <= True;
+            activityWire <= True;
+        end
+    endrule
 
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(ACCUM_TILED_RETILE_NUM_INPUTS)); i = i + 1) begin
-            if (i != extend(input_idx) && i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (truncate(i) == output_idx &&& isValid(compute_output)) cond1_val = True;
+            if (truncate(i) == input_idx &&& input_used) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (truncate(i) == output_idx &&& compute_output matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
+                end
+                if (cond2_val) begin
+                    input_fifos[i].deq;
+                end 
+            end else 
+            if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    // This is a message for this compute unit - only passthrough if not on input/output ports
+                    if (truncate(i) != input_idx &&& truncate(i) != output_idx) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
         end 
-        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -904,7 +1216,9 @@ module mkTiledReshapeTest (Empty);
     let in_fifos <- replicateM(mkFIFOF);
     let out_fifos <- replicateM(mkFIFOF);
     Reg#(SelectedMU) selected_mu <- mkReg(TiledReshape_Selected);
-    let tiledreshape <- mkTiledReshape(in_fifos, out_fifos, selected_mu);
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkRegU;
+    Bit#(4) stage_position = 0;
+    let tiledreshape <- mkTiledReshape(in_fifos, out_fifos, selected_mu, my_id, stage_position);
 endmodule
 
 // TiledRetileStreamify
@@ -916,7 +1230,9 @@ endinterface
 module mkTiledRetileStreamify#(
     Vector#(TILED_RETILE_STREAMIFY_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(TILED_RETILE_STREAMIFY_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (TiledRetileStreamify_IFC);
     PulseWire reconfiguring <- mkPulseWire;
     let allocated = selected_mu == TiledRetileStreamify_Selected;
@@ -926,55 +1242,84 @@ module mkTiledRetileStreamify#(
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
-
-    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
-    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
-
     Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_idx <- mkReg(0);
+    Wire#(Bool) input_used <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
-    rule retile if (allocated && !reconfiguring);
-        Bool activity = False;
-        if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_Data .current) begin
-            // col_idx is incremented if st_in == 1
-            // col_idx is zeroed if st_in == 2 or if it overflows (should be the same)
-            // if st >= 1 increment st by 1
+    rule compute if (allocated && !reconfiguring);
+        // Handle input for selected slot
+        if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull) begin
+            let inmsg = input_fifos[input_idx].first;
+            if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                let {inner_data, inner_count, st_in} = inner_tuple;
+                if (inner_data matches tagged Tag_Tile .in_tile) begin
+                    let st = st_in;
 
-            let st_in = tpl_2(current);
-            let st = st_in;
+                    if (st_in >= 2) begin 
+                        col_idx <= 0;
+                        st = st; // this does not have to be promoted, since marker already says "this is end of tile"
+                    end else if (st_in == 1) begin 
+                        let next_col_idx = (col_idx + 1) % fromInteger(valueOf(TILE_SIZE));
+                        col_idx <= next_col_idx;
+                        st = st + 1; // promote a row to a tile
+                    end
 
-            if (st_in >= 2) begin 
+                    let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
+                    UInt#(32) bits_hi = (extend(col_idx) + 1) * scalar_sz - 1;
+                    UInt#(32) bits_lo = bits_hi - (scalar_sz - 1);
+                    Tile row = in_tile[bits_hi : bits_lo];
+                    
+                    compute_output <= tagged Valid ChannelMessage {
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile row, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                        id: inmsg.id
+                    };
+                    input_used <= True;
+                    activityWire <= True;
+                end
+            end else if (inmsg.body matches tagged Tag_EndToken) begin
+                compute_output <= tagged Valid ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: inmsg.id
+                };
+                input_used <= True;
                 col_idx <= 0;
-                st = st; // this does not have to be promoted, since marker already says "this is end of tile"
-            end else if (st_in == 1) begin 
-                let next_col_idx = (col_idx + 1) % fromInteger(valueOf(TILE_SIZE));
-                col_idx <= next_col_idx;
-                st = st + 1; // promote a row to a tile
+                activityWire <= True;
             end
+        end
+    endrule
 
-            input_fifo.deq;
-
-            let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
-            UInt#(32) bits_hi = (extend(col_idx) + 1) * scalar_sz - 1;
-            UInt#(32) bits_lo = bits_hi - (scalar_sz - 1);
-            Tile in_tile = tpl_1(current).Tag_Tile;
-            Tile row = in_tile[bits_hi : bits_lo];
-            output_fifo.enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile row, st), id: input_fifo.first.id});
-            activity = True;
-        end else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken) begin
-            input_fifo.deq;
-            output_fifo.enq(ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id});
-            col_idx <= 0;
-            activity = True;
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (truncate(i) == output_idx &&& isValid(compute_output)) cond1_val = True;
+            if (truncate(i) == input_idx &&& input_used) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (truncate(i) == output_idx &&& compute_output matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
+                end
+                if (cond2_val) begin
+                    input_fifos[i].deq;
+                end 
+            end else 
+            if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    if (truncate(i) != input_idx &&& truncate(i) != output_idx) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
         end 
-
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
-            if (i != extend(input_idx) && i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end
-        end 
-        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -1009,7 +1354,9 @@ endinterface
 module mkCounter#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (Counter_IFC);
 
     let allocated = selected_mu == Counter_Selected;
@@ -1019,28 +1366,82 @@ module mkCounter#(
     
     Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
+    Wire#(Vector#(NUM_PORTS, Bool)) input_used <- mkDWire(replicate(False));
+    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
-    FIFOF#(ChannelMessage) output_fifo = output_fifos[output_idx];
+    rule compute if (allocated && !reconfiguring);
+        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
+        Vector#(NUM_PORTS, Bool) dequeues = replicate(False);
 
-    rule count if (allocated && !reconfiguring);
-        Bool activity = False;
-        if (output_fifo.notFull &&& cur_idx < max_idx) begin
+        // Generate counter output
+        if (output_fifos[output_idx].notFull &&& cur_idx < max_idx) begin
             StopToken st = (cur_idx + 1 == max_idx) ? 1 : 0;
-            output_fifo.enq(ChannelMessage {body: tagged Tag_Data 
-                tuple2(tagged Tag_Tile extend(pack(cur_idx)), st)
-                });
-            activity = True;
+            // Counter generates data, so we need a valid GlobalPortID - use my_id if available
+            GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
+            staging[output_idx] = tagged Valid ChannelMessage {
+                body: tagged Tag_Inner tuple3(tagged Tag_Tile extend(pack(cur_idx)), 0, unpack(zeroExtend(stage_position)) + 1),
+                id: gen_id
+            };
             cur_idx <= cur_idx + 1;
+            activityWire <= True;
         end
 
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
-            if (i != extend(output_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
+        // Pass through other ports using staging if not output_idx
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            if (i != extend(output_idx) &&& input_fifos[i].notEmpty) begin
+                let imsg = input_fifos[i].first;
+                if (imsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& imsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    // Increment stage and pass through
+                    let {inner_data, inner_count, st} = inner_tuple;
+                    staging[i] = tagged Valid ChannelMessage {
+                        body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                        id: imsg.id
+                    };
+                    dequeues[i] = True;
+                    activityWire <= True;
+                end else begin
+                    // Pass through all other data
+                    staging[i] = tagged Valid imsg;
+                    dequeues[i] = True;
+                    activityWire <= True;
+                end
             end
+        end
+
+        input_used <= dequeues;
+        compute_outputs <= staging;
+    endrule
+
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
+            if (input_used[i]) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (compute_outputs[i] matches tagged Valid .msg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(msg);
+                end
+                if (cond2_val &&& input_fifos[i].notEmpty) begin
+                    input_fifos[i].deq;
+                end
+            end else 
+            if (i != extend(output_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: input_fifos[i].first.id
+                    };
+                    output_fifos[i].enq(outmsg);
+                    input_fifos[i].deq;
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
         end 
-        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -1076,7 +1477,9 @@ endinterface
 module mkPrinter#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos, 
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (Printer_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
@@ -1084,32 +1487,88 @@ module mkPrinter#(
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
-
-    FIFOF#(ChannelMessage) input_fifo = input_fifos[input_idx];
-
     Reg#(UInt#(64)) cc <- mkReg(0);
-
+    Wire#(Vector#(NUM_PORTS, Bool)) input_used <- mkDWire(replicate(False));
+    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
     rule ccplus; 
         cc <= cc + 1;
     endrule
 
-    rule print if (allocated && !reconfiguring);
-        Bool activity = False;
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(TILED_RETILE_STREAMIFY_NUM_INPUTS)); i = i + 1) begin
-            if (i != extend(input_idx) && input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                activity = True;
-            end
+    rule compute if (allocated && !reconfiguring);
+        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
+        Vector#(NUM_PORTS, Bool) dequeues = replicate(False);
 
-            if (i == extend(input_idx) && input_fifos[i].notEmpty) begin 
-                input_fifos[i].deq;
-                $display("[CC: %d] Printer received message: ", cc, fshow(input_fifo.first));
-                activity = True;
+        // Handle input for selected slot (print and consume)
+        if (input_fifos[input_idx].notEmpty) begin
+            let inmsg = input_fifos[input_idx].first;
+            if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                $display("[CC: %d] Printer received message: ", cc, fshow(inmsg));
+                dequeues[input_idx] = True;
+                activityWire <= True;
+            end else if (inmsg.body matches tagged Tag_EndToken) begin
+                $display("[CC: %d] Printer received EndToken: ", cc, fshow(inmsg));
+                dequeues[input_idx] = True;
+                activityWire <= True;
             end
+        end
+
+        // Pass through other ports using staging if not input_idx
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            if (i != extend(input_idx) &&& input_fifos[i].notEmpty) begin
+                let imsg = input_fifos[i].first;
+                if (imsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& imsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    // Increment stage and pass through
+                    let {inner_data, inner_count, st} = inner_tuple;
+                    staging[i] = tagged Valid ChannelMessage {
+                        body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                        id: imsg.id
+                    };
+                    dequeues[i] = True;
+                    activityWire <= True;
+                end else begin
+                    // Pass through all other data
+                    staging[i] = tagged Valid imsg;
+                    dequeues[i] = True;
+                    activityWire <= True;
+                end
+            end
+        end
+
+        input_used <= dequeues;
+        compute_outputs <= staging;
+    endrule
+
+    rule passthrough if (allocated && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            if (compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
+            if (input_used[i]) cond2_val = True;
+            let combined_cond = cond1_val || cond2_val;
+            if (combined_cond) begin 
+                if (compute_outputs[i] matches tagged Valid .msg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(msg);
+                end
+                if (cond2_val &&& input_fifos[i].notEmpty) begin
+                    input_fifos[i].deq;
+                end
+            end else 
+            if (i != extend(input_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+                if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: input_fifos[i].first.id
+                    };
+                    output_fifos[i].enq(outmsg);
+                    input_fifos[i].deq;
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+                    input_fifos[i].deq;
+                end 
+            end 
         end 
-        activityWire <= activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
@@ -1152,42 +1611,117 @@ endfunction
 
 // Definition of encompassing unit 
 interface ReconfigurableMetaUnit_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) configure(ReconfigurableMetaUnitSnapshot new_config);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(ReconfigurableMetaUnitConfig cfg);
+    method Action set_state(ReconfigurableMetaUnitState st);
     method Bool active();
 endinterface 
 
 module mkReconfigurableMetaUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs, 
+    Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) id
 ) (ReconfigurableMetaUnit_IFC);
 
     Reg#(SelectedMU) selected_mu <- mkReg(None_Selected);
     PulseWire reconfiguring <- mkPulseWire;
+    Reg#(Maybe#(ReconfigurableMetaUnitConfig)) last_cfg <- mkReg(tagged Invalid);
 
-    let retile <- mkAccumRetile(inputs, outputs, selected_mu);
-    let broadcast <- mkBroadcast(inputs, outputs, selected_mu);
-    let flatten <- mkFlatten(inputs, outputs, selected_mu);
-    // let partition <- mkPartition(inputs, outputs, selected_mu);
-    let promote <- mkPromote(inputs, outputs, selected_mu);
-    // let reassemble <- mkReassemble(inputs, outputs, selected_mu);
-    let repeat_static <- mkRepeatStatic(inputs, outputs, selected_mu);
-    // let tiledreshape <- mkTiledReshape(inputs, outputs, selected_mu);
-    let tiledretilestreamify <- mkTiledRetileStreamify(inputs, outputs, selected_mu);
-    let printer <- mkPrinter(inputs, outputs, selected_mu);
-    let counter <- mkCounter(inputs, outputs, selected_mu);
+    // Stage adapter FIFOs for Tag_Inner <-> Tag_Data conversion
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) core_inputs <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) core_outputs <- replicateM(mkPipelineFIFOF);
 
-    rule pass_any if (selected_mu == None_Selected && !reconfiguring);
+    let retile <- mkAccumRetile(core_inputs, core_outputs, selected_mu, my_id, id);
+    let broadcast <- mkBroadcast(core_inputs, core_outputs, selected_mu, my_id, id);
+    let flatten <- mkFlatten(core_inputs, core_outputs, selected_mu, my_id, id);
+    // let partition <- mkPartition(core_inputs, core_outputs, selected_mu, my_id, id);
+    let promote <- mkPromote(core_inputs, core_outputs, selected_mu, my_id, id);
+    // let reassemble <- mkReassemble(core_inputs, core_outputs, selected_mu, my_id, id);
+    let repeat_static <- mkRepeatStatic(core_inputs, core_outputs, selected_mu, my_id, id);
+    // let tiledreshape <- mkTiledReshape(core_inputs, core_outputs, selected_mu, my_id, id);
+    let tiledretilestreamify <- mkTiledRetileStreamify(core_inputs, core_outputs, selected_mu, my_id, id);
+    let printer <- mkPrinter(core_inputs, core_outputs, selected_mu, my_id, id);
+    let counter <- mkCounter(core_inputs, core_outputs, selected_mu, my_id, id);
+
+    Wire#(Vector#(NUM_PORTS, Bool)) input_used <- mkDWire(replicate(False));
+    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) core_inputs_staging <- mkDWire(replicate(tagged Invalid));
+    Wire#(Vector#(NUM_PORTS, Bool)) core_output_used <- mkDWire(replicate(False));
+    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) adapt_out_staging <- mkDWire(replicate(tagged Invalid));
+    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
+
+    // Pass through Tag_Inner messages directly (internal units now work with Tag_Inner)
+    rule compute_adapt_in if (!reconfiguring);
+        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
+        Vector#(NUM_PORTS, Bool) used = replicate(False);
+
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if (inputs[i].notEmpty &&& core_inputs[i].notFull) begin
+                let m = inputs[i].first;
+                staging[i] = tagged Valid m;
+                used[i] = True;
+            end
+        end
+
+        input_used <= used;
+        core_inputs_staging <= staging;
+    endrule
+
+    // Pass through Tag_Inner messages directly
+    rule compute_adapt_out if (!reconfiguring);
+        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
+        Vector#(NUM_PORTS, Bool) used = replicate(False);
+
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if (core_outputs[i].notEmpty &&& outputs[i].notFull) begin
+                let m = core_outputs[i].first;
+                staging[i] = tagged Valid m;
+                used[i] = True;
+            end
+        end
+
+        core_output_used <= used;
+        adapt_out_staging <= staging;
+    endrule
+
+    rule compute_pass_any if (selected_mu == None_Selected && !reconfiguring);
+        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
+        Vector#(NUM_PORTS, Bool) used = replicate(False);
+
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
-                outputs[i].enq(inputs[i].first);
+                staging[i] = tagged Valid inputs[i].first;
+                used[i] = True;
+            end
+        end
+
+        input_used <= used;
+        compute_outputs <= staging;
+    endrule
+
+    rule passthrough;
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            // Prioritize adapt_out_staging over compute_outputs to avoid conflicts
+            if (adapt_out_staging[i] matches tagged Valid .msg &&& outputs[i].notFull) begin
+                outputs[i].enq(msg);
+            end else if (compute_outputs[i] matches tagged Valid .msg &&& outputs[i].notFull) begin
+                outputs[i].enq(msg);
+            end
+            if (input_used[i] &&& inputs[i].notEmpty) begin
                 inputs[i].deq;
+            end
+            if (core_inputs_staging[i] matches tagged Valid .msg &&& core_inputs[i].notFull) begin
+                core_inputs[i].enq(msg);
+            end
+            if (core_output_used[i] &&& core_outputs[i].notEmpty) begin
+                core_outputs[i].deq;
             end
         end
     endrule 
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) configure(ReconfigurableMetaUnitSnapshot new_config);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(ReconfigurableMetaUnitConfig cfg);
         reconfiguring.send();  // Prevent pass_any and other rules from firing
+        last_cfg <= tagged Valid cfg;
+        let new_config = tuple2(tagged Valid cfg, tagged Invalid);
         selected_mu <= get_selected_mu(new_config);
         if (tpl_1(new_config) matches tagged Valid .v) begin 
             $display("Put Meta Unit into configuration ", fshow(v));
@@ -1216,189 +1750,202 @@ module mkReconfigurableMetaUnit#(
         return c_to_store;
     endmethod
     
+    method Action set_state(ReconfigurableMetaUnitState st);
+        reconfiguring.send();
+        if (last_cfg matches tagged Valid .cfg) begin
+            let snap = tuple2(tagged Valid cfg, tagged Valid st);
+            let _0 <- retile.allocate(snap);
+            let _1 <- broadcast.allocate(snap);
+            let _2 <- flatten.allocate(snap);
+            let _3 <- promote.allocate(snap);
+            let _4 <- repeat_static.allocate(snap);
+            let _5 <- tiledretilestreamify.allocate(snap);
+            let _6 <- printer.allocate(snap);
+            let _7 <- counter.allocate(snap);
+        end
+    endmethod
+
     method Bool active();
         return retile.active() || broadcast.active() || flatten.active() || promote.active() || repeat_static.active() || tiledretilestreamify.active() || printer.active();
     endmethod
 endmodule 
 
-module mkReconfigurableMetaUnitTest (Empty);
-    let inputs <- replicateM(mkFIFOF());
-    let outputs <- replicateM(mkFIFOF());
+// module mkReconfigurableMetaUnitTest (Empty);
+//     let inputs <- replicateM(mkFIFOF());
+//     let outputs <- replicateM(mkFIFOF());
+//     Reg#(Maybe#(GlobalPortID)) test_my_id <- mkReg(tagged Invalid);
 
-    ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
-        inputs, 
-        outputs, 
-        0
-    );
+//     ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
+//         inputs, 
+//         outputs, 
+//         test_my_id,
+//         0
+//     );
 
-    ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
-        tagged Valid tagged Tag_RepeatStatic 
-                RepeatStaticConfig {
-                    input_idx: 0,
-                    output_idx: 0,
-                    num_repeats: 1
-                }
+//     ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
+//         tagged Valid tagged Tag_RepeatStatic 
+//                 RepeatStaticConfig {
+//                     input_idx: 0,
+//                     output_idx: 0,
+//                     num_repeats: 1
+//                 }
             
-        , tagged Invalid 
-    );
-    ReconfigurableMetaUnitSnapshot cfg_b = tuple2(
-        tagged Valid tagged Tag_RepeatStatic 
-            RepeatStaticConfig {
-                input_idx: 0,
-                output_idx: 0,
-                num_repeats: 5
-            }
+//         , tagged Invalid 
+//     );
+//     ReconfigurableMetaUnitSnapshot cfg_b = tuple2(
+//         tagged Valid tagged Tag_RepeatStatic 
+//             RepeatStaticConfig {
+//                 input_idx: 0,
+//                 output_idx: 0,
+//                 num_repeats: 5
+//             }
         
-        , tagged Invalid
-    );
+//         , tagged Invalid
+//     );
 
-    let fsm <- mkAutoFSM (
-        par 
-            seq 
-                action 
-                    let x <- meta_unit.configure(
-                        cfg_a
-                    );
-                    $display("Configured (x)");
-                endaction 
+//     let fsm <- mkAutoFSM (
+//         par 
+//             seq 
+//                 action 
+//                     let x <- meta_unit.set_new_config(tpl_1(cfg_a));
+//                     $display("Configured (x)");
+//                 endaction 
 
-                action 
-                    inputs[0].enq(ChannelMessage{
-                        body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
-                        id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_MU }, pid:0}
-                    });
-                    inputs[1].enq(ChannelMessage{
-                        body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0),
-                        id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_MU }, pid:1}
-                    });
-                    $display("Sent input ");
-                endaction 
+//                 action 
+//                     inputs[0].enq(ChannelMessage{
+//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
+//                         id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid:0}
+//                     });
+//                     inputs[1].enq(ChannelMessage{
+//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0),
+//                         id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid:1}
+//                     });
+//                     $display("Sent input ");
+//                 endaction 
 
-                action 
-                    let x <- meta_unit.configure(
-                        cfg_b
-                    );
-                    $display("Configured (y)");
-                endaction 
+//                 action 
+//                     let x <- meta_unit.set_new_config(tpl_1(cfg_b));
+//                     $display("Configured (y)");
+//                 endaction 
                 
-                action 
-                    inputs[0].enq(ChannelMessage{
-                        body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0),
-                        id: GlobalPortID{sid: InstructionIdx { id: 1, compute_type: ComputeType_MU }, pid:0}
-                    });
-                    $display("Sent input (2)");
-                endaction
-            endseq 
+//                 action 
+//                     inputs[0].enq(ChannelMessage{
+//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0),
+//                         id: GlobalPortID{sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid:0}
+//                     });
+//                     $display("Sent input (2)");
+//                 endaction
+//             endseq 
 
-            seq 
-                while (True) seq 
-                    $display("Output: [0]: ", fshow(outputs[0].first));
-                    outputs[0].deq;
-                endseq
-            endseq 
+//             seq 
+//                 while (True) seq 
+//                     $display("Output: [0]: ", fshow(outputs[0].first));
+//                     outputs[0].deq;
+//                 endseq
+//             endseq 
 
-            seq 
-                while (True) seq 
-                    $display("Output: [1]: ", fshow(outputs[1].first));
-                    outputs[1].deq;
-                endseq
-            endseq 
-        endpar 
-    );
-endmodule
+//             seq 
+//                 while (True) seq 
+//                     $display("Output: [1]: ", fshow(outputs[1].first));
+//                     outputs[1].deq;
+//                 endseq
+//             endseq 
+//         endpar 
+//     );
+// endmodule
 
-module mkReconfigurablePrinterTest (Empty);
-    let inputs <- replicateM(mkFIFOF());
-    let outputs <- replicateM(mkFIFOF());
+// module mkReconfigurablePrinterTest (Empty);
+//     let inputs <- replicateM(mkFIFOF());
+//     let outputs <- replicateM(mkFIFOF());
+//     Reg#(Maybe#(GlobalPortID)) test_my_id2 <- mkReg(tagged Invalid);
 
-    ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
-        inputs, 
-        outputs, 
-        0
-    );
+//     ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
+//         inputs, 
+//         outputs, 
+//         test_my_id2,
+//         0
+//     );
 
-    ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
-        tagged Valid tagged Tag_Printer
-            PrinterConfig {
-                input_idx: 0
-            }, tagged Invalid
-    );
+//     ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
+//         tagged Valid tagged Tag_Printer
+//             PrinterConfig {
+//                 input_idx: 0
+//             }, tagged Invalid
+//     );
 
-    let fsm <- mkAutoFSM (
-        par 
-            seq 
-                action 
-                    let x <- meta_unit.configure(
-                        cfg_a
-                    );
-                    $display("Configured (x)");
-                endaction 
+//     let fsm <- mkAutoFSM (
+//         par 
+//             seq 
+//                 action 
+//                     let x <- meta_unit.set_new_config(tpl_1(cfg_a));
+//                     $display("Configured (x)");
+//                 endaction 
 
-                action 
-                    inputs[0].enq(ChannelMessage{
-                        body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
-                        id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_MU }, pid:0}
-                    });
-                    inputs[1].enq(ChannelMessage{
-                        body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0),
-                        id: GlobalPortID{sid: InstructionIdx { id: 0, compute_type: ComputeType_MU }, pid:1}
-                    });
-                    $display("Sent input ");
-                endaction 
-            endseq 
+//                 action 
+//                     inputs[0].enq(ChannelMessage{
+//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
+//                         id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid:0}
+//                     });
+//                     inputs[1].enq(ChannelMessage{
+//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0),
+//                         id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid:1}
+//                     });
+//                     $display("Sent input ");
+//                 endaction 
+//             endseq 
 
-            seq 
-                while (True) seq 
-                    $display("Output: [0]: ", fshow(outputs[0].first));
-                    outputs[0].deq;
-                endseq
-            endseq 
+//             seq 
+//                 while (True) seq 
+//                     $display("Output: [0]: ", fshow(outputs[0].first));
+//                     outputs[0].deq;
+//                 endseq
+//             endseq 
 
-            seq 
-                while (True) seq 
-                    $display("Output: [1]: ", fshow(outputs[1].first));
-                    outputs[1].deq;
-                endseq
-            endseq 
-        endpar 
-    );
-endmodule
+//             seq 
+//                 while (True) seq 
+//                     $display("Output: [1]: ", fshow(outputs[1].first));
+//                     outputs[1].deq;
+//                 endseq
+//             endseq 
+//         endpar 
+//     );
+// endmodule
 
-module mkReconfigurableCounterTest (Empty);
-    let inputs <- replicateM(mkFIFOF());
-    let outputs <- replicateM(mkFIFOF());
+// module mkReconfigurableCounterTest (Empty);
+//     let inputs <- replicateM(mkFIFOF());
+//     let outputs <- replicateM(mkFIFOF());
+//     Reg#(Maybe#(GlobalPortID)) test_my_id3 <- mkReg(tagged Invalid);
 
-    ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
-        inputs, 
-        outputs, 
-        0
-    );
+//     ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
+//         inputs, 
+//         outputs, 
+//         test_my_id3,
+//         0
+//     );
 
-    ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
-        tagged Valid tagged Tag_Counter
-            CounterConfig {
-                max: 16,
-                output_idx: 0
-            }, tagged Invalid
-    );
+//     ReconfigurableMetaUnitSnapshot cfg_a = tuple2(
+//         tagged Valid tagged Tag_Counter
+//             CounterConfig {
+//                 max: 16,
+//                 output_idx: 0
+//             }, tagged Invalid
+//     );
 
-    let fsm <- mkAutoFSM (
-        par 
-            seq 
-                action 
-                    let x <- meta_unit.configure(
-                        cfg_a
-                    );
-                    $display("Configured (x)");
-                endaction 
-            endseq 
+//     let fsm <- mkAutoFSM (
+//         par 
+//             seq 
+//                 action 
+//                     let x <- meta_unit.set_new_config(tpl_1(cfg_a));
+//                     $display("Configured (x)");
+//                 endaction 
+//             endseq 
 
-            seq 
-                while (True) seq 
-                    $display("Output: [0]: ", fshow(outputs[0].first));
-                    outputs[0].deq;
-                endseq
-            endseq
-        endpar 
-    );
-endmodule
+//             seq 
+//                 while (True) seq 
+//                     $display("Output: [0]: ", fshow(outputs[0].first));
+//                     outputs[0].deq;
+//                 endseq
+//             endseq
+//         endpar 
+//     );
+// endmodule

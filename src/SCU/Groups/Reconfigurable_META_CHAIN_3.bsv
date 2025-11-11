@@ -6,30 +6,11 @@ import ReconfigurableMetaUnit::*; import ReconfigurableScalarUnit::*;
 import ReconfigurableIOUnit::*; import ReconfigurableMatmulUnit::*; import ReconfigurableMemoryUnit::*;
 import ReconfigurationFIFO::*; import Configs::*; import OutputUnit::*;
 import FIFOF::*;
+import SpecialFIFOs::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
-import InputAdapter::*;
-
-// Configuration for META_CHAIN_3
-typedef struct {
-    Maybe#(ReconfigurableMetaUnitConfig) mu1;
-    Maybe#(ReconfigurableMetaUnitConfig) mu2;
-    Maybe#(ReconfigurableMetaUnitConfig) mu3;
-    StreamID id;
-    Bool ready;
-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
-} ReconfigurableMETA_CHAIN_3_Config deriving (Bits, FShow);
-
-typedef struct {
-    Maybe#(ReconfigurableMetaUnitState) mu1;
-    Maybe#(ReconfigurableMetaUnitState) mu2;
-    Maybe#(ReconfigurableMetaUnitState) mu3;
-    Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;
-    Vector#(NUM_PORTS, MessageCtr) input_counters;
-    Vector#(NUM_PORTS, MessageCtr) output_counters;
-} ReconfigurableMETA_CHAIN_3_State deriving (Bits, FShow);
-
-typedef Tuple2#(ReconfigurableMETA_CHAIN_3_Config, ReconfigurableMETA_CHAIN_3_State) ReconfigurableMETA_CHAIN_3_Snapshot;
+import Reconfigurable_Any::*;
+// State typedef moved to Reconfigurable_Any.bsv
 
 instance HasStreamID#(ReconfigurableMETA_CHAIN_3_Config);
     function StreamID getStreamID(ReconfigurableMETA_CHAIN_3_Config x) = x.id;
@@ -50,10 +31,7 @@ function ReconfigurableMETA_CHAIN_3_State createEmptyReconfigurableMETA_CHAIN_3_
     return ReconfigurableMETA_CHAIN_3_State {
         mu1: tagged Invalid,
         mu2: tagged Invalid,
-        mu3: tagged Invalid,
-        fifo_state: replicate(replicate(tagged Invalid)),
-        input_counters: replicate(0),
-        output_counters: replicate(0)
+        mu3: tagged Invalid
     };
 endfunction 
 
@@ -62,62 +40,46 @@ typedef 3 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurableMETA_CHAIN_3;
-    method ActionValue#(Tuple2#(ReconfigurableMETA_CHAIN_3_State, Bool)) reconfigure(ReconfigurableMETA_CHAIN_3_Snapshot new_state);
+    method ActionValue#(Bool) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config new_config);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
-    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) sends;
+    interface Vector#(NUM_PORTS, SendCommit#(Tuple2#(ChannelMessage, Bool))) sends;
     method NodeState get_activity();
-
-    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) topreempt;
-    interface Vector#(NUM_PORTS, SendCommit#(GlobalPortID)) preempt_request;
-    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) frompreempt;
     interface Vector#(NUM_PORTS, SendCommit#(StreamID)) unblock_token_out;
+    interface Vector#(NUM_PORTS, GetConfiguration) get_configurations;
 endinterface 
 
+interface GetConfiguration;
+    method ActionValue#(GlobalPortID) get_configuration();
+endinterface
 (* synthesize *)
 module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
 
-    Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) fifof_to_send_commit <- replicateM(mkFIFOFToSendCommitChannelMessage);
+    Vector#(NUM_PORTS, FIFOFToSendCommit#(Tuple2#(ChannelMessage, Bool))) fifof_to_send_commit <- replicateM(mkFIFOFToSendCommit);
 
     Reg#(NodeState) activity <- mkReg(Idle);
 
     Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
-    Vector#(NUM_PORTS, FIFOFToSendCommit#(GlobalPortID)) preempt_request_fifof <- replicateM(mkFIFOFToSendCommit);
-    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frompreempt_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
-    Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) topreempt_fifof <- replicateM(mkFIFOFToSendCommitChannelMessage);
     Vector#(NUM_PORTS, FIFOFToSendCommit#(StreamID)) unblock_token_out_fifof <- replicateM(mkFIFOFToSendCommit);
 
-    Vector#(NUM_PORTS, InputAdapter_IFC) input_adapters = newVector;
-    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-        input_adapters[i] <- mkInputAdapter(
-            frominterconnect_fifof[i].fifof,
-            preempt_request_fifof[i].fifof,
-            frompreempt_fifof[i].fifof,
-            topreempt_fifof[i].fifof,
-            unblock_token_out_fifof[i].fifof,
-            fromInteger(i),
-            "InputAdapter"
-        );
-    end
+    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) configuration_send_fifos <- replicateM(mkPipelineFIFOF);
 
-    Vector#(NUM_STAGES, Vector#(NUM_PORTS, ReconfigurationFIFO#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkReconfigurationFIFO));
-    function FIFOF#(ChannelMessage) output_fifof(FIFOFToSendCommit#(ChannelMessage) x) = x.fifof;
-    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, map(output_fifof, fifof_to_send_commit));
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_STAGES, Vector#(NUM_PORTS, FIFOF#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
+    function FIFOF#(Tuple2#(ChannelMessage, Bool)) get_send_fifo(FIFOFToSendCommit#(Tuple2#(ChannelMessage, Bool)) x) = x.fifof;
+    let send = map(get_send_fifo, fifof_to_send_commit);
 
-    function FIFOF#(ChannelMessage) inputAdapterToFIFOF(InputAdapter_IFC x) = x.fifof;
-    function FIFOF#(ChannelMessage) reconfigurationFIFOToFIFOF(ReconfigurationFIFO#(ChannelMessage) x) = x.fifof;
-    function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
+    Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
+    Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
 
     // Stages (always instantiated)
-    let mu1 <- mkReconfigurableMetaUnit(map(inputAdapterToFIFOF, input_adapters), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), 0);
-    let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]), 1);
-    let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(outputUnitToFIFOF, output_units), 2);
+    let mu1 <- mkReconfigurableMetaUnit(input_fifos, internal_fifos[0], id, 0);
+    let mu2 <- mkReconfigurableMetaUnit(internal_fifos[0], internal_fifos[1], id, 1);
+    let mu3 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 2);
 
-    function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
+    function isFull(FIFOF#(Tuple2#(ChannelMessage, Bool)) c) = !c.notFull;
 
-    function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
-
-    let active = mu1.active && mu2.active && mu3.active;
-    Vector#(NUM_PORTS, Bool) full_units = map(isFull, map(output_fifof, fifof_to_send_commit));
+    let active = mu1.active || mu2.active || mu3.active;
+    Vector#(NUM_PORTS, Bool) full_units = map(isFull, map(get_send_fifo, fifof_to_send_commit));
     Bool blocked = pack(full_units) > 0;
     Wire#(Bool) blocked_wire <- mkDWire(False);
 
@@ -134,37 +96,94 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
     function SendCommit#(t) get_send(FIFOFToSendCommit#(t) x) = x.send;
 
-    // returns (State, Blocked)
-    method ActionValue#(Tuple2#(ReconfigurableMETA_CHAIN_3_State, Bool)) reconfigure(ReconfigurableMETA_CHAIN_3_Snapshot new_state);
-        ReconfigurableMETA_CHAIN_3_State state = unpack(0);
+    function GetConfiguration mkGetConfiguration(FIFOF#(GlobalPortID) f);
+        return interface GetConfiguration;
+            method ActionValue#(GlobalPortID) get_configuration();
+                let v = f.first;
+                f.deq;
+                return v;
+            endmethod
+        endinterface;
+    endfunction
 
-        // configure stages (state + cfg)
-        state.mu1 <- mu1.configure(tuple2(tpl_1(new_state).mu1, tpl_2(new_state).mu1));
-        state.mu2 <- mu2.configure(tuple2(tpl_1(new_state).mu2, tpl_2(new_state).mu2));
-        state.mu3 <- mu3.configure(tuple2(tpl_1(new_state).mu3, tpl_2(new_state).mu3));
-
-        // snapshot main inter-stage banks (pipe)
-        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_STAGES)); i = i + 1) begin
-            for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
-                state.fifo_state[i][j] <- internal_fifos[i][j].get_reconfigure(tpl_2(new_state).fifo_state[i][j]);
-            end 
-        end 
-        let sid = tpl_1(new_state).id;
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            input_adapters[i].configure(tuple2(sid, tpl_2(new_state).input_counters[i]));
-            state.input_counters[i] = input_adapters[i].get_ctr();
+    // Handle configuration/state messages (port 0 only), separate from data forwarding
+    rule use_tag_state if (!reconfiguring);
+        if (frominterconnect_fifof[0].fifof.notEmpty &&&
+            frominterconnect_fifof[0].fifof.first.body matches tagged Tag_State .st) begin
+            frominterconnect_fifof[0].fifof.deq;
+            if (st matches tagged Tag_META_CHAIN_3 .mc_cfg) begin
+                mu1.set_state(mc_cfg.mu1);
+                mu2.set_state(mc_cfg.mu2);
+                mu3.set_state(mc_cfg.mu3);
+            end
         end
-        let out_counters <- mapM(configure_output(tpl_1(new_state).id), zip3(tpl_2(new_state).output_counters, tpl_1(new_state).targets, output_units));
-        state.output_counters = map(tpl_1, out_counters);
-        return tuple2(state, blocked);
+    endrule
+
+    // Input adaptation (non-state messages)
+    rule forward if (!reconfiguring);
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+            if (frominterconnect_fifof[i].fifof.notEmpty) begin 
+                if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Divider) begin 
+                    frominterconnect_fifof[i].fifof.deq;
+                    if (isValid(id)) configuration_send_fifos[i].enq(id.Valid);
+                end else if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Unblock .sid) begin 
+                    unblock_token_out_fifof[i].fifof.enq(sid);
+                    frominterconnect_fifof[i].fifof.deq;
+                end else begin 
+                    let msg = frominterconnect_fifof[i].fifof.first;
+                    frominterconnect_fifof[i].fifof.deq;
+                    if (msg.body matches tagged Tag_Data .d) begin
+                        msg.body = tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), 0);
+                    end
+                    input_fifos[i].enq(msg);
+                end 
+            end
+        end 
+    endrule 
+
+    // Output adaptation
+    let output_fifo = internal_fifos[2];
+    rule send_out if (!reconfiguring && isValid(id)); 
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+            if (output_fifo[i].notEmpty &&& output_fifo[i].first.body matches tagged Tag_Divider) begin 
+                let el = output_fifo[i].first; output_fifo[i].deq;
+                send[i].enq(tuple2(el, True));
+            end
+            else if (output_fifo[i].notEmpty &&& output_fifo[i].first.id.sid != id.Valid.sid) begin 
+                let el = output_fifo[i].first; output_fifo[i].deq;
+                send[i].enq(tuple2(el, True));
+            end
+            else if (output_fifo[i].notEmpty &&& output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid) begin 
+                let element = output_fifo[i].first; output_fifo[i].deq;
+                if (isValid(targets[i])) begin 
+                    element.body = tagged Tag_Data tuple2(tpl_1(data), tpl_2(data));
+                    element.id = targets[i].Valid;
+                    fifof_to_send_commit[i].fifof.enq(tuple2(element, False));
+                end
+            end
+        end
+    endrule
+
+    method ActionValue#(Bool) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config new_config);
+        $display("Reconfiguring META_CHAIN_3 to ", fshow(new_config));
+        targets <= new_config.targets;
+        let new_id = GlobalPortID { sid: new_config.id, pid: 0 };
+        id <= tagged Valid new_id;
+        let s_mu1 <- mu1.set_new_config(new_config.mu1);
+        let s_mu2 <- mu2.set_new_config(new_config.mu2);
+        let s_mu3 <- mu3.set_new_config(new_config.mu3);
+        let st = ReconfigurableMETA_CHAIN_3_State {
+            mu1: s_mu1, mu2: s_mu2, mu3: s_mu3
+        };
+        let cfg_msg = ChannelMessage { body: tagged Tag_State tagged Tag_META_CHAIN_3 st, id: new_id, ctr: 0 };
+        fifof_to_send_commit[0].fifof.enq(tuple2(cfg_msg, True));
+        return False;
     endmethod 
     
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, fifof_to_send_commit);
-    interface topreempt = map(get_send, topreempt_fifof);
-    interface preempt_request = map(get_send, preempt_request_fifof);
-    interface frompreempt = map(get_recv, frompreempt_fifof);
     interface unblock_token_out = map(get_send, unblock_token_out_fifof);
+    interface get_configurations = map(mkGetConfiguration, configuration_send_fifos);
 
     method NodeState get_activity() = activity;
 endmodule
