@@ -71,7 +71,8 @@ endfunction
 
 // Definition of the actual meta-units 
 interface AccumRetile_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_state(ReconfigurableMetaUnitState state);
     method Bool active();
 endinterface
 
@@ -174,24 +175,26 @@ module mkAccumRetile#(
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .x) begin 
             rank <= x.rank; input_idx <= x.input_idx; output_idx <= x.output_idx;
-            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .s) begin 
-                acc <= s.acc;
-                col_ptr <= s.col_ptr;
-            end else begin 
-                acc <= 0;
-                col_ptr <= 0;
-            end 
+            acc <= 0;
+            col_ptr <= 0;
         end
-
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (allocated) begin 
             state = tagged Valid tagged Tag_AccumRetile AccumRetileState {acc: acc, col_ptr: col_ptr};
         end
         return state;
+    endmethod
+    
+    method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
+        if (state matches tagged Tag_AccumRetile .s) begin 
+            acc <= s.acc;
+            col_ptr <= s.col_ptr;
+        end 
     endmethod
     
     method Bool active();
@@ -201,7 +204,8 @@ endmodule
 
 // Broadcast
 interface Broadcast_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_state(ReconfigurableMetaUnitState state);
     method Bool active();
 endinterface
 
@@ -263,26 +267,6 @@ module mkBroadcast#( // TODO: Still do the broadcast
             end
         end
 
-        // Forwarding of other signals
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            if (!enqueue_to[i] &&& i != extend(input_idx) &&& input_fifos[i].notEmpty) begin
-                let imsg = input_fifos[i].first;
-                if (imsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& imsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    // Increment stage and pass through
-                    let {inner_data, inner_count, st} = inner_tuple;
-                    staging[i] = tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
-                        id: imsg.id
-                    };
-                    activityWire <= True;
-                end else begin
-                    // Pass through all other data
-                    staging[i] = tagged Valid imsg;
-                    activityWire <= True;
-                end
-            end
-        end
-
         compute_outputs <= staging;
     endrule
 
@@ -326,17 +310,22 @@ module mkBroadcast#( // TODO: Still do the broadcast
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Broadcast .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Broadcast .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx;
-        end 
-
+        end
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (allocated) begin 
             state = tagged Valid tagged Tag_Broadcast BroadcastState {};
         end
         return state;
+    endmethod
+    
+    method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
+        // Broadcast currently has no internal state to restore
+        noAction;
     endmethod
     
     method Bool active();
@@ -346,7 +335,8 @@ endmodule
 
 // Flatten
 interface Flatten_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_state(ReconfigurableMetaUnitState state);
     method Bool active();
 endinterface
 
@@ -434,17 +424,22 @@ module mkFlatten#(
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Flatten .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Flatten .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank;
         end
-
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (allocated) begin 
             state = tagged Valid tagged Tag_Flatten FlattenState{};
         end
         return state;
+    endmethod
+    
+    method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
+        // Flatten currently has no internal state to restore
+        noAction;
     endmethod
     
     method Bool active();
@@ -605,7 +600,8 @@ endmodule
 
 // Promote
 interface Promote_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_state(ReconfigurableMetaUnitState state);
     method Bool active();
 endinterface
 
@@ -685,17 +681,22 @@ module mkPromote#(
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Promote .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Promote .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank;
         end
-
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (allocated) begin 
             state = tagged Valid tagged Tag_Promote PromoteState {};
         end
         return state;
+    endmethod
+    
+    method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
+        // Promote currently has no internal state to restore
+        noAction;
     endmethod
     
     method Bool active();
@@ -840,7 +841,8 @@ module mkReassembleTest (Empty);
 endmodule
 // RepeatStatic
 interface RepeatStatic_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_state(ReconfigurableMetaUnitState state);
     method Bool active();
 endinterface
 
@@ -943,22 +945,24 @@ module mkRepeatStatic#(
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; num_repeats <= x.num_repeats;
-            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .j) begin 
-                count <= j.count;
-            end else begin 
-                count <= 0;
-            end 
+            count <= 0;
         end
-
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (allocated) begin 
             state = tagged Valid tagged Tag_RepeatStatic RepeatStaticState {count: count};
         end
         return state;
+    endmethod
+    
+    method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
+        if (state matches tagged Tag_RepeatStatic .s) begin 
+            count <= s.count;
+        end 
     endmethod
     
     method Bool active();
@@ -1223,7 +1227,8 @@ endmodule
 
 // TiledRetileStreamify
 interface TiledRetileStreamify_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_state(ReconfigurableMetaUnitState state);
     method Bool active();
 endinterface
 
@@ -1322,22 +1327,24 @@ module mkTiledRetileStreamify#(
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .x) begin 
             filter_mask <= x.filter_mask; split_row <= x.split_row; input_idx <= x.input_idx; output_idx <= x.output_idx;
-            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .s) begin 
-                col_idx <= s.col_idx;
-            end else begin 
-                col_idx <= 0;
-            end 
+            col_idx <= 0;
         end
-
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (allocated) begin 
             state = tagged Valid tagged Tag_RetileStreamify TiledRetileStreamifyState {col_idx: col_idx};
         end
         return state;
+    endmethod
+    
+    method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
+        if (state matches tagged Tag_RetileStreamify .s) begin 
+            col_idx <= s.col_idx;
+        end 
     endmethod
     
     method Bool active();
@@ -1347,7 +1354,8 @@ endmodule
 
 // Debugging only!
 interface Counter_IFC; 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_state(ReconfigurableMetaUnitState state);
     method Bool active();
 endinterface 
 
@@ -1367,18 +1375,16 @@ module mkCounter#(
     Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
     Wire#(Vector#(NUM_PORTS, Bool)) input_used <- mkDWire(replicate(False));
-    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
     rule compute if (allocated && !reconfiguring);
-        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
-        Vector#(NUM_PORTS, Bool) dequeues = replicate(False);
 
         // Generate counter output
         if (output_fifos[output_idx].notFull &&& cur_idx < max_idx) begin
             StopToken st = (cur_idx + 1 == max_idx) ? 1 : 0;
             // Counter generates data, so we need a valid GlobalPortID - use my_id if available
             GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
-            staging[output_idx] = tagged Valid ChannelMessage {
+            compute_output <= tagged Valid ChannelMessage {
                 body: tagged Tag_Inner tuple3(tagged Tag_Tile extend(pack(cur_idx)), 0, unpack(zeroExtend(stage_position)) + 1),
                 id: gen_id
             };
@@ -1386,48 +1392,13 @@ module mkCounter#(
             activityWire <= True;
         end
 
-        // Pass through other ports using staging if not output_idx
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-            if (i != extend(output_idx) &&& input_fifos[i].notEmpty) begin
-                let imsg = input_fifos[i].first;
-                if (imsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& imsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    // Increment stage and pass through
-                    let {inner_data, inner_count, st} = inner_tuple;
-                    staging[i] = tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
-                        id: imsg.id
-                    };
-                    dequeues[i] = True;
-                    activityWire <= True;
-                end else begin
-                    // Pass through all other data
-                    staging[i] = tagged Valid imsg;
-                    dequeues[i] = True;
-                    activityWire <= True;
-                end
-            end
-        end
-
-        input_used <= dequeues;
-        compute_outputs <= staging;
     endrule
 
     rule passthrough if (allocated && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-            Bool cond1_val = False;
-            Bool cond2_val = False;
-            if (compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
-            if (input_used[i]) cond2_val = True;
-            let combined_cond = cond1_val || cond2_val;
-            if (combined_cond) begin 
-                if (compute_outputs[i] matches tagged Valid .msg &&& output_fifos[i].notFull) begin
-                    output_fifos[i].enq(msg);
-                end
-                if (cond2_val &&& input_fifos[i].notEmpty) begin
-                    input_fifos[i].deq;
-                end
-            end else 
-            if (i != extend(output_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+            if (truncate(i) == output_idx &&& compute_output matches tagged Valid .msg &&& output_fifos[i].notFull) begin
+                output_fifos[i].enq(msg);
+            end else if (i != extend(output_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
                 if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
                     let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
                     let outmsg = ChannelMessage {
@@ -1444,22 +1415,24 @@ module mkCounter#(
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
-        reconfiguring.send();  // Prevent count rule from firing
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+        reconfiguring.send();
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
             output_idx <= x.output_idx; max_idx <= x.max;
-            if (tpl_2(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
-                cur_idx <= x.cur;
-            end else begin 
-                cur_idx <= 0;
-            end 
+            cur_idx <= 0;
         end
-
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (allocated) begin 
             state = tagged Valid tagged Tag_Counter CounterState {cur: cur_idx};
         end
         return state;
+    endmethod
+    
+    method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
+        if (state matches tagged Tag_Counter .s) begin 
+            cur_idx <= s.cur;
+        end 
     endmethod
     
     method Bool active();
@@ -1470,7 +1443,8 @@ endmodule
 
 // Debugging only!
 interface Printer_IFC; 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_state(ReconfigurableMetaUnitState state);
     method Bool active();
 endinterface 
 
@@ -1488,73 +1462,32 @@ module mkPrinter#(
     
     Wire#(Bool) activityWire <- mkDWire(False);
     Reg#(UInt#(64)) cc <- mkReg(0);
-    Wire#(Vector#(NUM_PORTS, Bool)) input_used <- mkDWire(replicate(False));
-    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
+    Wire#(Bool) input_used <- mkDWire(False);
 
     rule ccplus; 
         cc <= cc + 1;
     endrule
 
     rule compute if (allocated && !reconfiguring);
-        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
-        Vector#(NUM_PORTS, Bool) dequeues = replicate(False);
-
-        // Handle input for selected slot (print and consume)
         if (input_fifos[input_idx].notEmpty) begin
             let inmsg = input_fifos[input_idx].first;
             if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
                 $display("[CC: %d] Printer received message: ", cc, fshow(inmsg));
-                dequeues[input_idx] = True;
+                input_used <= True;
                 activityWire <= True;
             end else if (inmsg.body matches tagged Tag_EndToken) begin
                 $display("[CC: %d] Printer received EndToken: ", cc, fshow(inmsg));
-                dequeues[input_idx] = True;
+                input_used <= True;
                 activityWire <= True;
             end
         end
-
-        // Pass through other ports using staging if not input_idx
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-            if (i != extend(input_idx) &&& input_fifos[i].notEmpty) begin
-                let imsg = input_fifos[i].first;
-                if (imsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& imsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    // Increment stage and pass through
-                    let {inner_data, inner_count, st} = inner_tuple;
-                    staging[i] = tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
-                        id: imsg.id
-                    };
-                    dequeues[i] = True;
-                    activityWire <= True;
-                end else begin
-                    // Pass through all other data
-                    staging[i] = tagged Valid imsg;
-                    dequeues[i] = True;
-                    activityWire <= True;
-                end
-            end
-        end
-
-        input_used <= dequeues;
-        compute_outputs <= staging;
     endrule
 
     rule passthrough if (allocated && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-            Bool cond1_val = False;
-            Bool cond2_val = False;
-            if (compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
-            if (input_used[i]) cond2_val = True;
-            let combined_cond = cond1_val || cond2_val;
-            if (combined_cond) begin 
-                if (compute_outputs[i] matches tagged Valid .msg &&& output_fifos[i].notFull) begin
-                    output_fifos[i].enq(msg);
-                end
-                if (cond2_val &&& input_fifos[i].notEmpty) begin
-                    input_fifos[i].deq;
-                end
-            end else 
-            if (i != extend(input_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+            if (input_used &&& i == extend(input_idx) &&& input_fifos[i].notEmpty) begin
+                input_fifos[i].deq;
+            end else if (i != extend(input_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
                 if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
                     let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
                     let outmsg = ChannelMessage {
@@ -1571,12 +1504,11 @@ module mkPrinter#(
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Printer .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Printer .x) begin 
             input_idx <= x.input_idx;
         end
-
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (allocated) begin 
             state = tagged Valid tagged Tag_Printer PrinterState {};
@@ -1584,13 +1516,19 @@ module mkPrinter#(
         return state;
     endmethod
     
+    method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
+        // Printer currently has no internal state to restore
+        noAction;
+    endmethod
+    
     method Bool active();
         return activityWire;
     endmethod
 endmodule
 
-function SelectedMU get_selected_mu(ReconfigurableMetaUnitSnapshot snapshot);
-    if (tpl_1(snapshot) matches tagged Valid .v) begin 
+function SelectedMU get_selected_mu(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    if (new_config matches tagged Valid .v) begin 
         case (v) matches
             tagged Tag_AccumRetile .x: return AccumRetile_Selected;
             tagged Tag_Broadcast .x: return Broadcast_Selected;
@@ -1611,8 +1549,8 @@ endfunction
 
 // Definition of encompassing unit 
 interface ReconfigurableMetaUnit_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(ReconfigurableMetaUnitConfig cfg);
-    method Action set_state(ReconfigurableMetaUnitState st);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_state(Maybe#(ReconfigurableMetaUnitState) st);
     method Bool active();
 endinterface 
 
@@ -1625,120 +1563,38 @@ module mkReconfigurableMetaUnit#(
 
     Reg#(SelectedMU) selected_mu <- mkReg(None_Selected);
     PulseWire reconfiguring <- mkPulseWire;
-    Reg#(Maybe#(ReconfigurableMetaUnitConfig)) last_cfg <- mkReg(tagged Invalid);
 
-    // Stage adapter FIFOs for Tag_Inner <-> Tag_Data conversion
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) core_inputs <- replicateM(mkPipelineFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) core_outputs <- replicateM(mkPipelineFIFOF);
+    let retile <- mkAccumRetile(inputs, outputs, selected_mu, my_id, id);
+    let broadcast <- mkBroadcast(inputs, outputs, selected_mu, my_id, id);
+    let flatten <- mkFlatten(inputs, outputs, selected_mu, my_id, id);
+    let promote <- mkPromote(inputs, outputs, selected_mu, my_id, id);
+    let repeat_static <- mkRepeatStatic(inputs, outputs, selected_mu, my_id, id);
+    let tiledretilestreamify <- mkTiledRetileStreamify(inputs, outputs, selected_mu, my_id, id);
+    let printer <- mkPrinter(inputs, outputs, selected_mu, my_id, id);
+    let counter <- mkCounter(inputs, outputs, selected_mu, my_id, id);
 
-    let retile <- mkAccumRetile(core_inputs, core_outputs, selected_mu, my_id, id);
-    let broadcast <- mkBroadcast(core_inputs, core_outputs, selected_mu, my_id, id);
-    let flatten <- mkFlatten(core_inputs, core_outputs, selected_mu, my_id, id);
-    // let partition <- mkPartition(core_inputs, core_outputs, selected_mu, my_id, id);
-    let promote <- mkPromote(core_inputs, core_outputs, selected_mu, my_id, id);
-    // let reassemble <- mkReassemble(core_inputs, core_outputs, selected_mu, my_id, id);
-    let repeat_static <- mkRepeatStatic(core_inputs, core_outputs, selected_mu, my_id, id);
-    // let tiledreshape <- mkTiledReshape(core_inputs, core_outputs, selected_mu, my_id, id);
-    let tiledretilestreamify <- mkTiledRetileStreamify(core_inputs, core_outputs, selected_mu, my_id, id);
-    let printer <- mkPrinter(core_inputs, core_outputs, selected_mu, my_id, id);
-    let counter <- mkCounter(core_inputs, core_outputs, selected_mu, my_id, id);
-
-    Wire#(Vector#(NUM_PORTS, Bool)) input_used <- mkDWire(replicate(False));
-    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) core_inputs_staging <- mkDWire(replicate(tagged Invalid));
-    Wire#(Vector#(NUM_PORTS, Bool)) core_output_used <- mkDWire(replicate(False));
-    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) adapt_out_staging <- mkDWire(replicate(tagged Invalid));
-    Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
-
-    // Pass through Tag_Inner messages directly (internal units now work with Tag_Inner)
-    rule compute_adapt_in if (!reconfiguring);
-        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
-        Vector#(NUM_PORTS, Bool) used = replicate(False);
-
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (inputs[i].notEmpty &&& core_inputs[i].notFull) begin
-                let m = inputs[i].first;
-                staging[i] = tagged Valid m;
-                used[i] = True;
-            end
-        end
-
-        input_used <= used;
-        core_inputs_staging <= staging;
-    endrule
-
-    // Pass through Tag_Inner messages directly
-    rule compute_adapt_out if (!reconfiguring);
-        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
-        Vector#(NUM_PORTS, Bool) used = replicate(False);
-
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (core_outputs[i].notEmpty &&& outputs[i].notFull) begin
-                let m = core_outputs[i].first;
-                staging[i] = tagged Valid m;
-                used[i] = True;
-            end
-        end
-
-        core_output_used <= used;
-        adapt_out_staging <= staging;
-    endrule
-
-    rule compute_pass_any if (selected_mu == None_Selected && !reconfiguring);
-        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
-        Vector#(NUM_PORTS, Bool) used = replicate(False);
-
-        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-            if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
-                staging[i] = tagged Valid inputs[i].first;
-                used[i] = True;
-            end
-        end
-
-        input_used <= used;
-        compute_outputs <= staging;
-    endrule
-
-    rule passthrough;
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            // Prioritize adapt_out_staging over compute_outputs to avoid conflicts
-            if (adapt_out_staging[i] matches tagged Valid .msg &&& outputs[i].notFull) begin
-                outputs[i].enq(msg);
-            end else if (compute_outputs[i] matches tagged Valid .msg &&& outputs[i].notFull) begin
-                outputs[i].enq(msg);
-            end
-            if (input_used[i] &&& inputs[i].notEmpty) begin
+    rule pass_none if (selected_mu == None_Selected && !reconfiguring);
+        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            if (inputs[i].notEmpty &&& outputs[i].notFull) begin
+                outputs[i].enq(inputs[i].first);
                 inputs[i].deq;
             end
-            if (core_inputs_staging[i] matches tagged Valid .msg &&& core_inputs[i].notFull) begin
-                core_inputs[i].enq(msg);
-            end
-            if (core_output_used[i] &&& core_outputs[i].notEmpty) begin
-                core_outputs[i].deq;
-            end
-        end
+        end     
     endrule 
-
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(ReconfigurableMetaUnitConfig cfg);
-        reconfiguring.send();  // Prevent pass_any and other rules from firing
-        last_cfg <= tagged Valid cfg;
-        let new_config = tuple2(tagged Valid cfg, tagged Invalid);
-        selected_mu <= get_selected_mu(new_config);
-        if (tpl_1(new_config) matches tagged Valid .v) begin 
-            $display("Put Meta Unit into configuration ", fshow(v));
-        end 
-
+    
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+        reconfiguring.send();  // Prevent pass_none and other rules from firing
         Vector#(8, Maybe#(ReconfigurableMetaUnitState)) c_old;
-        c_old[0] <- retile.allocate(new_config);
-        c_old[1] <- broadcast.allocate(new_config);
-        c_old[2] <- flatten.allocate(new_config);
-        c_old[3] <- promote.allocate(new_config);
-        c_old[4] <- repeat_static.allocate(new_config);
-        c_old[5] <- tiledretilestreamify.allocate(new_config);
-        c_old[6] <- printer.allocate(new_config);
-        c_old[7] <- counter.allocate(new_config);
-        // let tiledreshape_old <- tiledreshape.allocate(new_config);
-        // let partition_old <- partition.allocate(new_config);
-        // let reassemble_old <- reassemble.allocate(new_config);
+        c_old[0] <- retile.set_new_config(new_config);
+        c_old[1] <- broadcast.set_new_config(new_config);
+        c_old[2] <- flatten.set_new_config(new_config);
+        c_old[3] <- promote.set_new_config(new_config);
+        c_old[4] <- repeat_static.set_new_config(new_config);
+        c_old[5] <- tiledretilestreamify.set_new_config(new_config);
+        c_old[6] <- printer.set_new_config(new_config);
+        c_old[7] <- counter.set_new_config(new_config);
+
+        selected_mu <= get_selected_mu(new_config);
 
         Maybe#(ReconfigurableMetaUnitState) c_to_store = tagged Invalid;
         for (UInt#(32) i = 0; i < 8; i = i + 1) begin 
@@ -1748,25 +1604,24 @@ module mkReconfigurableMetaUnit#(
         end
 
         return c_to_store;
-    endmethod
+    endmethod 
     
-    method Action set_state(ReconfigurableMetaUnitState st);
+    method Action set_state(Maybe#(ReconfigurableMetaUnitState) state);
         reconfiguring.send();
-        if (last_cfg matches tagged Valid .cfg) begin
-            let snap = tuple2(tagged Valid cfg, tagged Valid st);
-            let _0 <- retile.allocate(snap);
-            let _1 <- broadcast.allocate(snap);
-            let _2 <- flatten.allocate(snap);
-            let _3 <- promote.allocate(snap);
-            let _4 <- repeat_static.allocate(snap);
-            let _5 <- tiledretilestreamify.allocate(snap);
-            let _6 <- printer.allocate(snap);
-            let _7 <- counter.allocate(snap);
+        if (state matches tagged Valid .v) begin
+            retile.set_state(v);
+            broadcast.set_state(v);
+            flatten.set_state(v);
+            promote.set_state(v);
+            repeat_static.set_state(v);
+            tiledretilestreamify.set_state(v);
+            printer.set_state(v);
+            counter.set_state(v);
         end
-    endmethod
-
+    endmethod 
+    
     method Bool active();
-        return retile.active() || broadcast.active() || flatten.active() || promote.active() || repeat_static.active() || tiledretilestreamify.active() || printer.active();
+        return retile.active() || broadcast.active() || flatten.active() || promote.active() || repeat_static.active() || tiledretilestreamify.active() || printer.active() || counter.active();
     endmethod
 endmodule 
 

@@ -7,6 +7,7 @@ import Reconfigurable_COMPUTE_DIRECT::*;
 import FIFONto1::*;
 import SerDesInstruction::*;
 import Reconfigurable_Any::*;
+import Reconfigurable_META_CHAIN_3::*;
 
 (* synthesize *)
 module mkInterconnect_3x3_5(InterconnectIfc#(3, 3));
@@ -14,9 +15,15 @@ module mkInterconnect_3x3_5(InterconnectIfc#(3, 3));
     return ic;
 endmodule
 
+// (* synthesize *)
+// module mkReconfigurableCOMPUTE_DIRECT_synth(ReconfigurableCOMPUTE_DIRECT);
+//     let g <- mkReconfigurableCOMPUTE_DIRECT;
+//     return g;
+// endmodule
+// 
 (* synthesize *)
-module mkReconfigurableCOMPUTE_DIRECT_synth(ReconfigurableCOMPUTE_DIRECT);
-    let g <- mkReconfigurableCOMPUTE_DIRECT;
+module mkReconfigurableMETA_CHAIN_3_synth(ReconfigurableMETA_CHAIN_3);
+    let g <- mkReconfigurableMETA_CHAIN_3;
     return g;
 endmodule
 

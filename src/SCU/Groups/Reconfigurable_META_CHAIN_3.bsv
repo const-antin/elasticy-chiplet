@@ -76,6 +76,8 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[0], internal_fifos[1], id, 1);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 2);
 
+    PulseWire reconfiguring <- mkPulseWire;
+
     function isFull(FIFOF#(Tuple2#(ChannelMessage, Bool)) c) = !c.notFull;
 
     let active = mu1.active || mu2.active || mu3.active;
@@ -107,60 +109,64 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     endfunction
 
     // Handle configuration/state messages (port 0 only), separate from data forwarding
-    rule use_tag_state if (!reconfiguring);
-        if (frominterconnect_fifof[0].fifof.notEmpty &&&
-            frominterconnect_fifof[0].fifof.first.body matches tagged Tag_State .st) begin
-            frominterconnect_fifof[0].fifof.deq;
-            if (st matches tagged Tag_META_CHAIN_3 .mc_cfg) begin
-                mu1.set_state(mc_cfg.mu1);
-                mu2.set_state(mc_cfg.mu2);
-                mu3.set_state(mc_cfg.mu3);
-            end
+    rule use_tag_state if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_State .st); 
+        frominterconnect_fifof[0].fifof.deq;
+        if (st matches tagged Tag_META_CHAIN_3 .mc_cfg) begin
+            mu1.set_state(mc_cfg.mu1);
+            mu2.set_state(mc_cfg.mu2);
+            mu3.set_state(mc_cfg.mu3);
         end
     endrule
 
     // Input adaptation (non-state messages)
     rule forward if (!reconfiguring);
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             if (frominterconnect_fifof[i].fifof.notEmpty) begin 
                 if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Divider) begin 
-                    frominterconnect_fifof[i].fifof.deq;
-                    if (isValid(id)) configuration_send_fifos[i].enq(id.Valid);
-                end else if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Unblock .sid) begin 
+                    if (configuration_send_fifos[i].notFull) begin 
+                        frominterconnect_fifof[i].fifof.deq;
+                        if (isValid(id)) begin
+                            configuration_send_fifos[i].enq(id.Valid);
+                        end
+                    end else begin 
+                        $display("Got divider but configuration send fifo is full");
+                    end 
+
+                end else if (unblock_token_out_fifof[i].fifof.notFull &&& frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Unblock .sid) begin 
                     unblock_token_out_fifof[i].fifof.enq(sid);
                     frominterconnect_fifof[i].fifof.deq;
-                end else begin 
+                end else if (input_fifos[i].notFull) begin 
                     let msg = frominterconnect_fifof[i].fifof.first;
                     frominterconnect_fifof[i].fifof.deq;
-                    if (msg.body matches tagged Tag_Data .d) begin
+                    if (msg.body matches tagged Tag_Data .d &&& isValid(id) &&& msg.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
                         msg.body = tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), 0);
                     end
                     input_fifos[i].enq(msg);
                 end 
             end
-        end 
+        end
     endrule 
 
     // Output adaptation
     let output_fifo = internal_fifos[2];
     rule send_out if (!reconfiguring && isValid(id)); 
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            if (output_fifo[i].notEmpty &&& output_fifo[i].first.body matches tagged Tag_Divider) begin 
-                let el = output_fifo[i].first; output_fifo[i].deq;
-                send[i].enq(tuple2(el, True));
-            end
-            else if (output_fifo[i].notEmpty &&& output_fifo[i].first.id.sid != id.Valid.sid) begin 
-                let el = output_fifo[i].first; output_fifo[i].deq;
-                send[i].enq(tuple2(el, True));
-            end
-            else if (output_fifo[i].notEmpty &&& output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid) begin 
-                let element = output_fifo[i].first; output_fifo[i].deq;
-                if (isValid(targets[i])) begin 
-                    element.body = tagged Tag_Data tuple2(tpl_1(data), tpl_2(data));
-                    element.id = targets[i].Valid;
-                    fifof_to_send_commit[i].fifof.enq(tuple2(element, False));
-                end
-            end
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
+            Tuple2#(ChannelMessage, Bool) element = ?;
+
+            if (send[i].notFull && output_fifo[i].notEmpty) begin 
+                output_fifo[i].deq;
+
+                if (output_fifo[i].first.body matches tagged Tag_Divider) begin 
+                    element = tuple2(output_fifo[i].first, True);
+                end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
+                    element = tuple2(output_fifo[i].first, True);
+                end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid) begin 
+                    element = tuple2(ChannelMessage { body: tagged Tag_Data tuple2(tpl_1(data), tpl_2(data)), id: targets[i].Valid }, False);
+                end else begin 
+                    element = tuple2(output_fifo[i].first, True);
+                end 
+                send[i].enq(element);
+            end 
         end
     endrule
 
@@ -177,6 +183,7 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
         };
         let cfg_msg = ChannelMessage { body: tagged Tag_State tagged Tag_META_CHAIN_3 st, id: new_id, ctr: 0 };
         fifof_to_send_commit[0].fifof.enq(tuple2(cfg_msg, True));
+        reconfiguring.send();
         return False;
     endmethod 
     
