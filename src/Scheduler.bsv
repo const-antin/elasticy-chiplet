@@ -28,7 +28,7 @@ module mkScheduler#(
     Vector#(num_resources, function ActionValue#(Bool) configure(config_type s)) allocate, // Methods to change allocation on the compute units
     
     FIFOF#(GlobalPortID) request_from_ic, // Interconnect enqueues lookup requests here
-    FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) request_to_preemption_table, // (X,Y of new node, address of instruction, am i freshly scheduling this node?)
+    FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) request_to_preemption_table, // (X,Y of new node, address of instruction)
     Reg#(Maybe#(GlobalPortID)) request_broadcast_to_nodes,
 
     // Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
@@ -64,8 +64,8 @@ module mkScheduler#(
 // 
     function Tuple2#(XLoc, YLoc) idToGlobalCoords(UInt#(TLog#(num_resources)) idx);
         UInt#(32) li = extend(idx);
-        UInt#(32) lx = li; // % fromInteger(num_x_for_this_type); // TODO: FIXME
-        UInt#(32) ly = 0 ; // li; // / fromInteger(num_x_for_this_type); // TODO: FIXME
+        UInt#(32) lx = li % fromInteger(num_x_for_this_type); // Column within this compute type (0 or 1)
+        UInt#(32) ly = li / fromInteger(num_x_for_this_type); // Row (0, 1, or 2)
         UInt#(32) x_val = fromInteger(unit_base_offset) + fromInteger(num_resource_types) * lx;
         UInt#(32) y_val = ly;
         return tuple2(unpack(resize(pack(x_val))), unpack(resize(pack(y_val))));

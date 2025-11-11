@@ -76,7 +76,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
 
     // Stages (always instantiated)
-    let pmu1 <- mkReconfigurableMemoryUnit(input_fifos, internal_fifos[0], id, 0, x, y);
+    let pmu1 <- mkMemoryUnit(input_fifos, internal_fifos[0], x, y);
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[0], internal_fifos[1], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 3);
@@ -204,5 +204,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
 
     method NodeState get_activity() = activity;
 endmodule
+
+module mkEmpty (Empty);
+endmodule 
 
 endpackage

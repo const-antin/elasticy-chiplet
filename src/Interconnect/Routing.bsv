@@ -46,7 +46,7 @@ module mkRoutingTranslator#(
 
     PulseWire deq_pulse <- mkPulseWire;
 
-    (* fire_when_enabled *)
+    // (* fire_when_enabled *)  // Removed: conflicts with shared FIFOF writes
     // (* no_implicit_conditions *)
     rule run;
         InternalTableState new_target = store_target;

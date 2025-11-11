@@ -34,6 +34,30 @@ module mkFIFONto1_2_GlobalPortID(FIFONto1_IFC#(2, GlobalPortID));
 endmodule
 
 (* synthesize *)
+module mkFIFONto1_6_GlobalPortID(FIFONto1_IFC#(6, GlobalPortID));
+    let f <- mkFIFONto1;
+    return f;
+endmodule
+
+(* synthesize *)
+module mkFIFONto1_3_GlobalPortID(FIFONto1_IFC#(3, GlobalPortID));
+    let f <- mkFIFONto1;
+    return f;
+endmodule
+
+(* synthesize *)
+module mkFIFONto1_4_GlobalPortID(FIFONto1_IFC#(4, GlobalPortID));
+    let f <- mkFIFONto1;
+    return f;
+endmodule
+
+(* synthesize *)
+module mkFIFONto1_TMul_6_NUM_PORTS_GlobalPortID(FIFONto1_IFC#(TMul#(6, NUM_PORTS), GlobalPortID));
+    let f <- mkFIFONto1;
+    return f;
+endmodule
+
+(* synthesize *)
 module mkInstructionDecoder_AnyGroupConfig_32(InstructionDecoder#(AnyGroupConfig, 32));
     let d <- mkInstructionDecoder;
     return d;

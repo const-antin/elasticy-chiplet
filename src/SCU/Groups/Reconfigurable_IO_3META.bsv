@@ -82,21 +82,19 @@ module mkReconfigurableIO_3META(ReconfigurableIO_3META);
 
     function isFull(FIFOF#(Tuple2#(ChannelMessage, Bool)) c) = !c.notFull;
 
+    let active = io1.active() || mu1.active() || mu2.active() || mu3.active();
+    Vector#(NUM_PORTS, Bool) full_units = map(isFull, map(get_send_fifo, fifof_to_send_commit));
+    Bool blocked = pack(full_units) > 0;
     Wire#(Bool) blocked_wire <- mkDWire(False);
-    Wire#(Bool) active_wire <- mkDWire(False);
 
     (* no_implicit_conditions *)
     rule get_blocked;
-        let send_fifos = map(get_send_fifo, fifof_to_send_commit);
-        let full_units = map(isFull, send_fifos);
-        let blocked = pack(full_units) > 0;
         blocked_wire <= blocked;
-        active_wire <= io1.active() || mu1.active() || mu2.active() || mu3.active();
     endrule     
 
     (* no_implicit_conditions *)
     rule set_activity;
-        activity <= blocked_wire ? Blocked : active_wire ? Active : Idle;
+        activity <= blocked_wire ? Blocked : active ? Active : Idle;
     endrule 
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;

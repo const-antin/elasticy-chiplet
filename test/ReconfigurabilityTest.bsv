@@ -1,6 +1,5 @@
 import Parameters::*;
 import PCU::*;
-import InstructionTable::*;
 import ReconfigurableInterconnect::*;
 import Types::*;
 import Vector::*;
