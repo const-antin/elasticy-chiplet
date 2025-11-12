@@ -581,6 +581,7 @@ module mkAR_Random#(
 
     rule compute (allocated && opened && metaReady && !reconfiguring);
         Vector#(NUM_INPUTS, Bool) dequeues = replicate(False);
+        Bool any_activity = False;
         Vector#(NUM_OUTPUTS, Maybe#(ChannelMessage)) outputs = replicate(tagged Invalid);
 
         // Latch next logical address if we don't have a request
@@ -594,7 +595,7 @@ module mkAR_Random#(
                     r <= 0; c <= 0;
                     haveReq <= True;
                     dequeues[addr_in_idx] = True;
-                    activityWire <= True;
+                    any_activity = True;
                 end
             end
         end
@@ -610,7 +611,7 @@ module mkAR_Random#(
                     body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, 0, unpack(zeroExtend(stage_position)) + 1),
                     id: gen_id
                 };
-                activityWire <= True;
+                any_activity = True;
 
                 // advance (row-major over the block)
                 if (c + 1 < sc_u) begin
@@ -641,12 +642,12 @@ module mkAR_Random#(
                             id: imsg.id
                         };
                         dequeues[i] = True;
-                        activityWire <= True;
+                        any_activity = True;
                     end else begin
                         // Pass through all other data
                         outputs[out_port] = tagged Valid imsg;
                         dequeues[i] = True;
-                        activityWire <= True;
+                        any_activity = True;
                     end
                 end
             end
@@ -654,6 +655,9 @@ module mkAR_Random#(
 
         input_used <= dequeues;
         compute_outputs <= outputs;
+        if (any_activity) begin
+            activityWire <= True;
+        end
     endrule
 
     rule passthrough if (allocated && !reconfiguring);
