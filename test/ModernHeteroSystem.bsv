@@ -134,6 +134,7 @@ module mkModernHeteroSystemTest (Empty);
     FIFONto1_IFC#(TMul#(4, NUM_PORTS), GlobalPortID) request_meta_n <- mkFIFONto1;
     FIFONto1_IFC#(TMul#(4, NUM_PORTS), GlobalPortID) request_matmul_n <- mkFIFONto1;
     FIFONto1_IFC#(TMul#(4, NUM_PORTS), GlobalPortID) request_pmu_n <- mkFIFONto1;
+    FIFONto1_IFC#(TMul#(5, NUM_PORTS), GlobalPortID) all_request_n <- mkFIFONto1;
     
     for (Integer i = 0; i < 3 * fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
         mkConnection(request_io[i], request_io_n.inputs[i]);
@@ -144,6 +145,11 @@ module mkModernHeteroSystemTest (Empty);
         mkConnection(request_matmul[i], request_matmul_n.inputs[i]);
         mkConnection(request_pmu[i], request_pmu_n.inputs[i]);
     end
+    mkConnection(all_request_n.inputs[0], request_io_n.out);
+    mkConnection(all_request_n.inputs[1], request_compute_n.out);
+    mkConnection(all_request_n.inputs[2], request_meta_n.out);
+    mkConnection(all_request_n.inputs[3], request_matmul_n.out);
+    mkConnection(all_request_n.inputs[4], request_pmu_n.out);
     
     // Combined request to preemption table
     // Note: IO scheduler sends (0,0), (0,1), (0,2) but actual positions are (0,1), (0,2), (0,3)
@@ -184,7 +190,7 @@ module mkModernHeteroSystemTest (Empty);
         unblock_token_in,
         activity_io,
         map(get_reconfigure_io, io_units),
-        request_io_n.out,
+        all_request_n.out,
         request_to_preemption_table,
         request_broadcast_to_nodes,
         invalidate_target,
@@ -200,7 +206,7 @@ module mkModernHeteroSystemTest (Empty);
         unblock_token_in,
         activity_compute,
         map(get_reconfigure_compute, compute_units),
-        request_compute_n.out,
+        all_request_n.out,
         request_to_preemption_table,
         request_broadcast_to_nodes,
         invalidate_target,
@@ -216,7 +222,7 @@ module mkModernHeteroSystemTest (Empty);
         unblock_token_in,
         activity_meta,
         map(get_reconfigure_meta, meta_units),
-        request_meta_n.out,
+        all_request_n.out,
         request_to_preemption_table,
         request_broadcast_to_nodes,
         invalidate_target,
@@ -232,7 +238,7 @@ module mkModernHeteroSystemTest (Empty);
         unblock_token_in,
         activity_matmul,
         map(get_reconfigure_matmul, matmul_units),
-        request_matmul_n.out,
+        all_request_n.out,
         request_to_preemption_table,
         request_broadcast_to_nodes,
         invalidate_target,
@@ -248,7 +254,7 @@ module mkModernHeteroSystemTest (Empty);
         unblock_token_in,
         activity_pmu,
         map(get_reconfigure_pmu, pmu_units),
-        request_pmu_n.out,
+        all_request_n.out,
         request_to_preemption_table,
         request_broadcast_to_nodes,
         invalidate_target,
