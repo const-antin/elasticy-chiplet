@@ -7,31 +7,66 @@ import DReg::*;
 import StmtFSM::*;
 import Vector::*;
 import Configs::*;
-import Reconfigurable_META_CHAIN_3::*;
 import Reconfigurable_Any::*;
 
 module mkSimpleProgramEncoder(Empty);
     InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
 
-    // Meta group 1: has a counter(4) and enqueues into port 0
+    // Meta group 1: two counters (0-5) enqueuing into port 0 and port 1
     let meta_group_1_cfg = createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID {id: 0, compute_type: ComputeType_MU});
-    meta_group_1_cfg.mu1 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 4};
-//     meta_group_1_cfg.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    meta_group_1_cfg.mu1 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
+    meta_group_1_cfg.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 1, max: 5};
+    meta_group_1_cfg.mu3 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 2, max: 5};
     meta_group_1_cfg.ready = True;
-    meta_group_1_cfg.targets[0] = tagged Valid GlobalPortID { sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0 };
+    meta_group_1_cfg.targets[0] = tagged Valid GlobalPortID { sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0 };
+    meta_group_1_cfg.targets[1] = tagged Valid GlobalPortID { sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 1 };
+    meta_group_1_cfg.targets[2] = tagged Valid GlobalPortID { sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 2 };
     AnyGroupConfig meta_group_1 = tagged Tag_META_CHAIN_3 meta_group_1_cfg;
 
-    // Meta group 2: has a printer (reads from port 0)
-    let meta_group_2_cfg = createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID {id: 1, compute_type: ComputeType_MU});
-    meta_group_2_cfg.mu1 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
-    meta_group_2_cfg.ready = False;
-    AnyGroupConfig meta_group_2 = tagged Tag_META_CHAIN_3 meta_group_2_cfg;
+    // let meta_group_2_cfg = createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID {id: 1, compute_type: ComputeType_MU});
+    // meta_group_2_cfg.ready = False;
+    // meta_group_2_cfg.targets[0] = tagged Valid GlobalPortID { sid: StreamID {id: 2, compute_type: ComputeType_MU}, pid: 0 };
+    // meta_group_2_cfg.targets[1] = tagged Valid GlobalPortID { sid: StreamID {id: 2, compute_type: ComputeType_MU}, pid: 1 };
+    // AnyGroupConfig meta_group_2 = tagged Tag_META_CHAIN_3 meta_group_2_cfg;
+
+    // // Compute unit: binarymap addition taking inputs from port 0 and port 1
+    let compute_unit_cfg = createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID {id: 0, compute_type: ComputeType_CU});
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx_vec = update(update(replicate(0), 0, 0), 1, 1);
+    compute_unit_cfg.cu1 = tagged Valid tagged Tag_BinaryMap BinaryMapConfig {
+        opc: ADD_BF16,
+        input_idx: input_idx_vec,
+        output_idx: 0
+    };
+    compute_unit_cfg.targets[0] = tagged Valid GlobalPortID { sid: StreamID {id: 1, compute_type: ComputeType_CU}, pid: 0 };
+    AnyGroupConfig compute_unit = tagged Tag_COMPUTE_DIRECT compute_unit_cfg;
+
+    let compute_unit_2_cfg = createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID {id: 1, compute_type: ComputeType_CU});
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx_vec_2 = update(update(replicate(0), 0, 0), 1, 2);
+    compute_unit_2_cfg.cu1 = tagged Valid tagged Tag_BinaryMap BinaryMapConfig {
+        opc: ADD_BF16,
+        input_idx: input_idx_vec_2,
+        output_idx: 0
+    };
+    compute_unit_2_cfg.targets[0] = tagged Valid GlobalPortID { sid: StreamID {id: 2, compute_type: ComputeType_MU}, pid: 0 };
+    AnyGroupConfig compute_unit_2 = tagged Tag_COMPUTE_DIRECT compute_unit_2_cfg;
+
+
+    // Meta group 2: printer (reads from port 0)
+    let meta_group_3_cfg = createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID {id: 2, compute_type: ComputeType_MU});
+    meta_group_3_cfg.mu1 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
+    meta_group_3_cfg.mu2 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 1};
+    meta_group_3_cfg.mu3 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 2};
+    meta_group_3_cfg.ready = False;
+    AnyGroupConfig meta_group_3 = tagged Tag_META_CHAIN_3 meta_group_3_cfg;
 
     mkAutoFSM(
         seq
             // Program order doesn't matter; all configs are applied before start
             encoder.writeInstruction(meta_group_1);
-            encoder.writeInstruction(meta_group_2);
+            // encoder.writeInstruction(meta_group_2);
+            encoder.writeInstruction(compute_unit);
+            encoder.writeInstruction(compute_unit_2);
+            encoder.writeInstruction(meta_group_3);
             encoder.close();
         endseq
     );

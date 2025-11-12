@@ -46,18 +46,44 @@ module mkRoutingTranslator#(
 
     PulseWire deq_pulse <- mkPulseWire;
 
-    // (* fire_when_enabled *)  // Removed: conflicts with shared FIFOF writes
+    (* fire_when_enabled *)
     // (* no_implicit_conditions *)
     rule run;
         InternalTableState new_target = store_target;
         
+        // Debug: always show if we see a response on the bus
+        if (lookup_response matches tagged Valid .e) begin
+            $display("RoutingTranslator: Response on bus - resp.sid: ", fshow(e.id.sid), ", resp.pid: ", fshow(e.id.pid), ", store_target: ", fshow(store_target));
+        end
+        
+        // Check for lookup response FIRST using store_target, before potentially overwriting new_target with a new request
+        // This ensures we don't lose a response if a new request comes in the same cycle
+        if (store_target matches tagged Tag_Requested .req) begin
+            if (lookup_response matches tagged Valid .e) begin
+                $display("RoutingTranslator: Checking response - req.sid: ", fshow(req.sid), ", resp.sid: ", fshow(e.id.sid), ", match: ", fshow(e.id.sid == req.sid));
+                if (e.id.sid == req.sid) begin
+                    $display("Processed response");
+                    // Store the entry but with pid from the request to match messages (which always have pid: 0)
+                    new_target = tagged Tag_Entry Entry {id: GlobalPortID {sid: e.id.sid, pid: req.pid}, x: e.x, y: e.y};
+                end
+            end else begin
+                $display("RoutingTranslator: Waiting for response, req: ", fshow(req), ", lookup_response: Invalid");
+            end
+        end else begin
+            // Debug: show state when we're not waiting for a response
+            if (lookup_response matches tagged Valid .e) begin
+                $display("RoutingTranslator: Response available but not in Tag_Requested state. store_target: ", fshow(store_target), ", resp.sid: ", fshow(e.id.sid));
+            end
+        end
+        
         if (in.notEmpty &&& !in.first.snd &&& lookup_request.notFull) begin 
             // Entry old / outdated? Enqueue request 
-            if (new_target matches tagged Tag_Entry .e &&& e.id != in.first.fst.id) begin 
+            // Compare on sid only, since pid in messages is always 0
+            if (new_target matches tagged Tag_Entry .e &&& e.id.sid != in.first.fst.id.sid) begin 
                 new_target = tagged Tag_Requested in.first.fst.id;
                 lookup_request.enq(in.first.fst.id);
                 $display("Requested. New target: ", fshow(new_target));
-            end else if (new_target matches tagged Tag_Requested .r &&& r != in.first.fst.id) begin 
+            end else if (new_target matches tagged Tag_Requested .r &&& r.sid != in.first.fst.id.sid) begin 
                 new_target = tagged Tag_Requested in.first.fst.id;
                 lookup_request.enq(in.first.fst.id);
                 $display("Requested. New target: ", fshow(new_target));
@@ -66,11 +92,6 @@ module mkRoutingTranslator#(
                 lookup_request.enq(in.first.fst.id);
                 $display("Requested. New target: ", fshow(new_target));
             end 
-        end 
-
-        if (new_target matches tagged Tag_Requested .req &&& lookup_response matches tagged Valid .e &&& e.id == req) begin 
-            $display("Processed response");
-            new_target = tagged Tag_Entry e;
         end 
 
         // Invalidate entries if necessary
@@ -92,7 +113,8 @@ module mkRoutingTranslator#(
     endrule
 
     function Bool is_entry(GlobalPortID x);
-        if (store_target matches tagged Tag_Entry .e &&& e.id == x) begin 
+        // Match on sid only, since pid in messages is always 0 but stored entry may have different pid
+        if (store_target matches tagged Tag_Entry .e &&& e.id.sid == x.sid) begin 
             return True;
         end else begin 
             return False;

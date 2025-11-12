@@ -75,6 +75,7 @@ module mkScheduler#(
 
     RegFile#(UInt#(TLog#(num_slots)), config_type) configs <- mkRegFile(0, fromInteger(valueOf(num_slots)));
     RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)));
+    RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFile(0, fromInteger(valueOf(num_slots)));
 
     Stack#(num_slots, Tuple2#(GlobalPortID, Bool)) ready <- mkStack(valueOf(num_slots)); // Ready | Needs response on interconnect bus
 
@@ -95,6 +96,7 @@ module mkScheduler#(
         let {next_node, needs_response} = ready.top; // Get next configuration to map
         $display("Allocating the new node %s", fshow(next_node));
         ready.pop;
+        marked_as_ready.upd(truncate(next_node.sid.id), False);
 
         presently_mapped[idx] <= tagged Valid next_node;
         let next_config = configs.sub(truncate(next_node.sid.id));
@@ -129,7 +131,14 @@ module mkScheduler#(
         $display("Moving node into ready");
         let x = unblock_token_in.first;
         unblock_token_in.deq;
-        ready.push(tuple2(x, False));
+        if (!marked_as_ready.sub(truncate(x.sid.id))) begin 
+            $display("Node %d is marked as ready", x.sid.id);
+            marked_as_ready.upd(truncate(x.sid.id), True);
+            ready.push(tuple2(x, False));
+        end else begin 
+            $display("Node %d is already marked as ready", x.sid.id);
+        end 
+        
         blocked.upd(truncate(x.sid.id), False);
         $display("Node %d is now ready", x.sid.id);
     endrule 
@@ -145,10 +154,14 @@ module mkScheduler#(
             $display("Node %d is already allocated", id.sid.id);
             request_from_ic.deq;
             // TODO: Enter the correct port id
-            request_broadcast_to_nodes <= tagged Valid id;
-        end else if (!blocked.sub(truncate(id.sid.id)) &&& ready.notFull) begin // TODO: This node should also not be allocated
+            // request_broadcast_to_nodes <= tagged Valid id;
+            let coords = idToGlobalCoords(v);
+            request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, id));
+            
+        end else if (!blocked.sub(truncate(id.sid.id)) &&& ready.notFull &&& !marked_as_ready.sub(truncate(id.sid.id))) begin // TODO: This node should also not be allocated
             $display("We moved the node %s into ready because there is a request and its not blocked", fshow(id.sid.id));
             request_from_ic.deq;
+            marked_as_ready.upd(truncate(id.sid.id), True);
             ready.push(tuple2(id, True));
         end else begin 
             if (!ready.notFull) begin 
@@ -190,6 +203,7 @@ module mkScheduler#(
         $display("Writing to id %d: Instruction", id, fshow(cfg));
         configs.upd(id, cfg);
         blocked.upd(id, False);
+        marked_as_ready.upd(id, is_ready);
         if (is_ready)
             ready.push(tuple2(GlobalPortID {sid: getStreamID(cfg), pid: 0}, False));
     endmethod

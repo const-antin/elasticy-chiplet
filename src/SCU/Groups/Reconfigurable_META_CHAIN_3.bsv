@@ -12,29 +12,6 @@ import CommitIfc::*;
 import Reconfigurable_Any::*;
 // State typedef moved to Reconfigurable_Any.bsv
 
-instance HasStreamID#(ReconfigurableMETA_CHAIN_3_Config);
-    function StreamID getStreamID(ReconfigurableMETA_CHAIN_3_Config x) = x.id;
-endinstance
-
-function ReconfigurableMETA_CHAIN_3_Config createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID id);
-    return ReconfigurableMETA_CHAIN_3_Config {
-        mu1: tagged Invalid,
-        mu2: tagged Invalid,
-        mu3: tagged Invalid,
-        id: id,
-        ready: False,
-        targets: replicate(tagged Invalid)
-    };
-endfunction 
-
-function ReconfigurableMETA_CHAIN_3_State createEmptyReconfigurableMETA_CHAIN_3_State();
-    return ReconfigurableMETA_CHAIN_3_State {
-        mu1: tagged Invalid,
-        mu2: tagged Invalid,
-        mu3: tagged Invalid
-    };
-endfunction 
-
 
 typedef 3 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
@@ -98,11 +75,13 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
     function SendCommit#(t) get_send(FIFOFToSendCommit#(t) x) = x.send;
 
-    function GetConfiguration mkGetConfiguration(FIFOF#(GlobalPortID) f);
+    function GetConfiguration mkGetConfiguration(Integer i);
         return interface GetConfiguration;
             method ActionValue#(GlobalPortID) get_configuration();
+                let f = configuration_send_fifos[i];
                 let v = f.first;
                 f.deq;
+                v.pid = fromInteger(i);
                 return v;
             endmethod
         endinterface;
@@ -145,7 +124,7 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
                 end 
             end
         end
-    endrule 
+    endrule
 
     // Output adaptation
     let output_fifo = internal_fifos[2];
@@ -190,7 +169,7 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, fifof_to_send_commit);
     interface unblock_token_out = map(get_send, unblock_token_out_fifof);
-    interface get_configurations = map(mkGetConfiguration, configuration_send_fifos);
+    interface get_configurations = genWith(mkGetConfiguration);
 
     method NodeState get_activity() = activity;
 endmodule

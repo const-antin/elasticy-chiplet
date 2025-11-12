@@ -100,11 +100,13 @@ module mkReconfigurableIO_3META(ReconfigurableIO_3META);
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
     function SendCommit#(t) get_send(FIFOFToSendCommit#(t) x) = x.send;
 
-    function GetConfiguration mkGetConfiguration(FIFOF#(GlobalPortID) f);
+    function GetConfiguration mkGetConfiguration(Integer i);
         return interface GetConfiguration;
             method ActionValue#(GlobalPortID) get_configuration();
+                FIFOF#(GlobalPortID) f = configuration_send_fifos[i];
                 let v = f.first;
                 f.deq;
+                v.pid = fromInteger(i);
                 return v;
             endmethod
         endinterface;
@@ -195,7 +197,7 @@ module mkReconfigurableIO_3META(ReconfigurableIO_3META);
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, fifof_to_send_commit);
     interface unblock_token_out = map(get_send, unblock_token_out_fifof);
-    interface get_configurations = map(mkGetConfiguration, configuration_send_fifos);
+    interface get_configurations = genWith(mkGetConfiguration);
 
     method NodeState get_activity() = activity;
 endmodule

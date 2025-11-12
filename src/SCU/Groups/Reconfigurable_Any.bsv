@@ -109,4 +109,49 @@ instance HasStreamID#(AnyGroupConfig);
         endcase
     endfunction
 endinstance
+
+instance HasStreamID#(ReconfigurableMETA_CHAIN_3_Config);
+    function StreamID getStreamID(ReconfigurableMETA_CHAIN_3_Config x) = x.id;
+endinstance
+
+function ReconfigurableMETA_CHAIN_3_Config createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID id);
+    return ReconfigurableMETA_CHAIN_3_Config {
+        mu1: tagged Invalid,
+        mu2: tagged Invalid,
+        mu3: tagged Invalid,
+        id: id,
+        ready: False,
+        targets: replicate(tagged Invalid)
+    };
+endfunction 
+
+function ReconfigurableMETA_CHAIN_3_State createEmptyReconfigurableMETA_CHAIN_3_State();
+    return ReconfigurableMETA_CHAIN_3_State {
+        mu1: tagged Invalid,
+        mu2: tagged Invalid,
+        mu3: tagged Invalid
+    };
+endfunction 
+
+instance HasStreamID#(ReconfigurableCOMPUTE_DIRECT_Config);
+    function StreamID getStreamID(ReconfigurableCOMPUTE_DIRECT_Config x) = x.id;
+endinstance
+
+function ReconfigurableCOMPUTE_DIRECT_Config createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID id);
+    return ReconfigurableCOMPUTE_DIRECT_Config {
+        cu1: tagged Invalid,
+        cu2: tagged Invalid,
+        id: id,
+        ready: False,
+        targets: replicate(tagged Invalid)
+    };
+endfunction 
+
+function ReconfigurableCOMPUTE_DIRECT_State createEmptyReconfigurableCOMPUTE_DIRECT_State();
+    return ReconfigurableCOMPUTE_DIRECT_State {
+        cu1: tagged Invalid,
+        cu2: tagged Invalid
+    };
+endfunction 
+
 endpackage

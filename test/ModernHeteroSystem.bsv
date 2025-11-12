@@ -26,6 +26,7 @@ import Parameters::*;
 import FixedSynthWrappers::*;
 import CommitToFIFO::*;
 import CPMUGrid::*;
+import PMU::*;
 
 typedef 76 NUM_ENTRIES;
 typedef 5 NUM_DEPTH;
