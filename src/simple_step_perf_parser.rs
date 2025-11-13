@@ -1195,7 +1195,7 @@ pub fn parse_to_nodes_graph(
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
-                    0,
+                    load_ref.trigger_rank as usize,
                     dtype,
                 )))
             }
@@ -1348,6 +1348,13 @@ mod test {
     fn parse_and_compile_simple_gemm() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_simple_gemm --exact --show-output
         let file_name = "examples/simple_gemm_hwsim_1103.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_paper_example() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_simple_gemm --exact --show-output
+        let file_name = "examples/simple_plot_example.pb";
         parse_and_compile(file_name);
     }
 

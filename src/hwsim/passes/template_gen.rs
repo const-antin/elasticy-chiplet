@@ -56,7 +56,7 @@ fn emit_unit_module_for_template(template: &str, node_types: &[NodeType]) -> (St
     let io_stage_total = stages.iter().filter(|s| matches!(s.kind, SK::IO)).count() as u32;
 
     let has_pmu = stages.iter().any(|st| matches!(st.kind, SK::PMU));
-    let extra_params_sig = if has_pmu { "#(Int#(32) x, Int#(32) y)" } else { "" };
+    let extra_params_sig = if has_pmu { "#(Bit#(4) x, Bit#(4) y)" } else { "" };
     let extra_params_inst = if has_pmu { ", x, y" } else { "" };
 
     // instantiate stage modules: inputs = stage_in[s]; outputs = stage_out[s]

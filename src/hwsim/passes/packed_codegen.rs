@@ -1118,24 +1118,31 @@ impl ConvertPackedToDynamicBluespecPass {
                 }
             }
 
-            // targets (only non-self out edges; pad with Invalid)
-            let mut targets_elems: Vec<(usize, String)> = Vec::new();
+            // targets vector of size MAX_PORTS, indexed by this group's OUTPUT port id (k)
+            // Fill with tagged Invalid by default. We MUST include back-edges (dg == sid)
+            // and count them as using output ports as well.
+            let mut targets_slots: Vec<String> = vec!["tagged Invalid".to_string(); MAX_PORTS as usize];
+            let mut slot_filled: Vec<bool> = vec![false; MAX_PORTS as usize];
             for &nid in node_ids {
                 for ch in nodes[nid].get_outputs() {
                     if let Some(&(dg, _dp)) = ch_to_dst.get(&ch) {
-                        if dg != sid {
-                            let k = *ch_k.get(&ch).expect("missing k") as usize;
-                            targets_elems.push((
-                                k,
-                                format!("tagged Valid GlobalPortID{{ sid: InstructionIdx{{ id:{}, compute_type:{} }}, pid: {} }}",
-                                        dg, group_ctoks[dg], k)
-                            ));
+                        // Use the assigned channel port 'k' for BOTH ends; back-edges (dg == sid)
+                        // consume an output port on this group just like any other edge.
+                        let k = *ch_k.get(&ch).expect("missing k") as usize;
+                        if !slot_filled[k] {
+                            targets_slots[k] = format!(
+                                "tagged Valid GlobalPortID{{ sid: InstructionIdx{{ id:{}, compute_type:{} }}, pid: {} }}",
+                                dg, group_ctoks[dg], k
+                            );
+                            slot_filled[k] = true;
                         }
+                        // If multiple channels map to the same group output port 'k', keep the first
+                        // assignment deterministically; additional ones will share that port/target.
                     }
                 }
             }
-            targets_elems.sort_by_key(|(k, _)| *k);
-            let targets_list = targets_elems.iter().rev().fold("Nil".to_string(), |acc, (_k, s)| format!("Cons({}, {})", s, acc));
+            // Build list in port order (0..MAX_PORTS-1); vecFromListPad will see full length so pad is unused
+            let targets_list = bsv_list(&targets_slots);
 
             fields.push(format!("    id: InstructionIdx{{ id:{}, compute_type: {} }},", sid, group_ctoks[sid]));
             fields.push(format!("    targets: vecFromListPad({}, tagged Invalid),", targets_list));
