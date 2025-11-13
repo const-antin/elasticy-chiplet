@@ -157,7 +157,7 @@ module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
                     element = tuple2(output_fifo[i].first, True);
                 end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
                     element = tuple2(output_fifo[i].first, True);
-                end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid) begin 
+                end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES) - 1)) begin 
                     element = tuple2(ChannelMessage { body: tagged Tag_Data tuple2(tpl_1(data), tpl_2(data)), id: targets[i].Valid }, False);
                 end else begin 
                     element = tuple2(output_fifo[i].first, True);

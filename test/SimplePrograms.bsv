@@ -47,9 +47,13 @@ module mkSimpleProgramEncoder(Empty);
         input_idx: input_idx_vec_2,
         output_idx: 0
     };
-    compute_unit_2_cfg.targets[0] = tagged Valid GlobalPortID { sid: StreamID {id: 2, compute_type: ComputeType_MU}, pid: 0 };
+    compute_unit_2_cfg.targets[0] = tagged Valid GlobalPortID { sid: StreamID {id: 2, compute_type: ComputeType_CU}, pid: 0 };
     AnyGroupConfig compute_unit_2 = tagged Tag_COMPUTE_DIRECT compute_unit_2_cfg;
 
+    let compute_unit_3_cfg = createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID {id: 2, compute_type: ComputeType_CU});
+    compute_unit_3_cfg.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0};
+    compute_unit_3_cfg.targets[0] = tagged Valid GlobalPortID { sid: StreamID {id: 2, compute_type: ComputeType_MU}, pid: 0 };
+    AnyGroupConfig compute_unit_3 = tagged Tag_COMPUTE_DIRECT compute_unit_3_cfg;
 
     // Meta group 2: printer (reads from port 0)
     let meta_group_3_cfg = createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID {id: 2, compute_type: ComputeType_MU});
@@ -66,6 +70,7 @@ module mkSimpleProgramEncoder(Empty);
             // encoder.writeInstruction(meta_group_2);
             encoder.writeInstruction(compute_unit);
             encoder.writeInstruction(compute_unit_2);
+            encoder.writeInstruction(compute_unit_3);
             encoder.writeInstruction(meta_group_3);
             encoder.close();
         endseq

@@ -371,12 +371,12 @@ module mkBinaryMap#(
         &&& input_fifos[input_idx[1]].first.id.sid == my_id.Valid.sid
         &&& tpl_3(inner_tuple1) == unpack(zeroExtend(stage_position))
         &&& tpl_3(inner_tuple2) == unpack(zeroExtend(stage_position))) begin
-            let {inner_data1, inner_count1, st1} = inner_tuple1;
-            let {inner_data2, inner_count2, st2} = inner_tuple2;
+            let {inner_data1, st1, inner_count1} = inner_tuple1;
+            let {inner_data2, st2, inner_count2} = inner_tuple2;
             if (inner_data1 matches tagged Tag_Tile .tile1 &&& inner_data2 matches tagged Tag_Tile .tile2) begin
                 let out = compute_binary(tile1, tile2, opc);
                 compute_output <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile out, inner_count1, unpack(zeroExtend(stage_position)) + 1),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile out, st1, unpack(zeroExtend(stage_position)) + 1),
                     id: input_fifos[input_idx[0]].first.id
                 };
                 $display("Running compute case 1. Input a: ", fshow(input_fifos[input_idx[0]].first));
@@ -685,10 +685,20 @@ module mkReconfigurableComputeUnit#(
 
     rule pass_none if (selected_cu == None_Selected && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-            if (inputs[i].notEmpty &&& outputs[i].notFull) begin
-                outputs[i].enq(inputs[i].first);
-                inputs[i].deq;
-            end
+            if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
+                if (inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: inputs[i].first.id
+                    };
+                    outputs[i].enq(outmsg);
+                    inputs[i].deq;
+                end else begin 
+                    outputs[i].enq(inputs[i].first);
+                    inputs[i].deq;
+                end
+            end 
         end     
     endrule 
     

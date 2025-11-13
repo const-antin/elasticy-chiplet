@@ -30,7 +30,9 @@ module mkMemoryUnit#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) input_fifos,
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  output_fifos, 
     Int#(32) x, 
-    Int#(32) y
+    Int#(32) y,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
 ) (MemoryUnit);
 
     // avoid shadowing
@@ -44,94 +46,185 @@ module mkMemoryUnit#(
     PulseWire reconfiguring <- mkPulseWire;
     Wire#(Bool) activityWire <- mkDWire(False);
 
+    // Wires for PMU handling (no FIFO operations)
+    Wire#(Bool) data_in_used <- mkDWire(False);
+    Wire#(Bool) token_in_used <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) token_out_msg <- mkDWire(tagged Invalid);
+    Wire#(Maybe#(ChannelMessage)) data_out_msg <- mkDWire(tagged Invalid);
+    
+    // Separate activity wires for each operation type
+    Wire#(Bool) pmu_activity <- mkDWire(False);
+    Wire#(Bool) passthrough_activity <- mkDWire(False);
+
     // NOTE: Do not index vectors with runtime Int#(32) here (illegal). When you
     // actually use the FIFOs, select via case/mux on the indices.
 
-    // ================== INPUT -> C grid ==================
-    // Send DATA (PUT port 0) from inputs[rg_data_in_idx]
-    rule send_data_in (c_grid_can_put(x, y, 0) &&& !reconfiguring);
-        ChannelMessage m = ?;
-        m = input_fifos[rg_data_in_idx].first;
-        input_fifos[rg_data_in_idx].deq;
-        activityWire <= True;
-        case (m.body) matches
-            tagged Tag_Data  .pair: begin
-                let d = tpl_1(pair);
-                let st = tpl_2(pair);                    
-                case (d) matches
-                    tagged Tag_Tile .t: 
-                        c_grid_put_bits(pack(x), pack(y), 0, 0, st, 0, 0, t);
-                endcase
+    // ================== PMU HANDLING (wires only) ==================
+    rule pmu_handle if (!reconfiguring);
+        Bool any_pmu_activity = False;
+        
+        // Handle DATA input -> C grid
+        if (c_grid_can_put(x, y, 0) &&& input_fifos[rg_data_in_idx].notEmpty) begin
+            ChannelMessage m = input_fifos[rg_data_in_idx].first;
+            Bool should_process = False;
+            case (m.body) matches
+                tagged Tag_Inner .inner_tuple: begin
+                    if (isValid(my_id) &&& m.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                        let {inner_data, st, inner_count} = inner_tuple;
+                        case (inner_data) matches
+                            tagged Tag_Tile .t: begin
+                                c_grid_put_bits(pack(x), pack(y), 0, 0, st, 0, 0, t);
+                                should_process = True;
+                            end
+                        endcase
+                    end
+                end
+                tagged Tag_EndToken: begin
+                    c_grid_put_bits(pack(x), pack(y), 0, 2, 0, 0, 0, 0);
+                    should_process = True;
+                end
+                default: noAction; // ignore tokens on data_in
+            endcase
+            if (should_process) begin
+                data_in_used <= True;
+                any_pmu_activity = True;
+                $display("data_in_used: ", fshow(m));
             end
-            tagged Tag_EndToken     : c_grid_put_bits(pack(x), pack(y), 0, 2, 0, 0, 0, 0);
-            default            : noAction; // ignore tokens on data_in
-        endcase
-    endrule
+        end
 
-    // Send TOKEN (PUT port 1) from inputs[rg_token_in_idx]
-    rule send_token_in (c_grid_can_put(x, y, 1) &&& !reconfiguring);
-        ChannelMessage m = ?;
-        m = input_fifos[rg_token_in_idx].first;
-        input_fifos[rg_token_in_idx].deq;
-        activityWire <= True;
-        case (m.body) matches
-            tagged Tag_Data  .pair: begin
-                    let d = tpl_1(pair);
-                    let st = tpl_2(pair);                    
-                    case (d) matches
-                            tagged Tag_Ref .r: 
-                                    c_grid_put_bits(pack(x), pack(y), 1, 1, st, tpl_1(r), (tpl_2(r) ? 1 : 0), 0);
-                    endcase
+        // Handle TOKEN input -> C grid
+        if (c_grid_can_put(x, y, 1) &&& input_fifos[rg_token_in_idx].notEmpty) begin
+            ChannelMessage m = input_fifos[rg_token_in_idx].first;
+            Bool should_process = False;
+            case (m.body) matches
+                tagged Tag_Inner .inner_tuple: begin
+                    if (isValid(my_id) &&& m.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                        let {inner_data, st, inner_count} = inner_tuple;
+                        case (inner_data) matches
+                            tagged Tag_Ref .r: begin
+                                c_grid_put_bits(pack(x), pack(y), 1, 1, st, tpl_1(r), (tpl_2(r) ? 1 : 0), 0);
+                                should_process = True;
+                            end
+                        endcase
+                    end
+                end
+                tagged Tag_EndToken: begin
+                    c_grid_put_bits(pack(x), pack(y), 1, 2, 0, 0, 0, 0);
+                    should_process = True;
+                end
+                default: noAction; // ignore data on token_in
+            endcase
+            if (should_process) begin
+                token_in_used <= True;
+                any_pmu_activity = True;
+                $display("token_in_used: ", fshow(m));
             end
-            tagged Tag_EndToken     : c_grid_put_bits(pack(x), pack(y), 1, 2, 0, 0, 0, 0);
-            default            : noAction; // ignore data on token_in
-        endcase
+        end
+
+        // Handle TOKEN output <- C grid
+        if (c_grid_can_get(x, y, 0) &&& output_fifos[rg_token_out_idx].notFull) begin
+            let w <- c_grid_get_bits(x, y, 0);
+            let m = c2ch(truncate(w));                 // must be Msg_Token or Msg_End per C side
+            // Set the message ID from my_id (c2ch doesn't preserve ID)
+            if (isValid(my_id)) begin
+                m.id = my_id.Valid;
+            end
+            // Wrap in Tag_Inner if it's Tag_Data and matches our stream ID
+            if (isValid(my_id) &&& m.body matches tagged Tag_Data .pair) begin
+                m.body = tagged Tag_Inner tuple3(tpl_1(pair), tpl_2(pair), unpack(zeroExtend(stage_position)) + 1);
+            end
+            token_out_msg <= tagged Valid m;
+            $display("token_out_msg: ", fshow(m));
+            any_pmu_activity = True;
+        end
+
+        // Handle DATA output <- C grid
+        if (c_grid_can_get(x, y, 1) &&& output_fifos[rg_data_out_idx].notFull) begin
+            let w <- c_grid_get_bits(x, y, 1);
+            let m = c2ch(truncate(w));                 // must be Msg_Data or Msg_End per C side
+            // Set the message ID from my_id (c2ch doesn't preserve ID)
+            if (isValid(my_id)) begin
+                m.id = my_id.Valid;
+            end
+            // Wrap in Tag_Inner if it's Tag_Data and matches our stream ID
+            if (isValid(my_id) &&& m.body matches tagged Tag_Data .pair) begin
+                m.body = tagged Tag_Inner tuple3(tpl_1(pair), tpl_2(pair), unpack(zeroExtend(stage_position)) + 1);
+            end
+            data_out_msg <= tagged Valid m;
+            $display("data_out_msg: ", fshow(m));
+            any_pmu_activity = True;
+        end
+        
+        pmu_activity <= any_pmu_activity;
     endrule
 
-    // ================== C grid -> OUTPUT ==================
-    // Drain TOKEN_OUT (GET port 0) into outputs[rg_token_out_idx]
-    rule recv_token_out (c_grid_can_get(x, y, 0) &&& !reconfiguring);
-        let w = truncate(c_grid_get_bits(x, y, 0));
-        let m = c2ch(w);                 // must be Msg_Token or Msg_End per C side
-        output_fifos[rg_token_out_idx].enq(m);
-        activityWire <= True;
-    endrule
-
-    // Drain DATA_OUT (GET port 1) into outputs[rg_data_out_idx]
-    rule recv_data_out (c_grid_can_get(x, y, 1) &&& !reconfiguring);
-        let w = truncate(c_grid_get_bits(x, y, 1));
-        let m = c2ch(w);                 // must be Msg_Data or Msg_End per C side
-        output_fifos[rg_data_out_idx].enq(m);
-        activityWire <= True;
-    endrule
-
-    // ================== PASSTHROUGH ==================
-    // Passthrough rule for ports not being used by the PMU
+    // ================== FIFO HANDLING (passthrough) ==================
+    // (* no_implicit_conditions *)
     rule passthrough if (!reconfiguring);
-        Bool any_activity = False;
+        Bool any_passthrough_activity = False;
+        
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_INPUTS)); i = i + 1) begin
-            // Only passthrough if this port is not being used by the PMU
-            let is_data_in = (rg_data_in_idx == unpack(pack(i)));
-            let is_token_in = (rg_token_in_idx == unpack(pack(i)));
-            let is_token_out = (rg_token_out_idx == unpack(pack(i)));
-            let is_data_out = (rg_data_out_idx == unpack(pack(i)));
+            Bool cond1_val = False;
+            Bool cond2_val = False;
+            Bool cond3_val = False;
+            Bool cond4_val = False;
             
-            // Passthrough if this port is not used by PMU and both input and output have data/space
-            if (!is_data_in && !is_token_in && !is_token_out && !is_data_out) begin
-                if (i < fromInteger(valueOf(NUM_OUTPUTS)) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
-                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
+            // Check if this port should output PMU token
+            if (unpack(pack(i)) == rg_token_out_idx &&& isValid(token_out_msg)) cond1_val = True;
+            // Check if this port should output PMU data
+            if (unpack(pack(i)) == rg_data_out_idx &&& isValid(data_out_msg)) cond2_val = True;
+            // Check if this port should dequeue data input
+            if (unpack(pack(i)) == rg_data_in_idx &&& data_in_used) cond3_val = True;
+            // Check if this port should dequeue token input
+            if (unpack(pack(i)) == rg_token_in_idx &&& token_in_used) cond4_val = True;
+            
+            let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val;
+            
+            if (combined_cond) begin
+                // Handle PMU outputs
+                if (cond1_val &&& token_out_msg matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
+                end
+                else if (cond2_val &&& data_out_msg matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
+                end
+                // Handle PMU input dequeues
+                if ((cond3_val || cond4_val) &&& input_fifos[i].notEmpty) begin
                     input_fifos[i].deq;
-                    any_activity = True;
+                end
+            end else begin
+                // Passthrough for ports not used by PMU
+                if (i < fromInteger(valueOf(NUM_OUTPUTS)) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
+                    let inmsg = input_fifos[i].first;
+                    // Handle Tag_Inner messages: increment inner_count if they match our stream ID
+                    if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: inmsg.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                    end else begin
+                        output_fifos[i].enq(inmsg); // passthrough input to output
+                    end
+                    input_fifos[i].deq;
+                    any_passthrough_activity = True;
                 end
             end
         end
-        if (any_activity) begin
-            activityWire <= True;
-        end
+        
+        passthrough_activity <= any_passthrough_activity;
+    endrule
+
+    // Combine all activity signals into a single wire
+    (* no_implicit_conditions *)
+    rule combine_activity;
+        activityWire <= pmu_activity || passthrough_activity;
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg);
         reconfiguring.send();
+        $display("set_new_config called for PMU at (%d, %d)", x, y);
         last_cfg <= new_cfg;
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
@@ -165,3 +258,4 @@ endmodule
 
 
 endpackage
+

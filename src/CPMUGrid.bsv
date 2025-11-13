@@ -88,13 +88,13 @@ function ChannelMessage c2ch(CMsgBits bits);
 endfunction
 
 // BDPI using fixed bitvector
-import "BDPI" function int      c_grid_create       (int w, int h);
+import "BDPI" function ActionValue#(int) c_grid_create       (int w, int h);
 import "BDPI" function Action   c_grid_tick_compute ();
 import "BDPI" function Action   c_grid_tick_commit  ();
 import "BDPI" function Action   c_grid_put_bits(Bit#(32) x, Bit#(32) y, Bit#(32) port, Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Bit#(TILE_SIZE_PMU) tile);
 import "BDPI" function Bool     c_grid_can_get      (int x,int y,int port);
 import "BDPI" function Bool     c_grid_can_put      (int x,int y,int port);
-import "BDPI" function Bit#(CmsgBitsWidth) c_grid_get_bits (int x,int y,int port);
+import "BDPI" function ActionValue#(Bit#(CmsgBitsWidth)) c_grid_get_bits (int x,int y,int port);
 import "BDPI" function Action   c_grid_tick();
 import "BDPI" function Action   c_grid_set_pmu_rank (int y, int x, int rank);
 
@@ -111,10 +111,10 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     endmethod
     method ActionValue#(ChannelMessage) get(Int#(32) i);
         if (i == 0) begin
-            CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 0);
+            CMsgBits bits <- c_grid_get_bits(fromInteger(x), fromInteger(y), 0);
             return c2ch(bits);
         end else begin
-            CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 1);
+            CMsgBits bits <- c_grid_get_bits(fromInteger(x), fromInteger(y), 1);
             return c2ch(bits);
         end
     endmethod
@@ -138,7 +138,7 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     c_grid_put_bits(fromInteger(x), fromInteger(y), 0, pm.tag, unpack(truncate(pack(pm.st))), pm.id, truncate(pm.dealloc), pm.tile);
   endmethod
   method ActionValue#(ChannelMessage) get_token() if (c_grid_can_get(fromInteger(x), fromInteger(y), 0));
-    CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 0);
+    CMsgBits bits <- c_grid_get_bits(fromInteger(x), fromInteger(y), 0);
     
     // Debug: Show what we received
     $display("BSV: Raw words received:");
@@ -202,7 +202,7 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     c_grid_put_bits(fromInteger(x), fromInteger(y), 1, pm.tag, unpack(truncate(pack(pm.st))), pm.id, truncate(pm.dealloc), pm.tile);
   endmethod
   method ActionValue#(ChannelMessage) get_data() if (c_grid_can_get(fromInteger(x), fromInteger(y), 1));
-    CMsgBits bits = c_grid_get_bits(fromInteger(x), fromInteger(y), 1);
+    CMsgBits bits <- c_grid_get_bits(fromInteger(x), fromInteger(y), 1);
     return c2ch(bits);  // Use raw bits instead of unpack(bits)
   endmethod
 
@@ -220,7 +220,8 @@ module mkCPMUGrid(Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)));
 
   (* no_implicit_conditions *)
   rule init_grid (!rg_inited);
-    rg_dummy  <= c_grid_create(fromInteger(valueOf(NUM_PMUS_X)), fromInteger(valueOf(NUM_PMUS_Y)));
+    let res <- c_grid_create(fromInteger(valueOf(NUM_PMUS_X)), fromInteger(valueOf(NUM_PMUS_Y)));
+    rg_dummy  <= res;
     rg_inited <= True;
   endrule
 

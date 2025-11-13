@@ -104,9 +104,10 @@ module mkModernHeteroSystemTest (Empty);
     // Grid indexing: pmus[y][x] where y=0..3 (rows), x=0 (single column)
     Vector#(4, Vector#(1, PMU_IFC)) pmus <- mkCPMUGrid;
     // PMU units need x,y coordinates - create them individually
+    // Note: System coordinates are (4, i) but C grid is 4x4 (0..3), so map x=4 -> x=0
     Vector#(4, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (Integer i = 0; i < 4; i = i + 1) begin
-        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(fromInteger(4), fromInteger(i));
+        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(fromInteger(0), fromInteger(i));
     end
     
     // Multi-port preemption table

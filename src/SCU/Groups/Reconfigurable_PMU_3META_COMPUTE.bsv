@@ -76,7 +76,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
 
     // Stages (always instantiated)
-    let pmu1 <- mkMemoryUnit(input_fifos, internal_fifos[0], x, y);
+    let pmu1 <- mkMemoryUnit(input_fifos, internal_fifos[0], x, y, id, 0);
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[0], internal_fifos[1], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 3);
@@ -170,7 +170,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
                     element = tuple2(output_fifo[i].first, True);
                 end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
                     element = tuple2(output_fifo[i].first, True);
-                end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid) begin 
+                end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES) - 1)) begin 
                     element = tuple2(ChannelMessage { body: tagged Tag_Data tuple2(tpl_1(data), tpl_2(data)), id: targets[i].Valid }, False);
                 end else begin 
                     element = tuple2(output_fifo[i].first, True);

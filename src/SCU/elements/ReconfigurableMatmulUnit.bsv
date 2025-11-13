@@ -51,10 +51,20 @@ module mkReconfigurableMatmulUnit#(
     
     rule pass_none if (selected_cu == None_Selected && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-            if (inputs[i].notEmpty &&& outputs[i].notFull) begin
-                outputs[i].enq(inputs[i].first);
-                inputs[i].deq;
-            end
+            if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
+                if (inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: inputs[i].first.id
+                    };
+                    outputs[i].enq(outmsg);
+                    inputs[i].deq;
+                end else begin 
+                    outputs[i].enq(inputs[i].first);
+                    inputs[i].deq;
+                end
+            end 
         end     
     endrule 
     

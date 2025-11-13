@@ -103,7 +103,7 @@ module mkAccumRetile#(
         if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull) begin
             let inmsg = input_fifos[input_idx].first;
             if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                let {inner_data, inner_count, st} = inner_tuple;
+                let {inner_data, st, inner_count} = inner_tuple;
                 if (inner_data matches tagged Tag_Tile .tile) begin
                     let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
                     let novel = tile << (fromInteger(shift) * col_ptr);
@@ -118,7 +118,7 @@ module mkAccumRetile#(
                         acc <= 0;
                         let out_rank = st - rank;
                         compute_output <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(tagged Tag_Tile newtile, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                            body: tagged Tag_Inner tuple3(tagged Tag_Tile newtile, st, unpack(zeroExtend(stage_position)) + 1),
                             id: inmsg.id
                         };
                         input_used <= True;
@@ -242,11 +242,11 @@ module mkBroadcast#( // TODO: Still do the broadcast
         if (input_fifos[input_idx].notEmpty &&& can_enqueue) begin
             let inmsg = input_fifos[input_idx].first;
             if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                let {inner_data, inner_count, st} = inner_tuple;
+                let {inner_data, st, inner_count} = inner_tuple;
                 for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
                     if (enqueue_to[i]) begin
                         staging[i] = tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                            body: tagged Tag_Inner tuple3(inner_data, st, unpack(zeroExtend(stage_position)) + 1),
                             id: inmsg.id
                         };
                     end
@@ -362,7 +362,7 @@ module mkFlatten#(
         if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull) begin
             let inmsg = input_fifos[input_idx].first;
             if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                let {inner_data, inner_count, st} = inner_tuple;
+                let {inner_data, st, inner_count} = inner_tuple;
                 
                 StopToken out_st;
                 if (st == rank) begin
@@ -374,7 +374,7 @@ module mkFlatten#(
                 end
 
                 compute_output <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                    body: tagged Tag_Inner tuple3(inner_data, out_st, unpack(zeroExtend(stage_position)) + 1),
                     id: inmsg.id
                 };
                 input_used <= True;
@@ -457,7 +457,9 @@ endinterface
 module mkPartition#(
     Vector#(PARTITION_NUM_INPUTS, FIFOF#(ChannelMessage)) input_and_sel_fifo, 
     Vector#(PARTITION_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
-    Reg#(SelectedMU) selected_mu
+    Reg#(SelectedMU) selected_mu,
+    Reg#(Maybe#(GlobalPortID)) my_id,
+    Bit#(4) stage_position
     ) (Partition_IFC);
 
     let allocated = selected_mu == Partition_Selected;
@@ -566,8 +568,18 @@ module mkPartition#(
                 end
             end else 
             if (i != extend(input_idx) &&& i != extend(sel_idx) &&& input_and_sel_fifo[i].notEmpty &&& output_fifos[i].notFull) begin 
-                output_fifos[i].enq(input_and_sel_fifo[i].first); // passthrough input to output
-                input_and_sel_fifo[i].deq;
+                if (input_and_sel_fifo[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& input_and_sel_fifo[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: input_and_sel_fifo[i].first.id
+                    };
+                    output_fifos[i].enq(outmsg);
+                    input_and_sel_fifo[i].deq;
+                end else begin
+                    output_fifos[i].enq(input_and_sel_fifo[i].first); // passthrough input to output
+                    input_and_sel_fifo[i].deq;
+                end
             end 
         end 
     endrule 
@@ -594,7 +606,9 @@ module mkPartitionTest (Empty);
     let in_fifos <- replicateM(mkFIFOF);
     let out_fifos <- replicateM(mkFIFOF);
     Reg#(SelectedMU) selected_mu <- mkReg(Partition_Selected);
-    let partition <- mkPartition(in_fifos, out_fifos, selected_mu);
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
+    Reg#(Bit#(4)) id <- mkReg(0);
+    let partition <- mkPartition(in_fifos, out_fifos, selected_mu, my_id, id);
 
 endmodule
 
@@ -628,10 +642,10 @@ module mkPromote#(
         if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull) begin
             let inmsg = input_fifos[input_idx].first;
             if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                let {inner_data, inner_count, st} = inner_tuple;
+                let {inner_data, st, inner_count} = inner_tuple;
                 let st_out = (st >= rank) ? st + 1 : st;
                 compute_output <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(inner_data, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                    body: tagged Tag_Inner tuple3(inner_data, st_out, unpack(zeroExtend(stage_position)) + 1),
                     id: inmsg.id
                 };
                 input_used <= True;
@@ -870,7 +884,7 @@ module mkRepeatStatic#(
         if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull &&& count < unpack(pack(num_repeats))) begin
             let inmsg = input_fifos[input_idx].first;
             if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                let {inner_data, inner_count, st} = inner_tuple;
+                let {inner_data, st, inner_count} = inner_tuple;
                 Data to_send = inner_data;
                 StopToken out_st;
                 
@@ -887,7 +901,7 @@ module mkRepeatStatic#(
                 end
 
                 compute_output <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(to_send, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                    body: tagged Tag_Inner tuple3(to_send, out_st, unpack(zeroExtend(stage_position)) + 1),
                     id: inmsg.id
                 };
                 count <= count + 1;
@@ -1256,17 +1270,16 @@ module mkTiledRetileStreamify#(
         if (input_fifos[input_idx].notEmpty &&& output_fifos[output_idx].notFull) begin
             let inmsg = input_fifos[input_idx].first;
             if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                let {inner_data, inner_count, st_in} = inner_tuple;
+                let {inner_data, st, inner_count} = inner_tuple;
                 if (inner_data matches tagged Tag_Tile .in_tile) begin
-                    let st = st_in;
-
-                    if (st_in >= 2) begin 
+                    StopToken out_st = st;
+                    if (st >= 2) begin 
                         col_idx <= 0;
-                        st = st; // this does not have to be promoted, since marker already says "this is end of tile"
-                    end else if (st_in == 1) begin 
+                        // out_st stays the same - this does not have to be promoted, since marker already says "this is end of tile"
+                    end else if (st == 1) begin 
                         let next_col_idx = (col_idx + 1) % fromInteger(valueOf(TILE_SIZE));
                         col_idx <= next_col_idx;
-                        st = st + 1; // promote a row to a tile
+                        out_st = st + 1; // promote a row to a tile
                     end
 
                     let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
@@ -1275,7 +1288,7 @@ module mkTiledRetileStreamify#(
                     Tile row = in_tile[bits_hi : bits_lo];
                     
                     compute_output <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple3(tagged Tag_Tile row, inner_count, unpack(zeroExtend(stage_position)) + 1),
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile row, out_st, unpack(zeroExtend(stage_position)) + 1),
                         id: inmsg.id
                     };
                     input_used <= True;
@@ -1385,7 +1398,7 @@ module mkCounter#(
             // Counter generates data, so we need a valid GlobalPortID - use my_id if available
             GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
             compute_output <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple3(tagged Tag_Tile extend(pack(cur_idx)), 0, unpack(zeroExtend(stage_position)) + 1),
+                body: tagged Tag_Inner tuple3(tagged Tag_Tile extend(pack(cur_idx)), st, unpack(zeroExtend(stage_position)) + 1),
                 id: gen_id
             };
             cur_idx <= cur_idx + 1;
@@ -1576,9 +1589,20 @@ module mkReconfigurableMetaUnit#(
     rule pass_none if (selected_mu == None_Selected && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (inputs[i].notEmpty &&& outputs[i].notFull) begin
-                outputs[i].enq(inputs[i].first);
-                inputs[i].deq;
-            end
+                if (inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                // If Tag_Inner with correct stage_position, increment the stage counter and forward the message.
+                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                    let outmsg = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: inputs[i].first.id
+                    };
+                    outputs[i].enq(outmsg);
+                    inputs[i].deq;
+                end else begin 
+                    outputs[i].enq(inputs[i].first);
+                    inputs[i].deq;
+                end
+            end 
         end     
     endrule 
     

@@ -31,6 +31,8 @@ function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
   return fill(0, xs, replicate(pad));
 endfunction
 
+(* synthesize *)
+module mkPackedConfigsSmoke(Empty);
 
 // Group Configurations
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
@@ -39,7 +41,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 1 }, Nil), tagged Invalid),
+    targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 1 }),
     ready: True
  };
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
@@ -67,9 +69,12 @@ ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUT
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:3, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_PMU }, pid: 1 }, Nil), tagged Invalid),
     ready: False
  };
+config_3.targets = replicate(tagged Invalid);
+config_3.targets[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_PMU }, pid: 1 };
+
+
 ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(1), token_output_idx: fromInteger(1), token_input_idx: fromInteger(0), data_output_idx: fromInteger(0) }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(1), output_idx: fromInteger(0), num_repeats: fromInteger(1) }),
@@ -98,8 +103,6 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_6 = ReconfigurableMATMUL_0PRE_0POS
     ready: False
  };
 
-(* synthesize *)
-module mkPackedConfigsSmoke(Empty);
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);
   function UInt#(32) divB(UInt#(32) x); return x / fromInteger(16); endfunction
@@ -114,7 +117,7 @@ module mkPackedConfigsSmoke(Empty);
   0: encoder.writeInstruction(tagged Tag_IO_3META config_0);
   // 1: encoder.writeInstruction(tagged Tag_IO_3META config_1);
   // 2: encoder.writeInstruction(tagged Tag_IO_3META config_2);
-  // 3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_3);
+  3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_3);
   // 4: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_4);
   // 5: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_5);
   // 6: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_6);
