@@ -76,11 +76,32 @@ function UInt#(32) locationToLinear(XLoc x, YLoc y);
 endfunction
 
 function UInt#(TLog#(NUM_ENTRIES)) idToStorageLocation(GlobalPortID x);
-    return truncate(x.sid.id);
+    // Account for compute_type to avoid collisions between different compute types
+    // Use offsets: IO=0, Compute=10, Meta=20, Matmul=30, PMU=40
+    // This allows up to 10 stream IDs per compute type
+    UInt#(32) base_offset = case (x.sid.compute_type) matches
+        ComputeType_IO: return 0;
+        ComputeType_CU: return 10;
+        ComputeType_MU: return 20;
+        ComputeType_MMU: return 30;
+        ComputeType_PMU: return 40;
+        default: return 0;
+    endcase;
+    return truncate(base_offset + extend(x.sid.id));
 endfunction
 
 function GlobalPortID storageLocationToId(UInt#(TLog#(NUM_ENTRIES)) x);
-    return GlobalPortID {sid: StreamID {id: extend(x), compute_type: ComputeType_MU}, pid: 0};
+    // Reverse mapping - determine compute_type from storage location
+    UInt#(32) loc = extend(x);
+    ComputeType ct = (loc < 10) ? ComputeType_IO :
+                     (loc < 20) ? ComputeType_CU :
+                     (loc < 30) ? ComputeType_MU :
+                     (loc < 40) ? ComputeType_MMU : ComputeType_PMU;
+    UInt#(32) base_offset = (loc < 10) ? 0 :
+                            (loc < 20) ? 10 :
+                            (loc < 30) ? 20 :
+                            (loc < 40) ? 30 : 40;
+    return GlobalPortID {sid: StreamID {id: truncate(loc - base_offset), compute_type: ct}, pid: 0};
 endfunction
 
 (* synthesize *)
@@ -200,6 +221,7 @@ module mkModernHeteroSystemTest (Empty);
         5,  // num_resource_types (5 types: IO, Compute, Meta, Matmul, PMU)
         5,  // num_x_resources_total (5 columns)
         1,  // num_x_for_this_type (1 column for IO, but units are at y=1,2,3)
+        1,  // unit_y_offset (IO units start at y=1, not y=0)
         ComputeType_IO
     );
 
@@ -216,6 +238,7 @@ module mkModernHeteroSystemTest (Empty);
         5,  // num_resource_types
         5,  // num_x_resources_total
         1,  // num_x_for_this_type (1 column)
+        0,  // unit_y_offset (Compute units start at y=0)
         ComputeType_CU
     );
 
@@ -232,6 +255,7 @@ module mkModernHeteroSystemTest (Empty);
         5,  // num_resource_types
         5,  // num_x_resources_total
         1,  // num_x_for_this_type (1 column)
+        0,  // unit_y_offset (Meta units start at y=0)
         ComputeType_MU
     );
 
@@ -248,6 +272,7 @@ module mkModernHeteroSystemTest (Empty);
         5,  // num_resource_types
         5,  // num_x_resources_total
         1,  // num_x_for_this_type (1 column)
+        0,  // unit_y_offset (Matmul units start at y=0)
         ComputeType_MMU
     );
 
@@ -264,6 +289,7 @@ module mkModernHeteroSystemTest (Empty);
         5,  // num_resource_types
         5,  // num_x_resources_total
         1,  // num_x_for_this_type (1 column)
+        0,  // unit_y_offset (PMU units start at y=0)
         ComputeType_PMU
     );
 
@@ -433,19 +459,12 @@ module mkModernHeteroSystemTest (Empty);
     end
 
     // Fanout request_to_preemption_table to all ports
+    // Note: Scheduler now sends correct coordinates (including y_offset), so no adjustment needed
     rule request_to_preemption_table_fanout;
         let request = request_to_preemption_table.first();
         request_to_preemption_table.deq();
-        // Adjust IO coordinates if needed
-        UInt#(32) y_val = extend(unpack(pack(request.snd)));
-        Tuple3#(XLoc, YLoc, GlobalPortID) adjusted_request = request;
-        if (request.fst == 0 && y_val < 3) begin
-            // IO unit: adjust y coordinate (scheduler sends y=0,1,2 but actual is y=1,2,3)
-            YLoc new_y = unpack(resize(pack(y_val + 1)));
-            adjusted_request = tuple3(request.fst, new_y, tpl_3(request));
-        end
         for (Integer i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            request_to_preemption_table_ports[i].enq(adjusted_request);
+            request_to_preemption_table_ports[i].enq(request);
         end
     endrule
 

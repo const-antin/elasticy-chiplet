@@ -36,11 +36,10 @@ module mkMemoryUnit#(
 ) (MemoryUnit);
 
     // avoid shadowing
-    Reg#(UInt#(32))  rg_rank            <- mkReg(1);
-    Reg#(Int#(32))   rg_data_in_idx     <- mkReg(0);
-    Reg#(Int#(32))   rg_token_in_idx    <- mkReg(1);
-    Reg#(Int#(32))   rg_token_out_idx   <- mkReg(0);
-    Reg#(Int#(32))   rg_data_out_idx    <- mkReg(1);
+    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_in_idx     <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_token_in_idx    <- mkReg(1);
+    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_token_out_idx   <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_out_idx    <- mkReg(1);
     Reg#(Maybe#(StorageAddr)) rg_prev_location  <- mkReg(tagged Invalid);
     Reg#(Maybe#(ReconfigurableMemoryUnitConfig)) last_cfg <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
@@ -170,13 +169,13 @@ module mkMemoryUnit#(
             Bool cond4_val = False;
             
             // Check if this port should output PMU token
-            if (unpack(pack(i)) == rg_token_out_idx &&& isValid(token_out_msg)) cond1_val = True;
+            if (truncate(i) == rg_token_out_idx &&& isValid(token_out_msg)) cond1_val = True;
             // Check if this port should output PMU data
-            if (unpack(pack(i)) == rg_data_out_idx &&& isValid(data_out_msg)) cond2_val = True;
+            if (truncate(i) == rg_data_out_idx &&& isValid(data_out_msg)) cond2_val = True;
             // Check if this port should dequeue data input
-            if (unpack(pack(i)) == rg_data_in_idx &&& data_in_used) cond3_val = True;
+            if (truncate(i) == rg_data_in_idx &&& data_in_used) cond3_val = True;
             // Check if this port should dequeue token input
-            if (unpack(pack(i)) == rg_token_in_idx &&& token_in_used) cond4_val = True;
+            if (truncate(i) == rg_token_in_idx &&& token_in_used) cond4_val = True;
             
             let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val;
             
@@ -198,12 +197,14 @@ module mkMemoryUnit#(
                     let inmsg = input_fifos[i].first;
                     // Handle Tag_Inner messages: increment inner_count if they match our stream ID
                     if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
-                        let outmsg = ChannelMessage {
-                            body: tagged Tag_Inner next_tuple,
-                            id: inmsg.id
-                        };
-                        output_fifos[i].enq(outmsg);
+                        if (truncate(i) != rg_token_out_idx &&& truncate(i) != rg_data_out_idx &&& truncate(i) != rg_data_in_idx &&& truncate(i) != rg_token_in_idx) begin
+                            let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                            let outmsg = ChannelMessage {
+                                body: tagged Tag_Inner next_tuple,
+                                id: inmsg.id
+                            };
+                            output_fifos[i].enq(outmsg);
+                        end 
                     end else begin
                         output_fifos[i].enq(inmsg); // passthrough input to output
                     end
@@ -232,8 +233,7 @@ module mkMemoryUnit#(
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
-                    c_grid_set_pmu_rank(y, x, unpack(pack(buff.rank)));
-                    rg_rank         <= buff.rank;
+                    c_grid_set_pmu_rank(y, x, unpack(extend(pack(buff.rank))));
                     rg_data_in_idx  <= buff.data_input_idx;
                     rg_token_in_idx <= buff.token_input_idx;
                     rg_token_out_idx<= buff.token_output_idx;

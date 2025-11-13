@@ -290,11 +290,11 @@ typedef union tagged {
 } ReconfigurableIOUnitState deriving (Bits, FShow, Eq);
 
 typedef struct {
-    UInt#(32) rank;
-    Int#(32)  data_input_idx;
-    Int#(32)  token_output_idx;
-    Int#(32)  token_input_idx;
-    Int#(32)  data_output_idx;
+    UInt#(TLog#(NUM_PORTS))  data_input_idx;
+    StopToken rank;
+    UInt#(TLog#(NUM_PORTS))  token_output_idx;
+    UInt#(TLog#(NUM_PORTS))  token_input_idx;
+    UInt#(TLog#(NUM_PORTS))  data_output_idx;
     Maybe#(StorageAddr) prevLocation;
 } BufferizeConfig deriving (Bits, FShow, Eq);
 

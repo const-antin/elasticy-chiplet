@@ -601,15 +601,17 @@ module mkAccumBigTile#(
                     input_fifos[i].deq;
                 end
             end else 
-            if (i != extend(output_idx[0]) &&& i != extend(output_idx[1]) &&& i != extend(input_idx[0]) &&& i != extend(input_idx[1]) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+            if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
                 if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
-                    let outmsg = ChannelMessage {
-                        body: tagged Tag_Inner next_tuple,
-                        id: input_fifos[i].first.id
-                    };
-                    output_fifos[i].enq(outmsg);
-                    input_fifos[i].deq;
+                    if (i != extend(output_idx[0]) &&& i != extend(output_idx[1]) &&& i != extend(input_idx[0]) &&& i != extend(input_idx[1])) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end 
                 end else begin 
                     output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
                     input_fifos[i].deq;

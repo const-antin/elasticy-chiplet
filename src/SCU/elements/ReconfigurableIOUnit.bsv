@@ -210,11 +210,32 @@ module mkAR_Linear#(
             activityWire <= True;
 
             // finish if we just ended highest active dim
-            if (st == unpack(zeroExtend(pack(lastDim))) && lastDim != 0) begin
+            // Also check if we're at the final position (all dims at max-1)
+            Bool atFinalPos = True;
+            for (Integer d = 0; d < 8; d = d + 1) begin
+                if (activeReg[d]) begin
+                    atFinalPos = atFinalPos && (idxV[d] + 1 == extent[d]);
+                end
+            end
+
+            if ((st == unpack(zeroExtend(pack(lastDim))) && lastDim != 0) || atFinalPos) begin
                 doneReading <= True;
             end
             else begin
-                idxV <= bump(idxV, extent, activeReg);
+                let nextIdxV = bump(idxV, extent, activeReg);
+                // Safety check: if bump wrapped around (all indices back to 0), we should stop
+                Bool wrappedAround = True;
+                for (Integer d = 0; d < 8; d = d + 1) begin
+                    if (activeReg[d]) begin
+                        wrappedAround = wrappedAround && (nextIdxV[d] == 0);
+                    end
+                end
+                // Only update if we didn't wrap around, otherwise stop
+                if (!wrappedAround) begin
+                    idxV <= nextIdxV;
+                end else begin
+                    doneReading <= True;
+                end
             end
         end
     endrule
@@ -387,10 +408,33 @@ module mkAR_Dynamic#(
                     dequeues[pulse_in_idx] = True;
                     any_activity = True;
 
-                    if (st == unpack(zeroExtend(pack(lastDim))) && lastDim != 0) begin
+                    // finish if we just ended highest active dim
+                    // Also check if we're at the final position (all dims at max-1)
+                    Bool atFinalPos = True;
+                    for (Integer d = 0; d < 8; d = d + 1) begin
+                        if (activeReg[d]) begin
+                            atFinalPos = atFinalPos && (idxV[d] + 1 == extent[d]);
+                        end
+                    end
+
+                    if ((st == unpack(zeroExtend(pack(lastDim))) && lastDim != 0) || atFinalPos) begin
                         doneReading <= True;
-                    end else begin
-                        idxV <= bump(idxV, extent, activeReg);
+                    end
+                    else begin
+                        let nextIdxV = bump(idxV, extent, activeReg);
+                        // Safety check: if bump wrapped around (all indices back to 0), we should stop
+                        Bool wrappedAround = True;
+                        for (Integer d = 0; d < 8; d = d + 1) begin
+                            if (activeReg[d]) begin
+                                wrappedAround = wrappedAround && (nextIdxV[d] == 0);
+                            end
+                        end
+                        // Only update if we didn't wrap around, otherwise stop
+                        if (!wrappedAround) begin
+                            idxV <= nextIdxV;
+                        end else begin
+                            doneReading <= True;
+                        end
                     end
                 end
             end

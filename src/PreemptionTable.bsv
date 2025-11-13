@@ -79,7 +79,7 @@ module mkPreemptionTable#(
             into_preempt_recv.fifof.deq();
             $display("[CC: %d] PreemptionTable: Stored message to FIFO %d for port %d, msg: %s", cc, loc, fshow(in));
         end else begin 
-            $display("[CC: %d] PreemptionTable: Storage full for port %d", cc);
+            $display("[CC: %d] PreemptionTable: Storage full for port %d, input: ", cc, loc, fshow(in));
         end 
     endrule
 

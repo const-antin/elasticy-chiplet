@@ -95,6 +95,7 @@ module mkModernSystemTest (Empty);
         1,
         3,
         2,
+        0,  // unit_y_offset (Meta units start at y=0)
         ComputeType_MU
     );
 

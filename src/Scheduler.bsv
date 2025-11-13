@@ -38,6 +38,7 @@ module mkScheduler#(
     Integer num_resource_types, // Global interconnect width
     Integer num_x_resources_total, // Global interconnect width
     Integer num_x_for_this_type, // X dimension (count) of units for THIS compute type
+    Integer unit_y_offset, // Y coordinate offset for this compute type (e.g., IO units start at y=1)
 
     ComputeType my_compute_type
 ) (Scheduler#(num_resources, num_slots, config_type)) provisos 
@@ -67,7 +68,7 @@ module mkScheduler#(
         UInt#(32) lx = li % fromInteger(num_x_for_this_type); // Column within this compute type (0 or 1)
         UInt#(32) ly = li / fromInteger(num_x_for_this_type); // Row (0, 1, or 2)
         UInt#(32) x_val = fromInteger(unit_base_offset) + fromInteger(num_resource_types) * lx;
-        UInt#(32) y_val = ly;
+        UInt#(32) y_val = fromInteger(unit_y_offset) + ly; // Add y_offset to account for units not starting at y=0
         return tuple2(unpack(resize(pack(x_val))), unpack(resize(pack(y_val))));
     endfunction
     
@@ -90,7 +91,7 @@ module mkScheduler#(
 
     // (* fire_when_enabled *)  // Commented out due to scheduling conflicts
     rule schedule_it if (started &&& find_inactive(activity) matches tagged Valid .idx); 
-        $display("chose %d as the inactive node", idx);
+        $display("chose %d as the inactive node in scheduler for compute type %s", idx, fshow(my_compute_type));
         $display("All nodes: ", fshow(activity));
 
         let {next_node, needs_response} = ready.top; // Get next configuration to map
