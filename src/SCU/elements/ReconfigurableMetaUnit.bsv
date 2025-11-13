@@ -456,6 +456,9 @@ endinterface
 
 // TODO: Subtract the stop token of the select stream from the partition stream. 
 module mkPartition#(
+
+    // TODO: Update to tag inner
+
     Vector#(PARTITION_NUM_INPUTS, FIFOF#(ChannelMessage)) input_and_sel_fifo, 
     Vector#(PARTITION_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
     Reg#(SelectedMU) selected_mu
@@ -506,21 +509,27 @@ module mkPartition#(
         ) begin 
             // Convert numeric selector into a 128-bit one-hot, shift by min_sel_idx,
             // then take the low PARTITION_NUM_OUTPUTS bits as the local enqueue mask.
-            let sel_bits = tpl_1(sel_pack).Tag_Selector;
-            // sel_idx is the truncated (small) index extracted from sel_bits
-            Bit#(7) sel_idx = truncate(pack(sel_bits));
+            // let sel_bits = tpl_1(sel_pack).Tag_Selector;
+            // // sel_idx is the truncated (small) index extracted from sel_bits
+            // Bit#(7) sel_idx = truncate(pack(sel_bits));
 
-            Bit#(128) sel_onehot = 0;
-            for (UInt#(32) j = 0; j < 128; j = j + 1) begin
-                if (truncate(j) == unpack(sel_idx)) begin
-                    sel_onehot = sel_onehot | (1 << j);
-                end
-            end
+            // Bit#(128) sel_onehot = 0;
+            // for (UInt#(32) j = 0; j < 128; j = j + 1) begin
+            //     if (truncate(j) == unpack(sel_idx)) begin
+            //         sel_onehot = sel_onehot | (1 << j);
+            //     end
+            // end
 
-            let selector_shifted = sel_onehot >> min_sel_idx;
-            $display("Selector bits: %s", fshow(sel_bits));
-            $display("Selector onehot: %s", fshow(sel_onehot));
-            enqueue_input_to = unpack(truncate(selector_shifted));
+            let sel_mask = tpl_1(sel_pack).Tag_Selector;             // Selector is Bit#(SELW)
+            Bit#(PARTITION_NUM_OUTPUTS) local_mask = truncate(sel_mask >> min_sel_idx);
+            enqueue_input_to = unpack(local_mask);
+            // for (Integer i = 0; i < valueOf(PARTITION_NUM_OUTPUTS); i = i + 1)
+            //     enqueue_input_to[i] = local_mask[i] == 1'b1;
+
+            // let selector_shifted = sel_onehot >> min_sel_idx;
+            $display("Selector bits: %0b", sel_mask);
+            $display("local_mask   : %0b", local_mask);
+            // enqueue_input_to = unpack(truncate(selector_shifted));
             // TODO: Modify the stop tokens
             output_message = ChannelMessage {body: input_fifo.first.body, id: input_fifo.first.id};
             can_partition = True;
@@ -576,9 +585,11 @@ module mkPartition#(
                 end
                 if (cond2_val &&& input_and_sel_fifo[input_idx].notEmpty) begin
                     input_and_sel_fifo[input_idx].deq;
-                end else if (cond3_val &&& input_and_sel_fifo[sel_idx].notEmpty) begin
+                end 
+                if (cond3_val &&& input_and_sel_fifo[sel_idx].notEmpty && sel_idx != input_idx) begin
                     input_and_sel_fifo[sel_idx].deq;
-                end else if (i != extend(input_idx) &&& i != extend(sel_idx) &&& compute_outputs[i] matches tagged Valid .msg &&& input_and_sel_fifo[i].notEmpty) begin
+                end 
+                if (i != extend(input_idx) &&& i != extend(sel_idx) &&& compute_outputs[i] matches tagged Valid .msg &&& input_and_sel_fifo[i].notEmpty) begin
                     input_and_sel_fifo[i].deq;
                 end
             end else 
@@ -728,6 +739,9 @@ interface Reassemble_IFC;
 endinterface
 
 module mkReassemble#(
+
+    // Any tag inner that has my stage id should up the last value of the tag inner.
+
     Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessage)) input_and_sel_fifos, 
     Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos,
     Reg#(SelectedMU) selected_mu, 
@@ -748,10 +762,36 @@ module mkReassemble#(
     Wire#(Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool)) input_used <- mkDWire(replicate(False));
     Wire#(Vector#(REASSEMBLE_MAX_NUM_OUTPUTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
-    function sel_fifo = input_and_sel_fifos[sel_fifo_idx];
+    // let input_fifo = input_and_sel_fifos[input_idx];
+    let sel_fifo = input_and_sel_fifos[sel_fifo_idx];
+    let output_fifo = output_fifos[output_idx];
 
     let input_fifos = input_and_sel_fifos;
 
+    // Priority-encode the first '1' bit position in a 128-bit selector.
+    function Maybe#(UInt#(8)) firstOne128(Bit#(128) x);
+        let rv = tagged Invalid;
+        if (x != 0) begin
+            UInt#(8) pos = 0;
+            Bit#(64) w64 = (x[127:64] != 0) ? x[127:64] : x[63:0];
+            if (x[127:64] != 0) pos = pos + 64;
+            Bit#(32) w32 = (w64[63:32] != 0) ? w64[63:32] : w64[31:0];
+            if (w64[63:32] != 0) pos = pos + 32;
+            Bit#(16) w16 = (w32[31:16] != 0) ? w32[31:16] : w32[15:0];
+            if (w32[31:16] != 0) pos = pos + 16;
+            Bit#(8) w8 = (w16[15:8] != 0) ? w16[15:8] : w16[7:0];
+            if (w16[15:8] != 0) pos = pos + 8;
+            Bit#(4) w4 = (w8[7:4] != 0) ? w8[7:4] : w8[3:0];
+            if (w8[7:4] != 0) pos = pos + 4;
+            Bit#(2) w2 = (w4[3:2] != 0) ? w4[3:2] : w4[1:0];
+            if (w4[3:2] != 0) pos = pos + 2;
+            if (w2[1] != 0) pos = pos + 1;
+            rv = tagged Valid pos;
+        end
+        return rv;
+    endfunction
+
+    (* execution_order = "compute, passthrough" *)
     rule compute if (allocated && !reconfiguring);
         Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool) selected_inputs = replicate(False);
         Vector#(REASSEMBLE_MAX_NUM_INPUTS, Bool) do_dequeue = replicate(False);
@@ -763,17 +803,69 @@ module mkReassemble#(
             end 
         end
 
-        // Actually do the reassemble
+        // let sel_mask = tpl_1(sel_pack).Tag_Selector;             // Selector is Bit#(SELW)
+        // Bit#(PARTITION_NUM_OUTPUTS) local_mask = truncate(sel_mask >> min_sel_idx);
+        // enqueue_input_to = unpack(local_mask);
+
+        // Actually do the reassemble: selector is a one-hot across 128 bits.
+        // Map the selected global index into a local input bucket using idx_lo/idx_hi
+        // and partition_indices. If the selected bit falls outside our covered range
+        // do nothing. Otherwise, find which bucket contains the selected index and
+        // use the corresponding input port (from input_idx).
         if (sel_fifo.notEmpty &&& sel_fifo.first.body matches tagged Tag_Data {.selected_pack, .st}) begin
-            Bit#(REASSEMBLE_MAX_NUM_INPUTS) selected = truncate(selected_pack.Tag_Selector);
-            if (input_fifos[input_idx[selected].Valid].notEmpty &&& input_fifos[input_idx[selected].Valid].first.body matches tagged Tag_Data .data &&& selected_inputs[input_idx[selected].Valid] &&& sel_fifo_idx != input_idx[selected].Valid) begin 
-                if (output_fifos[output_idx].notFull) begin 
-                    staging[output_idx] = tagged Valid input_fifos[input_idx[selected].Valid].first;
-                    do_dequeue[input_idx[selected].Valid] = True;
-                    do_dequeue[sel_fifo_idx] = True;
-                end 
-            end 
-        end 
+            let sel_mask = selected_pack.Tag_Selector;   // Bit#(128)
+            let m_sel_pos = firstOne128(sel_mask);
+
+            $display("sel_mask: ", fshow(sel_mask));
+            $display("sel_pos: ", fshow(m_sel_pos));
+
+            if (m_sel_pos matches tagged Valid .sel_pos &&& sel_pos >= idx_lo &&& sel_pos <= idx_hi) begin
+                $display("Reassemble: sel_pos %d in range [%d, %d]", sel_pos, idx_lo, idx_hi);
+                // compute bucket boundaries: [idx_lo] ++ partition_indices ++ [idx_hi+1]
+                UInt#(8) bucket_lo = 0;
+                UInt#(8) bucket_hi = 0;
+                Bool bucket_found = False;
+                UInt#(TLog#(NUM_PORTS)) local_input_port = 0;
+                // iterate over num_inputs buckets
+                for (UInt#(32) b = 0; b < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); b = b + 1) begin
+                    if (b < unpack(extend(pack(num_inputs)))) begin
+                        // bucket start
+                        if (b == 0) begin
+                            bucket_lo = idx_lo;
+                        end else begin
+                            UInt#(7) temp = partition_indices[b - 1];
+                            bucket_lo = unpack(zeroExtend(pack(temp)));
+                        end
+                        // bucket end (inclusive)
+                        if (truncate(b) == unpack(pack(num_inputs)) - 1) begin
+                            bucket_hi = idx_hi;
+                        end else begin
+                            bucket_hi = unpack(zeroExtend(pack(partition_indices[b] - 1)));
+                        end
+
+                        if (!bucket_found &&& sel_pos >= bucket_lo &&& sel_pos <= bucket_hi) begin
+                            // found the local bucket
+                            if (input_idx[b] matches tagged Valid .v) begin
+                                local_input_port = input_idx[b].Valid;
+                                bucket_found = True;
+                            end
+                        end
+                    end
+                end
+
+                $display("Reassemble: selected input port %d (bucket found: %b)", local_input_port, bucket_found);
+
+                if (bucket_found &&& input_fifos[local_input_port].notEmpty &&& input_fifos[local_input_port].first.body matches tagged Tag_Data .data &&& sel_fifo_idx != local_input_port) begin
+                    if (output_fifo.notFull) begin
+                        staging[output_idx] = tagged Valid input_fifos[local_input_port].first;
+                        do_dequeue[local_input_port] = True;
+                        do_dequeue[sel_fifo_idx] = True;
+                    end
+                end
+            end else if (m_sel_pos matches tagged Valid .sel_pos) begin
+                do_dequeue[sel_fifo_idx] = True;
+            end
+        end
 
         // End token handling
         else if (sel_fifo.notEmpty &&& sel_fifo.first.body matches tagged Tag_EndToken) begin 
@@ -791,10 +883,12 @@ module mkReassemble#(
             end 
         end 
 
-        // Forwarding of non-selected inputs
+        // Forwarding of non-selected inputs (same-port passthrough)
+        // Only stage when the corresponding output port can accept, and mark the input for dequeue
         for (UInt#(32) i = 0; i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)); i = i + 1) begin 
-            if (!selected_inputs[i] &&& i != extend(output_idx) &&& i != extend(sel_fifo_idx) &&& input_fifos[i].notEmpty) begin 
+            if (!selected_inputs[i] &&& i != extend(output_idx) &&& i != extend(sel_fifo_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
                 staging[i] = tagged Valid input_fifos[i].first;
+                do_dequeue[i] = True;
             end
         end
 
@@ -818,7 +912,7 @@ module mkReassemble#(
                     input_fifos[i].deq;
                 end
             end else 
-            if (i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)) &&& i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_OUTPUTS)) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+            if (findElem(tagged Valid truncate(i), input_idx) matches tagged Invalid &&& i != extend(sel_fifo_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
                 if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
                     let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
                     let outmsg = ChannelMessage {
@@ -837,9 +931,19 @@ module mkReassemble#(
     
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
         reconfiguring.send();
-        // TODO: Implement allocate
-        let x = $display("Reassemble implementation is presently wrong. TODO: Incorporate changes from commit ad1b33efff76a2b008abb20b6d0374a217afb0c8");
-        let y = $finish(-1);
+        // Load configuration values from the provided snapshot when it's a Reassemble config
+        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Reassemble .x) begin
+            // Directly write whole vectors once to avoid multiple writes in one rule
+            input_idx <= x.input_idx;
+            partition_indices <= x.partition_indices;
+            output_idx <= x.output_idx;
+            num_inputs <= x.num_inputs;
+            sel_fifo_idx <= x.sel_fifo_idx;
+            idx_lo <= x.idx_lo;
+            idx_hi <= x.idx_hi;
+        end
+
+        // Reassemble has no internal state to snapshot/restore; return Invalid
         return tagged Invalid;
     endmethod
     
@@ -848,14 +952,6 @@ module mkReassemble#(
     endmethod
 endmodule
 
-module mkReassembleTest (Empty);
-    let in_fifos <- replicateM(mkFIFOF);
-    let out_fifos <- replicateM(mkFIFOF);
-    Reg#(SelectedMU) selected_mu <- mkReg(Reassemble_Selected);
-    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    Bit#(4) stage_position = 0;
-    let reassemble <- mkReassemble(in_fifos, out_fifos, selected_mu, my_id, stage_position);
-endmodule
 // RepeatStatic
 interface RepeatStatic_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
