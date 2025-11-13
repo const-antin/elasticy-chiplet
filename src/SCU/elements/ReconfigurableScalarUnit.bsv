@@ -682,7 +682,6 @@ module mkReconfigurableComputeUnit#(
     let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs, selected_cu, my_id, id);
     // let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs, selected_cu, my_id, id);
 
-
     rule pass_none if (selected_cu == None_Selected && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
