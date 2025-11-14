@@ -197,14 +197,14 @@ module mkMemoryUnit#(
                     let inmsg = input_fifos[i].first;
                     // Handle Tag_Inner messages: increment inner_count if they match our stream ID
                     if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                        if (truncate(i) != rg_token_out_idx &&& truncate(i) != rg_data_out_idx &&& truncate(i) != rg_data_in_idx &&& truncate(i) != rg_token_in_idx) begin
+                        // if (truncate(i) != rg_token_out_idx &&& truncate(i) != rg_data_out_idx &&& truncate(i) != rg_data_in_idx &&& truncate(i) != rg_token_in_idx) begin
                             let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
                             let outmsg = ChannelMessage {
                                 body: tagged Tag_Inner next_tuple,
                                 id: inmsg.id
                             };
                             output_fifos[i].enq(outmsg);
-                        end 
+                        // end 
                     end else begin
                         output_fifos[i].enq(inmsg); // passthrough input to output
                     end

@@ -99,7 +99,7 @@ module mkAccum#(
                 if (tpl_3(inner_tuple) >= rank) begin
                     let out_rank = tpl_3(inner_tuple) - rank;
                     compute_output <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple3(tagged Tag_Tile new_acc, tpl_2(inner_tuple) + 1, out_rank),
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple) + 1),
                         id: input_fifos[input_idx].first.id
                     };
                     acc <= tagged Invalid;
@@ -376,7 +376,7 @@ module mkBinaryMap#(
             if (inner_data1 matches tagged Tag_Tile .tile1 &&& inner_data2 matches tagged Tag_Tile .tile2) begin
                 let out = compute_binary(tile1, tile2, opc);
                 compute_output <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile out, st1, unpack(zeroExtend(stage_position)) + 1),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile out, st1, inner_count1 + 1),
                     id: input_fifos[input_idx[0]].first.id
                 };
                 $display("Running compute case 1. Input a: ", fshow(input_fifos[input_idx[0]].first));

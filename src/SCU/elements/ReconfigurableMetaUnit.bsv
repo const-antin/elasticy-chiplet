@@ -118,7 +118,7 @@ module mkAccumRetile#(
                         acc <= 0;
                         let out_rank = st - rank;
                         compute_output <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(tagged Tag_Tile newtile, st, unpack(zeroExtend(stage_position)) + 1),
+                            body: tagged Tag_Inner tuple3(tagged Tag_Tile newtile, st, inner_count + 1),
                             id: inmsg.id
                         };
                         input_used <= True;
@@ -246,7 +246,7 @@ module mkBroadcast#( // TODO: Still do the broadcast
                 for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
                     if (enqueue_to[i]) begin
                         staging[i] = tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(inner_data, st, unpack(zeroExtend(stage_position)) + 1),
+                            body: tagged Tag_Inner tuple3(inner_data, st, inner_count + 1),
                             id: inmsg.id
                         };
                     end
@@ -293,15 +293,17 @@ module mkBroadcast#( // TODO: Still do the broadcast
                     input_fifos[i].deq;
                 end
             end else 
-            if (i != extend(input_idx) &&& !enqueue_to[i] &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+            if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
                 if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
-                    let outmsg = ChannelMessage {
-                        body: tagged Tag_Inner next_tuple,
-                        id: input_fifos[i].first.id
-                    };
-                    output_fifos[i].enq(outmsg);
-                    input_fifos[i].deq;
+                    if (i != extend(input_idx) &&& !enqueue_to[i]) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end 
                 end else begin 
                     output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
                     input_fifos[i].deq;
@@ -374,7 +376,7 @@ module mkFlatten#(
                 end
 
                 compute_output <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(inner_data, out_st, unpack(zeroExtend(stage_position)) + 1),
+                    body: tagged Tag_Inner tuple3(inner_data, out_st, inner_count + 1),
                     id: inmsg.id
                 };
                 input_used <= True;
@@ -645,7 +647,7 @@ module mkPromote#(
                 let {inner_data, st, inner_count} = inner_tuple;
                 let st_out = (st >= rank) ? st + 1 : st;
                 compute_output <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(inner_data, st_out, unpack(zeroExtend(stage_position)) + 1),
+                    body: tagged Tag_Inner tuple3(inner_data, st_out, inner_count + 1),
                     id: inmsg.id
                 };
                 input_used <= True;
@@ -901,7 +903,7 @@ module mkRepeatStatic#(
                 end
 
                 compute_output <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(to_send, out_st, unpack(zeroExtend(stage_position)) + 1),
+                    body: tagged Tag_Inner tuple3(to_send, out_st, inner_count + 1),
                     id: inmsg.id
                 };
                 count <= count + 1;
@@ -1288,7 +1290,7 @@ module mkTiledRetileStreamify#(
                     Tile row = in_tile[bits_hi : bits_lo];
                     
                     compute_output <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple3(tagged Tag_Tile row, out_st, unpack(zeroExtend(stage_position)) + 1),
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile row, out_st, inner_count + 1),
                         id: inmsg.id
                     };
                     input_used <= True;
@@ -1411,15 +1413,17 @@ module mkCounter#(
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (truncate(i) == output_idx &&& compute_output matches tagged Valid .msg &&& output_fifos[i].notFull) begin
                 output_fifos[i].enq(msg);
-            end else if (i != extend(output_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
                 if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
-                    let outmsg = ChannelMessage {
-                        body: tagged Tag_Inner next_tuple,
-                        id: input_fifos[i].first.id
-                    };
-                    output_fifos[i].enq(outmsg);
-                    input_fifos[i].deq;
+                    if (i != extend(output_idx)) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end 
                 end else begin 
                     output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
                     input_fifos[i].deq;
@@ -1500,15 +1504,17 @@ module mkPrinter#(
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (input_used &&& i == extend(input_idx) &&& input_fifos[i].notEmpty) begin
                 input_fifos[i].deq;
-            end else if (i != extend(input_idx) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
+            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin 
                 if (input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
-                    let outmsg = ChannelMessage {
-                        body: tagged Tag_Inner next_tuple,
-                        id: input_fifos[i].first.id
-                    };
-                    output_fifos[i].enq(outmsg);
-                    input_fifos[i].deq;
+                    if (i != extend(input_idx)) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_fifos[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end 
                 end else begin 
                     output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
                     input_fifos[i].deq;
