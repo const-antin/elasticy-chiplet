@@ -3,6 +3,7 @@ import Types::*;
 import PMU::*; 
 import Vector::*; 
 import Parameters::*; 
+import Configs::*;
 import Operation::*;
 
 // --- Port wire format used only at the C boundary ---
@@ -57,10 +58,10 @@ endfunction
 
 function ChannelMessage c2ch(CMsgBits bits);
     Bit#(32) tag_bits = bits[31:0];        // word[0]: tag
-    Bit#(32) id_bits = bits[63:32];       // word[2]: id
-    UInt#(32) st_bits = unpack(bits[95:64]); // word[1]: st (as signed int)  
-    Bit#(32) dealloc_bits = bits[127:96];  // word[3] low byte: dealloc
-    Bit#(TILE_SIZE_PMU) tile_bits = bits[valueOf(TILE_SIZE_PMU) + 127 - 1 : 127];  // words[4-19]: tile
+    Bit#(32) id_bits = bits[63:32];       // word[1]: id  
+    UInt#(32) st_bits = unpack(bits[95:64]); // word[2]: st (as signed int)  
+    Bit#(32) dealloc_bits = bits[127:96];  // word[3]: dealloc
+    Bit#(TILE_SIZE_PMU) tile_bits = bits[127 + valueOf(TILE_SIZE_PMU) : 128];  // words[4-11]: tile (256 bits starting at bit 128)
 
     // Convert tag to CTag enum
     Bit#(2) tag_truncated = truncate(tag_bits);
@@ -97,6 +98,73 @@ import "BDPI" function Bool     c_grid_can_put      (int x,int y,int port);
 import "BDPI" function ActionValue#(Bit#(CmsgBitsWidth)) c_grid_get_bits (int x,int y,int port);
 import "BDPI" function Action   c_grid_tick();
 import "BDPI" function Action   c_grid_set_pmu_rank (int y, int x, int rank);
+
+// Pause/Resume support (BDPI): compactly encode Maybe#(StorageAddr)
+// Each 64-bit word packs one Maybe#(StorageAddr):
+//  bit 0: valid
+//  bits [16:1]   : set (zero-extended)
+//  bits [32:17]  : frame (zero-extended)
+//  bits [48:33]  : x (zero-extended)
+//  bits [64:49]  : y (zero-extended)
+// c_grid_pause_bits returns {loaded,stored} as 128 bits: [127:64]=loaded, [63:0]=stored
+import "BDPI" function ActionValue#(Bit#(128)) c_grid_pause_bits (int y, int x);
+import "BDPI" function Action c_grid_resume_bits (int y, int x, 
+                                                  Bit#(32) stored_lo, Bit#(32) stored_hi,
+                                                  Bit#(32) loaded_lo, Bit#(32) loaded_hi);
+
+function Bit#(64) packStorageAddrMaybe(Maybe#(StorageAddr) m);
+  Bit#(64) w = 0;
+  case (m) matches
+    tagged Valid .a: begin
+      Bit#(16) set16   = zeroExtend(pack(a.set));
+      Bit#(16) frame16 = zeroExtend(pack(a.frame));
+      Bit#(16) x16     = zeroExtend(pack(a.coords.x));
+      Bit#(16) y16     = zeroExtend(pack(a.coords.y));
+      w = (1)
+        | (zeroExtend(set16)   << 1)
+        | (zeroExtend(frame16) << 17)
+        | (zeroExtend(x16)     << 33)
+        | (zeroExtend(y16)     << 49);
+    end
+    tagged Invalid: w = 0;
+  endcase
+  return w;
+endfunction
+
+function Maybe#(StorageAddr) unpackStorageAddrMaybe(Bit#(64) w);
+  Bool valid = (w[0] == 1'b1);
+  let rv = tagged Invalid;
+  if (valid) begin
+    StorageAddr a = StorageAddr {
+        set:    unpack(truncate(w[16:1])),
+        frame:  unpack(truncate(w[32:17])),
+        coords: Coords { x: unpack(truncate(w[48:33])), y: unpack(truncate(w[63:49])) }
+    };
+    rv = tagged Valid a;
+  end
+  return rv;
+endfunction
+
+function ActionValue#(BufferizeState) c_grid_pause(int y, int x);
+  actionvalue
+    Bit#(128) bits <- c_grid_pause_bits(y, x);
+    Bit#(64) stored_bits = truncate(bits[63:0]);
+    Bit#(64) loaded_bits = truncate(bits[127:64]);
+    BufferizeState st = BufferizeState {
+      stored_loc_paused: unpackStorageAddrMaybe(stored_bits),
+      loaded_loc_paused: unpackStorageAddrMaybe(loaded_bits)
+    };
+    return st;
+  endactionvalue
+endfunction
+
+function Action c_grid_resume(int y, int x, Maybe#(StorageAddr) stored, Maybe#(StorageAddr) loaded);
+  action
+    Bit#(64) s = packStorageAddrMaybe(stored);
+    Bit#(64) l = packStorageAddrMaybe(loaded);
+    c_grid_resume_bits(y, x, truncate(s), truncate(s >> 32), truncate(l), truncate(l >> 32));
+  endaction
+endfunction
 
 // One proxy cell (unchanged API)
 module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);

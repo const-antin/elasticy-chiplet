@@ -128,13 +128,13 @@ void c_grid_tick(void) {
 }
 
 // PUT: bits -> Message
-void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st, uint32_t id, uint8_t dealloc, Tile tile) {
+void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st, uint32_t id, uint8_t dealloc, const Tile* tile) {
     CPortMsg pm = {
         .tag = tag,
         .st = st,
         .id = id,
         .dealloc = dealloc,
-        .tile = tile
+        .tile = *tile
     };
   PMU* p = at(x,y);
   Message m; memset(&m, 0, sizeof(m));
@@ -207,10 +207,12 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
         resultptr[2] = (unsigned int)(int32_t)m.data.st.st;  // st as signed int32 -> unsigned
         resultptr[3] = 0;                                    // dealloc=0, pad=0
         
-        memcpy(&resultptr[4], &m.data.t, sizeof(Tile));  // sizeof(Tile) should be 64 bytes
+        memcpy(&resultptr[4], &m.data.t, sizeof(Tile));  // sizeof(Tile) should be 32 bytes
         
         printf("C: DATA packed - [0-3] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
                resultptr[0], resultptr[1], resultptr[2], resultptr[3]);
+        printf("C: DATA packed - tile[4-7] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
+               resultptr[4], resultptr[5], resultptr[6], resultptr[7]);
         break;
         
     default: // MSG_END
@@ -239,3 +241,157 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
         fflush(stdout);
     }
 }
+
+  // === Pause/Resume BDPI helpers ===
+  static inline uint64_t pack_addr64(bool valid, StorageAddr a) {
+    uint64_t w = 0;
+    if (valid) {
+      uint64_t set   = (uint16_t)a.set;
+      uint64_t frame = (uint16_t)a.frame;
+      uint64_t x16   = (uint16_t)a.coords.x;
+      uint64_t y16   = (uint16_t)a.coords.y;
+      w = 1ull
+        | (set   << 1)
+        | (frame << 17)
+        | (x16   << 33)
+        | (y16   << 49);
+    }
+    return w;
+  }
+
+  static inline StorageAddr unpack_addr64(uint64_t w, bool* out_valid) {
+    bool valid = (w & 1ull) != 0;
+    if (out_valid) *out_valid = valid;
+    StorageAddr a = (StorageAddr){0};
+    if (valid) {
+      a.set       = (int16_t)((w >> 1)  & 0xFFFF);
+      a.frame     = (int16_t)((w >> 17) & 0xFFFF);
+      a.coords.x  = (int)((w >> 33) & 0xFFFF);
+      a.coords.y  = (int)((w >> 49) & 0xFFFF);
+    }
+    return a;
+  }
+
+  // ActionValue#(Bit#(128)) c_grid_pause_bits (int y, int x)
+  // Writes two 64b words into resultptr: [0..1]=stored(prev), [2..3]=loaded(next)
+  void c_grid_pause_bits(unsigned int* resultptr, int y, int x) {
+    printf("C: c_grid_pause_bits called for PMU(%d,%d)\n", x, y);
+    fflush(stdout);
+    PMU* p = at(x, y);
+    if (!p) {
+      printf("ERROR: c_grid_pause_bits: at(%d,%d) returned NULL\n", x, y);
+      fflush(stdout);
+      resultptr[0] = resultptr[1] = resultptr[2] = resultptr[3] = 0;
+      return;
+    }
+    printf("C: c_grid_pause_bits: Got PMU pointer\n");
+    fflush(stdout);
+    
+    // Previous stored location: treat as valid if we have moved off the default initialization
+    StorageAddr prev = p->cur.prev;
+    bool prev_valid = true;
+    printf("C: c_grid_pause_bits: Read prev location (set=%d, frame=%d)\n", prev.set, prev.frame);
+    fflush(stdout);
+
+    // Next to load: prefer self-load context; else neighbor-load; else invalid
+    bool loaded_valid = false;
+    StorageAddr next = (StorageAddr){0};
+    printf("C: c_grid_pause_bits: About to check load_in_progress (value=%d)\n", p->cur.load_in_progress);
+    fflush(stdout);
+    if (p->cur.load_in_progress) {
+      printf("C: c_grid_pause_bits: load_in_progress is true\n");
+      fflush(stdout);
+      loaded_valid = true;
+      next = p->cur.next_load_addr.addr;
+      printf("C: c_grid_pause_bits: next_load_addr = {set=%d, frame=%d}\n", next.set, next.frame);
+      fflush(stdout);
+    } else if (p->cur.loading_for_neighbor) {
+      printf("C: c_grid_pause_bits: loading_for_neighbor is true\n");
+      fflush(stdout);
+      loaded_valid = true;
+      next = p->cur.next_load_for_neighbor.addr;
+    }
+    printf("C: c_grid_pause_bits: Finished checking load states\n");
+    fflush(stdout);
+
+    printf("C: c_grid_pause_bits: About to pack stored address (valid=%d)\n", prev_valid);
+    fflush(stdout);
+    uint64_t s = pack_addr64(prev_valid, prev);
+    printf("C: c_grid_pause_bits: Packed stored address = 0x%llx\n", (unsigned long long)s);
+    fflush(stdout);
+    uint64_t l = pack_addr64(loaded_valid, next);
+    printf("C: c_grid_pause_bits: Packed loaded address = 0x%llx\n", (unsigned long long)l);
+    fflush(stdout);
+
+    // Pack little-endian 32b words (LSW first) matching existing c_grid_get_bits packing
+    printf("C: c_grid_pause_bits: About to write to resultptr\n");
+    fflush(stdout);
+    resultptr[0] = (unsigned int)(s & 0xFFFFFFFFu);
+    printf("C: c_grid_pause_bits: Wrote resultptr[0]\n");
+    fflush(stdout);
+    resultptr[1] = (unsigned int)((s >> 32) & 0xFFFFFFFFu);
+    printf("C: c_grid_pause_bits: Wrote resultptr[1]\n");
+    fflush(stdout);
+    resultptr[2] = (unsigned int)(l & 0xFFFFFFFFu);
+    printf("C: c_grid_pause_bits: Wrote resultptr[2]\n");
+    fflush(stdout);
+    resultptr[3] = (unsigned int)((l >> 32) & 0xFFFFFFFFu);
+    printf("C: c_grid_pause_bits: Wrote all resultptr values\n");
+    fflush(stdout);
+
+    // Force PMU to pause any ongoing or future loads immediately
+    p->cur.load_in_progress = false;
+    p->cur.loading_for_neighbor = false;
+    p->cur.data_req_in_flight = false;
+    p->mp.taken = true; // block issuing a mem_read in this tick if called mid-cycle
+  }
+
+  // Action c_grid_resume_bits (int y, int x, Bit#(64) stored_bits, Bit#(64) loaded_bits)
+  // BSV passes Bit#(64) as TWO 32-bit arguments (LSW first)
+  void c_grid_resume_bits(int y, int x, unsigned int stored_lo, unsigned int stored_hi, unsigned int loaded_lo, unsigned int loaded_hi) {
+    printf("C: c_grid_resume_bits called for PMU(%d,%d)\n", x, y);
+    printf("C: c_grid_resume_bits: stored=%08x%08x, loaded=%08x%08x\n", stored_hi, stored_lo, loaded_hi, loaded_lo);
+    fflush(stdout);
+    
+    PMU* p = at(x, y);
+    if (!p) {
+      printf("ERROR: c_grid_resume_bits: at(%d,%d) returned NULL\n", x, y);
+      fflush(stdout);
+      return;
+    }
+    
+    // Reconstruct 64-bit values
+    uint64_t s = ((uint64_t)stored_lo) | (((uint64_t)stored_hi) << 32);
+    uint64_t l = ((uint64_t)loaded_lo) | (((uint64_t)loaded_hi) << 32);
+    printf("C: c_grid_resume_bits: Decoded s=0x%llx, l=0x%llx\n", (unsigned long long)s, (unsigned long long)l);
+    fflush(stdout);
+
+    bool s_valid = false, l_valid = false;
+    StorageAddr saddr = unpack_addr64(s, &s_valid);
+    StorageAddr laddr = unpack_addr64(l, &l_valid);
+    printf("C: c_grid_resume_bits: Unpacked addresses (s_valid=%d, l_valid=%d)\n", s_valid, l_valid);
+    fflush(stdout);
+
+    if (s_valid) {
+      p->cur.prev = saddr;
+      printf("C: c_grid_resume_bits: Restored prev location\n");
+      fflush(stdout);
+    }
+
+    if (l_valid) {
+      p->cur.load_in_progress = true;
+      p->cur.loading_for_neighbor = false;
+      p->cur.data_req_in_flight = false;
+      // Restore exact address - pause already captures next_load_addr which is the NEXT frame to load
+      p->cur.next_load_addr.addr = laddr;
+      p->cur.next_load_addr.deallocate = false;
+      p->cur.next_load_addr.st = (StopToken){ .st = 0 };
+      p->cur.next_load_addr.orig_token = 0;
+      p->cur.next_load_addr.requestor = p->coords;
+      printf("C: c_grid_resume_bits: Restored next_load to {set=%d, frame=%d}\n", laddr.set, laddr.frame);
+      fflush(stdout);
+    } else {
+      p->cur.load_in_progress = false;
+      p->cur.loading_for_neighbor = false;
+    }
+  }

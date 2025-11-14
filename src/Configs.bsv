@@ -245,7 +245,9 @@ typedef union tagged {
     BufferizeConfig Tag_Bufferize;
 } ReconfigurableMemoryUnitConfig deriving (Bits, FShow, Eq);
 
-typedef struct { } ReconfigurableMemoryUnitState deriving (Bits, FShow, Eq);
+typedef union tagged {
+    BufferizeState Tag_Bufferize;
+} ReconfigurableMemoryUnitState deriving (Bits, FShow, Eq);
 
 typedef Tuple2#(Maybe#(ReconfigurableMemoryUnitConfig), Maybe#(ReconfigurableMemoryUnitState))
     ReconfigurableMemoryUnitSnapshot;
@@ -297,6 +299,11 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS))  data_output_idx;
     Maybe#(StorageAddr) prevLocation;
 } BufferizeConfig deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Maybe#(StorageAddr) stored_loc_paused;
+    Maybe#(StorageAddr) loaded_loc_paused;
+} BufferizeState deriving (Bits, FShow, Eq);
 
 module mkEmpty (Empty); 
 
