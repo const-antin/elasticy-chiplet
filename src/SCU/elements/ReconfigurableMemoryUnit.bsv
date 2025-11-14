@@ -35,6 +35,10 @@ module mkMemoryUnit#(
     Bit#(4) stage_position
 ) (MemoryUnit);
 
+    // State
+    Reg#(Maybe#(StorageAddr)) stored_loc_paused <- mkReg(tagged Invalid);
+    Reg#(Maybe#(StorageAddr)) loaded_loc_paused <- mkReg(tagged Invalid);
+
     // avoid shadowing
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_in_idx     <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_token_in_idx    <- mkReg(1);
@@ -229,7 +233,7 @@ module mkMemoryUnit#(
         last_cfg <= new_cfg;
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
-        // If a valid config is provided, latch it and return a valid (empty) state
+        // If a valid config is provided, configure the PMU
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
@@ -238,8 +242,20 @@ module mkMemoryUnit#(
                     rg_token_in_idx <= buff.token_input_idx;
                     rg_token_out_idx<= buff.token_output_idx;
                     rg_data_out_idx <= buff.data_output_idx;
-                    state            = tagged Valid ReconfigurableMemoryUnitState{};
                     rg_prev_location  <= buff.prevLocation;
+                    
+                    // Capture current state after config
+                    let paused_bits <- c_grid_pause_bits(y, x);
+                    Bit#(64) stored_bits = truncate(paused_bits);
+                    Bit#(64) loaded_bits = truncateLSB(paused_bits);
+                    let stored_loc = unpackStorageAddrMaybe(stored_bits);
+                    let loaded_loc = unpackStorageAddrMaybe(loaded_bits);
+                    stored_loc_paused <= stored_loc;
+                    loaded_loc_paused <= loaded_loc;
+                    state = tagged Valid (tagged Tag_Bufferize BufferizeState {
+                        stored_loc_paused: stored_loc,
+                        loaded_loc_paused: loaded_loc
+                    });
                 end
             endcase
         end
@@ -249,6 +265,22 @@ module mkMemoryUnit#(
 
     method Action set_state(Maybe#(ReconfigurableMemoryUnitState) st);
         reconfiguring.send();
+        if (st matches tagged Valid .state) begin
+            case (state) matches
+                tagged Tag_Bufferize .buff_state: begin
+                    // Resume with the provided state
+                    Bit#(64) stored_bits = packStorageAddrMaybe(buff_state.stored_loc_paused);
+                    Bit#(64) loaded_bits = packStorageAddrMaybe(buff_state.loaded_loc_paused);
+                    c_grid_resume_bits(y, x, 
+                                     truncate(stored_bits), truncate(stored_bits >> 32),
+                                     truncate(loaded_bits), truncate(loaded_bits >> 32));
+                    stored_loc_paused <= buff_state.stored_loc_paused;
+                    loaded_loc_paused <= buff_state.loaded_loc_paused;
+                    $display("PMU[%0d,%0d] Restored state via set_state: stored=", x, y, 
+                             fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused));
+                end
+            endcase
+        end
     endmethod
 
     method Bool active();

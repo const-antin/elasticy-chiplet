@@ -147,6 +147,9 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
                 printf(PMU_PREFIX "STORING OFF-CHIP DATA at cycle %d\n", PMU_COORDS(p), p->cycle);
                 offchip_store(p, (TaggedTile) { .t=m.data.t, .st=m.data.st });
             } else {
+                printf(PMU_PREFIX "STORING to mem[set=%d][frame=%d], st=%d, tile[0:3]=%04x %04x %04x %04x\n", 
+                       PMU_COORDS(p), loc.set, loc.frame, m.data.st.st,
+                       m.data.t.word[0], m.data.t.word[1], m.data.t.word[2], m.data.t.word[3]);
                 p->mems.mem[loc.set][loc.frame] = (TaggedTile) { .t=m.data.t, .st=m.data.st };
             }
         }
@@ -478,6 +481,9 @@ static void ph_mem_read_response(PMU* p) {
             case MR_FromLoadServe: case MR_FromLoadSelf: {
                 TaggedTile tt = p->mems.mem[m.mem_read.loc.set][m.mem_read.loc.frame];
                 printf(PMU_PREFIX "Mem read response for load serve at cycle %d\n", PMU_COORDS(p), p->cycle);
+                printf(PMU_PREFIX "LOADING from mem[set=%d][frame=%d], st=%d, tile[0:3]=%04x %04x %04x %04x\n", 
+                       PMU_COORDS(p), m.mem_read.loc.set, m.mem_read.loc.frame, tt.st.st,
+                       tt.t.word[0], tt.t.word[1], tt.t.word[2], tt.t.word[3]);
                 if (!p->mems.next_valid[m.mem_read.loc.set][m.mem_read.loc.frame]) {
                     int out_rank = p->rank.st + m.mem_read.st.st;
                     tt.st = (StopToken) { out_rank };
