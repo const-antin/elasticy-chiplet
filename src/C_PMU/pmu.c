@@ -118,9 +118,12 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     // Priority: local data in first, then neighbor STORE messages (FIFO order per dir)
     // 1) local STORE (from data_in)
     Message m;
-    fifo_peek(&p->ports.data_in, &m);
+    if (!fifo_peek(&p->ports.data_in, &m)) {
+        // No message in data_in, skip to neighbor STORE handling
+        goto handle_neighbor_store;
+    }
     if (m.tag != MSG_DATA) {
-        // printf("[PMU %d, %d] received non-DATA message on data_in\n", p->coords.x, p->coords.y);
+        printf("[PMU %d, %d] received non-DATA message on data_in. Msg is %d\n", p->coords.x, p->coords.y, m.tag);
         return;
     }
     StopEval se = processStopToken(m.data.st, p->rank);
@@ -139,10 +142,10 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
         int curr_neigh_idx = routing_direction(&p->coords, &loc.coords);
         if (!coords_eq(&loc.coords, &p->coords) && fifo_full(&p->ports.out_data[curr_neigh_idx])) {printf("didn't actually store"); return;} // cannot send to neighbor if their fifo is full
         if (!coords_eq(&loc.coords, &p->coords)) {
-            printf(PMU_PREFIX "SENT STORE DATA TO NEIGHBOR %d, %d at cycle %d\n", PMU_COORDS(p), loc.coords.x, loc.coords.y, p->cycle);
+            printf(PMU_PREFIX "SENT STORE DATA TO NEIGHBOR %d, %d for loc %d, %d, with upd_neighbor_cond: %d at cycle %d\n", PMU_COORDS(p), loc.coords.x, loc.coords.y, loc.set, loc.frame, upd_neighbor_cond, p->cycle);
             fifo_enq(&p->ports.out_data[curr_neigh_idx], msg_store(p->coords, loc, (TaggedTile) { .t=m.data.t, .st=m.data.st }, loc.coords));
         } else {
-            printf(PMU_PREFIX "STORING DATA\n", PMU_COORDS(p));
+            printf(PMU_PREFIX "STORING DATA at loc %d,%d cycle %d\n", PMU_COORDS(p), loc.set, loc.frame, p->cycle);
             if (loc.set == -1) {
                 printf(PMU_PREFIX "STORING OFF-CHIP DATA at cycle %d\n", PMU_COORDS(p), p->cycle);
                 offchip_store(p, (TaggedTile) { .t=m.data.t, .st=m.data.st });
@@ -158,10 +161,12 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
             p->mems.first_entry[PMU_GET(p, token_counter)] = loc;
         } else {
             if (coords_eq(&PMU_GET(p, prev).coords, &p->coords) && !storage_addr_eq(&loc, &PMU_GET(p, prev))) {
-                printf("Linking local prev %d,%d to new loc %d,%d\n", PMU_GET(p, prev).coords.x, PMU_GET(p, prev).coords.y, loc.coords.x, loc.coords.y);
+                printf(PMU_PREFIX "Staging link local between (%d, %d), %d, %d -> (%d, %d), %d, %d at cycle %d\n", PMU_COORDS(p), PMU_GET(p, prev).coords.x, PMU_GET(p, prev).coords.y, PMU_GET(p, prev).set, PMU_GET(p, prev).frame, loc.coords.x, loc.coords.y, loc.set, loc.frame, p->cycle);
                 pmu_stage_link(p, PMU_GET(p, prev), loc);
             } 
             if (upd_neighbor_cond) {
+                printf(PMU_PREFIX "UPDATING LINK at neighbor (%d, %d) for prev loc: %d,%d to new loc (%d, %d) %d,%d at cycle %d\n", 
+                       PMU_COORDS(p), PMU_GET(p, prev).coords.x, PMU_GET(p, prev).coords.y, PMU_GET(p, prev).set, PMU_GET(p, prev).frame, loc.coords.x, loc.coords.y, loc.set, loc.frame, p->cycle);
                 fifo_enq(&p->ports.out_upd[prev_neigh_idx], msg_upd_next(p->coords, PMU_GET(p, prev), loc, PMU_GET(p, prev).coords));
             }
         }
@@ -178,28 +183,33 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
         return;
     }
 
+handle_neighbor_store:
     // 2) neighbor STORE
     for (int i=0;i<DIRS;++i){
         int d=(PMU_GET(p, rr_store)+i)%DIRS; Message n;
         if (!can_forward_message(p, &p->ports.in_data[d], p->ports.out_data)) {
-            return;
+            // printf(PMU_PREFIX "can_forward returned false for dir %d\n", PMU_COORDS(p), d);
+            continue;
         }
-        if (fifo_take_tag(&p->ports.in_data[d], MSG_STORE, &n)) {
+        // printf(PMU_PREFIX "can_forward returned true for dir %d, trying fifo_take_tag with MSG_STORE=%d\n", PMU_COORDS(p), d, MSG_STORE);
+        bool took = fifo_take_tag(&p->ports.in_data[d], MSG_STORE, &n);
+        // printf(PMU_PREFIX "fifo_take_tag returned %d for dir %d\n", PMU_COORDS(p), took, d);
+        if (took) {
             printf(PMU_PREFIX "handling STORE from neighbor %d (st=%d) at cycle %d\n", PMU_COORDS(p), d, n.dw.data.st.st, p->cycle);
             if (!coords_eq(&n.target, &p->coords)) {
-                printf(PMU_PREFIX "FORWARDED IN STORE DATA to %d, %d at cycle %d\n", PMU_COORDS(p), n.target.x, n.target.y, p->cycle);
                 int dir = routing_direction(&p->coords, &n.target);
                 fifo_enq(&p->ports.out_data[dir], n);
                 return;
             } 
             StorageAddr loc=n.dw.loc;
-            printf(PMU_PREFIX "STORING DATA at cycle %d\n", PMU_COORDS(p), p->cycle);
+            printf(PMU_PREFIX "STORING DATA at loc %d,%d cycle %d\n", PMU_COORDS(p), loc.set, loc.frame, p->cycle);
             p->mems.mem[loc.set][loc.frame] = n.dw.data; // (optionally, stage write)
-            // Link update (local)
-            if (loc.frame>0){
-                StorageAddr prev=(StorageAddr){loc.set,(uint16_t)(loc.frame-1),loc.coords};
-                pmu_stage_link(p, prev, loc);
-            }
+            // Link update (local) - not necessary because we don't store next pointers within a set
+            // if (loc.frame>0) {
+            //     StorageAddr prev=(StorageAddr){loc.set,(uint16_t)(loc.frame-1),loc.coords};
+            //     pmu_stage_link(p, prev, loc);
+            //     printf("Staging link neighbors between (%d, %d), %d, %d -> (%d, %d), %d, %d at cycle %d\n", PMU_COORDS(p), m.upd.prev.coords.x, m.upd.prev.coords.y, m.upd.prev.set, m.upd.prev.frame, m.upd.next.coords.x, m.upd.next.coords.y, m.upd.next.set, m.upd.next.frame, p->cycle);
+            // } 
             PMU_SET(p, rr_store, (d+1)%DIRS);
             return;
         }
@@ -274,11 +284,10 @@ static void ph_receive_dealloc(PMU* p) {
         int d = (PMU_GET(p, rr_dealloc) + i) % DIRS;
         Message m;
         if (!can_forward_message(p, &p->ports.in_dealloc[d], p->ports.out_dealloc)) {
-            return;
+            continue;
         }
         if (fifo_take_tag(&p->ports.in_dealloc[d], MSG_DEALLOC, &m)) {
             if (!coords_eq(&m.loc.coords, &p->coords)) { // forward the dealloc
-                printf(PMU_PREFIX "FORWARDED IN RECEIVE DEALLOC\n", PMU_COORDS(p));
                 int dir = routing_direction(&p->coords, &m.loc.coords);
                 fifo_enq(&p->ports.out_dealloc[dir], m);
             } else {
@@ -369,11 +378,10 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
             int d=(PMU_GET(p, rr_reqdata)+i)%DIRS;
             Message m;
             if (!can_forward_message(p, &p->ports.in_req_data[d], p->ports.out_req_data)) {
-                return;
+                continue;
             }
             if (fifo_take_tag(&p->ports.in_req_data[d], MSG_REQ_LOAD, &m)) {
                 if (!coords_eq(&m.loc.coords, &p->coords)) { // forward the dealloc
-                    printf(PMU_PREFIX "FORWARDED IN LOAD FOR NEIGHBOR\n", PMU_COORDS(p));
                     int dir = routing_direction(&p->coords, &m.loc.coords);
                     fifo_enq(&p->ports.out_req_data[dir], m);
                 } else {
@@ -481,7 +489,7 @@ static void ph_mem_read_response(PMU* p) {
         switch (m.mem_read.kind) {
             case MR_FromLoadServe: case MR_FromLoadSelf: {
                 TaggedTile tt = p->mems.mem[m.mem_read.loc.set][m.mem_read.loc.frame];
-                printf(PMU_PREFIX "Mem read response for load serve at cycle %d\n", PMU_COORDS(p), p->cycle);
+                // printf(PMU_PREFIX "Mem read response for load serve at cycle %d\n", PMU_COORDS(p), p->cycle);
                 printf(PMU_PREFIX "LOADING from mem[set=%d][frame=%d], st=%d, tile[0:3]=%04x %04x %04x %04x\n", 
                        PMU_COORDS(p), m.mem_read.loc.set, m.mem_read.loc.frame, tt.st.st,
                        tt.t.word[0], tt.t.word[1], tt.t.word[2], tt.t.word[3]);
@@ -490,7 +498,7 @@ static void ph_mem_read_response(PMU* p) {
                     tt.st = (StopToken) { out_rank };
                 } 
                 // printf(PMU_PREFIX "Emitting self loaded data with st = %d, at cycle %d\n", PMU_COORDS(p), ST_VAL(tt.st), p->cycle);
-                printf(PMU_PREFIX "LOADING DATA at cycle %d\n", PMU_COORDS(p), p->cycle);
+                printf(PMU_PREFIX "LOADING DATA from mem[set=%d][frame=%d] at cycle %d\n", PMU_COORDS(p), m.mem_read.loc.set, m.mem_read.loc.frame, p->cycle);
                 fifo_enq(&p->ports.data_out, msg_data(p->coords, tt.t, tt.st));
                 if (m.mem_read.deallocate && pmu_is_tail(p, m.mem_read.loc)) {
                     p->space.free_set(p->space.ctx, m.mem_read.loc.set);
@@ -500,6 +508,7 @@ static void ph_mem_read_response(PMU* p) {
             case MR_FromReq: {
                 TaggedTile tt = p->mems.mem[m.mem_read.loc.set][m.mem_read.loc.frame];
                 bool has_next = p->mems.next_valid[m.mem_read.loc.set][m.mem_read.loc.frame];
+                printf(PMU_PREFIX "LOADING DATA from mem[set=%d][frame=%d] at cycle %d\n", PMU_COORDS(p), m.mem_read.loc.set, m.mem_read.loc.frame, p->cycle);                
                 StorageAddr next = m.mem_read.loc.frame == FRPS-1 ? p->mems.next_ptr[m.mem_read.loc.set] : (StorageAddr){.coords = m.mem_read.loc.coords, .set = m.mem_read.loc.set, .frame = m.mem_read.loc.frame + 1};
                 DataWithNext dw = {.data = tt, .loc = m.mem_read.loc, .has_next = has_next, .next = next};
                 printf(PMU_PREFIX "Mem read response for req load at cycle %d, has next=%d. Loc was (%d, %d), %d, %d\n", PMU_COORDS(p), p->cycle, has_next, m.mem_read.loc.coords.x, m.mem_read.loc.coords.y, m.mem_read.loc.set, m.mem_read.loc.frame);
@@ -519,12 +528,11 @@ static void ph_recv_data_from_neighbor(PMU* p) {
     for (int i=0;i<DIRS;++i) {
         int d=(PMU_GET(p, rr_load)+i)%DIRS; Message m;
         if (!can_forward_message(p, &p->ports.in_data[d], p->ports.out_data)) {
-            return;
+            continue;
         }
         fifo_peek(&p->ports.in_data[d], &m);
         if ((!coords_eq(&m.target, &p->coords) || fifo_empty(&p->ports.data_out)) && fifo_take_tag(&p->ports.in_data[d], MSG_LOAD, &m)) {
             if (!coords_eq(&m.target, &p->coords)) {
-                printf(PMU_PREFIX "FORWARDED IN RECEIVED DATA at cycle %d\n", PMU_COORDS(p), p->cycle);
                 int dir = routing_direction(&p->coords, &m.target);
                 fifo_enq(&p->ports.out_data[dir], m);
                 PMU_SET(p, rr_load, (d+1)%DIRS);
@@ -551,7 +559,7 @@ static void ph_recv_data_from_neighbor(PMU* p) {
             PMU_SET(p, next_load_addr, ((LoadState){.addr = m.dw.next, .deallocate = PMU_GET(p, next_load_addr).deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .requestor = p->coords}));
             // emit to local data_out
             printf(PMU_PREFIX "Emitting neighbor loaded data at cycle %d\n", PMU_COORDS(p), p->cycle);
-            printf(PMU_PREFIX "LOADING DATA at cycle %d\n", PMU_COORDS(p), p->cycle);
+            // printf(PMU_PREFIX "LOADING DATA from  at cycle %d\n", PMU_COORDS(p), p->cycle);
             fifo_enq(&p->ports.data_out, msg_data(p->coords, m.dw.data.t, m.dw.data.st));
             PMU_SET(p, rr_load, (d+1)%DIRS);
             return;
@@ -563,15 +571,15 @@ static void ph_receive_update_pointer(PMU* p) {
     for (int d=0; d<DIRS; ++d) {
         Message m;
         if (!can_forward_message(p, &p->ports.in_upd[d], p->ports.out_upd)) {
-            return;
+            continue;
         }
         if (fifo_take_tag(&p->ports.in_upd[d], MSG_UPD_NEXT, &m)) {
             if (!coords_eq(&m.target, &p->coords)) { // forward the dealloc
-                printf(PMU_PREFIX "FORWARDED IN UPD POINTER\n", PMU_COORDS(p));
                 int dir = routing_direction(&p->coords, &m.target);
                 fifo_enq(&p->ports.out_upd[dir], m);
             } else {
                 pmu_stage_link(p, m.upd.prev, m.upd.next);
+                printf("Staging link between (%d, %d), %d, %d -> (%d, %d), %d, %d at cycle %d\n", PMU_COORDS(p), m.upd.prev.coords.x, m.upd.prev.coords.y, m.upd.prev.set, m.upd.prev.frame, m.upd.next.coords.x, m.upd.next.coords.y, m.upd.next.set, m.upd.next.frame, p->cycle);
             }
         }
     }

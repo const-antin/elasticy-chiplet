@@ -225,8 +225,8 @@ static inline bool can_forward_message(PMU* p, Fifo* src_fifo, Fifo* outboxes) {
             // printf("Cannot forward message to %d, %d because target is not the same as the current coordinates\n", m.target.x, m.target.y);
             int dir = routing_direction(&p->coords, &m.target);
             if (fifo_full(&outboxes[dir])) {
-                printf("Cannot forward message to %d, %d because outboxes[%d] is full\n", m.target.x, m.target.y, dir);
-                return false; // cannot handle this yet
+                printf(PMU_PREFIX "Cannot forward: outbox[%d] full\n", PMU_COORDS(p), dir);
+                return false;
             }
         }
     }
