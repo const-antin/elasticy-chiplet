@@ -339,6 +339,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
             printf(PMU_PREFIX "Load complete at cycle %d\n", PMU_COORDS(p), p->cycle);
             PMU_SET(p, load_in_progress, false);
             if (deallocate) {
+                printf(PMU_PREFIX "Deallocate. %d\n", PMU_COORDS(p), p->cycle);
                 p->mems.first_valid[PMU_GET(p, next_load_addr).orig_token] = false; // mark token as complete
             }
         } else {

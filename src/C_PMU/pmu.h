@@ -89,7 +89,7 @@ typedef struct {
     StorageAddr next_ptr[NUM_OFF_CHIP_PIPELINED];
 } PipelineReadResult;
 
-#define OFFCHIP_LATENCY 100
+#define OFFCHIP_LATENCY 1
 #define BUFFER_SIZE 8192
 
 typedef struct {
@@ -220,12 +220,16 @@ static inline int routing_direction(const Coords* from, const Coords* to) {
 static inline bool can_forward_message(PMU* p, Fifo* src_fifo, Fifo* outboxes) {
     Message m;
     if (fifo_peek(src_fifo, &m)) {
+      printf("Peeked message from %d, %d\n", m.origin.x, m.origin.y);
         if (!coords_eq(&m.target, &p->coords)) {
+            printf("Cannot forward message to %d, %d because target is not the same as the current coordinates\n", m.target.x, m.target.y);
             int dir = routing_direction(&p->coords, &m.target);
             if (fifo_full(&outboxes[dir])) {
+                printf("Cannot forward message to %d, %d because outboxes[%d] is full\n", m.target.x, m.target.y, dir);
                 return false; // cannot handle this yet
             }
         }
     }
+    printf("Can forward message to %d, %d\n", m.target.x, m.target.y);
     return true;
 }
