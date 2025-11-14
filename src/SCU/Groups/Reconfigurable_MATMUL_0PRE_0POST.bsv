@@ -68,6 +68,8 @@ module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
     Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
 
+    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, send);
+
     // Stages (always instantiated)
     let mmu1 <- mkReconfigurableMatmulUnit(input_fifos, internal_fifos[0], id, 0);
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[0], internal_fifos[1], id, 1);
@@ -150,7 +152,7 @@ module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             Tuple2#(ChannelMessage, Bool) element = ?;
 
-            if (send[i].notFull && output_fifo[i].notEmpty) begin 
+            if (output_units[i].put.notFull && output_fifo[i].notEmpty) begin 
                 output_fifo[i].deq;
 
                 if (output_fifo[i].first.body matches tagged Tag_Divider) begin 
@@ -162,7 +164,7 @@ module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
                 end else begin 
                     element = tuple2(output_fifo[i].first, True);
                 end 
-                send[i].enq(element);
+                output_units[i].put.enq(element);
             end 
         end
     endrule
@@ -175,8 +177,15 @@ module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
         let s_mmu <- mmu1.set_new_config(new_config.mmu1);
         let s_cu <- cu1.set_new_config(new_config.cu1);
         let st = ReconfigurableMATMUL_0PRE_0POST_State { mmu1: s_mmu, cu1: s_cu };
-        let cfg_msg = ChannelMessage { body: tagged Tag_State tagged Tag_MATMUL_0PRE_0POST st, id: new_id, ctr: 0 };
-        fifof_to_send_commit[0].fifof.enq(tuple2(cfg_msg, True));
+        if (id matches tagged Valid .id) begin 
+            let cfg_msg = ChannelMessage { body: tagged Tag_State tagged Tag_MATMUL_0PRE_0POST st, id: id, ctr: 0 };
+            fifof_to_send_commit[0].fifof.enq(tuple2(cfg_msg, True));
+        end
+
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+            let _ <- output_units[i].configure(new_id.sid, new_config.targets[i]);
+        end
+
         reconfiguring.send();
         return False;
     endmethod 
