@@ -195,23 +195,21 @@ module mkMemoryUnit#(
                 if ((cond3_val || cond4_val) &&& input_fifos[i].notEmpty) begin
                     input_fifos[i].deq;
                 end
-            end else begin
-                // Passthrough for ports not used by PMU
-                if (i < fromInteger(valueOf(NUM_OUTPUTS)) &&& input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
-                    let inmsg = input_fifos[i].first;
+            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
+                let inmsg = input_fifos[i].first;
                     // Handle Tag_Inner messages: increment inner_count if they match our stream ID
-                    if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                        // if (truncate(i) != rg_token_out_idx &&& truncate(i) != rg_data_out_idx &&& truncate(i) != rg_data_in_idx &&& truncate(i) != rg_token_in_idx) begin
-                            let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
-                            let outmsg = ChannelMessage {
-                                body: tagged Tag_Inner next_tuple,
-                                id: inmsg.id
-                            };
-                            output_fifos[i].enq(outmsg);
-                        // end 
-                    end else begin
-                        output_fifos[i].enq(inmsg); // passthrough input to output
-                    end
+                if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    if (truncate(i) != rg_token_out_idx &&& truncate(i) != rg_data_out_idx &&& truncate(i) != rg_data_in_idx &&& truncate(i) != rg_token_in_idx) begin
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: inmsg.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_fifos[i].deq;
+                    end 
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first); // passthrough input to output
                     input_fifos[i].deq;
                     any_passthrough_activity = True;
                 end
