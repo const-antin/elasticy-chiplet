@@ -287,10 +287,12 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     printf("C: c_grid_pause_bits: Got PMU pointer\n");
     fflush(stdout);
     
-    // Previous stored location: treat as valid if we have moved off the default initialization
-    StorageAddr prev = p->cur.prev;
+    // Previous stored location: use staged value if available, otherwise use committed value
+    // This is critical because pause can happen mid-cycle after PMU_SET but before commit
+    StorageAddr prev = p->set.prev_set ? p->next.prev : p->cur.prev;
     bool prev_valid = true;
-    printf("C: c_grid_pause_bits: Read prev location (set=%d, frame=%d)\n", prev.set, prev.frame);
+    printf("C: c_grid_pause_bits: Read prev location (set=%d, frame=%d, coords=(%d,%d))\n", 
+           prev.set, prev.frame, prev.coords.x, prev.coords.y);
     fflush(stdout);
 
     // Next to load: prefer self-load context; else neighbor-load; else invalid

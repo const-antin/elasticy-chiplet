@@ -220,16 +220,14 @@ static inline int routing_direction(const Coords* from, const Coords* to) {
 static inline bool can_forward_message(PMU* p, Fifo* src_fifo, Fifo* outboxes) {
     Message m;
     if (fifo_peek(src_fifo, &m)) {
-      printf("Peeked message from %d, %d\n", m.origin.x, m.origin.y);
+      printf(PMU_PREFIX "Peeked message tag=%d from (%d,%d) to (%d,%d)\n", PMU_COORDS(p), m.tag, m.origin.x, m.origin.y, m.target.x, m.target.y);
         if (!coords_eq(&m.target, &p->coords)) {
-            printf("Cannot forward message to %d, %d because target is not the same as the current coordinates\n", m.target.x, m.target.y);
             int dir = routing_direction(&p->coords, &m.target);
             if (fifo_full(&outboxes[dir])) {
-                printf("Cannot forward message to %d, %d because outboxes[%d] is full\n", m.target.x, m.target.y, dir);
-                return false; // cannot handle this yet
+                printf(PMU_PREFIX "Cannot forward: outbox[%d] full\n", PMU_COORDS(p), dir);
+                return false;
             }
         }
     }
-    printf("Can forward message to %d, %d\n", m.target.x, m.target.y);
     return true;
 }
