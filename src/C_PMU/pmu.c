@@ -28,6 +28,7 @@ void pmu_init(PMU* p, Coords c, StopToken rank, ArbitrationPolicy a, SpacePolicy
     offchip_buffer_init(p);
     PMU_SET(p, off_chip_ready, false);
     PMU_SET(p, off_chip_in_progress, false);
+    PMU_SET(p, next_free_token, 1);
 
     for (int sidx=0; sidx<SETS; ++sidx) p->mems.set_free[sidx]=true;
     p->cur.prev = (StorageAddr){0,0,p->coords};
@@ -157,6 +158,8 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
             }
         }
         if (!p->mems.first_valid[PMU_GET(p, token_counter)]) {
+            PMU_SET(p, token_counter, PMU_GET(p, next_free_token));
+            PMU_SET(p, next_free_token, PMU_GET(p, next_free_token) + 1);
             p->mems.first_valid[PMU_GET(p, token_counter)] = true;
             p->mems.first_entry[PMU_GET(p, token_counter)] = loc;
         } else {
@@ -300,10 +303,10 @@ static void ph_receive_dealloc(PMU* p) {
 }
 
 static void ph_load_for_self_or_neighbor(PMU* p) {
-    if (!fifo_empty(&p->ports.out_mem_read)) {return;} // don't respond if there's no way to issue a memory read
+    if (!fifo_empty(&p->ports.out_mem_read)) {printf(PMU_PREFIX "out mem read is full at cycle %d\n", PMU_COORDS(p), p->cycle); return;} // don't respond if there's no way to issue a memory read
     // handle ongoing load requests first
     if (PMU_GET(p, load_in_progress) && !PMU_GET(p, data_req_in_flight)) {
-        // printf(PMU_PREFIX "Continuing load at cycle %d\n", PMU_COORDS(p), p->cycle);
+        printf(PMU_PREFIX "Load in progress was true, continuing load at cycle %d\n", PMU_COORDS(p), p->cycle);
         StorageAddr loc = PMU_GET(p, next_load_addr).addr;
         bool deallocate = PMU_GET(p, next_load_addr).deallocate;
         StopToken st = PMU_GET(p, next_load_addr).st;
@@ -412,14 +415,15 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
     }
 
     // then issue our own self load (from token_in) if ready (simplified)
+    // printf(PMU_PREFIX "Before processing token at cycle %d\n", PMU_COORDS(p), p->cycle);
     Message tk;
     if (fifo_peek(&p->ports.token_in, &tk) && (tk.tag != MSG_TOKEN || p->mems.first_valid[tk.tk.id] == false)) {
-        // printf("[PMU %d, %d] Not loading from token\n", p->coords.x, p->coords.y);
+        printf("[PMU %d, %d] Not loading from token\n", p->coords.x, p->coords.y);
         return; // no valid token at head of fifo
     }
     if (!PMU_GET(p, load_in_progress) && fifo_take_tag(&p->ports.token_in, MSG_TOKEN, &tk)) {
         PMU_SET(p, input_token_st, tk.tk.st);
-        printf(PMU_PREFIX "Processing token %d at cycle %d\n", PMU_COORDS(p), tk.tk.id, p->cycle);
+        printf(PMU_PREFIX "Processing token %d with stop token %d at cycle %d\n", PMU_COORDS(p), tk.tk.id, tk.tk.st, p->cycle);
         TokID id = tk.tk.id;
         if (p->mems.first_valid[id]) {
             StorageAddr loc = p->mems.first_entry[id];
@@ -483,7 +487,7 @@ static void ph_mem_read_response(PMU* p) {
     if (fifo_peek(&p->ports.in_mem_read, &m)) {
         if (m.tag != MSG_MEM_READ) return; // only proceed if it's a mem read response
         if (m.mem_read.kind == MR_FromReq && fifo_full(&p->ports.out_data[routing_direction(&p->coords, &m.mem_read.requestor)])) return; // cannot send to neighbor if their fifo is full
-        if ((m.mem_read.kind == MR_FromLoadSelf || m.mem_read.kind == MR_FromLoadServe) && fifo_full(&p->ports.data_out)) return; // cannot send to local data_out if full
+        if ((m.mem_read.kind == MR_FromLoadSelf || m.mem_read.kind == MR_FromLoadServe) && fifo_full(&p->ports.data_out)) {printf("Data output is full"); return;} // cannot send to local data_out if full
     } 
     if (fifo_take_tag(&p->ports.in_mem_read, MSG_MEM_READ, &m)) {
         switch (m.mem_read.kind) {
@@ -654,11 +658,11 @@ void pmu_tick_compute(PMU* p) {
     ph_set_phase(p);
 }
 
-static inline void pump(Fifo* src, Fifo* dst) {
+static inline void pump(PMU* p, Fifo* src, Fifo* dst, const char* name) {
     Message m;
     while (!fifo_empty(src)) {
         if (fifo_full(dst)) {
-            printf("Pump stalled: dst full\n"); // this does get triggered, but in current test case it's not slowing things down
+            printf(PMU_PREFIX "Pump stalled: dst full. Full fifo name: %s\n", PMU_COORDS(p), name); // this does get triggered, but in current test case it's not slowing things down
             break;            // leave remaining for next commit
         }
         fifo_deq(src, &m);
@@ -694,14 +698,14 @@ void pmu_tick_commit(PMU* p, PMU* nb[DIRS]) {
     for (int d=0; d<DIRS; ++d){
         PMU* q = nb[d]; if (!q) continue;
         int od = opposite_dir(d); if (od<0 || od>=DIRS) continue;
-        pump(&p->ports.out_req_space[d], &q->ports.in_req_space[od]);
-        pump(&p->ports.out_req_data[d],  &q->ports.in_req_data[od]);
-        pump(&p->ports.out_rsp_space[d], &q->ports.in_rsp_space[od]);
-        pump(&p->ports.out_dealloc[d],   &q->ports.in_dealloc[od]);
-        pump(&p->ports.out_upd[d],       &q->ports.in_upd[od]);
-        pump(&p->ports.out_data[d],      &q->ports.in_data[od]);
+        pump(p, &p->ports.out_req_space[d], &q->ports.in_req_space[od], "space request");
+        pump(p, &p->ports.out_req_data[d],  &q->ports.in_req_data[od], "data request");
+        pump(p, &p->ports.out_rsp_space[d], &q->ports.in_rsp_space[od], "space response");
+        pump(p, &p->ports.out_dealloc[d],   &q->ports.in_dealloc[od], "deallocation");
+        pump(p, &p->ports.out_upd[d],       &q->ports.in_upd[od], "update");
+        pump(p, &p->ports.out_data[d],      &q->ports.in_data[od], "data");
     }
-    pump(&p->ports.out_mem_read, &p->ports.in_mem_read);
+    pump(p, &p->ports.out_mem_read, &p->ports.in_mem_read, "mem read");
     // Apply all persistent writes *once*
     pmu_apply_meta(p);
     pmu_apply_regs(p);

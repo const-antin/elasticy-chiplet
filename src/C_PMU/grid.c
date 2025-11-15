@@ -340,6 +340,11 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     resultptr[3] = (unsigned int)((l >> 32) & 0xFFFFFFFFu);
     printf("C: c_grid_pause_bits: Wrote all resultptr values\n");
     fflush(stdout);
+    
+    // Capture token_counter (5th word)
+    resultptr[4] = PMU_GET(p, token_counter);
+    printf("C: c_grid_pause_bits: Captured token_counter=%u\n", resultptr[4]);
+    fflush(stdout);
 
     // Force PMU to pause any ongoing or future loads immediately
     p->cur.load_in_progress = false;
@@ -350,7 +355,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
 
   // Action c_grid_resume_bits (int y, int x, Bit#(64) stored_bits, Bit#(64) loaded_bits)
   // BSV passes Bit#(64) as TWO 32-bit arguments (LSW first)
-  void c_grid_resume_bits(int y, int x, unsigned int stored_lo, unsigned int stored_hi, unsigned int loaded_lo, unsigned int loaded_hi) {
+  void c_grid_resume_bits(int y, int x, unsigned int stored_lo, unsigned int stored_hi, unsigned int loaded_lo, unsigned int loaded_hi, unsigned int token_counter_in) {
     printf("C: c_grid_resume_bits called for PMU(%d,%d)\n", x, y);
     printf("C: c_grid_resume_bits: stored=%08x%08x, loaded=%08x%08x\n", stored_hi, stored_lo, loaded_hi, loaded_lo);
     fflush(stdout);
@@ -396,4 +401,9 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
       p->cur.load_in_progress = false;
       p->cur.loading_for_neighbor = false;
     }
+    
+    // Restore token_counter
+    PMU_SET(p, token_counter, token_counter_in);
+    printf("C: c_grid_resume_bits: Restored token_counter=%u\n", token_counter_in);
+    fflush(stdout);
   }
