@@ -415,7 +415,7 @@ module mkBinaryMap#(
                     // $display("There is a compute output here");
                     output_fifos[i].enq(outmsg);
                 end
-                if (cond2_val || cond3_val) begin
+                if ((cond2_val || cond3_val) &&& input_fifos[i].notEmpty) begin
                     // $display("Dequeueing a compute input here (input_idx[%d])", i);
                     input_fifos[i].deq;
                 end 

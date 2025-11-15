@@ -101,7 +101,10 @@ module mkRoutingTranslator#(
             if (new_target matches tagged Tag_Entry .e &&& tid == e.id.sid) begin 
                 new_target = tagged Tag_Invalid;
                 $display("Invalidated target");
-            end 
+            end else if (new_target matches tagged Tag_Requested .r &&& tid == r.sid) begin
+                new_target = tagged Tag_Invalid;
+                $display("Invalidated pending request");
+            end
         end
 
         if (deq_pulse) begin 

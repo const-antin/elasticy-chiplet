@@ -502,7 +502,6 @@ module mkReconfigurableFabric (Empty);
         valueOf(NUM_COMPUTE_TYPES),
         valueOf(NUM_X_RESOURCES),
         valueOf(NUM_SCALAR_PCUS_X),
-        0,  // unit_y_offset (scalar units start at y=0)
         ComputeType_CU
     );
 
@@ -517,7 +516,6 @@ module mkReconfigurableFabric (Empty);
         valueOf(NUM_COMPUTE_TYPES),
         valueOf(NUM_X_RESOURCES),
         valueOf(NUM_MMUS_X),
-        0,  // unit_y_offset (mmu units start at y=0)
         ComputeType_MMU
     );
 
@@ -532,7 +530,6 @@ module mkReconfigurableFabric (Empty);
         valueOf(NUM_COMPUTE_TYPES),
         valueOf(NUM_X_RESOURCES),
         valueOf(NUM_PMUS_X),
-        0,  // unit_y_offset (pmu units start at y=0)
         ComputeType_PMU
     );
 
@@ -547,7 +544,6 @@ module mkReconfigurableFabric (Empty);
         valueOf(NUM_COMPUTE_TYPES),
         valueOf(NUM_X_RESOURCES),
         valueOf(NUM_IO_X),
-        0,  // unit_y_offset (io units start at y=0 in this fabric)
         ComputeType_IO
     );
 
@@ -562,7 +558,6 @@ module mkReconfigurableFabric (Empty);
         valueOf(NUM_COMPUTE_TYPES),
         valueOf(NUM_X_RESOURCES),
         valueOf(NUM_META_X),
-        0,  // unit_y_offset (meta units start at y=0)
         ComputeType_MU
     );
 
