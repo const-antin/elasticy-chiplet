@@ -171,12 +171,14 @@ module mkReconfigurableCOMPUTE_DIRECT(ReconfigurableCOMPUTE_DIRECT);
             fifof_to_send_commit[0].fifof.enq(tuple2(cfg_msg, True));
         end
 
+        Vector#(NUM_PORTS, Bool) blocked_units = replicate(False);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            let _ <- output_units[i].configure(new_id.sid, new_config.targets[i]);
+            let {ctr, not_blocked} <- output_units[i].configure(new_id.sid, new_config.targets[i]);
+            blocked_units[i] = !not_blocked;
         end
 
         reconfiguring.send();
-        return False;
+        return pack(blocked_units) > 0;
     endmethod 
     
     interface recvs = map(get_recv, frominterconnect_fifof);

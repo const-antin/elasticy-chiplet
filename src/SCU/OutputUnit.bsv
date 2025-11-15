@@ -16,6 +16,7 @@ module mkOutputUnit#(
 ) (OutputUnit_IFC);
     Reg#(MessageCtr) ctr <- mkReg(0);
     Reg#(StreamID) unit_id <- mkRegU;
+    Reg#(Maybe#(GlobalPortID)) target_id <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     PulseWire sent_block <- mkPulseWire;
 
@@ -53,11 +54,15 @@ module mkOutputUnit#(
     endinterface
 
     method ActionValue#(Tuple2#(MessageCtr, Bool)) configure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id) if (!isValid(block_token));
+        // Use the OLD target_id (before updating) for the block token
+        let old_target_id = target_id;
+        
         unit_id <= new_unit_id;
+        target_id <= new_target_id;
 
         reconfiguring.send();
-        if (!out.notFull &&& new_target_id matches tagged Valid .tid) begin
-            $display("Enqueuing block token");
+        if (!out.notFull &&& old_target_id matches tagged Valid .tid) begin
+            $display("Enqueuing block token to old target: ", fshow(tid));
             block_token <= tagged Valid tuple2(unit_id, tid);
         end else begin
             $display("Not enqueuing block token");

@@ -38,11 +38,11 @@ module mkPackedConfigsSmoke(Empty);
 // Group Configurations
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: fromInteger(1), tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(8), Nil)))), fromInteger(0)), out_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(8), Nil)))), fromInteger(0)), stride: vecFromListPad(Cons(fromInteger(8), Cons(fromInteger(8), Cons(fromInteger(16), Cons(fromInteger(1), Nil)))), fromInteger(0)), transposed: False, file_path_id: fromInteger(0)}),
-    mu1: tagged Invalid /* no meta node in group */,
+    mu1: tagged Invalid, //Valid tagged Tag_Printer PrinterConfig { input_idx: fromInteger(1) } /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_IO },
-    targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 }),
+    targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 0 }),
     ready: True
  };
 // ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
@@ -64,18 +64,18 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
 //     targets: vecFromListPad(Nil, tagged Invalid),
 //     ready: False
 //  };
-ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(1), token_output_idx: fromInteger(0), token_input_idx: fromInteger(0), data_output_idx: fromInteger(1) }),
-    mu1: tagged Invalid, // Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(3) }),
-    mu2: tagged Invalid, // Valid (tagged Tag_Flatten FlattenConfig { input_idx: fromInteger(1), output_idx: fromInteger(1), rank: fromInteger(3) }),
-    mu3: tagged Invalid /* no meta node in group */,
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:0, compute_type: ComputeType_PMU },
-    ready: False
- };
-config_3.targets = replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 });
-config_3.targets[0] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 };
-config_3.targets[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 1 };
+// ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUTE_Config {
+//     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(1), token_output_idx: fromInteger(0), token_input_idx: fromInteger(0), data_output_idx: fromInteger(1) }),
+//     mu1: tagged Invalid, // Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(3) }),
+//     mu2: tagged Invalid, // Valid (tagged Tag_Flatten FlattenConfig { input_idx: fromInteger(1), output_idx: fromInteger(1), rank: fromInteger(3) }),
+//     mu3: tagged Invalid /* no meta node in group */,
+//     cu1: tagged Invalid /* no compute node in group */,
+//     id: StreamID{ id:0, compute_type: ComputeType_PMU },
+//     ready: False
+//  };
+// config_3.targets = replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 });
+// config_3.targets[0] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 };
+// config_3.targets[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 1 };
 
 
 // ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUTE_Config {
@@ -139,7 +139,7 @@ config_3.targets[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_ty
   0: encoder.writeInstruction(tagged Tag_IO_3META config_0);
   // 1: encoder.writeInstruction(tagged Tag_IO_3META config_1);
   // 2: encoder.writeInstruction(tagged Tag_IO_3META config_2);
-  3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_3);
+  // 3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_3);
   // 4: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_4);
   // 5: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_5);
   // 6: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_6);
