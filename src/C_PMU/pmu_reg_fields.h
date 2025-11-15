@@ -16,6 +16,7 @@
     X(uint16_t, rr_reqdata)                  \
     X(uint16_t, rr_dealloc)                  \
     X(uint32_t, token_counter)               \
+    X(uint32_t, next_free_token)             \
     X(LoadState, next_load_addr)             \
     X(LoadState, next_load_for_neighbor)     \
     X(StorageAddr, prev)                     \

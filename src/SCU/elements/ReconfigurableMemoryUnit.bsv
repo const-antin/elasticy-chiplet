@@ -271,11 +271,13 @@ module mkMemoryUnit#(
                     Bit#(64) loaded_bits = packStorageAddrMaybe(buff_state.loaded_loc_paused);
                     c_grid_resume_bits(y, x, 
                                      truncate(stored_bits), truncate(stored_bits >> 32),
-                                     truncate(loaded_bits), truncate(loaded_bits >> 32));
+                                     truncate(loaded_bits), truncate(loaded_bits >> 32),
+                                     pack(buff_state.token_counter_paused));
                     stored_loc_paused <= buff_state.stored_loc_paused;
                     loaded_loc_paused <= buff_state.loaded_loc_paused;
                     $display("PMU[%0d,%0d] Restored state via set_state: stored=", x, y, 
-                             fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused));
+                             fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
+                             " token_counter=", buff_state.token_counter_paused);
                 end
             endcase
         end

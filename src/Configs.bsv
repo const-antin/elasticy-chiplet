@@ -303,6 +303,7 @@ typedef struct {
 typedef struct {
     Maybe#(StorageAddr) stored_loc_paused;
     Maybe#(StorageAddr) loaded_loc_paused;
+    UInt#(32) token_counter_paused;
 } BufferizeState deriving (Bits, FShow, Eq);
 
 module mkEmpty (Empty); 

@@ -17,7 +17,7 @@ endmodule
 
 (* synthesize *)
 module mkInterconnect_5x4_5(InterconnectIfc#(5, 4));
-    let ic <- mkInterconnect(5);
+    let ic <- mkInterconnect(1);
     return ic;
 endmodule
 
