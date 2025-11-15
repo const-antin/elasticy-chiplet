@@ -122,6 +122,7 @@ module mkAR_Linear#(
 
 
     // ---- helpers ----
+    // PyTorch order: dim 0 is outermost (slowest-changing)
     function UInt#(32) addrOf(UInt#(32) base, Vector#(8, UInt#(32)) strideV, Vector#(8, UInt#(32)) iV);
         UInt#(32) a = base;
         for (Integer d = 0; d < 8; d = d + 1) a = a + iV[d] * strideV[d];
@@ -130,11 +131,12 @@ module mkAR_Linear#(
 
     function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
         StopToken st = 0;
-        Bool carry = True;  // pretend we add +1 to dim 0 after this emit
-        for (Integer d = 0; d < 8; d = d + 1) begin
+        Bool carry = True;  // pretend we add +1 to innermost dim (7) after this emit
+        // PyTorch order: iterate from innermost (7) to outermost (0)
+        for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d]) begin
                 Bool end_d = (iV[d] + 1 == extV[d]);
-                if (carry && end_d) st = fromInteger(d + 1);
+                if (carry && end_d) st = fromInteger(8 - d);
                 carry = carry && end_d;
             end
         end
@@ -144,7 +146,8 @@ module mkAR_Linear#(
     function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
         Vector#(8, UInt#(32)) o = iV;
         Bool carry = True;
-        for (Integer d = 0; d < 8; d = d + 1) begin
+        // PyTorch order: bump innermost (7) first, carry to outermost (0)
+        for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d] && carry) begin
             if (o[d] + 1 < extV[d]) begin
                 o[d]  = o[d] + 1;
@@ -177,7 +180,7 @@ module mkAR_Linear#(
             Bool a = (osh != 0 || tsh != 0);
             act[d] = a;
             ext[d] = (osh != 0) ? osh : ((tsh != 0) ? tsh : 1);
-            if (a) ld = fromInteger(d + 1);
+            if (a) ld = fromInteger(8 - d);  // PyTorch order: higher index = inner dim
         end
 
         idxV     <= replicate(0);
@@ -187,7 +190,7 @@ module mkAR_Linear#(
         metaReady <= True;
     endrule
 
-    // ---- main walker: generic 8-D (dim 0 fastest) ----
+    // ---- main walker: generic 8-D (dim 7 fastest, PyTorch order) ----
     rule run (allocated && opened && metaReady && !doneReading && out.notFull && !reconfiguring);
         let base_addr = 0; // TODO: if we ever want base addr
         let addr = addrOf(base_addr, stride, idxV);
@@ -315,6 +318,7 @@ module mkAR_Dynamic#(
 
 
     // ---- helpers ----
+    // PyTorch order: dim 0 is outermost (slowest-changing)
     function UInt#(32) addrOf(UInt#(32) base, Vector#(8, UInt#(32)) strideV, Vector#(8, UInt#(32)) iV);
         UInt#(32) a = base;
         for (Integer d = 0; d < 8; d = d + 1) a = a + iV[d] * strideV[d];
@@ -323,11 +327,12 @@ module mkAR_Dynamic#(
 
     function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
         StopToken st = 0;
-        Bool carry = True;  // pretend we add +1 to dim 0 after this emit
-        for (Integer d = 0; d < 8; d = d + 1) begin
+        Bool carry = True;  // pretend we add +1 to innermost dim (7) after this emit
+        // PyTorch order: iterate from innermost (7) to outermost (0)
+        for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d]) begin
                 Bool end_d = (iV[d] + 1 == extV[d]);
-                if (carry && end_d) st = fromInteger(d + 1);
+                if (carry && end_d) st = fromInteger(8 - d);
                 carry = carry && end_d;
             end
         end
@@ -337,7 +342,8 @@ module mkAR_Dynamic#(
     function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
         Vector#(8, UInt#(32)) o = iV;
         Bool carry = True;
-        for (Integer d = 0; d < 8; d = d + 1) begin
+        // PyTorch order: bump innermost (7) first, carry to outermost (0)
+        for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d] && carry) begin
             if (o[d] + 1 < extV[d]) begin
                 o[d]  = o[d] + 1;
@@ -370,7 +376,7 @@ module mkAR_Dynamic#(
             Bool a = (osh != 0 || tsh != 0);
             act[d] = a;
             ext[d] = (osh != 0) ? osh : ((tsh != 0) ? tsh : 1);
-            if (a) ld = fromInteger(d + 1);
+            if (a) ld = fromInteger(8 - d);  // PyTorch order: higher index = inner dim
         end
 
         idxV     <= replicate(0);
