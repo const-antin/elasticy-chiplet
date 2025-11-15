@@ -152,12 +152,12 @@ interface InputUnitIfc;
 endinterface
 
 module mkInputUnit#(
-    UInt#(32) initial_credit,
+    Integer initial_credit,
     Integer x, Integer y
 ) (InputUnitIfc);
 
     FIFOF#(DataWithTarget) data_in <- mkFIFOF;
-    Reg#(CreditCount) credit_reg[2] <- mkCReg(2, truncate(initial_credit));
+    Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
 
     method ActionValue#(DataFlit) get_next() if (credit_reg[1] > 0);
         credit_reg[1] <= credit_reg[1] - 1;
@@ -180,21 +180,14 @@ interface OutputUnitIfc;
     interface Get#(ChannelMessage) get;
 endinterface
 
-module mkOutputUnit#(Integer x, Integer y) (OutputUnitIfc);
+module mkOutputUnit#(Integer x, Integer y, Integer num_credits) (OutputUnitIfc);
     FIFOF#(CreditFlit) credit_fifo <- mkPipelineFIFOF;
     Reg#(UInt#(64)) counter <- mkReg(0);
-    FIFOF#(ChannelMessage) data_out <- mkPipelineFIFOF();
+    FIFOF#(DataFlit) data_out <- mkSizedBypassFIFOF(num_credits);
 
     interface FIFOF put; 
         method Action enq(DataFlit data);
-            $display("Interconnect -> CU: Flit: ", fshow(data));
-            data_out.enq(data.data);
-            credit_fifo.enq(CreditFlit {
-                src_x: fromInteger(x),
-                src_y: fromInteger(y),
-                x: data.src_x,
-                y: data.src_y
-            });
+            data_out.enq(data);
         endmethod
 
         method Bool notFull();
@@ -219,7 +212,19 @@ module mkOutputUnit#(Integer x, Integer y) (OutputUnitIfc);
         return x;
     endmethod
 
-    interface Get get = toGet(data_out);
+    interface Get get; 
+        method ActionValue#(ChannelMessage) get() if (data_out.notEmpty);
+            let data <- toGet(data_out).get;
+            $display("Interconnect -> CU: Flit: ", fshow(data));
+            credit_fifo.enq(CreditFlit {
+                src_x: fromInteger(x),
+                src_y: fromInteger(y),
+                x: data.src_x,
+                y: data.src_y
+            });
+            return data.data;
+        endmethod
+    endinterface
     
 endmodule
 
@@ -245,7 +250,7 @@ interface InterconnectIfc#(numeric type width, numeric type height);
 endinterface
 
 module mkInterconnect#(
-    UInt#(32) initial_credit
+    Integer initial_credit
 ) (InterconnectIfc#(width, height));
     Vector#(height, Vector#(width, InputUnitIfc)) input_units = newVector;
     Vector#(height, Vector#(width, OutputUnitIfc)) output_units = newVector;
@@ -258,7 +263,7 @@ module mkInterconnect#(
             data_routers[y][x] <- mkChannelMessageRouter(fromInteger(x), fromInteger(y));
             credit_routers[y][x] <- mkCreditRouter(fromInteger(x), fromInteger(y));
             input_units[y][x] <- mkInputUnit(initial_credit, x, y);
-            output_units[y][x] <- mkOutputUnit(x, y);
+            output_units[y][x] <- mkOutputUnit(x, y, initial_credit);
             mkConnection(input_units[y][x].get_next(), data_routers[y][x].put_ext());
             mkConnection(credit_routers[y][x].into_ext(), input_units[y][x].put_credit());
 
