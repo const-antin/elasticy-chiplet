@@ -205,11 +205,11 @@ handle_neighbor_store:
             printf(PMU_PREFIX "STORING DATA at loc %d,%d cycle %d\n", PMU_COORDS(p), loc.set, loc.frame, p->cycle);
             p->mems.mem[loc.set][loc.frame] = n.dw.data; // (optionally, stage write)
             // Link update (local) - not necessary because we don't store next pointers within a set
-            // if (loc.frame>0) {
-            //     StorageAddr prev=(StorageAddr){loc.set,(uint16_t)(loc.frame-1),loc.coords};
-            //     pmu_stage_link(p, prev, loc);
-            //     printf("Staging link neighbors between (%d, %d), %d, %d -> (%d, %d), %d, %d at cycle %d\n", PMU_COORDS(p), m.upd.prev.coords.x, m.upd.prev.coords.y, m.upd.prev.set, m.upd.prev.frame, m.upd.next.coords.x, m.upd.next.coords.y, m.upd.next.set, m.upd.next.frame, p->cycle);
-            // } 
+            if (loc.frame>0) {
+                StorageAddr prev=(StorageAddr){loc.set,(uint16_t)(loc.frame-1),loc.coords};
+                pmu_stage_link(p, prev, loc);
+                printf("Staging link neighbors between (%d, %d), %d, %d -> (%d, %d), %d, %d at cycle %d\n", PMU_COORDS(p), m.upd.prev.coords.x, m.upd.prev.coords.y, m.upd.prev.set, m.upd.prev.frame, m.upd.next.coords.x, m.upd.next.coords.y, m.upd.next.set, m.upd.next.frame, p->cycle);
+            } 
             PMU_SET(p, rr_store, (d+1)%DIRS);
             return;
         }
@@ -320,7 +320,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                 printf(PMU_PREFIX "OFF CHIP Starting new load at cycle %d\n", PMU_COORDS(p), p->cycle);
                 offchip_pipeline_read(p, &p->offchip_read_result, deallocate);
                 PMU_SET(p, off_chip_in_progress, true);
-            } else if (PMU_GET(p, off_chip_ready)) {
+            } else if (PMU_GET(p, off_chip_ready) && !fifo_full(&p->ports.data_out)) {
                 // If off-chip is ready, we can process the read result
                 printf(PMU_PREFIX "Processing off-chip read result at cycle %d\n", PMU_COORDS(p), p->cycle);
                 if (PMU_GET(p, off_chip_load_num_read) < PMU_GET(p, off_chip_load_num_total)) {
@@ -446,11 +446,11 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                         if (PMU_GET(p, off_chip_load_num_read) == PMU_GET(p, off_chip_load_num_total) - 1) {
                             PMU_SET(p, off_chip_ready, false);
                         }
-                        fifo_enq(&p->ports.data_out, msg_data(p->coords, p->offchip_read_result.out[0].t, p->offchip_read_result.out[0].st));
-                        if (p->offchip_read_result.next_valid[0]) {
+                        fifo_enq(&p->ports.data_out, msg_data(p->coords, p->offchip_read_result.out[PMU_GET(p, off_chip_load_num_read)].t, p->offchip_read_result.out[0].st));
+                        if (p->offchip_read_result.next_valid[PMU_GET(p, off_chip_load_num_read)]) {
                             printf(PMU_PREFIX "OFF CHIP Initializing next load at cycle %d\n", PMU_COORDS(p), p->cycle);
                             PMU_SET(p, load_in_progress, true);
-                            PMU_SET(p, next_load_addr, ((LoadState) { .addr = p->offchip_read_result.next_ptr[0], .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .requestor = p->coords }));
+                            PMU_SET(p, next_load_addr, ((LoadState) { .addr = p->offchip_read_result.next_ptr[PMU_GET(p, off_chip_load_num_read)], .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .requestor = p->coords }));
                         } else {
                             printf(PMU_PREFIX "OFF CHIP First load complete at cycle %d\n", PMU_COORDS(p), p->cycle);
                             PMU_SET(p, load_in_progress, false);
@@ -679,6 +679,7 @@ static inline void pmu_apply_meta(PMU* p){
         StorageAddr prev=p->upd.buf[i].prev, next=p->upd.buf[i].next;
         if (prev.set == -1) {
             offchip_upd_next(p, prev, next);
+            printf(PMU_PREFIX "Called offchip_upd_next for staged link at cycle %d: prev=(%d, %d), %d, %d -> next=(%d, %d), %d, %d\n", PMU_COORDS(p), p->cycle, p->upd.buf[i].prev.coords.x, p->upd.buf[i].prev.coords.y, p->upd.buf[i].prev.set, p->upd.buf[i].prev.frame, p->upd.buf[i].next.coords.x, p->upd.buf[i].next.coords.y, p->upd.buf[i].next.set, p->upd.buf[i].next.frame);
         } else {
             if (prev.set != next.set) {
                 printf(PMU_PREFIX "Applying staged link at cycle %d: prev=(%d, %d), %d, %d -> next=(%d, %d), %d, %d\n", PMU_COORDS(p), p->cycle, p->upd.buf[i].prev.coords.x, p->upd.buf[i].prev.coords.y, p->upd.buf[i].prev.set, p->upd.buf[i].prev.frame, p->upd.buf[i].next.coords.x, p->upd.buf[i].next.coords.y, p->upd.buf[i].next.set, p->upd.buf[i].next.frame);
