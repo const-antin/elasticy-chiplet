@@ -574,38 +574,33 @@ module mkPartition#(
         activityWire <= can_partition || (pack(staging) != 0);
     endrule
 
+    function is_output_idx(idx1, idx2) = isValid(idx2) &&& idx1 == idx2.Valid;
+
     rule passthrough if (allocated && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
-            Bool cond1_val = False;
-            // Bool cond2_val = False;
-            // Bool cond3_val = False;
-            if (compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
+            Bool cond1_val = isValid(compute_outputs[i]);
             Bool cond2_val = (truncate(i) == input_idx) && used_pw[0];
             Bool cond3_val = (truncate(i) == sel_idx)   && used_pw[1];
             let combined_cond = cond1_val || cond2_val || cond3_val;
             if (combined_cond) begin 
-                if (compute_outputs[i] matches tagged Valid .msg &&& output_fifos[i].notFull) begin
-                    output_fifos[i].enq(msg);
+                if (cond1_val &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(compute_outputs[i].Valid);
                 end
-                if (cond2_val &&& input_and_sel_fifo[input_idx].notEmpty) begin
-                    input_and_sel_fifo[input_idx].deq;
-                end 
-                if (cond3_val &&& input_and_sel_fifo[sel_idx].notEmpty && sel_idx != input_idx) begin
-                    input_and_sel_fifo[sel_idx].deq;
-                end 
-                if (i != extend(input_idx) &&& i != extend(sel_idx) &&& compute_outputs[i] matches tagged Valid .msg &&& input_and_sel_fifo[i].notEmpty) begin
+                if ((cond2_val || cond3_val) &&& input_and_sel_fifo[i].notEmpty) begin
                     input_and_sel_fifo[i].deq;
                 end
             end else 
-            if (i != extend(input_idx) &&& i != extend(sel_idx) &&& input_and_sel_fifo[i].notEmpty &&& output_fifos[i].notFull) begin 
+            if (input_and_sel_fifo[i].notEmpty &&& output_fifos[i].notFull) begin 
                 if (input_and_sel_fifo[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& input_and_sel_fifo[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
-                    let outmsg = ChannelMessage {
-                        body: tagged Tag_Inner next_tuple,
-                        id: input_and_sel_fifo[i].first.id
-                    };
-                    output_fifos[i].enq(outmsg);
-                    input_and_sel_fifo[i].deq;
+                    if (i != extend(input_idx) &&& i != extend(sel_idx)) begin 
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let outmsg = ChannelMessage {
+                            body: tagged Tag_Inner next_tuple,
+                            id: input_and_sel_fifo[i].first.id
+                        };
+                        output_fifos[i].enq(outmsg);
+                        input_and_sel_fifo[i].deq;
+                    end 
                 end else begin
                     output_fifos[i].enq(input_and_sel_fifo[i].first); // passthrough input to output
                     input_and_sel_fifo[i].deq;
@@ -915,16 +910,14 @@ module mkReassemble#(
 
     rule passthrough if (allocated && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-            Bool cond1_val = False;
-            Bool cond2_val = False;
-            if (i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
-            if (i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)) &&& input_used[i]) cond2_val = True;
+            Bool cond1_val = isValid(compute_outputs[i]);
+            Bool cond2_val = input_used[i];
             let combined_cond = cond1_val || cond2_val;
             if (combined_cond) begin 
-                if (cond1_val &&& i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg &&& output_fifos[i].notFull) begin
-                    output_fifos[i].enq(msg);
+                if (cond1_val &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(compute_outputs[i].Valid);
                 end
-                if (cond2_val &&& i < fromInteger(valueOf(REASSEMBLE_MAX_NUM_INPUTS)) &&& input_fifos[i].notEmpty) begin
+                if (cond2_val &&& input_fifos[i].notEmpty) begin
                     input_fifos[i].deq;
                 end
             end else 
@@ -1699,7 +1692,9 @@ module mkReconfigurableMetaUnit#(
     let retile <- mkAccumRetile(inputs, outputs, selected_mu, my_id, id);
     let broadcast <- mkBroadcast(inputs, outputs, selected_mu, my_id, id);
     let flatten <- mkFlatten(inputs, outputs, selected_mu, my_id, id);
+    let partition <- mkPartition(inputs, outputs, selected_mu, my_id, id);
     let promote <- mkPromote(inputs, outputs, selected_mu, my_id, id);
+    let reassemble <- mkReassemble(inputs, outputs, selected_mu, my_id, id);
     let repeat_static <- mkRepeatStatic(inputs, outputs, selected_mu, my_id, id);
     let tiledretilestreamify <- mkTiledRetileStreamify(inputs, outputs, selected_mu, my_id, id);
     let printer <- mkPrinter(inputs, outputs, selected_mu, my_id, id);
@@ -1727,20 +1722,22 @@ module mkReconfigurableMetaUnit#(
     
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();  // Prevent pass_none and other rules from firing
-        Vector#(8, Maybe#(ReconfigurableMetaUnitState)) c_old;
+        Vector#(10, Maybe#(ReconfigurableMetaUnitState)) c_old;
         c_old[0] <- retile.set_new_config(new_config);
         c_old[1] <- broadcast.set_new_config(new_config);
         c_old[2] <- flatten.set_new_config(new_config);
-        c_old[3] <- promote.set_new_config(new_config);
-        c_old[4] <- repeat_static.set_new_config(new_config);
-        c_old[5] <- tiledretilestreamify.set_new_config(new_config);
-        c_old[6] <- printer.set_new_config(new_config);
-        c_old[7] <- counter.set_new_config(new_config);
+        c_old[3] <- partition.allocate(tuple2(new_config, tagged Invalid));
+        c_old[4] <- promote.set_new_config(new_config);
+        c_old[5] <- reassemble.allocate(tuple2(new_config, tagged Invalid));
+        c_old[6] <- repeat_static.set_new_config(new_config);
+        c_old[7] <- tiledretilestreamify.set_new_config(new_config);
+        c_old[8] <- printer.set_new_config(new_config);
+        c_old[9] <- counter.set_new_config(new_config);
 
         selected_mu <= get_selected_mu(new_config);
 
         Maybe#(ReconfigurableMetaUnitState) c_to_store = tagged Invalid;
-        for (UInt#(32) i = 0; i < 8; i = i + 1) begin 
+        for (UInt#(32) i = 0; i < 10; i = i + 1) begin 
             if (c_old[i] matches tagged Valid .c) begin 
                 c_to_store = c_old[i];
             end 
@@ -1764,7 +1761,7 @@ module mkReconfigurableMetaUnit#(
     endmethod 
     
     method Bool active();
-        return retile.active() || broadcast.active() || flatten.active() || promote.active() || repeat_static.active() || tiledretilestreamify.active() || printer.active() || counter.active();
+        return retile.active() || broadcast.active() || flatten.active() || partition.active() || promote.active() || reassemble.active() || repeat_static.active() || tiledretilestreamify.active() || printer.active() || counter.active();
     endmethod
 endmodule 
 
