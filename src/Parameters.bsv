@@ -6,7 +6,7 @@ typedef Int#(16) Scalar;
 typedef 4 TILE_SIZE;
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
-typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Selector;
+typedef Bit#(128) Selector;
 
 typedef 128 NUM_PCU_INSTRUCTIONS;
 typedef 128 NUM_PMU_INSTRUCTIONS;
