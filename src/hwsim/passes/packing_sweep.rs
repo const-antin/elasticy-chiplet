@@ -381,7 +381,7 @@ fn node_to_nodetype(node: &Box<dyn Node>) -> NodeType {
 }
 
 // Check if a node is exclusive (Partition, Broadcast, or Reassemble)
-// These nodes must be packed into their own groups and cannot share with other nodes
+// These nodes can only be the LAST node in a group - nothing can follow them
 fn is_exclusive_node(node: &Box<dyn Node>) -> bool {
     use crate::hwsim::graph::nodes;
     node.as_any().downcast_ref::<nodes::Partition>().is_some()
@@ -565,15 +565,22 @@ pub fn pack_graph_with_templates(
                 
                 let mut current_pack: Vec<(usize, usize)> = vec![(start_idx, 0)];
                 
-                // Check if the starting node is exclusive
-                let pack_is_exclusive = is_exclusive_node(&graph[start_idx]);
-                
                 let mut added = true;
                 while added {
                     added = false;
                     
-                    // If this pack contains an exclusive node, don't add any more nodes
-                    if pack_is_exclusive {
+                    // Check if pack already contains an exclusive node
+                    let has_exclusive = current_pack.iter().any(|(idx, _)| {
+                        is_exclusive_node(&graph[*idx])
+                    });
+                    
+                    // Check if pack contains an exclusive node that's not in the last position
+                    let has_exclusive_not_at_end = current_pack.iter().any(|(idx, pos)| {
+                        is_exclusive_node(&graph[*idx]) && *pos < template.types.len() - 1
+                    });
+                    
+                    // If we have an exclusive node not at the end, or already have one, we can't add more nodes
+                    if has_exclusive_not_at_end || has_exclusive {
                         break;
                     }
                     
@@ -597,8 +604,13 @@ pub fn pack_graph_with_templates(
                                 continue;
                             }
                             
-                            // Don't add exclusive nodes to multi-node packs
-                            if is_exclusive_node(node) {
+                            // Skip exclusive nodes if pack already has an exclusive node
+                            if is_exclusive_node(node) && has_exclusive {
+                                continue;
+                            }
+                            
+                            // Exclusive nodes can only go in the last position of the template
+                            if is_exclusive_node(node) && template_pos != template.types.len() - 1 {
                                 continue;
                             }
                             
@@ -619,6 +631,12 @@ pub fn pack_graph_with_templates(
                         }
                         
                         for candidate_idx in next_candidates {
+                            // Don't add the same node twice to the pack (check by node ID, not array index)
+                            let candidate_id = graph[candidate_idx].get_id();
+                            if current_pack.iter().any(|(idx, _)| graph[*idx].get_id() == candidate_id) {
+                                continue;
+                            }
+                            
                             let mut test_pack = current_pack.clone();
                             test_pack.push((candidate_idx, template_pos));
                             
@@ -642,8 +660,9 @@ pub fn pack_graph_with_templates(
                         packed.insert(idx);
                     }
                     
-                    // Mark this group as exclusive if it contains an exclusive node
-                    if pack_is_exclusive {
+                    // Mark this group if it contains an exclusive node
+                    let has_exclusive = node_indices.iter().any(|idx| is_exclusive_node(&graph[*idx]));
+                    if has_exclusive {
                         exclusive_groups.insert(groups.len());
                     }
                     
@@ -752,6 +771,17 @@ pub fn pack_graph_with_templates(
     // groups_for_return)
     let node_type_counts = node_type_slots_available.clone();   // "Total slots"
     let packed_node_type_counts = node_type_slots_used.clone(); // "Used slots"
+
+    // VALIDATION: Check that no group has multiple exclusive nodes
+    for (group_idx, (template_name, node_indices, _)) in groups_for_return.iter().enumerate() {
+        let exclusive_count = node_indices.iter()
+            .filter(|&&idx| is_exclusive_node(&graph[idx]))
+            .count();
+        if exclusive_count > 1 {
+            eprintln!("⚠️  WARNING: Group {} ({}) has {} exclusive nodes: {:?}", 
+                group_idx, template_name, exclusive_count, node_indices);
+        }
+    }
 
     (
     PackingMetrics {

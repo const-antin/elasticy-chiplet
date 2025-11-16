@@ -791,6 +791,7 @@ impl ConvertPackedToDynamicBluespecPass {
                         if i_meta < q_meta.len() {
                             let idx = q_meta[i_meta]; i_meta += 1;
                             let id  = nodes[idx].get_id();
+                            
                             let cfg = if let Some(meta) = meta_by.get(&id) {
                                 emit_meta_union(meta)
                             } else {
