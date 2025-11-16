@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
 use crate::hwsim::{graph::nodes::Node, passes::nodetype::{NodeType, NodeTypeVisitor}};
 
+const MAX_PORTS: u32 = 4;
+
 // ============================================================================
 // TEMPLATE GENERATION
 // ============================================================================

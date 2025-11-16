@@ -15,6 +15,7 @@ pub mod packed_codegen;
 pub mod packing;
 pub mod packing_sweep;
 pub mod partition_to_tree;
+pub mod port_assignment;
 pub mod push_concat;
 pub mod push_transpose;
 pub mod reassemble_to_tree;
