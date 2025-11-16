@@ -380,6 +380,15 @@ fn node_to_nodetype(node: &Box<dyn Node>) -> NodeType {
     return node.accept(&mut visitor).downcast_ref::<NodeType>().unwrap().clone();
 }
 
+// Check if a node is exclusive (Partition, Broadcast, or Reassemble)
+// These nodes must be packed into their own groups and cannot share with other nodes
+fn is_exclusive_node(node: &Box<dyn Node>) -> bool {
+    use crate::hwsim::graph::nodes;
+    node.as_any().downcast_ref::<nodes::Partition>().is_some()
+        || node.as_any().downcast_ref::<nodes::Broadcast>().is_some()
+        || node.as_any().downcast_ref::<nodes::Reassemble>().is_some()
+}
+
 pub fn can_pack_with_positions(
     graph: &Vec<Box<dyn Node>>,
     pack: &Vec<(usize, usize)>,
@@ -478,6 +487,7 @@ pub fn pack_graph_with_templates(
     let mut packed = HashSet::new();
     let mut groups = Vec::new();
     let mut groups_for_return = Vec::new();
+    let mut exclusive_groups: HashSet<usize> = HashSet::new(); // Track groups containing exclusive nodes
     
     // Build dependency maps
     let mut channel_producers: HashMap<ChannelID, usize> = HashMap::new();
@@ -502,8 +512,9 @@ pub fn pack_graph_with_templates(
         }
     }
     
-    // Find initial candidates
+    // Find initial candidates, prioritizing exclusive nodes
     let mut candidates = Vec::new();
+    let mut exclusive_candidates = Vec::new();
     for (i, node) in graph.iter().enumerate() {
         let is_source = node.get_inputs().iter().all(|input| {
             !channel_producers.contains_key(input)
@@ -511,11 +522,19 @@ pub fn pack_graph_with_templates(
         
         let node_type = node_to_nodetype(node);
         let is_special = special_types.contains(&node_type);
+        let is_exclusive = is_exclusive_node(node);
         
         if is_source || is_special {
-            candidates.push(i);
+            if is_exclusive {
+                exclusive_candidates.push(i);
+            } else {
+                candidates.push(i);
+            }
         }
     }
+    
+    // Process exclusive nodes first
+    candidates = exclusive_candidates.into_iter().chain(candidates).collect();
     
     // Main packing loop
     let mut made_progress = true;
@@ -546,9 +565,17 @@ pub fn pack_graph_with_templates(
                 
                 let mut current_pack: Vec<(usize, usize)> = vec![(start_idx, 0)];
                 
+                // Check if the starting node is exclusive
+                let pack_is_exclusive = is_exclusive_node(&graph[start_idx]);
+                
                 let mut added = true;
                 while added {
                     added = false;
+                    
+                    // If this pack contains an exclusive node, don't add any more nodes
+                    if pack_is_exclusive {
+                        break;
+                    }
                     
                     let filled_positions: HashSet<usize> = current_pack.iter()
                         .map(|(_, pos)| *pos)
@@ -567,6 +594,11 @@ pub fn pack_graph_with_templates(
                         
                         for (i, node) in graph.iter().enumerate() {
                             if packed.contains(&i) || current_pack.iter().any(|(idx, _)| *idx == i) {
+                                continue;
+                            }
+                            
+                            // Don't add exclusive nodes to multi-node packs
+                            if is_exclusive_node(node) {
                                 continue;
                             }
                             
@@ -609,6 +641,12 @@ pub fn pack_graph_with_templates(
                     for &idx in &node_indices {
                         packed.insert(idx);
                     }
+                    
+                    // Mark this group as exclusive if it contains an exclusive node
+                    if pack_is_exclusive {
+                        exclusive_groups.insert(groups.len());
+                    }
+                    
                     groups.push((node_indices.clone(), template.name.clone(), template.types.len(), current_pack.len()));
                     groups_for_return.push((template.name.clone(), node_indices, template.types.clone()));
                     made_progress = true;
@@ -629,7 +667,12 @@ pub fn pack_graph_with_templates(
             });
             
             if deps_ok {
-                candidates.push(i);
+                // Exclusive nodes go to the front of the candidate list
+                if is_exclusive_node(node) {
+                    candidates.insert(0, i);
+                } else {
+                    candidates.push(i);
+                }
             }
         }
     }

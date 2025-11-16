@@ -731,6 +731,17 @@ impl ConvertPackedToDynamicBluespecPass {
             }.to_string()
         }).collect();
 
+        // Build mapping from global group index to per-type stream ID
+        // Each compute type has its own counter starting from 0
+        let mut type_counters: HashMap<String, u32> = HashMap::new();
+        let mut global_to_typed_sid: HashMap<usize, u32> = HashMap::new();
+        
+        for (sid, ctok) in group_ctoks.iter().enumerate() {
+            let counter = type_counters.entry(ctok.clone()).or_insert(0);
+            global_to_typed_sid.insert(sid, *counter);
+            *counter += 1;
+        }
+
         // Header — import Any + all template packages from ./templates path (add -p +:<name>/templates to bsc)
         let mut pkg = String::new();
         pkg.push_str("package PackedConfigs;\n");
@@ -910,9 +921,10 @@ impl ConvertPackedToDynamicBluespecPass {
                             if let Some(&k) = ch_k.get(&ch) {
                                 let k = k as usize;
                                 if targets_slots[k] == "tagged Invalid" {
+                                    let typed_sid = global_to_typed_sid[&dg];
                                     targets_slots[k] = format!(
                                         "tagged Valid GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}",
-                                        dg, group_ctoks[dg], dp
+                                        typed_sid, group_ctoks[dg], dp
                                     );
                                 }
                             }
@@ -923,7 +935,8 @@ impl ConvertPackedToDynamicBluespecPass {
             // Build list in port order (0..MAX_PORTS-1); vecFromListPad will see full length so pad is unused
             let targets_list = bsv_list(&targets_slots);
 
-            fields.push(format!("    id: StreamID{{ id:{}, compute_type: {} }},", sid, group_ctoks[sid]));
+            let typed_sid = global_to_typed_sid[&sid];
+            fields.push(format!("    id: StreamID{{ id:{}, compute_type: {} }},", typed_sid, group_ctoks[sid]));
             fields.push(format!("    targets: vecFromListPad({}, tagged Invalid),", targets_list));
             fields.push(format!("    ready: {}", bsv_bool(ready_signal)));
 
