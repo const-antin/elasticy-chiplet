@@ -300,38 +300,49 @@ module mkAR_Dynamic#(
     Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
 
-    // config parameters
-    Reg#(PortID) output_idx <- mkReg(0);
-    Reg#(PortID) pulse_in_idx <- mkReg(0);
-    Reg#(Vector#(8, UInt#(32))) tensor_shape <- mkReg(replicate(0));
-    Reg#(Vector#(8, UInt#(32))) out_shape <- mkReg(replicate(0));
-    Reg#(Vector#(8, UInt#(32))) stride <- mkReg(replicate(0));
-    Reg#(Bool) transposed <- mkReg(False);
-    Reg#(Int#(32)) file_path_id <- mkReg(0);
+    // ---------- Config regs ----------
+    Reg#(PortID)                    output_idx    <- mkReg(0);
+    Reg#(PortID)                    pulse_in_idx  <- mkReg(0);
+    Reg#(Vector#(8, UInt#(32)))     tensor_shape  <- mkReg(replicate(0));
+    Reg#(Vector#(8, UInt#(32)))     out_shape     <- mkReg(replicate(0));
+    Reg#(Vector#(8, UInt#(32)))     stride        <- mkReg(replicate(0));
+    Reg#(Bool)                      transposed    <- mkReg(False);
+    Reg#(Int#(32))                  file_path_id  <- mkReg(0);
 
-    Reg#(Bool) opened      <- mkReg(False);
-    Reg#(Bool) metaReady   <- mkReg(False);
-    Reg#(Bool) doneReading <- mkReg(False);
+    // ---------- Walker state ----------
+    Reg#(Bool)                      opened        <- mkReg(False);
+    Reg#(Bool)                      metaReady     <- mkReg(False);
+    Reg#(Bool)                      doneReading   <- mkReg(False);
 
-    Reg#(Vector#(8, UInt#(32))) extent <- mkReg(replicate(1));  // per-dim iteration count
-    Reg#(Vector#(8, Bool))      activeReg <- mkReg(replicate(False));
-    Reg#(Vector#(8, UInt#(32))) idxV   <- mkReg(replicate(0));  // current indices
-    Reg#(UInt#(4))              lastDim <- mkReg(0);            // 1..8 = highest active dim+1
+    Reg#(Vector#(8, UInt#(32)))     extent        <- mkReg(replicate(1));
+    Reg#(Vector#(8, Bool))          activeReg     <- mkReg(replicate(False));
+    Reg#(Vector#(8, UInt#(32)))     idxV          <- mkReg(replicate(0));
+    Reg#(UInt#(4))                  lastDim       <- mkReg(0);
 
+    // NEW: explicit tile counting
+    Reg#(UInt#(32))                 totalTiles    <- mkReg(0);
+    Reg#(UInt#(32))                 emitted       <- mkReg(0);
 
-    // ---- helpers ----
-    // PyTorch order: dim 0 is outermost (slowest-changing)
-    function UInt#(32) addrOf(UInt#(32) base, Vector#(8, UInt#(32)) strideV, Vector#(8, UInt#(32)) iV);
+    // ---------- Helpers ----------
+    // PyTorch order: dim 0 outermost, dim 7 innermost
+    function UInt#(32) addrOf(UInt#(32) base,
+                              Vector#(8, UInt#(32)) strideV,
+                              Vector#(8, UInt#(32)) iV);
         UInt#(32) a = base;
-        for (Integer d = 0; d < 8; d = d + 1) a = a + iV[d] * strideV[d];
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            a = a + iV[d] * strideV[d];
+        end
         return a;
     endfunction
 
-    function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+    // StopToken = how many innermost active dims roll over when we increment dim 7
+    function StopToken stopOf(Vector#(8, UInt#(32)) iV,
+                              Vector#(8, UInt#(32)) extV,
+                              Vector#(8, Bool)      actV);
         StopToken st = 0;
-        Bool carry = True;  // pretend we add +1 to innermost dim (7) after this emit
-        UInt#(4) activeDimsSeen = 0;  // count active dims from innermost
-        // PyTorch order: iterate from innermost (7) to outermost (0)
+        Bool      carry = True;
+        UInt#(4)  activeDimsSeen = 0;
+
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d]) begin
                 activeDimsSeen = activeDimsSeen + 1;
@@ -343,36 +354,37 @@ module mkAR_Dynamic#(
         return st;
     endfunction
 
-    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+    // N-D counter in PyTorch order: dim 7 fastest
+    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV,
+                                        Vector#(8, UInt#(32)) extV,
+                                        Vector#(8, Bool)      actV);
         Vector#(8, UInt#(32)) o = iV;
         Bool carry = True;
-        // PyTorch order: bump innermost (7) first, carry to outermost (0)
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d] && carry) begin
-            if (o[d] + 1 < extV[d]) begin
-                o[d]  = o[d] + 1;
-                carry = False;
-            end
-            else begin
-                o[d]  = 0; // roll and keep carry
-            end
+                if (o[d] + 1 < extV[d]) begin
+                    o[d]  = o[d] + 1;
+                    carry = False;
+                end
+                else begin
+                    o[d]  = 0;
+                end
             end
         end
         return o;
     endfunction
 
-    // ---- open once (you already had something like this) ----4
-    rule init (!opened && allocated);
-        // io.open("");                 // your source open
+    // ---------- Open / meta ----------
+    rule init (!opened && allocated && !reconfiguring);
+        opened      <= True;
         doneReading <= False;
-        opened <= True;
     endrule
 
-    // ---- derive extent/active/lastDim from tensor_shape/out_shape ----
-    rule derive_meta (opened && !metaReady);
-        Vector#(8, UInt#(32)) ext = extent;
-        Vector#(8, Bool)      act = activeReg;
+    rule derive_meta (opened && !metaReady && !reconfiguring);
+        Vector#(8, UInt#(32)) ext = replicate(1);
+        Vector#(8, Bool)      act = replicate(False);
         UInt#(4)              ld  = 0;
+        UInt#(32)             tot = 1;
 
         for (Integer d = 0; d < 8; d = d + 1) begin
             let osh = out_shape[d];
@@ -380,95 +392,100 @@ module mkAR_Dynamic#(
             Bool a = (osh != 0 || tsh != 0);
             act[d] = a;
             ext[d] = (osh != 0) ? osh : ((tsh != 0) ? tsh : 1);
-            if (a) ld = ld + 1;  // Count total active dimensions
+            if (a) begin
+                ld  = ld + 1;
+                tot = tot * ext[d];
+            end
         end
 
-        idxV     <= replicate(0);
-        extent   <= ext;
-        activeReg <= act;
-        lastDim  <= ld;  // Total number of active dims = stop token when all complete
-        metaReady <= True;
+        idxV       <= replicate(0);
+        extent     <= ext;
+        activeReg  <= act;
+        lastDim    <= ld;
+        totalTiles <= tot;
+        emitted    <= 0;
+        metaReady  <= True;
+
+        $display("AR_Dyn derive_meta: ext=%v act=%v totalTiles=%0d lastDim=%0d",
+                 ext, act, tot, ld);
     endrule
 
-    Wire#(Vector#(NUM_INPUTS, Bool)) input_used <- mkDWire(replicate(False));
+    Wire#(Vector#(NUM_INPUTS, Bool)) input_used      <- mkDWire(replicate(False));
     Wire#(Vector#(NUM_OUTPUTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
+    // ---------- Main compute ----------
     rule compute (allocated && opened && metaReady && !doneReading && !reconfiguring);
         Vector#(NUM_INPUTS, Bool) dequeues = replicate(False);
         Vector#(NUM_OUTPUTS, Maybe#(ChannelMessage)) staging = replicate(tagged Invalid);
         Bool any_activity = False;
 
-        // Handle pulse input
+        // Pulse-driven emit on pulse_in_idx -> output_idx
         if (ins[pulse_in_idx].notEmpty &&& outs[output_idx].notFull) begin
             let pulse_msg = ins[pulse_in_idx].first;
-            if (pulse_msg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& pulse_msg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                // Pulse received, generate output
+            if (pulse_msg.body matches tagged Tag_Inner .inner_tuple
+                &&& isValid(my_id)
+                &&& pulse_msg.id.sid == my_id.Valid.sid
+                &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+
                 let base_addr = 0;
                 let addr = addrOf(base_addr, stride, idxV);
-                let mt = tagged Valid mkHelloIOTile();
+                let mt = tagged Valid mkHelloIOTile(); // stubbed tile
                 if (mt matches tagged Valid .tile) begin
                     let st = stopOf(idxV, extent, activeReg);
-                    $display("  AR_Dynamic: idxV=[%0d,%0d,%0d] ext=[%0d,%0d,%0d] ST=%0d", idxV[0], idxV[1], idxV[2], extent[0], extent[1], extent[2], st);
-                    let t = transposed ? transpose_tile(tile) : tile;
+                    let t  = transposed ? transpose_tile(tile) : tile;
 
-                    GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_IO}, pid: 0};
+                    GlobalPortID gen_id = isValid(my_id)
+                        ? my_id.Valid
+                        : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_IO}, pid: 0};
+
                     staging[output_idx] = tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple3(tagged Tag_Tile t, st, unpack(zeroExtend(stage_position)) + 1),
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile t,
+                                                      st,
+                                                      unpack(zeroExtend(stage_position)) + 1),
                         id: gen_id
                     };
+
                     dequeues[pulse_in_idx] = True;
                     any_activity = True;
 
-                    // finish if we just ended highest active dim
-                    // Also check if we're at the final position (all dims at max-1)
-                    Bool atFinalPos = True;
-                    for (Integer d = 0; d < 8; d = d + 1) begin
-                        if (activeReg[d]) begin
-                            atFinalPos = atFinalPos && (idxV[d] + 1 == extent[d]);
-                        end
-                    end
+                    emitted <= emitted + 1;
+                    let newEmitted = emitted + 1;
+                    Bool isLast = (newEmitted == totalTiles);
 
-                    if ((st == unpack(zeroExtend(pack(lastDim))) && lastDim != 0) || atFinalPos) begin
+                    $display("AR_Dyn: emitted=%0d / %0d, idxV=%v, ST=%0d",
+                             newEmitted, totalTiles, idxV, st);
+
+                    if (isLast) begin
                         doneReading <= True;
                     end
                     else begin
                         let nextIdxV = bump(idxV, extent, activeReg);
-                        // Safety check: if bump wrapped around (all indices back to 0), we should stop
-                        Bool wrappedAround = True;
-                        for (Integer d = 0; d < 8; d = d + 1) begin
-                            if (activeReg[d]) begin
-                                wrappedAround = wrappedAround && (nextIdxV[d] == 0);
-                            end
-                        end
-                        // Only update if we didn't wrap around, otherwise stop
-                        if (!wrappedAround) begin
-                            idxV <= nextIdxV;
-                        end else begin
-                            doneReading <= True;
-                        end
+                        idxV <= nextIdxV;
                     end
                 end
             end
         end
 
-        // Pass through other input ports (not pulse_in_idx) to corresponding output ports
+        // pass-through for other ports (unchanged pattern)
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_INPUTS)); i = i + 1) begin
             if (i != extend(pulse_in_idx) &&& ins[i].notEmpty) begin
                 let imsg = ins[i].first;
-                // Map input port to output port (assuming same index for pass-through)
                 UInt#(32) out_port = i;
                 if (out_port < fromInteger(valueOf(NUM_OUTPUTS)) &&& out_port != extend(output_idx)) begin
-                    if (imsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& imsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                        // Increment stage and pass through
-                        let {inner_data, st, inner_count} = inner_tuple;
+                    if (imsg.body matches tagged Tag_Inner .inner_tuple
+                        &&& isValid(my_id)
+                        &&& imsg.id.sid == my_id.Valid.sid
+                        &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                        let {inner_data, st2, inner_count} = inner_tuple;
                         staging[out_port] = tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(inner_data, st, unpack(zeroExtend(stage_position)) + 1),
+                            body: tagged Tag_Inner tuple3(inner_data,
+                                                          st2,
+                                                          unpack(zeroExtend(stage_position)) + 1),
                             id: imsg.id
                         };
                         dequeues[i] = True;
                         any_activity = True;
                     end else begin
-                        // Pass through all other data
                         staging[out_port] = tagged Valid imsg;
                         dequeues[i] = True;
                         any_activity = True;
@@ -477,71 +494,74 @@ module mkAR_Dynamic#(
             end
         end
 
-        input_used <= dequeues;
+        input_used      <= dequeues;
         compute_outputs <= staging;
-        if (any_activity) begin
-            activityWire <= True;
-        end
+        if (any_activity) activityWire <= True;
     endrule
 
-    rule passthrough if (allocated && !reconfiguring);
+    // ---------- Passthrough rule (unchanged style) ----------
+    rule passthrough (allocated && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             Bool cond1_val = False;
             Bool cond2_val = False;
             if (i < fromInteger(valueOf(NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg) cond1_val = True;
-            if (i < fromInteger(valueOf(NUM_INPUTS)) &&& input_used[i]) cond2_val = True;
+            if (i < fromInteger(valueOf(NUM_INPUTS))  &&& input_used[i]) cond2_val = True;
             let combined_cond = cond1_val || cond2_val;
-            if (combined_cond) begin 
-                if (cond1_val &&& i < fromInteger(valueOf(NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg &&& outs[i].notFull) begin
-                    $display("  [Passthrough-Dynamic] Enqueuing to output port %0d", i);
+
+            if (combined_cond) begin
+                if (cond1_val &&& i < fromInteger(valueOf(NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg &&& outs[i].notFull)
                     outs[i].enq(msg);
-                end
-                if (cond2_val &&& i < fromInteger(valueOf(NUM_INPUTS)) &&& ins[i].notEmpty) begin
-                    $display("  [Passthrough-Dynamic] Dequeuing input port %0d", i);
+                if (cond2_val &&& i < fromInteger(valueOf(NUM_INPUTS)) &&& ins[i].notEmpty)
                     ins[i].deq;
-                end
-            end else 
-            if (i < fromInteger(valueOf(NUM_INPUTS)) &&& i < fromInteger(valueOf(NUM_OUTPUTS)) &&& i != extend(pulse_in_idx) &&& i != extend(output_idx) &&& ins[i].notEmpty &&& outs[i].notFull) begin 
-                if (ins[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& ins[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+            end
+            else if (i < fromInteger(valueOf(NUM_INPUTS)) &&& i < fromInteger(valueOf(NUM_OUTPUTS))
+                     &&& i != extend(pulse_in_idx) &&& i != extend(output_idx)
+                     &&& ins[i].notEmpty &&& outs[i].notFull) begin
+                if (ins[i].first.body matches tagged Tag_Inner .inner_tuple
+                    &&& isValid(my_id)
+                    &&& ins[i].first.id.sid == my_id.Valid.sid
+                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                    let next_tuple = tuple3(tpl_1(inner_tuple),
+                                            tpl_2(inner_tuple),
+                                            tpl_3(inner_tuple) + 1);
                     let outmsg = ChannelMessage {
                         body: tagged Tag_Inner next_tuple,
                         id: ins[i].first.id
                     };
                     outs[i].enq(outmsg);
                     ins[i].deq;
-                end else begin 
-                    outs[i].enq(ins[i].first); // passthrough input to output
+                end else begin
+                    outs[i].enq(ins[i].first);
                     ins[i].deq;
-                end 
-            end 
-        end 
+                end
+            end
+        end
     endrule
 
+    // ---------- Methods ----------
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
         reconfiguring.send();
-        if (allocated && opened) begin
-            // r.close();
-            opened <= False;
-        end
+        doneReading <= False;
+        metaReady   <= False;
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AR_Dynamic .x) begin
-            output_idx <= x.output_idx;
+            output_idx   <= x.output_idx;
             pulse_in_idx <= x.pulse_in_idx;
             tensor_shape <= x.tensor_shape;
-            out_shape <= x.out_shape;
-            stride <= x.stride;
-            transposed <= x.transposed;
+            out_shape    <= x.out_shape;
+            stride       <= x.stride;
+            transposed   <= x.transposed;
             file_path_id <= x.file_path_id;
-            metaReady <= False;
-        end else begin
-            // Reset state when config doesn't match (deallocated)
-            metaReady <= False;
         end
 
         Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
         if (allocated) begin
-            state = tagged Valid tagged Tag_AR_Dynamic AR_DynState { idxV: idxV, extent: extent, activeReg: activeReg, lastDim: lastDim };
+            state = tagged Valid tagged Tag_AR_Dynamic AR_DynState {
+                idxV: idxV,
+                extent: extent,
+                activeReg: activeReg,
+                lastDim: lastDim
+            };
         end
         return state;
     endmethod
@@ -549,11 +569,13 @@ module mkAR_Dynamic#(
     method Action set_state(ReconfigurableIOUnitState state);
         reconfiguring.send();
         if (state matches tagged Tag_AR_Dynamic .s) begin
-            idxV <= s.idxV;
-            extent <= s.extent;
+            idxV      <= s.idxV;
+            extent    <= s.extent;
             activeReg <= s.activeReg;
-            lastDim <= s.lastDim;
+            lastDim   <= s.lastDim;
             metaReady <= True;
+            emitted   <= 0;
+            doneReading <= False;
         end
     endmethod
 
@@ -561,6 +583,8 @@ module mkAR_Dynamic#(
         return activityWire;
     endmethod
 endmodule
+
+
 
 // ================== Random Reader (address-driven) ==================
 module mkAR_Random#(
