@@ -96,8 +96,8 @@ module mkAccum#(
                 let in_tile = tpl_1(inner_tuple).Tag_Tile;
                 let new_acc = compute_binary(cur_acc, in_tile, opc);
                 // If the stage counter >= rank, produce output and clear accumulator
-                if (tpl_3(inner_tuple) >= rank) begin
-                    let out_rank = tpl_3(inner_tuple) - rank;
+                if (tpl_2(inner_tuple) >= rank) begin
+                    let out_rank = tpl_2(inner_tuple) - rank;
                     compute_output <= tagged Valid ChannelMessage {
                         body: tagged Tag_Inner tuple3(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple) + 1),
                         id: input_fifos[input_idx].first.id
