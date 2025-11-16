@@ -132,11 +132,13 @@ module mkAR_Linear#(
     function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
         StopToken st = 0;
         Bool carry = True;  // pretend we add +1 to innermost dim (7) after this emit
+        UInt#(4) activeDimsSeen = 0;  // count active dims from innermost
         // PyTorch order: iterate from innermost (7) to outermost (0)
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d]) begin
+                activeDimsSeen = activeDimsSeen + 1;
                 Bool end_d = (iV[d] + 1 == extV[d]);
-                if (carry && end_d) st = fromInteger(8 - d);
+                if (carry && end_d) st = unpack(zeroExtend(pack(activeDimsSeen)));
                 carry = carry && end_d;
             end
         end
@@ -180,13 +182,13 @@ module mkAR_Linear#(
             Bool a = (osh != 0 || tsh != 0);
             act[d] = a;
             ext[d] = (osh != 0) ? osh : ((tsh != 0) ? tsh : 1);
-            if (a) ld = fromInteger(8 - d);  // PyTorch order: higher index = inner dim
+            if (a) ld = ld + 1;  // Count total active dimensions
         end
 
         idxV     <= replicate(0);
         extent   <= ext;
         activeReg <= act;
-        lastDim  <= ld;
+        lastDim  <= ld;  // Total number of active dims = stop token when all complete
         metaReady <= True;
     endrule
 
@@ -328,11 +330,13 @@ module mkAR_Dynamic#(
     function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
         StopToken st = 0;
         Bool carry = True;  // pretend we add +1 to innermost dim (7) after this emit
+        UInt#(4) activeDimsSeen = 0;  // count active dims from innermost
         // PyTorch order: iterate from innermost (7) to outermost (0)
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d]) begin
+                activeDimsSeen = activeDimsSeen + 1;
                 Bool end_d = (iV[d] + 1 == extV[d]);
-                if (carry && end_d) st = fromInteger(8 - d);
+                if (carry && end_d) st = unpack(zeroExtend(pack(activeDimsSeen)));
                 carry = carry && end_d;
             end
         end
@@ -376,13 +380,13 @@ module mkAR_Dynamic#(
             Bool a = (osh != 0 || tsh != 0);
             act[d] = a;
             ext[d] = (osh != 0) ? osh : ((tsh != 0) ? tsh : 1);
-            if (a) ld = fromInteger(8 - d);  // PyTorch order: higher index = inner dim
+            if (a) ld = ld + 1;  // Count total active dimensions
         end
 
         idxV     <= replicate(0);
         extent   <= ext;
         activeReg <= act;
-        lastDim  <= ld;
+        lastDim  <= ld;  // Total number of active dims = stop token when all complete
         metaReady <= True;
     endrule
 
@@ -404,6 +408,7 @@ module mkAR_Dynamic#(
                 let mt = tagged Valid mkHelloIOTile();
                 if (mt matches tagged Valid .tile) begin
                     let st = stopOf(idxV, extent, activeReg);
+                    $display("  AR_Dynamic: idxV=[%0d,%0d,%0d] ext=[%0d,%0d,%0d] ST=%0d", idxV[0], idxV[1], idxV[2], extent[0], extent[1], extent[2], st);
                     let t = transposed ? transpose_tile(tile) : tile;
 
                     GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_IO}, pid: 0};
@@ -488,9 +493,11 @@ module mkAR_Dynamic#(
             let combined_cond = cond1_val || cond2_val;
             if (combined_cond) begin 
                 if (cond1_val &&& i < fromInteger(valueOf(NUM_OUTPUTS)) &&& compute_outputs[i] matches tagged Valid .msg &&& outs[i].notFull) begin
+                    $display("  [Passthrough-Dynamic] Enqueuing to output port %0d", i);
                     outs[i].enq(msg);
                 end
                 if (cond2_val &&& i < fromInteger(valueOf(NUM_INPUTS)) &&& ins[i].notEmpty) begin
+                    $display("  [Passthrough-Dynamic] Dequeuing input port %0d", i);
                     ins[i].deq;
                 end
             end else 

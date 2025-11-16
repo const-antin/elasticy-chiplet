@@ -9,6 +9,7 @@ import StmtFSM::*;
 import PreemptionTable::*;
 import Operation::*;
 import ConfigReg::*;
+import Configs::*;
 import IOHelper::*;
 import SelectGenHelper::*;
 import MetaDataGenHelper::*;
@@ -19,20 +20,22 @@ module mkARLinearTest(Empty);
     // --- Wiring ---
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
     Reg#(SelectedIOUnit) selected <- mkReg(AR_Linear_Selected);
-    let dut <- mkAR_Linear(outs, selected);
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
+    let dut <- mkAR_Linear(outs, selected, my_id, 0);
     let outQ = outs[0];
 
     // --- Build a config: active dims = {0,1,2}
-    // extent[0] = tensor_shape[0] = 4
-    // extent[1] = tensor_shape[1] = 2
-    // extent[2] = out_shape[2]    = 3
+    // PyTorch order: dim 0 = outermost, dim 2 = innermost
+    // extent[0] = tensor_shape[0] = 4 (outermost)
+    // extent[1] = tensor_shape[1] = 2 (middle)
+    // extent[2] = out_shape[2]    = 4 (innermost)
     // others 0 => inactive
     Vector#(8, UInt#(32)) tsh = replicate(0);
     Vector#(8, UInt#(32)) osh = replicate(0);
     Vector#(8, UInt#(32)) str = replicate(0);
-    tsh[0] = 4;  // TX
-    tsh[1] = 2;  // TY
-    osh[2] = 4;  // OX
+    tsh[0] = 4;  // TX (outermost)
+    tsh[1] = 2;  // TY (middle)
+    osh[2] = 4;  // OX (innermost)
     // osh[1] = 1;
     // osh[0] = 4;
     // strides don't matter for this count test, but set nonzero to be sane
@@ -59,18 +62,20 @@ module mkARLinearTest(Empty);
 
     function UInt#(4) lastActiveDim(Vector#(8, UInt#(32)) ts, Vector#(8, UInt#(32)) os);
         UInt#(4) ld = 0;
-        for (Integer d=0; d<8; d=d+1)
-        if (os[d] != 0 || ts[d] != 0) ld = fromInteger(d+1);
-        return ld;
+        // Count total number of active dimensions
+        for (Integer d=0; d<8; d=d+1) begin
+            if (os[d] != 0 || ts[d] != 0) ld = ld + 1;
+        end
+        return ld;  // ST when all dims complete = number of active dims
     endfunction
 
-    UInt#(32) expect_count = prodExtents(tsh, osh);      // 4*2*3 = 24
-    UInt#(4)  expect_last  = lastActiveDim(tsh, osh);    // dims {0,1,2} -> 3
+    UInt#(32) expect_count = prodExtents(tsh, osh);      // 4*2*4 = 32
+    UInt#(4)  expect_last  = lastActiveDim(tsh, osh);    // dims {0,1,2} active -> 3
 
     // --- Drive allocate once (cfg=Valid, state=Invalid) ---
     Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AR_Linear cfg, tagged Invalid));
+        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Linear cfg);
         didAlloc <= True;
     endrule
 
@@ -84,7 +89,7 @@ module mkARLinearTest(Empty);
         let m = outQ.first; outQ.deq;
 
         StopToken st = 0;
-        if (m.body matches tagged Tag_Data .d) st = tpl_2(d);
+        if (m.body matches tagged Tag_Inner .d) st = tpl_2(d);
         else $fatal(1, "Unexpected message kind");
 
         // Count one
@@ -92,14 +97,14 @@ module mkARLinearTest(Empty);
 
         $display("Stop token=%0d at seen=%0d", st, seen);
 
-        // On final, stop token must match expect_last
+        // On final tile, stop token must indicate ALL dimensions complete
         if (seen + 1 == expect_count) begin
         if (st != unpack(zeroExtend(pack(expect_last)))) $fatal(1, "Bad final StopToken: got %0d want %0d", st, expect_last);
         $display("PASS: emitted %0d tiles with final ST=%0d by cc=%0d", expect_count, st, cc);
         $finish(0);
         end
         else begin
-        // Before final, stop token must not be the last-dim marker
+        // Before final, stop token should be less than the final marker (not all dims complete yet)
         if (st == unpack(zeroExtend(pack(expect_last)))) $fatal(1, "Early final StopToken at seen=%0d", seen);
         end
     endrule
@@ -116,20 +121,22 @@ module mkARDynamicTest(Empty);
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
     Reg#(SelectedIOUnit) selected <- mkReg(AR_Dynamic_Selected);
-    let dut <- mkAR_Dynamic(ins, outs, selected);
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
+    let dut <- mkAR_Dynamic(ins, outs, selected, my_id, 0);
     let outQ = outs[0];
 
     // --- Build a config: active dims = {0,1,2}
-    // extent[0] = tensor_shape[0] = 4
-    // extent[1] = tensor_shape[1] = 2
-    // extent[2] = out_shape[2]    = 3
+    // PyTorch order: dim 0 = outermost, dim 2 = innermost
+    // extent[0] = tensor_shape[0] = 4 (outermost)
+    // extent[1] = tensor_shape[1] = 2 (middle)
+    // extent[2] = out_shape[2]    = 3 (innermost)
     // others 0 => inactive
     Vector#(8, UInt#(32)) tsh = replicate(0);
     Vector#(8, UInt#(32)) osh = replicate(0);
     Vector#(8, UInt#(32)) str = replicate(0);
-    tsh[0] = 4;  // TX
-    tsh[1] = 2;  // TY
-    osh[2] = 3;  // OX
+    tsh[0] = 4;  // TX (outermost)
+    tsh[1] = 2;  // TY (middle)
+    osh[2] = 3;  // OX (innermost)
     // strides don't matter for this count test, but set nonzero to be sane
     str[0] = 1; str[1] = 4; str[2] = 8;
 
@@ -155,18 +162,20 @@ module mkARDynamicTest(Empty);
 
     function UInt#(4) lastActiveDim(Vector#(8, UInt#(32)) ts, Vector#(8, UInt#(32)) os);
         UInt#(4) ld = 0;
-        for (Integer d=0; d<8; d=d+1)
-        if (os[d] != 0 || ts[d] != 0) ld = fromInteger(d+1);
-        return ld;
+        // Count total number of active dimensions
+        for (Integer d=0; d<8; d=d+1) begin
+            if (os[d] != 0 || ts[d] != 0) ld = ld + 1;
+        end
+        return ld;  // ST when all dims complete = number of active dims
     endfunction
 
     UInt#(32) expect_count = prodExtents(tsh, osh);      // 4*2*3 = 24
-    UInt#(4)  expect_last  = lastActiveDim(tsh, osh);    // dims {0,1,2} -> 3
+    UInt#(4)  expect_last  = lastActiveDim(tsh, osh);    // dims {0,1,2} active -> 3
 
     // --- Drive allocate once (cfg=Valid, state=Invalid) ---
     Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AR_Dynamic cfg, tagged Invalid));
+        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Dynamic cfg);
         didAlloc <= True;
     endrule
     
@@ -178,8 +187,14 @@ module mkARDynamicTest(Empty);
     Reg#(UInt#(32)) settle_cnt    <- mkReg(0);
     UInt#(32)       stage1_pulses = (expect_count > 7) ? 7 : expect_count; // first batch
 
-    // Make any "pulse" message (payload ignored by mkAR_Dynamic)
-    function ChannelMessage mkPulse(); return unpack(0); endfunction
+    // Make a pulse message matching what mkAR_Dynamic expects
+    function ChannelMessage mkPulse();
+        GlobalPortID gen_id = GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_IO}, pid: 0};
+        return ChannelMessage {
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0),  // stage_position=0
+            id: gen_id
+        };
+    endfunction
 
     // Send pulses at a cadence (only when FIFO has space)
     rule send_stage1 (didAlloc && phase == 0 && pulses_sent < stage1_pulses && ins[pulse_port].notFull);
@@ -222,12 +237,18 @@ module mkARDynamicTest(Empty);
         let m = outQ.first; outQ.deq;
 
         StopToken st = 0;
-        if (m.body matches tagged Tag_Data .d) st = tpl_2(d);
-        else $fatal(1, "Unexpected message kind");
+        if (m.body matches tagged Tag_Inner .inner_tuple) begin
+            st = tpl_2(inner_tuple);
+            $display("Received tile %0d with ST=%0d", seen, st);
+        end
+        else begin
+            $display("ERROR: Unexpected message kind at seen=%0d", seen);
+            $fatal(1, "Unexpected message kind");
+        end
 
         seen <= seen + 1;
 
-        // Final tile must carry last-dim stop token
+        // Final tile must carry the stop token indicating ALL dimensions complete
         if (seen + 1 == expect_count) begin
             if (st != unpack(zeroExtend(pack(expect_last))))
                 $fatal(1, "Bad final StopToken: got %0d want %0d", st, expect_last);
@@ -239,7 +260,7 @@ module mkARDynamicTest(Empty);
                     expect_count, pulses_sent, st, cc);
             $finish(0);
         end else begin
-            // Before final, must not be the last-dim marker
+            // Before final, stop token should be less than the final marker (not all dims complete yet)
             if (st == unpack(zeroExtend(pack(expect_last))))
                 $fatal(1, "Early final StopToken at seen=%0d", seen);
             // At any time, outputs must not exceed pulses sent
@@ -261,7 +282,8 @@ module mkARRandomTest(Empty);
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
     Reg#(SelectedIOUnit) selected <- mkReg(AR_Dynamic_Selected);
-    let dut  <- mkAR_Random(ins, outs, selected);
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
+    let dut  <- mkAR_Random(ins, outs, selected, my_id, 0);
     let outQ = outs[0];
 
     // ---------------- Test Config ----------------
@@ -286,7 +308,7 @@ module mkARRandomTest(Empty);
     // --- Allocate once (cfg=Valid, state=Invalid) ---
     Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AR_Random cfg, tagged Invalid));
+        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Random cfg);
         didAlloc <= True;
     endrule
 
@@ -391,7 +413,8 @@ module mkLinearWriterTest(Empty);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  outs <- replicateM(mkFIFOF);
 
     Reg#(SelectedIOUnit) selected <- mkReg(AW_Linear_Selected);
-    let dut <- mkAW_Linear(ins, selected);
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
+    let dut <- mkAW_Linear(ins, selected, my_id, 0);
 
     // cfg: active dims {0,1,2} => 4*2*3 = 24 tiles
     Vector#(8, UInt#(32)) tsh = replicate(0);
@@ -419,7 +442,7 @@ module mkLinearWriterTest(Empty);
     // Allocate once
     Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AW_Linear cfg, tagged Invalid));
+        let _ <- dut.set_new_config(tagged Valid tagged Tag_AW_Linear cfg);
         didAlloc <= True;
     endrule
 
@@ -453,7 +476,8 @@ module mkAWRandomAddrTest(Empty);
 
   Vector#(NUM_INPUTS, FIFOF#(ChannelMessage)) ins <- replicateM(mkFIFOF);
   Reg#(SelectedIOUnit) selected <- mkReg(AW_Random_Selected);
-  let dut <- mkAW_Random(ins, selected);
+  Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
+  let dut <- mkAW_Random(ins, selected, my_id, 0);
 
   let dataQ = ins[0];
   let addrQ = ins[1];
@@ -475,7 +499,7 @@ module mkAWRandomAddrTest(Empty);
 
   Reg#(Bool) didAlloc <- mkReg(False);
   rule do_alloc (!didAlloc);
-    let _ <- dut.allocate(tuple2(tagged Valid tagged Tag_AW_Random cfg, tagged Invalid));
+    let _ <- dut.set_new_config(tagged Valid tagged Tag_AW_Random cfg);
     didAlloc <= True;
   endrule
 
@@ -620,7 +644,8 @@ module mkSelectGenTest(Empty);
   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
 
   Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
-  let sg <- mkSelectGen(outs, selected_io_unit);
+  Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
+  let sg <- mkSelectGen(outs, selected_io_unit, my_id, 0);
 
   // Config
   Int#(32)    sel_file = 6;
@@ -650,7 +675,7 @@ module mkSelectGenTest(Empty);
   rule alloc (cc == 1);
     $display("called allocate");
     Vector#(8, UInt#(32)) tshape = replicate(0);
-    let _ <- sg.allocate(tuple2(tagged Valid mkSGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))), tagged Invalid));
+    let _ <- sg.set_new_config(tagged Valid mkSGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))));
     selected_io_unit <= SelectGen_Selected;
   endrule
 
@@ -710,7 +735,8 @@ module mkMetaDataGenTest(Empty);
   Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
 
   Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
-  let mdg <- mkMetaDataGen(outs, selected_io_unit);
+  Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
+  let mdg <- mkMetaDataGen(outs, selected_io_unit, my_id, 0);
 
   // Config
   Int#(32)  sel_file = 5;
@@ -740,7 +766,7 @@ module mkMetaDataGenTest(Empty);
   rule alloc (cc == 1);
     $display("called allocate");
     Vector#(8, UInt#(32)) tshape = replicate(0);
-    let _ <- mdg.allocate(tuple2(tagged Valid mkMDGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))), tagged Invalid));
+    let _ <- mdg.set_new_config(tagged Valid mkMDGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))));
     selected_io_unit <= MetaDataGen_Selected;
   endrule
 
