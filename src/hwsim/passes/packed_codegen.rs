@@ -609,7 +609,9 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
     };
     let out_bool = match c {
-        IOCfg::ARLinear{..} => true, 
+        IOCfg::ARLinear{..} => true,
+        IOCfg::SG{..} => true,
+        IOCfg::MetaDataGen{..} => true,
         _ => false,
     };
     (result, out_bool)
