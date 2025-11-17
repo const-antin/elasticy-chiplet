@@ -87,6 +87,7 @@ typedef Tuple2#(Maybe#(ReconfigurableIOUnitConfig), Maybe#(ReconfigurableIOUnitS
 interface ReconfigurableIOUnitChild_IFC#(type cfgT, type stateT);
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
     method Action set_state(ReconfigurableIOUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -273,7 +274,6 @@ module mkAR_Linear#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_AR_Linear .s) begin
             idxV <= s.idxV;
             extent <= s.extent;
@@ -281,6 +281,14 @@ module mkAR_Linear#(
             lastDim <= s.lastDim;
             metaReady <= True;
         end
+    endmethod
+
+    method Action set_default_config();
+        metaReady <= False;
+        idxV <= replicate(0);
+        extent <= replicate(1);
+        activeReg <= replicate(False);
+        lastDim <= 0;
     endmethod
 
     method Bool active();
@@ -560,23 +568,36 @@ module mkAR_Dynamic#(
                 idxV: idxV,
                 extent: extent,
                 activeReg: activeReg,
-                lastDim: lastDim
+                lastDim: lastDim,
+                totalTiles: totalTiles,
+                emitted: emitted
             };
         end
         return state;
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_AR_Dynamic .s) begin
             idxV      <= s.idxV;
             extent    <= s.extent;
             activeReg <= s.activeReg;
             lastDim   <= s.lastDim;
+            totalTiles <= s.totalTiles;
+            emitted   <= s.emitted;
             metaReady <= True;
-            emitted   <= 0;
             doneReading <= False;
         end
+    endmethod
+
+    method Action set_default_config();
+        metaReady <= False;
+        doneReading <= False;
+        idxV <= replicate(0);
+        extent <= replicate(1);
+        activeReg <= replicate(False);
+        lastDim <= 0;
+        totalTiles <= 0;
+        emitted <= 0;
     endmethod
 
     method Bool active();
@@ -806,12 +827,21 @@ module mkAR_Random#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_AR_Random .s) begin
             r <= s.r;
             c <= s.c;
             haveReq <= True;
         end
+    endmethod
+
+    method Action set_default_config();
+        metaReady <= False;
+        r <= 0;
+        c <= 0;
+        haveReq <= False;
+        sr_u <= 0;
+        sc_u <= 0;
+        blkTiles <= 0;
     endmethod
 
     method Bool active();
@@ -951,11 +981,16 @@ module mkAW_Linear#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_AW_Linear .s) begin
             seen <= s.seen;
             append_mode <= True;
         end
+    endmethod
+
+    method Action set_default_config();
+        metaReady <= False;
+        seen <= 0;
+        append_mode <= False;
     endmethod
 
     method Bool active();
@@ -1146,13 +1181,23 @@ module mkAW_Random#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_AW_Random .s) begin
             seen <= s.seen;
             curAddr <= s.curAddr;
             haveAddr <= True;
             append_mode <= True;
         end
+    endmethod
+
+    method Action set_default_config();
+        metaReady <= False;
+        seen <= 0;
+        haveAddr <= False;
+        append_mode <= False;
+        blkCount <= 0;
+        sr_u <= 0;
+        sc_u <= 0;
+        blkTiles <= 0;
     endmethod
 
     method Bool active();
@@ -1170,7 +1215,9 @@ module mkSelectGen#(
     Bit#(4) stage_position
   )(ReconfigurableIOUnitChild_IFC#(SelectGenCfg, SelectGenState));
 
+    Reg#(Bool) configured <- mkReg(False);
     let allocated = selected_io_unit == SelectGen_Selected;
+
     Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
 
@@ -1184,11 +1231,11 @@ module mkSelectGen#(
     // file-backed selector reader
     SelectGenReader r <- mkSelectGenReader();
 
-    rule kick_open (allocated && !opened && !reconfiguring);
+    rule kick_open (allocated && nextIdx < 64 && !opened && !reconfiguring);
         r.open(pathForId(file_path_id));
-        nextIdx <= 0;
+        // Don't reset nextIdx here - it should be set by set_new_config or set_state
         opened <= True;
-        $display("SELECTGEN: opened selector file id=%0d", file_path_id);
+        $display("SELECTGEN: opened selector file id=%0d, resuming at nextIdx=%0d", file_path_id, nextIdx);
     endrule
 
     // read once, emit once
@@ -1221,9 +1268,7 @@ module mkSelectGen#(
             output_idx <= x.output_idx;
             tensor_shape <= x.tensor_shape;
             file_path_id <= x.file_path_id;
-            nextIdx <= 0;
-        end else begin
-            // Reset state when config doesn't match (deallocated)
+            // Initialize nextIdx to 0 for new configuration (will be overwritten by set_state if restoring)
             nextIdx <= 0;
         end
 
@@ -1235,10 +1280,13 @@ module mkSelectGen#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_SelectGen .s) begin
             nextIdx <= s.nextIdx;
         end
+    endmethod
+    
+    method Action set_default_config();
+        nextIdx <= 0;
     endmethod
 
     method Bool active();
@@ -1272,9 +1320,9 @@ module mkMetaDataGen#(
 
     rule kick_open (allocated && !opened && !reconfiguring);
         r.open(pathForId(file_path_id));
-        nextIdx <= 0;
+        // Don't reset nextIdx here - it should be set by set_new_config or set_state
         opened <= True;
-        $display("METADATAGEN: opened metadata file id=%0d", file_path_id);
+        $display("METADATAGEN: opened metadata file id=%0d, resuming at nextIdx=%0d", file_path_id, nextIdx);
     endrule
 
     // read once, emit once
@@ -1321,10 +1369,13 @@ module mkMetaDataGen#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_MetaDataGen .s) begin
             nextIdx <= s.nextIdx;
         end
+    endmethod
+
+    method Action set_default_config();
+        nextIdx <= 0;
     endmethod
 
     method Bool active();
@@ -1352,6 +1403,7 @@ endfunction
 interface ReconfigurableIOUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
     method Action set_state(Maybe#(ReconfigurableIOUnitState) st);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -1363,18 +1415,20 @@ Bit#(4) id
 ) (ReconfigurableIOUnit_IFC);
 
     Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
+    Reg#(SelectedIOUnit) allocated_io_unit <- mkReg(None_Selected);
+
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(Maybe#(ReconfigurableIOUnitConfig)) last_cfg <- mkReg(tagged Invalid);
 
-    let ar_linear <- mkAR_Linear(outputs, selected_io_unit, my_id, id);
-    let ar_dynamic <- mkAR_Dynamic(inputs, outputs, selected_io_unit, my_id, id);
-    let ar_random <- mkAR_Random(inputs, outputs, selected_io_unit, my_id, id);
-    let aw_linear <- mkAW_Linear(inputs, selected_io_unit, my_id, id);
-    let aw_random <- mkAW_Random(inputs, selected_io_unit, my_id, id);
-    let select_gen <- mkSelectGen(outputs, selected_io_unit, my_id, id);
-    let meta_data_gen <- mkMetaDataGen(outputs, selected_io_unit, my_id, id);
+    let ar_linear <- mkAR_Linear(outputs, allocated_io_unit, my_id, id);
+    let ar_dynamic <- mkAR_Dynamic(inputs, outputs, allocated_io_unit, my_id, id);
+    let ar_random <- mkAR_Random(inputs, outputs, allocated_io_unit, my_id, id);
+    let aw_linear <- mkAW_Linear(inputs, allocated_io_unit, my_id, id);
+    let aw_random <- mkAW_Random(inputs, allocated_io_unit, my_id, id);
+    let select_gen <- mkSelectGen(outputs, allocated_io_unit, my_id, id);
+    let meta_data_gen <- mkMetaDataGen(outputs, allocated_io_unit, my_id, id);
 
-    rule pass_none if (selected_io_unit == None_Selected && !reconfiguring);
+    rule pass_none if (allocated_io_unit == None_Selected && !reconfiguring);
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
                 if (inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
@@ -1417,11 +1471,12 @@ Bit#(4) id
             end 
         end
 
+        allocated_io_unit <= None_Selected;
+
         return c_to_store;
     endmethod
 
     method Action set_state(Maybe#(ReconfigurableIOUnitState) st);
-        reconfiguring.send();
         if (st matches tagged Valid .state) begin
             ar_linear.set_state(state);
             ar_dynamic.set_state(state);
@@ -1430,7 +1485,21 @@ Bit#(4) id
             aw_random.set_state(state);
             select_gen.set_state(state);
             meta_data_gen.set_state(state);
+
+            allocated_io_unit <= selected_io_unit;
         end
+    endmethod
+
+    method Action set_default_config();
+        ar_linear.set_default_config();
+        ar_dynamic.set_default_config();
+        ar_random.set_default_config();
+        aw_linear.set_default_config();
+        aw_random.set_default_config();
+        select_gen.set_default_config();
+        meta_data_gen.set_default_config();
+
+        allocated_io_unit <= selected_io_unit;
     endmethod
 
     method Bool active();

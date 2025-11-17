@@ -33,6 +33,7 @@ endmodule
 interface ReconfigurableMatmulUnit;
     method ActionValue#(Maybe#(ReconfigurableMatmulUnitState)) set_new_config(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
     method Action set_state(Maybe#(ReconfigurableMatmulUnitState) st);
+    method Action set_default_config();
     method Bool active();
 endinterface 
 
@@ -46,8 +47,9 @@ module mkReconfigurableMatmulUnit#(
     ALU alu <- mkMatmulALU();
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(SelectedCU) selected_cu <- mkReg(None_Selected);
+    Reg#(SelectedCU) allocated_cu <- mkReg(None_Selected);
     
-    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs, selected_cu, my_id, id);
+    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs, allocated_cu, my_id, id);
     
     rule pass_none if (selected_cu == None_Selected && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
@@ -73,13 +75,23 @@ module mkReconfigurableMatmulUnit#(
         // Only BinaryMap is supported internally; cfg is already BinaryMapConfig (aliased type)
         let state <- binarymap.set_new_config_raw(cfg);
         selected_cu <= isValid(cfg) ? BinaryMap_Selected : None_Selected;
+
+        allocated_cu <= None_Selected;
+
         return state;
     endmethod
 
     method Action set_state(Maybe#(ReconfigurableMatmulUnitState) st);
-        reconfiguring.send();
         // Push state into child (only BinaryMap supported)
         let _ <- binarymap.set_state_raw(st);
+
+        allocated_cu <= selected_cu;
+    endmethod
+
+    method Action set_default_config();
+        binarymap.set_default_config();
+
+        allocated_cu <= selected_cu;
     endmethod
 
     method Bool active();

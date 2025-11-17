@@ -54,6 +54,7 @@ module mkReconfigurableCOMPUTE_DIRECT(ReconfigurableCOMPUTE_DIRECT);
     let cu2 <- mkReconfigurableComputeUnit(internal_fifos[0], internal_fifos[1], id, 1);
 
     PulseWire reconfiguring <- mkPulseWire;
+    Reg#(Bool) configured <- mkReg(False);
 
     // Input adaptation
     rule peek_me; 
@@ -65,13 +66,29 @@ module mkReconfigurableCOMPUTE_DIRECT(ReconfigurableCOMPUTE_DIRECT);
         // end
     endrule 
 
+    (* preempts = "use_tag_state, forward" *)
     rule use_tag_state if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_State .st); 
         frominterconnect_fifof[0].fifof.deq;
         if (st matches tagged Tag_COMPUTE_DIRECT .cd_config) begin 
             cu1.set_state(cd_config.cu1);
             cu2.set_state(cd_config.cu2);
+            configured <= True;
         end
     endrule 
+
+    (*preempts = "use_divider, forward"*)
+    rule use_divider if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_Divider);
+        $display("Got divider back: ");
+        frominterconnect_fifof[0].fifof.deq;
+        if (isValid(id)) begin
+            configuration_send_fifos[0].enq(id.Valid);
+        end
+        if (!configured) begin
+            cu1.set_default_config();
+            cu2.set_default_config();
+            configured <= True;
+        end
+    endrule
 
     rule forward if (!reconfiguring);
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
@@ -82,7 +99,7 @@ module mkReconfigurableCOMPUTE_DIRECT(ReconfigurableCOMPUTE_DIRECT);
                         frominterconnect_fifof[i].fifof.deq;
                         if (isValid(id)) begin
                             configuration_send_fifos[i].enq(id.Valid);
-                        end
+                        end 
                     end else begin 
                         $display("Got divider but configuration send fifo is full");
                     end 
@@ -104,6 +121,8 @@ module mkReconfigurableCOMPUTE_DIRECT(ReconfigurableCOMPUTE_DIRECT);
     endrule
 
     // Output adaptations
+    // Ensure block tokens have priority over regular data messages
+    (* descending_urgency = "output_units_0_process_block_token, output_units_1_process_block_token, output_units_2_process_block_token, output_units_3_process_block_token, send_out" *)
     rule send_out if (!reconfiguring && isValid(id)); 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             Tuple2#(ChannelMessage, Bool) element = ?;
@@ -178,6 +197,7 @@ module mkReconfigurableCOMPUTE_DIRECT(ReconfigurableCOMPUTE_DIRECT);
         end
 
         reconfiguring.send();
+        configured <= False;
         return pack(blocked_units) > 0;
     endmethod 
     

@@ -48,6 +48,7 @@ endmodule
 interface Accum_IFC;
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(ReconfigurableComputeUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -170,10 +171,13 @@ module mkAccum#(
     endmethod 
 
     method Action set_state(ReconfigurableComputeUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_Accum .s) begin 
             acc <= s.acc;
         end 
+    endmethod
+
+    method Action set_default_config();
+        acc <= tagged Invalid;
     endmethod
     
     method Bool active();
@@ -184,6 +188,7 @@ endmodule
 interface UnaryMap_IFC;
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(ReconfigurableComputeUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -269,8 +274,12 @@ module mkUnaryMap#(
     endmethod
     
     method Action set_state(ReconfigurableComputeUnitState state);
-        reconfiguring.send();
         // UnaryMap currently has no internal state to restore
+        noAction;
+    endmethod
+
+    method Action set_default_config();
+        // UnaryMap has no internal state to reset
         noAction;
     endmethod
     
@@ -336,6 +345,7 @@ interface BinaryMap_IFC;
     method Action set_state(ReconfigurableComputeUnitState state);
     method ActionValue#(Maybe#(BinaryMapState)) set_new_config_raw(Maybe#(BinaryMapConfig) new_config);
     method Action set_state_raw(Maybe#(BinaryMapState) state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -453,7 +463,6 @@ module mkBinaryMap#(
     endmethod 
     
     method Action set_state(ReconfigurableComputeUnitState state);
-        reconfiguring.send();
         // BinaryMap currently has no internal state to restore
         noAction;
     endmethod
@@ -467,9 +476,13 @@ module mkBinaryMap#(
     endmethod 
     
     method Action set_state_raw(Maybe#(BinaryMapState) state);
-        reconfiguring.send();
+        // No state to restore for BinaryMap
     endmethod
 
+    method Action set_default_config();
+        // BinaryMap has no internal state to reset
+        noAction;
+    endmethod
 
     method Bool active();
         return activityWire;
@@ -489,6 +502,7 @@ endmodule
 interface AccumBigTile_IFC;
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(ReconfigurableComputeUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -634,10 +648,13 @@ module mkAccumBigTile#(
     endmethod
     
     method Action set_state(ReconfigurableComputeUnitState st);
-        reconfiguring.send();
         if (st matches tagged Tag_AccumBigTile .s) begin 
             state <= s;
         end 
+    endmethod
+
+    method Action set_default_config();
+        state <= AccumBigTile_Fill;
     endmethod
     
     method Bool active();
@@ -649,6 +666,7 @@ endmodule
 interface ReconfigurableComputeUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(Maybe#(ReconfigurableComputeUnitState) state);
+    method Action set_default_config();
     method Bool active();
 endinterface 
 
@@ -675,14 +693,15 @@ module mkReconfigurableComputeUnit#(
     ALU alu <- mkALU();
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(SelectedCU) selected_cu <- mkReg(None_Selected);
+    Reg#(SelectedCU) allocated_cu <- mkReg(None_Selected);
 
     // TODO: Actually insert ALU logic
 
     // Internal core IO, adapted from external IO
-    let accum <- mkAccum(alu.compute_binary, inputs, outputs, selected_cu, my_id, id);
-    let unarymap <- mkUnaryMap(alu.compute_unary, inputs, outputs, selected_cu, my_id, id);
-    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs, selected_cu, my_id, id);
-    // let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs, selected_cu, my_id, id);
+    let accum <- mkAccum(alu.compute_binary, inputs, outputs, allocated_cu, my_id, id);
+    let unarymap <- mkUnaryMap(alu.compute_unary, inputs, outputs, allocated_cu, my_id, id);
+    let binarymap <- mkBinaryMap(alu.compute_binary, inputs, outputs, allocated_cu, my_id, id);
+    // let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs, allocated_cu, my_id, id);
 
     rule pass_none if (selected_cu == None_Selected && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
@@ -720,18 +739,30 @@ module mkReconfigurableComputeUnit#(
             end 
         end
 
+        allocated_cu <= None_Selected;
+
         return c_to_store;
     endmethod 
     
     method Action set_state(Maybe#(ReconfigurableComputeUnitState) state);
-        reconfiguring.send();
         if (state matches tagged Valid .v) begin
             accum.set_state(v);
             unarymap.set_state(v);
             binarymap.set_state(v);
             // accumbigtile.set_state(v);
+
+            allocated_cu <= selected_cu;
         end
     endmethod 
+
+    method Action set_default_config();
+        accum.set_default_config();
+        unarymap.set_default_config();
+        binarymap.set_default_config();
+        // accumbigtile.set_default_config();
+
+        allocated_cu <= selected_cu;
+    endmethod
     
     method Bool active();
         return accum.active() || unarymap.active() || binarymap.active() ; //|| accumbigtile.active();

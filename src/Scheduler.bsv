@@ -89,6 +89,10 @@ module mkScheduler#(
     function is_zero(x) = x == 0; 
     function find_inactive(x) = findIndex(is_zero, activity);
 
+    rule display_activity if (started);
+        $display("Activity for compute type: ", fshow(my_compute_type), fshow(activity));
+    endrule
+
     // (* fire_when_enabled *)  // Commented out due to scheduling conflicts
     rule schedule_it if (started &&& find_inactive(activity) matches tagged Valid .idx); 
         $display("chose %d as the inactive node in scheduler for compute type %s", idx, fshow(my_compute_type));

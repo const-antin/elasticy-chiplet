@@ -11,7 +11,7 @@ import Reconfigurable_META_CHAIN_3::*;
 
 (* synthesize *)
 module mkInterconnect_3x3_5(InterconnectIfc#(3, 3));
-    let ic <- mkInterconnect(5);
+    let ic <- mkInterconnect(1);
     return ic;
 endmodule
 
@@ -62,12 +62,5 @@ module mkFIFONto1_TMul_6_NUM_PORTS_GlobalPortID(FIFONto1_IFC#(TMul#(6, NUM_PORTS
     let f <- mkFIFONto1;
     return f;
 endmodule
-
-(* synthesize *)
-module mkInstructionDecoder_AnyGroupConfig_32(InstructionDecoder#(AnyGroupConfig, 32));
-    let d <- mkInstructionDecoder;
-    return d;
-endmodule
-
 endpackage
 

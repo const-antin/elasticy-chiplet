@@ -83,6 +83,8 @@ module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
     Bool blocked = pack(full_units) > 0;
     Wire#(Bool) blocked_wire <- mkDWire(False);
 
+    Reg#(Bool) configured <- mkReg(False);
+
     (* no_implicit_conditions *)
     rule get_blocked;
         blocked_wire <= blocked;
@@ -109,11 +111,26 @@ module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
     endfunction
 
     // Handle configuration/state messages (port 0 only), separate from data forwarding
+    (* preempts = "use_tag_state, forward" *)
     rule use_tag_state if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_State .st); 
         frominterconnect_fifof[0].fifof.deq;
         if (st matches tagged Tag_MATMUL_0PRE_0POST .mm_cfg) begin
             mmu1.set_state(mm_cfg.mmu1);
             cu1.set_state(mm_cfg.cu1);
+            configured <= True;
+        end
+    endrule
+
+    (*preempts = "use_divider, forward"*)
+    rule use_divider if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_Divider);
+        frominterconnect_fifof[0].fifof.deq;
+        if (isValid(id)) begin
+            configuration_send_fifos[0].enq(id.Valid);
+        end
+        if (!configured) begin
+            mmu1.set_default_config();
+            cu1.set_default_config();
+            configured <= True;
         end
     endrule
 
@@ -126,7 +143,7 @@ module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
                         frominterconnect_fifof[i].fifof.deq;
                         if (isValid(id)) begin
                             configuration_send_fifos[i].enq(id.Valid);
-                        end
+                        end 
                     end else begin 
                         $display("Got divider but configuration send fifo is full");
                     end 
@@ -148,6 +165,9 @@ module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
 
     // Output adaptation
     let output_fifo = internal_fifos[1];
+    
+    // Ensure block tokens have priority over regular data messages
+    (* descending_urgency = "output_units_0_process_block_token, output_units_1_process_block_token, output_units_2_process_block_token, output_units_3_process_block_token, send_out" *)
     rule send_out if (!reconfiguring && isValid(id)); 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             Tuple2#(ChannelMessage, Bool) element = ?;
@@ -189,6 +209,7 @@ module mkReconfigurableMATMUL_0PRE_0POST(ReconfigurableMATMUL_0PRE_0POST);
         end
 
         reconfiguring.send();
+        configured <= False;
         return pack(blocked_units) > 0;
     endmethod 
     

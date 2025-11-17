@@ -73,6 +73,7 @@ endfunction
 interface AccumRetile_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -94,7 +95,7 @@ module mkAccumRetile#(
     Reg#(UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1))) col_ptr <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     Wire#(Bool) input_used <- mkDWire(False);
     Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
@@ -190,11 +191,15 @@ module mkAccumRetile#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_AccumRetile .s) begin 
             acc <= s.acc;
             col_ptr <= s.col_ptr;
         end 
+    endmethod
+
+    method Action set_default_config();
+        acc <= 0;
+        col_ptr <= 0;
     endmethod
     
     method Bool active();
@@ -206,6 +211,7 @@ endmodule
 interface Broadcast_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -222,7 +228,7 @@ module mkBroadcast#(
     Reg#(Vector#(BROADCAST_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_idx <- mkReg(replicate(tagged Invalid));
     
     Wire#(Bool) activityWire <- mkDWire(False);
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     Wire#(Bool) input_used <- mkDWire(False);
     Wire#(Vector#(NUM_PORTS, Maybe#(ChannelMessage))) compute_outputs <- mkDWire(replicate(tagged Invalid));
 
@@ -326,8 +332,12 @@ module mkBroadcast#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
         // Broadcast currently has no internal state to restore
+        noAction;
+    endmethod
+
+    method Action set_default_config();
+        // Broadcast has no internal state to reset
         noAction;
     endmethod
     
@@ -340,6 +350,7 @@ endmodule
 interface Flatten_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -354,7 +365,7 @@ module mkFlatten#(
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(StopToken) rank <- mkReg(0);
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     
     Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Bool) input_used <- mkDWire(False);
@@ -440,8 +451,12 @@ module mkFlatten#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
         // Flatten currently has no internal state to restore
+        noAction;
+    endmethod
+
+    method Action set_default_config();
+        // Flatten has no internal state to reset
         noAction;
     endmethod
     
@@ -469,7 +484,7 @@ module mkPartition#(
     ) (Partition_IFC);
 
     let allocated = selected_mu == Partition_Selected;
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) sel_idx <- mkReg(0);
     Reg#(Vector#(PARTITION_NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_idx <- mkReg(replicate(tagged Invalid));
@@ -641,6 +656,7 @@ endmodule
 interface Promote_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -652,7 +668,7 @@ module mkPromote#(
     Bit#(4) stage_position
     ) (Promote_IFC);
 
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     let allocated = selected_mu == Promote_Selected;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
@@ -733,8 +749,12 @@ module mkPromote#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
         // Promote currently has no internal state to restore
+        noAction;
+    endmethod
+
+    method Action set_default_config();
+        // Promote has no internal state to reset
         noAction;
     endmethod
     
@@ -759,7 +779,7 @@ module mkReassemble#(
     Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) stage_position
     ) (Reassemble_IFC);
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     let allocated = selected_mu == Reassemble_Selected;
     Reg#(Vector#(REASSEMBLE_MAX_NUM_INPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_idx <- mkReg(replicate(tagged Invalid));
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
@@ -965,6 +985,7 @@ endmodule
 interface RepeatStatic_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -975,7 +996,7 @@ module mkRepeatStatic#(
     Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) stage_position
     ) (RepeatStatic_IFC);
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     let allocated = selected_mu == RepeatStatic_Selected;
     
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
@@ -1081,10 +1102,13 @@ module mkRepeatStatic#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_RepeatStatic .s) begin 
             count <= s.count;
         end 
+    endmethod
+
+    method Action set_default_config();
+        count <= 0;
     endmethod
     
     method Bool active();
@@ -1108,7 +1132,7 @@ module mkTiledReshape#(
     ) (TileReshape_IFC);
 
     let allocated = selected_mu == TiledReshape_Selected;
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     Reg#(UInt#(8)) chunk_size <- mkRegU;
     Reg#(UInt#(8)) num_cols <- mkRegU;
     Reg#(UInt#(8)) num_rows <- mkRegU;
@@ -1351,6 +1375,7 @@ endmodule
 interface TiledRetileStreamify_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -1361,7 +1386,7 @@ module mkTiledRetileStreamify#(
     Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) stage_position
     ) (TiledRetileStreamify_IFC);
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     let allocated = selected_mu == TiledRetileStreamify_Selected;
     Reg#(Bool) filter_mask <- mkRegU;
     Reg#(Bool) split_row <- mkRegU;
@@ -1462,10 +1487,13 @@ module mkTiledRetileStreamify#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_RetileStreamify .s) begin 
             col_idx <= s.col_idx;
         end 
+    endmethod
+
+    method Action set_default_config();
+        col_idx <= 0;
     endmethod
     
     method Bool active();
@@ -1477,6 +1505,7 @@ endmodule
 interface Counter_IFC; 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface 
 
@@ -1494,7 +1523,7 @@ module mkCounter#(
     Reg#(UInt#(16)) max_idx <- mkReg(0);
     
     Wire#(Bool) activityWire <- mkDWire(False);
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     Wire#(Vector#(NUM_PORTS, Bool)) input_used <- mkDWire(replicate(False));
     Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
@@ -1552,10 +1581,13 @@ module mkCounter#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
         if (state matches tagged Tag_Counter .s) begin 
             cur_idx <= s.cur;
         end 
+    endmethod
+
+    method Action set_default_config();
+        cur_idx <= 0;
     endmethod
     
     method Bool active();
@@ -1568,6 +1600,7 @@ endmodule
 interface Printer_IFC; 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
+    method Action set_default_config();
     method Bool active();
 endinterface 
 
@@ -1579,7 +1612,7 @@ module mkPrinter#(
     Bit#(4) stage_position
     ) (Printer_IFC);
 
-    PulseWire reconfiguring <- mkPulseWire;
+    PulseWire reconfiguring <- mkPulseWireOR;
     let allocated = selected_mu == Printer_Selected;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
     
@@ -1642,8 +1675,12 @@ module mkPrinter#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
         // Printer currently has no internal state to restore
+        noAction;
+    endmethod
+
+    method Action set_default_config();
+        // Printer has no internal state to reset
         noAction;
     endmethod
     
@@ -1676,6 +1713,7 @@ endfunction
 interface ReconfigurableMetaUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(Maybe#(ReconfigurableMetaUnitState) st);
+    method Action set_default_config();
     method Bool active();
 endinterface 
 
@@ -1687,20 +1725,22 @@ module mkReconfigurableMetaUnit#(
 ) (ReconfigurableMetaUnit_IFC);
 
     Reg#(SelectedMU) selected_mu <- mkReg(None_Selected);
-    PulseWire reconfiguring <- mkPulseWire;
+    Reg#(SelectedMU) allocated_mu <- mkReg(None_Selected);
 
-    let retile <- mkAccumRetile(inputs, outputs, selected_mu, my_id, id);
-    let broadcast <- mkBroadcast(inputs, outputs, selected_mu, my_id, id);
-    let flatten <- mkFlatten(inputs, outputs, selected_mu, my_id, id);
-    let partition <- mkPartition(inputs, outputs, selected_mu, my_id, id);
-    let promote <- mkPromote(inputs, outputs, selected_mu, my_id, id);
-    let reassemble <- mkReassemble(inputs, outputs, selected_mu, my_id, id);
-    let repeat_static <- mkRepeatStatic(inputs, outputs, selected_mu, my_id, id);
-    let tiledretilestreamify <- mkTiledRetileStreamify(inputs, outputs, selected_mu, my_id, id);
-    let printer <- mkPrinter(inputs, outputs, selected_mu, my_id, id);
-    let counter <- mkCounter(inputs, outputs, selected_mu, my_id, id);
+    PulseWire reconfiguring <- mkPulseWireOR;
 
-    rule pass_none if (selected_mu == None_Selected && !reconfiguring);
+    let retile <- mkAccumRetile(inputs, outputs, allocated_mu, my_id, id);
+    let broadcast <- mkBroadcast(inputs, outputs, allocated_mu, my_id, id);
+    let flatten <- mkFlatten(inputs, outputs, allocated_mu, my_id, id);
+    let partition <- mkPartition(inputs, outputs, allocated_mu, my_id, id);
+    let promote <- mkPromote(inputs, outputs, allocated_mu, my_id, id);
+    let reassemble <- mkReassemble(inputs, outputs, allocated_mu, my_id, id);
+    let repeat_static <- mkRepeatStatic(inputs, outputs, allocated_mu, my_id, id);
+    let tiledretilestreamify <- mkTiledRetileStreamify(inputs, outputs, allocated_mu, my_id, id);
+    let printer <- mkPrinter(inputs, outputs, allocated_mu, my_id, id);
+    let counter <- mkCounter(inputs, outputs, allocated_mu, my_id, id);
+
+    rule pass_none if (allocated_mu == None_Selected && !reconfiguring);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (inputs[i].notEmpty &&& outputs[i].notFull) begin
                 if (inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
@@ -1743,11 +1783,13 @@ module mkReconfigurableMetaUnit#(
             end 
         end
 
+        allocated_mu <= None_Selected;
+
         return c_to_store;
     endmethod 
     
     method Action set_state(Maybe#(ReconfigurableMetaUnitState) state);
-        reconfiguring.send();
+        // Don't fire reconfiguring wire during state restoration - only during actual reconfiguration
         if (state matches tagged Valid .v) begin
             retile.set_state(v);
             broadcast.set_state(v);
@@ -1757,8 +1799,24 @@ module mkReconfigurableMetaUnit#(
             tiledretilestreamify.set_state(v);
             printer.set_state(v);
             counter.set_state(v);
+
+            allocated_mu <= selected_mu;
         end
     endmethod 
+
+    method Action set_default_config();
+        retile.set_default_config();
+        broadcast.set_default_config();
+        flatten.set_default_config();
+        // partition and reassemble use allocate pattern, skip them
+        promote.set_default_config();
+        repeat_static.set_default_config();
+        tiledretilestreamify.set_default_config();
+        printer.set_default_config();
+        counter.set_default_config();
+
+        allocated_mu <= selected_mu;
+    endmethod
     
     method Bool active();
         return retile.active() || broadcast.active() || flatten.active() || partition.active() || promote.active() || reassemble.active() || repeat_static.active() || tiledretilestreamify.active() || printer.active() || counter.active();

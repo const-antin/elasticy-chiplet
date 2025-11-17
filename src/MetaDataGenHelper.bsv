@@ -152,8 +152,15 @@ module mkMetaDataGenReader (MetaDataGenReader);
     return x;
   endmethod
 
-  method Action close() if (isOpen && !loading);
+  method Action close();
+    // If currently loading, abort and close the file handle
+    if (loading) begin
+      $fclose(f);
+    end
+    // Reset all state to allow clean re-opening
     isOpen  <= False;
+    loading <= False;
+    li      <= 0;
   endmethod
 
   method Bool ready();

@@ -23,6 +23,7 @@ typedef 4 NUM_OUTPUTS;
 interface MemoryUnit;
     method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) cfg);
     method Action set_state(Maybe#(ReconfigurableMemoryUnitState) st);
+    method Action set_default_config();
     method Bool active();
 endinterface
 
@@ -262,7 +263,6 @@ module mkMemoryUnit#(
     endmethod
 
     method Action set_state(Maybe#(ReconfigurableMemoryUnitState) st);
-        reconfiguring.send();
         if (st matches tagged Valid .state) begin
             case (state) matches
                 tagged Tag_Bufferize .buff_state: begin
@@ -281,6 +281,12 @@ module mkMemoryUnit#(
                 end
             endcase
         end
+    endmethod
+
+    method Action set_default_config();
+        stored_loc_paused <= tagged Invalid;
+        loaded_loc_paused <= tagged Invalid;
+        // Memory unit has no default config to set; state is managed by C grid
     endmethod
 
     method Bool active();

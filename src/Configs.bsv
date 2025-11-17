@@ -264,7 +264,7 @@ typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32)
 
 // Per-mode States
 typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_LinearState deriving (Bits, FShow, Eq);
-typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_DynState deriving (Bits, FShow, Eq);
+typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; UInt#(32) totalTiles; UInt#(32) emitted; } AR_DynState deriving (Bits, FShow, Eq);
 typedef struct { UInt#(32) r; UInt#(32) c; } AR_RandState deriving (Bits, FShow, Eq);
 typedef struct { UInt#(32) seen; } AW_LinearState deriving (Bits, FShow, Eq);
 typedef struct { UInt#(32) seen; UInt#(32) curAddr; } AW_RandState deriving (Bits, FShow, Eq);

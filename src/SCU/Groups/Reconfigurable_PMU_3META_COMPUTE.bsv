@@ -93,6 +93,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
     Bool blocked = pack(full_units) > 0;
     Wire#(Bool) blocked_wire <- mkDWire(False);
 
+    Reg#(Bool) configured <- mkReg(False);
+
     (* no_implicit_conditions *)
     rule get_blocked;
         blocked_wire <= blocked;
@@ -119,6 +121,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
     endfunction
 
     // Handle configuration/state messages (port 0 only), separate from data forwarding
+    (* preempts = "use_tag_state, forward" *)
     rule use_tag_state if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_State .st); 
         frominterconnect_fifof[0].fifof.deq;
         if (st matches tagged Tag_PMU_3META_COMPUTE .pm_cfg) begin
@@ -127,6 +130,23 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
             mu2.set_state(pm_cfg.mu2);
             mu3.set_state(pm_cfg.mu3);
             cu1.set_state(pm_cfg.cu1);
+            configured <= True;
+        end
+    endrule
+
+    (*preempts = "use_divider, forward"*)
+    rule use_divider if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_Divider);
+        frominterconnect_fifof[0].fifof.deq;
+        if (isValid(id)) begin
+            configuration_send_fifos[0].enq(id.Valid);
+        end
+        if (!configured) begin
+            pmu1.set_default_config();
+            mu1.set_default_config();
+            mu2.set_default_config();
+            mu3.set_default_config();
+            cu1.set_default_config();
+            configured <= True;
         end
     endrule
 
@@ -139,7 +159,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
                         frominterconnect_fifof[i].fifof.deq;
                         if (isValid(id)) begin
                             configuration_send_fifos[i].enq(id.Valid);
-                        end
+                        end 
                     end else begin 
                         $display("Got divider but configuration send fifo is full");
                     end 
@@ -161,6 +181,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
 
     // Output adaptation
     let output_fifo = internal_fifos[4];
+    
+    // Ensure block tokens have priority over regular data messages
+    (* descending_urgency = "output_units_0_process_block_token, output_units_1_process_block_token, output_units_2_process_block_token, output_units_3_process_block_token, send_out" *)
     rule send_out if (!reconfiguring && isValid(id)); 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             Tuple2#(ChannelMessage, Bool) element = ?;
@@ -207,6 +230,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
         end
 
         reconfiguring.send();
+        configured <= False;
         return pack(blocked_units) > 0;
     endmethod 
     
@@ -216,6 +240,12 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
     interface get_configurations = genWith(mkGetConfiguration);
 
     method NodeState get_activity() = activity;
+endmodule
+
+
+module mkEmptyPMU_3META_COMPUTE(ReconfigurablePMU_3META_COMPUTE);
+    let g <- mkReconfigurablePMU_3META_COMPUTE(0, 0);
+    return g;
 endmodule
 
 endpackage
