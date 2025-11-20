@@ -44,9 +44,9 @@ class Mixtral8x7b:
 def test_gemm_revet_sweep():
     mock_bf16 = False
     # ------------ Model Configuration ------------
-    # model_config = SmallerMixtral()
+    model_config = SmallerMixtral()
     # model_config = TinyMixtral()
-    model_config = Mixtral8x7b()
+    # model_config = Mixtral8x7b()
 
     tile_Ns = [16]  # For the batch dim (16 or 64)
     tile_Fs = [64]  # For the model_config.moe_inter_dim

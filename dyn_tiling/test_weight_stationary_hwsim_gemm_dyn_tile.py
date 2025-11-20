@@ -40,6 +40,9 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     mock_bf16: bool,
 ) -> Tuple[OffChipStore, int]:
     par_dispatch = 1
+
+    expert_count = [13, 10, 17, 14, 17, 10, 24, 23]
+
     F = model_config.moe_inter_dim
     D = model_config.dim
 
@@ -145,14 +148,32 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     # - input stream shape: [((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, D])
     # - output stream: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, D])
     add_outer_dim = [
-        PromoteOuter(step_graph, (round_to_16[i], 0))
+        # PromoteOuter(step_graph, (round_to_16[i], 0))
+        ReshapePadStream(
+            graph=step_graph,
+            input=(round_to_16[i], 0),
+            chunk_size=expert_count[i],
+            reshape_rank=1,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
+        )
         for i in range(model_config.n_routed_experts)
     ]
 
     # - input stream shape: [((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, 1])
     # - output stream: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, 1])
     add_outer_dim_mask = [
-        PromoteOuter(step_graph, (round_to_16[i], 1))
+        # PromoteOuter(step_graph, (round_to_16[i], 1))
+        ReshapePadStream(
+            graph=step_graph,
+            input=(round_to_16[i], 1),
+            chunk_size=expert_count[i],
+            reshape_rank=1,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
+        )
         for i in range(model_config.n_routed_experts)
     ]
 

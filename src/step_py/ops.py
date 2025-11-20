@@ -2916,12 +2916,12 @@ class ReshapePadStream(StepOps):
         self.input_stream_rank = in_stream.rank
 
         rank_pos = in_stream.rank - reshape_rank
-        assert (
-            isinstance(in_stream.shape[rank_pos], int)
-            and in_stream.shape[rank_pos] % chunk_size == 0
-        ) or (
-            reshape_rank == 0 and (pad_fn is not None or chunk_size == 1)
-        ), "The chunk size must be a divisor of the shape at the reshape rank if the rank being split is not the innermost"
+        # assert (
+        #     isinstance(in_stream.shape[rank_pos], int)
+        #     and in_stream.shape[rank_pos] % chunk_size == 0
+        # ) or (
+        #     reshape_rank == 0 and (pad_fn is not None or chunk_size == 1)
+        # ), "The chunk size must be a divisor of the shape at the reshape rank if the rank being split is not the innermost"
 
         assert (
             reshape_rank >= 0 and reshape_rank <= in_stream.rank

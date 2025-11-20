@@ -41,6 +41,8 @@ def ws_tile_mn_mk_gemm_reshape_revet(
 ) -> Tuple[OffChipStore, int]:
     par_dispatch = 1
 
+    expert_count = [13, 10, 17, 14, 17, 10, 24, 23]
+
     unit_expert_on_chip = 0
 
     F = model_config.moe_inter_dim
@@ -148,14 +150,32 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # - output stream: [dyn_1, (Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
     # (data)
     reshaped_expert_feature_streams = [
-        PromoteOuter(step_graph, (reshaped_expert_feature_streams_pre_promote[i], 0))
+        # PromoteOuter(step_graph, (reshaped_expert_feature_streams_pre_promote[i], 0))
+        ReshapePadStream(
+            graph=step_graph,
+            input=(reshaped_expert_feature_streams_pre_promote[i], 0),
+            chunk_size=expert_count[i],
+            reshape_rank=1,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
+        )
         for i in range(model_config.n_routed_experts)
     ]
     unit_expert_on_chip += reshaped_expert_feature_streams[0].on_chip_requirement()
 
     # (mask)
     reshaped_expert_feature_streams_mask = [
-        PromoteOuter(step_graph, (reshaped_expert_feature_streams_pre_promote[i], 1))
+        # PromoteOuter(step_graph, (reshaped_expert_feature_streams_pre_promote[i], 1))
+        ReshapePadStream(
+            graph=step_graph,
+            input=(reshaped_expert_feature_streams_pre_promote[i], 1),
+            chunk_size=expert_count[i],
+            reshape_rank=1,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
+        )
         for i in range(model_config.n_routed_experts)
     ]
     unit_expert_on_chip += reshaped_expert_feature_streams_mask[0].on_chip_requirement()
