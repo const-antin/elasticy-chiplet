@@ -13,6 +13,7 @@ import Connectable::*;
 import Interconnect::*;
 import StmtFSM::*;
 import DReg::*;
+import CommitIfc::*;
 
 typedef 4 NUM_COMPUTE_TYPES;
 typedef 4 MAX_NUM_PORTS;
@@ -32,7 +33,7 @@ typedef union tagged {
 
 interface RoutingTranslator;
     interface Get#(DataWithTarget) get;
-    interface FIFOF#(Tuple2#(ChannelMessage, Bool)) put;
+    interface RecvCommit#(Tuple2#(ChannelMessage, Bool)) recv;
 endinterface 
 
 module mkRoutingTranslator#(
@@ -40,11 +41,10 @@ module mkRoutingTranslator#(
     Reg#(Maybe#(Entry)) lookup_response,
     Reg#(Maybe#(StreamID)) invalidate_target) (RoutingTranslator);
 
-    FIFOF#(Tuple2#(ChannelMessage, Bool)) in <- mkPipelineFIFOF;
+    Wire#(Tuple2#(ChannelMessage, Bool)) in <- mkWire();
+    Wire#(Bool) accepted <- mkDWire(False);
 
     Reg#(InternalTableState) store_target <- mkReg(tagged Tag_Invalid); // previous from each direction, PMU, PCU0, PCU1, PCU2
-
-    PulseWire deq_pulse <- mkPulseWire;
 
     (* fire_when_enabled *)
     // (* no_implicit_conditions *)
@@ -54,11 +54,13 @@ module mkRoutingTranslator#(
         // Debug: always show if we see a response on the bus
         if (lookup_response matches tagged Valid .e) begin
             $display("RoutingTranslator: Response on bus - resp.sid: ", fshow(e.id.sid), ", resp.pid: ", fshow(e.id.pid), ", store_target: ", fshow(store_target));
+            $display("My state: ", fshow(store_target));
+            $display("Pred: %b, %b, %b", !in.snd, in.fst.id.sid == e.id.sid);
         end
         
         // Check for lookup response FIRST using store_target, before potentially overwriting new_target with a new request
         // This ensures we don't lose a response if a new request comes in the same cycle
-        if (store_target matches tagged Tag_Requested .req) begin
+        if (store_target matches tagged Tag_Requested .req &&& !in.snd &&& in.fst.id.sid == req.sid) begin
             if (lookup_response matches tagged Valid .e) begin
                 $display("RoutingTranslator: Checking response - req.sid: ", fshow(req.sid), ", resp.sid: ", fshow(e.id.sid), ", match: ", fshow(e.id.sid == req.sid));
                 if (e.id.sid == req.sid) begin
@@ -69,27 +71,22 @@ module mkRoutingTranslator#(
             end else begin
                 $display("RoutingTranslator: Waiting for response, req: ", fshow(req), ", lookup_response: Invalid");
             end
-        end else begin
-            // Debug: show state when we're not waiting for a response
-            if (lookup_response matches tagged Valid .e) begin
-                $display("RoutingTranslator: Response available but not in Tag_Requested state. store_target: ", fshow(store_target), ", resp.sid: ", fshow(e.id.sid));
-            end
         end
         
-        if (in.notEmpty &&& !in.first.snd &&& lookup_request.notFull) begin 
+        if (!in.snd &&& lookup_request.notFull) begin 
             // Entry old / outdated? Enqueue request 
             // Compare on sid only, since pid in messages is always 0
-            if (new_target matches tagged Tag_Entry .e &&& e.id.sid != in.first.fst.id.sid) begin 
-                new_target = tagged Tag_Requested in.first.fst.id;
-                lookup_request.enq(in.first.fst.id);
+            if (new_target matches tagged Tag_Entry .e &&& e.id.sid != in.fst.id.sid) begin 
+                new_target = tagged Tag_Requested in.fst.id;
+                lookup_request.enq(in.fst.id);
                 $display("Requested. New target: ", fshow(new_target));
-            end else if (new_target matches tagged Tag_Requested .r &&& r.sid != in.first.fst.id.sid) begin 
-                new_target = tagged Tag_Requested in.first.fst.id;
-                lookup_request.enq(in.first.fst.id);
+            end else if (new_target matches tagged Tag_Requested .r &&& r.sid != in.fst.id.sid) begin 
+                new_target = tagged Tag_Requested in.fst.id;
+                lookup_request.enq(in.fst.id);
                 $display("Requested. New target: ", fshow(new_target));
             end else if (new_target matches tagged Tag_Invalid) begin 
-                new_target = tagged Tag_Requested in.first.fst.id;
-                lookup_request.enq(in.first.fst.id);
+                new_target = tagged Tag_Requested in.fst.id;
+                lookup_request.enq(in.fst.id);
                 $display("Requested. New target: ", fshow(new_target));
             end 
         end 
@@ -103,10 +100,6 @@ module mkRoutingTranslator#(
                 $display("Invalidated target");
             end 
         end
-
-        if (deq_pulse) begin 
-            in.deq;
-        end 
 
         // $display("Setting store_target to", fshow(new_target));
         store_target <= new_target;
@@ -123,24 +116,35 @@ module mkRoutingTranslator#(
 
     interface Get get;
         method ActionValue#(DataWithTarget) get if (
-            in.first.snd || is_entry(in.first.fst.id));
-            deq_pulse.send;
-            if (in.first.snd) begin 
-                return DataWithTarget {data: in.first.fst, x: 0, y: 0}; // preemption table
+            in.snd || is_entry(in.fst.id));
+            accepted <= True;
+            $display("Accepting data..");
+            if (in.snd) begin 
+                return DataWithTarget {data: in.fst, x: 0, y: 0}; // preemption table
             end else begin
-            // in.deq;
-                return DataWithTarget {data: in.first.fst, x: store_target.Tag_Entry.x, y: store_target.Tag_Entry.y};
+                return DataWithTarget {data: in.fst, x: store_target.Tag_Entry.x, y: store_target.Tag_Entry.y};
             end 
         endmethod 
     endinterface 
 
-    interface put = in;
+    interface RecvCommit recv;
+        method Action datain(Tuple2#(ChannelMessage, Bool) d);
+            in <= d;
+        endmethod
+
+        method Bool accept();
+            return accepted;
+        endmethod
+    endinterface
+
 endmodule
 
-module mkRoutingTranslatorTest (Empty);
+module mkSimpleRoutingTranslatorTest (Empty);
     let request <- mkPipelineFIFOF();
     let response <- mkDReg(tagged Invalid);
     let invalidate <- mkDReg(tagged Invalid);
+
+    let in <- mkPipelineFIFOF();
 
     let trans <- mkRoutingTranslator(
         request, 
@@ -148,11 +152,14 @@ module mkRoutingTranslatorTest (Empty);
         invalidate
     );
 
+    mkConnection(trans.recv, toGet(in));
+
     mkAutoFSM(
         seq 
             action 
-                trans.put.enq(tuple2(ChannelMessage {
-                    id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 2}
+                in.enq(tuple2(ChannelMessage {
+                    id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 2}, 
+                    body: unpack(0)
                 }, False));
                 $display("Enqueued");
             endaction 
@@ -175,4 +182,88 @@ module mkRoutingTranslatorTest (Empty);
         endseq 
     );
 endmodule
+
+/* First: Connect a input to the translator, give no response. 
+ * Then connect another input, and check if the translator issues a new request.
+ */
+module mkPreemptedRoutingTranslatorTest (Empty);
+    let request <- mkPipelineFIFOF();
+    let response <- mkDReg(tagged Invalid);
+    let invalidate <- mkDReg(tagged Invalid);
+
+    let trans <- mkRoutingTranslator(
+        request,
+        response,
+        invalidate
+    );
+
+    let data_first = tuple2(ChannelMessage {
+        id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 2}, 
+        body: unpack(0)
+    }, False);
+
+    let data_second = tuple2(ChannelMessage {
+        id: GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_MU}, pid: 2}, 
+        body: unpack(0)
+    }, False);
+
+    Reg#(Bool) data_first_pred <- mkReg(False);
+    Reg#(Bool) data_second_pred <- mkReg(False);
+
+    rule put_data_first if (data_first_pred);
+        trans.recv.datain(data_first);
+    endrule 
+
+    rule put_data_second if (data_second_pred);
+        trans.recv.datain(data_second);
+    endrule 
+
+    rule data_second_unset if (data_second_pred && trans.recv.accept);
+        data_second_pred <= False;
+        $display("Data second unset");
+    endrule 
+
+    mkAutoFSM(
+        seq 
+            action 
+                $display("Enqueued first data");
+                data_first_pred <= True;
+            endaction 
+            while (!request.notEmpty) action 
+                noAction;
+                $display("Waiting for first response");
+            endaction
+            action 
+                request.deq;
+                data_first_pred <= False;
+                $display("Dequeued first request. ");
+                $display("Removed data from input. Attaching different data ");
+            endaction 
+            action
+                data_second_pred <= True;
+                $display("Attached different data to input");
+            endaction 
+            while (!request.notEmpty) action 
+                $display("Waiting for second response");
+            endaction
+            action 
+                request.deq;
+                $display("Dequeued second request");
+            endaction 
+            action 
+                response <= tagged Valid Entry {id: GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_MU}, pid: 2}, x: 2, y: 2};
+                $display("Set response");
+            endaction 
+            action 
+                let x <- trans.get.get();
+                $display("Translator: ", fshow(x));
+            endaction 
+            action 
+                invalidate <= tagged Valid StreamID {id: 1, compute_type: ComputeType_MU};
+            endaction 
+            repeat(500) noAction;
+        endseq 
+    );
+endmodule 
+
 endpackage
