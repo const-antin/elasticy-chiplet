@@ -28,9 +28,19 @@ import CommitToFIFO::*;
 import CPMUGrid::*;
 import PMU::*;
 
-typedef 76 NUM_ENTRIES;
-typedef 5 NUM_DEPTH;
+typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= 5 * MAX_STREAM_IDS_PER_TYPE)
+typedef 15 NUM_DEPTH;
 typedef 19 NUM_RESOURCES;  // 3 IO + 4 Compute + 4 Meta + 4 Matmul + 4 PMU
+typedef 80 NUM_INSTRUCTIONS;  // Number of instructions that can be stored
+typedef 20 MAX_STREAM_IDS_PER_TYPE;  // Maximum stream IDs per compute type (IO, CU, MU, MMU, PMU)
+
+
+(* synthesize *)
+module mkInstructionDecoder_AnyGroupConfig_NUM_INSTRUCTIONS(InstructionDecoder#(AnyGroupConfig, NUM_INSTRUCTIONS));
+    let d <- mkInstructionDecoder;
+    return d;
+endmodule
+
 
 // Layout: 5 columns x 4 rows
 // Column 0: p-table at (0,0), IO at (0,1), (0,2), (0,3)
@@ -77,14 +87,14 @@ endfunction
 
 function UInt#(TLog#(NUM_ENTRIES)) idToStorageLocation(GlobalPortID x);
     // Account for compute_type to avoid collisions between different compute types
-    // Use offsets: IO=0, Compute=10, Meta=20, Matmul=30, PMU=40
-    // This allows up to 10 stream IDs per compute type
+    // Use offsets based on MAX_STREAM_IDS_PER_TYPE
+    UInt#(32) max_per_type = fromInteger(valueOf(MAX_STREAM_IDS_PER_TYPE));
     UInt#(32) base_offset = case (x.sid.compute_type) matches
         ComputeType_IO: return 0;
-        ComputeType_CU: return 10;
-        ComputeType_MU: return 20;
-        ComputeType_MMU: return 30;
-        ComputeType_PMU: return 40;
+        ComputeType_CU: return max_per_type;
+        ComputeType_MU: return 2 * max_per_type;
+        ComputeType_MMU: return 3 * max_per_type;
+        ComputeType_PMU: return 4 * max_per_type;
         default: return 0;
     endcase;
     return truncate(base_offset + extend(x.sid.id));
@@ -93,14 +103,15 @@ endfunction
 function GlobalPortID storageLocationToId(UInt#(TLog#(NUM_ENTRIES)) x);
     // Reverse mapping - determine compute_type from storage location
     UInt#(32) loc = extend(x);
-    ComputeType ct = (loc < 10) ? ComputeType_IO :
-                     (loc < 20) ? ComputeType_CU :
-                     (loc < 30) ? ComputeType_MU :
-                     (loc < 40) ? ComputeType_MMU : ComputeType_PMU;
-    UInt#(32) base_offset = (loc < 10) ? 0 :
-                            (loc < 20) ? 10 :
-                            (loc < 30) ? 20 :
-                            (loc < 40) ? 30 : 40;
+    UInt#(32) max_per_type = fromInteger(valueOf(MAX_STREAM_IDS_PER_TYPE));
+    ComputeType ct = (loc < max_per_type) ? ComputeType_IO :
+                     (loc < 2 * max_per_type) ? ComputeType_CU :
+                     (loc < 3 * max_per_type) ? ComputeType_MU :
+                     (loc < 4 * max_per_type) ? ComputeType_MMU : ComputeType_PMU;
+    UInt#(32) base_offset = (loc < max_per_type) ? 0 :
+                            (loc < 2 * max_per_type) ? max_per_type :
+                            (loc < 3 * max_per_type) ? 2 * max_per_type :
+                            (loc < 4 * max_per_type) ? 3 * max_per_type : 4 * max_per_type;
     return GlobalPortID {sid: StreamID {id: truncate(loc - base_offset), compute_type: ct}, pid: 0};
 endfunction
 
@@ -134,8 +145,24 @@ module mkModernHeteroSystemTest (Empty);
     // Multi-port preemption table
     MultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_DEPTH, NUM_RESOURCES, NUM_PORTS) preemption_table <- mkHeteroPreemptionTable;
 
-    // Unblock token input (combined from all types)
-    FIFOF#(GlobalPortID) unblock_token_in <- mkPipelineFIFOF();
+    // Unblock token input (combined from all types and all ports)
+    // Total: (3 IO + 4 Compute + 4 Meta + 4 Matmul + 4 PMU) × NUM_PORTS
+    // Note: Units send StreamID, so we use StreamID in the arbiter
+    Vector#(TMul#(NUM_RESOURCES, NUM_PORTS), FIFOF#(StreamID)) unblock_tokens <- replicateM(mkPipelineFIFOF);
+    FIFONto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblock_token_in_n <- mkFIFONto1;
+    
+    // Connect unblock_tokens FIFOs to the arbiter
+    for (Integer i = 0; i < valueOf(TMul#(NUM_RESOURCES, NUM_PORTS)); i = i + 1) begin
+        mkConnection(unblock_token_in_n.inputs[i], unblock_tokens[i]);
+    end
+    
+    // Convert StreamID to GlobalPortID for scheduler (pid=0 since we don't care about port ID for unblock tokens)
+    FIFOF#(GlobalPortID) unblock_token_global <- mkPipelineFIFOF;
+    rule convert_streamid_to_globalportid;
+        let sid = unblock_token_in_n.out.first;
+        unblock_token_in_n.out.deq;
+        unblock_token_global.enq(GlobalPortID {sid: sid, pid: 0});
+    endrule
     
     // Activity registers for each type
     Vector#(3, Reg#(NodeState)) activity_io <- replicateM(mkConfigRegU);
@@ -158,7 +185,7 @@ module mkModernHeteroSystemTest (Empty);
     FIFONto1_IFC#(TMul#(4, NUM_PORTS), GlobalPortID) request_matmul_n <- mkFIFONto1;
     FIFONto1_IFC#(TMul#(4, NUM_PORTS), GlobalPortID) request_pmu_n <- mkFIFONto1;
     FIFONto1_IFC#(TMul#(5, NUM_PORTS), GlobalPortID) all_request_n <- mkFIFONto1;
-    
+
     for (Integer i = 0; i < 3 * fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
         mkConnection(request_io[i], request_io_n.inputs[i]);
     end
@@ -173,7 +200,7 @@ module mkModernHeteroSystemTest (Empty);
     mkConnection(all_request_n.inputs[2], request_meta_n.out);
     mkConnection(all_request_n.inputs[3], request_matmul_n.out);
     mkConnection(all_request_n.inputs[4], request_pmu_n.out);
-    
+
     // Combined request to preemption table
     // Note: IO scheduler sends (0,0), (0,1), (0,2) but actual positions are (0,1), (0,2), (0,3)
     // We need to adjust IO requests before sending to preemption table
@@ -209,8 +236,8 @@ module mkModernHeteroSystemTest (Empty);
 
     // Create schedulers for each compute type
     // IO scheduler: 3 units, column 0, x_offset=0, but skip (0,0) which is p-table
-    Scheduler#(3, 10, ReconfigurableIO_3META_Config) scheduler_io <- mkScheduler(
-        unblock_token_in,
+    Scheduler#(3, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) scheduler_io <- mkScheduler(
+        unblock_token_global,
         activity_io,
         map(get_reconfigure_io, io_units),
         all_request_n.out,
@@ -226,8 +253,8 @@ module mkModernHeteroSystemTest (Empty);
     );
 
     // ComputeDirect scheduler: 4 units, column 1
-    Scheduler#(4, 10, ReconfigurableCOMPUTE_DIRECT_Config) scheduler_compute <- mkScheduler(
-        unblock_token_in,
+    Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config) scheduler_compute <- mkScheduler(
+        unblock_token_global,
         activity_compute,
         map(get_reconfigure_compute, compute_units),
         all_request_n.out,
@@ -243,8 +270,8 @@ module mkModernHeteroSystemTest (Empty);
     );
 
     // Meta scheduler: 4 units, column 2
-    Scheduler#(4, 10, ReconfigurableMETA_CHAIN_3_Config) scheduler_meta <- mkScheduler(
-        unblock_token_in,
+    Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMETA_CHAIN_3_Config) scheduler_meta <- mkScheduler(
+        unblock_token_global,
         activity_meta,
         map(get_reconfigure_meta, meta_units),
         all_request_n.out,
@@ -260,8 +287,8 @@ module mkModernHeteroSystemTest (Empty);
     );
 
     // Matmul scheduler: 4 units, column 3
-    Scheduler#(4, 10, ReconfigurableMATMUL_0PRE_0POST_Config) scheduler_matmul <- mkScheduler(
-        unblock_token_in,
+    Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config) scheduler_matmul <- mkScheduler(
+        unblock_token_global,
         activity_matmul,
         map(get_reconfigure_matmul, matmul_units),
         all_request_n.out,
@@ -277,8 +304,8 @@ module mkModernHeteroSystemTest (Empty);
     );
 
     // PMU scheduler: 4 units, column 4
-    Scheduler#(4, 10, ReconfigurablePMU_3META_COMPUTE_Config) scheduler_pmu <- mkScheduler(
-        unblock_token_in,
+    Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) scheduler_pmu <- mkScheduler(
+        unblock_token_global,
         activity_pmu,
         map(get_reconfigure_pmu, pmu_units),
         all_request_n.out,
@@ -458,6 +485,54 @@ module mkModernHeteroSystemTest (Empty);
         mkConnection(preemption_table.preempt_request[i], request_to_preemption_table_ports[i]);
     end
 
+    // Connect unblock_token_out from each unit to unblock_tokens FIFOs using bridges
+    // Each unit has NUM_PORTS outputs, so we need to connect each port individually
+    
+    // IO units: 3 units x NUM_PORTS = indices 0 to (3*NUM_PORTS-1)
+    for (Integer i = 0; i < 3; i = i + 1) begin
+        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
+            RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+            mkConnection(io_units[i].unblock_token_out[j], unblk_bridge.recv);
+            mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[i * fromInteger(valueOf(NUM_PORTS)) + j]));
+        end
+    end
+    
+    // Compute units: 4 units x NUM_PORTS, starting at index 3*NUM_PORTS
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
+            RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+            mkConnection(compute_units[i].unblock_token_out[j], unblk_bridge.recv);
+            mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[3 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
+        end
+    end
+    
+    // Meta units: 4 units x NUM_PORTS, starting at index 7*NUM_PORTS
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
+            RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+            mkConnection(meta_units[i].unblock_token_out[j], unblk_bridge.recv);
+            mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[7 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
+        end
+    end
+    
+    // Matmul units: 4 units x NUM_PORTS, starting at index 11*NUM_PORTS
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
+            RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+            mkConnection(matmul_units[i].unblock_token_out[j], unblk_bridge.recv);
+            mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[11 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
+        end
+    end
+    
+    // PMU units: 4 units x NUM_PORTS, starting at index 15*NUM_PORTS
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
+            RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
+            mkConnection(pmu_units[i].unblock_token_out[j], unblk_bridge.recv);
+            mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[15 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
+        end
+    end
+
     // Fanout request_to_preemption_table to all ports
     // Note: Scheduler now sends correct coordinates (including y_offset), so no adjustment needed
     rule request_to_preemption_table_fanout;
@@ -468,7 +543,7 @@ module mkModernHeteroSystemTest (Empty);
         end
     endrule
 
-    InstructionDecoder#(AnyGroupConfig, 32) i_reader <- mkInstructionDecoder_AnyGroupConfig_32;
+    InstructionDecoder#(AnyGroupConfig, NUM_INSTRUCTIONS) i_reader <- mkInstructionDecoder_AnyGroupConfig_NUM_INSTRUCTIONS;
 
     let fsm <- mkAutoFSM(
         seq
