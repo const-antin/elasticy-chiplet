@@ -31,8 +31,6 @@ endinterface
 (* synthesize *)
 module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
 
-    Vector#(NUM_PORTS, FIFOFToSendCommit#(Tuple2#(ChannelMessage, Bool))) fifof_to_send_commit <- replicateM(mkFIFOFToSendCommit);
-
     Reg#(NodeState) activity <- mkReg(Idle);
 
     Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
@@ -42,13 +40,14 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
 
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_STAGES, Vector#(NUM_PORTS, FIFOF#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
-    function FIFOF#(Tuple2#(ChannelMessage, Bool)) get_send_fifo(FIFOFToSendCommit#(Tuple2#(ChannelMessage, Bool)) x) = x.fifof;
-    let send = map(get_send_fifo, fifof_to_send_commit);
 
     Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);
 
-    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- mapM(mkOutputUnit, send);
+    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- replicateM(mkOutputUnit);
+
+    Vector#(NUM_PORTS, Wire#(Bool)) deq <- replicateM(mkDWire(False));
 
     // Stages (always instantiated)
     let mu1 <- mkReconfigurableMetaUnit(input_fifos, internal_fifos[0], id, 0);
@@ -57,10 +56,10 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
 
     PulseWire reconfiguring <- mkPulseWire;
 
-    function isFull(FIFOF#(Tuple2#(ChannelMessage, Bool)) c) = !c.notFull;
+    function isFull(OutputUnit_IFC c) = c.blocked();
 
     let active = mu1.active || mu2.active || mu3.active;
-    Vector#(NUM_PORTS, Bool) full_units = map(isFull, map(get_send_fifo, fifof_to_send_commit));
+    Vector#(NUM_PORTS, Bool) full_units = map(isFull, output_units);
     Bool blocked = pack(full_units) > 0;
     Wire#(Bool) blocked_wire <- mkDWire(False);
 
@@ -77,7 +76,8 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     endrule 
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
-    function SendCommit#(t) get_send(FIFOFToSendCommit#(t) x) = x.send;
+    function SendCommit#(Tuple2#(ChannelMessage, Bool)) get_send(OutputUnit_IFC x) = x.send;
+    function SendCommit#(StreamID) get_unblock_token_out(FIFOFToSendCommit#(StreamID) x) = x.send;
 
     function GetConfiguration mkGetConfiguration(Integer i);
         return interface GetConfiguration;
@@ -150,14 +150,13 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     let output_fifo = internal_fifos[2];
     
     // Ensure block tokens have priority over regular data messages
-    (* descending_urgency = "output_units_0_process_block_token, output_units_1_process_block_token, output_units_2_process_block_token, output_units_3_process_block_token, send_out" *)
-    rule send_out if (!reconfiguring && isValid(id)); 
+    rule attach_out if (!reconfiguring && isValid(id)); 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             Tuple2#(ChannelMessage, Bool) element = ?;
 
-            if (output_units[i].put.notFull && output_fifo[i].notEmpty) begin 
-                output_fifo[i].deq;
-
+            if (i == 0 && isValid(pending_config_msg)) begin 
+                output_units[i].recv.datain(pending_config_msg.Valid);
+            end else if (output_fifo[i].notEmpty) begin 
                 if (output_fifo[i].first.body matches tagged Tag_Divider) begin 
                     element = tuple2(output_fifo[i].first, True);
                 end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
@@ -167,12 +166,24 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
                 end else begin 
                     element = tuple2(output_fifo[i].first, True);
                 end 
-                output_units[i].put.enq(element);
+                output_units[i].recv.datain(element);
             end 
+        end
+    endrule 
+
+    rule accept_deq;
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
+            if (deq[i]) begin 
+                if (i == 0 && isValid(pending_config_msg)) begin 
+                    pending_config_msg <= tagged Invalid;
+                end else begin 
+                    output_fifo[i].deq;
+                end
+            end
         end
     endrule
 
-    method ActionValue#(Bool) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config new_config);
+    method ActionValue#(Bool) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config new_config) if (!isValid(pending_config_msg));
         $display("Reconfiguring META_CHAIN_3 to ", fshow(new_config));
         targets <= new_config.targets;
         let new_id = GlobalPortID { sid: new_config.id, pid: 0 };
@@ -185,12 +196,12 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
         };
         if (id matches tagged Valid .id) begin 
             let cfg_msg = ChannelMessage { body: tagged Tag_State tagged Tag_META_CHAIN_3 st, id: id, ctr: 0 };
-            fifof_to_send_commit[0].fifof.enq(tuple2(cfg_msg, True));
+            pending_config_msg <= tagged Valid tuple2(cfg_msg, True);
         end
 
         Vector#(NUM_PORTS, Bool) blocked_units = replicate(False);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            let {ctr, not_blocked} <- output_units[i].configure(new_id.sid, new_config.targets[i]);
+            let not_blocked <- output_units[i].reconfigure(new_id.sid, new_config.targets[i]);
             blocked_units[i] = !not_blocked;
         end
 
@@ -200,8 +211,8 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     endmethod 
     
     interface recvs = map(get_recv, frominterconnect_fifof);
-    interface sends = map(get_send, fifof_to_send_commit);
-    interface unblock_token_out = map(get_send, unblock_token_out_fifof);
+    interface sends = map(get_send, output_units);
+    interface unblock_token_out = map(get_unblock_token_out, unblock_token_out_fifof);
     interface get_configurations = genWith(mkGetConfiguration);
 
     method NodeState get_activity() = activity;

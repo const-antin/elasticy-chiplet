@@ -11,11 +11,17 @@ import StmtFSM::*;
 import ConfigReg::*;
 
 interface OutputUnit_IFC;
+    // Inputs: id of calling unit, and ID of its new target for the given port (if any)
+    // Returns: if output was blocked in the last cycle. 
     method ActionValue#(Bool) reconfigure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id);
+
     interface RecvCommit#(Tuple2#(ChannelMessage, Bool)) recv;
     interface SendCommit#(Tuple2#(ChannelMessage, Bool)) send;
+
+    method Bool blocked();
 endinterface 
 
+(* synthesize *)
 module mkOutputUnit (OutputUnit_IFC);
     Reg#(StreamID) unit_id <- mkRegU;
     Reg#(Maybe#(GlobalPortID)) target_id <- mkReg(tagged Invalid);
@@ -93,6 +99,10 @@ module mkOutputUnit (OutputUnit_IFC);
 
         return !out_was_full;
     endmethod
+
+    method Bool blocked();
+        return out_was_full || isValid(block_token);
+    endmethod
 endmodule 
 
 module mkOutputUnitTest (Empty);
@@ -141,6 +151,7 @@ module mkOutputUnitTest (Empty);
             action 
                 $display("Reconfiguring");
                 let x <- unit.reconfigure(unpack(1), tagged Valid unpack(2));
+                $display("Output was full? Expected: True, Received: ", fshow(!x));
             endaction 
             action 
                 let x = unit.send.dataout;
