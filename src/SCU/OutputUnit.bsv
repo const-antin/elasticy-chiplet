@@ -24,7 +24,7 @@ module mkOutputUnit#(
 
     rule process_block_token if (isValid(block_token) &&& !reconfiguring &&& out.notFull);
         let bt = block_token.Valid;
-        let tk = tuple2(ChannelMessage {body: tagged Tag_Unblock tpl_1(bt), id: tpl_2(bt), ctr: 0}, False);
+        let tk = tuple2(ChannelMessage {body: tagged Tag_Unblock tpl_1(bt), id: tpl_2(bt), ctr: 0}, True);
         out.enq(tk);
         block_token <= tagged Invalid;
         $display("Enqueued unblock token into output unit");

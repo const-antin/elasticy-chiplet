@@ -93,6 +93,10 @@ module mkScheduler#(
         $display("Activity for compute type: ", fshow(my_compute_type), fshow(activity));
     endrule
 
+    rule display_ready if (started);
+        $display("Next ready node for compute type %s: %s", fshow(my_compute_type), fshow(ready.top));
+    endrule 
+
     // (* fire_when_enabled *)  // Commented out due to scheduling conflicts
     rule schedule_it if (started &&& find_inactive(activity) matches tagged Valid .idx); 
         $display("chose %d as the inactive node in scheduler for compute type %s", idx, fshow(my_compute_type));
@@ -155,6 +159,8 @@ module mkScheduler#(
         $display("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type));
         let id = request_from_ic.first;
         let allocated = findIndex(already_allocated(id), presently_mapped);
+        let is_ready = marked_as_ready.sub(truncate(id.sid.id));
+
         if (allocated matches tagged Valid .v) begin 
             $display("Node %d is already allocated", id.sid.id);
             request_from_ic.deq;
@@ -163,7 +169,7 @@ module mkScheduler#(
             let coords = idToGlobalCoords(v);
             request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, id));
             
-        end else if (!blocked.sub(truncate(id.sid.id)) &&& ready.notFull &&& !marked_as_ready.sub(truncate(id.sid.id))) begin // TODO: This node should also not be allocated
+        end else if (ready.notFull &&& !is_ready) begin // TODO: This node should also not be allocated
             $display("We moved the node %s into ready because there is a request and its not blocked", fshow(id.sid.id));
             request_from_ic.deq;
             marked_as_ready.upd(truncate(id.sid.id), True);
@@ -173,7 +179,7 @@ module mkScheduler#(
                 $display("We did not move the node %s into ready because there is no space", fshow(id.sid.id));
                 $finish(-1);
             end else begin
-                $display("Tossing this one because there node is blocked from its output anyways ");
+                $display("Node is already in ready: %s", fshow(id.sid.id), fshow(is_ready));
             end 
             request_from_ic.deq;
         end 
