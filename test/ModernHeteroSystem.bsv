@@ -410,7 +410,7 @@ module mkModernHeteroSystemTest (Empty);
             YLoc y = getY_IO(i);
             
             // Connect sends
-            mkConnection(io_units[i].sends[j], routing_io[i][j].put);
+            mkConnection(io_units[i].sends[j], routing_io[i][j].recv);
             mkConnection(routing_io[i][j].get, interconnect[j].put[y][x]);
             
             // Connect receives
