@@ -5,69 +5,153 @@ import StmtFSM::*;
 import FIFOF::*;
 import FShow::*;
 import Parameters::*;
+import CommitIfc::*;
+import DReg::*;
+import StmtFSM::*;
+import ConfigReg::*;
 
 interface OutputUnit_IFC;
-    method ActionValue#(Tuple2#(MessageCtr, Bool)) configure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id);
-    interface FIFOF#(Tuple2#(ChannelMessage, Bool)) put;
+    method ActionValue#(Bool) reconfigure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id);
+    interface RecvCommit#(Tuple2#(ChannelMessage, Bool)) recv;
+    interface SendCommit#(Tuple2#(ChannelMessage, Bool)) send;
 endinterface 
 
-module mkOutputUnit#(
-    FIFOF#(Tuple2#(ChannelMessage, Bool)) out
-) (OutputUnit_IFC);
-    Reg#(MessageCtr) ctr <- mkReg(0);
+module mkOutputUnit (OutputUnit_IFC);
     Reg#(StreamID) unit_id <- mkRegU;
     Reg#(Maybe#(GlobalPortID)) target_id <- mkReg(tagged Invalid);
+    
     PulseWire reconfiguring <- mkPulseWire;
     PulseWire sent_block <- mkPulseWire;
 
-    Reg#(Maybe#(Tuple2#(StreamID, GlobalPortID))) block_token <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Tuple2#(StreamID, GlobalPortID))) block_token <- mkConfigReg(tagged Invalid);
 
-    rule process_block_token if (isValid(block_token) &&& !reconfiguring &&& out.notFull);
+    Wire#(Tuple2#(ChannelMessage, Bool)) recent_input <- mkWire;
+    Wire#(Tuple2#(ChannelMessage, Bool)) staged_message <- mkWire;
+    Wire#(Bool) dequeue_staged <- mkDWire(False);
+
+
+    Reg#(Bool) out_was_full <- mkDReg(False);
+
+    rule process_block_token if (isValid(block_token) &&& !reconfiguring);
         let bt = block_token.Valid;
         let tk = tuple2(ChannelMessage {body: tagged Tag_Unblock tpl_1(bt), id: tpl_2(bt), ctr: 0}, True);
-        out.enq(tk);
-        block_token <= tagged Invalid;
+        staged_message <= tk;
+        
         $display("Enqueued unblock token into output unit");
         $display("Unblock token: ", fshow(tk));
         sent_block.send();
     endrule
 
-    interface FIFOF put;
-        method Action enq(Tuple2#(ChannelMessage, Bool) msg) if (!reconfiguring &&& !isValid(block_token) &&& !sent_block);
-            out.enq(msg);
-        endmethod 
+    rule passthrough_recent_input if (!isValid(block_token) &&& !reconfiguring &&& !sent_block);
+        staged_message <= recent_input;
+    endrule
 
-        method Bool notFull();
-            return out.notFull &&& !isValid(block_token) &&& !reconfiguring &&& !sent_block;
+    rule dequeue_staged_block if (dequeue_staged && isValid(block_token) &&& !reconfiguring &&& sent_block);
+        block_token <= tagged Invalid;
+    endrule 
+
+    rule get_out_was_full;
+        let x = staged_message; // staged message must be valid 
+        out_was_full <= !dequeue_staged; // and dequeue staged must be false
+    endrule
+
+    interface RecvCommit recv;
+        method Action datain(Tuple2#(ChannelMessage, Bool) msg);
+            if (!isValid(block_token) &&& !reconfiguring &&& !sent_block) begin
+                recent_input <= msg;
+            end
         endmethod
 
-        method Tuple2#(ChannelMessage, Bool) first();
-            let x = $display("OutputUnit: first not implemented");
-            let y = $finish(-1);
-            return ?;
+        method Bool accept();
+            return !isValid(block_token) &&& !reconfiguring &&& !sent_block &&& dequeue_staged;
         endmethod
-        
-        method Action deq();
-            let x = $display("ChannelMessage: deq not implemented");
-            let y = $finish(-1);
+    endinterface 
+
+    interface SendCommit send;
+        method Action ack();
+            dequeue_staged <= True;
+        endmethod
+
+        method Tuple2#(ChannelMessage, Bool) dataout();
+            return staged_message;
         endmethod
     endinterface
 
-    method ActionValue#(Tuple2#(MessageCtr, Bool)) configure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id) if (!isValid(block_token));
+    method ActionValue#(Bool) reconfigure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id) if (!isValid(block_token));
         // Use the OLD target_id (before updating) for the block token
-        let old_target_id = target_id;
-        
-        unit_id <= new_unit_id;
-        target_id <= new_target_id;
-
         reconfiguring.send();
-        if (!out.notFull &&& old_target_id matches tagged Valid .tid) begin
+        if (out_was_full &&& target_id matches tagged Valid .tid) begin
             $display("Enqueuing block token to old target: ", fshow(tid));
             block_token <= tagged Valid tuple2(unit_id, tid);
         end else begin
             $display("Not enqueuing block token");
             block_token <= tagged Invalid;
         end
-        return tuple2(ctr, out.notFull);
+
+        unit_id <= new_unit_id;
+        target_id <= new_target_id;
+
+        return !out_was_full;
     endmethod
+endmodule 
+
+module mkOutputUnitTest (Empty);
+    OutputUnit_IFC unit <- mkOutputUnit;
+
+    Reg#(Bool) send_input_one <- mkReg(False);
+
+    ChannelMessage input_one = ChannelMessage {body: unpack(0), id: GlobalPortID {sid: unpack(0)}};
+
+    rule send_input_one_r if (send_input_one);
+        unit.recv.datain(tuple2(input_one, True));
+    endrule
+
+    rule ack_input_one if (send_input_one &&& unit.recv.accept());
+        send_input_one <= False;
+    endrule
+
+    mkAutoFSM(
+        seq 
+            $display("Starting simulation!");
+            action 
+                let x <- unit.reconfigure(unpack(0), tagged Valid unpack(1));
+                $display("Reconfigured: ", fshow(x));
+            endaction
+            par 
+                seq 
+                    action 
+                        send_input_one <= True;
+                        $display("Sending input one");
+                    endaction 
+                    while (send_input_one) noAction;
+                    $display("Input one sent");
+                endseq 
+                action 
+                    let x = unit.send.dataout;
+                    $display("Received input one: ", fshow(x));
+                    unit.send.ack();
+                endaction 
+            endpar 
+            action 
+                $display("Attaching second input");
+                send_input_one <= True;
+            endaction 
+            noAction();
+            noAction();
+            action 
+                $display("Reconfiguring");
+                let x <- unit.reconfigure(unpack(1), tagged Valid unpack(2));
+            endaction 
+            action 
+                let x = unit.send.dataout;
+                unit.send.ack();
+                $display("Expecting unblock token. Received: ", fshow(x));
+            endaction 
+            action 
+                let x = unit.send.dataout;
+                unit.send.ack();
+                $display("Expecting data. Received: ", fshow(x));
+            endaction 
+        endseq 
+    );
 endmodule 
