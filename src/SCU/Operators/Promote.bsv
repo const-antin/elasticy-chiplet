@@ -1,0 +1,211 @@
+import Vector::*;
+import Types::*;
+import Parameters::*;
+import CommitIfc::*;
+import Configs::*;
+import FShow::*;
+import StmtFSM::*;
+
+typedef 4 PROMOTE_NUM_INPUTS;
+typedef 4 PROMOTE_NUM_OUTPUTS;
+
+// Promote
+interface Promote_IFC;
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_state(ReconfigurableMetaUnitState state);
+    method Action set_default_config();
+    method Bool active();
+
+    interface RecvCommit#(ChannelMessage) recv;
+    interface SendCommit#(ChannelMessage) send;
+endinterface
+
+(* synthesize *)
+module mkPromote#(
+    Bit#(4) stage_position
+    ) (Promote_IFC);
+
+    PulseWire reconfiguring <- mkPulseWireOR;
+    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
+    Reg#(StopToken) rank <- mkReg(0);
+        
+    Wire#(Bool) activityWire <- mkDWire(False);
+    Wire#(Bool) input_used <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
+
+    Wire#(ChannelMessage) input_message <- mkWire;
+    Wire#(ChannelMessage) output_message <- mkWire;
+    Wire#(Bool) dequeued <- mkDWire(False);
+
+    Reg#(Bool) configured <- mkReg(False);
+
+    rule compute if (!reconfiguring &&& configured);
+        // Handle input for selected slot
+        let inmsg = input_message;
+        if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
+            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            let st_out = (st >= rank) ? st + 1 : st;
+            output_message <= ChannelMessage {
+                body: tagged Tag_Inner tuple4(inner_data, st_out, inner_count + 1, end_token),
+                id: inmsg.id
+            };
+            activityWire <= True;
+        end
+    endrule
+
+    interface SendCommit send; 
+        method Action ack();
+            dequeued <= True;
+        endmethod 
+
+        method ChannelMessage dataout();
+            return output_message;
+        endmethod 
+    endinterface 
+
+    interface RecvCommit recv;
+        method Action datain(ChannelMessage msg);
+            input_message <= msg;
+        endmethod
+
+        method Bool accept();
+            return dequeued;
+        endmethod
+    endinterface 
+
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+        reconfiguring.send();
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Promote .x) begin 
+            input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank;
+        end
+        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
+        state = tagged Valid tagged Tag_Promote PromoteState {};
+        configured <= isValid(new_config);
+        return state;
+    endmethod
+    
+    method Action set_state(ReconfigurableMetaUnitState state);
+        // Promote currently has no internal state to restore
+        noAction;
+    endmethod
+
+    method Action set_default_config();
+        // Promote has no internal state to reset
+        noAction;
+    endmethod
+    
+    method Bool active();
+        return activityWire;
+    endmethod
+endmodule
+
+module mkPromoteSmokeTest (Empty);
+    let p <- mkPromote(0);
+endmodule
+
+module mkPromoteTest (Empty); 
+    let p <- mkPromote(0);
+
+    let dummy_message = ChannelMessage {
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0),
+        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
+    };
+
+    Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+
+    Maybe#(ReconfigurableMetaUnitConfig) initial_config = tagged Valid tagged Tag_Promote PromoteConfig {
+        input_idx: 0,
+        output_idx: 0,
+        rank: 1
+    };
+
+    Maybe#(ReconfigurableMetaUnitConfig) intermediate_config = tagged Invalid;
+
+    Reg#(Maybe#(ChannelMessage)) input_message <- mkReg(tagged Invalid);
+
+    rule stage_output;
+        output_message <= tagged Valid p.send.dataout();
+    endrule
+
+    rule send_input if (isValid(input_message));
+        p.recv.datain(input_message.Valid);
+    endrule
+
+    rule ack_input if (p.recv.accept());
+        input_message <= tagged Invalid;
+    endrule
+
+    mkAutoFSM(
+        seq 
+            action 
+                input_message <= tagged Valid dummy_message;
+            endaction  
+            noAction;
+            noAction;
+            action 
+                if (isValid(output_message)) begin
+                    $display("ERROR: Output message is Valid, even through unit is not configured");
+                    $fatal(-1);
+                end
+            endaction 
+            action 
+                let x <- p.set_new_config(initial_config);
+                $display("Configured Promote");
+            endaction 
+            action 
+                let x = p.send.dataout();
+                $display("Output message: ", fshow(x));
+                let st = tpl_2(x.body.Tag_Inner);
+                if (st != 0) begin
+                    $display("ERROR: Stop token is not 0, but it should just pass through");
+                    $fatal(-1);
+                end
+                p.send.ack();
+            endaction 
+            action 
+                let cmsg_st_1 = ChannelMessage {
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 1, 0, 0),
+                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
+                };
+                input_message <= tagged Valid cmsg_st_1;
+            endaction 
+            action 
+                let x = p.send.dataout();
+                $display("Output message: ", fshow(x));
+                let st = tpl_2(x.body.Tag_Inner);
+                if (st != 2) begin
+                    $display("ERROR: Stop token is not 2, but it should promote to 2");
+                    $fatal(-1);
+                end
+                p.send.ack();
+            endaction
+            action 
+                let cmsg_st_2 = ChannelMessage {
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 3, 0, 1),
+                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
+                };
+                input_message <= tagged Valid cmsg_st_2;
+            endaction 
+            action 
+                let x = p.send.dataout();
+                $display("Output message: ", fshow(x));
+                let st = tpl_2(x.body.Tag_Inner);
+                if (st != 4) begin
+                    $display("ERROR: Stop token is not 4, but it should promote to 4");
+                    $fatal(-1);
+                end
+                p.send.ack();
+            endaction 
+            action 
+                if (isValid(input_message)) begin
+                    $display("ERROR: Input message is Valid, but it should be invalidated");
+                    $fatal(-1);
+                end
+            endaction 
+            action 
+                $display("SUCCESS: Promote unit passed all tests");
+            endaction 
+        endseq 
+    );
+endmodule 
