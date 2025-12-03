@@ -15,6 +15,7 @@
     X(uint16_t, rr_load)                     \
     X(uint16_t, rr_reqdata)                  \
     X(uint16_t, rr_dealloc)                  \
+    X(uint16_t, rr_dealloc_walk)             \
     X(uint32_t, token_counter)               \
     X(uint32_t, next_free_token)             \
     X(LoadState, next_load_addr)             \
@@ -27,3 +28,5 @@
     X(uint16_t, off_chip_load_num_read)      \
     X(uint16_t, off_chip_load_num_total)     \
     X(uint16_t, off_chip_latency_counter)    \
+    X(bool, dealloc_walk_active)             \
+    X(StorageAddr, dealloc_walk_addr)        \

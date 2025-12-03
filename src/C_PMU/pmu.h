@@ -198,6 +198,24 @@ static inline Message msg_load(Coords origin, DataWithNext dw, Coords target) {
 static inline Message msg_end() {
     return (Message){.tag=MSG_END};
 }
+static inline Message msg_dealloc_walk_req(Coords origin, StorageAddr loc, Coords target) {
+    Message m = {0};
+    m.tag    = MSG_DEALLOC_WALK_REQ;
+    m.origin = origin;
+    m.target = target;
+    m.loc    = loc;
+    return m;
+}
+
+static inline Message msg_dealloc_walk_ret(Coords origin, StorageAddr loc, Coords target, bool has_next) {
+    Message m = {0};
+    m.tag    = MSG_DEALLOC_WALK_RET;
+    m.origin = origin;
+    m.target = target;
+    m.loc    = loc;  // set = (uint16_t)-1 means “done”
+    m.has_next = has_next;
+    return m;
+}
 
 void pmu_init(PMU *p, Coords c, StopToken rank, ArbitrationPolicy a, SpacePolicy s);
 void pmu_begin_tick(PMU *p);
