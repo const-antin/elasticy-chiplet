@@ -1,4 +1,6 @@
 build_b_sim/
+build_b_sim_*/
+build_b_sim_**/
 dpi/*.o
 ramulator2/libramulator.dylib
 build/
@@ -8,3 +10,5 @@ test_results/
 logs/*.log
 *.txt
 *.out
+*.so
+*_b_sim
