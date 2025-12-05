@@ -166,8 +166,19 @@ typedef union tagged {
 
 // typedef Bit#(0) EndToken;
 
+typedef struct {
+  UInt#(32)       tag;
+  Coords       origin;
+  Coords       target;
+  TaggedTile   data;
+  StorageAddr  loc;
+  Bool         has_next;
+  StorageAddr  next;
+} NoCPayload deriving (Bits, FShow, Eq);
+
 typedef union tagged {
     Tuple2#(Data, StopToken) Tag_Data;
+    NoCPayload Tag_NoC;
     Instruction_Ptr Tag_Instruction;
     void Tag_EndToken;
     StreamID Tag_Unblock;

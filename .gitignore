@@ -12,3 +12,11 @@ logs/*.log
 *.out
 *.so
 *_b_sim
+
+# C/BDPI build artifacts (machine-dependent)
+src/C_PMU/*.o
+src/C_PMU/testing/test_pmu_grid
+src/C_PMU/testing/test_pmu_grid2
+src/C_PMU/testing/*.dSYM/
+src/C_PMU/testing/*/*.dSYM/
+*.dSYM/

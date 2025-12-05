@@ -11,8 +11,6 @@
     X(uint16_t, num_space_rsps)              \
     X(uint16_t, free_space_response_dir)     \
     X(uint16_t, rr_space)                    \
-    X(uint16_t, rr_store)                    \
-    X(uint16_t, rr_load)                     \
     X(uint16_t, rr_reqdata)                  \
     X(uint16_t, rr_dealloc)                  \
     X(uint16_t, rr_dealloc_walk)             \

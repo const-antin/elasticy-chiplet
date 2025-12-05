@@ -44,7 +44,8 @@ typedef struct {
   Fifo in_req_space[DIRS],  out_req_space[DIRS];
   Fifo in_rsp_space[DIRS],  out_rsp_space[DIRS];
   Fifo in_req_data[DIRS],   out_req_data[DIRS];
-  Fifo in_data[DIRS],       out_data[DIRS];
+  Fifo noc_data_in;
+  Fifo noc_data_out;
   Fifo in_dealloc[DIRS],    out_dealloc[DIRS];
   Fifo in_upd[DIRS],        out_upd[DIRS];
   Fifo in_mem_read,         out_mem_read;

@@ -407,3 +407,128 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     printf("C: c_grid_resume_bits: Restored token_counter=%u\n", token_counter_in);
     fflush(stdout);
   }
+
+
+// ===================== NoC BDPI for ChannelMessage =====================
+#define NOC_CH_HEADER_WORDS  15
+#define NOC_CH_TILE_WORDS    (sizeof(Tile) / 4)
+#define NOC_CH_WORDS         (NOC_CH_HEADER_WORDS + NOC_CH_TILE_WORDS)
+#define NOC_CH_BYTES         (NOC_CH_WORDS * 4)
+
+// Can PMU[x,y] accept another NoC message on noc_data_in?
+int c_grid_noc_can_put_ch(int x, int y) {
+    PMU* p = at(x, y);
+    return !fifo_full(&p->ports.noc_data_in);
+}
+
+// Enqueue a "ChannelMessage" (as bits) into PMU[x,y]'s noc_data_in.
+// bits is treated exactly like CMsgBits: [tag,id,st,dealloc,tile...]
+void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
+    PMU* p = at(x, y);
+    if (fifo_full(&p->ports.noc_data_in)) {
+        return;
+    }
+
+    Message m;
+    memset(&m, 0, sizeof(m));
+
+    // Tag
+    m.tag = (MsgTag)bits[0];
+
+    // origin
+    m.origin.x = (int)bits[1];
+    m.origin.y = (int)bits[2];
+
+    // target
+    m.target.x = (int)bits[3];
+    m.target.y = (int)bits[4];
+
+    // dw.data.st
+    m.dw.data.st.st = (int8_t)bits[5];
+
+    // dw.loc
+    m.dw.loc.set        = (int16_t)bits[6];
+    m.dw.loc.frame      = (int16_t)bits[7];
+    m.dw.loc.coords.x   = (int)bits[8];
+    m.dw.loc.coords.y   = (int)bits[9];
+
+    // dw.has_next
+    m.dw.has_next = (bits[10] != 0);
+
+    // dw.next
+    m.dw.next.set        = (int16_t)bits[11];
+    m.dw.next.frame      = (int16_t)bits[12];
+    m.dw.next.coords.x   = (int)bits[13];
+    m.dw.next.coords.y   = (int)bits[14];
+
+    // dw.data.t (Tile), starting at word 15
+    memcpy(&m.dw.data.t, &bits[NOC_CH_HEADER_WORDS], sizeof(Tile));
+
+    // Only store/load are expected on NoC
+    if (m.tag != MSG_STORE && m.tag != MSG_LOAD) {
+        // You can assert here if you want
+        // fprintf(stderr, "Unexpected tag %d on NoC\n", m.tag);
+        return;
+    }
+
+    fifo_enq(&p->ports.noc_data_in, m);
+}
+
+// Does PMU[x,y] have a NoC message ready on noc_data_out?
+int c_grid_noc_can_get_ch(int x, int y) {
+    PMU* p = at(x, y);
+    return !fifo_empty(&p->ports.noc_data_out);
+}
+
+// Dequeue from noc_data_out and pack as ChannelMessage bits (CMsgBits-style)
+// for BSV. Only MSG_STORE and MSG_LOAD are produced here.
+void c_grid_noc_get_ch(unsigned int* result, int x, int y) {
+    PMU* p = at(x, y);
+
+    // Clear buffer to known size
+    memset(result, 0, NOC_CH_BYTES);
+
+    if (fifo_empty(&p->ports.noc_data_out)) {
+        return;
+    }
+
+    Message m;
+    fifo_deq(&p->ports.noc_data_out, &m);
+
+    if (m.tag != MSG_STORE && m.tag != MSG_LOAD) {
+        // NoC should only see STORE/LOAD
+        return;
+    }
+
+    // Tag
+    result[0] = (uint32_t)m.tag;
+
+    // origin
+    result[1] = (uint32_t)m.origin.x;
+    result[2] = (uint32_t)m.origin.y;
+
+    // target
+    result[3] = (uint32_t)m.target.x;
+    result[4] = (uint32_t)m.target.y;
+
+    // dw.data.st.st
+    result[5] = (uint32_t)(int32_t)m.dw.data.st.st;
+
+    // dw.loc
+    result[6]  = (uint32_t)(int32_t)m.dw.loc.set;
+    result[7]  = (uint32_t)(int32_t)m.dw.loc.frame;
+    result[8]  = (uint32_t)m.dw.loc.coords.x;
+    result[9]  = (uint32_t)m.dw.loc.coords.y;
+
+    // dw.has_next
+    result[10] = m.dw.has_next ? 1u : 0u;
+
+    // dw.next
+    result[11] = (uint32_t)(int32_t)m.dw.next.set;
+    result[12] = (uint32_t)(int32_t)m.dw.next.frame;
+    result[13] = (uint32_t)m.dw.next.coords.x;
+    result[14] = (uint32_t)m.dw.next.coords.y;
+
+    // Tile at the end
+    memcpy(&result[NOC_CH_HEADER_WORDS], &m.dw.data.t, sizeof(Tile));
+}

@@ -73,7 +73,18 @@ module mkRoutingTranslator#(
             end
         end
         
-        if (!in.snd &&& lookup_request.notFull) begin 
+        // If message carries an explicit NoC target, bypass lookup entirely
+        Bool is_noc = False;
+        Coords noc_target = unpack(0);
+        case (in.fst.body) matches
+            tagged Tag_NoC .p: begin
+                is_noc = True;
+                noc_target = p.target;
+            end
+            default: noAction;
+        endcase
+
+        if (!in.snd &&& !is_noc &&& lookup_request.notFull) begin 
             // Entry old / outdated? Enqueue request 
             // Compare on sid only, since pid in messages is always 0
             if (new_target matches tagged Tag_Entry .e &&& e.id.sid != in.fst.id.sid) begin 
@@ -102,7 +113,8 @@ module mkRoutingTranslator#(
         end
 
         // $display("Setting store_target to", fshow(new_target));
-        store_target <= new_target;
+        // Do not alter store_target for explicit NoC messages
+        store_target <= (is_noc ? store_target : new_target);
     endrule
 
     function Bool is_entry(GlobalPortID x);
@@ -116,12 +128,19 @@ module mkRoutingTranslator#(
 
     interface Get get;
         method ActionValue#(DataWithTarget) get if (
-            in.snd || is_entry(in.fst.id));
+            in.snd || is_entry(in.fst.id) || (case (in.fst.body) matches tagged Tag_NoC .p: True; default: False; endcase));
             accepted <= True;
             $display("Accepting data..");
+            // Preemption table traffic
             if (in.snd) begin 
-                return DataWithTarget {data: in.fst, x: 0, y: 0}; // preemption table
-            end else begin
+                return DataWithTarget {data: in.fst, x: 0, y: 0};
+            end 
+            // Explicit NoC neighbor-to-neighbor routing
+            else if (in.fst.body matches tagged Tag_NoC .p) begin
+                return DataWithTarget {data: in.fst, x: unpack(resize(pack(p.target.x))), y: unpack(resize(pack(p.target.y)))};
+            end 
+            // Normal stream-based routing via lookup
+            else begin
                 return DataWithTarget {data: in.fst, x: store_target.Tag_Entry.x, y: store_target.Tag_Entry.y};
             end 
         endmethod 
