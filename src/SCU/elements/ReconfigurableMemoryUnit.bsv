@@ -64,6 +64,8 @@ module mkMemoryUnit#(
     Wire#(Bool) pmu_activity <- mkDWire(False);
     Wire#(Bool) passthrough_activity <- mkDWire(False);
 
+    Reg#(Bool) allocated <- mkReg(False);
+
     // NOTE: Do not index vectors with runtime Int#(32) here (illegal). When you
     // actually use the FIFOs, select via case/mux on the indices.
 
@@ -289,17 +291,20 @@ module mkMemoryUnit#(
                     rg_prev_location  <= buff.prevLocation;
                     
                     // Capture current state after config
-                    let paused_bits <- c_grid_pause_bits(y, x);
-                    Bit#(64) stored_bits = truncate(paused_bits);
-                    Bit#(64) loaded_bits = truncateLSB(paused_bits);
-                    let stored_loc = unpackStorageAddrMaybe(stored_bits);
-                    let loaded_loc = unpackStorageAddrMaybe(loaded_bits);
-                    stored_loc_paused <= stored_loc;
-                    loaded_loc_paused <= loaded_loc;
-                    state = tagged Valid (tagged Tag_Bufferize BufferizeState {
-                        stored_loc_paused: stored_loc,
-                        loaded_loc_paused: loaded_loc
-                    });
+                    if (allocated) begin
+                        let paused_bits <- c_grid_pause_bits(y, x);
+                        Bit#(64) stored_bits = truncate(paused_bits);
+                        Bit#(64) loaded_bits = truncateLSB(paused_bits);
+                        let stored_loc = unpackStorageAddrMaybe(stored_bits);
+                        let loaded_loc = unpackStorageAddrMaybe(loaded_bits);
+                        stored_loc_paused <= stored_loc;
+                        loaded_loc_paused <= loaded_loc;
+                        state = tagged Valid (tagged Tag_Bufferize BufferizeState {
+                            stored_loc_paused: stored_loc,
+                            loaded_loc_paused: loaded_loc
+                        });
+                    end
+                    allocated <= True;
                 end
             endcase
         end
