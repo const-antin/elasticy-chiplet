@@ -4,23 +4,23 @@ from networkx import MultiDiGraph
 
 from rewrite.broadcast import infer_broadcast
 from sim import HBMConfig, SimConfig, serialize, simulate
-from step_py.datatype import Float32
+from step_py.datatype import Bool, Float32, Tile
 from step_py.ops import (
     FlatPartition,
     FlatReassemble,
+    FlatmapFilterRowStreamify,
     LinearOffChipLoad,
     LinearOffChipLoadRef,
-    PromoteOuter,
-    BinaryMapAccum,
     RepeatStatic,
     BinaryMap,
+    Accum,
+    RetileStreamify,
     OffChipStore,
-    Reshape,
     Flatten,
     ReshapePadStream,
 )
-from step_py.functions import init_fn, map_fn, map_accum_fn
-from step_py.utility_ops import SelectGen
+from step_py.functions import init_fn, map_fn, map_accum_fn, accum_fn
+from step_py.utility_ops import ConsumerContext, PrinterContext, SelectGen
 from utils.draw_graph import save_graph_format
 from utils.gold_checking import check_gold_tensor
 from utils.moe import topk_to_multihot
@@ -35,22 +35,22 @@ def test_simple_example():
     INTER = 256
     tile_inter = 64
     n_tile_inter = INTER // tile_inter
-    tile_b = 1
+    tile_b = 4
     n_routed_experts = 2
 
     # ======== Select data generation ========
     expert_indices = torch.tensor(
         [
-            [0, 1],
-            [1, 0],
-            [1, 0],
-            [0, 1],
-            [0, 1],
-            [1, 0],
-            [0, 1],
-            [1, 0],
-            [0, 1],
-            [0, 1],
+            [1],
+            [0],
+            [0],
+            [1],
+            [1],
+            [0],
+            [1],
+            [0],
+            [1],
+            [1],
         ]
     )
 
@@ -58,7 +58,7 @@ def test_simple_example():
 
     # ======== Input Tensor generation ========
     torch.manual_seed(5)
-    input_tensor = torch.randn(B * tile_b, HID)
+    input_tensor = torch.randn(B, HID)
 
     step_graph = MultiDiGraph()
 
@@ -89,6 +89,7 @@ def test_simple_example():
 
     # ---------- Partition ----------
     # [Dyn, 1]                      (tile: [1,HID])
+
     # ---------- flatten ----------
     # [Dyn]                         (tile: [1,HID])
     # ---------- reshape----------
@@ -98,7 +99,7 @@ def test_simple_example():
 
     # ********** LinearOffChipLoadRef **********
     # [Dyn // tile_b] + [1, n_tile_inter] (tile: [HID, tile_inter])
-    # ********** Flatten (1,2) **********
+    # ********** Flatten (0,1) **********
     # [Dyn // tile_b, n_tile_inter] (tile: [HID, tile_inter])
 
     # ---------- Reshape, Expand (=repeat static) ----------
@@ -107,14 +108,14 @@ def test_simple_example():
     # -*-*-*-*-* Map (matmul) -*-*-*-*-*
     # [Dyn // tile_b, n_tile_inter] (tile: [tile_b, HID] * [HID, tile_inter] = [tile_b, tile_inter])
 
-    # ---------- accum (add) ----------
-    # [Dyn // tile_b] (tile: [tile_b, tile_inter])
+    # ---------- accum (retilecol) ----------
+    # [Dyn // tile_b] (tile: [tile_b, INTER])
 
     # ---------- Flatmap (fn = retilestreamify) ----------
-    # [Dyn] (tile: [1, tile_inter])
+    # [Dyn] (tile: [1, INTER])
 
     # ---------- Reassemble ----------
-    # [B, 1] (tile: [1, tile_inter])
+    # [B, 1] (tile: [1, INTER])
     """
 
     # partition
@@ -133,95 +134,170 @@ def test_simple_example():
 
     output_streams = []
     for i in range(n_routed_experts):
-        # underlying weight: [HID, INTER]
-        # ref (partition,i): [Dyn, 1]
-        # output: [Dyn, HID // tile_hid, 1] (tile: [INTER, tile_hid])
-        # output: [Dyn, HID // tile_hid] (tile: [INTER, tile_hid])
-        weight_load = Flatten(
+        # ---------- flatten ----------
+        # input:  [Dyn,1] (tile: [1,HID])
+        # output: [Dyn]   (tile: [1,HID])
+        flatten_input = Flatten(
             graph=step_graph,
-            input=LinearOffChipLoadRef(
-                graph=step_graph,
-                underlying=torch.randn(HID, INTER),
-                ref=(partition, i),
-                stride=(1, 1),
-                out_shape_tiled=(HID // tile_hid, 1),
-                tile_row=tile_hid,
-                tile_col=INTER,
-                par_dispatch=4,
-                mock_bf16=mock_bf16,
-                transposed=True,
-                trigger_rank=1,
-            ),
+            input=(partition, i),
             min_rank=0,
             max_rank=1,
         )
 
-        # input: [Dyn, HID // tile_hid] x n_routed_experts (tile: [tile_b, tile_hid])
-        # weight: [Dyn, HID // tile_hid] (tile: [INTER, tile_hid])
-        # output: [Dyn] x n_routed_experts (tile: [tile_b, INTER])
-        # output: [Dyn, 1] x n_routed_experts (tile: [tile_b, INTER])
-        matmul = ReshapePadStream(
+        # ---------- reshape----------
+        # input:  [Dyn]                                    (tile: [1,HID])
+        # output: [Dyn // tile_b, tile_b]   (tile: [1,HID])
+        # Note) For simplicity, we express ((Dyn + tile_b - 1) // tile_b) as (Dyn // tile_b)
+        reshape_to_tile = ReshapePadStream(
             graph=step_graph,
-            input=BinaryMapAccum(
-                graph=step_graph,
-                in1=(partition, i),
-                in2=weight_load,
-                fn=map_accum_fn.Matmul(weight_transposed=True),
-                init_fn=init_fn.Zero(shape=(tile_b, INTER), dtype=Float32()),
-                rank=1,
-                write_back_mu=False,
-                compute_bw=1024,
-            ),
-            chunk_size=1,
+            input=flatten_input,
+            chunk_size=tile_b,
             reshape_rank=0,
             write_back_mu=False,
-            pad_fn=None,
-            have_pad_stream=False,
+            pad_fn=init_fn.Zero(shape=(1, HID), dtype=Float32()),
+            have_pad_stream=True,
         )
-        output_streams.append(matmul)
 
-    # input: [Dyn, 1] x n_routed_experts (tile: [tile_b, INTER])
+        # ---------- Accum (1d, retile_row) ----------
+        # input:  [Dyn // tile_b, tile_b]    (tile: [1,HID])
+        # output: [Dyn // tile_b]            (tile: [tile_b,HID])
+        retile_row_accum = Accum(
+            graph=step_graph,
+            input=reshape_to_tile.data_tuple(),
+            output_stream_dtype=Tile(tile_dtype=Float32(), shape=(tile_b, HID)),
+            fn=accum_fn.RetileRow(),
+            init_fn=init_fn.Empty(shape=(0, HID), dtype=Float32()),
+            accum_rank=1,
+            write_back_mu=False,
+            compute_bw=1024,
+        )
+
+        retile_row_accum_pad = Accum(
+            graph=step_graph,
+            input=reshape_to_tile.pad_tuple(),
+            output_stream_dtype=Tile(tile_dtype=Bool(), shape=(tile_b, 1)),
+            fn=accum_fn.RetileRow(),
+            init_fn=init_fn.Empty(shape=(0, 1), dtype=Bool()),
+            accum_rank=1,
+            write_back_mu=False,
+            compute_bw=1024,
+        )
+
+        # ********** LinearOffChipLoadRef **********
+        # input (ref):  [Dyn // tile_b]
+        # output:       [Dyn // tile_b, 1, n_tile_inter] (tile: [HID, tile_inter])
+        #        (underlying weight: [HID, INTER])
+        weight_load = LinearOffChipLoadRef(
+            graph=step_graph,
+            ref=retile_row_accum,
+            underlying=torch.randn(HID, INTER),
+            stride=(INTER // tile_inter, 1),
+            out_shape_tiled=(HID // HID, INTER // tile_inter),
+            tile_row=HID,
+            tile_col=tile_inter,
+            par_dispatch=4,
+        )
+
+        # ********** Flatten  **********
+        # input:  [Dyn // tile_b, 1, n_tile_inter] (tile: [HID, tile_inter])
+        # output: [Dyn // tile_b, n_tile_inter]       (tile: [HID, tile_inter])
+        flatten_weight = Flatten(
+            graph=step_graph,
+            input=weight_load,
+            min_rank=0,
+            max_rank=1,
+        )
+
+        # ---------- Reshape, Expand ----------
+        # input:  [Dyn // tile_b]               (tile: [tile_b,HID])
+        # output: [Dyn // tile_b, n_tile_inter] (tile: [tile_b,HID])
+        # Here, as an syntactic sugar, we use RepeatStatic which is equivalent to Reshape + ExpandStatic
+        repeat_input = RepeatStatic(
+            graph=step_graph, input=retile_row_accum, repeat_factor=n_tile_inter
+        )
+
+        # -*-*-*-*-* Map (matmul) -*-*-*-*-*
+        # in1: [Dyn // tile_b, n_tile_inter] (tile: [tile_b,HID])
+        # in2: [Dyn // tile_b, n_tile_inter] (tile: [HID, tile_inter])
+        # out: [Dyn // tile_b, n_tile_inter] (tile: [tile_b, tile_inter])
+        matmul_map = BinaryMap(
+            graph=step_graph,
+            in1=repeat_input,
+            in2=flatten_weight,
+            fn=map_fn.Matmul(),
+            write_back_mu=False,
+            compute_bw=1024,
+        )
+
+        # ---------- accum (retilecol) ----------
+        # input:  [Dyn // tile_b, n_tile_inter] (tile: [tile_b, tile_inter])
+        # output: [Dyn // tile_b]               (tile: [tile_b, INTER])
+        retile_col_accum = Accum(
+            graph=step_graph,
+            input=matmul_map,
+            output_stream_dtype=Tile(tile_dtype=Float32(), shape=(tile_b, INTER)),
+            fn=accum_fn.RetileCol(),
+            init_fn=init_fn.Empty(shape=(tile_b, 0), dtype=Float32()),
+            accum_rank=1,
+            write_back_mu=False,
+            compute_bw=1024,
+        )
+
+        # ---------- Flatmap (fn = retilestreamify) ----------
+        # input:  [Dyn // tile_b]   (tile: [tile_b, INTER])
+        # output: [Dyn]             (tile: [1, INTER])
+        retile_streamify = FlatmapFilterRowStreamify(
+            graph=step_graph,
+            input=retile_col_accum,
+            mask=retile_row_accum_pad,
+        )
+
+        # Replace the Dyndim using the information we already know for more accurate
+        # off-chip traffic and on-chip memory usage.
+        # In our case, we can use the Dyndim in the output of the partition stream
+        retile_streamify.stream.shape = (partition.stream_list[i].shape[0],)
+
+        # # Before retile_streamify shape: (FlatmapFilterRowStreamify_11_dyn,)
+        # # After retile_streamify shape: (SelectGen_0_000,)
+
+        output_streams.append(retile_streamify)
+
+    # ---------- Reassemble ----------
+    # input:  [Dyn]             (tile: [1, INTER])
     # select: [1, B] (tile: multihot)
-    # output: [1, B, dyn, 1] (tile: [tile_b, INTER])
-    # output: [1, B, 1, 1] (tile: [tile_b, INTER])
+    # output: [1, B, 1] (tile: [1, INTER])
     reassemble = FlatReassemble(
         graph=step_graph,
         inputs=output_streams,
         control=load_control,
-        reassemble_rank=1,
+        reassemble_rank=0,
         switch_cycles=[1] * n_routed_experts,
         write_back_mu=True,
     )
-    reassemble.stream.shape = (
-        reassemble.stream.shape[:-2] + (1,) + reassemble.stream.shape[-1:]
-    )
-
-    flatten_out = Flatten(
-        graph=step_graph,
-        input=reassemble,
-        min_rank=0,
-        max_rank=1,
-    )
+    reassemble.stream.shape = reassemble.stream.shape[:-1] + (1,)
+    # Note) In the most general form, the output has a shape of [1,B,1]
+    # However, since we know the select stream is a one-hot vector, we can replace the
+    # dynamic inner dim to 1 for more accurate off-chip traffic and on-chip memory usage.
+    # Similar logic also applies for MoEs.
 
     store = OffChipStore(
         step_graph,
-        flatten_out,
+        reassemble,
         par_dispatch=4,
-        store_file_name=f"expert_matmul_{i}",
     )
 
     infer_broadcast(step_graph)
 
     save_graph_format(
         step_graph,
-        "/home/ginasohn/step_tl/simple_test_hwsim/paper_plot/simple_plot",
+        "/home/ginasohn/step_tl/simplified_opt/basecase",
         ["png"],
     )
 
     # serialize(
     #     step_graph,
-    #     f"/home/ginasohn/step_tl/simple_test_hwsim/partition/simple_partition_{'full' if functional_sim else 'timing'}.pb",
-    #     functional_sim,
+    #     "/home/ginasohn/step_tl/simplified_opt/graph.pb",
+    #     False,
     # )
 
     cycles, duration_ms, duration_s = simulate(

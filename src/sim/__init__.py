@@ -169,6 +169,9 @@ def to_pb_accum_func(
     elif isinstance(op_fn, accum_fn.RetileRow):
         accum_fn_pb = func_pb2.RetileRow()
         func_pb.retile_row.CopyFrom(accum_fn_pb)
+    elif isinstance(op_fn, accum_fn.RetileCol):
+        accum_fn_pb = func_pb2.RetileCol()
+        func_pb.retile_col.CopyFrom(accum_fn_pb)
     elif isinstance(op_fn, accum_fn.SignalReqAllRead):
         accum_fn_pb = func_pb2.SignalReqAllRead()
         func_pb.signal_req_all_read.CopyFrom(accum_fn_pb)

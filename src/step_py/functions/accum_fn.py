@@ -111,6 +111,19 @@ class RetileRow(AccumFn):
         return accum_tile
 
 
+class RetileCol(AccumFn):
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> Tile:
+        in_tile, accum_tile = input_tp[0], input_tp[1]
+
+        if not (isinstance(in_tile, Tile) and isinstance(accum_tile, (Tile, DynTile))):
+            raise TypeError("Both inputs must be of type Tile.")
+        assert in_tile.shape[0] == accum_tile.shape[0]
+        return accum_tile
+
+
 class SignalReqAllRead(AccumFn):
     def __init__(self):
         super().__init__()
