@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from typing import Tuple, Union
 from dataclasses import dataclass
-from step_py.datatype import ElementTP, Tile, MultiHot, Index, Buffer
+from step_py.datatype import DynTile, ElementTP, Tile, MultiHot, Index, Buffer
 
 
 @dataclass
@@ -42,3 +42,14 @@ class Empty(InitFn):
 
     def apply(self) -> Tile:
         return Tile(shape=self.shape, tile_dtype=self.dtype)
+
+
+@dataclass
+class DynEmpty(InitFn):
+    """
+    A function that initializes a Tile with zeros.
+    One dim is a dynamic dimension.
+    """
+
+    def apply(self) -> DynTile:
+        return DynTile(shape=self.shape, tile_dtype=self.dtype)

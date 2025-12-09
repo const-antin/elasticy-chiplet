@@ -190,6 +190,8 @@ def to_pb_init_func(op_fn: init_fn.InitFn) -> func_pb2.InitFunc:
         func_pb.zero.CopyFrom(func_pb2.Zero())
     elif isinstance(op_fn, init_fn.Empty):
         func_pb.empty.CopyFrom(func_pb2.Empty())
+    elif isinstance(op_fn, init_fn.DynEmpty):
+        func_pb.dyn_empty.CopyFrom(func_pb2.DynEmpty())
     else:
         raise NotImplementedError(
             f"Function {op_fn} is not implemented for serialization."
@@ -744,7 +746,14 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             accum_pb.func.CopyFrom(to_pb_accum_func(op.fn))
             accum_pb.init_func.CopyFrom(to_pb_init_func(op.init_fn))
 
-            accum_row, accum_col = op.init_fn.apply().shape
+            if isinstance(op.init_fn.apply(), Tile):
+                accum_row, accum_col = op.init_fn.apply().shape
+            elif isinstance(op.init_fn.apply(), DynTile):
+                accum_row, accum_col = 0, 0
+            else:
+                raise NotImplementedError()
+            # accum_row, accum_col = op.init_fn.apply().shape
+
             accum_pb.tile_row = accum_row
             accum_pb.tile_col = accum_col
             accum_pb.rank = op.accum_rank

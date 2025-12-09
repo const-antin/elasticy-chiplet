@@ -2699,7 +2699,7 @@ class Accum(StepOps):
         self,
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
-        output_stream_dtype: Union[Tile, Buffer, Select],
+        output_stream_dtype: Union[DynTile, Tile, Buffer, Select],
         fn: AccumFn,
         init_fn: InitFn,
         accum_rank: int,
