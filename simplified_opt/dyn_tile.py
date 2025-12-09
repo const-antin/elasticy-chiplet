@@ -329,7 +329,7 @@ def test_simple_dyn_tiling():
 
     save_graph_format(
         step_graph,
-        "/home/ginasohn/step_tl/simplified_opt/basecase",
+        "/home/ginasohn/step_tl/simplified_opt/dyn_tile",
         ["png"],
     )
 

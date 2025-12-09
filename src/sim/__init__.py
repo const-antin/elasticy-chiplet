@@ -129,6 +129,13 @@ def to_pb_elem_to_elem_func(
     elif isinstance(op_fn, map_fn.IsEqual):
         map_fn_pb = func_pb2.IsEqual()
         func_pb.is_equal.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.SelectToScalar):
+        map_fn_pb = func_pb2.SelectToScalar()
+        func_pb.select_to_scalar.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.ToConstInt):
+        map_fn_pb = func_pb2.ToConstInt()
+        map_fn_pb.constant = op_fn.constant
+        func_pb.to_const_int.CopyFrom(map_fn_pb)
     else:
         raise NotImplementedError(
             f"Function {op_fn} is not implemented for serialization."
