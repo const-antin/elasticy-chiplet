@@ -174,7 +174,6 @@ module mkReconfigurableMetaUnit#(
     endfunction 
 
     rule enqueue_outputs;
-
         Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -201,7 +200,7 @@ module mkReconfigurableMetaUnit#(
                         body: tagged Tag_Inner next_tuple,
                         id: inputs[i].first.id
                     };
-                    outputs[i].enq(inputs[i].first);
+                    outputs[i].enq(to_enq);
                 end else begin
                     outputs[i].enq(inputs[i].first);
                 end
@@ -451,6 +450,50 @@ module mkReconfigurableMetaUnitCounterTest (Empty);
             endaction 
             action 
                 $display("SUCCESS: Counter test passed");
+                $finish(0);
+            endaction 
+        endseq 
+    );
+endmodule
+
+module mkReconfigurableMetaUnitPassthroughTest (Empty);
+    let inputs <- replicateM(mkPipelineFIFOF());
+    let outputs <- replicateM(mkPipelineFIFOF());
+    
+    Reg#(Maybe#(GlobalPortID)) test_my_id <- mkReg(tagged Invalid);
+
+    ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
+        inputs, 
+        outputs, 
+        test_my_id,
+        0
+    );
+
+    mkAutoFSM(
+        seq 
+            action 
+                let x <- meta_unit.set_new_config(tagged Invalid);
+                test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
+                $display("Set config: ", fshow(x));
+            endaction 
+            meta_unit.set_default_config();
+            action 
+                inputs[2].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+            endaction 
+            action 
+                $display("Output: ", fshow(outputs[2].first));
+                if (outputs[2].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_3(inner_tuple) == 1) begin
+                    $display("Output matches expected value");
+                end else begin 
+                    $display("Fatal: Output does not match expected value");
+                    $display("Expected: ", fshow(tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 1, 0)));
+                    $display("Got: ", fshow(outputs[2].first));
+                    $fatal(1);
+                end 
+                outputs[2].deq;
+            endaction 
+            action 
+                $display("SUCCESS: Passthrough test passed");
                 $finish(0);
             endaction 
         endseq 
