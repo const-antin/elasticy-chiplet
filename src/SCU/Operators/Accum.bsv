@@ -9,7 +9,7 @@ import StmtFSM::*;
 
 interface Accum_IFC;
     interface RecvCommit#(ChannelMessage) recv;
-    interface SendCommit#(ChannelMessage) send;
+    interface SendCommit#(Maybe#(ChannelMessage)) send;
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(ReconfigurableComputeUnitState state);
@@ -26,7 +26,7 @@ module mkAccum#(
 
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
-    Reg#(Bool) configured <- mkReg(False);
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     
     Reg#(Maybe#(Tile)) acc <- mkReg(tagged Invalid);
     Wire#(Maybe#(Tile)) next_acc <- mkWire;
@@ -37,9 +37,9 @@ module mkAccum#(
     PulseWire input_used <- mkPulseWireOR;
 
     Wire#(ChannelMessage) input_message <- mkWire;
-    Wire#(ChannelMessage) output_message <- mkWire;
+    Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
-    rule run_accum if (!reconfiguring &&& configured);
+    rule run_accum if (!reconfiguring &&& configured == CONFIGURED);
         // Only operate on our selected input port)
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
             // If accumulator is invalid, start new accumulation
@@ -54,7 +54,7 @@ module mkAccum#(
             // If the stage counter >= rank, produce output and clear accumulator
             if (tpl_2(inner_tuple) >= rank) begin
                 let out_rank = tpl_2(inner_tuple) - rank;
-                output_message <= ChannelMessage {
+                output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple4(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple) + 1, tpl_4(inner_tuple)),
                     id: input_message.id
                 };
@@ -77,27 +77,31 @@ module mkAccum#(
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
-        configured <= False;
+        let prev_configured = configured;
+        configured <= NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin 
             rank <= x.rank; opc <= x.opc;
+            configured <= SELECTED_BUT_NOT_CONFIGURED;
         end 
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
-        if (configured) begin 
+        if (prev_configured == CONFIGURED) begin 
             state = tagged Valid tagged Tag_Accum AccumulateState { acc: acc };
         end
         return state;
     endmethod 
 
     method Action set_state(ReconfigurableComputeUnitState state);
-        if (state matches tagged Tag_Accum .s) begin 
+        if (state matches tagged Tag_Accum .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
             acc <= s.acc;
-            configured <= True;
+            configured <= CONFIGURED;
         end 
     endmethod
 
     method Action set_default_config();
-        acc <= tagged Invalid;
-        configured <= True;
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            acc <= tagged Invalid;
+            configured <= CONFIGURED;
+        end
     endmethod
     
     method Bool active();
@@ -110,7 +114,7 @@ module mkAccum#(
             activity.send();
         endmethod
 
-        method ChannelMessage dataout();
+        method Maybe#(ChannelMessage) dataout();
             return output_message;
         endmethod
     endinterface
@@ -166,10 +170,10 @@ module mkAccumTest (Empty);
     Reg#(Maybe#(ReconfigurableComputeUnitState)) saved_state <- mkReg(tagged Invalid);
     Reg#(Maybe#(ReconfigurableComputeUnitConfig)) saved_config <- mkReg(tagged Invalid);
 
-    Reg#(ChannelMessage) captured_output <- mkRegU;
+    Reg#(Maybe#(ChannelMessage)) captured_output <- mkReg(tagged Invalid);
 
     rule stage_output;
-        output_message <= tagged Valid a.send.dataout();
+        output_message <= a.send.dataout();
     endrule
 
     rule send_input if (isValid(input_message));
@@ -310,7 +314,7 @@ module mkAccumTest (Empty);
                 let out_msg = captured_output;
                 $display("Step 10: Received output message: ", fshow(out_msg));
                 // Verify the message is valid
-                if (out_msg.body matches tagged Tag_Inner .inner_tuple) begin
+                if (out_msg.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     // Check stop token: user expects rank+1
                     $display("Output stop_token: %0d, expected: %0d (rank+1)", st, accum_rank + 1);

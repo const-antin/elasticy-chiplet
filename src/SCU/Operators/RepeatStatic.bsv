@@ -27,7 +27,7 @@ module mkRepeatStatic#(
     ) (RepeatStatic_IFC);
     PulseWire reconfiguring <- mkPulseWireOR;
     
-    Reg#(Bool) configured <- mkReg(False);
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(UInt#(8)) num_repeats <- mkRegU;
     Wire#(Bool) activityWire <- mkDWire(False);
     Reg#(Maybe#(UInt#(8))) count <- mkReg(tagged Invalid);
@@ -37,7 +37,7 @@ module mkRepeatStatic#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Wire#(Bool) dequeued <- mkDWire(False);
 
-    rule compute if (!reconfiguring &&& configured &&& count matches tagged Valid .c);
+    rule compute if (!reconfiguring &&& configured == CONFIGURED &&& count matches tagged Valid .c);
         // Handle input for selected slot
         if (c < unpack(pack(num_repeats))) begin
             if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
@@ -100,27 +100,32 @@ module mkRepeatStatic#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
+        let prev_configured = configured;
+        ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .x) begin 
             num_repeats <= x.num_repeats;
+            next_configured = SELECTED_BUT_NOT_CONFIGURED;
         end
+        configured <= next_configured;
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (count matches tagged Valid .c) begin
+        if (prev_configured == CONFIGURED &&& count matches tagged Valid .c) begin
             state = tagged Valid tagged Tag_RepeatStatic RepeatStaticState {count: c};
         end
-        configured <= False;
         return state;
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        if (state matches tagged Tag_RepeatStatic .s) begin 
+        if (state matches tagged Tag_RepeatStatic .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
             count <= tagged Valid s.count;
+            configured <= CONFIGURED;
         end 
-        configured <= True;
     endmethod
 
     method Action set_default_config();
-        count <= tagged Valid 0;
-        configured <= True;
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            count <= tagged Valid 0;
+            configured <= CONFIGURED;
+        end
     endmethod
     
     method Bool active();

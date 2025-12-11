@@ -17,7 +17,7 @@ interface Promote_IFC;
     method Bool active();
 
     interface RecvCommit#(ChannelMessage) recv;
-    interface SendCommit#(ChannelMessage) send;
+    interface SendCommit#(Maybe#(ChannelMessage)) send;
 endinterface
 
 (* synthesize *)
@@ -35,18 +35,18 @@ module mkPromote#(
     Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
     Wire#(ChannelMessage) input_message <- mkWire;
-    Wire#(ChannelMessage) output_message <- mkWire;
+    Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Wire#(Bool) dequeued <- mkDWire(False);
 
-    Reg#(Bool) configured <- mkReg(False);
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    rule compute if (!reconfiguring &&& configured);
+    rule compute if (!reconfiguring &&& configured == CONFIGURED);
         // Handle input for selected slot
         let inmsg = input_message;
         if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
             let {inner_data, st, inner_count, end_token} = inner_tuple;
             let st_out = (st >= rank) ? st + 1 : st;
-            output_message <= ChannelMessage {
+            output_message <= tagged Valid ChannelMessage {
                 body: tagged Tag_Inner tuple4(inner_data, st_out, inner_count + 1, end_token),
                 id: inmsg.id
             };
@@ -59,7 +59,7 @@ module mkPromote#(
             dequeued <= True;
         endmethod 
 
-        method ChannelMessage dataout();
+        method Maybe#(ChannelMessage) dataout();
             return output_message;
         endmethod 
     endinterface 
@@ -76,23 +76,32 @@ module mkPromote#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
+        let prev_configured = configured;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Promote .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank;
-        end
+            configured <= SELECTED_BUT_NOT_CONFIGURED;
+        end else begin 
+            configured <= NOT_SELECTED;
+        end 
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        state = tagged Valid tagged Tag_Promote PromoteState {};
-        configured <= isValid(new_config);
+        if (prev_configured == CONFIGURED) begin
+            state = tagged Valid tagged Tag_Promote PromoteState {};
+        end
         return state;
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
         // Promote currently has no internal state to restore
-        noAction;
+        if (state matches tagged Tag_Promote .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
 
     method Action set_default_config();
         // Promote has no internal state to reset
-        noAction;
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
     
     method Bool active();
@@ -125,7 +134,7 @@ module mkPromoteTest (Empty);
     Reg#(Maybe#(ChannelMessage)) input_message <- mkReg(tagged Invalid);
 
     rule stage_output;
-        output_message <= tagged Valid p.send.dataout();
+        output_message <= p.send.dataout();
     endrule
 
     rule send_input if (isValid(input_message));
@@ -156,7 +165,7 @@ module mkPromoteTest (Empty);
             action 
                 let x = p.send.dataout();
                 $display("Output message: ", fshow(x));
-                let st = tpl_2(x.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 0) begin
                     $display("ERROR: Stop token is not 0, but it should just pass through");
                     $fatal(-1);
@@ -173,7 +182,7 @@ module mkPromoteTest (Empty);
             action 
                 let x = p.send.dataout();
                 $display("Output message: ", fshow(x));
-                let st = tpl_2(x.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 2) begin
                     $display("ERROR: Stop token is not 2, but it should promote to 2");
                     $fatal(-1);
@@ -190,7 +199,7 @@ module mkPromoteTest (Empty);
             action 
                 let x = p.send.dataout();
                 $display("Output message: ", fshow(x));
-                let st = tpl_2(x.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 4) begin
                     $display("ERROR: Stop token is not 4, but it should promote to 4");
                     $fatal(-1);

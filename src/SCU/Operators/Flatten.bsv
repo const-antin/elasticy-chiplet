@@ -17,7 +17,7 @@ interface Flatten_IFC;
     method Bool active();
 
     interface RecvCommit#(ChannelMessage) recv;
-    interface SendCommit#(ChannelMessage) send;
+    interface SendCommit#(Maybe#(ChannelMessage)) send;
 endinterface
 
 (* synthesize *)
@@ -31,11 +31,11 @@ module mkFlatten#(
     Wire#(Bool) activityWire <- mkDWire(False);
 
     Wire#(ChannelMessage) input_message <- mkWire;
-    Wire#(ChannelMessage) output_message <- mkWire;
+    Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Wire#(Bool) dequeued <- mkDWire(False);
-    Reg#(Bool) configured <- mkReg(False);
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    rule compute if (!reconfiguring &&& configured);
+    rule compute if (!reconfiguring &&& configured == CONFIGURED);
         // Handle input for selected slot
         let inmsg = input_message;
         if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
@@ -50,7 +50,7 @@ module mkFlatten#(
                 out_st = st;
             end
 
-            output_message <= ChannelMessage {
+            output_message <= tagged Valid ChannelMessage {
                 body: tagged Tag_Inner tuple4(inner_data, out_st, inner_count + 1, end_token),
                 id: inmsg.id
             };
@@ -63,7 +63,7 @@ module mkFlatten#(
             dequeued <= True;
         endmethod 
 
-        method ChannelMessage dataout();
+        method Maybe#(ChannelMessage) dataout();
             return output_message;
         endmethod 
     endinterface 
@@ -80,22 +80,30 @@ module mkFlatten#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
+        let prev_configured = configured;
+        configured <= NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Flatten .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank;
+            configured <= SELECTED_BUT_NOT_CONFIGURED;
         end
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        state = tagged Valid tagged Tag_Flatten FlattenState{};
-        configured <= isValid(new_config);
+        if (prev_configured == CONFIGURED) begin
+            state = tagged Valid tagged Tag_Flatten FlattenState{};
+        end
         return state;
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
         // Flatten currently has no internal state to restore
-        configured <= True;
+        if (state matches tagged Tag_Flatten .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
 
     method Action set_default_config();
-        configured <= False;
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
     
     method Bool active();
@@ -128,7 +136,7 @@ module mkFlattenTest (Empty);
     Reg#(Maybe#(ChannelMessage)) input_message <- mkReg(tagged Invalid);
 
     rule stage_output;
-        output_message <= tagged Valid f.send.dataout();
+        output_message <= f.send.dataout();
     endrule
 
     rule send_input if (isValid(input_message));
@@ -159,7 +167,7 @@ module mkFlattenTest (Empty);
             action 
                 let x = f.send.dataout();
                 $display("Output message: ", fshow(x));
-                let st = tpl_2(x.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 0) begin
                     $display("ERROR: Stop token is not 0, but it should just pass through (st < rank)");
                     $fatal(-1);
@@ -176,7 +184,7 @@ module mkFlattenTest (Empty);
             action 
                 let x = f.send.dataout();
                 $display("Output message: ", fshow(x));
-                let st = tpl_2(x.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 0) begin
                     $display("ERROR: Stop token is not 0, but it should flatten to 0 (st == rank)");
                     $fatal(-1);
@@ -193,7 +201,7 @@ module mkFlattenTest (Empty);
             action 
                 let x = f.send.dataout();
                 $display("Output message: ", fshow(x));
-                let st = tpl_2(x.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 2) begin
                     $display("ERROR: Stop token is not 2, but it should flatten to 2 (st > rank)");
                     $fatal(-1);

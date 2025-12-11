@@ -13,7 +13,7 @@ import GetPut::*;
 interface Broadcast_IFC;
 
     interface RecvCommit#(ChannelMessage) recv;
-    method Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) send();
+    method Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessage))) send();
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
@@ -34,18 +34,19 @@ module mkBroadcast#(
     
     Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(ChannelMessage) input_message <- mkWire;
-    Vector#(NUM_PORTS, Wire#(ChannelMessage)) output_messages <- replicateM(mkWire);
+    Vector#(NUM_PORTS, Wire#(Maybe#(ChannelMessage))) output_messages <- replicateM(mkDWire(tagged Invalid));
     Vector#(NUM_PORTS, Wire#(Bool)) new_dequeued <- replicateM(mkDWire(False));
     Vector#(NUM_PORTS, Reg#(Bool)) dequeued <- replicateM(mkReg(False));
     Wire#(Bool) accept_wire <- mkDWire(False);
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    rule compute if (!reconfiguring);
+    rule compute if (!reconfiguring &&& configured == CONFIGURED);
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
             let {inner_data, st, inner_count, end_token} = inner_tuple;
             // Broadcast to all active local outputs
             for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
                 if (active_local_outputs[i]) begin
-                    output_messages[i] <= ChannelMessage {
+                    output_messages[i] <= tagged Valid ChannelMessage {
                         body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
                         id: input_message.id
                     };
@@ -55,7 +56,7 @@ module mkBroadcast#(
         end
     endrule
 
-    rule accept if (!reconfiguring);
+    rule accept if (!reconfiguring &&& configured == CONFIGURED);
         Bool all_dequeued = True;
         // Only check accept for the active local outputs
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
@@ -87,25 +88,27 @@ module mkBroadcast#(
         endmethod
     endinterface
 
-    method Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) send();
-        function SendCommit#(ChannelMessage) mkSendInterface(Integer i);
+    method Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessage))) send();
+        function SendCommit#(Maybe#(ChannelMessage)) mkSendInterface(Integer i);
             return (interface SendCommit;
                 method Action ack();
                     new_dequeued[i] <= True;
                 endmethod
 
-                method ChannelMessage dataout() if (!dequeued[i]);
+                method Maybe#(ChannelMessage) dataout() if (!dequeued[i]);
                     return output_messages[i];
                 endmethod
             endinterface);
         endfunction
 
-        Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) send_vec = genWith(mkSendInterface);
+        Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessage))) send_vec = genWith(mkSendInterface);
         return send_vec;
     endmethod
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
+        let prev_configured = configured;
+        ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Broadcast .x) begin 
             // Map the first NUM_BROADCAST_OUTPUTS active outputs from config to local outputs
             Vector#(NUM_PORTS, Bool) local_active = replicate(False);
@@ -117,24 +120,32 @@ module mkBroadcast#(
                 end
             end
             active_local_outputs <= local_active;
+            next_configured = SELECTED_BUT_NOT_CONFIGURED;
         end
+        configured <= next_configured;
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        state = tagged Valid tagged Tag_Broadcast BroadcastState { dequeued: readVReg(dequeued)};
+        if (prev_configured == CONFIGURED) begin
+            state = tagged Valid tagged Tag_Broadcast BroadcastState { dequeued: readVReg(dequeued)};
+        end
         return state;
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
         // Broadcast currently has no internal state to restore
-        if (state matches tagged Tag_Broadcast .x) begin
+        if (state matches tagged Tag_Broadcast .x &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             function Action set_reg(Tuple2#(Reg#(Bool), Bool) x) = action x.fst <= x.snd; endaction;
             mapM_(set_reg, zip(dequeued, x.dequeued));
+            configured <= CONFIGURED;
         end
     endmethod
 
     method Action set_default_config();
         // Broadcast has no internal state to reset
-        function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
-        mapM_(set_false, dequeued);
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
+            mapM_(set_false, dequeued);
+            configured <= CONFIGURED;
+        end
     endmethod
     
     method Bool active();
@@ -223,6 +234,15 @@ module mkBroadcastTest (Empty);
 endmodule
 
 module mkBroadcastSmokeTest (Empty);
+    let b <- mkBroadcast(0);
+
+    rule fin;
+        $display("This module built successfully");
+        $finish(0);
+    endrule
+endmodule
+
+module mkBroadcastAcceptWireIsFalseWhenNotConfigured (Empty);
     let b <- mkBroadcast(0);
 
     rule fin;

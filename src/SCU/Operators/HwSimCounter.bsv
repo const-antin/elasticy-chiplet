@@ -14,7 +14,7 @@ interface Counter_IFC;
     method Action set_default_config();
     method Bool active();
 
-    interface SendCommit#(ChannelMessage) send;
+    interface SendCommit#(Maybe#(ChannelMessage)) send;
 endinterface 
 
 (* synthesize *)
@@ -23,6 +23,7 @@ module mkCounter#(
     ) (Counter_IFC);
 
     PulseWire reconfiguring <- mkPulseWireOR;
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkRegU;
     
     Reg#(Maybe#(UInt#(16))) cur_idx[2] <- mkCReg(2, tagged Invalid);
@@ -34,19 +35,20 @@ module mkCounter#(
     Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
-    Wire#(ChannelMessage) output_message <- mkWire;
+    Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
-    rule compute if (!reconfiguring &&& isValid(max_idx));
+    rule compute if (!reconfiguring &&& configured == CONFIGURED &&& isValid(max_idx));
         // Generate counter output
         if (isValid(cur_idx[0]) &&& cur_idx[0].Valid < max_idx.Valid) begin
             StopToken st = (cur_idx[0].Valid + 1 == max_idx.Valid) ? 1 : 0;
             // Counter generates data, so we need a valid GlobalPortID - use my_id if available
             GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
-            output_message <= ChannelMessage {
+            output_message <= tagged Valid ChannelMessage {
                 body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(cur_idx[0].Valid)), st, unpack(zeroExtend(stage_position)) + 1, truncate(pack(st))),
                 id: gen_id
             };
             next_idx <= tagged Valid (cur_idx[0].Valid + 1);
+            $display("Counter computed output. Cur_idx is ", fshow(cur_idx[0].Valid), " and max_idx is ", fshow(max_idx.Valid));
         end
     endrule
 
@@ -59,34 +61,44 @@ module mkCounter#(
             activityWire <= True;
         endmethod 
 
-        method ChannelMessage dataout();
+        method Maybe#(ChannelMessage) dataout();
             return output_message;
         endmethod 
     endinterface 
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
+        let prev_configured = configured;
+        ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
             output_idx <= x.output_idx; max_idx <= tagged Valid x.max;
+            next_configured = SELECTED_BUT_NOT_CONFIGURED;
         end else begin 
             max_idx <= tagged Invalid;
         end 
+        configured <= next_configured;
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (isValid(cur_idx[0])) begin
+        if (prev_configured == CONFIGURED &&& isValid(cur_idx[0])) begin
             state = tagged Valid tagged Tag_Counter CounterState {cur: cur_idx[0].Valid};
         end
+        cur_idx[0] <= tagged Invalid;
         return state;
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        if (state matches tagged Tag_Counter .s) begin 
+        if (state matches tagged Tag_Counter .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
             cur_idx[0] <= tagged Valid s.cur;
+            configured <= CONFIGURED;
         end 
         $display("Set state. Cur_idx is ", fshow(cur_idx[0]));
     endmethod
 
     method Action set_default_config();
-        cur_idx[0] <= tagged Valid 0;
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            cur_idx[0] <= tagged Valid 0;
+            configured <= CONFIGURED;
+            $display("Set default config. Cur_idx is ", fshow(cur_idx[0]));
+        end
     endmethod
     
     method Bool active();
@@ -123,7 +135,7 @@ module mkCounterTest (Empty);
         let msg = c.send.dataout();
         if (go_dequeue && !done_dequeue) begin
             // Extract the counter value from the message
-            if (msg.body matches tagged Tag_Inner .inner) begin
+            if (msg.Valid.body matches tagged Tag_Inner .inner) begin
                 match {.data, .st, .inner_count, .end_token} = inner;
                 if (data matches tagged Tag_Tile .val) begin
                     UInt#(32) counter_val = unpack(truncate(val));
@@ -149,7 +161,7 @@ module mkCounterTest (Empty);
             end else begin
                 dequeue_retry_count <= dequeue_retry_count + 1;
                 if (dequeue_retry_count > 10) begin
-                    $display("ERROR: Message body is not Tag_Inner after 10 retries, got: ", fshow(msg.body));
+                    $display("ERROR: Message body is not Tag_Inner after 10 retries, got: ", fshow(msg));
                     $fatal(-1);
                 end
             end

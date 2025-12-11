@@ -12,7 +12,7 @@ import CommitIfc::*;
 
 interface UnaryMap_IFC;
     interface RecvCommit#(ChannelMessage) recv;
-    interface SendCommit#(ChannelMessage) send;
+    interface SendCommit#(Maybe#(ChannelMessage)) send;
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(ReconfigurableComputeUnitState state);
@@ -27,21 +27,21 @@ module mkUnaryMap#(
     ) (UnaryMap_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
-    Reg#(Bool) configured <- mkReg(False);
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
     
     PulseWire dequeued <- mkPulseWire;
     Wire#(Bool) activityWire <- mkDWire(False);
 
     Wire#(ChannelMessage) input_message <- mkWire;
-    Wire#(ChannelMessage) output_message <- mkWire;
+    Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
-    rule compute if (!reconfiguring &&& configured); 
+    rule compute if (!reconfiguring &&& configured == CONFIGURED); 
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
             let {inner_data, st, inner_count, end_token} = inner_tuple;
             if (inner_data matches tagged Tag_Tile .in_tile) begin
                 let out = compute_unary(in_tile, opc);
-                output_message <= ChannelMessage {
+                output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, inner_count + 1, end_token),
                     id: input_message.id
                 };
@@ -51,25 +51,32 @@ module mkUnaryMap#(
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
+        let prev_configured = configured;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_UnaryMap .x) begin 
             opc <= x.opc;
-        end
+            configured <= SELECTED_BUT_NOT_CONFIGURED;
+        end else begin 
+            configured <= NOT_SELECTED;
+        end 
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
-        if (configured) begin 
+        if (prev_configured == CONFIGURED) begin 
             state = tagged Valid tagged Tag_UnaryMap UnaryMapState {};
         end
-        configured <= False;
         return state;
     endmethod
     
     method Action set_state(ReconfigurableComputeUnitState state);
         // UnaryMap currently has no internal state to restore
-        configured <= True;
+        if (state matches tagged Tag_UnaryMap .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
 
     method Action set_default_config();
         // UnaryMap has no internal state to reset
-        configured <= False;
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
     
     method Bool active();
@@ -90,7 +97,7 @@ module mkUnaryMap#(
             activityWire <= True;
             dequeued.send();
         endmethod
-        method ChannelMessage dataout();
+        method Maybe#(ChannelMessage) dataout();
             return output_message;
         endmethod
     endinterface
@@ -136,7 +143,7 @@ module mkUnaryMapTest (Empty);
     Reg#(Maybe#(ChannelMessage)) input_message <- mkReg(tagged Invalid);
 
     rule stage_output;
-        output_message <= tagged Valid u.send.dataout();
+        output_message <= u.send.dataout();
     endrule
 
     rule send_input if (isValid(input_message));
@@ -171,7 +178,7 @@ module mkUnaryMapTest (Empty);
             action 
                 let x = u.send.dataout();
                 $display("Output message: ", fshow(x));
-                if (x.body matches tagged Tag_Inner .inner_tuple) begin
+                if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With ID opcode, output should equal input
@@ -201,7 +208,7 @@ module mkUnaryMapTest (Empty);
             action 
                 let x = u.send.dataout();
                 $display("Output message: ", fshow(x));
-                if (x.body matches tagged Tag_Inner .inner_tuple) begin
+                if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With ID opcode, output should still equal input (not negated)
@@ -246,7 +253,7 @@ module mkUnaryMapTest (Empty);
             action 
                 let x = u.send.dataout();
                 $display("Output message: ", fshow(x));
-                if (x.body matches tagged Tag_Inner .inner_tuple) begin
+                if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With NEGATE_BF16 opcode, output should be negated

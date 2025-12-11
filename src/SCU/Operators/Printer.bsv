@@ -32,12 +32,13 @@ module mkPrinter#(
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(ChannelMessage) output_message <- mkWire;
     PulseWire dequeued <- mkPulseWire;
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
     rule ccplus; 
         cc <= cc + 1;
     endrule
 
-    rule compute if (!reconfiguring);
+    rule compute if (!reconfiguring &&& configured == CONFIGURED);
         let inmsg = input_message;
         if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
             $display("[CC: %d] Printer received message: ", cc, fshow(inmsg));
@@ -59,22 +60,32 @@ module mkPrinter#(
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
+        let prev_configured = configured;
+        ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Printer .x) begin 
             input_idx <= x.input_idx;
+            next_configured = SELECTED_BUT_NOT_CONFIGURED;
         end
+        configured <= next_configured;
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        state = tagged Valid tagged Tag_Printer PrinterState {};
+        if (prev_configured == CONFIGURED) begin
+            state = tagged Valid tagged Tag_Printer PrinterState {};
+        end
         return state;
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
         // Printer currently has no internal state to restore
-        noAction;
+        if (state matches tagged Tag_Printer .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
 
     method Action set_default_config();
         // Printer has no internal state to reset
-        noAction;
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
     
     method Bool active();

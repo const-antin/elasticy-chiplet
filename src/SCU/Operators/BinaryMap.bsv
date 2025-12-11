@@ -10,7 +10,7 @@ import StmtFSM::*;
 
 interface BinaryMap_IFC;
     interface Vector#(2, RecvCommit#(ChannelMessage)) recv;
-    interface SendCommit#(ChannelMessage) send;
+    interface SendCommit#(Maybe#(ChannelMessage)) send;
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(ReconfigurableComputeUnitState state);
@@ -29,18 +29,16 @@ module mkBinaryMap#(
     Vector#(2, Wire#(ChannelMessage)) input_messages <- replicateM(mkWire);
 
     PulseWire reconfiguring <- mkPulseWire;
-    Reg#(Bool) configured <- mkReg(False);
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     PulseWire output_enqueued <- mkPulseWire;
     
-    let allocated = configured;
-    
     Wire#(Bool) activityWire <- mkDWire(False);
-    Wire#(ChannelMessage) output_message <- mkWire;
+    Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
-    rule compute if (!reconfiguring &&& configured ); 
+    rule compute if (!reconfiguring &&& configured == CONFIGURED); 
         if (input_messages[0].body matches tagged Tag_Inner .inner_tuple1 &&& input_messages[1].body matches tagged Tag_Inner .inner_tuple2) begin
             let {inner_data1, st1, inner_count1, end_token1} = inner_tuple1;
             let {inner_data2, st2, inner_count2, end_token2} = inner_tuple2;
@@ -61,7 +59,7 @@ module mkBinaryMap#(
 
             if (inner_data1 matches tagged Tag_Tile .tile1 &&& inner_data2 matches tagged Tag_Tile .tile2) begin
                 let out = compute_binary(tile1, tile2, opc);
-                output_message <= ChannelMessage {
+                output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st1, inner_count1 + 1, end_token1),
                     id: input_messages[0].id
                 };
@@ -82,40 +80,49 @@ module mkBinaryMap#(
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
+        let prev_configured = configured;
+        configured <= NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_BinaryMap .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
+            configured <= SELECTED_BUT_NOT_CONFIGURED;
         end
 
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
-        if (allocated) begin 
+        if (prev_configured == CONFIGURED) begin 
             state = tagged Valid tagged Tag_BinaryMap BinaryMapState {};
         end
-        configured <= False;
         return state;
     endmethod 
     
     method Action set_state(ReconfigurableComputeUnitState state);
         // BinaryMap currently has no internal state to restore
-        configured <= True;
+        if (state matches tagged Tag_BinaryMap .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
     
     method ActionValue#(Maybe#(BinaryMapState)) set_new_config_raw(Maybe#(BinaryMapConfig) new_config);
         reconfiguring.send();
+        configured <= NOT_SELECTED;
         if (new_config matches tagged Valid .x) begin 
             opc <= x.opc;
+            configured <= SELECTED_BUT_NOT_CONFIGURED;
         end
-        configured <= False;
         return tagged Invalid;
     endmethod 
     
     method Action set_state_raw(Maybe#(BinaryMapState) state);
         // No state to restore for BinaryMap
-        configured <= True;
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
 
     method Action set_default_config();
         // BinaryMap has no internal state to reset
-        configured <= False;
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            configured <= CONFIGURED;
+        end
     endmethod
 
     method Bool active();
@@ -129,7 +136,7 @@ module mkBinaryMap#(
             output_enqueued.send();
         endmethod 
 
-        method ChannelMessage dataout();
+        method Maybe#(ChannelMessage) dataout();
             return output_message;
         endmethod 
     endinterface 
@@ -176,7 +183,7 @@ module mkBinaryMapTest (Empty);
     Reg#(Maybe#(ChannelMessage)) input_message2 <- mkReg(tagged Invalid);
 
     rule stage_output;
-        output_message <= tagged Valid bm.send.dataout();
+        output_message <= bm.send.dataout();
     endrule
 
     rule send_input1 if (isValid(input_message1));
@@ -239,12 +246,12 @@ module mkBinaryMapTest (Empty);
             action 
                 let x = bm.send.dataout();
                 $display("Output message: ", fshow(x));
-                let out_tile = tpl_1(x.body.Tag_Inner).Tag_Tile;
+                let out_tile = tpl_1(x.Valid.body.Tag_Inner).Tag_Tile;
                 if (out_tile != add_tile(scalar_to_tile(1), scalar_to_tile(2))) begin
                     $display("ERROR: Output tile does not match expected result");
                     $fatal(-1);
                 end
-                let st = tpl_2(x.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 0) begin
                     $display("ERROR: Stop token is not 0");
                     $fatal(-1);
@@ -274,12 +281,12 @@ module mkBinaryMapTest (Empty);
             action 
                 let x = bm.send.dataout();
                 $display("Output message: ", fshow(x));
-                let out_tile = tpl_1(x.body.Tag_Inner).Tag_Tile;
+                let out_tile = tpl_1(x.Valid.body.Tag_Inner).Tag_Tile;
                 if (out_tile != add_tile(scalar_to_tile(5), scalar_to_tile(3))) begin
                     $display("ERROR: Output tile does not match expected result (5+3=8)");
                     $fatal(-1);
                 end
-                let st = tpl_2(x.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 1) begin
                     $display("ERROR: Stop token is not 1");
                     $fatal(-1);
