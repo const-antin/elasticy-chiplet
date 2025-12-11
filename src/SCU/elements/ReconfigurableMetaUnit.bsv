@@ -78,7 +78,7 @@ module mkReconfigurableMetaUnit#(
     // let partition <- mkPartition(inputs, outputs, , my_id, id);
     let promote <- mkPromote(id);
     let reassemble <- mkReassemble(id);
-    // let repeat_static <- mkRepeatStatic(id);
+    let repeat_static <- mkRepeatStatic(id);
     // let tiledretilestreamify <- mkTiledRetileStreamify(id);
     let printer <- mkPrinter(id);
     let counter <- mkCounter(id);
@@ -103,7 +103,7 @@ module mkReconfigurableMetaUnit#(
             broadcast.recv.datain(v);
             promote.recv.datain(v);
             // reassemble.recv.datain(v);
-            // repeat_static.recv.datain(v);
+            repeat_static.recv.datain(v);
             printer.recv.datain(v);
             // counter.recv.datain(v);
         end 
@@ -118,8 +118,8 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, promote.send.ack);
             // end else if (reassemble.send.dataout() matches tagged Valid .v) begin
                 // r = tagged Valid tuple2(v, reassemble.send.ack);
-            // end else if (repeat_static.send.dataout() matches tagged Valid .v) begin
-            //     r = tagged Valid tuple2(v, repeat_static.send.ack);
+            end else if (repeat_static.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, repeat_static.send.ack);
             // end else if (printer.send.dataout() matches tagged Valid .v) begin
             //     r = tagged Valid tuple2(v, printer.send.ack);
             end else if (counter.send.dataout() matches tagged Valid .v) begin
@@ -173,39 +173,41 @@ module mkReconfigurableMetaUnit#(
         return r;
     endfunction 
 
-    // TODO: Do this for all outputs, handle notFull properly. 
-    rule print_outputs; 
+    rule enqueue_outputs;
+
+        Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
+
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (findOutput(i) matches tagged Valid .v) begin
-                $display("Outputs :", tpl_1(v));
+            if (output_selector[i] matches tagged Valid .s &&& outputs[s].notFull &&& unit_outputs_standard_order[i] matches tagged Valid {.out, .ack}) begin
+                ack();
             end
         end
-    endrule 
 
-    rule enqueue_outputs;
-        Vector#(NUM_PORTS, Bool) ack = replicate(False);
-
+        Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) sel_inverse = replicate(tagged Invalid);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (output_selector[i] matches tagged Valid .v &&& 
-                outputs[i].notFull &&& 
-                findOutput(i) matches tagged Valid {.out, .ack}) begin
-                outputs[i].enq(out);
-                ack();
-            end else if (inputs[i].notEmpty &&& notForUnit(i) &&& outputs[i].notFull) begin
-                let to_enq = inputs[i].first;
-                if (to_enq.body matches tagged Tag_Inner .inner_tuple
-                    &&& isValid(my_id)
-                    &&& to_enq.id.sid == my_id.Valid.sid
-                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
-                        let {inner_data, st, inner_count, end_token} = inner_tuple;
-                        to_enq.body = tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token);
-                        outputs[i].enq(to_enq);
-                end else begin 
-                    outputs[i].enq(to_enq);
-                end 
-                passed_through[i] <= True;
-            end 
+            if (output_selector[i] matches tagged Valid .v) begin
+                sel_inverse[v] = tagged Valid fromInteger(i);
+            end
         end
+
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+            if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
+                outputs[i].enq(out);
+            end else if (inputs[i].notEmpty &&& notForUnit(i) &&& outputs[i].notFull) begin
+                if (inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
+                    let to_enq = ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: inputs[i].first.id
+                    };
+                    outputs[i].enq(inputs[i].first);
+                end else begin
+                    outputs[i].enq(inputs[i].first);
+                end
+                passed_through[i] <= True;
+            end
+        end 
     endrule 
 
     rule dequeue_inputs;
@@ -214,8 +216,8 @@ module mkReconfigurableMetaUnit#(
         // 1. Collect all dequeue signals
         deq_from[0] = 
             promote.recv.accept || 
-            reassemble.recv_inputs[0].accept || 
-            // repeat_static.recv.accept || 
+            reassemble.recv_inputs[0].accept || // TODO: Reassemble is not connected correctly yet. The selector is missing. Solution: Put the selector on port 0, the rest on the remaining ports.
+            repeat_static.recv.accept || 
             printer.recv.accept || 
             broadcast.recv.accept
             ;
@@ -229,13 +231,22 @@ module mkReconfigurableMetaUnit#(
         deq_from[3] =
             reassemble.recv_inputs[3].accept;
 
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if ((deq_from[i] || passed_through[i]) 
-            &&& inputs[i].notEmpty
-            ) begin
-                $display("We'll dequeue a message from input ", i);
-                inputs[i].deq;
 
+        // Combine passthrough dequeues with logical dequeue requests remapped
+        // through input_selector so physical FIFOs are popped correctly.
+        Vector#(NUM_PORTS, Bool) to_deq = replicate(False);
+
+        // 2) operator dequeues mapped to physical inputs
+        for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
+            if (input_selector[logical] matches tagged Valid .phys &&& deq_from[logical]) begin
+                to_deq[phys] = True;
+            end
+        end
+
+        // Execute dequeues
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if ((to_deq[i] || passed_through[i]) &&& inputs[i].notEmpty) begin
+                inputs[i].deq;
             end
         end
         // $display("Dequeued inputs rule ran");
@@ -263,7 +274,7 @@ module mkReconfigurableMetaUnit#(
         // c_old[3] <- partition.allocate(tuple2(new_config, tagged Invalid));
         c_old[4] <- promote.set_new_config(new_config);
         c_old[5] <- reassemble.allocate(tuple2(new_config, tagged Invalid));
-        // c_old[6] <- repeat_static.set_new_config(new_config);
+        c_old[6] <- repeat_static.set_new_config(new_config);
         // c_old[7] <- tiledretilestreamify.set_new_config(new_config);
         c_old[8] <- printer.set_new_config(new_config);
         c_old[9] <- counter.set_new_config(new_config);
@@ -285,7 +296,7 @@ module mkReconfigurableMetaUnit#(
             broadcast.set_state(v);
             // flatten.set_state(v);
             promote.set_state(v);
-            // repeat_static.set_state(v);
+            repeat_static.set_state(v);
             // tiledretilestreamify.set_state(v);
             printer.set_state(v);
             counter.set_state(v);
@@ -298,7 +309,7 @@ module mkReconfigurableMetaUnit#(
         // flatten.set_default_config();
         // partition and reassemble use allocate pattern, skip them
         promote.set_default_config();
-        // repeat_static.set_default_config();
+        repeat_static.set_default_config();
         // tiledretilestreamify.set_default_config();
         printer.set_default_config();
         counter.set_default_config();
@@ -312,7 +323,7 @@ module mkReconfigurableMetaUnit#(
         // partition.active() || 
         promote.active() || 
         reassemble.active() || 
-        // repeat_static.active() || 
+        repeat_static.active() || 
         // tiledretilestreamify.active() || 
         printer.active() || 
         counter.active();
@@ -385,30 +396,30 @@ module mkReconfigurableMetaUnitCounterTest (Empty);
     mkAutoFSM(
         seq 
             action 
-                let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Counter CounterConfig { output_idx: 0, max: 10 });
-                test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0};
+                let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Counter CounterConfig { output_idx: 3, max: 10 });
+                test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
                 $display("Set config: ", fshow(x));
             endaction 
             meta_unit.set_default_config();
             repeat (8)
                 action 
-                    $display("Output: ", fshow(outputs[0].first));
-                    if (outputs[0].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_1(inner_tuple) matches tagged Tag_Tile .val &&& val == extend(res_ctr)) begin
+                    $display("Output: ", fshow(outputs[3].first));
+                    if (outputs[3].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_1(inner_tuple) matches tagged Tag_Tile .val &&& val == extend(res_ctr)) begin
                         res_ctr <= res_ctr + 1;
                     end else begin
                         $display("Fatal: Output does not match expected value");
                         $fatal(1);
                     end
-                    outputs[0].deq;
+                    outputs[3].deq;
                 endaction 
             action 
                 let x <- meta_unit.set_new_config(tagged Invalid);
                 old_state <= x;
                 $display("Set invalid config: ", fshow(x));
                 $display("Got old state: ", fshow(x));
-                $display("Latest output: ", fshow(outputs[0].first));
-                outputs[0].deq;
-                if (outputs[0].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_1(inner_tuple) matches tagged Tag_Tile .val &&& val == extend(res_ctr)) begin
+                $display("Latest output: ", fshow(outputs[3].first));
+                outputs[3].deq;
+                if (outputs[3].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_1(inner_tuple) matches tagged Tag_Tile .val &&& val == extend(res_ctr)) begin
                         res_ctr <= res_ctr + 1;
                 end else begin
                     $display("Fatal: Output does not match expected value");
@@ -416,16 +427,16 @@ module mkReconfigurableMetaUnitCounterTest (Empty);
                 end
             endaction 
             action 
-                let _ <- meta_unit.set_new_config(tagged Valid tagged Tag_Counter CounterConfig { output_idx: 0, max: 10 });
+                let _ <- meta_unit.set_new_config(tagged Valid tagged Tag_Counter CounterConfig { output_idx: 3, max: 10 });
             endaction 
             action
                 let x <- meta_unit.set_state(old_state);
             endaction 
             repeat (1) 
                 action 
-                    $display("Output after reconfiguring: ", fshow(outputs[0].first));
-                    outputs[0].deq;
-                    if (outputs[0].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_1(inner_tuple) matches tagged Tag_Tile .val &&& val == extend(res_ctr)) begin
+                    $display("Output after reconfiguring: ", fshow(outputs[3].first));
+                    outputs[3].deq;
+                    if (outputs[3].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_1(inner_tuple) matches tagged Tag_Tile .val &&& val == extend(res_ctr)) begin
                         res_ctr <= res_ctr + 1;
                     end else begin
                         $display("Fatal: Output does not match expected value");
@@ -433,7 +444,7 @@ module mkReconfigurableMetaUnitCounterTest (Empty);
                     end
                 endaction 
             repeat (10) action 
-                if (outputs[0].notEmpty) begin
+                if (outputs[3].notEmpty) begin
                     $display("Fatal: Output should be empty");
                     $fatal(1);
                 end
