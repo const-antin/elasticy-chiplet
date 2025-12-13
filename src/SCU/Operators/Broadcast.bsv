@@ -67,6 +67,7 @@ module mkBroadcast#(
 
         accept_wire <= all_dequeued;
         if (all_dequeued) begin
+            $display("All dequeued. Resetting dequeued flags");
             function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
             mapM_(set_false, dequeued);
         end else begin 
@@ -163,6 +164,7 @@ module mkBroadcastTest (Empty);
     let b <- mkBroadcast(0);
 
     Reg#(Maybe#(ChannelMessage)) data_input <- mkReg(tagged Valid data);
+    Reg#(UInt#(32)) cycle <- mkReg(0);
 
     Vector#(NUM_PORTS, Reg#(Bool)) go_dequeue <- replicateM(mkReg(False));
     Vector#(NUM_PORTS, Reg#(Bool)) done_dequeue <- replicateM(mkReg(False));
@@ -194,6 +196,9 @@ module mkBroadcastTest (Empty);
                 let x <- b.set_new_config(b_config);
                 $display("Configured Broadcast");
             endaction 
+            action 
+                b.set_default_config();
+            endaction 
             data_input <= tagged Valid data;
             go_dequeue[0] <= True;
             go_dequeue[1] <= True;
@@ -223,7 +228,7 @@ module mkBroadcastTest (Empty);
             noAction;
             action 
                 if (isValid(data_input)) begin
-                    $display("Broadcast should have dequeued the input element");
+                    $display("ERROR: Broadcast should have dequeued the input element");
                     $fatal(-1);
                 end else begin
                     $display("SUCCESS: No more input element to dequeue");

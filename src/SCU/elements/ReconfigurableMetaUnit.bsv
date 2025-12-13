@@ -60,6 +60,7 @@ interface ReconfigurableMetaUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(Maybe#(ReconfigurableMetaUnitState) st);
     method Action set_default_config();
+    (* always_ready *)
     method Bool active();
 endinterface 
 
@@ -160,16 +161,20 @@ module mkReconfigurableMetaUnit#(
         Bool r = True;
         // Check if idx appears as a value in input_selector
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (input_selector[i] matches tagged Valid .v &&& 
+            if (
+                input_selector[i] matches tagged Valid .v &&& 
                 v == fromInteger(idx) 
                 &&& inputs[idx].notEmpty 
                 &&& inputs[idx].first.body matches tagged Tag_Inner .inner_tuple 
                 &&& isValid(my_id) 
                 &&& inputs[idx].first.id.sid == my_id.Valid.sid 
-                &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
+                ) 
+                begin
                 r = False;
             end
         end
+        // r = False; // TODO: Remove this
         return r;
     endfunction 
 
@@ -494,6 +499,61 @@ module mkReconfigurableMetaUnitPassthroughTest (Empty);
             endaction 
             action 
                 $display("SUCCESS: Passthrough test passed");
+                $finish(0);
+            endaction 
+        endseq 
+    );
+endmodule
+
+module mkReconfigurableMetaUnitBroadcastTest (Empty);
+    let inputs <- replicateM(mkPipelineFIFOF());
+    let outputs <- replicateM(mkPipelineFIFOF());
+    
+    Reg#(Maybe#(GlobalPortID)) test_my_id <- mkReg(tagged Invalid);
+
+    ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
+        inputs, 
+        outputs, 
+        test_my_id,
+        0
+    );
+
+    mkAutoFSM(
+        seq 
+            action 
+                let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig { 
+                    input_idx: 0, 
+                    output_idx: cons(tagged Valid 0,
+                        cons(tagged Valid 1,
+                        cons(tagged Invalid,
+                        cons(tagged Invalid, nil))))
+                });
+                test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
+                $display("Set config: ", fshow(x));
+            endaction 
+            action 
+                meta_unit.set_default_config();
+            endaction 
+            action 
+                inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+            endaction 
+            action 
+                $display("Output: ", fshow(outputs[0].first));
+                outputs[0].deq;
+                $display("Output: ", fshow(outputs[1].first));
+                outputs[1].deq;
+            endaction 
+            action 
+                inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+            endaction 
+            action 
+                $display("Output: ", fshow(outputs[0].first));
+                outputs[0].deq;
+                $display("Output: ", fshow(outputs[1].first));
+                outputs[1].deq;
+            endaction 
+            action 
+                $display("SUCCESS: Broadcast test passed");
                 $finish(0);
             endaction 
         endseq 

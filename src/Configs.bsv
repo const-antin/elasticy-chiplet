@@ -104,7 +104,9 @@ typedef struct {
     UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1)) col_ptr;
 } AccumRetileState deriving (Bits, FShow, Eq);
 
-typedef struct {} BroadcastState deriving (Bits, FShow, Eq);
+typedef struct {
+    Vector#(NUM_PORTS, Bool) dequeued;
+} BroadcastState deriving (Bits, FShow, Eq);
 
 typedef struct {} FlattenState deriving (Bits, FShow, Eq);
 
@@ -150,6 +152,70 @@ typedef union tagged {
 
 // All data required to preempt/resume a meta-node
 typedef Tuple2#(Maybe#(ReconfigurableMetaUnitConfig), Maybe#(ReconfigurableMetaUnitState)) ReconfigurableMetaUnitSnapshot;
+
+// Universal decode function that extracts input and output indices from any metaunit config
+// Returns: (input_indices, output_indices) where each is Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))
+function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) 
+    decodeMetaUnitIndices(ReconfigurableMetaUnitConfig cfg);
+    
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_indices = replicate(tagged Invalid);
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_indices = replicate(tagged Invalid);
+    
+    case (cfg) matches
+        tagged Tag_AccumRetile .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Broadcast .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices = x.output_idx;
+        end
+        tagged Tag_Flatten .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Partition .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            // Note: Partition also has sel_idx, but we only extract input_idx here
+            output_indices = x.output_idx;
+        end
+        tagged Tag_Promote .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Reassemble .x: begin
+            // Reassemble has vector of input indices, but only up to REASSEMBLE_MAX_NUM_INPUTS
+            // TODO: Selector input index should be used here. 
+            input_indices[0] = tagged Valid x.sel_fifo_idx;
+            for (Integer i = 1; i < valueOf(REASSEMBLE_MAX_NUM_INPUTS) && i < valueOf(NUM_PORTS); i = i + 1) begin
+                input_indices[i] = x.input_idx[i-1];
+            end
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_RepeatStatic .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_TiledReshape .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_RetileStreamify .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Counter .x: begin
+            // Counter has no input, only output
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Printer .x: begin
+            // Printer has no output, only input
+            input_indices[0] = tagged Valid x.input_idx;
+        end
+    endcase
+    
+    return tuple2(input_indices, output_indices);
+endfunction
 
 typedef enum {
     ADD_BF16,

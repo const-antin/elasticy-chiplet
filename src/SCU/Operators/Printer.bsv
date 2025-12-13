@@ -30,7 +30,6 @@ module mkPrinter#(
     Reg#(UInt#(64)) cc <- mkReg(0);
 
     Wire#(ChannelMessage) input_message <- mkWire;
-    Wire#(ChannelMessage) output_message <- mkWire;
     PulseWire dequeued <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
@@ -42,7 +41,6 @@ module mkPrinter#(
         let inmsg = input_message;
         if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
             $display("[CC: %d] Printer received message: ", cc, fshow(inmsg));
-            output_message <= inmsg;
             activityWire <= True;
             dequeued.send();
         end

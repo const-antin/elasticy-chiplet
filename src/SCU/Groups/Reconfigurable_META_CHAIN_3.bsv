@@ -2,16 +2,18 @@ package Reconfigurable_META_CHAIN_3;
 
 import Types::*; import ActivityTypes::*; import Parameters::*; import Operation::*;
 import Vector::*; import List::*;
-import ReconfigurableMetaUnit::*; import ReconfigurableScalarUnit::*;
-import ReconfigurableIOUnit::*; import ReconfigurableMatmulUnit::*; import ReconfigurableMemoryUnit::*;
+import ReconfigurableMetaUnit::*;
 import ReconfigurationFIFO::*; import Configs::*; import OutputUnit::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
 import Reconfigurable_Any::*;
+import StmtFSM::*;
 // State typedef moved to Reconfigurable_Any.bsv
 
+/// TODO: Don't allow the thing to resume until the Divider has arrived. There might be old data coming in before.
+// This is extremely important.
 
 typedef 3 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
@@ -47,7 +49,8 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
 
     Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- replicateM(mkOutputUnit);
 
-    Vector#(NUM_PORTS, Wire#(Bool)) deq <- replicateM(mkDWire(False));
+    
+    Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
 
     // Stages (always instantiated)
     let mu1 <- mkReconfigurableMetaUnit(input_fifos, internal_fifos[0], id, 0);
@@ -72,7 +75,9 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
 
     (* no_implicit_conditions *)
     rule set_activity;
-        activity <= blocked_wire ? Blocked : active ? Active : Idle;
+        let r = blocked_wire ? Blocked : active ? Active : Idle;
+        $display("Setting activity to ", fshow(r));
+        activity <= r;
     endrule 
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
@@ -95,21 +100,37 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     (* preempts = "use_tag_state, forward" *)
     rule use_tag_state if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_State .st); 
         frominterconnect_fifof[0].fifof.deq;
-        if (st matches tagged Tag_META_CHAIN_3 .mc_cfg) begin
-            mu1.set_state(mc_cfg.mu1);
-            mu2.set_state(mc_cfg.mu2);
-            mu3.set_state(mc_cfg.mu3);
-            configured <= True;
-        end
+        upcoming_configuration <= tagged Valid frominterconnect_fifof[0].fifof.first;
     endrule
+
+    rule seeing_divider if (frominterconnect_fifof[0].fifof.first.body matches tagged Tag_Divider);
+        $display("Seeing divider");
+        $display("Current id: ", fshow(id));
+        // $display("Element in Configuration fifo: ", fshow(configuration_send_fifos[0].first));
+        $display("Can enqueue to configuration fifo: ", fshow(configuration_send_fifos[0].notFull));
+        $display("Upcoming configuration: ", fshow(upcoming_configuration));
+        $display("Configured: ", fshow(configured));
+    endrule 
+
+    rule disp_configuration_fifo_first;
+        $display("First in configuration fifo: ", fshow(configuration_send_fifos[0].first));
+    endrule 
 
     (*preempts = "use_divider, forward"*)
     rule use_divider if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_Divider);
+        $display("Using divider");
         frominterconnect_fifof[0].fifof.deq;
         if (isValid(id)) begin
             configuration_send_fifos[0].enq(id.Valid);
         end
-        if (!configured) begin
+        if (!configured &&& isValid(upcoming_configuration) &&& upcoming_configuration.Valid.body matches tagged Tag_State .st &&& st matches tagged Tag_META_CHAIN_3 .mc_cfg) begin
+            mu1.set_state(mc_cfg.mu1);
+            mu2.set_state(mc_cfg.mu2);
+            mu3.set_state(mc_cfg.mu3);
+            upcoming_configuration <= tagged Invalid;
+            configured <= True;
+        end else if (!configured &&& !isValid(upcoming_configuration)) begin
+            // $display("Setting default config");
             mu1.set_default_config();
             mu2.set_default_config();
             mu3.set_default_config();
@@ -128,7 +149,7 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
                             configuration_send_fifos[i].enq(id.Valid);
                         end
                     end else begin 
-                        $display("Got divider but configuration send fifo is full");
+                        // $display("Got divider but configuration send fifo is full");
                     end 
 
                 end else if (unblock_token_out_fifof[i].fifof.notFull &&& frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Unblock .sid) begin 
@@ -138,7 +159,7 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
                     let msg = frominterconnect_fifof[i].fifof.first;
                     frominterconnect_fifof[i].fifof.deq;
                     if (msg.body matches tagged Tag_Data .d &&& isValid(id) &&& msg.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
-                        msg.body = tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), 0);
+                        msg.body = tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d));
                     end
                     input_fifos[i].enq(msg);
                 end 
@@ -162,7 +183,7 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
                 end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
                     element = tuple2(output_fifo[i].first, True);
                 end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = tuple2(ChannelMessage { body: tagged Tag_Data tuple2(tpl_1(data), tpl_2(data)), id: targets[i].Valid }, False);
+                    element = tuple2(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid }, False);
                 end else begin 
                     element = tuple2(output_fifo[i].first, True);
                 end 
@@ -171,20 +192,26 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
         end
     endrule 
 
+    // Drop messages once the output unit has acknowledged them (its recv.accept
+    // goes high in the same cycle that send.ack is called downstream).
     rule accept_deq;
-        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            if (deq[i]) begin 
-                if (i == 0 && isValid(pending_config_msg)) begin 
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            if (output_units[i].recv.accept()) begin
+                if (i == 0 && isValid(pending_config_msg)) begin
                     pending_config_msg <= tagged Invalid;
-                end else begin 
+                end else begin
                     output_fifo[i].deq;
                 end
             end
         end
     endrule
 
+    rule display_output_first;
+        $display("First in output: ", fshow(output_fifo[0].first));
+    endrule 
+
     method ActionValue#(Bool) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config new_config) if (!isValid(pending_config_msg));
-        $display("Reconfiguring META_CHAIN_3 to ", fshow(new_config));
+        // $display("Reconfiguring META_CHAIN_3 to ", fshow(new_config));
         targets <= new_config.targets;
         let new_id = GlobalPortID { sid: new_config.id, pid: 0 };
         id <= tagged Valid new_id;
@@ -216,6 +243,251 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     interface get_configurations = genWith(mkGetConfiguration);
 
     method NodeState get_activity() = activity;
+endmodule
+
+
+module mkReconfigurableMETA_CHAIN_3SmokeTest(Empty);
+    let g <- mkReconfigurableMETA_CHAIN_3();
+    
+    rule test;
+        $finish(0);
+    endrule
+endmodule
+
+module mkReconfigurableMETA_CHAIN_CounterTest(Empty);
+    let g <- mkReconfigurableMETA_CHAIN_3();
+    
+    mkAutoFSM(seq
+        action
+            let x <- g.reconfigure_me(ReconfigurableMETA_CHAIN_3_Config {
+                mu1: tagged Valid tagged Tag_Counter CounterConfig { output_idx: 2, max: 10 },
+                mu2: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 2 },
+                mu3: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 2 },
+                id: StreamID { id: 0, compute_type: ComputeType_MU }
+            });
+        endaction
+        action 
+            g.recvs[0].datain(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 } });
+        endaction   
+        repeat(128) noAction;
+    endseq);
+endmodule
+
+module mkReconfigurableMETA_CHAIN_CounterReconfigurationTest(Empty);
+    let g <- mkReconfigurableMETA_CHAIN_3();
+
+    Reg#(Bit#(8)) res_ctr <- mkReg(0);
+    Reg#(Bool) suspended <- mkReg(False);
+    FIFOF#(AnyGroupState) old_state <- mkFIFOF;
+    FIFOF#(ChannelMessage) inner_data <- mkSizedFIFOF(10);
+
+    Reg#(Bool) got_divider <- mkReg(False);
+
+    let counter_config = ReconfigurableMETA_CHAIN_3_Config {
+                mu1: tagged Valid tagged Tag_Counter CounterConfig { output_idx: 0, max: 10 },
+                mu2: tagged Invalid,
+                mu3: tagged Invalid,
+                id: StreamID { id: 0, compute_type: ComputeType_MU },
+                targets: replicate(tagged Valid GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 })
+            };
+
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+        rule toss_unblock if (tpl_1(g.sends[i].dataout()).body matches tagged Tag_Unblock .sid);
+            $display("Tossing unblock token");
+            g.sends[i].ack();
+        endrule 
+    end
+
+    rule get_state if (tpl_1(g.sends[0].dataout()).body matches tagged Tag_State .state);
+        $display("Getting state from old configuration", fshow(state));
+        old_state.enq(state);
+        g.sends[0].ack();
+    endrule 
+
+    rule get_inner if (tpl_1(g.sends[0].dataout()).body matches tagged Tag_Inner .data);
+        $display("Getting inner data", fshow(data));
+        inner_data.enq(tpl_1(g.sends[0].dataout()));
+        g.sends[0].ack();
+    endrule 
+
+    rule recv if (!suspended);
+        let msg = g.sends[0].dataout();
+        if (tpl_1(msg).body matches tagged Tag_Data .data &&& tpl_1(data) matches tagged Tag_Tile .val &&& val == extend(res_ctr)) begin
+            res_ctr <= res_ctr + 1;
+            $display("Received value: ", fshow(val));
+        end else begin
+            $display("Fatal: Output does not match expected value. Got output: ", fshow(msg));
+            $fatal(1);
+        end
+        g.sends[0].ack();
+    endrule 
+
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+        rule drain_get_configuration;
+            let x <- g.get_configurations[i].get_configuration();
+            $display("Drained configuration for port ", i, ": ", fshow(x));
+        endrule 
+    end
+
+    mkAutoFSM(seq
+        action
+            let x <- g.reconfigure_me(counter_config);
+        endaction
+        action 
+            g.recvs[0].datain(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 } });
+        endaction 
+        while (res_ctr < 3) noAction;
+        action 
+            suspended <= True;
+            let _ <- g.reconfigure_me(ReconfigurableMETA_CHAIN_3_Config {
+                mu1: tagged Invalid,
+                mu2: tagged Invalid,
+                mu3: tagged Invalid
+            });
+        endaction 
+        noAction;
+        noAction;
+        noAction;
+        action 
+            let x <- g.reconfigure_me(counter_config);
+        endaction 
+        repeat (10) noAction;
+        par
+            action 
+                g.recvs[0].datain(ChannelMessage { body: tagged Tag_State old_state.first, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 } });
+            endaction 
+            action 
+                if (!g.recvs[0].accept()) begin
+                    $display("Fatal: Recv did not accept state. There should not be anything thats blocking the recv.");
+                    $fatal(1);
+                end
+            endaction 
+        endpar 
+        while (inner_data.notEmpty) 
+            par 
+            action 
+                $display("Piped back message: ", fshow(inner_data.first));
+                g.recvs[0].datain(inner_data.first);
+            endaction 
+            action 
+                if (!g.recvs[0].accept()) begin
+                    $display("Fatal: Recv did not accept data. There should not be anything thats blocking the recv.");
+                    $fatal(1);
+                end else begin 
+                    inner_data.deq;
+                end
+            endaction 
+            endpar 
+        action
+            $display("Piped back everything; sending divider");
+        endaction 
+        while (!got_divider) par
+            action 
+                g.recvs[0].datain(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 } }); 
+                $display("Attached divider");
+            endaction 
+            action 
+                if (g.recvs[0].accept()) begin
+                    got_divider <= True;
+                end else begin 
+                    $display("Divider not accepted");
+                end     
+            endaction 
+        endpar 
+        action 
+            suspended <= False;
+            old_state.deq;
+        endaction 
+        while (res_ctr < 10) noAction;
+        $display("SUCCESS: Counter test with reconfiguration passed");
+        $finish(0);
+    endseq);
+endmodule 
+
+// Counter -> Broadcast (outputs 0 and 1) and dequeue just the outputs.
+module mkReconfigurableMETA_CHAIN_CounterBroadcastTest(Empty);
+    let g <- mkReconfigurableMETA_CHAIN_3();
+
+    // Track what each broadcast leg produced.
+    Reg#(Bit#(8)) res0 <- mkReg(0);
+    Reg#(Bit#(8)) res1 <- mkReg(0);
+    Reg#(Bool) done0 <- mkReg(False);
+    Reg#(Bool) done1 <- mkReg(False);
+
+    Integer max_value = 32;
+
+    Reg#(UInt#(32)) cc <- mkReg(0);
+
+    rule increment_cc;
+        cc <= cc + 1;
+    endrule
+
+    // Drop unblock tokens so they don't clog send side.
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+        rule drop_unblock if (tpl_1(g.sends[i].dataout()).body matches tagged Tag_Unblock ._);
+            g.sends[i].ack();
+        endrule
+    end
+
+    // Consume data from output 0.
+    rule recv0 if (!done0 &&& cc % 3 == 0 &&& tpl_1(g.sends[0].dataout()).body matches tagged Tag_Data .d);
+        if (tpl_1(d) matches tagged Tag_Tile .val &&& val == extend(res0)) begin
+            res0 <= res0 + 1;
+            if (res0 + 1 == fromInteger(max_value)) done0 <= True;
+            $display("Received value0: ", fshow(val));
+        end else begin
+            $display("Fatal: output0 mismatch: ", fshow(d));
+            $fatal(1);
+        end
+        g.sends[0].ack();
+    endrule
+
+    // Consume data from output 1.
+    rule recv1 if (!done1 &&& cc % 4 == 0 &&& tpl_1(g.sends[1].dataout()).body matches tagged Tag_Data .d);
+        if (tpl_1(d) matches tagged Tag_Tile .val &&& val == extend(res1)) begin
+            res1 <= res1 + 1;
+            if (res1 + 1 == fromInteger(max_value)) done1 <= True;
+            $display("Received value: ", fshow(val));
+        end else begin
+            $display("Fatal: output1 mismatch: ", fshow(d));
+            $fatal(1);
+        end
+        g.sends[1].ack();
+    endrule
+
+    mkAutoFSM(seq
+        // Configure: Counter in stage 1, Broadcast in stage 2.
+        action
+            let _ <- g.reconfigure_me(ReconfigurableMETA_CHAIN_3_Config {
+                mu1: tagged Valid tagged Tag_Counter CounterConfig { output_idx: 0, max: fromInteger(max_value) },
+                mu2: tagged Valid tagged Tag_Broadcast BroadcastConfig {
+                    input_idx: 0,
+                    output_idx: cons(tagged Valid 0,
+                              cons(tagged Valid 1,
+                              cons(tagged Invalid,
+                              cons(tagged Invalid, nil)))) // Overwritten below
+                },
+                mu3: tagged Invalid,
+                id: StreamID { id: 0, compute_type: ComputeType_MU },
+                targets: replicate(tagged Invalid),
+                ready: False
+            });
+        endaction
+        
+        // Send divider to finalize configuration and allow counter to emit.
+        action
+            g.recvs[0].datain(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }, ctr: 0 });
+        endaction
+        while (!g.recvs[0].accept()) noAction;
+
+        // Wait until both outputs observed expected sequence 0..3.
+        while (!(done0 && done1)) noAction;
+
+        action
+            $display("SUCCESS: Counter->Broadcast produced mirrored outputs 0..3 on ports 0 and 1");
+            $finish(0);
+        endaction
+    endseq);
 endmodule
 
 endpackage

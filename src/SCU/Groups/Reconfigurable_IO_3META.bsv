@@ -2,8 +2,8 @@ package Reconfigurable_IO_3META;
 
 import Types::*; import ActivityTypes::*; import Parameters::*; import Operation::*;
 import Vector::*; import List::*;
-import ReconfigurableMetaUnit::*; import ReconfigurableScalarUnit::*;
-import ReconfigurableIOUnit::*; import ReconfigurableMatmulUnit::*; import ReconfigurableMemoryUnit::*;
+import ReconfigurableMetaUnit::*;
+import ReconfigurableIOUnit::*;
 import ReconfigurationFIFO::*; import Configs::*; import OutputUnit::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
@@ -166,7 +166,7 @@ module mkReconfigurableIO_3META(ReconfigurableIO_3META);
                     let msg = frominterconnect_fifof[i].fifof.first;
                     frominterconnect_fifof[i].fifof.deq;
                     if (msg.body matches tagged Tag_Data .d &&& isValid(id) &&& msg.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
-                        msg.body = tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), 0);
+                        msg.body = tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d));
                     end
                     input_fifos[i].enq(msg);
                 end 
@@ -190,7 +190,7 @@ module mkReconfigurableIO_3META(ReconfigurableIO_3META);
                 end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
                     element = tuple2(output_fifo[i].first, True);
                 end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = tuple2(ChannelMessage { body: tagged Tag_Data tuple2(tpl_1(data), tpl_2(data)), id: targets[i].Valid }, False);
+                    element = tuple2(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid }, False);
                 end else begin 
                     element = tuple2(output_fifo[i].first, True);
                 end 
@@ -245,6 +245,13 @@ module mkReconfigurableIO_3META(ReconfigurableIO_3META);
     interface get_configurations = genWith(mkGetConfiguration);
 
     method NodeState get_activity() = activity;
+endmodule
+
+module mkReconfigurableIO_3META_SmokeTest(Empty);
+    let io <- mkReconfigurableIO_3META;
+    rule test;
+        $finish(0);
+    endrule
 endmodule
 
 endpackage

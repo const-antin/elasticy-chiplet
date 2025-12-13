@@ -33,6 +33,7 @@ module mkOutputUnit (OutputUnit_IFC);
 
     Wire#(Tuple2#(ChannelMessage, Bool)) recent_input <- mkWire;
     Wire#(Tuple2#(ChannelMessage, Bool)) staged_message <- mkWire;
+    PulseWire staged_message_pulse <- mkPulseWire;
     Wire#(Bool) dequeue_staged <- mkDWire(False);
 
 
@@ -42,7 +43,8 @@ module mkOutputUnit (OutputUnit_IFC);
         let bt = block_token.Valid;
         let tk = tuple2(ChannelMessage {body: tagged Tag_Unblock tpl_1(bt), id: tpl_2(bt), ctr: 0}, True);
         staged_message <= tk;
-        
+        staged_message_pulse.send();
+
         $display("Enqueued unblock token into output unit");
         $display("Unblock token: ", fshow(tk));
         sent_block.send();
@@ -50,20 +52,23 @@ module mkOutputUnit (OutputUnit_IFC);
 
     rule passthrough_recent_input if (!isValid(block_token) &&& !reconfiguring &&& !sent_block);
         staged_message <= recent_input;
+        staged_message_pulse.send();
     endrule
 
     rule dequeue_staged_block if (dequeue_staged && isValid(block_token) &&& !reconfiguring &&& sent_block);
+        $display("Dequeuing block token from output unit");
         block_token <= tagged Invalid;
     endrule 
 
-    rule get_out_was_full;
-        let x = staged_message; // staged message must be valid 
-        out_was_full <= !dequeue_staged; // and dequeue staged must be false
+    rule get_out_was_full if (staged_message_pulse && !dequeue_staged);
+        out_was_full <= True;
+        $display("Out was full!");
     endrule
 
     interface RecvCommit recv;
         method Action datain(Tuple2#(ChannelMessage, Bool) msg);
             if (!isValid(block_token) &&& !reconfiguring &&& !sent_block) begin
+                $display("Current data in: ", fshow(msg));
                 recent_input <= msg;
             end
         endmethod
@@ -165,4 +170,24 @@ module mkOutputUnitTest (Empty);
             endaction 
         endseq 
     );
+endmodule 
+
+module mkOutputUnitStaysIdleTest (Empty);
+    OutputUnit_IFC unit <- mkOutputUnit;
+
+    Reg#(UInt#(32)) ctr <- mkReg(0);
+
+    rule count;
+        ctr <= ctr + 1;
+    endrule
+
+    rule get_if_blocked;
+        if (unit.blocked()) begin
+            $display("ERROR: Output unit is blocked");
+            $fatal(1);
+        end else begin
+            $display("SUCCESS: Output unit is not blocked");
+            $finish(0);
+        end
+    endrule
 endmodule 

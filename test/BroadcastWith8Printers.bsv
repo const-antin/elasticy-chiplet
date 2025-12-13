@@ -32,15 +32,14 @@ function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
 endfunction
 
 // Counter generates numbers 0-31
-ReconfigurableIO_3META_Config config_counter = ReconfigurableIO_3META_Config {
+ReconfigurableMETA_CHAIN_3_Config config_counter = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { 
         output_idx: fromInteger(0),
         max: fromInteger(32)
     }),
-    io1: tagged Invalid,
     mu2: tagged Invalid,
     mu3: tagged Invalid,
-    id: StreamID{ id:0, compute_type: ComputeType_IO },
+    id: StreamID{ id:0, compute_type: ComputeType_MU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 0 }),
     ready: True
 };
@@ -232,7 +231,7 @@ module mkBroadcastWith8Printers(Empty);
   mkAutoFSM(seq
     // Configure Counter (id=0, generates data)
     action
-      encoder.writeInstruction(tagged Tag_IO_3META config_counter);
+      encoder.writeInstruction(tagged Tag_META_CHAIN_3 config_counter);
       $display("[%0t] Wrote Counter config (id=0, max=32)", $time);
       idx <= idx + 1;
     endaction

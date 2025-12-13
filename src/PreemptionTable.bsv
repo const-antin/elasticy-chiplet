@@ -239,7 +239,7 @@ module mkPreemptionTableTest(Empty);
                 from_preempt_recv.fifof.deq();
             endaction 
 
-            into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}});
+            into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}});
 
             noAction();
             noAction();

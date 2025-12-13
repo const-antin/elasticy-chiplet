@@ -3,11 +3,9 @@ package FixedSynthWrappers;
 import Types::*;
 import Parameters::*;
 import Interconnect::*;
-import Reconfigurable_COMPUTE_DIRECT::*;
 import FIFONto1::*;
 import SerDesInstruction::*;
 import Reconfigurable_Any::*;
-import Reconfigurable_META_CHAIN_3::*;
 
 (* synthesize *)
 module mkInterconnect_3x3_5(InterconnectIfc#(3, 3));
@@ -27,11 +25,6 @@ endmodule
 //     return g;
 // endmodule
 // 
-(* synthesize *)
-module mkReconfigurableMETA_CHAIN_3_synth(ReconfigurableMETA_CHAIN_3);
-    let g <- mkReconfigurableMETA_CHAIN_3;
-    return g;
-endmodule
 
 (* synthesize *)
 module mkFIFONto1_2_GlobalPortID(FIFONto1_IFC#(2, GlobalPortID));

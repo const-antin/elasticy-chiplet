@@ -425,7 +425,7 @@ module mkModernHeteroSystemTest (Empty);
             YLoc y = getY_Compute(i);
             
             // Connect sends
-            mkConnection(compute_units[i].sends[j], routing_compute[i][j].put);
+            mkConnection(compute_units[i].sends[j], routing_compute[i][j].recv);
             mkConnection(routing_compute[i][j].get, interconnect[j].put[y][x]);
             
             // Connect receives
@@ -440,7 +440,7 @@ module mkModernHeteroSystemTest (Empty);
             YLoc y = getY_Meta(i);
             
             // Connect sends
-            mkConnection(meta_units[i].sends[j], routing_meta[i][j].put);
+            mkConnection(meta_units[i].sends[j], routing_meta[i][j].recv);
             mkConnection(routing_meta[i][j].get, interconnect[j].put[y][x]);
             
             // Connect receives
@@ -455,7 +455,7 @@ module mkModernHeteroSystemTest (Empty);
             YLoc y = getY_Matmul(i);
             
             // Connect sends
-            mkConnection(matmul_units[i].sends[j], routing_matmul[i][j].put);
+            mkConnection(matmul_units[i].sends[j], routing_matmul[i][j].recv);
             mkConnection(routing_matmul[i][j].get, interconnect[j].put[y][x]);
             
             // Connect receives
@@ -470,7 +470,7 @@ module mkModernHeteroSystemTest (Empty);
             YLoc y = getY_PMU(i);
             
             // Connect sends
-            mkConnection(pmu_units[i].sends[j], routing_pmu[i][j].put);
+            mkConnection(pmu_units[i].sends[j], routing_pmu[i][j].recv);
             mkConnection(routing_pmu[i][j].get, interconnect[j].put[y][x]);
             
             // Connect receives
@@ -491,45 +491,35 @@ module mkModernHeteroSystemTest (Empty);
     // IO units: 3 units x NUM_PORTS = indices 0 to (3*NUM_PORTS-1)
     for (Integer i = 0; i < 3; i = i + 1) begin
         for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
-            mkConnection(io_units[i].unblock_token_out[j], unblk_bridge.recv);
-            mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[i * fromInteger(valueOf(NUM_PORTS)) + j]));
+            mkConnection(io_units[i].unblock_token_out[j], toPut(unblock_tokens[i * fromInteger(valueOf(NUM_PORTS)) + j]));
         end
     end
     
     // Compute units: 4 units x NUM_PORTS, starting at index 3*NUM_PORTS
     for (Integer i = 0; i < 4; i = i + 1) begin
         for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
-            mkConnection(compute_units[i].unblock_token_out[j], unblk_bridge.recv);
-            mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[3 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
+            mkConnection(compute_units[i].unblock_token_out[j], toPut(unblock_tokens[3 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
         end
     end
     
     // Meta units: 4 units x NUM_PORTS, starting at index 7*NUM_PORTS
     for (Integer i = 0; i < 4; i = i + 1) begin
         for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
-            mkConnection(meta_units[i].unblock_token_out[j], unblk_bridge.recv);
-            mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[7 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
+            mkConnection(meta_units[i].unblock_token_out[j], toPut(unblock_tokens[7 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
         end
     end
     
     // Matmul units: 4 units x NUM_PORTS, starting at index 11*NUM_PORTS
     for (Integer i = 0; i < 4; i = i + 1) begin
         for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
-            mkConnection(matmul_units[i].unblock_token_out[j], unblk_bridge.recv);
-            mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[11 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
+            mkConnection(matmul_units[i].unblock_token_out[j], toPut(unblock_tokens[11 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
         end
     end
     
     // PMU units: 4 units x NUM_PORTS, starting at index 15*NUM_PORTS
     for (Integer i = 0; i < 4; i = i + 1) begin
         for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            RecvCommitToFIFOF#(StreamID) unblk_bridge <- mkRecvCommitToFIFOF;
-            mkConnection(pmu_units[i].unblock_token_out[j], unblk_bridge.recv);
-            mkConnection(toGet(unblk_bridge.fifof), toPut(unblock_tokens[15 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
+            mkConnection(pmu_units[i].unblock_token_out[j], toPut(unblock_tokens[15 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
         end
     end
 
