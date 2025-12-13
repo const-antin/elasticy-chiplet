@@ -8,3 +8,9 @@ test_results/
 logs/*.log
 *.txt
 *.out
+*.so
+*_sim
+[0-9]*.c
+build_*/
+verilog_RTL_*/
+obj_dir_*/
