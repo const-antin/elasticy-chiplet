@@ -56,6 +56,7 @@ module mkBroadcast#(
         end
     endrule
 
+    (* no_implicit_conditions *)
     rule accept if (!reconfiguring &&& configured == CONFIGURED);
         Bool all_dequeued = True;
         // Only check accept for the active local outputs
@@ -96,8 +97,12 @@ module mkBroadcast#(
                     new_dequeued[i] <= True;
                 endmethod
 
-                method Maybe#(ChannelMessage) dataout() if (!dequeued[i]);
-                    return output_messages[i];
+                method Maybe#(ChannelMessage) dataout();
+                    Maybe#(ChannelMessage) r = tagged Invalid;
+                    if (!dequeued[i]) begin
+                        r = output_messages[i];
+                    end
+                    return r;
                 endmethod
             endinterface);
         endfunction
@@ -166,20 +171,20 @@ module mkBroadcastTest (Empty);
     Reg#(Maybe#(ChannelMessage)) data_input <- mkReg(tagged Valid data);
     Reg#(UInt#(32)) cycle <- mkReg(0);
 
-    Vector#(NUM_PORTS, Reg#(Bool)) go_dequeue <- replicateM(mkReg(False));
-    Vector#(NUM_PORTS, Reg#(Bool)) done_dequeue <- replicateM(mkReg(False));
+    Vector#(4, Reg#(Bool)) go_dequeue <- replicateM(mkReg(False));
+    Vector#(4, Reg#(Bool)) done_dequeue <- replicateM(mkReg(False));
 
     Reg#(Maybe#(ReconfigurableMetaUnitState)) b_state <- mkReg(tagged Invalid);
 
     for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-        rule dequeue;
+        rule dequeue if (cycle % (7*i + 1) == 0);
             let msg = b.send()[i].dataout();
             if (go_dequeue[i]) begin
                 $display("Dequeued %d", i);
                 go_dequeue[i] <= False;
                 done_dequeue[i] <= True;
                 b.send()[i].ack();
-            end
+            end 
         endrule 
     end
 

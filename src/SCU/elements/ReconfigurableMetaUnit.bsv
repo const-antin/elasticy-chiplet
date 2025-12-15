@@ -510,6 +510,30 @@ module mkReconfigurableMetaUnitBroadcastTest (Empty);
     let outputs <- replicateM(mkPipelineFIFOF());
     
     Reg#(Maybe#(GlobalPortID)) test_my_id <- mkReg(tagged Invalid);
+    Reg#(UInt#(64)) cc <- mkReg(0);
+
+    rule cc_rule;
+        cc <= cc + 1;
+    endrule
+    
+    Reg#(Bit#(8)) broadcast_recv_ctr_a <- mkConfigReg(0);
+    Reg#(Bit#(8)) broadcast_recv_ctr_b <- mkConfigReg(0);
+
+    rule recv_broadcast_a if (cc % 7 == 0);
+        if (outputs[0].notEmpty) begin
+            outputs[0].deq;
+            broadcast_recv_ctr_a <= broadcast_recv_ctr_a + 1;
+            $display("Received broadcast on port 0: ", fshow(broadcast_recv_ctr_a));
+        end
+    endrule 
+
+    rule recv_broadcast_b if (cc % 11 == 0); 
+        if (outputs[1].notEmpty) begin
+            outputs[1].deq;
+            broadcast_recv_ctr_b <= broadcast_recv_ctr_b + 1;
+            $display("Received broadcast on port 1: ", fshow(broadcast_recv_ctr_b));
+        end
+    endrule 
 
     ReconfigurableMetaUnit_IFC meta_unit <- mkReconfigurableMetaUnit(
         inputs, 
@@ -534,28 +558,25 @@ module mkReconfigurableMetaUnitBroadcastTest (Empty);
             action 
                 meta_unit.set_default_config();
             endaction 
-            action 
-                inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
-            endaction 
-            action 
-                $display("Output: ", fshow(outputs[0].first));
-                outputs[0].deq;
-                $display("Output: ", fshow(outputs[1].first));
-                outputs[1].deq;
-            endaction 
-            action 
-                inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
-            endaction 
-            action 
-                $display("Output: ", fshow(outputs[0].first));
-                outputs[0].deq;
-                $display("Output: ", fshow(outputs[1].first));
-                outputs[1].deq;
-            endaction 
-            action 
-                $display("SUCCESS: Broadcast test passed");
-                $finish(0);
-            endaction 
+            par 
+            seq 
+                action 
+                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                endaction 
+                action 
+                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                endaction 
+                action 
+                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                endaction 
+                action 
+                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 3, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                endaction 
+            endseq 
+            seq
+                while (broadcast_recv_ctr_a < 4 || broadcast_recv_ctr_b < 4) noAction;
+            endseq 
+            endpar 
         endseq 
     );
 endmodule
