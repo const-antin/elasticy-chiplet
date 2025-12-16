@@ -37,10 +37,7 @@ use crate::{
 };
 use dam::{
     channel::{ChannelID, Receiver, Sender},
-    context::Context,
-    dam_macros::context_macro,
     simulation::ProgramBuilder,
-    utility_contexts::{GeneratorContext, PrinterContext},
 };
 use eliminate_promote_flatmap::EliminatePromoteFlatMap;
 use eliminate_streamify::EliminateStreamify;
@@ -64,7 +61,7 @@ use super::{
 //     a instruction, and then the golden data arrives afterwards.
 pub fn run_all_passes<'a>(
     mut nodes: Vec<Box<dyn Node>>,
-    mut program_builder: ProgramBuilder<'a>,
+    program_builder: ProgramBuilder<'a>,
     tile_size: usize,
     par_factor: usize,
     dot_path: Option<&str>,
@@ -216,12 +213,12 @@ pub fn to_hardware_and_simulate<'a>(
     let (address_writers, nodes): (Vec<Box<dyn Node>>, Vec<Box<dyn Node>>) = nodes
         .into_iter()
         .partition(|n| n.as_any().downcast_ref::<AddressWriter>().is_some());
-    let address_writers = address_writers
+    let _address_writers = address_writers
         .into_iter()
         .map(|n| n.as_any().downcast_ref::<AddressWriter>().unwrap().clone())
         .collect::<Vec<_>>();
 
-    let (hw_config, instruction_table, mut input_stream_map, output_stream_map) =
+    let (hw_config, instruction_table, input_stream_map, output_stream_map) =
         Lowered::new(&nodes, tile_size);
 
     println!("Output Stream Map: {:#?}", output_stream_map);
@@ -230,7 +227,7 @@ pub fn to_hardware_and_simulate<'a>(
     let num_pcus = instruction_table.total_pcus + 1;
     let num_pmus = instruction_table.total_pmus;
 
-    let (receivers, mut senders) = construct_reconfigurable_fabric::construct_reconfigurable_fabric(
+    let (receivers, senders) = construct_reconfigurable_fabric::construct_reconfigurable_fabric(
         &mut program_builder,
         input_stream_map.len(),
         output_stream_map.len(),
@@ -245,7 +242,7 @@ pub fn to_hardware_and_simulate<'a>(
         .enumerate()
         .map(|(i, receiver)| (i, receiver))
         .collect::<HashMap<_, _>>();
-    let mut outputs = output_stream_map
+    let outputs = output_stream_map
         .into_iter()
         .map(|(id, rcv)| (rcv, receiver_map.remove(&(id as usize)).unwrap()))
         .collect::<HashMap<_, _>>();
