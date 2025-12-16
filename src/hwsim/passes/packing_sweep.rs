@@ -127,15 +127,8 @@ fn build_ctxs(graphs: &[Vec<Box<dyn Node>>]) -> Vec<GraphPackingCtx> {
             let mut visitor = NodeTypeVisitor {};
             node.accept(&mut visitor).downcast_ref::<NodeType>().unwrap().clone()
         }
-        fn is_exclusive(node: &Box<dyn Node>) -> bool {
-            use crate::hwsim::graph::nodes;
-            node.as_any().downcast_ref::<nodes::Partition>().is_some()
-                || node.as_any().downcast_ref::<nodes::Broadcast>().is_some()
-                || node.as_any().downcast_ref::<nodes::Reassemble>().is_some()
-        }
 
         let node_types: Vec<NodeType> = g.iter().map(node_to_nodetype).collect();
-        let exclusive_flags: Vec<bool> = g.iter().map(is_exclusive).collect();
 
         let mut channel_producers: HashMap<ChannelID, usize> = HashMap::new();
         let mut channel_consumers: HashMap<ChannelID, usize> = HashMap::new();
@@ -156,7 +149,6 @@ fn build_ctxs(graphs: &[Vec<Box<dyn Node>>]) -> Vec<GraphPackingCtx> {
         GraphPackingCtx {
             graph: g,
             node_types,
-            exclusive_flags,
             channel_producers,
             channel_consumers,
         }

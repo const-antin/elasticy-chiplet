@@ -1781,20 +1781,6 @@ mod test {
 
         // VALIDATION: Check packed_groups before codegen
         use crate::hwsim::graph::nodes;
-        for (group_idx, (template_name, node_indices, _)) in packed_groups.iter().enumerate() {
-            let exclusive_count = node_indices.iter()
-                .filter(|&&idx| {
-                    let node = &nodes[idx];
-                    node.as_any().downcast_ref::<nodes::Partition>().is_some()
-                        || node.as_any().downcast_ref::<nodes::Broadcast>().is_some()
-                        || node.as_any().downcast_ref::<nodes::Reassemble>().is_some()
-                })
-                .count();
-            if exclusive_count > 1 {
-                eprintln!("⚠️  CODEGEN WARNING: Group {} ({}) has {} exclusive nodes: {:?}", 
-                    group_idx, template_name, exclusive_count, node_indices);
-            }
-        }
 
         let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
             hardware_tile_size,
