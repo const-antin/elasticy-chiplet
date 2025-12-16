@@ -2186,6 +2186,111 @@ class Parallelize(StepOps):
         return sympy.Mul(in_tile_size, sympy.Integer(self.num_consumers + 1))
 
 
+class StaticReassemble(StepOps):
+    """
+    Inverse of Parallelize.
+    [Da//par, ..., D0] x par -> [Da,...,D0] x 1
+    Merges multiple parallel streams back into a single stream.
+    """
+
+    _inputs: List[Union[StepOps, Tuple[StepOps, int]]]
+    merge_rank: int
+    switch_cycles: List[int]
+    write_back_mu: bool
+    _stream: Stream
+
+    def __init__(
+        self,
+        graph: MultiDiGraph,
+        inputs: List[Union[StepOps, Tuple[StepOps, int]]],
+        merge_rank: int,
+        switch_cycles: List[int] = None,
+        write_back_mu: bool = False,
+    ):
+        super().__init__()
+
+        self._inputs = inputs
+        self.merge_rank = merge_rank
+        self.switch_cycles = (
+            switch_cycles if switch_cycles is not None else [1] * len(inputs)
+        )
+        self.write_back_mu = write_back_mu
+
+        in_streams: List[Stream] = [get_stream(input) for input in inputs]
+
+        self._stream = Stream(
+            stream_dtype=in_streams[0].stream_dtype,
+            shape=(in_streams[0].shape[0] * len(in_streams),) + in_streams[0].shape[1:],
+        )
+
+        for input_node in inputs:
+            node = input_node if isinstance(input_node, StepOps) else input_node[0]
+            graph.add_edge(node, self)
+
+    @property
+    def stream(self) -> Stream:
+        return self._stream
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        return [self._stream]
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that has multiple input streams"
+        )
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        return self._inputs
+
+    def stream_idx(self, idx: int) -> Stream:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that only have a single output stream"
+        )
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id} ({self.merge_rank} D)"
+
+    def replace_input(
+        self,
+        org_input: Union["StepOps", Tuple["StepOps", int]],
+        new_input: Union["StepOps", Tuple["StepOps", int]],
+    ):
+        for i, input_node in enumerate(self._inputs):
+            if input_node == org_input:
+                if get_stream(input_node) != get_stream(new_input):
+                    raise ValueError("The shape of the input stream shouldn't change")
+                self._inputs[i] = new_input
+                return
+        raise ValueError("Wrong org_input")
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        return sympy.Integer(0)
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        if not count_fifos:
+            return sympy.Integer(0)
+
+        # Get the first input stream (all inputs should have the same datatype)
+        in_stream = get_stream(self._inputs[0])
+
+        # Check that the input stream's datatype is a Tile or Select
+        assert isinstance(
+            in_stream.stream_dtype, (Tile, Select)
+        ), "Input stream must be a Tile or Select type."
+
+        # Calculate the size of the input stream's datatype
+        in_tile_size = in_stream.stream_dtype.size_in_bytes()
+
+        # Return the size times (len(self._inputs) + 1) for FIFO requirements
+        return sympy.Mul(in_tile_size, sympy.Integer(len(self._inputs) + 1))
+
+
 class FlatPartition(StepOps):
     _input: Union[StepOps, Tuple[StepOps, int]]
     control: Union[StepOps, Tuple[StepOps, int]]
