@@ -1,219 +1,339 @@
-// packed_sweep.rs
-//
-// Iteration-space file: multi-graph sweep over a small knob space.
-// Keeps public interfaces: sweep_template_combinations_multi, run_template_sweep_multi, run_template_sweep_multi_with_threads.
-//
-// This sweep writes a SINGLE policy token into template_names (Vec<String>),
-// so CSVs stay small and rescore_and_display can reconstruct templates.
-
-use std::collections::HashMap;
-
-use crate::hwsim::graph::nodes::Node;
+use std::collections::{HashMap};
+use crate::hwsim::{graph::nodes::Node, passes::{nodetype::NodeType, packed_packing::build_packing_ctx}};
 use rayon::{ThreadPoolBuilder, prelude::*};
-
 use crate::hwsim::passes::packed_packing::{
     PackingMetrics,
     GraphPackingCtx,
     GroupTemplate,
-    TemplateLimits,
-    generate_templates_with_limits,
     pack_graph_with_templates_ctx,
     save_results_to_file,
     save_results_to_csv,
     save_detailed_csv,
 };
 
-#[derive(Clone, Debug)]
-struct SweepPolicy {
-    lim: TemplateLimits,
-}
+// ============================================================================
+// TEMPLATE GENERATION
+// ============================================================================
 
-impl SweepPolicy {
-    fn token(&self) -> String {
-        format!(
-            "POLICY:pmuM={},pmuC={},ioM={},cuM={},mmPre={},mmPost={},meta={}",
-            self.lim.pmu_meta_max,
-            if self.lim.pmu_add_compute { 1 } else { 0 },
-            self.lim.io_meta_max,
-            self.lim.compute_meta_max,
-            self.lim.matmul_pre_meta_max,
-            self.lim.matmul_post_meta_max,
-            self.lim.meta_chain_max,
-        )
-    }
-}
+/// Generate variants of PMU groups with different numbers of Meta nodes
+fn generate_pmu_variants() -> Vec<GroupTemplate> {
+    let mut variants = Vec::new();
 
-fn build_policies() -> Vec<SweepPolicy> {
-    // Small, structured grid that actually matters.
-    // You can add/remove points without blowing up the search.
-    let mut ps = Vec::new();
-
-    let pmu_m = [0usize, 1, 2, 3];
-    let io_m  = [0usize, 1, 2, 3];
-    let cu_m  = [0usize, 1, 2, 3];
-    let mm_pre= [0usize, 1, 2, 3];
-    let mm_post=[0usize, 1, 2];
-    let meta  = [1usize, 2, 3, 4];
-
-    // Instead of full cartesian, sample “diagonal” + a few extremes.
-    for &k in &[0usize, 1, 2, 3] {
-        ps.push(SweepPolicy {
-            lim: TemplateLimits {
-                pmu_meta_max: k,
-                pmu_add_compute: true,
-                io_meta_max: k,
-                compute_meta_max: k,
-                include_compute_direct: true,
-                matmul_pre_meta_max: k,
-                matmul_post_meta_max: (k.min(2)),
-                meta_chain_max: (k.max(1)).min(4),
-                include_matmul_only: true,
-            }
+    // PMU with 1-2 Meta nodes
+    for num_metas in 0..=2 {
+        let mut types = vec![NodeType::PMU];
+        types.extend(vec![NodeType::Meta; num_metas]);
+        
+        let mut connections = vec![(-1, 0, 4)]; // External to PMU
+        for i in 0..num_metas {
+            connections.push((i as isize, (i + 1) as isize, 4));
+        }
+        connections.push((num_metas as isize, (num_metas + 1) as isize, 4)); // To output
+        
+        variants.push(GroupTemplate {
+            name: format!("PMU_{}META", num_metas),
+            types,
+            connections,
         });
     }
 
-    // A few targeted points (bigger matmul meta windows, smaller meta chains, etc.)
-    for &pre in &mm_pre {
-        for &post in &mm_post {
-            ps.push(SweepPolicy {
-                lim: TemplateLimits {
-                    pmu_meta_max: 2,
-                    pmu_add_compute: true,
-                    io_meta_max: 2,
-                    compute_meta_max: 2,
-                    include_compute_direct: true,
-                    matmul_pre_meta_max: pre,
-                    matmul_post_meta_max: post,
-                    meta_chain_max: 3,
-                    include_matmul_only: true,
-                }
+    // PMU with 1 Meta and compute nodes
+    for num_metas in 0..=2 {
+        let mut types = vec![NodeType::PMU];
+        types.extend(vec![NodeType::Meta; num_metas]);
+        // append a compute node after the metas
+        types.push(NodeType::ElementWise);
+
+        let mut connections = vec![(-1, 0, 4)]; // External to PMU
+        for i in 0..types.len() - 1 {
+            connections.push((i as isize, (i + 1) as isize, 4));
+        }
+        // to output
+        connections.push(((types.len() - 1) as isize, types.len() as isize, 4));
+
+        variants.push(GroupTemplate {
+            name: format!("PMU_{}META_COMPUTE", num_metas),
+            types,
+            connections,
+        });
+    }
+    
+    variants
+}
+
+/// Generate variants of IO groups
+fn generate_io_variants() -> Vec<GroupTemplate> {
+    let mut variants = Vec::new();
+    
+    for num_metas in 0..=2 {
+        let mut types = vec![NodeType::IO];
+        types.extend(vec![NodeType::Meta; num_metas]);
+        
+        let mut connections = vec![(-1, 0, 4)];
+        for i in 0..num_metas {
+            connections.push((i as isize, (i + 1) as isize, 4));
+        }
+        connections.push((num_metas as isize, (num_metas + 1) as isize, 4));
+        
+        variants.push(GroupTemplate {
+            name: format!("IO_{}META", num_metas),
+            types,
+            connections,
+        });
+    }
+    
+    variants
+}
+
+/// Generate compute group variants (ElementWise -> Meta -> ElementWise patterns)
+fn generate_compute_variants() -> Vec<GroupTemplate> {
+    let mut variants = Vec::new();
+    
+    // Direct ElementWise to ElementWise (no Meta)
+    variants.push(GroupTemplate {
+        name: "COMPUTE_DIRECT".to_string(),
+        types: vec![NodeType::ElementWise, NodeType::ElementWise],
+        connections: vec![
+            (-1, 0, 4),
+            (0, 1, 4),
+            (1, 2, 4),
+        ],
+    });
+    
+    // ElementWise -> N Metas -> ElementWise
+    for num_metas in 1..=2 {
+        let mut types = vec![NodeType::ElementWise];
+        types.extend(vec![NodeType::Meta; num_metas]);
+        types.push(NodeType::ElementWise);
+        
+        let mut connections = vec![(-1, 0, 4)];
+        for i in 0..=num_metas {
+            connections.push((i as isize, (i + 1) as isize, 4));
+        }
+        connections.push(((num_metas + 1) as isize, (num_metas + 2) as isize, 4));
+        
+        // Add bypass from first ElementWise to last ElementWise if we have metas
+        if num_metas > 0 {
+            connections.push((0, (num_metas + 1) as isize, 4));
+        }
+        
+        variants.push(GroupTemplate {
+            name: format!("COMPUTE_{}META", num_metas),
+            types,
+            connections,
+        });
+    }
+
+    for num_metas in 0..=2 {
+        let mut types = vec![NodeType::ElementWise];
+        types.extend(vec![NodeType::Meta; num_metas]);
+        
+        let mut connections = vec![(-1, 0, 4)];
+        for i in 0..num_metas {
+            connections.push((i as isize, (i + 1) as isize, 4));
+        }
+        connections.push((num_metas as isize, (num_metas + 1) as isize, 4)); // To output
+        
+        variants.push(GroupTemplate {
+            name: format!("COMPUTE_{}META_NOEW", num_metas),
+            types,
+            connections,
+        });
+    }
+    
+    variants
+}
+
+/// Generate matmul group variants
+fn generate_matmul_variants() -> Vec<GroupTemplate> {
+    let mut variants = Vec::new();
+    
+    // Matmul -> N Metas -> ElementWise -> M Metas
+    for pre_metas in 0..=2 {
+        for post_metas in 0..=1 {
+            let mut types = vec![NodeType::Matmul];
+            types.extend(vec![NodeType::Meta; pre_metas]);
+            types.push(NodeType::ElementWise);
+            types.extend(vec![NodeType::Meta; post_metas]);
+            
+            let mut connections = vec![(-1, 0, 4)];
+            for i in 0..(types.len() - 1) {
+                connections.push((i as isize, (i + 1) as isize, 4));
+            }
+            connections.push(((types.len() - 1) as isize, types.len() as isize, 4));
+            
+            variants.push(GroupTemplate {
+                name: format!("MATMUL_{}PRE_{}POST", pre_metas, post_metas),
+                types,
+                connections,
             });
         }
     }
+    
+    variants
+}
 
-    for &m in &meta {
-        ps.push(SweepPolicy {
-            lim: TemplateLimits {
-                pmu_meta_max: 2,
-                pmu_add_compute: true,
-                io_meta_max: 2,
-                compute_meta_max: 2,
-                include_compute_direct: true,
-                matmul_pre_meta_max: 2,
-                matmul_post_meta_max: 1,
-                meta_chain_max: m,
-                include_matmul_only: true,
-            }
+/// Generate Meta chain variants
+fn generate_meta_variants() -> Vec<GroupTemplate> {
+    let mut variants = Vec::new();
+    
+    for num_metas in 1..=3 {
+        let types = vec![NodeType::Meta; num_metas];
+        
+        let mut connections = vec![(-1, 0, 4)];
+        for i in 0..(num_metas - 1) {
+            connections.push((i as isize, (i + 1) as isize, 4));
+        }
+        connections.push(((num_metas - 1) as isize, num_metas as isize, 4));
+        
+        variants.push(GroupTemplate {
+            name: format!("META_CHAIN_{}", num_metas),
+            types,
+            connections,
         });
     }
-
-    // Dedup by token
-    let mut seen = std::collections::HashSet::new();
-    ps.into_iter().filter(|p| seen.insert(p.token())).collect()
+    
+    variants
 }
 
-/// Build contexts once per graph.
-fn build_ctxs(graphs: &[Vec<Box<dyn Node>>]) -> Vec<GraphPackingCtx> {
-    graphs.iter().map(|g| {
-        // call the same builder through pack_graph_with_templates_ctx by constructing ctx
-        // We can’t access build_packing_ctx directly here (it’s in packed_packing.rs as private),
-        // so we reconstruct by calling pack_graph_with_templates_ctx on-the-fly? That would be expensive.
-        //
-        // Workaround: GraphPackingCtx is public; replicate the ctx builder logic here.
-        use dam::channel::ChannelID;
-        use crate::hwsim::passes::nodetype::{NodeType, NodeTypeVisitor};
-
-        fn node_to_nodetype(node: &Box<dyn Node>) -> NodeType {
-            let mut visitor = NodeTypeVisitor {};
-            node.accept(&mut visitor).downcast_ref::<NodeType>().unwrap().clone()
-        }
-
-        let node_types: Vec<NodeType> = g.iter().map(node_to_nodetype).collect();
-
-        let mut channel_producers: HashMap<ChannelID, usize> = HashMap::new();
-        let mut channel_consumers: HashMap<ChannelID, usize> = HashMap::new();
-
-        for (i, node) in g.iter().enumerate() {
-            for &output in node.get_outputs().iter() {
-                if channel_producers.insert(output, i).is_some() {
-                    panic!("Channel {:?} has multiple producers", output);
-                }
-            }
-            for &input in node.get_inputs().iter() {
-                if channel_consumers.insert(input, i).is_some() {
-                    panic!("Channel {:?} has multiple consumers", input);
-                }
-            }
-        }
-
-        GraphPackingCtx {
-            graph: g,
-            node_types,
-            channel_producers,
-            channel_consumers,
-        }
-    }).collect()
+pub fn generate_all_template_variants() -> Vec<GroupTemplate> {
+    let mut all_variants = Vec::new();
+    
+    all_variants.extend(generate_pmu_variants());
+    all_variants.extend(generate_io_variants());
+    all_variants.extend(generate_compute_variants());
+    all_variants.extend(generate_matmul_variants());
+    all_variants.extend(generate_meta_variants());
+    // all_variants.extend(generate_partition_variants());
+    
+    all_variants
 }
 
+// ============================================================================
+// TEMPLATE SWEEP
+// ============================================================================
+
+fn template_combinations(
+    all_variants: &[GroupTemplate],
+) -> Vec<Vec<GroupTemplate>> {
+    let mut by_category: HashMap<&str, Vec<&GroupTemplate>> = HashMap::new();
+    for variant in all_variants {
+        let category = variant.name.split('_').next().unwrap_or("UNKNOWN");
+        by_category.entry(category).or_default().push(variant);
+    }
+
+    let bind0 = vec![];
+    let bind1 = vec![];
+    let bind2 = vec![];
+    let bind3 = vec![];
+    let bind4 = vec![];
+
+    let pmus    = by_category.get("PMU").unwrap_or(&bind0);
+    let ios     = by_category.get("IO").unwrap_or(&bind1);
+    let computes= by_category.get("COMPUTE").unwrap_or(&bind2);
+    let matmuls = by_category.get("MATMUL").unwrap_or(&bind3);
+    let metas   = by_category.get("META").unwrap_or(&bind4);
+
+    let mut combos = Vec::new();
+    for pmu in pmus {
+        for io in ios {
+            for compute in computes {
+                for matmul in matmuls {
+                    for meta in metas {
+                        combos.push(vec![
+                            (*pmu).clone(),
+                            (*io).clone(),
+                            (*compute).clone(),
+                            (*matmul).clone(),
+                            (*meta).clone(),
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+    combos
+}
+
+/// Sweep template combinations across *multiple* graphs, aggregating metrics.
+/// For each template set, we:
+///   - pack each graph with those templates,
+///   - aggregate packing metrics across graphs,
+///   - compute a single aggregated `PackingMetrics`.
+///
+/// The return type matches the single-graph sweep so you can reuse
+/// `save_results_to_file/save_detailed_csv` and `rescore_from_csv`.
 pub fn sweep_template_combinations_multi(
     graphs: &[Vec<Box<dyn Node>>],
 ) -> Vec<(Vec<String>, PackingMetrics)> {
-    println!("Running *multi-graph* sweep over {} graphs...\n", graphs.len());
+    let all_variants = generate_all_template_variants();
 
-    let ctxs = build_ctxs(graphs);
-    let policies = build_policies();
+    println!("Generated {} template variants", all_variants.len());
+    println!("Running *multi-graph* template sweep over {} graphs...\n", graphs.len());
 
-    let mut results: Vec<(Vec<String>, PackingMetrics)> = policies
+    // Build contexts once per graph
+    let ctxs: Vec<GraphPackingCtx> = graphs.iter().map(|g| build_packing_ctx(g)).collect();
+
+    let combos = template_combinations(&all_variants);
+
+    let mut results: Vec<(Vec<String>, PackingMetrics)> = combos
         .par_iter()
-        .map(|pol| {
-            let templates: Vec<GroupTemplate> = generate_templates_with_limits(pol.lim);
-
-            // aggregate metrics
+        .map(|templates| {
+            // Aggregated metrics across all graphs
+            println!("Rayon threads: {}", rayon::current_num_threads());
             let mut total_nodes = 0usize;
             let mut total_packed_nodes = 0usize;
             let mut total_groups = 0usize;
-
             let mut groups_by_template: HashMap<String, usize> = HashMap::new();
             let mut tpl_util_weighted_sum: HashMap<String, f64> = HashMap::new();
             let mut tpl_group_count: HashMap<String, usize> = HashMap::new();
-
-            let mut node_type_slots_available: HashMap<crate::hwsim::passes::nodetype::NodeType, usize> = HashMap::new();
-            let mut node_type_slots_used: HashMap<crate::hwsim::passes::nodetype::NodeType, usize> = HashMap::new();
-            let mut node_type_utilization: HashMap<crate::hwsim::passes::nodetype::NodeType, f64> = HashMap::new();
+            let mut node_type_slots_available: HashMap<NodeType, usize> = HashMap::new();
+            let mut node_type_slots_used: HashMap<NodeType, usize> = HashMap::new();
 
             for ctx in &ctxs {
-                let (m, _groups) = pack_graph_with_templates_ctx(ctx, &templates);
+                let (metrics, _groups) = pack_graph_with_templates_ctx(ctx, templates);
 
-                total_nodes += m.total_nodes;
-                total_packed_nodes += m.packed_nodes;
-                total_groups += m.num_groups;
+                total_nodes       += metrics.total_nodes;
+                total_packed_nodes+= metrics.packed_nodes;
+                total_groups      += metrics.num_groups;
 
-                for (tpl, &count) in m.groups_by_template.iter() {
-                    *groups_by_template.entry(tpl.clone()).or_insert(0) += count;
-                    let util = m.utilization_by_template.get(tpl).copied().unwrap_or(0.0);
-                    *tpl_util_weighted_sum.entry(tpl.clone()).or_insert(0.0) += util * (count as f64);
-                    *tpl_group_count.entry(tpl.clone()).or_insert(0) += count;
+                for (tpl_name, count) in metrics.groups_by_template.iter() {
+                    *groups_by_template.entry(tpl_name.clone()).or_insert(0) += *count;
+
+                    let util = metrics.utilization_by_template.get(tpl_name).copied().unwrap_or(0.0);
+                    *tpl_util_weighted_sum.entry(tpl_name.clone()).or_insert(0.0)
+                        += util * (*count as f64);
+
+                    *tpl_group_count.entry(tpl_name.clone()).or_insert(0) += *count;
                 }
 
-                for (nt, &avail) in m.node_type_counts.iter() {
-                    *node_type_slots_available.entry(*nt).or_insert(0) += avail;
+                for (nt, avail) in metrics.node_type_counts.iter() {
+                    *node_type_slots_available.entry(*nt).or_insert(0) += *avail;
                 }
-                for (nt, &used) in m.packed_node_type_counts.iter() {
-                    *node_type_slots_used.entry(*nt).or_insert(0) += used;
+                for (nt, used) in metrics.packed_node_type_counts.iter() {
+                    *node_type_slots_used.entry(*nt).or_insert(0) += *used;
                 }
             }
 
             let mut utilization_by_template: HashMap<String, f64> = HashMap::new();
-            for (tpl, &cnt) in tpl_group_count.iter() {
-                if cnt > 0 {
-                    let sum = tpl_util_weighted_sum.get(tpl).copied().unwrap_or(0.0);
-                    utilization_by_template.insert(tpl.clone(), sum / (cnt as f64));
+            for (tpl_name, &total_count) in tpl_group_count.iter() {
+                if total_count > 0 {
+                    let sum = tpl_util_weighted_sum.get(tpl_name).copied().unwrap_or(0.0);
+                    utilization_by_template.insert(
+                        tpl_name.clone(),
+                        sum / (total_count as f64),
+                    );
                 }
             }
 
+            let mut node_type_utilization: HashMap<NodeType, f64> = HashMap::new();
             for (nt, &avail) in node_type_slots_available.iter() {
                 let used = node_type_slots_used.get(nt).copied().unwrap_or(0);
-                let util = if avail > 0 { 100.0 * used as f64 / avail as f64 } else { 0.0 };
+                let util = if avail > 0 {
+                    100.0 * used as f64 / avail as f64
+                } else {
+                    0.0
+                };
                 node_type_utilization.insert(*nt, util);
             }
 
@@ -228,7 +348,9 @@ pub fn sweep_template_combinations_multi(
                 node_type_utilization,
             };
 
-            (vec![pol.token()], metrics)
+            let names: Vec<String> = templates.iter().map(|t| t.name.clone()).collect();
+            println!("Completed combo: {:?}", names);
+            (names, metrics)
         })
         .collect();
 
@@ -236,21 +358,40 @@ pub fn sweep_template_combinations_multi(
     results
 }
 
+/// Multi-graph version: sweep templates across a *set* of graphs,
+/// aggregate metrics, save CSVs, and return the raw results.
+/// This does NOT repack any graph; it just tunes templates.
 pub fn run_template_sweep_multi(
     graphs: &[Vec<Box<dyn Node>>],
 ) -> Vec<(Vec<String>, PackingMetrics)> {
-    println!("🔍 Starting Multi-Program Sweep...\n");
+    
+    println!("🔍 Starting Multi-Program Template Configuration Sweep...\n");
+    
     let results = sweep_template_combinations_multi(graphs);
 
-    let _ = save_results_to_file(&results, "packing_sweep_results_multi.txt");
-    let _ = save_results_to_csv(&results, "packing_sweep_results_multi.csv");
-    let _ = save_detailed_csv(&results, "packing_sweep_results_multi_detailed.csv");
+    println!("\n💾 Saving multi-graph sweep results to files...\n");
+    
+    // Use different filenames if you want to keep single-graph results too
+    match save_results_to_file(&results, "packing_sweep_results_multi.txt") {
+        Ok(_) => println!("✅ Saved detailed results to packing_sweep_results_multi.txt"),
+        Err(e) => eprintln!("❌ Failed to save results to file: {}", e),
+    }
+    
+    match save_results_to_csv(&results, "packing_sweep_results_multi.csv") {
+        Ok(_) => println!("✅ Saved summary CSV to packing_sweep_results_multi.csv"),
+        Err(e) => eprintln!("❌ Failed to save CSV: {}", e),
+    }
 
+    match save_detailed_csv(&results, "packing_sweep_results_multi_detailed.csv") {
+        Ok(_) => println!("✅ Saved detailed CSV to packing_sweep_results_multi_detailed.csv"),
+        Err(e) => eprintln!("❌ Failed to save detailed CSV: {}", e),
+    }
+    
     println!("\n🏆 TOP 10 CONFIGURATIONS (multi-graph):\n");
-    for (rank, (names, metrics)) in results.iter().take(10).enumerate() {
+    for (rank, (template_names, metrics)) in results.iter().take(10).enumerate() {
         println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
         println!("Rank #{}: Score = {:.2}", rank + 1, -metrics.score());
-        println!("Policy: {}", names.join(", "));
+        println!("Templates: {}", template_names.join(", "));
         metrics.print_report();
         println!();
     }
@@ -265,5 +406,8 @@ pub fn run_template_sweep_multi_with_threads(
         .num_threads(16)
         .build()
         .unwrap()
-        .install(|| run_template_sweep_multi(graphs))
+        .install(|| {
+            // THIS runs inside the custom pool
+            run_template_sweep_multi(graphs)
+        })
 }
