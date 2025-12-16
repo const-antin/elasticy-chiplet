@@ -922,12 +922,12 @@ pub fn parse_to_nodes_graph(
                                 to_symbolic(&accum.dtype_b),
                             )
                         }
-                        _ => {
-                            panic!(
-                                "Unsupported map accum operation: {:?}",
-                                accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap()
-                            );
-                        }
+                        // _ => {
+                        //     panic!(
+                        //         "Unsupported map accum operation: {:?}",
+                        //         accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap()
+                        //     );
+                        // }
                     };
 
                 nodes.push(Box::new(Map::new_with_tile_size(
@@ -1296,6 +1296,7 @@ pub fn parse_to_nodes_graph(
     nodes
 }
 
+#[allow(dead_code)]
 fn prepare_graph_for_packing(file_name: &str) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
     use prost::Message;
     use std::fs;
@@ -1780,7 +1781,6 @@ mod test {
         tpl.run_if_changed_from_groups(&packed_groups);
 
         // VALIDATION: Check packed_groups before codegen
-        use crate::hwsim::graph::nodes;
 
         let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
             hardware_tile_size,
@@ -1795,6 +1795,7 @@ mod test {
         println!("✅ Parser test completed successfully!");
     }
 
+    #[allow(dead_code)]
     fn test_parsing(file_name: &str) {
         println!("Testing simple parser with {}...", file_name);
 
@@ -1852,6 +1853,7 @@ mod test {
         }
     }
 
+    #[allow(dead_code)]
     fn test_parsing_downtile(file_name: &str, hardware_tile_size: usize, write_dot_graph: bool) {
         println!("Testing simple parser with {}...", file_name);
 

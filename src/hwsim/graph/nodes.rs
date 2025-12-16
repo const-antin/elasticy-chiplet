@@ -1,8 +1,6 @@
-use core::str;
 use std::{any::Any, fmt::Debug};
 
 use dam::channel::ChannelID;
-use ndarray::ArrayD;
 
 use crate::hwsim::{graph::function::TypelessFunction, scalar::Scalar, types::Tile};
 

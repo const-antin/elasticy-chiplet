@@ -4,7 +4,7 @@ use dam::channel::ChannelID;
 
 use crate::hwsim::{
     graph::{
-        function::{BaseOp, Operation, TypelessFunction, Value, ValueType},
+        function::{BaseOp, Operation, TypelessFunction, ValueType},
         node_visitor::NodeVisitor,
         nodes::{self, next_id, Node},
         tile::SymTileDim,
@@ -667,7 +667,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 let repeat_m = &a_shape[a_shape.len() - 4];
 
                 let (a_buf_tok_out1, a_buf_tok_out2) = match repeat_m {
-                    SymTileDim::Static(m) => (a_buf_tok_out, None),
+                    SymTileDim::Static(_m) => (a_buf_tok_out, None),
                     SymTileDim::Dynamic(_) => {
                         // add broadcasting node
                         let broadcast_a_buf_tok_out1 = ChannelID::new();
@@ -804,11 +804,11 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             Operation::Permute { .. } => todo!(),
             Operation::RetileRow(_base_op) => panic!("RetileRow is not supported"),
             Operation::RetileCol(_base_op) => panic!("RetileCol is not supported"),
-            e => panic!("{:?} is not supported", e),
+            // e => panic!("{:?} is not supported", e),
         }
     }
 
-    fn visit_expand_ref(&mut self, node: &nodes::ExpandRef) -> Box<dyn std::any::Any> {
+    fn visit_expand_ref(&mut self, _node: &nodes::ExpandRef) -> Box<dyn std::any::Any> {
         todo!()
     }
 
@@ -1059,7 +1059,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     )) as Box<dyn Node>);
                     repeated_select
                 }
-                SymTileDim::Dynamic(dim) => {
+                SymTileDim::Dynamic(_dim) => {
                     todo!()
                 }
             }
@@ -1433,7 +1433,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     )) as Box<dyn Node>);
                     repeated_select
                 }
-                SymTileDim::Dynamic(dim) => {
+                SymTileDim::Dynamic(_dim) => {
                     todo!()
                 }
             }

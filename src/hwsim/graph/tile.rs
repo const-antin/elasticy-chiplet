@@ -133,7 +133,7 @@ pub fn to_symbolic(datatype_pb: &Option<DataType>) -> [SymTileDim; 2] {
             };
             [symbolic_row_size, symbolic_col_size]
         }
-        Type::MultiHot(multi_hot) => [
+        Type::MultiHot(_multi_hot) => [
             SymTileDim::Static(1),
             SymTileDim::Static(1),
             // SymTileDim::Static(multi_hot.width as usize),

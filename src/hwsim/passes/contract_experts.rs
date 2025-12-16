@@ -202,7 +202,7 @@ impl NodeVisitor for ContractExperts {
 
     fn visit_address_reader(
         &mut self,
-        node: &crate::hwsim::graph::nodes::AddressReader,
+        _node: &crate::hwsim::graph::nodes::AddressReader,
     ) -> Box<dyn std::any::Any> {
         println!("Visiting AddressReader node, skipping it.");
         Box::new(())

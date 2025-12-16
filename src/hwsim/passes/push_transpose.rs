@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
 
-use crate::hwsim::graph::tile::SymTileDim;
 use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::Node};
 pub struct PushTranspose<'a> {
     channels_to_transpose: HashMap<ChannelID, usize>,
@@ -215,7 +214,7 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
 
     fn visit_address_writer(
         &mut self,
-        node: &crate::hwsim::graph::nodes::AddressWriter,
+        _node: &crate::hwsim::graph::nodes::AddressWriter,
     ) -> Box<dyn std::any::Any> {
         panic!("Write to address is not supported.")
     }
@@ -314,28 +313,28 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
 
     fn visit_fnblock(
         &mut self,
-        node: &crate::hwsim::graph::nodes::FnBlock,
+        _node: &crate::hwsim::graph::nodes::FnBlock,
     ) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
 
     fn visit_matmul_t(
         &mut self,
-        node: &crate::hwsim::graph::nodes::MatmulT,
+        _node: &crate::hwsim::graph::nodes::MatmulT,
     ) -> Box<dyn std::any::Any> {
         panic!("A transpose was requested from a matmul_t node, which is not supported.")
     }
 
     fn visit_parallelize(
         &mut self,
-        node: &crate::hwsim::graph::nodes::Parallelize,
+        _node: &crate::hwsim::graph::nodes::Parallelize,
     ) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
 
     fn visit_partition(
         &mut self,
-        node: &crate::hwsim::graph::nodes::Partition,
+        _node: &crate::hwsim::graph::nodes::Partition,
     ) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }
@@ -349,7 +348,7 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
 
     fn visit_reassemble(
         &mut self,
-        node: &crate::hwsim::graph::nodes::Reassemble,
+        _node: &crate::hwsim::graph::nodes::Reassemble,
     ) -> Box<dyn std::any::Any> {
         panic!("We could implement this, but I don't think it will ever be needed.")
     }

@@ -61,9 +61,9 @@ impl NodeTypeVisitor {
             | Operation::RetileRow(_)
             | Operation::RetileCol(_) => NodeType::Meta,
 
-            _ => {
-                panic!("Node type not set for operation {:?}", op)
-            }
+            // _ => {
+            //     panic!("Node type not set for operation {:?}", op)
+            // }
         }
     }
 }
@@ -232,7 +232,7 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
-    fn visit_promote_outer(&mut self, node: &nodes::PromoteOuter) -> Box<dyn Any> {
+    fn visit_promote_outer(&mut self, _node: &nodes::PromoteOuter) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
 
