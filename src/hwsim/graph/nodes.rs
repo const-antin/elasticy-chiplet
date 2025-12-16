@@ -92,7 +92,7 @@ pub fn next_id() -> NodeID {
     GLOBAL_ID_GENERATOR.fetch_add(1, Ordering::SeqCst)
 }
 
-pub trait Node: Any + Debug {
+pub trait Node: Any + Debug + Send + Sync {
     fn accept(&self, visitor: &mut dyn NodeVisitor) -> Box<dyn Any>;
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;

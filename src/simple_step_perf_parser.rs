@@ -8,6 +8,10 @@ use crate::proto_driver::proto_headers::step_perf_ir_proto::{
 use crate::hwsim::graph::function::{BaseOp, TypelessFunction, Value, ValueType};
 use crate::hwsim::graph::tile::{to_symbolic, SymTileDim};
 use crate::hwsim::scalar::Scalar;
+use crate::hwsim::passes::{
+    broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, exp_silu_pass::SiluToExpPass, exp_taylor_pass::ExpToTaylorPass, partition_to_tree::PartitionToTreePass, reassemble_to_tree::ReassembleToTreePass
+};
+
 use dam::channel::ChannelID;
 
 pub fn parse_to_nodes_graph(
@@ -1292,15 +1296,42 @@ pub fn parse_to_nodes_graph(
     nodes
 }
 
+fn prepare_graph_for_packing(file_name: &str) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
+    use prost::Message;
+    use std::fs;
+
+    println!("Preparing graph for packing: {file_name}");
+
+    let file_contents = fs::read(file_name).expect("failed to read pb");
+    let program_graph = ProgramGraph::decode(file_contents.as_slice())
+        .expect("failed to decode ProgramGraph");
+
+    let mut nodes = parse_to_nodes_graph(&program_graph);
+
+    // Transform into hardware tile size
+    let hardware_tile_size = 16;
+    nodes = Downtiler::downtile(nodes, hardware_tile_size);
+
+    // All your cleanup passes:
+    nodes = SiluToExpPass::run(nodes);
+    nodes = ExpToTaylorPass::run(nodes);
+
+    let max_fan = 3;
+    nodes = PartitionToTreePass::run(nodes, max_fan);
+    nodes = ReassembleToTreePass::run(nodes, max_fan);
+    nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+    nodes
+}
+
+
 #[cfg(test)]
 mod test {
     use std::fs;
 
     use prost::Message;
 
-    use crate::hwsim::passes::{
-        broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, exp_silu_pass::SiluToExpPass, exp_taylor_pass::ExpToTaylorPass, packed_codegen::ConvertPackedToDynamicBluespecPass, partition_to_tree::PartitionToTreePass, reassemble_to_tree::ReassembleToTreePass, template_gen::GenerateTemplatesPass
-    };
+    use crate::hwsim::passes::{packed_codegen::ConvertPackedToDynamicBluespecPass, template_gen::GenerateTemplatesPass};
 
     use super::*;
 
@@ -1370,6 +1401,33 @@ mod test {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_reassemble --exact --show-output
         let file_name = "examples/simple_reassemble_1101.pb";
         parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn sweep_templates_across_multiple_programs() {
+        // Pick the programs you care about for tuning
+        let files = &[
+            "examples/small_mixtral_dyn_tile_b64_1103.pb",
+            "examples/small_mixtral_static_16_b64_1103.pb",
+            // "examples/small_mixtral_static_64_b64_1103.pb",
+            "examples/attention_dynamic_seq_len.pb",
+            "examples/simple_gemm_hwsim_1103.pb",
+            "examples/simple_plot_example.pb",
+            "examples/simple_partition_1101.pb",
+            "examples/simple_reassemble_1101.pb",
+        ];
+
+        // Prepare all graphs (your existing helper)
+        let graphs: Vec<Vec<Box<dyn crate::hwsim::graph::nodes::Node>>> =
+            files.iter().map(|f| prepare_graph_for_packing(f)).collect();
+
+        use crate::hwsim::passes::packing_sweep::run_template_sweep_multi_with_threads;
+        let results = run_template_sweep_multi_with_threads(&graphs);
+
+        // If you want, you can still inspect top configs here.
+        let (best_names, best_metrics) = &results[0];
+        println!("Best templates across all graphs: {}", best_names.join(", "));
+        println!("Best aggregated score: {:.2}", -best_metrics.score());
     }
 
     fn parse_and_compile(file_name: &str) {
@@ -1550,12 +1608,11 @@ mod test {
 
         // Run packing
         println!("Running pack_graph...");
-        // use crate::hwsim::passes::packing_sweep::run_template_sweep;
-        // let (nodes, packed_groups) = run_template_sweep(nodes);
 
-        use crate::hwsim::passes::packing_sweep::rescore_and_display;
+        // Note that rescoring doesn't depend on input, only depends on the score function. So this doesn't generate different groups per input (this is correct behavior). 
+        use crate::hwsim::passes::packed_packing::rescore_and_display;
         let (nodes, packed_groups) =
-            rescore_and_display(nodes, "packing_sweep_results_detailed.csv");
+            rescore_and_display(nodes, "packing_sweep_results_multi_detailed.csv");
 
         // use crate::hwsim::passes::packing::pack_graph;
         // let (nodes, packed_groups) = pack_graph(nodes);

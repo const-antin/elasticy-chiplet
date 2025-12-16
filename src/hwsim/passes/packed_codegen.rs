@@ -390,6 +390,8 @@ pub enum PMUCfg {
         data_output_idx: i32,
         token_input_idx: i32,
         token_output_idx:i32,
+        neighbor_input_idx: i32, 
+        neighbor_output_idx: i32,
         rank:            u32,
     },
 }
@@ -399,6 +401,8 @@ pub fn collect_pmu_cfg_for_group(
     ch_k: &HashMap<ChannelID,u32>, sid: usize,
 ) -> HashMap<usize, PMUCfg> {
     let mut m = HashMap::new();
+    // Use the same reserved neighbor port index as port assignment: highest valid port
+    let reserved_neighbor_port: i32 = MAX_PORTS as i32;
     for &idx in node_ids {
         let n = &nodes[idx];
         let id = n.get_id();
@@ -418,6 +422,8 @@ pub fn collect_pmu_cfg_for_group(
                 data_output_idx: do_,
                 token_input_idx: ti,
                 token_output_idx: to,
+                neighbor_input_idx: reserved_neighbor_port,
+                neighbor_output_idx: reserved_neighbor_port,
                 rank: rk,
             });
         }
@@ -619,15 +625,18 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank } =>
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, neighbor_input_idx, neighbor_output_idx, rank } =>
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
-                token_input_idx: {ti}, data_output_idx: {do_} }})",
+                token_input_idx: {ti}, data_output_idx: {do_}, \
+                neighbor_input_idx: {ni}, neighbor_output_idx: {no} }})",
                 rk  = bsv_u32(*rank),
                 di  = bsv_i32(*data_input_idx),
                 to  = bsv_i32(*token_output_idx),
                 ti  = bsv_i32(*token_input_idx),
-                do_ = bsv_i32(*data_output_idx)),
+                do_ = bsv_i32(*data_output_idx),
+                ni  = bsv_i32(*neighbor_input_idx),
+                no  = bsv_i32(*neighbor_output_idx)),
     }
 }
 
@@ -761,7 +770,7 @@ impl ConvertPackedToDynamicBluespecPass {
         let outs: HashSet<ChannelID> = nodes.iter().flat_map(|n| n.get_outputs()).collect();
         let ins:  HashSet<ChannelID> = nodes.iter().flat_map(|n| n.get_inputs()).collect();
         let all: HashSet<ChannelID> = ins.union(&outs).cloned().collect();
-        self.channel_map = all.iter().enumerate().map(|(i,ch)| (ch.clone(), i as i32)).collect();
+        self.channel_map = all.iter().enumerate().map(|(i, ch)| (ch.clone(), i as i32)).collect();
         
         // Group Configurations
         pkg.push_str("\n// Group Configurations\n");
@@ -889,53 +898,72 @@ impl ConvertPackedToDynamicBluespecPass {
             // Include: (1) edges to other groups (dg != sid)
             //          (2) back-edges: edges where dg == sid BUT the edge crosses group boundary
             // Exclude: purely internal edges (both nodes in same group, edge stays internal)
-            let mut targets_slots: Vec<String> = vec!["tagged Invalid".to_string(); MAX_PORTS as usize];
-            
-            // Build a set of node IDs in this group for quick lookup
-            let node_ids_set: HashSet<usize> = node_ids.iter().copied().collect();
-            
-            for &nid in node_ids {
-                for ch in nodes[nid].get_outputs() {
-                    if let Some(&(dg, dp)) = ch_to_dst.get(&ch) {
-                        // Find the consumer node for this channel
-                        let consumer_in_this_group = nodes.iter()
-                            .find(|n| n.get_inputs().contains(&ch))
-                            .map(|n| node_ids_set.contains(&n.get_id()))
-                            .unwrap_or(false);
-                        
-                        // Include in targets if:
-                        // - Going to a different group (dg != sid), OR
-                        // - Back-edge: dg == sid AND consumer is NOT in this group's node list
-                        //   (This shouldn't happen based on ch_to_dst construction, but handle it)
-                        // Skip if: both producer and consumer are in this group (purely internal)
-                        let should_include = if dg != sid {
-                            // External edge to another group
-                            true
-                        } else {
-                            // dg == sid: could be back-edge or internal
-                            // It's a back-edge if the consumer is NOT in our node list
-                            // (but this seems contradictory with ch_to_dst...)
-                            // Actually, ALL edges where producer is in group should include
-                            // if they go through ports, which means NOT purely internal
-                            !consumer_in_this_group
-                        };
-                        
-                        if should_include {
-                            if let Some(&k) = ch_k.get(&ch) {
-                                let k = k as usize;
-                                if targets_slots[k] == "tagged Invalid" {
-                                    let typed_sid = global_to_typed_sid[&dg];
-                                    targets_slots[k] = format!(
-                                        "tagged Valid GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}",
-                                        typed_sid, group_ctoks[dg], dp
-                                    );
-                                }
-                            }
-                        }
+            // node index -> group id
+            let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+            for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
+                for &nid in node_ids {
+                    node_to_group.insert(nid, gid);
+                }
+            }
+
+            // node index -> position within its group (must match port_assignment’s rule)
+            let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
+            for (_gid, (_, node_ids, _)) in groups.iter().enumerate() {
+                for (pos, &nid) in node_ids.iter().enumerate() {
+                    node_to_pos.insert(nid, pos);
+                }
+            }
+
+            // channel -> consumer node index (single-consumer)
+            let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+            for (i, n) in nodes.iter().enumerate() {
+                for ch in n.get_inputs() {
+                    if ch_consumer.insert(ch.clone(), i).is_some() {
+                        panic!("Channel {:?} has multiple consumers", ch);
                     }
                 }
             }
-            // Build list in port order (0..MAX_PORTS-1); vecFromListPad will see full length so pad is unused
+            let mut targets_slots: Vec<String> = vec!["tagged Invalid".to_string(); MAX_PORTS as usize];
+
+            for &pidx in node_ids {
+                for ch in nodes[pidx].get_outputs() {
+                    // only edges that actually have a consumer can be routed
+                    let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
+
+                    let dg = *node_to_group.get(&cidx).expect("consumer not in any group");
+
+                    // include if cross-group OR same-group backedge/self-loop
+                    let include = if dg != sid {
+                        true
+                    } else {
+                        // same group: backedge iff producer pos >= consumer pos
+                        let ppos = *node_to_pos.get(&pidx).expect("missing producer pos");
+                        let cpos = *node_to_pos.get(&cidx).expect("missing consumer pos");
+                        ppos >= cpos
+                    };
+
+                    if !include { continue; }
+
+                    // group-port edges MUST have a port/color from port_assignment
+                    let k = *ch_k.get(&ch).expect("missing port for group edge");
+                    assert!(k < MAX_PORTS, "port_assignment produced out-of-range port {}", k);
+
+                    let &(dst_gid, dst_pid) = ch_to_dst.get(&ch).expect("missing dst for group edge");
+                    debug_assert_eq!(dst_gid, dg);
+
+                    let slot = &mut targets_slots[k as usize];
+                    if *slot != "tagged Invalid" {
+                        panic!("two group edges share output port {} in group {}", k, sid);
+                    }
+
+                    let typed_sid = global_to_typed_sid[&dg];
+                    *slot = format!(
+                        "tagged Valid GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}",
+                        typed_sid, group_ctoks[dg], dst_pid
+                    );
+                }
+            }
+
             let targets_list = bsv_list(&targets_slots);
 
             let typed_sid = global_to_typed_sid[&sid];

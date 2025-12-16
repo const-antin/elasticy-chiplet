@@ -1,187 +1,368 @@
-// port_assignment.rs
-// Handles all port assignment logic for packed groups
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
 use crate::hwsim::graph::nodes::Node;
 use crate::hwsim::passes::nodetype::NodeType;
 
-/// Result of port assignment containing all necessary mappings
 pub struct PortAssignment {
-    /// Maps each channel to its output port number (on the producer side)
+    /// Channel -> chosen port index.
+    /// - For group-port edges (cross-group + intra-group backedges): this is the group output port.
+    /// - For internal forward edges: this is the producer node's output port.
     pub ch_to_port: HashMap<ChannelID, u32>,
-    
-    /// Maps each channel to (destination_group_id, destination_input_port)
+
+    /// Channel -> (dest_group_id, dest_group_port).
+    /// - For internal forward edges: (same_gid, producer_out_port).
     pub ch_to_dst: HashMap<ChannelID, (usize, u32)>,
 }
 
-/// Assign ports to all channels in the packed groups
-/// 
-/// # Arguments
-/// * `nodes` - All nodes in the graph
-/// * `groups` - List of (name, node_ids, node_types) for each group
-/// * `max_ports` - Maximum number of ports available per group (typically 4)
-/// 
-/// # Returns
-/// PortAssignment containing channel->port and channel->destination mappings
+#[derive(Clone)]
+struct Edge {
+    u: usize,              // left vertex  = producer group id
+    v: usize,              // right vertex = consumer group id
+    ch: Option<ChannelID>, // None for dummy edges
+    color: Option<u32>,
+}
+
+fn hopcroft_karp(
+    n_left: usize,
+    n_right: usize,
+    adj: &[Vec<usize>], // per-left list of edge indices
+    edges: &[Edge],
+    active: &[bool],
+) -> Vec<Option<usize>> {
+    let mut match_l: Vec<Option<usize>> = vec![None; n_left];
+    let mut match_r: Vec<Option<usize>> = vec![None; n_right];
+    let mut dist: Vec<i32> = vec![-1; n_left];
+
+    let bfs = |match_l: &Vec<Option<usize>>,
+               match_r: &Vec<Option<usize>>,
+               dist: &mut Vec<i32>|
+     -> bool {
+        let mut q = VecDeque::new();
+        for u in 0..n_left {
+            if match_l[u].is_none() {
+                dist[u] = 0;
+                q.push_back(u);
+            } else {
+                dist[u] = -1;
+            }
+        }
+
+        let mut found_free = false;
+        while let Some(u) = q.pop_front() {
+            for &eidx in &adj[u] {
+                if !active[eidx] {
+                    continue;
+                }
+                let v = edges[eidx].v;
+                if let Some(mu) = match_r[v] {
+                    if dist[mu] < 0 {
+                        dist[mu] = dist[u] + 1;
+                        q.push_back(mu);
+                    }
+                } else {
+                    found_free = true;
+                }
+            }
+        }
+        found_free
+    };
+
+    fn dfs(
+        u: usize,
+        adj: &[Vec<usize>],
+        edges: &[Edge],
+        active: &[bool],
+        dist: &[i32],
+        match_l: &mut [Option<usize>],
+        match_r: &mut [Option<usize>],
+        seen: &mut [bool],
+    ) -> bool {
+        if seen[u] {
+            return false;
+        }
+        seen[u] = true;
+
+        for &eidx in &adj[u] {
+            if !active[eidx] {
+                continue;
+            }
+            let v = edges[eidx].v;
+
+            if let Some(mu) = match_r[v] {
+                if dist[mu] == dist[u] + 1 && dfs(mu, adj, edges, active, dist, match_l, match_r, seen) {
+                    match_l[u] = Some(v);
+                    match_r[v] = Some(u);
+                    return true;
+                }
+            } else {
+                match_l[u] = Some(v);
+                match_r[v] = Some(u);
+                return true;
+            }
+        }
+        false
+    }
+
+    while bfs(&match_l, &match_r, &mut dist) {
+        let mut seen = vec![false; n_left];
+        for u in 0..n_left {
+            if match_l[u].is_none() {
+                let _ = dfs(u, adj, edges, active, &dist, &mut match_l, &mut match_r, &mut seen);
+            }
+        }
+    }
+
+    match_l
+}
+
+/// k-edge-coloring for bipartite multigraph with max degree <= k:
+/// 1) add dummy edges to make it k-regular
+/// 2) peel k perfect matchings (colors 0..k-1)
+fn edge_color_bipartite_k(n: usize, k: u32, edges: &mut Vec<Edge>) {
+    let k = k as usize;
+
+    // degree check + stubs
+    let mut deg_l = vec![0usize; n];
+    let mut deg_r = vec![0usize; n];
+    for e in edges.iter() {
+        deg_l[e.u] += 1;
+        deg_r[e.v] += 1;
+    }
+    for i in 0..n {
+        assert!(deg_l[i] <= k, "group {} out-degree {} exceeds k={}", i, deg_l[i], k);
+        assert!(deg_r[i] <= k, "group {} in-degree {} exceeds k={}", i, deg_r[i], k);
+    }
+
+    // add dummy edges to make k-regular
+    let mut left_stubs = Vec::new();
+    let mut right_stubs = Vec::new();
+    for i in 0..n {
+        for _ in deg_l[i]..k {
+            left_stubs.push(i);
+        }
+        for _ in deg_r[i]..k {
+            right_stubs.push(i);
+        }
+    }
+    assert_eq!(left_stubs.len(), right_stubs.len());
+    for (u, v) in left_stubs.into_iter().zip(right_stubs.into_iter()) {
+        edges.push(Edge {
+            u,
+            v,
+            ch: None,
+            color: None,
+        });
+    }
+
+    // adjacency
+    let m = edges.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (idx, e) in edges.iter().enumerate() {
+        adj[e.u].push(idx);
+    }
+
+    let mut active = vec![true; m];
+
+    // peel matchings
+    for color in 0..k {
+        let match_l = hopcroft_karp(n, n, &adj, edges, &active);
+
+        for u in 0..n {
+            let v = match_l[u].expect("no perfect matching; violated degree assumptions");
+
+            // pick an active edge realizing (u,v)
+            let mut picked = None;
+            for &eidx in &adj[u] {
+                if !active[eidx] {
+                    continue;
+                }
+                if edges[eidx].v == v {
+                    picked = Some(eidx);
+                    break;
+                }
+            }
+            let eidx = picked.expect("matched (u,v) has no active parallel edge");
+            edges[eidx].color = Some(color as u32);
+            active[eidx] = false;
+        }
+    }
+}
+
 pub fn assign_ports(
     nodes: &[Box<dyn Node>],
     groups: &[(String, Vec<usize>, Vec<NodeType>)],
-    max_ports: u32,
+    usable_ports: u32, // e.g. 4
 ) -> PortAssignment {
-    let mut ch_to_port = HashMap::new();
-    let mut ch_to_dst = HashMap::new();
-    
-    // Step 1: Build node-to-group mapping
+    assert!(usable_ports > 0, "usable_ports must be > 0");
+    let k = usable_ports;
+
+    // node -> group id
     let mut node_to_group: HashMap<usize, usize> = HashMap::new();
     for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
         for &nid in node_ids {
             node_to_group.insert(nid, gid);
         }
     }
-    
-    // Step 2: Build ch_to_dst - map every channel to (dest_group_id, dest_input_port)
-    // The destination is determined by which group contains the consumer node
-    for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
-        for &nid in node_ids {
-            let node = &nodes[nid];
-            for (input_port, ch) in node.get_inputs().iter().enumerate() {
-                ch_to_dst.insert(ch.clone(), (gid, input_port as u32));
+
+    // node -> position in its group's node_ids (defines "forward" vs "backedge")
+    let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
+    for (_gid, (_, node_ids, _)) in groups.iter().enumerate() {
+        for (pos, &nid) in node_ids.iter().enumerate() {
+            node_to_pos.insert(nid, pos);
+        }
+    }
+
+    // Channel -> consumer (single-consumer enforced)
+    let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        for ch in n.get_inputs() {
+            if ch_consumer.insert(ch.clone(), i).is_some() {
+                panic!(
+                    "Channel {:?} has multiple consumers; expected single-consumer graph.",
+                    ch
+                );
             }
         }
     }
-    
-    // Step 3: For each group, categorize edges and assign ports
-    for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
-        // Build a map from array index to its position in the group
-        let idx_to_pos: HashMap<usize, usize> = node_ids.iter()
-            .enumerate()
-            .map(|(pos, &idx)| (idx, pos))
-            .collect();
-        
-        // Collect all edges from this group
-        let mut group_outputs = Vec::new();  // External outputs and back-edges (need group ports)
-        let mut internal_edges = Vec::new(); // Internal edges (don't need group ports)
-        
-        for &nid in node_ids {
-            let node = &nodes[nid];
-            let producer_pos = idx_to_pos[&nid];
-            
-            for ch in node.get_outputs() {
-                if let Some(&(dest_gid, _dest_port)) = ch_to_dst.get(&ch) {
-                    if dest_gid != gid {
-                        // External edge - goes to different group
-                        group_outputs.push(ch.clone());
-                    } else {
-                        // Same destination group - need to find the specific consumer node
-                        // to determine if it's a back-edge or internal forward edge
-                        
-                        // Find the consumer node's array index
-                        let consumer_idx = nodes.iter()
-                            .position(|n| n.get_inputs().contains(&ch));
-                        
-                        if let Some(cidx) = consumer_idx {
-                            // Check if consumer is in this group and get its position
-                            if let Some(&consumer_pos) = idx_to_pos.get(&cidx) {
-                                if producer_pos > consumer_pos {
-                                    // Back-edge: producer comes after consumer in group packing order
-                                    group_outputs.push(ch.clone());
-                                } else {
-                                    // Internal forward edge: producer comes before consumer in group packing order
-                                    internal_edges.push(ch.clone());
-                                }
-                            } else {
-                                // Consumer not in this group - shouldn't happen since dest_gid == gid
-                                // But treat as group output to be safe
-                                group_outputs.push(ch.clone());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        
-        // Step 4: Assign group output ports based on destination input port
-        // For external edges and back-edges, the output port must match the destination input port
-        // (physical routing constraint: port X on source connects to port X on destination)
-        // If there's a collision, we reassign BOTH the output port AND the destination input port
-        let mut port_to_channel: HashMap<u32, ChannelID> = HashMap::new();
-        
-        for ch in &group_outputs {
-            if let Some(&(dest_gid, original_dest_port)) = ch_to_dst.get(ch) {
-                let mut assigned_port = original_dest_port;
-                
-                // If this port is already used, find an available port
-                if port_to_channel.contains_key(&assigned_port) {
-                    assigned_port = (0..max_ports)
-                        .find(|p| !port_to_channel.contains_key(p))
-                        .unwrap_or_else(|| {
-                            eprintln!("Group {} port assignment failed:", gid);
-                            eprintln!("  Group has {} output channels (external + back-edges)", group_outputs.len());
-                            eprintln!("  Current port assignments:");
-                            for (port, ch) in &port_to_channel {
-                                let dest = ch_to_dst.get(ch);
-                                eprintln!("    Port {}: channel {:?} -> {:?}", port, ch, dest);
-                            }
-                            eprintln!("  Failed to assign channel {:?} -> dest group {}, original port {}", 
-                                ch, dest_gid, original_dest_port);
-                            panic!("Group {} has more than {} output channels", gid, max_ports)
-                        });
-                }
-                
-                if assigned_port >= max_ports {
-                    panic!("Group {} channel {:?} assigned to port {} which exceeds MAX_PORTS {}", 
-                        gid, ch, assigned_port, max_ports);
-                }
-                
-                port_to_channel.insert(assigned_port, ch.clone());
-                ch_to_port.insert(ch.clone(), assigned_port);
-                
-                // Update ch_to_dst to reflect the actual port assignment
-                ch_to_dst.insert(ch.clone(), (dest_gid, assigned_port));
-            }
-        }
-        
-        // Step 5: Assign ports for internal edges
-        // They can use any port numbers not already used by group outputs
-        // Find which ports are already taken by group outputs
-        let group_output_ports: HashSet<u32> = group_outputs.iter()
-            .filter_map(|ch| ch_to_port.get(ch).copied())
-            .collect();
-        
-        let mut node_used_ports: HashMap<usize, HashSet<u32>> = HashMap::new();
-        
-        for ch in internal_edges {
-            // Find producer node
-            let producer_nid = nodes.iter()
-                .find(|n| n.get_outputs().contains(&ch))
-                .map(|n| n.get_id());
-            
-            if let Some(prod_nid) = producer_nid {
-                let used = node_used_ports.entry(prod_nid).or_insert_with(HashSet::new);
-                
-                // Find a free port for this node that's not used by group outputs
-                let mut assigned_port = None;
-                for port in 0..max_ports {
-                    if !group_output_ports.contains(&port) && !used.contains(&port) {
-                        used.insert(port);
-                        assigned_port = Some(port);
-                        break;
-                    }
-                }
-                
-                if let Some(port) = assigned_port {
-                    ch_to_port.insert(ch.clone(), port);
-                } else {
-                    panic!("Node {} in group {} cannot find available port (group output ports: {:?}, node already used: {:?})", 
-                        prod_nid, gid, group_output_ports, used);
-                }
+
+    // Channel -> producer (single-producer enforced)
+    let mut ch_producer: HashMap<ChannelID, usize> = HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        for ch in n.get_outputs() {
+            if ch_producer.insert(ch.clone(), i).is_some() {
+                panic!(
+                    "Channel {:?} has multiple producers; expected single-producer graph.",
+                    ch
+                );
             }
         }
     }
-    
-    PortAssignment {
-        ch_to_port,
-        ch_to_dst,
+
+    // Build bipartite edges for group-port-consuming channels:
+    // - cross-group edges
+    // - same-group backedges (producer position >= consumer position)
+    let mut edges: Vec<Edge> = Vec::new();
+
+    for (pidx, n) in nodes.iter().enumerate() {
+        for ch in n.get_outputs() {
+            let Some(&cidx) = ch_consumer.get(&ch) else {
+                continue; // sink output
+            };
+
+            let pgid = *node_to_group.get(&pidx).expect("producer not in any group");
+            let cgid = *node_to_group.get(&cidx).expect("consumer not in any group");
+
+            if pgid != cgid {
+                edges.push(Edge {
+                    u: pgid,
+                    v: cgid,
+                    ch: Some(ch.clone()),
+                    color: None,
+                });
+                continue;
+            }
+
+            // same group: backedge consumes group ports, forward edge is internal-only
+            let ppos = *node_to_pos.get(&pidx).expect("missing producer pos");
+            let cpos = *node_to_pos.get(&cidx).expect("missing consumer pos");
+            if ppos >= cpos {
+                edges.push(Edge {
+                    u: pgid,
+                    v: cgid,
+                    ch: Some(ch.clone()),
+                    color: None,
+                });
+            }
+        }
     }
+
+    // Degree cap check for group ports (both in/out) against k
+    {
+        let mut deg_out = vec![0usize; groups.len()];
+        let mut deg_in = vec![0usize; groups.len()];
+        for e in &edges {
+            deg_out[e.u] += 1;
+            deg_in[e.v] += 1;
+        }
+        for g in 0..groups.len() {
+            assert!(
+                deg_out[g] <= k as usize,
+                "group {} out-degree {} exceeds usable_ports={}",
+                g,
+                deg_out[g],
+                k
+            );
+            assert!(
+                deg_in[g] <= k as usize,
+                "group {} in-degree {} exceeds usable_ports={}",
+                g,
+                deg_in[g],
+                k
+            );
+        }
+    }
+
+    // Edge-color group edges
+    edge_color_bipartite_k(groups.len(), k, &mut edges);
+
+    // Emit mapping for group edges
+    let mut ch_to_port: HashMap<ChannelID, u32> = HashMap::new();
+    let mut ch_to_dst: HashMap<ChannelID, (usize, u32)> = HashMap::new();
+
+    for e in &edges {
+        let Some(ch) = &e.ch else { continue; }; // ignore dummy edges
+        let port = e.color.expect("edge not colored");
+        ch_to_port.insert(ch.clone(), port);
+        ch_to_dst.insert(ch.clone(), (e.v, port));
+    }
+
+    // Internal forward edges: assign per-producer-node output ports (0..k-1),
+    // distinct per node among *all* its outgoing channels (including those already colored as group edges).
+    let mut node_used_out: HashMap<usize, HashSet<u32>> = HashMap::new();
+
+    // Seed with ports already used by that producer node (group edges)
+    for (ch, &port) in &ch_to_port {
+        let &pidx = ch_producer.get(ch).expect("colored channel missing producer");
+        node_used_out.entry(pidx).or_default().insert(port);
+    }
+
+    // Now allocate ports for same-group forward edges (ppos < cpos)
+    for (pidx, n) in nodes.iter().enumerate() {
+        for ch in n.get_outputs() {
+            let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
+
+            let pgid = *node_to_group.get(&pidx).expect("producer not in any group");
+            let cgid = *node_to_group.get(&cidx).expect("consumer not in any group");
+            if pgid != cgid {
+                continue; // already handled as group edge
+            }
+
+            let ppos = *node_to_pos.get(&pidx).expect("missing producer pos");
+            let cpos = *node_to_pos.get(&cidx).expect("missing consumer pos");
+            if ppos >= cpos {
+                continue; // backedge, already handled as group edge
+            }
+
+            if ch_to_port.contains_key(&ch) {
+                continue;
+            }
+
+            let used = node_used_out.entry(pidx).or_default();
+            let mut chosen = None;
+            for port in 0..k {
+                if !used.contains(&port) {
+                    chosen = Some(port);
+                    used.insert(port);
+                    break;
+                }
+            }
+            let port = chosen.expect("node exceeded usable output ports; violates constraints");
+
+            ch_to_port.insert(ch.clone(), port);
+            ch_to_dst.insert(ch.clone(), (pgid, port));
+        }
+    }
+
+    PortAssignment { ch_to_port, ch_to_dst }
 }

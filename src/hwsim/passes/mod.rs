@@ -14,6 +14,7 @@ pub mod nodetype;
 pub mod packed_codegen;
 pub mod packing;
 pub mod packing_sweep;
+pub mod packed_packing;
 pub mod partition_to_tree;
 pub mod port_assignment;
 pub mod push_concat;
