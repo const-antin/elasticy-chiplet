@@ -8,6 +8,7 @@ import StmtFSM::*;
 import FIFOF::*;
 import Connectable::*;
 import GetPut::*;
+import ConfigReg::*;
 
 // Broadcast
 interface Broadcast_IFC;
@@ -26,7 +27,8 @@ module mkBroadcast#(
     Bit#(4) stage_position
     ) (Broadcast_IFC);
 
-    PulseWire reconfiguring <- mkPulseWireOR;
+    PulseWire setting_config <- mkPulseWireOR;
+    PulseWire setting_state <- mkPulseWireOR;
     
     // Track which local outputs are active (from config)
     // Maps local output index (0 to NUM_BROADCAST_OUTPUTS-1) to whether it's active
@@ -36,11 +38,11 @@ module mkBroadcast#(
     Wire#(ChannelMessage) input_message <- mkWire;
     Vector#(NUM_PORTS, Wire#(Maybe#(ChannelMessage))) output_messages <- replicateM(mkDWire(tagged Invalid));
     Vector#(NUM_PORTS, Wire#(Bool)) new_dequeued <- replicateM(mkDWire(False));
-    Vector#(NUM_PORTS, Reg#(Bool)) dequeued <- replicateM(mkReg(False));
+    Vector#(NUM_PORTS, Reg#(Bool)) dequeued <- replicateM(mkConfigReg(False));
     Wire#(Bool) accept_wire <- mkDWire(False);
-    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
 
-    rule compute if (!reconfiguring &&& configured == CONFIGURED);
+    rule compute if (!setting_config &&& !setting_state &&& configured == CONFIGURED);
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
             let {inner_data, st, inner_count, end_token} = inner_tuple;
             // Broadcast to all active local outputs
@@ -57,7 +59,7 @@ module mkBroadcast#(
     endrule
 
     (* no_implicit_conditions *)
-    rule accept if (!reconfiguring &&& configured == CONFIGURED);
+    rule accept if (!setting_config &&& !setting_state &&& configured == CONFIGURED);
         Bool all_dequeued = True;
         // Only check accept for the active local outputs
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
@@ -78,11 +80,17 @@ module mkBroadcast#(
                 end
             end
         end 
+
+        // $display("Running accept. All dequeued: %d", fshow(all_dequeued));
+        // $display("New dequeued: %d", fshow(readVReg(new_dequeued)));
+        // $display("Dequeued: %d", fshow(readVReg(dequeued)));
+        // $display("Active local outputs: %d", fshow(active_local_outputs));
     endrule
 
     interface RecvCommit recv;
         method Action datain(ChannelMessage msg);
             input_message <= msg;
+            $display("Received input message: ", fshow(msg));
         endmethod
 
         method Bool accept();
@@ -94,6 +102,7 @@ module mkBroadcast#(
         function SendCommit#(Maybe#(ChannelMessage)) mkSendInterface(Integer i);
             return (interface SendCommit;
                 method Action ack();
+                    $display("Acking output %d", i);
                     new_dequeued[i] <= True;
                 endmethod
 
@@ -112,7 +121,7 @@ module mkBroadcast#(
     endmethod
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-        reconfiguring.send();
+        setting_config.send();
         let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Broadcast .x) begin 
@@ -137,6 +146,7 @@ module mkBroadcast#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
+        setting_state.send();
         // Broadcast currently has no internal state to restore
         if (state matches tagged Tag_Broadcast .x &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             function Action set_reg(Tuple2#(Reg#(Bool), Bool) x) = action x.fst <= x.snd; endaction;
@@ -146,6 +156,7 @@ module mkBroadcast#(
     endmethod
 
     method Action set_default_config();
+        setting_config.send();
         // Broadcast has no internal state to reset
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             function Action set_false(Reg#(Bool) x) = action x <= False; endaction;

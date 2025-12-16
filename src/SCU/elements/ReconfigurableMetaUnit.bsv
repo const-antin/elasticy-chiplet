@@ -88,7 +88,7 @@ module mkReconfigurableMetaUnit#(
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
     Vector#(NUM_PORTS, Wire#(Bool)) passed_through <- replicateM(mkDWire(False));
 
-    rule attach_inputs;
+    rule attach_inputs if (!reconfiguring);
         // 1. Demux the inputs
         Vector#(NUM_PORTS, Maybe#(ChannelMessage)) demuxed_inputs = replicate(tagged Invalid);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
@@ -178,7 +178,8 @@ module mkReconfigurableMetaUnit#(
         return r;
     endfunction 
 
-    rule enqueue_outputs;
+    rule enqueue_outputs if (!reconfiguring);
+        $display("Running enqueue_outputs");
         Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -214,7 +215,7 @@ module mkReconfigurableMetaUnit#(
         end 
     endrule 
 
-    rule dequeue_inputs;
+    rule dequeue_inputs if (!reconfiguring);
         Vector#(NUM_PORTS, Bool) deq_from = replicate(False);
 
         // 1. Collect all dequeue signals
@@ -294,6 +295,7 @@ module mkReconfigurableMetaUnit#(
     endmethod 
     
     method Action set_state(Maybe#(ReconfigurableMetaUnitState) state);
+        reconfiguring.send();
         // Don't fire reconfiguring wire during state restoration - only during actual reconfiguration
         if (state matches tagged Valid .v) begin
             // retile.set_state(v);
@@ -308,6 +310,7 @@ module mkReconfigurableMetaUnit#(
     endmethod 
 
     method Action set_default_config();
+        reconfiguring.send();
         // retile.set_default_config();
         broadcast.set_default_config();
         // flatten.set_default_config();
@@ -553,7 +556,7 @@ module mkReconfigurableMetaUnitBroadcastTest (Empty);
                         cons(tagged Invalid, nil))))
                 });
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
-                $display("Set config: ", fshow(x));
+                $display("Set config (old config is): ", fshow(x));
             endaction 
             action 
                 meta_unit.set_default_config();
