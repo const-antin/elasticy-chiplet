@@ -66,6 +66,12 @@ module mkMemoryUnit#(
 
     Reg#(Bool) allocated <- mkReg(False);
 
+    // Storage throttling
+    Reg#(UInt#(32)) rank_count <- mkReg(0);
+    Reg#(UInt#(32)) storage_limit <- mkReg(0);
+    StopToken st_init = 0;
+    Reg#(StopToken) rank <- mkReg(st_init);
+
     // NOTE: Do not index vectors with runtime Int#(32) here (illegal). When you
     // actually use the FIFOs, select via case/mux on the indices.
 
@@ -74,7 +80,7 @@ module mkMemoryUnit#(
         Bool any_pmu_activity = False;
         
         // Handle DATA input -> C grid
-        if (c_grid_can_put(x, y, 0) &&& input_fifos[rg_data_in_idx].notEmpty) begin
+        if (c_grid_can_put(x, y, 0) &&& input_fifos[rg_data_in_idx].notEmpty &&& (rank_count < storage_limit)) begin
             ChannelMessage m = input_fifos[rg_data_in_idx].first;
             Bool should_process = False;
             case (m.body) matches
@@ -85,6 +91,9 @@ module mkMemoryUnit#(
                             tagged Tag_Tile .t: begin
                                 c_grid_put_bits(pack(x), pack(y), 0, 0, st, 0, 0, t);
                                 should_process = True;
+                                if (st == rank) begin
+                                    rank_count <= rank_count + 1;
+                                end
                             end
                         endcase
                     end
@@ -114,6 +123,9 @@ module mkMemoryUnit#(
                             tagged Tag_Ref .r: begin
                                 c_grid_put_bits(pack(x), pack(y), 1, 1, st, tpl_1(r), (tpl_2(r) ? 1 : 0), 0);
                                 should_process = True;
+                                if (tpl_2(r)) begin
+                                    rank_count <= rank_count - 1;
+                                end
                             end
                         endcase
                     end
@@ -289,6 +301,8 @@ module mkMemoryUnit#(
                     rg_token_out_idx<= buff.token_output_idx;
                     rg_data_out_idx <= buff.data_output_idx;
                     rg_prev_location  <= buff.prevLocation;
+                    storage_limit <= buff.storage_limit;
+                    rank <= buff.rank;
                     
                     // Capture current state after config
                     if (allocated) begin
@@ -301,7 +315,9 @@ module mkMemoryUnit#(
                         loaded_loc_paused <= loaded_loc;
                         state = tagged Valid (tagged Tag_Bufferize BufferizeState {
                             stored_loc_paused: stored_loc,
-                            loaded_loc_paused: loaded_loc
+                            loaded_loc_paused: loaded_loc, 
+                            token_counter_paused: pack(truncateMSB(paused_bits)),
+                            rank_count: rank_count
                         });
                     end
                     allocated <= True;
@@ -325,6 +341,7 @@ module mkMemoryUnit#(
                                      pack(buff_state.token_counter_paused));
                     stored_loc_paused <= buff_state.stored_loc_paused;
                     loaded_loc_paused <= buff_state.loaded_loc_paused;
+                    rank_count <= buff_state.rank_count;
                     $display("PMU[%0d,%0d] Restored state via set_state: stored=", x, y, 
                              fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
                              " token_counter=", buff_state.token_counter_paused);
@@ -336,6 +353,8 @@ module mkMemoryUnit#(
     method Action set_default_config();
         stored_loc_paused <= tagged Invalid;
         loaded_loc_paused <= tagged Invalid;
+        rank_count <= 0;
+        storage_limit <= 0;
         // Memory unit has no default config to set; state is managed by C grid
     endmethod
 
