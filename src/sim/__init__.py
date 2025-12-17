@@ -84,6 +84,12 @@ def to_pb_elem_to_elem_func(
     elif isinstance(op_fn, map_fn.Exp):
         map_fn_pb = func_pb2.Exp()
         func_pb.exp.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.Pow2):
+        map_fn_pb = func_pb2.Pow2()
+        func_pb.pow2.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.Rsqrt):
+        map_fn_pb = func_pb2.Rsqrt()
+        func_pb.rsqrt.CopyFrom(map_fn_pb)
     elif isinstance(op_fn, map_fn.SetOffset):
         map_fn_pb = func_pb2.SetOffset()
         func_pb.set_offset.CopyFrom(map_fn_pb)
@@ -958,6 +964,31 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             )
 
             operator.flat_reassemble.CopyFrom(flatreassemble_pb)
+        elif isinstance(op, StaticReassemble):
+            staticreassemble_pb = ops_pb2.StaticReassemble()
+
+            input_id_list = []
+            stream_idx_list = []
+            for input_stream in op._inputs:
+                if isinstance(input_stream, Tuple):
+                    input_node, idx = input_stream
+                    input_id_list.append(input_node.instance_id)
+                    stream_idx_list.append(idx)
+                else:
+                    input_id_list.append(input_stream.instance_id)
+                    stream_idx_list.append(-1)
+
+            staticreassemble_pb.input_id_list.extend(input_id_list)
+            staticreassemble_pb.input_stream_idx_list.extend(stream_idx_list)
+
+            staticreassemble_pb.merge_rank = op.merge_rank
+            staticreassemble_pb.switch_cycles.extend(list(op.switch_cycles))
+            staticreassemble_pb.write_back_mu = op.write_back_mu
+            staticreassemble_pb.input_dtype.CopyFrom(
+                to_pb_datatype(op.stream.stream_dtype)
+            )
+
+            operator.static_reassemble.CopyFrom(staticreassemble_pb)
         elif isinstance(op, EagerMerge):
             eagermerge_pb = ops_pb2.EagerMerge()
 

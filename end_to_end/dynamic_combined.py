@@ -6,10 +6,12 @@ import math
 
 import torch
 import numpy as np
+from networkx import MultiDiGraph
 
 from utils.draw_graph import save_graph_format
 from rewrite.broadcast import infer_broadcast
-from step_py.ops import *
+from step_py.ops import LinearOffChipLoad as OffChipLoad
+from step_py.ops import StepOps, get_stream
 from sim import SimConfig, simulate, HBMConfig
 from end_to_end.model_configs import *
 from end_to_end.dynamic_parallel import run_dynmic_par
@@ -96,8 +98,8 @@ def test_qwen_layer():
     v_proj = torch.randn(
         model_config.hidden_dim, model_config.num_kv_heads * model_config.head_dim
     )
-    cos = torch.randn(maxN, model_config.head_dim)
-    sin = torch.randn(maxN, model_config.head_dim)
+    cos = torch.randn(batch, 1, model_config.head_dim)
+    sin = torch.randn(batch, 1, model_config.head_dim)
     # cos, sin
 
     # ====== Data Creation ======
@@ -207,6 +209,8 @@ def test_qwen_layer():
                     #     store_file_name=f"output_{namei}_{idx}",
                     # )
                     if namei == "q" and idx == 0:
+                        print(f"output stream shape: {get_stream(j).shape}")
+                        print(f"output tile shape: {get_stream(j).stream_dtype.shape}")
                         _ = PrinterContext(
                             graph=step_graph,
                             input=j,
