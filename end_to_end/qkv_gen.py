@@ -187,8 +187,6 @@ def qkv_gen(
     q = []
     k = []
     v = []
-    # [1,1,1] [16,HID] => [1,1,N_HEAD] [16,HEAD] => (retile_col) [1,1] [16,N_HEAD*HEAD] => [1,16] [1,N_HEAD*HEAD] => [1,16,N_HEAD] [1,HEAD] => [1,16] [N_HEAD,HEAD]
-    # [1,16] [N_HEAD,HEAD] => [1,16,2] [N_HEAD,HEAD//2] => (retile_col) [1,16] [N_HEAD,HEAD]
 
     # ---------- proj ----------
     # [16,HID] => [16,N_HEAD*HEAD]
@@ -233,8 +231,24 @@ def qkv_gen(
     # However, during inference, seq=1. Therefore, the tiled inner two dimensions will be
     # n_head, head_dim in both cases. Therefore, it gets cancelled out.
 
-    # RMS norm
+    # ---------- RMS norm (q,k) ----------
+    # [16,N_HEAD,HEAD] => [16,N_HEAD,HEAD]
+    # input: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    # output:4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    # Since the granularity for RMS norm aligns with the tile shape, do Map
+    q_norm = []
+    k_norm = []
 
-    # rotary embedding
+    # ---------- rotary embedding (rotate_half) ----------
+    # [16,N_HEAD,HEAD] => [16,N_HEAD,HEAD]
+    # input: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    # output:4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    # [1,16] [N_HEAD,HEAD] => [1,16,2] [N_HEAD,HEAD//2] => (retile_col) [1,16] [N_HEAD,HEAD]
+
+    # ---------- Mul with cos (q*cos), (k*cos) ----------
+
+    # ---------- Mul with sin (rotate_half(q)*sin), (rotate_half(k)*sin) ----------
+
+    # ---------- element-wise add ----------
 
     return q_view, k_view, v_view
