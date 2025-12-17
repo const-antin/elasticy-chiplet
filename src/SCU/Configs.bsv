@@ -437,6 +437,7 @@ typedef union tagged {
 typedef struct {
     UInt#(TLog#(NUM_PORTS))  data_input_idx;
     StopToken rank;
+    UInt#(32) storage_limit;
     UInt#(TLog#(NUM_PORTS))  token_output_idx;
     UInt#(TLog#(NUM_PORTS))  token_input_idx;
     UInt#(TLog#(NUM_PORTS))  data_output_idx;
@@ -448,4 +449,5 @@ typedef struct {
     Maybe#(StorageAddr) stored_loc_paused;
     Maybe#(StorageAddr) loaded_loc_paused;
     UInt#(32) token_counter_paused;
+    UInt#(32) rank_count;
 } BufferizeState deriving (Bits, FShow, Eq);
