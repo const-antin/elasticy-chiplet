@@ -13,10 +13,12 @@ from rewrite.broadcast import infer_broadcast
 from step_py.ops import LinearOffChipLoad as OffChipLoad
 from step_py.ops import StepOps, get_stream
 from sim import SimConfig, simulate, HBMConfig
+from step_py.utility_ops import PrinterContext, ConsumerContext
+
 from end_to_end.model_configs import *
 from end_to_end.dynamic_parallel import run_dynmic_par
 from end_to_end.qkv_gen import qkv_gen
-from step_py.utility_ops import PrinterContext, ConsumerContext
+from end_to_end.conversion import qkv_gen_attention
 
 
 def combined_atten_moe(input_streams: List[Union[StepOps, Tuple[StepOps, int]]]):
@@ -182,10 +184,11 @@ def test_qwen_layer():
             step_graph = MultiDiGraph()
 
             # [QKV Gen]
-            # input:   4 x [1,1,1] (tile: [16,HID])
-            # out: (q) 4 x [1,16]  (tile: [N_HEAD, HEAD])
-            #      (k) 4 x [1,16]  (tile: [N_KV_HEAD, HEAD])
-            #      (v) 4 x [1,16]  (tile: [N_KV_HEAD, HEAD])
+            # [16,HID] => [16,N_HEAD,HEAD]
+            # input:      4 x [1,1,1] (tile: [16,HID])
+            # output: (q) 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
+            #         (k) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
+            #         (v) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
             q, k, v = qkv_gen(
                 step_graph=step_graph,
                 inputs=par_inputs,
@@ -197,6 +200,41 @@ def test_qwen_layer():
                 model_config=model_config,
                 sim_config=sim_config,
             )
+
+            # [QKV Gen => Attention]
+            # input:  (q) 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
+            #         (k) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
+            #         (v) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
+            # output: (q) 1 x [64,1,1] (tile: [N_HEAD, HEAD])
+            #         (k) 1 x [64,1,1] (tile: [N_KV_HEAD, HEAD])
+            #         (v) 1 x [64,1,1] (tile: [N_KV_HEAD, HEAD])
+            merged_q, merged_k, merged_v = qkv_gen_attention(step_graph, q, k, v)
+
+            # [Attention]
+            # in : (q) 1 x [64] (tile: [N_HEAD, HEAD])
+            #      (k) 1 x [64] (tile: [N_KV_HEAD, HEAD])
+            #      (v) 1 x [64] (tile: [N_KV_HEAD, HEAD])
+            #      (idx) 1 x [64] (tile: [1,1])
+            #      (seq_len) 1 x [64] (tile: [1,1])
+            #      (offset) 1 x [64] (tile: [1,1])
+            # out: (o) 4 x [Dyn] (tile: [])
+            #      (idx) 4 x [Dyn] (tile: [1,1])
+            #      (seq_len) 4 x [Dyn] (tile: [1,1])
+            #      (offset) 4 x [Dyn] (tile: [1,1])
+
+            # [Attention => MoE]
+            # sink idx, seq_len, offset for now
+            # in:  4 x [Dyn] (tile: [])
+            # out: [64] (tile: [1,HID])
+
+            # The gating network has to be in here, but to preserve the
+            # expert routing data, we replace it with a SelectGen node for now.
+            # In reality, this would be similar to the QKV generation's (linear - normalize) structure.
+
+            # [MoE]
+            # in: [64] (tile: [1,HID])
+            # control: [64]
+            # timeshare
 
             ############ Handle Output ############
 
@@ -244,61 +282,3 @@ def test_qwen_layer():
                 ),
                 "/home/ginasohn/step_tl/graph.pb",
             )
-            # [QKV Gen => Attention]
-            # in : (q) 4 x [1,16] (tile: [N_HEAD, HEAD])
-            #      (k) 4 x [1,16] (tile: [N_KV_HEAD, HEAD])
-            #      (v) 4 x [1,16] (tile: [N_KV_HEAD, HEAD])
-            # out: (q) 1 x [64] (tile: [N_HEAD, HEAD])
-            #      (k) 1 x [64] (tile: [N_KV_HEAD, HEAD])
-            #      (v) 1 x [64] (tile: [N_KV_HEAD, HEAD])
-
-            # [Attention]
-            # in : (q) 1 x [64] (tile: [N_HEAD, HEAD])
-            #      (k) 1 x [64] (tile: [N_KV_HEAD, HEAD])
-            #      (v) 1 x [64] (tile: [N_KV_HEAD, HEAD])
-            #      (idx) 1 x [64] (tile: [1,1])
-            #      (seq_len) 1 x [64] (tile: [1,1])
-            #      (offset) 1 x [64] (tile: [1,1])
-            # out: (o) 4 x [Dyn] (tile: [])
-            #      (idx) 4 x [Dyn] (tile: [1,1])
-            #      (seq_len) 4 x [Dyn] (tile: [1,1])
-            #      (offset) 4 x [Dyn] (tile: [1,1])
-
-            # [Attention => MoE]
-            # sink idx, seq_len, offset for now
-            # in:  4 x [Dyn] (tile: [])
-            # out: [64] (tile: [1,HID])
-
-            # The gating network has to be in here, but to preserve the
-            # expert routing data, we replace it with a SelectGen node for now.
-            # In reality, this would be similar to the QKV generation's (linear - normalize) structure.
-
-            # [MoE]
-            # in: [64] (tile: [1,HID])
-            # control: [64]
-            # timeshare
-
-            # dynamic_cycles = run_dynmic_par(
-            #     batch=batch,
-            #     cache_row_offset_tiled=cache_row_offset_tiled,
-            #     tile_N=tile_N,
-            #     metadata_fifo_depth=metadata_fifo_depth,
-            #     cache_write_back_fifo_depth=cache_write_back_fifo_depth,
-            #     model_config=model_config,
-            #     k_cache=k_cache.reshape(batch * maxN, model_config.head_dim),
-            #     v_cache=v_cache.reshape(batch * maxN, model_config.head_dim),
-            #     seq_len=seq_len_tiled,
-            #     offset=offset,
-            #     compute_bw=compute_bw,
-            #     mock_bf16=True,
-            #     simulate_rust="timing",  # "full", "timing", "serialize", None
-            #     check_gold=False,
-            #     save_graph=True,
-            # )
-            # if check_intermediate:
-            #     with open(
-            #         f"./dynamic_par/dynamic_interleave_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.txt",
-            #         "a",
-            #         encoding="utf-8",
-            #     ) as file:
-            #         file.write(f"{dynamic_cycles}\n")
