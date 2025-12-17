@@ -17,6 +17,7 @@ from step_py.datatype import (
     Select,
     Float16,
     Float32,
+    Uint64,
 )
 from networkx import MultiDiGraph
 import sympy
@@ -92,10 +93,14 @@ class StepOps(ABC):
 
 class MockStreamOp(StepOps):
     _stream: Stream
+    _aten_op_name: str
+    _output_idx: int
 
-    def __init__(self, stream: Stream):
+    def __init__(self, stream: Stream, aten_op_name: str = "", output_idx: int = 0):
         super().__init__()
         self._stream = stream
+        self._aten_op_name = aten_op_name
+        self._output_idx = output_idx
 
     @property
     def stream(self) -> Stream:
@@ -148,6 +153,7 @@ class RandomOffChipLoad(StepOps):
     base_addr_byte: int
     par_dispatch: int
     _stream: Stream
+    transposed: bool
 
     def __init__(
         self,
@@ -159,6 +165,7 @@ class RandomOffChipLoad(StepOps):
         base_addr_byte: int,
         par_dispatch: int,
         mock_bf16: bool = False,
+        transposed: bool = False,
     ):
         super().__init__()
 
@@ -175,6 +182,7 @@ class RandomOffChipLoad(StepOps):
         self.tile_col = tile_col
         self.base_addr_byte = base_addr_byte
         self.par_dispatch = par_dispatch
+        self.transposed = transposed
 
         if underlying.dtype == torch.float32:
             if mock_bf16:
@@ -184,7 +192,7 @@ class RandomOffChipLoad(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float32(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=get_stream(raddr).shape
@@ -194,7 +202,7 @@ class RandomOffChipLoad(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float16(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=get_stream(raddr).shape
@@ -266,6 +274,7 @@ class RandomOffChipStore(StepOps):
     buffer_depth: int
     par_dispatch: int
     _stream: Stream
+    has_done_stream: bool
 
     def __init__(
         self,
@@ -280,6 +289,7 @@ class RandomOffChipStore(StepOps):
         ack_based_on_waddr: bool = True,
         buffer_depth: int = 1,
         mock_bf16: bool = False,
+        has_done_stream: bool = False,
     ):
         super().__init__()
 
@@ -300,6 +310,7 @@ class RandomOffChipStore(StepOps):
         self.buffer_depth = buffer_depth
         self.ack_based_on_waddr = ack_based_on_waddr
         self.store_file_name = f"{str(self)}.npy"
+        self.has_done_stream = has_done_stream
 
         if underlying.dtype == torch.float32:
             if mock_bf16:
@@ -392,7 +403,112 @@ class RandomOffChipStore(StepOps):
         )
 
 
-class OffChipLoad(StepOps):
+class DynLinearOffChipLoad(StepOps):
+    input_tensor_name: str
+    tensor_shape_tiled: Tuple[Union[int, DynDim], ...]
+    tile_row: int
+    tile_col: int
+    n_byte: int
+    par_dispatch: int
+    _stream: Stream
+
+    def __init__(
+        self,
+        input_tensor_name: str,
+        tensor_shape_tiled: Tuple[Union[int, DynDim], ...],
+        dtype: torch.dtype,
+        tile_row: int,
+        tile_col: int,
+        par_dispatch: int,
+        mock_bf16: bool = False,
+    ):
+        super().__init__()
+
+        self.input_tensor_name = input_tensor_name
+        self.tensor_shape_tiled = tensor_shape_tiled
+
+        self.tile_row = tile_row
+        self.tile_col = tile_col
+        self.par_dispatch = par_dispatch
+
+        if dtype == torch.float32:
+            if mock_bf16:
+                self.n_byte = 2  # we will use this to mimic bfloat16
+            else:
+                self.n_byte = 4
+
+            stream_dtype = Tile(
+                tile_dtype=Float32(),
+                shape=(tile_row, tile_col),
+            )
+            self._stream = Stream(
+                stream_dtype=stream_dtype, shape=(1,) + self.tensor_shape_tiled
+            )
+        elif dtype == torch.float16:
+            self.n_byte = 2
+
+            stream_dtype = Tile(
+                tile_dtype=Float16(),
+                shape=(tile_row, tile_col),
+            )
+            self._stream = Stream(
+                stream_dtype=stream_dtype, shape=(1,) + self.tensor_shape_tiled
+            )
+        else:
+            raise ValueError(f"Unsupported dtype: {dtype}")
+
+    @property
+    def stream(self) -> Stream:
+        """The stream of the operation."""
+        return self._stream
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        return [self._stream]
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that doesn't have an input stream"
+        )
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that doesn't have an input stream"
+        )
+
+    def stream_idx(self, idx: int) -> Stream:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that only have a single output stream"
+        )
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id}"
+
+    def replace_input(
+        self,
+        org_input: Union[StepOps, Tuple[StepOps, int]],
+        new_input: Union[StepOps, Tuple[StepOps, int]],
+    ):
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that doesn't have an input stream"
+        )
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        total_elements = self._stream.total_elements() * sympy.Integer(
+            self.tile_row * self.tile_col * self.n_byte
+        )
+        return total_elements
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        return sympy.Integer(self.tile_row * self.tile_col * self.n_byte)
+
+
+class LinearOffChipLoad(StepOps):
     underlying: torch.Tensor
     tensor_shape_tiled: Tuple[int, ...]
     stride: Tuple[int, ...]
@@ -402,6 +518,7 @@ class OffChipLoad(StepOps):
     n_byte: int
     par_dispatch: int
     _stream: Stream
+    save_npy: bool
     transposed: bool
 
     def __init__(
@@ -413,6 +530,7 @@ class OffChipLoad(StepOps):
         tile_col: int,
         par_dispatch: int,
         mock_bf16: bool = False,
+        save_npy: bool = False,
         transposed: bool = False,
     ):
         super().__init__()
@@ -430,6 +548,7 @@ class OffChipLoad(StepOps):
         self.tile_row = tile_row
         self.tile_col = tile_col
         self.par_dispatch = par_dispatch
+        self.save_npy = save_npy
         self.transposed = transposed
 
         if underlying.dtype == torch.float32:
@@ -440,7 +559,7 @@ class OffChipLoad(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float32(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=(1,) + self.out_shape_tiled
@@ -450,7 +569,17 @@ class OffChipLoad(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float16(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
+            )
+            self._stream = Stream(
+                stream_dtype=stream_dtype, shape=(1,) + self.out_shape_tiled
+            )
+        elif underlying.dtype == torch.uint64:
+            self.n_byte = 8
+
+            stream_dtype = Tile(
+                tile_dtype=Uint64(),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=(1,) + self.out_shape_tiled
@@ -509,7 +638,7 @@ class OffChipLoad(StepOps):
         return sympy.Integer(self.tile_row * self.tile_col * self.n_byte)
 
 
-class DynOffChipLoad(StepOps):
+class LinearOffChipLoadRef(StepOps):
     ref: Union[StepOps, Tuple[StepOps, int]]
     underlying: torch.Tensor
     tensor_shape_tiled: Tuple[int, ...]
@@ -520,6 +649,10 @@ class DynOffChipLoad(StepOps):
     n_byte: int
     par_dispatch: int
     _stream: Stream
+    transposed: bool
+    trigger_rank: (
+        int  # number of the inner dimensions that are used to trigger the load
+    )
 
     def __init__(
         self,
@@ -532,11 +665,14 @@ class DynOffChipLoad(StepOps):
         tile_col: int,
         par_dispatch: int,
         mock_bf16: bool = False,
+        transposed: bool = False,
+        trigger_rank: int = 0,
     ):
         super().__init__()
 
         self.ref = ref
         self.underlying = underlying
+        self.trigger_rank = trigger_rank
         self.tensor_shape_tiled = tuple(
             list(underlying.shape[:-2])
             + [
@@ -549,11 +685,17 @@ class DynOffChipLoad(StepOps):
         self.tile_row = tile_row
         self.tile_col = tile_col
         self.par_dispatch = par_dispatch
+        self.transposed = transposed
 
         ref_node = ref if isinstance(ref, StepOps) else ref[0]
         graph.add_edge(ref_node, self)
 
         ref_stream: Stream = get_stream(ref)
+        ref_stream_shape = (
+            ref_stream.shape[: -self.trigger_rank]
+            if self.trigger_rank > 0
+            else ref_stream.shape
+        )
         if underlying.dtype == torch.float32:
             if mock_bf16:
                 self.n_byte = 2  # we will use this to mimic bfloat16
@@ -562,20 +704,20 @@ class DynOffChipLoad(StepOps):
 
             stream_dtype = Tile(
                 tile_dtype=Float32(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
-                stream_dtype=stream_dtype, shape=ref_stream.shape + self.out_shape_tiled
+                stream_dtype=stream_dtype, shape=ref_stream_shape + self.out_shape_tiled
             )
         elif underlying.dtype == torch.float16:
             self.n_byte = 2
 
             stream_dtype = Tile(
                 tile_dtype=Float16(),
-                shape=(tile_row, tile_col),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
             )
             self._stream = Stream(
-                stream_dtype=stream_dtype, shape=ref_stream.shape + self.out_shape_tiled
+                stream_dtype=stream_dtype, shape=ref_stream_shape + self.out_shape_tiled
             )
         else:
             raise ValueError(f"Unsupported dtype: {underlying.dtype}")
@@ -604,7 +746,7 @@ class DynOffChipLoad(StepOps):
 
     def __str__(self):
         cls = self.__class__.__name__
-        return f"{cls}_{self.instance_id}"
+        return f"{cls}_{self.instance_id} (rank={self.trigger_rank})"
 
     def replace_input(
         self,
@@ -620,7 +762,7 @@ class DynOffChipLoad(StepOps):
         total_elements = self._stream.total_elements() * sympy.Integer(
             self.tile_row * self.tile_col * self.n_byte
         )
-        # print(f"DynOffChipLoad: total_elements: {total_elements}")
+        # print(f"LinearOffChipLoadRef: total_elements: {total_elements}")
         return total_elements
 
     def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
@@ -656,6 +798,94 @@ class ExpandRef(StepOps):
             stream_dtype=get_stream(input).stream_dtype, shape=get_stream(ref).shape
         )
         self.expand_rank = expand_rank
+
+        input_node = input if isinstance(input, StepOps) else input[0]
+        ref_node = ref if isinstance(ref, StepOps) else ref[0]
+        graph.add_edge(input_node, self)
+        graph.add_edge(ref_node, self)
+
+    @property
+    def stream(self) -> Stream:
+        """The stream of the operation."""
+        return self._stream
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        return [self._stream]
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that has multiple inputs"
+        )
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        return [self._input, self.ref]
+
+    def stream_idx(self, idx: int) -> Stream:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that only have a single output stream"
+        )
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id}"
+
+    def replace_input(
+        self,
+        org_input: Union["StepOps", Tuple["StepOps", int]],
+        new_input: Union["StepOps", Tuple["StepOps", int]],
+    ):
+        if self._input == org_input:
+            if get_stream(self._input) != get_stream(new_input):
+                raise ValueError("The shape of the input stream shouldn't change")
+            self._input = new_input
+        elif self.ref == org_input:
+            if get_stream(self.ref) != get_stream(new_input):
+                raise ValueError("The shape of the ref stream shouldn't change")
+            self.ref = new_input
+        else:
+            raise ValueError("Wrong org_input")
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        return sympy.Integer(0)
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        # Get the size of the stream's data type
+        stream_size: sympy.Expr = self._stream.stream_dtype.size_in_bytes()
+
+        if count_fifos:
+            return sympy.Mul(stream_size, sympy.Integer(2))
+        else:
+            return stream_size
+
+
+class RepeatRef(StepOps):
+    _input: Union[StepOps, Tuple[StepOps, int]]
+    ref: Union[StepOps, Tuple[StepOps, int]]
+    _stream: Stream
+
+    def __init__(
+        self,
+        graph: MultiDiGraph,
+        input: Union[StepOps, Tuple[StepOps, int]],
+        ref: Union[StepOps, Tuple[StepOps, int]],
+    ):
+        super().__init__()
+
+        in_stream_shape = get_stream(input).shape
+        ref_stream_shape = get_stream(ref).shape
+
+        assert in_stream_shape == ref_stream_shape[:-1]
+
+        self._input = input
+        self.ref = ref
+        self._stream = Stream(
+            stream_dtype=get_stream(input).stream_dtype, shape=get_stream(ref).shape
+        )
 
         input_node = input if isinstance(input, StepOps) else input[0]
         ref_node = ref if isinstance(ref, StepOps) else ref[0]
@@ -1002,7 +1232,8 @@ class BinaryMap(StepOps):
         input_node1 = in1 if isinstance(in1, StepOps) else in1[0]
         input_node2 = in2 if isinstance(in2, StepOps) else in2[0]
 
-        graph.add_edges_from([(input_node1, self), (input_node2, self)])
+        graph.add_edge(input_node1, self)
+        graph.add_edge(input_node2, self)
 
     @property
     def stream(self) -> Stream:
@@ -1136,7 +1367,8 @@ class BinaryMapAccum(StepOps):
         input_node1 = in1 if isinstance(in1, StepOps) else in1[0]
         input_node2 = in2 if isinstance(in2, StepOps) else in2[0]
 
-        graph.add_edges_from([(input_node1, self), (input_node2, self)])
+        graph.add_edge(input_node1, self)
+        graph.add_edge(input_node2, self)
 
     @property
     def stream(self) -> Stream:
@@ -1343,7 +1575,107 @@ class OffChipStore(StepOps):
         new_input: Union["StepOps", Tuple["StepOps", int]],
     ):
         if get_stream(self.input) != get_stream(new_input):
-            raise ValueError("The shape of the input stream shouldn't change")
+            print(f"get_stream(self.input): {get_stream(self.input)}")
+            print(f"get_stream(new_input): {get_stream(new_input)}")
+            raise ValueError(
+                f"The shape of the input stream shouldn't change ({get_stream(self.input)} != {get_stream(new_input)})"
+            )
+        self._input = new_input
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        # Get the input stream
+        input_stream = get_stream(self._input)
+
+        # Calculate the total number of elements in the input stream
+        total_elements = input_stream.total_elements()
+
+        assert not isinstance(
+            input_stream.stream_dtype, Buffer
+        ), "Input stream must be a Tile type."
+        # Multiply by the size of the data type
+        return sympy.Mul(total_elements, input_stream.stream_dtype.size_in_bytes())
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        # Get the input stream
+        input_stream = get_stream(self._input)
+
+        # Return the size of the data type of the input stream
+        return input_stream.stream_dtype.size_in_bytes()
+
+
+class DynOffChipStore(StepOps):
+    _input: Union[StepOps, Tuple[StepOps, int]]
+    shape_path: str  # Should contain the untiled shape of the tensor
+    tile_row: int
+    tile_col: int
+    store_file_name: str  # This should not include the file extension!!
+    par_dispatch: int
+
+    def __init__(
+        self,
+        graph: MultiDiGraph,
+        input: Union[StepOps, Tuple[StepOps, int]],
+        shape_file_name: str,
+        par_dispatch: int,
+        store_file_name: str = "output",
+    ):
+        super().__init__()
+
+        self._input = input
+        in_stream: Stream = get_stream(input)
+        self.shape_path = f"{shape_file_name}.json"
+        assert isinstance(in_stream.stream_dtype, Tile), "Tensor shape must be a tuple."
+        self.tile_row = in_stream.stream_dtype.shape[0]
+        self.tile_col = in_stream.stream_dtype.shape[1]
+        self.store_file_name = store_file_name
+        self.par_dispatch = par_dispatch
+
+        input_node = input if isinstance(input, StepOps) else input[0]
+        graph.add_edge(input_node, self)
+
+    @property
+    def stream(self) -> Stream:
+        raise NotImplementedError("OffChipStore does not have a stream property.")
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        raise NotImplementedError("OffChipStore does not have a stream property.")
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        return self._input
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        return [self._input]
+
+    def stream_idx(self, idx: int) -> Stream:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes without an output stream"
+        )
+
+    def get_untiled_shape(self) -> Tuple[Union[int, DynDim], ...]:
+        raise NotImplementedError(
+            "DynOffChipStore does not have a get_untiled_shape method as it will be decided in runtime."
+        )
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id}"
+
+    def replace_input(
+        self,
+        org_input: Union["StepOps", Tuple["StepOps", int]],
+        new_input: Union["StepOps", Tuple["StepOps", int]],
+    ):
+        if get_stream(self.input) != get_stream(new_input):
+            print(f"get_stream(self.input): {get_stream(self.input)}")
+            print(f"get_stream(new_input): {get_stream(new_input)}")
+            raise ValueError(
+                f"The shape of the input stream shouldn't change ({get_stream(self.input)} != {get_stream(new_input)})"
+            )
         self._input = new_input
 
     def off_chip_traffic(self) -> sympy.Expr:
@@ -1852,6 +2184,111 @@ class Parallelize(StepOps):
 
         # Return the size times (num_consumers + 1) for FIFO requirements
         return sympy.Mul(in_tile_size, sympy.Integer(self.num_consumers + 1))
+
+
+class StaticReassemble(StepOps):
+    """
+    Inverse of Parallelize.
+    [Da//par, ..., D0] x par -> [Da,...,D0] x 1
+    Merges multiple parallel streams back into a single stream.
+    """
+
+    _inputs: List[Union[StepOps, Tuple[StepOps, int]]]
+    merge_rank: int
+    switch_cycles: List[int]
+    write_back_mu: bool
+    _stream: Stream
+
+    def __init__(
+        self,
+        graph: MultiDiGraph,
+        inputs: List[Union[StepOps, Tuple[StepOps, int]]],
+        merge_rank: int,
+        switch_cycles: List[int] = None,
+        write_back_mu: bool = False,
+    ):
+        super().__init__()
+
+        self._inputs = inputs
+        self.merge_rank = merge_rank
+        self.switch_cycles = (
+            switch_cycles if switch_cycles is not None else [1] * len(inputs)
+        )
+        self.write_back_mu = write_back_mu
+
+        in_streams: List[Stream] = [get_stream(input) for input in inputs]
+
+        self._stream = Stream(
+            stream_dtype=in_streams[0].stream_dtype,
+            shape=(in_streams[0].shape[0] * len(in_streams),) + in_streams[0].shape[1:],
+        )
+
+        for input_node in inputs:
+            node = input_node if isinstance(input_node, StepOps) else input_node[0]
+            graph.add_edge(node, self)
+
+    @property
+    def stream(self) -> Stream:
+        return self._stream
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        return [self._stream]
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that has multiple input streams"
+        )
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        return self._inputs
+
+    def stream_idx(self, idx: int) -> Stream:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that only have a single output stream"
+        )
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id} ({self.merge_rank} D)"
+
+    def replace_input(
+        self,
+        org_input: Union["StepOps", Tuple["StepOps", int]],
+        new_input: Union["StepOps", Tuple["StepOps", int]],
+    ):
+        for i, input_node in enumerate(self._inputs):
+            if input_node == org_input:
+                if get_stream(input_node) != get_stream(new_input):
+                    raise ValueError("The shape of the input stream shouldn't change")
+                self._inputs[i] = new_input
+                return
+        raise ValueError("Wrong org_input")
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        return sympy.Integer(0)
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        if not count_fifos:
+            return sympy.Integer(0)
+
+        # Get the first input stream (all inputs should have the same datatype)
+        in_stream = get_stream(self._inputs[0])
+
+        # Check that the input stream's datatype is a Tile or Select
+        assert isinstance(
+            in_stream.stream_dtype, (Tile, Select)
+        ), "Input stream must be a Tile or Select type."
+
+        # Calculate the size of the input stream's datatype
+        in_tile_size = in_stream.stream_dtype.size_in_bytes()
+
+        # Return the size times (len(self._inputs) + 1) for FIFO requirements
+        return sympy.Mul(in_tile_size, sympy.Integer(len(self._inputs) + 1))
 
 
 class FlatPartition(StepOps):
@@ -2367,7 +2804,7 @@ class Accum(StepOps):
         self,
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
-        output_stream_dtype: Union[Tile, Buffer, Select],
+        output_stream_dtype: Union[DynTile, Tile, Buffer, Select],
         fn: AccumFn,
         init_fn: InitFn,
         accum_rank: int,
@@ -2526,6 +2963,168 @@ class Flatten(StepOps):
     def __str__(self):
         cls = self.__class__.__name__
         return f"{cls}_{self.instance_id} ({self.min_rank} D, {self.max_rank} D)"
+
+    def replace_input(
+        self,
+        org_input: Union["StepOps", Tuple["StepOps", int]],
+        new_input: Union["StepOps", Tuple["StepOps", int]],
+    ):
+        if get_stream(self.input) != get_stream(new_input):
+            raise ValueError("The shape of the input stream shouldn't change")
+        self._input = new_input
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        return sympy.Integer(0)
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        if not count_fifos:
+            return sympy.Integer(0)
+
+        # Get the size of the stream's data type
+        stream_size = self._stream.stream_dtype.size_in_bytes()
+        return sympy.Mul(stream_size, sympy.Integer(2))
+
+
+class ReshapePadStream(StepOps):
+    _input: Union[StepOps, Tuple[StepOps, int]]
+    chunk_size: int
+    reshape_rank: int
+    num_consumers: int
+    pad_fn: Optional[InitFn]
+    write_back_mu: bool
+    input_stream_rank: int
+    _stream: List[Stream]  # data stream, pad stream
+    have_pad_stream: bool
+
+    def __init__(
+        self,
+        graph: MultiDiGraph,
+        input: Union[StepOps, Tuple[StepOps, int]],
+        chunk_size: int,
+        reshape_rank: int,
+        write_back_mu: bool,
+        pad_fn: Optional[InitFn] = None,
+        have_pad_stream: bool = True,
+    ):
+        super().__init__()
+        self._input = input
+        self.chunk_size = chunk_size
+        self.reshape_rank = reshape_rank
+        self.num_consumers = 2
+        self.pad_fn = pad_fn
+        self.write_back_mu = write_back_mu
+        self.have_pad_stream = have_pad_stream
+
+        in_stream: Stream = get_stream(input)
+        self.input_stream_rank = in_stream.rank
+
+        rank_pos = in_stream.rank - reshape_rank
+        # assert (
+        #     isinstance(in_stream.shape[rank_pos], int)
+        #     and in_stream.shape[rank_pos] % chunk_size == 0
+        # ) or (
+        #     reshape_rank == 0 and (pad_fn is not None or chunk_size == 1)
+        # ), "The chunk size must be a divisor of the shape at the reshape rank if the rank being split is not the innermost"
+
+        assert (
+            reshape_rank >= 0 and reshape_rank <= in_stream.rank
+        ), f"Reshape rank must be between 0 and {in_stream.rank}."
+
+        if isinstance(in_stream.shape[rank_pos], DynDim):
+            self._stream = [
+                Stream(
+                    stream_dtype=in_stream.stream_dtype,
+                    shape=in_stream.shape[:rank_pos]
+                    + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
+                    + (chunk_size,)
+                    + in_stream.shape[(rank_pos + 1) :],
+                ),
+                Stream(
+                    stream_dtype=Tile(tile_dtype=Bool(), shape=(1, 1)),
+                    shape=in_stream.shape[:rank_pos]
+                    + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
+                    + (chunk_size,)
+                    + in_stream.shape[(rank_pos + 1) :],
+                ),
+            ]
+        elif isinstance(in_stream.shape[rank_pos], int):
+            self._stream = [
+                Stream(
+                    stream_dtype=in_stream.stream_dtype,
+                    shape=in_stream.shape[:rank_pos]
+                    + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
+                    + (chunk_size,)
+                    + in_stream.shape[(rank_pos + 1) :],
+                ),
+                Stream(
+                    stream_dtype=Tile(tile_dtype=Bool(), shape=(1, 1)),
+                    shape=in_stream.shape[:rank_pos]
+                    + ((in_stream.shape[rank_pos] + chunk_size - 1) // chunk_size,)
+                    + (chunk_size,)
+                    + in_stream.shape[(rank_pos + 1) :],
+                ),
+            ]
+        else:
+            raise ValueError(
+                f"Unsupported shape type at rank {rank_pos}: {in_stream.shape[rank_pos]} (type: {type(in_stream.shape[rank_pos])})"
+            )
+
+        input_node = input if isinstance(input, StepOps) else input[0]
+        graph.add_edge(input_node, self)
+
+    @property
+    def stream(self) -> Stream:
+        if self.have_pad_stream:
+            raise NotImplementedError(
+                "This property shouldn't be used for nodes with multiple output streams"
+            )
+        else:
+            return self._stream[0]
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        if self.have_pad_stream:
+            return self._stream
+        else:
+            return [self._stream[0]]
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        return self._input
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        return [self._input]
+
+    def stream_idx(self, idx: int) -> Stream:
+        """
+        idx:
+        0: data stream
+        1: pad stream
+        """
+        assert idx in [0, 1], "Invalid stream index"
+        assert idx == 0 or self.have_pad_stream, "Pad stream is not available"
+        return self._stream[idx]
+
+    def data_stream(self) -> Stream:
+        return self._stream[0]
+
+    def data_tuple(self) -> Tuple[StepOps, int]:
+        return (self, 0)
+
+    def pad_tuple(self) -> Tuple[StepOps, int]:
+        assert self.have_pad_stream, "Pad stream is not available"
+        return (self, 1)
+
+    def pad_stream(self) -> Stream:
+        assert self.have_pad_stream, "Pad stream is not available"
+        return self._stream[1]
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id} ({self.reshape_rank} D) (chunk: {self.chunk_size})"
 
     def replace_input(
         self,

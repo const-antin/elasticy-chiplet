@@ -5,6 +5,7 @@ protoc --python_out=../../src/proto/ graph.proto ops.proto datatype.proto func.p
 cd ../../
 
 cd step-perf
+rustup override set 1.83.0
 cargo build
 maturin develop
 cd ../

@@ -47,7 +47,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # ------------ Stage 1: Load input tensor ------------
     # - tensor shape: [B, D]
     # - stream shape: [1, B, 1] (tile: [1, D])
-    in_load = OffChipLoad(
+    in_load = LinearOffChipLoad(
         underlying=input_tensor,
         stride=(
             D // D,
@@ -86,7 +86,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # ------------ Stage 3: Load the weights for expert weighted sum ------------
     # - tensor shape: [B, n_activated_experts]
     # - stream shape: [1, B, n_activated_experts] (tile: [1, 1])
-    weights_load = OffChipLoad(
+    weights_load = LinearOffChipLoad(
         underlying=expert_weights,
         stride=(model_config.n_activated_experts, 1),
         out_shape_tiled=(batch, model_config.n_activated_experts),
@@ -174,7 +174,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # - per tensor stream shape:                          [F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
     up_loads = [
-        DynOffChipLoad(
+        LinearOffChipLoadRef(
             graph=step_graph,
             ref=expert_feature_streams[i],
             underlying=w_up_list[i],
@@ -224,7 +224,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # - per tensor stream shape:                          [F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
     gate_loads = [
-        DynOffChipLoad(
+        LinearOffChipLoadRef(
             graph=step_graph,
             ref=expert_feature_streams[i],
             underlying=w_gate_list[i],
@@ -299,7 +299,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # - per tensor stream shape:                          [F // tile_F, 1] (tile: [tile_F, D])
     # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [tile_F, D])
     down_loads = [
-        DynOffChipLoad(
+        LinearOffChipLoadRef(
             graph=step_graph,
             ref=expert_feature_streams[i],
             underlying=w_down_list[i],

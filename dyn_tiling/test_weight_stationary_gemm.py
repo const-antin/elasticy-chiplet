@@ -2,8 +2,7 @@ from networkx import MultiDiGraph
 import torch
 import csv
 
-from step_py.datatype import DynTile
-from step_py.kernels.linear import LinearTileConfig
+from step_py.datatype import Tile
 from step_py.utility_ops import *
 from step_py.ops import *
 import numpy as np
@@ -168,7 +167,7 @@ def ws_tile_mn_mk_gemm_reshape(
     # - per tensor stream shape:                          [F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
     up_loads = [
-        DynOffChipLoad(
+        LinearOffChipLoadRef(
             graph=step_graph,
             ref=expert_feature_streams[i],
             underlying=w_up_list[i],
@@ -216,7 +215,7 @@ def ws_tile_mn_mk_gemm_reshape(
     # - per tensor stream shape:                          [F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
     gate_loads = [
-        DynOffChipLoad(
+        LinearOffChipLoadRef(
             graph=step_graph,
             ref=expert_feature_streams[i],
             underlying=w_gate_list[i],
@@ -289,7 +288,7 @@ def ws_tile_mn_mk_gemm_reshape(
     # - per tensor stream shape:                          [F // tile_F, 1] (tile: [tile_F, D])
     # - output stream shape: [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [tile_F, D])
     down_loads = [
-        DynOffChipLoad(
+        LinearOffChipLoadRef(
             graph=step_graph,
             ref=expert_feature_streams[i],
             underlying=w_down_list[i],

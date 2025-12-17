@@ -59,7 +59,7 @@ def build_dynmic_par(
 
     # ------------ Stage 1: Load the query, key, value, metadata ------------
     # output shape: [1, B, 1] (tile: [query_per_kvhead, D])
-    load_q = OffChipLoad(
+    load_q = LinearOffChipLoad(
         underlying=query,
         stride=(1, 1),
         out_shape_tiled=(B, 1),
@@ -70,7 +70,7 @@ def build_dynmic_par(
     )
 
     # output shape: [1, B, 1] (tile: [1,D])
-    load_k = OffChipLoad(
+    load_k = LinearOffChipLoad(
         underlying=query,
         stride=(1, 1),
         out_shape_tiled=(B, 1),
@@ -81,7 +81,7 @@ def build_dynmic_par(
     )
 
     # output shape: [1, B, 1] (tile: [1,D])
-    load_v = OffChipLoad(
+    load_v = LinearOffChipLoad(
         underlying=query,
         stride=(1, 1),
         out_shape_tiled=(B, 1),

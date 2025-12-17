@@ -21,6 +21,9 @@ class DynMatmul(MapAccumFn):
     # [Genghan] We need output dtype?
     weight_transposed: bool
 
+    def __str__(self) -> str:
+        return f"DynMatmul(transposed={self.weight_transposed})"
+
     def __init__(self, weight_transposed: bool = False):
         super().__init__()
         self.weight_transposed = weight_transposed
@@ -74,6 +77,9 @@ class Matmul(MapAccumFn):
 
     # [Genghan] We need output dtype?
     weight_transposed: bool
+
+    def __str__(self) -> str:
+        return f"Matmul(transposed={self.weight_transposed})"
 
     def __init__(self, weight_transposed: bool = False):
         super().__init__()

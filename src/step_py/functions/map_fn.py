@@ -169,6 +169,49 @@ class Mul(MapFn):
             return DynTile(tile_dtype=tile_a.tile_dtype, shape=output_shape)
 
 
+class MulImmediate(MapFn):
+    """
+    A function that performs element-wise multiplication.
+    """
+
+    constant: Union[int, float]
+
+    def __init__(self, constant: Union[int, float]):
+        super().__init__()
+        self.constant = constant
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 1:
+            raise ValueError("Mul requires exactly two input types.")
+
+        tile_a = input_tp[0]
+
+        if not (isinstance(tile_a, (Tile, DynTile))):
+            raise TypeError(f"The input to {str(self)} must be of type Tile.")
+
+        return Tile(tile_dtype=tile_a.tile_dtype, shape=tile_a.shape)
+
+
+class IsEqual(MapFn):
+    """
+    A function that performs element-wise equality comparison.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> MultiHot:
+        if len(input_tp) != 2:
+            raise ValueError("Is_equal requires exactly two input types.")
+
+        tile_a, tile_b = input_tp[0], input_tp[1]
+
+        if not (isinstance(tile_a, Tile) and isinstance(tile_b, Tile)):
+            raise TypeError("Both inputs to Is_equal must be of type Tile.")
+
+        return MultiHot(2)  # This is basically a bool (0|1)
+
+
 class Add(MapFn):
     """
     A function that performs element-wise addition.
@@ -206,6 +249,52 @@ class Add(MapFn):
         output_shape = (max(tile_a_0, tile_b_0), max(tile_a_1, tile_b_1))
 
         return Tile(tile_dtype=tile_a.tile_dtype, shape=output_shape)
+
+
+class AddImmediate(MapFn):
+    """
+    A function that performs element-wise addition.
+    """
+
+    constant: Union[int, float]
+
+    def __init__(self, constant: Union[int, float]):
+        super().__init__()
+        self.constant = constant
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 1:
+            raise ValueError("Add requires exactly one input type.")
+
+        tile_a = input_tp[0]
+
+        if not (isinstance(tile_a, (Tile, DynTile))):
+            raise TypeError(f"The input to {str(self)} must be of type Tile.")
+
+        return Tile(tile_dtype=tile_a.tile_dtype, shape=tile_a.shape)
+
+
+class SubImmediate(MapFn):
+    """
+    A function that performs element-wise subtraction.
+    """
+
+    constant: Union[int, float]
+
+    def __init__(self, constant: Union[int, float]):
+        super().__init__()
+        self.constant = constant
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 1:
+            raise ValueError("SubImmediate requires exactly one input type.")
+
+        tile_a = input_tp[0]
+
+        if not (isinstance(tile_a, (Tile, DynTile))):
+            raise TypeError(f"The input to {str(self)} must be of type Tile.")
+
+        return Tile(tile_dtype=tile_a.tile_dtype, shape=tile_a.shape)
 
 
 class Div(MapFn):
@@ -315,6 +404,29 @@ class Exp(MapFn):
             raise TypeError("Input to Exp must be of type Tile.")
 
 
+class MaskRow(MapFn):
+    """
+    A function that applies a mask to the input tile.
+
+    func signature: int -> Tile
+    """
+
+    tile: Tile
+
+    def __init__(self, tile: Tile):
+        super().__init__()
+        self.tile = tile
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 1:
+            raise ValueError("MaskRow requires exactly one input type.")
+
+        if isinstance(self.tile, Tile):
+            return Tile(tile_dtype=self.tile.tile_dtype, shape=(self.tile.shape[0], 1))
+        else:
+            raise TypeError("Input to MaskRow must be of type Tile | DynTile.")
+
+
 class SetOffset(MapFn):
     """
     A function that sets the offset of a specific tile.
@@ -394,5 +506,43 @@ class CacheWriteAddrGen(MapFn):
             and seq_len.shape == (1, 1)
             and seq_len.tile_dtype == Uint64()
         )
+
+        return Tile(tile_dtype=Uint64(), shape=(1, 1))
+
+
+class SelectToScalar(MapFn):
+    """
+    A function that converts a MultiHot datatype to a scalar Uint64 value.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> Tile:
+        if len(input_tp) != 1:
+            raise ValueError("SelectToScalar requires exactly one input type.")
+
+        multihot = input_tp[0]
+
+        if not isinstance(multihot, MultiHot):
+            raise TypeError("Input to SelectToScalar must be of type MultiHot.")
+
+        return Tile(tile_dtype=Uint64(), shape=(1, 1))
+
+
+class ToConstInt(MapFn):
+    """
+    A function that converts a MultiHot datatype to a constant scalar Uint64 value.
+    """
+
+    constant: int
+
+    def __init__(self, constant: int):
+        super().__init__()
+        self.constant = constant
+
+    def apply(self, input_tp: Tuple) -> Tile:
+        if len(input_tp) != 1:
+            raise ValueError("ToConstInt requires exactly one input type.")
 
         return Tile(tile_dtype=Uint64(), shape=(1, 1))

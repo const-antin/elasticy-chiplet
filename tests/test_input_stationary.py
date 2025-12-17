@@ -25,10 +25,7 @@ def test_expert_selection_generation():
 
     step_graph: MultiDiGraph = MultiDiGraph()
 
-    select_gan = SelectGen(
-        is_multihot=True,
-        tensor=expert_selection_multi_hot,n=E
-    )
+    select_gan = SelectGen(is_multihot=True, tensor=expert_selection_multi_hot, n=E)
 
     printer_context = PrinterContext(step_graph, select_gan)
 
@@ -92,10 +89,7 @@ def test_prefill_expert_mnk_mnk():
 
     # ===================== Expert Selection Stream =====================
     print(f"Expert selection: \n{routing_expert_selection}")
-    control = SelectGen(
-        is_multihot=True,
-        tensor=routing_expert_selection,n=EXPERT
-    )
+    control = SelectGen(is_multihot=True, tensor=routing_expert_selection, n=EXPERT)
     # [1, B, N]
     print(f"Control stream shape: {control.stream.shape}")
 
@@ -159,7 +153,7 @@ def test_prefill_expert_mnk_mnk():
     expert_loaders_gate = []
     for i in range(EXPERT):
         expert_loaders_gate.append(
-            DynOffChipLoad(
+            LinearOffChipLoadRef(
                 graph=step_graph,
                 ref=(w_gate_partition, i),  # [Di]
                 underlying=w_gate_list[
@@ -215,7 +209,7 @@ def test_prefill_expert_mnk_mnk():
     expert_loaders_up = []
     for i in range(EXPERT):
         expert_loaders_up.append(
-            DynOffChipLoad(
+            LinearOffChipLoadRef(
                 graph=step_graph,
                 ref=(w_up_partition, i),  # [Di]
                 underlying=w_up_list[
@@ -332,7 +326,7 @@ def test_prefill_expert_mnk_mnk():
     expert_loaders_down = []
     for i in range(EXPERT):
         expert_loaders_down.append(
-            DynOffChipLoad(
+            LinearOffChipLoadRef(
                 graph=step_graph,
                 ref=(w_down_partition, i),  # [Di]
                 underlying=w_down_list[

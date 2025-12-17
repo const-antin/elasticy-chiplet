@@ -192,7 +192,7 @@ def test_0d_partition_onehot_dyn_load():
     expert_loaders = []
     for i in range(EXPERT):
         expert_loaders.append(
-            DynOffChipLoad(
+            LinearOffChipLoadRef(
                 graph=step_graph,
                 ref=(w_gate_partition, i),  # [Di]
                 underlying=expert_weights[
@@ -276,7 +276,7 @@ def test_0d_partition_onehot_dyn_load_reassemble():
     expert_loaders = []
     for i in range(EXPERT):
         expert_loaders.append(
-            DynOffChipLoad(
+            LinearOffChipLoadRef(
                 graph=step_graph,
                 ref=(w_gate_partition, i),  # [Di]
                 underlying=expert_weights[
