@@ -3,6 +3,13 @@ from dataclasses import dataclass
 
 @dataclass
 class SmallerQwen30B:  # 16x scaled down version for each dimension
+    # Attention configs
+    hidden_dim = 2048 // 16
+    head_dim = 64 // 4
+    num_heads = 32 // 4
+    num_kv_heads = 4 // 2
+    query_per_kvhead = 8 // 2  # Should be (num_heads / num_kv_heads)
+
     n_routed_experts = 128
     n_activated_experts = 8
     dim = 128  # 2048 // 16

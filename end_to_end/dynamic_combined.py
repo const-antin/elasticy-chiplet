@@ -7,10 +7,14 @@ import math
 import torch
 import numpy as np
 
+from utils.draw_graph import save_graph_format
+from rewrite.broadcast import infer_broadcast
 from step_py.ops import *
+from sim import SimConfig, simulate, HBMConfig
 from end_to_end.model_configs import *
 from end_to_end.dynamic_parallel import run_dynmic_par
 from end_to_end.qkv_gen import qkv_gen
+from step_py.utility_ops import PrinterContext, ConsumerContext
 
 
 def combined_atten_moe(input_streams: List[Union[StepOps, Tuple[StepOps, int]]]):
@@ -51,7 +55,8 @@ def combined_atten_moe(input_streams: List[Union[StepOps, Tuple[StepOps, int]]])
 
 def test_qwen_layer():
     # ====== Model config ======
-    model_config = Qwen30B()
+    # model_config = Qwen30B()
+    model_config = SmallerQwen30B()
 
     # ====== Simulation config ======
     sim_config = {
@@ -66,6 +71,7 @@ def test_qwen_layer():
             "tile_wise_rowsum": 2048,
             "intra_tile_rowsum": 2048,
             "softmax_div": 2048,
+            "retile": 2048,
         },
     }
 
@@ -105,13 +111,13 @@ def test_qwen_layer():
     batch_list_b64 = {
         "high": [
             # batch with high stdev
-            {"start": 961, "end": 1024, "stdev": 1457},
+            # {"start": 961, "end": 1024, "stdev": 1457},
             # {"start": 3239, "end": 3302, "stdev": 1374},
             # {"start": 1727, "end": 1790, "stdev": 1370},
         ],
         "med": [
             # batch with similar stdev
-            {"start": 4007, "end": 4070, "stdev": 996},
+            # {"start": 4007, "end": 4070, "stdev": 996},
             # {"start": 3123, "end": 3186, "stdev": 995},
             # {"start": 733, "end": 796, "stdev": 995},
         ],
@@ -190,6 +196,50 @@ def test_qwen_layer():
                 sim_config=sim_config,
             )
 
+            ############ Handle Output ############
+
+            for namei, i in zip(["q", "k", "v"], [q, k, v]):
+                for idx, j in enumerate(i):
+                    # _ = OffChipStore(
+                    #     graph=step_graph,
+                    #     input=j,
+                    #     par_dispatch=sim_config["par_dispatch"],
+                    #     store_file_name=f"output_{namei}_{idx}",
+                    # )
+                    if namei == "q" and idx == 0:
+                        _ = PrinterContext(
+                            graph=step_graph,
+                            input=j,
+                        )
+                    else:
+                        _ = ConsumerContext(
+                            graph=step_graph,
+                            input=j,
+                        )
+
+            ############ Simulate ############
+
+            step_graph = infer_broadcast(step_graph)
+            save_graph = False
+
+            if save_graph:
+                OUTPUT_FILENAME = "qkv_gen"
+                save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"])
+
+            simulate_rust = "full"
+
+            hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
+            cycles, duration_ms, duration_s = simulate(
+                step_graph,
+                False,  # logging
+                hbm_config,
+                SimConfig(
+                    channel_depth=None,
+                    functional_sim=simulate_rust == "full",
+                    mock_bf16=sim_config["mock_bf16"],
+                ),
+                "/home/ginasohn/step_tl/graph.pb",
+            )
             # [QKV Gen => Attention]
             # in : (q) 4 x [1,16] (tile: [N_HEAD, HEAD])
             #      (k) 4 x [1,16] (tile: [N_KV_HEAD, HEAD])
@@ -224,27 +274,27 @@ def test_qwen_layer():
             # control: [64]
             # timeshare
 
-            dynamic_cycles = run_dynmic_par(
-                batch=batch,
-                cache_row_offset_tiled=cache_row_offset_tiled,
-                tile_N=tile_N,
-                metadata_fifo_depth=metadata_fifo_depth,
-                cache_write_back_fifo_depth=cache_write_back_fifo_depth,
-                model_config=model_config,
-                k_cache=k_cache.reshape(batch * maxN, model_config.head_dim),
-                v_cache=v_cache.reshape(batch * maxN, model_config.head_dim),
-                seq_len=seq_len_tiled,
-                offset=offset,
-                compute_bw=compute_bw,
-                mock_bf16=True,
-                simulate_rust="timing",  # "full", "timing", "serialize", None
-                check_gold=False,
-                save_graph=True,
-            )
-            if check_intermediate:
-                with open(
-                    f"./dynamic_par/dynamic_interleave_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.txt",
-                    "a",
-                    encoding="utf-8",
-                ) as file:
-                    file.write(f"{dynamic_cycles}\n")
+            # dynamic_cycles = run_dynmic_par(
+            #     batch=batch,
+            #     cache_row_offset_tiled=cache_row_offset_tiled,
+            #     tile_N=tile_N,
+            #     metadata_fifo_depth=metadata_fifo_depth,
+            #     cache_write_back_fifo_depth=cache_write_back_fifo_depth,
+            #     model_config=model_config,
+            #     k_cache=k_cache.reshape(batch * maxN, model_config.head_dim),
+            #     v_cache=v_cache.reshape(batch * maxN, model_config.head_dim),
+            #     seq_len=seq_len_tiled,
+            #     offset=offset,
+            #     compute_bw=compute_bw,
+            #     mock_bf16=True,
+            #     simulate_rust="timing",  # "full", "timing", "serialize", None
+            #     check_gold=False,
+            #     save_graph=True,
+            # )
+            # if check_intermediate:
+            #     with open(
+            #         f"./dynamic_par/dynamic_interleave_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.txt",
+            #         "a",
+            #         encoding="utf-8",
+            #     ) as file:
+            #         file.write(f"{dynamic_cycles}\n")

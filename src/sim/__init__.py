@@ -94,6 +94,48 @@ def to_pb_elem_to_elem_func(
         map_fn_pb = func_pb2.CacheWriteAddrGen()
         map_fn_pb.offset_per_idx = op_fn.row_offset
         func_pb.cache_write_addr_gen.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.MaskRow):
+        map_fn_pb = func_pb2.MaskRow()
+        map_fn_pb.row = op_fn.tile.shape[0]
+        map_fn_pb.col = 1  # op_fn.tile.shape[1]
+        func_pb.mask_row.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.MulImmediate):
+        map_fn_pb = func_pb2.MulConstant()
+        if isinstance(op_fn.constant, int):
+            map_fn_pb.constant = op_fn.constant
+        elif isinstance(op_fn.constant, float):
+            map_fn_pb.constant_float = op_fn.constant
+        else:
+            raise ValueError(f"Unsupported constant type: {type(op_fn.constant)}")
+        func_pb.mul_constant.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.AddImmediate):
+        map_fn_pb = func_pb2.AddConstant()
+        if isinstance(op_fn.constant, int):
+            map_fn_pb.constant = op_fn.constant
+        elif isinstance(op_fn.constant, float):
+            map_fn_pb.constant_float = op_fn.constant
+        else:
+            raise ValueError(f"Unsupported constant type: {type(op_fn.constant)}")
+        func_pb.add_constant.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.SubImmediate):
+        map_fn_pb = func_pb2.SubConstant()
+        if isinstance(op_fn.constant, int):
+            map_fn_pb.constant = op_fn.constant
+        elif isinstance(op_fn.constant, float):
+            map_fn_pb.constant_float = op_fn.constant
+        else:
+            raise ValueError(f"Unsupported constant type: {type(op_fn.constant)}")
+        func_pb.sub_constant.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.IsEqual):
+        map_fn_pb = func_pb2.IsEqual()
+        func_pb.is_equal.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.SelectToScalar):
+        map_fn_pb = func_pb2.SelectToScalar()
+        func_pb.select_to_scalar.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.ToConstInt):
+        map_fn_pb = func_pb2.ToConstInt()
+        map_fn_pb.constant = op_fn.constant
+        func_pb.to_const_int.CopyFrom(map_fn_pb)
     else:
         raise NotImplementedError(
             f"Function {op_fn} is not implemented for serialization."
@@ -134,6 +176,9 @@ def to_pb_accum_func(
     elif isinstance(op_fn, accum_fn.RetileRow):
         accum_fn_pb = func_pb2.RetileRow()
         func_pb.retile_row.CopyFrom(accum_fn_pb)
+    elif isinstance(op_fn, accum_fn.RetileCol):
+        accum_fn_pb = func_pb2.RetileCol()
+        func_pb.retile_col.CopyFrom(accum_fn_pb)
     elif isinstance(op_fn, accum_fn.SignalReqAllRead):
         accum_fn_pb = func_pb2.SignalReqAllRead()
         func_pb.signal_req_all_read.CopyFrom(accum_fn_pb)
@@ -152,6 +197,8 @@ def to_pb_init_func(op_fn: init_fn.InitFn) -> func_pb2.InitFunc:
         func_pb.zero.CopyFrom(func_pb2.Zero())
     elif isinstance(op_fn, init_fn.Empty):
         func_pb.empty.CopyFrom(func_pb2.Empty())
+    elif isinstance(op_fn, init_fn.DynEmpty):
+        func_pb.dyn_empty.CopyFrom(func_pb2.DynEmpty())
     else:
         raise NotImplementedError(
             f"Function {op_fn} is not implemented for serialization."
@@ -160,37 +207,138 @@ def to_pb_init_func(op_fn: init_fn.InitFn) -> func_pb2.InitFunc:
     return func_pb
 
 
+def tile_to_pb_datatype(
+    dtype_pb: datatype_pb2.DataType,
+    dtype: Tile,
+):
+    if isinstance(dtype.tile_dtype, Float32):
+        f32_pb = datatype_pb2.F32()
+        f32_pb.row_static = dtype.shape[0]
+        f32_pb.col_static = dtype.shape[1]
+        dtype_pb.f32.CopyFrom(f32_pb)
+    elif isinstance(dtype.tile_dtype, Float16):
+        f16_pb = datatype_pb2.F16()
+        f16_pb.row_static = dtype.shape[0]
+        f16_pb.col_static = dtype.shape[1]
+        dtype_pb.f16.CopyFrom(f16_pb)
+    elif isinstance(dtype.tile_dtype, Uint64):
+        u64_pb = datatype_pb2.U64()
+        u64_pb.row_static = dtype.shape[0]
+        u64_pb.col_static = dtype.shape[1]
+        dtype_pb.u64.CopyFrom(u64_pb)
+    elif isinstance(dtype.tile_dtype, Bool):
+        bool_pb = datatype_pb2.Bool()
+        bool_pb.row_static = dtype.shape[0]
+        bool_pb.col_static = dtype.shape[1]
+        dtype_pb.bool.CopyFrom(bool_pb)
+    else:
+        raise ValueError(f"Unsupported Tile datatype({dtype})")
+
+    return dtype_pb
+
+
+def dyn_tile_to_pb_datatype(
+    dtype_pb: datatype_pb2.DataType,
+    dtype: DynTile,
+):
+    if isinstance(dtype.tile_dtype, Float32):
+        f32_pb = datatype_pb2.F32()
+
+        if isinstance(dtype.shape[0], DynDim):
+            f32_pb.row_dynamic = str(dtype.shape[0].expr)
+        else:
+            f32_pb.row_static = dtype.shape[0]
+
+        if isinstance(dtype.shape[1], DynDim):
+            f32_pb.col_dynamic = str(dtype.shape[1].expr)
+        else:
+            f32_pb.col_static = dtype.shape[1]
+
+        dtype_pb.f32.CopyFrom(f32_pb)
+    elif isinstance(dtype.tile_dtype, Float16):
+        f16_pb = datatype_pb2.F16()
+
+        if isinstance(dtype.shape[0], DynDim):
+            f16_pb.row_dynamic = str(dtype.shape[0].expr)
+        else:
+            f16_pb.row_static = dtype.shape[0]
+
+        if isinstance(dtype.shape[1], DynDim):
+            f16_pb.col_dynamic = str(dtype.shape[1].expr)
+        else:
+            f16_pb.col_static = dtype.shape[1]
+
+        dtype_pb.f16.CopyFrom(f16_pb)
+    elif isinstance(dtype.tile_dtype, Uint64):
+        u64_pb = datatype_pb2.U64()
+        if isinstance(dtype.shape[0], DynDim):
+            u64_pb.row_dynamic = str(dtype.shape[0].expr)
+        else:
+            u64_pb.row_static = dtype.shape[0]
+        if isinstance(dtype.shape[1], DynDim):
+            u64_pb.col_dynamic = str(dtype.shape[1].expr)
+        else:
+            u64_pb.col_static = dtype.shape[1]
+        dtype_pb.u64.CopyFrom(u64_pb)
+    elif isinstance(dtype.tile_dtype, Bool):
+        bool_pb = datatype_pb2.Bool()
+        if isinstance(dtype.shape[0], DynDim):
+            bool_pb.row_dynamic = str(dtype.shape[0].expr)
+        else:
+            bool_pb.row_static = dtype.shape[0]
+        if isinstance(dtype.shape[1], DynDim):
+            bool_pb.col_dynamic = str(dtype.shape[1].expr)
+        else:
+            bool_pb.col_static = dtype.shape[1]
+        dtype_pb.bool.CopyFrom(bool_pb)
+    else:
+        raise ValueError(f"Unsupported Tile datatype({dtype})")
+
+    return dtype_pb
+
+
 def to_pb_datatype(
     dtype: Union[Tile, Buffer, Select, ElementTP],
 ) -> datatype_pb2.DataType:
-    if isinstance(dtype, (Tile, DynTile)):
-        if isinstance(dtype.tile_dtype, Float32):
-            dtype_pb = datatype_pb2.DataType()
-            dtype_pb.f32.CopyFrom(datatype_pb2.F32())
-            return dtype_pb
-        elif isinstance(dtype.tile_dtype, Float16):
-            dtype_pb = datatype_pb2.DataType()
-            dtype_pb.f16.CopyFrom(datatype_pb2.F16())
-            return dtype_pb
-        elif isinstance(dtype.tile_dtype, Uint64):
-            dtype_pb = datatype_pb2.DataType()
-            dtype_pb.u64.CopyFrom(datatype_pb2.U64())
-            return dtype_pb
-        elif isinstance(dtype.tile_dtype, Bool):
-            dtype_pb = datatype_pb2.DataType()
-            dtype_pb.bool.CopyFrom(datatype_pb2.Bool())
-            return dtype_pb
-        else:
-            raise ValueError(f"Unsupported Tile datatype({dtype})")
+    if isinstance(dtype, Tile):
+        dtype_pb = datatype_pb2.DataType()
+        return tile_to_pb_datatype(dtype_pb, dtype)
+    elif isinstance(dtype, DynTile):
+        dtype_pb = datatype_pb2.DataType()
+        return dyn_tile_to_pb_datatype(dtype_pb, dtype)
     elif isinstance(dtype, Buffer):
         dtype_pb = datatype_pb2.DataType()
         if isinstance(dtype.buff_dtype, Tile):
             buff_pb = datatype_pb2.Buffer()
 
             if isinstance(dtype.buff_dtype.tile_dtype, Float32):
-                buff_pb.f32.CopyFrom(datatype_pb2.F32())
+                f32_pb = datatype_pb2.F32()
+
+                if isinstance(dtype.shape[0], DynDim):
+                    f32_pb.row_dynamic = str(dtype.shape[0].expr)
+                else:
+                    f32_pb.row_static = dtype.shape[0]
+
+                if isinstance(dtype.shape[1], DynDim):
+                    f32_pb.col_dynamic = str(dtype.shape[1].expr)
+                else:
+                    f32_pb.col_static = dtype.shape[1]
+
+                buff_pb.f32.CopyFrom(f32_pb)
             elif isinstance(dtype.buff_dtype.tile_dtype, Float16):
-                buff_pb.f16.CopyFrom(datatype_pb2.F16())
+                f16_pb = datatype_pb2.F16()
+
+                if isinstance(dtype.shape[0], DynDim):
+                    f16_pb.row_dynamic = str(dtype.shape[0].expr)
+                else:
+                    f16_pb.row_static = dtype.shape[0]
+
+                if isinstance(dtype.shape[1], DynDim):
+                    f16_pb.col_dynamic = str(dtype.shape[1].expr)
+                else:
+                    f16_pb.col_static = dtype.shape[1]
+
+                buff_pb.f16.CopyFrom(f16_pb)
             else:
                 raise ValueError(
                     f"Unsupported Tile datatype({dtype.buff_dtype.tile_dtype}) for Buffer"
@@ -198,13 +346,19 @@ def to_pb_datatype(
 
             dtype_pb.buffer.CopyFrom(buff_pb)
             return dtype_pb
+        else:
+            raise ValueError(f"Unsupported Buffer datatype({dtype})")
     elif isinstance(dtype, Select):
         dtype_pb = datatype_pb2.DataType()
         if isinstance(dtype, MultiHot):
-            dtype_pb.multi_hot.CopyFrom(datatype_pb2.MultiHot())
+            multihot_pb = datatype_pb2.MultiHot()
+            multihot_pb.width = dtype.total_n
+            dtype_pb.multi_hot.CopyFrom(multihot_pb)
             return dtype_pb
         if isinstance(dtype, Index):
-            dtype_pb.index.CopyFrom(datatype_pb2.Index())
+            index_pb = datatype_pb2.Index()
+            index_pb.width = dtype.total_n
+            dtype_pb.index.CopyFrom(index_pb)
             return dtype_pb
 
         raise ValueError(f"Unsupported Select datatype({dtype})")
@@ -258,58 +412,69 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
 
             operator.off_chip_store.CopyFrom(offchipstore_pb)
         elif isinstance(op, OffChipLoad):
-            offchipload_pb = ops_pb2.OffChipLoad()
-            offchipload_pb.tensor_shape_tiled.extend(list(op.tensor_shape_tiled))
-            offchipload_pb.stride.extend(list(op.stride))
-            offchipload_pb.out_shape_tiled.extend(list(op.out_shape_tiled))
-            offchipload_pb.tile_row = op.tile_row
-            offchipload_pb.tile_col = op.tile_col
-            offchipload_pb.n_byte = op.n_byte
-            offchipload_pb.par_dispatch = op.par_dispatch
+            linear_off_chip_load_pb = ops_pb2.LinearOffChipLoad()
+            linear_off_chip_load_pb.tensor_shape_tiled.extend(
+                list(op.tensor_shape_tiled)
+            )
+            linear_off_chip_load_pb.stride.extend(list(op.stride))
+            linear_off_chip_load_pb.out_shape_tiled.extend(list(op.out_shape_tiled))
+            linear_off_chip_load_pb.tile_row = op.tile_row
+            linear_off_chip_load_pb.tile_col = op.tile_col
+            linear_off_chip_load_pb.n_byte = op.n_byte
+            linear_off_chip_load_pb.par_dispatch = op.par_dispatch
+            linear_off_chip_load_pb.transposed = op.transposed
 
-            offchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+            linear_off_chip_load_pb.dtype.CopyFrom(
+                to_pb_datatype(op.stream.stream_dtype)
+            )
 
-            if functional:
+            if functional or op.save_npy:
                 file_path = f"{str(op)}.npy"
-                offchipload_pb.npy_path = file_path
+                linear_off_chip_load_pb.npy_path = file_path
                 np.save(file_path, op.underlying.detach().contiguous().numpy())
                 print(f"Saved {str(op)} data to {file_path}")
 
-            operator.off_chip_load.CopyFrom(offchipload_pb)
+            operator.linear_off_chip_load.CopyFrom(linear_off_chip_load_pb)
         elif isinstance(op, DynOffChipLoad):
-            dyn_offchipload_pb = ops_pb2.DynOffChipLoad()
+            linear_off_chip_load_ref_pb = ops_pb2.LinearOffChipLoadRef()
 
             if isinstance(op.ref, Tuple):
                 ref_node, idx = op.ref
-                dyn_offchipload_pb.ref_stream_idx = idx
-                dyn_offchipload_pb.ref_id = ref_node.instance_id
-                dyn_offchipload_pb.ref_dtype.CopyFrom(
+                linear_off_chip_load_ref_pb.ref_stream_idx = idx
+                linear_off_chip_load_ref_pb.ref_id = ref_node.instance_id
+                linear_off_chip_load_ref_pb.ref_dtype.CopyFrom(
                     to_pb_datatype(ref_node.stream_idx(idx).stream_dtype)
                 )
 
             else:
-                dyn_offchipload_pb.ref_id = op.ref.instance_id
-                dyn_offchipload_pb.ref_dtype.CopyFrom(
+                linear_off_chip_load_ref_pb.ref_id = op.ref.instance_id
+                linear_off_chip_load_ref_pb.ref_dtype.CopyFrom(
                     to_pb_datatype(op.ref.stream.stream_dtype)
                 )
 
-            dyn_offchipload_pb.tensor_shape_tiled.extend(list(op.tensor_shape_tiled))
-            dyn_offchipload_pb.stride.extend(list(op.stride))
-            dyn_offchipload_pb.out_shape_tiled.extend(list(op.out_shape_tiled))
-            dyn_offchipload_pb.tile_row = op.tile_row
-            dyn_offchipload_pb.tile_col = op.tile_col
-            dyn_offchipload_pb.n_byte = op.n_byte
-            dyn_offchipload_pb.par_dispatch = op.par_dispatch
+            linear_off_chip_load_ref_pb.tensor_shape_tiled.extend(
+                list(op.tensor_shape_tiled)
+            )
+            linear_off_chip_load_ref_pb.stride.extend(list(op.stride))
+            linear_off_chip_load_ref_pb.out_shape_tiled.extend(list(op.out_shape_tiled))
+            linear_off_chip_load_ref_pb.tile_row = op.tile_row
+            linear_off_chip_load_ref_pb.tile_col = op.tile_col
+            linear_off_chip_load_ref_pb.n_byte = op.n_byte
+            linear_off_chip_load_ref_pb.par_dispatch = op.par_dispatch
+            linear_off_chip_load_ref_pb.transposed = op.transposed
+            linear_off_chip_load_ref_pb.trigger_rank = op.trigger_rank
 
-            dyn_offchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+            linear_off_chip_load_ref_pb.dtype.CopyFrom(
+                to_pb_datatype(op.stream.stream_dtype)
+            )
 
             if functional:
                 file_path = f"{str(op)}.npy"
-                dyn_offchipload_pb.npy_path = file_path
+                linear_off_chip_load_ref_pb.npy_path = file_path
                 np.save(file_path, op.underlying.detach().contiguous().numpy())
                 print(f"Saved {str(op)} data to {file_path}")
 
-            operator.dyn_off_chip_load.CopyFrom(dyn_offchipload_pb)
+            operator.linear_off_chip_load_ref.CopyFrom(linear_off_chip_load_ref_pb)
         elif isinstance(op, RandomOffChipLoad):
             randomoffchipload_pb = ops_pb2.RandomOffChipLoad()
 
@@ -326,6 +491,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             randomoffchipload_pb.n_byte = op.n_byte
             randomoffchipload_pb.base_addr_byte = op.base_addr_byte
             randomoffchipload_pb.par_dispatch = op.par_dispatch
+            randomoffchipload_pb.transposed = op.transposed
 
             randomoffchipload_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
@@ -360,6 +526,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                 )
 
             randomoffchipstore_pb.tensor_shape_tiled.extend(list(op.tensor_shape_tiled))
+            randomoffchipstore_pb.has_done_stream = op.has_done_stream
 
             if functional:
                 file_path = f"{str(op)}.npy"
@@ -413,29 +580,29 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
 
             operator.binarymap.CopyFrom(binarymap_pb)
         elif isinstance(op, UnaryMap):
-            binarymap_pb = ops_pb2.UnaryMap()
+            unarymap_pb = ops_pb2.UnaryMap()
 
             if isinstance(op.input, Tuple):
-                input_node, idx = op.innput
-                binarymap_pb.stream_idx = idx
-                binarymap_pb.input_id = input_node.instance_id
-                binarymap_pb.dtype_a.CopyFrom(
+                input_node, idx = op.input
+                unarymap_pb.stream_idx = idx
+                unarymap_pb.input_id = input_node.instance_id
+                unarymap_pb.dtype_a.CopyFrom(
                     to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
                 )
             else:
-                binarymap_pb.input_id = op.input.instance_id
-                binarymap_pb.dtype_a.CopyFrom(
+                unarymap_pb.input_id = op.input.instance_id
+                unarymap_pb.dtype_a.CopyFrom(
                     to_pb_datatype(op.input.stream.stream_dtype)
                 )
 
-            binarymap_pb.func.CopyFrom(to_pb_elem_to_elem_func(op.fn))
+            unarymap_pb.func.CopyFrom(to_pb_elem_to_elem_func(op.fn))
 
-            binarymap_pb.compute_bw = op.compute_bw
-            binarymap_pb.write_back_mu = op.write_back_mu
+            unarymap_pb.compute_bw = op.compute_bw
+            unarymap_pb.write_back_mu = op.write_back_mu
 
-            binarymap_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+            unarymap_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
-            operator.unarymap.CopyFrom(binarymap_pb)
+            operator.unarymap.CopyFrom(unarymap_pb)
         elif isinstance(op, Bufferize):
             bufferize_pb = ops_pb2.Bufferize()
 
@@ -546,7 +713,14 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             accum_pb.func.CopyFrom(to_pb_accum_func(op.fn))
             accum_pb.init_func.CopyFrom(to_pb_init_func(op.init_fn))
 
-            accum_row, accum_col = op.init_fn.apply().shape
+            if isinstance(op.init_fn.apply(), Tile):
+                accum_row, accum_col = op.init_fn.apply().shape
+            elif isinstance(op.init_fn.apply(), DynTile):
+                accum_row, accum_col = 0, 0
+            else:
+                raise NotImplementedError()
+            # accum_row, accum_col = op.init_fn.apply().shape
+
             accum_pb.tile_row = accum_row
             accum_pb.tile_col = accum_col
             accum_pb.rank = op.accum_rank
@@ -603,6 +777,38 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             repeatstatic_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             operator.repeat_static.CopyFrom(repeatstatic_pb)
+        # elif isinstance(op, RepeatRef):
+        #     repeatref_pb = ops_pb2.RepeatRef()
+
+        #     if isinstance(op._input, Tuple):
+        #         input_node, idx = op._input
+        #         repeatref_pb.input_stream_idx = idx
+        #         repeatref_pb.input_id = input_node.instance_id
+        #         repeatref_pb.dtype.CopyFrom(
+        #             to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
+        #         )
+        #     else:
+        #         repeatref_pb.input_id = op._input.instance_id
+        #         repeatref_pb.dtype.CopyFrom(
+        #             to_pb_datatype(op._input.stream.stream_dtype)
+        #         )
+
+        #     if isinstance(op.ref, Tuple):
+        #         ref_node, idx = op.ref
+        #         repeatref_pb.ref_stream_idx = idx
+        #         repeatref_pb.ref_id = ref_node.instance_id
+        #         repeatref_pb.ref_dtype.CopyFrom(
+        #             to_pb_datatype(ref_node.stream_idx(idx).stream_dtype)
+        #         )
+        #     else:
+        #         repeatref_pb.ref_id = op.ref.instance_id
+        #         repeatref_pb.ref_dtype.CopyFrom(
+        #             to_pb_datatype(op.ref.stream.stream_dtype)
+        #         )
+
+        #     repeatref_pb.rank = op.stream.rank
+
+        #     operator.repeat_ref.CopyFrom(repeatref_pb)
         elif isinstance(op, Broadcast):
             broadcast_pb = ops_pb2.Broadcast()
 
@@ -748,6 +954,19 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             promote_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             operator.promote.CopyFrom(promote_pb)
+        elif isinstance(op, PromoteOuter):
+            promote_outer_pb = ops_pb2.PromoteOuter()
+
+            if isinstance(op.input, Tuple):
+                input_node, idx = op.input
+                promote_outer_pb.stream_idx = idx
+                promote_outer_pb.input_id = input_node.instance_id
+            else:
+                promote_outer_pb.input_id = op.input.instance_id
+
+            promote_outer_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+
+            operator.promote_outer.CopyFrom(promote_outer_pb)
         elif isinstance(op, Flatten):
             flatten_pb = ops_pb2.Flatten()
 
@@ -787,6 +1006,32 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                 reshape_pb.tile_col = pad_col
 
             operator.reshape.CopyFrom(reshape_pb)
+        elif isinstance(op, ReshapePadStream):
+            reshape_pad_stream_pb = ops_pb2.ReshapePadStream()
+
+            if isinstance(op.input, Tuple):
+                input_node, idx = op.input
+                reshape_pad_stream_pb.stream_idx = idx
+                reshape_pad_stream_pb.input_id = input_node.instance_id
+            else:
+                reshape_pad_stream_pb.input_id = op.input.instance_id
+
+            reshape_pad_stream_pb.have_pad_stream = op.have_pad_stream
+            reshape_pad_stream_pb.split_dim = op.reshape_rank
+            reshape_pad_stream_pb.chunk_size = op.chunk_size
+            reshape_pad_stream_pb.dtype.CopyFrom(
+                to_pb_datatype(op.stream_idx(0).stream_dtype)
+            )
+            reshape_pad_stream_pb.write_back_mu = op.write_back_mu
+            reshape_pad_stream_pb.input_stream_rank = op.input_stream_rank
+
+            if op.pad_fn is not None:
+                reshape_pad_stream_pb.pad_func.CopyFrom(to_pb_init_func(op.pad_fn))
+                pad_row, pad_col = op.pad_fn.apply().shape
+                reshape_pad_stream_pb.tile_row = pad_row
+                reshape_pad_stream_pb.tile_col = pad_col
+
+            operator.reshape_pad_stream.CopyFrom(reshape_pad_stream_pb)
         elif isinstance(op, RetileStreamify):
             retilestreamify_pb = ops_pb2.RetileStreamify()
 
@@ -799,9 +1044,47 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
 
             retilestreamify_pb.split_row = op.split_row
             retilestreamify_pb.filter_mask = op.filter_mask
+            retilestreamify_pb.chunk = op.chunk
             retilestreamify_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             operator.retile_streamify.CopyFrom(retilestreamify_pb)
+        elif isinstance(op, FlatmapFilterRowStreamify):
+            flatmap_filter_row_streamify_pb = ops_pb2.FlatmapFilterRowStreamify()
+
+            if isinstance(op._input, Tuple):
+                input_node, idx = op._input
+                flatmap_filter_row_streamify_pb.stream_idx = idx
+                flatmap_filter_row_streamify_pb.input_id = input_node.instance_id
+            else:
+                flatmap_filter_row_streamify_pb.input_id = op._input.instance_id
+
+            if isinstance(op.mask, Tuple):
+                mask_node, idx = op.mask
+                flatmap_filter_row_streamify_pb.mask_stream_idx = idx
+                flatmap_filter_row_streamify_pb.mask_id = mask_node.instance_id
+            else:
+                flatmap_filter_row_streamify_pb.mask_id = op.mask.instance_id
+
+            flatmap_filter_row_streamify_pb.dtype.CopyFrom(
+                to_pb_datatype(op.stream.stream_dtype)
+            )
+
+            operator.flatmap_filter_row_streamify.CopyFrom(
+                flatmap_filter_row_streamify_pb
+            )
+        elif isinstance(op, FlatmapCounter):
+            flatmap_counter_pb = ops_pb2.FlatmapCounter()
+
+            if isinstance(op.input, Tuple):
+                input_node, idx = op.input
+                flatmap_counter_pb.stream_idx = idx
+                flatmap_counter_pb.input_id = input_node.instance_id
+            else:
+                flatmap_counter_pb.input_id = op.input.instance_id
+
+            flatmap_counter_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+
+            operator.flatmap_counter.CopyFrom(flatmap_counter_pb)
         elif isinstance(op, SelectGen):
             selectgen_pb = ops_pb2.SelectGen()
 
@@ -812,20 +1095,17 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             np.save(file_path, op.underlying.detach().contiguous().numpy())
             print(f"Saved {str(op)} data to {file_path}")
 
+            selectgen_pb.tensor_shape_tiled.extend(list(op.underlying.shape[:-1]))
+
+            selectgen_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
+
             operator.select_gen.CopyFrom(selectgen_pb)
         elif isinstance(op, MetadataGen):
             metadatagen_pb = ops_pb2.MetadataGen()
 
-            if op.underlying.dtype == torch.int64:
-                dtype_pb = datatype_pb2.DataType()
-                dtype_pb.scalar_i64.CopyFrom(datatype_pb2.ScalarI64())
-            elif op.underlying.dtype == torch.uint64:
-                dtype_pb = datatype_pb2.DataType()
-                dtype_pb.scalar_u64.CopyFrom(datatype_pb2.ScalarU64())
-            else:
-                raise ValueError(f"Unsupported dtype: {op.underlying.dtype}")
+            metadatagen_pb.tensor_shape_tiled.extend(list(op.underlying.shape))
 
-            metadatagen_pb.dtype.CopyFrom(dtype_pb)
+            metadatagen_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             file_path = f"{str(op)}.npy"
             metadatagen_pb.npy_path = file_path
