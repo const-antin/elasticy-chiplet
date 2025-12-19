@@ -16,7 +16,7 @@ from sim import SimConfig, simulate, HBMConfig
 from step_py.utility_ops import PrinterContext, ConsumerContext
 
 from end_to_end.model_configs import *
-from end_to_end.dynamic_parallel import run_dynmic_par
+from end_to_end.dynamic_parallel import build_dynamic_par
 from end_to_end.qkv_gen import qkv_gen
 from end_to_end.conversion import qkv_gen_attention
 
@@ -68,6 +68,7 @@ def test_qwen_layer():
         "cache_write_back_fifo_depth": 4,
         "par_dispatch": 4,
         "mock_bf16": True,
+        "channel_dict": {},
         "compute_bw": {
             "matmul": 2048,
             "exp": 2048,
@@ -105,8 +106,8 @@ def test_qwen_layer():
     # cos, sin
 
     # ====== Data Creation ======
-    k_cache = torch.zeros(batch, maxN, model_config.head_dim)
-    v_cache = torch.zeros(batch, maxN, model_config.head_dim)
+    k_cache = torch.zeros(batch, maxN, model_config.num_kv_heads, model_config.head_dim)
+    v_cache = torch.zeros(batch, maxN, model_config.num_kv_heads, model_config.head_dim)
 
     random.seed(42)
     # num_token_list = [random.randint(8, 30) for _ in range(batch)]
@@ -155,14 +156,14 @@ def test_qwen_layer():
             offset = torch.tensor([x % tile_seq_len for x in num_token_list])
 
             # ====== Initialize KV cache ======
-            # k_cache: [batch, maxN, head_dim]
-            # v_cache: [batch, maxN, head_dim]
+            # k_cache: [batch, maxN, num_kv_heads, head_dim]
+            # v_cache: [batch, maxN, num_kv_heads, head_dim]
             for i in range(batch):
                 k_cache[i, : num_token_list[i]] = torch.randn(
-                    num_token_list[i], model_config.head_dim
+                    num_token_list[i], model_config.num_kv_heads, model_config.head_dim
                 )
                 v_cache[i, : num_token_list[i]] = torch.randn(
-                    num_token_list[i], model_config.head_dim
+                    num_token_list[i], model_config.num_kv_heads, model_config.head_dim
                 )
 
             # ====== Input Generation ======
@@ -223,6 +224,33 @@ def test_qwen_layer():
             #      (idx) 4 x [Dyn] (tile: [1,1])
             #      (seq_len) 4 x [Dyn] (tile: [1,1])
             #      (offset) 4 x [Dyn] (tile: [1,1])
+            par_atten_outputs = build_dynamic_par(
+                step_graph=step_graph,
+                model_config=model_config,
+                query=merged_q,
+                key=merged_k,
+                value=merged_v,
+                k_cache=k_cache.flatten(0, -2),  # [-1, head_dim]
+                v_cache=v_cache.flatten(0, -2),  # [-1, head_dim]
+                idx=torch.arange(batch, dtype=torch.int64).to(torch.uint64),
+                seq_len=seq_len_tiled.to(torch.uint64),
+                offset=offset.to(torch.uint64),
+                par_factor=4,
+                metadata_fifo_depth=sim_config["metadata_fifo_depth"],
+                cache_write_back_fifo_depth=sim_config["cache_write_back_fifo_depth"],
+                cache_row_offset_tiled=cache_row_offset_tiled,
+                tile_N=tile_seq_len,
+                compute_bw=sim_config["compute_bw"],
+                mock_bf16=sim_config["mock_bf16"],
+                par_dispatch=sim_config["par_dispatch"],
+                channel_dict=sim_config["channel_dict"],
+            )
+
+            for out_i in par_atten_outputs:
+                _ = ConsumerContext(
+                    graph=step_graph,
+                    input=out_i,
+                )
 
             # [Attention => MoE]
             # sink idx, seq_len, offset for now
@@ -260,30 +288,37 @@ def test_qwen_layer():
             #                 graph=step_graph,
             #                 input=j,
             #             )
-            for namei, i in zip(["q", "k", "v"], [merged_q, merged_k, merged_v]):
-                if namei == "q":
-                    print(f"output stream shape: {get_stream(i).shape}")
-                    print(f"output tile shape: {get_stream(i).stream_dtype.shape}")
-                    _ = PrinterContext(
-                        graph=step_graph,
-                        input=i,
-                    )
-                else:
-                    _ = ConsumerContext(
-                        graph=step_graph,
-                        input=i,
-                    )
+
+            # for namei, i in zip(["q", "k", "v"], [merged_q, merged_k, merged_v]):
+            #     if namei == "q":
+            #         print(f"output stream shape: {get_stream(i).shape}")
+            #         print(f"output tile shape: {get_stream(i).stream_dtype.shape}")
+            #         _ = PrinterContext(
+            #             graph=step_graph,
+            #             input=i,
+            #         )
+            #     else:
+            #         _ = ConsumerContext(
+            #             graph=step_graph,
+            #             input=i,
+            #         )
 
             ############ Simulate ############
 
             step_graph = infer_broadcast(step_graph)
-            save_graph = False
+            save_graph = True
 
             if save_graph:
-                OUTPUT_FILENAME = "qkv_gen"
-                save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"])
+                OUTPUT_FILENAME = "qkv_gen_attention"
+                save_graph_format(
+                    step_graph,
+                    OUTPUT_FILENAME,
+                    [
+                        "dot",
+                    ],
+                )
 
-            simulate_rust = "full"
+            simulate_rust = "timing"
 
             hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
             cycles, duration_ms, duration_s = simulate(

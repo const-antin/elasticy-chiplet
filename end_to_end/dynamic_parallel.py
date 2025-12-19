@@ -1,6 +1,6 @@
 from typing import Dict
 
-from dynamic_par.flashattn import build_flashattn_graph
+from end_to_end.flashattn import build_flashattn_graph
 from rewrite.broadcast import infer_broadcast
 from sim import HBMConfig, SimConfig, serialize, simulate
 from step_py.ops import *
@@ -31,7 +31,7 @@ class Qwen30B:
     query_per_kvhead = 8  # Should be (num_heads / num_kv_heads)
 
 
-def build_dynmic_par(
+def build_dynamic_par(
     step_graph: MultiDiGraph,
     model_config,
     query: Union[
@@ -39,8 +39,8 @@ def build_dynmic_par(
     ],  # [1,B,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, head_dim])
     key: Union[StepOps, Tuple[StepOps, int]],  # [1,B,N_KV_HEAD] (tile: [1, head_dim])
     value: Union[StepOps, Tuple[StepOps, int]],  # [1,B,N_KV_HEAD] (tile: [1, head_dim])
-    k_cache: torch.Tensor,  # [B * N, D]
-    v_cache: torch.Tensor,  # [B * N, D]
+    k_cache: torch.Tensor,  # [B * N, N_KV_HEAD, D]
+    v_cache: torch.Tensor,  # [B * N, N_KV_HEAD, D]
     idx: torch.Tensor,  # [B]
     seq_len: torch.Tensor,  # [B]
     offset: torch.Tensor,  # [B]
@@ -118,7 +118,7 @@ def build_dynmic_par(
         graph=step_graph,
         input=SelectGen(
             is_multihot=True,
-            tensor=torch.nn.functional.one_hot(
+            tensor=torch.nn.functional.one_hot(  # pylint: disable=not-callable
                 torch.cat(
                     [
                         torch.ones(B - par_factor, dtype=torch.long),
@@ -158,7 +158,7 @@ def build_dynmic_par(
         graph=step_graph,
         input=SelectGen(
             is_multihot=True,
-            tensor=torch.nn.functional.one_hot(
+            tensor=torch.nn.functional.one_hot(  # pylint: disable=not-callable
                 torch.arange(par_factor), num_classes=par_factor
             ),
             n=par_factor,
@@ -170,7 +170,7 @@ def build_dynmic_par(
     # output stream shape: [1,B] (dtype: multihot)
     control_for_reassemble_eagermerge = SelectGen(
         is_multihot=True,
-        tensor=torch.nn.functional.one_hot(
+        tensor=torch.nn.functional.one_hot(  # pylint: disable=not-callable
             torch.cat(
                 [
                     torch.zeros(par_factor, dtype=torch.long),
@@ -212,9 +212,9 @@ def build_dynmic_par(
     )
 
     # ------------ Stage 3: Partition data to parallelize ------------
-    # input stream shape:   [1, B, 1] (tile: [n_kv_head * query_per_kvhead, D])
+    # input stream shape:   [1, B, n_kv_head] (tile: [query_per_kvhead, D])
     # control stream shape: [1, B] (dtype: multihot)
-    # output stream shape:  [D0,1], [D1,1], ... [D_{par_factor-1},1] (tile: [n_kv_head * query_per_kvhead, D])
+    # output stream shape:  [D0,n_kv_head], [D1,n_kv_head], ... [D_{par_factor-1},n_kv_head] (tile: [query_per_kvhead, D])
     partition_query = FlatPartition(
         graph=step_graph,
         input=load_q,
@@ -227,9 +227,9 @@ def build_dynmic_par(
     for stream, dyn_dim in zip(partition_query.stream_list, req_per_region):
         stream.shape = (dyn_dim,) + stream.shape[1:]
 
-    # input stream shape:   [1, B, 1] (tile: [n_kv_head, D])
+    # input stream shape:   [1, B, n_kv_head] (tile: [1, D])
     # control stream shape: [1, B] (dtype: multihot)
-    # output stream shape:  [D0,1], [D1,1], ... [D_{par_factor-1},1] (tile: [1n_kv_head,D])
+    # output stream shape:  [D0,n_kv_head], [D1,n_kv_head], ... [D_{par_factor-1},n_kv_head] (tile: [1,D])
     partition_key = FlatPartition(
         graph=step_graph,
         input=load_k,
@@ -242,9 +242,9 @@ def build_dynmic_par(
     for stream, dyn_dim in zip(partition_key.stream_list, req_per_region):
         stream.shape = (dyn_dim,) + stream.shape[1:]
 
-    # input stream shape:   [1, B, 1] (tile: [n_kv_head, D])
+    # input stream shape:   [1, B, n_kv_head] (tile: [1, D])
     # control stream shape: [1, B] (dtype: multihot)
-    # output stream shape:  [D0,1], [D1,1], ... [D_{par_factor-1},1] (tile: [n_kv_head,D])
+    # output stream shape:  [D0,n_kv_head], [D1,n_kv_head], ... [D_{par_factor-1},n_kv_head] (tile: [1,D])
     partition_value = FlatPartition(
         graph=step_graph,
         input=load_v,
@@ -259,7 +259,7 @@ def build_dynmic_par(
 
     # input stream shape:   [1, B] (tile: [1,1])
     # control stream shape: [1, B] (dtype: multihot)
-    # output stream shape:  [D0,1], [D1,1], ... [D_{par_factor-1},1] (tile: [1,1])
+    # output stream shape:  [D0], [D1], ... [D_{par_factor-1}] (tile: [1,1])
     partition_idx = FlatPartition(
         graph=step_graph,
         input=load_idx,
@@ -303,7 +303,7 @@ def build_dynmic_par(
         stream.shape = (dyn_dim,) + stream.shape[1:]
 
     broadcast_idx_list = [
-        Broadcast(graph=step_graph, input=(partition_idx, i), num_consumers=5)
+        Broadcast(graph=step_graph, input=(partition_idx, i), num_consumers=4)
         for i in range(par_factor)
     ]
     broadcast_seq_len_list = [
@@ -322,7 +322,7 @@ def build_dynmic_par(
     k_cache_loader_list = []
     output_list = []
     for i in range(par_factor):
-        k_cache_loader, new_channel_dict, store_output = build_flashattn_graph(
+        k_cache_loader, store_output = build_flashattn_graph(
             par_region_idx=i,
             step_graph=step_graph,
             model_config=model_config,
@@ -331,10 +331,6 @@ def build_dynmic_par(
             value=(partition_value, i),
             k_cache_underlying=k_cache,
             v_cache_underlying=v_cache,
-            output_underlying=torch.zeros(
-                (B * model_config.query_per_kvhead, model_config.head_dim),
-                dtype=torch.float32,
-            ),  # [B * query_per_kvhead, D]
             idx_metadata=broadcast_idx_list[i],
             seq_len_metadata=broadcast_seq_len_list[i],
             offset_metadata=broadcast_offset_list[i],
@@ -348,7 +344,6 @@ def build_dynmic_par(
         )
         k_cache_loader_list.append(k_cache_loader)
         output_list.append(store_output)
-        channel_dict = new_channel_dict
 
     k_cache_signal_list = [
         Accum(
@@ -357,7 +352,7 @@ def build_dynmic_par(
             output_stream_dtype=Tile(tile_dtype=Uint64(), shape=(1, 1)),
             fn=accum_fn.SignalReqAllRead(),
             init_fn=init_fn.Zero(shape=(1, 1), dtype=Uint64()),
-            accum_rank=1,
+            accum_rank=2,
             write_back_mu=False,
             compute_bw=0,
         )
@@ -366,200 +361,3 @@ def build_dynmic_par(
     eager_merge.replace_full_input(step_graph, k_cache_signal_list)
 
     return output_list
-
-
-def run_dynmic_par(
-    batch: int,
-    cache_row_offset_tiled: int,
-    tile_N: int,
-    metadata_fifo_depth: int,
-    cache_write_back_fifo_depth: int,
-    model_config,
-    k_cache: torch.Tensor,
-    v_cache: torch.Tensor,
-    seq_len: torch.Tensor,
-    offset: torch.Tensor,
-    compute_bw: Dict[str, int],
-    mock_bf16: bool,
-    simulate_rust: Optional[str],
-    check_gold: bool,
-    save_graph: bool,
-    logging: Optional[str] = None,
-):
-    channel_dict = {}
-
-    # ----------- Create input ------------------
-    query = torch.randn(batch * model_config.query_per_kvhead, model_config.head_dim)
-    key = torch.randn(batch, model_config.head_dim)
-    value = torch.randn(batch, model_config.head_dim)
-
-    # Build graph
-    step_graph = MultiDiGraph()
-    output_list = build_dynmic_par(
-        step_graph=step_graph,
-        model_config=model_config,
-        query=query,
-        key=key,
-        value=value,
-        k_cache=k_cache,
-        v_cache=v_cache,
-        idx=torch.arange(batch),
-        seq_len=seq_len,
-        offset=offset,
-        par_factor=4,
-        metadata_fifo_depth=metadata_fifo_depth,
-        cache_write_back_fifo_depth=cache_write_back_fifo_depth,
-        cache_row_offset_tiled=cache_row_offset_tiled,
-        tile_N=tile_N,
-        compute_bw=compute_bw,
-        mock_bf16=mock_bf16,
-        par_dispatch=1,
-        channel_dict=channel_dict,
-    )
-
-    step_graph = infer_broadcast(step_graph)
-
-    if save_graph:
-        OUTPUT_FILENAME = "dynamic_par"
-        save_graph_format(step_graph, OUTPUT_FILENAME, ["svg"])
-
-    # Run simulation
-    cycles = 0
-    duration_ms = 0
-    duration_s = 0
-
-    if simulate_rust in ["full", "timing"]:
-        hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
-        sim_config = SimConfig(
-            channel_depth=1,
-            functional_sim=simulate_rust == "full",
-            mock_bf16=mock_bf16,
-            config_dict=channel_dict,
-        )
-        if logging is None:
-            cycles, duration_ms, duration_s = simulate(
-                step_graph,
-                False,  # logging
-                hbm_config,
-                sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
-            )
-        else:
-            assert isinstance(logging, str), "Logging must be a string path"
-            cycles, duration_ms, duration_s = simulate(
-                step_graph,
-                True,  # logging
-                hbm_config,
-                sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
-                logging,
-            )
-    elif simulate_rust == "serialize":
-        serialize(step_graph, "/home/ginasohn/step_tl/graph.pb", False)
-
-    # Gold check
-    if check_gold:
-        # Q: [B * query_per_kvhead, head_dim] -> [B, query_per_kvhead, head_dim]
-
-        # Create K cache:
-        # - [B, head_dim] -> [B, 1, head_dim]
-        # - [B * maxN, head_dim]
-
-        simulated_output = torch.zeros(
-            (batch * model_config.query_per_kvhead, model_config.head_dim),
-            dtype=torch.float32,
-        )
-        for output in output_list:
-            simulated_output += reconstruct_numpy(output.store_file_name)
-
-        print(simulated_output.shape)
-
-    return cycles
-
-
-def test_dynamic_par():
-    # ====== Model config ======
-    model_config = Qwen30B()
-
-    # ====== Input config ======
-    batch = 16
-
-    # ====== Channel config ======
-    metadata_fifo_depth = 16
-    cache_write_back_fifo_depth = 4
-
-    # ====== Compute bandwidth config ======
-    compute_bw = {
-        "qkt": 2048,
-        "exp": 2048,
-        "multv": 2048,
-        "tile_wise_rowsum": 2048,
-        "intra_tile_rowsum": 2048,
-        "softmax_div": 2048,
-    }
-
-    # ====== Cache config ======
-    maxN = 4160
-    tile_N = 32
-    cache_row_offset_tiled = maxN // tile_N
-
-    # ====== Data Creation ======
-    k_cache = torch.zeros(batch, maxN, model_config.head_dim)
-    v_cache = torch.zeros(batch, maxN, model_config.head_dim)
-
-    random.seed(42)
-    # num_token_list = [random.randint(8, 30) for _ in range(batch)]
-
-    # var = "h"
-    # low = 77
-    # high = 92
-
-    # var = "h"
-    # low = 13
-    # high = 76
-
-    var = "m"
-    low = 179
-    high = 194
-
-    # var = "m"
-    # low = 115
-    # high = 178
-    trace_file = f"dynamic_par/azure_trace/conv_{var}_{low:03d}_{high:03d}.npy"
-    raw_np_arr = np.load(trace_file)
-    np_arr_int = raw_np_arr.astype(np.int64)
-    num_token_list = np_arr_int.tolist()
-    print(f"num_token_list: {num_token_list}")
-
-    seq_len_tiled = torch.tensor(
-        [(x + 1 + tile_N - 1) // tile_N for x in num_token_list]
-    )
-
-    offset = torch.tensor([x % tile_N for x in num_token_list])
-
-    # ====== Initialize KV cache ======
-    for i in range(batch):
-        k_cache[i, : num_token_list[i]] = torch.randn(
-            num_token_list[i], model_config.head_dim
-        )
-        v_cache[i, : num_token_list[i]] = torch.randn(
-            num_token_list[i], model_config.head_dim
-        )
-
-    run_dynmic_par(
-        batch=batch,
-        cache_row_offset_tiled=cache_row_offset_tiled,
-        tile_N=tile_N,
-        metadata_fifo_depth=metadata_fifo_depth,
-        cache_write_back_fifo_depth=cache_write_back_fifo_depth,
-        model_config=model_config,
-        k_cache=k_cache.reshape(batch * maxN, model_config.head_dim),
-        v_cache=v_cache.reshape(batch * maxN, model_config.head_dim),
-        seq_len=seq_len_tiled,
-        offset=offset,
-        compute_bw=compute_bw,
-        mock_bf16=True,
-        simulate_rust="full",  # "full", "timing", "serialize", None
-        check_gold=False,
-        save_graph=True,
-    )

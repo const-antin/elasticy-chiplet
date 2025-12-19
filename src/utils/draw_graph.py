@@ -138,3 +138,7 @@ def save_graph_format(
         output_file_path = f"{output_filename}_{time.strftime("%m%d%H%M%S")}.svg"
         agraph.draw(output_file_path, prog="dot", format="svg")
         print(f"finished writing the STEP GRAPH to {output_file_path}")
+    if "dot" in format:
+        output_file_path = f"{output_filename}_{time.strftime("%m%d%H%M%S")}.dot"
+        agraph.write(output_file_path)
+        print(f"finished writing the STEP GRAPH to {output_file_path}")
