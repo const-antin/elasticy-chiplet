@@ -14,9 +14,9 @@ def build_flashattn_graph(
     model_config,
     query: Union[
         StepOps, Tuple[StepOps, int]
-    ],  # [DynB,1]  (tile: [query_per_kvhead,D])
-    key: Union[StepOps, Tuple[StepOps, int]],  # [DynB,1]    (tile: [1,D])
-    value: Union[StepOps, Tuple[StepOps, int]],  # [DynB,1]  (tile: [1,D])
+    ],  # [DynB,1]  (tile: [n_kv_head * query_per_kvhead,D])
+    key: Union[StepOps, Tuple[StepOps, int]],  # [DynB,1]    (tile: [n_kv_head,D])
+    value: Union[StepOps, Tuple[StepOps, int]],  # [DynB,1]  (tile: [n_kv_head,D])
     k_cache_underlying: torch.Tensor,
     v_cache_underlying: torch.Tensor,
     output_underlying: torch.Tensor,  # [B*query_per_kvhead, D]
@@ -45,9 +45,9 @@ def build_flashattn_graph(
 
 
     Inputs:
-    - query:    [DynB]       (tile: [query_per_kvhead,D])
-    - key:      [DynB]       (tile: [1,D])
-    - value:    [DynB]       (tile: [1,D])
+    - query:    [DynB,1]       (tile: [n_kv_head * query_per_kvhead,D])
+    - key:      [DynB,1]       (tile: [n_kv_head,D])
+    - value:    [DynB,1]       (tile: [n_kv_head,D])
     - K cache:  [DynB, DynN] (tile: [tileN,D])
     - v cache:  [DynB, DynN] (tile: [tileN,D])
 
@@ -70,7 +70,7 @@ def build_flashattn_graph(
 
 
     Outputs:
-    - output:   [DynB, DynN] (tile: [query_per_kvhead,D])
+    - output:   [DynB, 1] (tile: [n_kv_head * query_per_kvhead,D])
     """
 
     idx_len_counter = count(start=0)

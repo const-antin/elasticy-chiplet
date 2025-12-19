@@ -34,9 +34,11 @@ class Qwen30B:
 def build_dynmic_par(
     step_graph: MultiDiGraph,
     model_config,
-    query: torch.Tensor,  # [B*query_per_kvhead, D] (query_per_kvhead = 4 for Qwen, 8 for Mixtral)
-    key: torch.Tensor,  # [B, D]
-    value: torch.Tensor,  # [B, D]
+    query: Union[
+        StepOps, Tuple[StepOps, int]
+    ],  # [1,B,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, head_dim])
+    key: Union[StepOps, Tuple[StepOps, int]],  # [1,B,N_KV_HEAD] (tile: [1, head_dim])
+    value: Union[StepOps, Tuple[StepOps, int]],  # [1,B,N_KV_HEAD] (tile: [1, head_dim])
     k_cache: torch.Tensor,  # [B * N, D]
     v_cache: torch.Tensor,  # [B * N, D]
     idx: torch.Tensor,  # [B]
@@ -52,43 +54,20 @@ def build_dynmic_par(
     par_dispatch: int = 1,
     channel_dict: Dict[int, int] = {},
 ) -> List[RandomOffChipStore]:
+
     B = idx.shape[0]
     query_per_kvhead = model_config.query_per_kvhead
     head_dim = model_config.head_dim
 
     # ------------ Stage 1: Load the query, key, value, metadata ------------
-    # output shape: [1, B, 1] (tile: [query_per_kvhead, D])
-    load_q = OffChipLoad(
-        underlying=query,
-        stride=(1, 1),
-        out_shape_tiled=(B, 1),
-        tile_row=query_per_kvhead,
-        tile_col=head_dim,
-        par_dispatch=par_dispatch,
-        mock_bf16=mock_bf16,
-    )
+    # output shape: [1, B, n_kv_head] (tile: [query_per_kvhead, D])
+    load_q = query
 
-    # output shape: [1, B, 1] (tile: [1,D])
-    load_k = OffChipLoad(
-        underlying=query,
-        stride=(1, 1),
-        out_shape_tiled=(B, 1),
-        tile_row=1,
-        tile_col=head_dim,
-        par_dispatch=par_dispatch,
-        mock_bf16=mock_bf16,
-    )
+    # output shape: [1, B, n_kv_head] (tile: [1, D])
+    load_k = key
 
-    # output shape: [1, B, 1] (tile: [1,D])
-    load_v = OffChipLoad(
-        underlying=query,
-        stride=(1, 1),
-        out_shape_tiled=(B, 1),
-        tile_row=1,
-        tile_col=head_dim,
-        par_dispatch=par_dispatch,
-        mock_bf16=mock_bf16,
-    )
+    # output shape: [1, B, n_kv_head] (tile: [1, D])
+    load_v = value
 
     # output shape: [1, B] (tile: [1,1])
     load_idx = MetadataGen(
@@ -233,9 +212,9 @@ def build_dynmic_par(
     )
 
     # ------------ Stage 3: Partition data to parallelize ------------
-    # input stream shape:   [1, B, 1] (tile: [query_per_kvhead, D])
+    # input stream shape:   [1, B, 1] (tile: [n_kv_head * query_per_kvhead, D])
     # control stream shape: [1, B] (dtype: multihot)
-    # output stream shape:  [D0,1], [D1,1], ... [D_{par_factor-1},1] (tile: [query_per_kvhead, D])
+    # output stream shape:  [D0,1], [D1,1], ... [D_{par_factor-1},1] (tile: [n_kv_head * query_per_kvhead, D])
     partition_query = FlatPartition(
         graph=step_graph,
         input=load_q,
@@ -248,9 +227,9 @@ def build_dynmic_par(
     for stream, dyn_dim in zip(partition_query.stream_list, req_per_region):
         stream.shape = (dyn_dim,) + stream.shape[1:]
 
-    # input stream shape:   [1, B, 1] (tile: [1, D])
+    # input stream shape:   [1, B, 1] (tile: [n_kv_head, D])
     # control stream shape: [1, B] (dtype: multihot)
-    # output stream shape:  [D0,1], [D1,1], ... [D_{par_factor-1},1] (tile: [1,D])
+    # output stream shape:  [D0,1], [D1,1], ... [D_{par_factor-1},1] (tile: [1n_kv_head,D])
     partition_key = FlatPartition(
         graph=step_graph,
         input=load_k,
@@ -263,9 +242,9 @@ def build_dynmic_par(
     for stream, dyn_dim in zip(partition_key.stream_list, req_per_region):
         stream.shape = (dyn_dim,) + stream.shape[1:]
 
-    # input stream shape:   [1, B, 1] (tile: [1, D])
+    # input stream shape:   [1, B, 1] (tile: [n_kv_head, D])
     # control stream shape: [1, B] (dtype: multihot)
-    # output stream shape:  [D0,1], [D1,1], ... [D_{par_factor-1},1] (tile: [1,D])
+    # output stream shape:  [D0,1], [D1,1], ... [D_{par_factor-1},1] (tile: [n_kv_head,D])
     partition_value = FlatPartition(
         graph=step_graph,
         input=load_v,

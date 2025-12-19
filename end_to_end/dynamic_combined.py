@@ -205,18 +205,20 @@ def test_qwen_layer():
             # input:  (q) 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
             #         (k) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
             #         (v) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
-            # output: (q) 1 x [64,1,1] (tile: [N_HEAD, HEAD])
-            #         (k) 1 x [64,1,1] (tile: [N_KV_HEAD, HEAD])
-            #         (v) 1 x [64,1,1] (tile: [N_KV_HEAD, HEAD])
-            merged_q, merged_k, merged_v = qkv_gen_attention(step_graph, q, k, v)
+            # output: (q) 1 x [1,64,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, HEAD])
+            #         (k) 1 x [1,64,N_KV_HEAD] (tile: [1, HEAD])
+            #         (v) 1 x [1,64,N_KV_HEAD] (tile: [1, HEAD])
+            merged_q, merged_k, merged_v = qkv_gen_attention(
+                step_graph, q, k, v, model_config
+            )
 
             # [Attention]
-            # in : (q) 1 x [64] (tile: [N_HEAD, HEAD])
-            #      (k) 1 x [64] (tile: [N_KV_HEAD, HEAD])
-            #      (v) 1 x [64] (tile: [N_KV_HEAD, HEAD])
-            #      (idx) 1 x [64] (tile: [1,1])
-            #      (seq_len) 1 x [64] (tile: [1,1])
-            #      (offset) 1 x [64] (tile: [1,1])
+            # in : (q) 1 x [1,B,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, HEAD])
+            #      (k) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
+            #      (v) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
+            # tensors: (idx) [B] (tile: [1,1])
+            #          (seq_len) [B] (tile: [1,1])
+            #          (offset) [B] (tile: [1,1])
             # out: (o) 4 x [Dyn] (tile: [])
             #      (idx) 4 x [Dyn] (tile: [1,1])
             #      (seq_len) 4 x [Dyn] (tile: [1,1])
@@ -238,26 +240,39 @@ def test_qwen_layer():
 
             ############ Handle Output ############
 
-            for namei, i in zip(["q", "k", "v"], [q, k, v]):
-                for idx, j in enumerate(i):
-                    # _ = OffChipStore(
-                    #     graph=step_graph,
-                    #     input=j,
-                    #     par_dispatch=sim_config["par_dispatch"],
-                    #     store_file_name=f"output_{namei}_{idx}",
-                    # )
-                    if namei == "q" and idx == 0:
-                        print(f"output stream shape: {get_stream(j).shape}")
-                        print(f"output tile shape: {get_stream(j).stream_dtype.shape}")
-                        _ = PrinterContext(
-                            graph=step_graph,
-                            input=j,
-                        )
-                    else:
-                        _ = ConsumerContext(
-                            graph=step_graph,
-                            input=j,
-                        )
+            # for namei, i in zip(["q", "k", "v"], [merged_q, merged_k, merged_v]):
+            #     for idx, j in enumerate(i):
+            #         # _ = OffChipStore(
+            #         #     graph=step_graph,
+            #         #     input=j,
+            #         #     par_dispatch=sim_config["par_dispatch"],
+            #         #     store_file_name=f"output_{namei}_{idx}",
+            #         # )
+            #         if namei == "q" and idx == 0:
+            #             print(f"output stream shape: {get_stream(j).shape}")
+            #             print(f"output tile shape: {get_stream(j).stream_dtype.shape}")
+            #             _ = PrinterContext(
+            #                 graph=step_graph,
+            #                 input=j,
+            #             )
+            #         else:
+            #             _ = ConsumerContext(
+            #                 graph=step_graph,
+            #                 input=j,
+            #             )
+            for namei, i in zip(["q", "k", "v"], [merged_q, merged_k, merged_v]):
+                if namei == "q":
+                    print(f"output stream shape: {get_stream(i).shape}")
+                    print(f"output tile shape: {get_stream(i).stream_dtype.shape}")
+                    _ = PrinterContext(
+                        graph=step_graph,
+                        input=i,
+                    )
+                else:
+                    _ = ConsumerContext(
+                        graph=step_graph,
+                        input=i,
+                    )
 
             ############ Simulate ############
 
