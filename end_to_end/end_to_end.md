@@ -13,15 +13,53 @@ Input: [B,1,HID]
     - As we are simulating inference, we will assume 1 sequence per request
 
 QKV generation
-    - query: [B,1,HID] => [B,1,N_HEAD*HEAD] => [B,1,N_HEAD,HEAD] => [B,N_HEAD,1,HEAD]
-    - key: [B,HID] => [B,1,N_KV_HEAD*HEAD] => [B,1,N_KV_HEAD,HEAD] => [B,N_KV_HEAD,1,HEAD]
-    - value: [B,HID] => [B,1,N_KV_HEAD*HEAD] => [B,1,N_KV_HEAD,HEAD] => [B,N_KV_HEAD,1,HEAD]
+    - query: [B,1,HID] => [B,1,N_HEAD*HEAD] (q_proj)
+                       => [B,1,N_HEAD,HEAD] (view)
+                       => [B,1,N_HEAD,HEAD] (RMS Norm)
+                       => [B,N_HEAD,1,HEAD] (transpose)
+                       =>                   (rotary embedding)
+    - key: [B,HID] => [B,1,N_KV_HEAD*HEAD]  (k_proj)
+                   => [B,1,N_KV_HEAD,HEAD]  (view)
+                   => [B,1,N_KV_HEAD,HEAD]  (RMS Norm)
+                   => [B,N_KV_HEAD,1,HEAD]  (transpose)
+                   => [] (rotary embedding)
+    - value: [B,HID] => [B,1,N_KV_HEAD*HEAD] (v_proj)
+                     => [B,1,N_KV_HEAD,HEAD] (view)
+                     => [B,1,N_KV_HEAD,HEAD] (RMS Norm)
+                     => [B,N_KV_HEAD,1,HEAD] (transpose)
+    - cos
 
+    - sin
+
+
+    - attention: 
+    
+
+    
+        
+Attention:
+    - query: [B,N_HEAD,1,HEAD]
+    - key + k_cache: [B,N_HEAD,1+N,HEAD]
+    - val + v_cache: [B,N_HEAD,1+N,HEAD]
+    - qKT: [B,N_HEAD,1,HEAD] * [B,N_HEAD,1+N,HEAD] => [B,N_HEAD,1,1+N]
+    - softmax: [B,N_HEAD,1,1+N] => [B,N_HEAD,1,1+N]
+    - x V: [B,N_HEAD,1,1+N], [B,N_HEAD,1+N,HEAD] => [B,N_HEAD,1,HEAD]
+
+    - Overall flow:
+        [B,N_HEAD,1,HEAD] * [B,N_HEAD,1+N,HEAD] => [B,N_HEAD,1,1+N] (qkT)
+                                                => [B,N_HEAD,1,1+N] (softmax)
+        [B,N_HEAD,1,1+N]  * [B,N_HEAD,1+N,HEAD] => [B,N_HEAD,1,HEAD] (x V)
+        
+        [B,N_HEAD,1,HEAD] => [B,1,N_HEAD*HEAD] (reshape)
+
+        [B,1,N_HEAD*HEAD] * [N_HEAD*HEAD,HID] => [B,1,HID] (o_proj)
+
+-----
 RMS Norm:
-    - query: 
-        var: [B,N_HEAD,1,HEAD] => [B,N_HEAD,1,1]  (torch.rsqt(hidden_states.pow(2).mean(-1, keepdim=True) + eps))
-        out: [B,N_HEAD,1,HEAD] * [B,N_HEAD,1,1] => [B,N_HEAD,1,HEAD]
-    - key: same (but instead of N_HEAD, it's N_KV_HEAD)
+        - query: 
+            var: [B,N_HEAD,1,HEAD] => [B,N_HEAD,1,1]  (torch.rsqt(hidden_states.pow(2).mean(-1, keepdim=True) + eps))
+            out: [B,N_HEAD,1,HEAD] * [B,N_HEAD,1,1] => [B,N_HEAD,1,HEAD]
+        - key: same (but instead of N_HEAD, it's N_KV_HEAD)
 
 Rotary Embedding:
     - query:
@@ -33,15 +71,6 @@ Rotary Embedding:
         rotate_half(q) * sin: [B,N_HEAD,1,HEAD] * [B,1,1,HEAD]
         out: [B,N_HEAD,1,HEAD], [B,N_KV_HEAD,1,HEAD]
     - Note: As we align it with the tile size in the stream, this becomes partition - reassemble where the two output streams from partition are twisted.
-    
-Attention:
-    - query: [B,N_HEAD,1,HEAD]
-    - key + k_cache: [B,N_HEAD,1+N,HEAD]
-    - val + v_cache: [B,N_HEAD,1+N,HEAD]
-    - qKT: [B,N_HEAD,1,HEAD] * [B,N_HEAD,1+N,HEAD] => [B,N_HEAD,1,1+N]
-    - softmax: [B,N_HEAD,1,1+N] => [B,N_HEAD,1,1+N]
-    - x V: [B,N_HEAD,1,1+N], [B,N_HEAD,1+N,HEAD] => [B,N_HEAD,1,HEAD]
-
 
 ## Tiling and Parallelization used in the existing implementations
 

@@ -190,12 +190,13 @@ def rms_norm(
     input:  4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
     output: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
     """
-    tile_dtype = get_stream(inputs[0]).stream_dtype.tile_dtype
 
-    # [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    final_out_streams = []
+    for in_i in inputs:
 
-    pow2 = [
-        UnaryMap(
+        # [1,16,1,1]    (tile: [N_HEAD,HEAD])
+
+        pow2 = UnaryMap(
             graph=step_graph,
             input=UnaryMap(
                 graph=step_graph,
@@ -208,62 +209,51 @@ def rms_norm(
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
         )
-        for in_i in inputs
-    ]
 
-    # [1,16,1,1]    (tile: [N_HEAD,HEAD])
+        # [1,16,1,1]    (tile: [N_HEAD,HEAD])
 
-    norm = [
-        UnaryMap(
+        norm = UnaryMap(
             graph=step_graph,
-            input=in_i,
+            input=pow2,
             fn=map_fn.RowWiseSum(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["intra_tile_rowsum"],
         )
-        for in_i in pow2
-    ]
 
-    # [1,16,1,1]    (tile: [N_HEAD,1])
+        # [1,16,1,1]    (tile: [N_HEAD,1])
 
-    add_eps = [
-        UnaryMap(
+        add_eps = UnaryMap(
             graph=step_graph,
-            input=in_i,
+            input=norm,
             fn=map_fn.AddImmediate(constant=1e-06),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
         )
-        for in_i in norm
-    ]
 
-    # [1,16,1,1]    (tile: [N_HEAD,1])
+        # [1,16,1,1]    (tile: [N_HEAD,1])
 
-    rsqrt = [
-        UnaryMap(
+        rsqrt = UnaryMap(
             graph=step_graph,
-            input=in_i,
+            input=add_eps,
             fn=map_fn.Rsqrt(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
         )
-        for in_i in add_eps
-    ]
 
-    # [1,16,1,1]    (tile: [N_HEAD,HEAD])
-    # [1,16,1,1]    (tile: [N_HEAD,1])
+        # [1,16,1,1]    (tile: [N_HEAD,HEAD])
+        # [1,16,1,1]    (tile: [N_HEAD,1])
 
-    return [
-        BinaryMap(
+        final_out = BinaryMap(
             graph=step_graph,
-            in1=in_1,
-            in2=in_2,
+            in1=in_i,
+            in2=rsqrt,
             fn=map_fn.Mul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
         )
-        for in_1, in_2 in zip(inputs, rsqrt)
-    ]
+        final_out_streams.append(final_out)
+
+    return final_out_streams
 
 
 def rotate_half(

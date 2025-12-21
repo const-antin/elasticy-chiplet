@@ -11,8 +11,9 @@ def analyze_context_tokens_std(input_file, output_file, batch_size):
     # Read the CSV file
     df = pd.read_csv(input_file)
 
-    # Calculate standard deviation of entire ContextTokens column
+    # Calculate standard deviation and median of entire ContextTokens column
     overall_std = df["ContextTokens"].std()
+    overall_median = df["ContextTokens"].median()
 
     # Prepare results list
     results = []
@@ -40,6 +41,7 @@ def analyze_context_tokens_std(input_file, output_file, batch_size):
             results.append(
                 {
                     "overall_std_dev": overall_std,
+                    "overall_median": overall_median,
                     "start_idx": start_idx,
                     "end_idx": end_idx,
                     "range_std_dev": range_std,
@@ -57,6 +59,7 @@ def analyze_context_tokens_std(input_file, output_file, batch_size):
 
     print(f"Analysis complete!")
     print(f"Overall standard deviation of ContextTokens: {overall_std:.4f}")
+    print(f"Overall median of ContextTokens: {overall_median:.4f}")
     print(f"Generated {len(results)} sliding window calculations")
     print(f"Results saved to: {output_file}")
 
@@ -67,7 +70,7 @@ def analyze_context_tokens_std(input_file, output_file, batch_size):
 if __name__ == "__main__":
     # Replace 'input.csv' and 'output.csv' with your actual file names
     input_filename = "/home/ginasohn/step_tl/dynamic_par/azure_trace/AzureLLMInferenceTrace_conv_1_5000.csv"
-    batch_size = 80
+    batch_size = 16
     output_filename = f"/home/ginasohn/step_tl/dynamic_par/azure_trace/std_analysis_results_b{batch_size}.csv"
 
     try:

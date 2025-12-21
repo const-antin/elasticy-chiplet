@@ -10,15 +10,17 @@ from networkx import MultiDiGraph
 
 from utils.draw_graph import save_graph_format
 from rewrite.broadcast import infer_broadcast
-from step_py.ops import LinearOffChipLoad as OffChipLoad
-from step_py.ops import StepOps, get_stream
 from sim import SimConfig, simulate, HBMConfig
+
+from step_py.ops import LinearOffChipLoad as OffChipLoad
+from step_py.ops import StepOps, get_stream, BinaryMap, RetileStreamify
 from step_py.utility_ops import PrinterContext, ConsumerContext
+from step_py.functions import map_fn
 
 from end_to_end.model_configs import *
-from end_to_end.dynamic_parallel import build_dynamic_par
-from end_to_end.qkv_gen import qkv_gen
-from end_to_end.conversion import qkv_gen_attention
+from end_to_end.dynamic_parallel import build_dynamic_par, reshape_o_proj
+from end_to_end.qkv_gen import qkv_gen, rms_norm
+from end_to_end.conversion import qkv_gen_attention, input_reassemble
 
 
 def combined_atten_moe(input_streams: List[Union[StepOps, Tuple[StepOps, int]]]):
@@ -66,6 +68,7 @@ def test_qwen_layer():
     sim_config = {
         "metadata_fifo_depth": 16,
         "cache_write_back_fifo_depth": 4,
+        "residual_fifo_depth": 32,
         "par_dispatch": 4,
         "mock_bf16": True,
         "channel_dict": {},
@@ -87,6 +90,7 @@ def test_qwen_layer():
 
     # ====== Tile config ======
     tile_b = 16  # during QKV generation
+    hidden_dim_tile = 64
 
     # ====== Input config ======
     batch = 64
@@ -184,15 +188,26 @@ def test_qwen_layer():
             ############ Start building the graph ############
             step_graph = MultiDiGraph()
 
+            # [Layer Norm (RMS Norm)]
+            # [B,HID] => [B,HID]
+            # input:  4 x [1,1,1] (tile: [16,HID])
+            # output: 4 x [1,1,1] (tile: [16,HID])
+            input_layer_norm = rms_norm(
+                step_graph,
+                par_inputs,
+                model_config,
+                sim_config,
+            )
+
             # [QKV Gen]
-            # [16,HID] => [16,N_HEAD,HEAD]
+            # [B,HID] => [B,N_HEAD,HEAD]
             # input:      4 x [1,1,1] (tile: [16,HID])
             # output: (q) 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
             #         (k) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
             #         (v) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
             q, k, v = qkv_gen(
                 step_graph=step_graph,
-                inputs=par_inputs,
+                inputs=input_layer_norm,
                 q_proj=q_proj,
                 k_proj=k_proj,
                 v_proj=v_proj,
@@ -203,6 +218,7 @@ def test_qwen_layer():
             )
 
             # [QKV Gen => Attention]
+            # [B,N_HEAD,HEAD] => [B,N_HEAD,HEAD]
             # input:  (q) 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
             #         (k) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
             #         (v) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
@@ -214,17 +230,18 @@ def test_qwen_layer():
             )
 
             # [Attention]
+            # [64,N_HEAD,HEAD] => [64,N_HEAD,HEAD] => [64,N_HEAD,HEAD,
             # in : (q) 1 x [1,B,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, HEAD])
             #      (k) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
             #      (v) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
             # tensors: (idx) [B] (tile: [1,1])
             #          (seq_len) [B] (tile: [1,1])
             #          (offset) [B] (tile: [1,1])
-            # out: (o) 4 x [Dyn] (tile: [])
-            #      (idx) 4 x [Dyn] (tile: [1,1])
-            #      (seq_len) 4 x [Dyn] (tile: [1,1])
-            #      (offset) 4 x [Dyn] (tile: [1,1])
-            par_atten_outputs = build_dynamic_par(
+            # out: (o) 4 x [Dyn, num_kv_heads] (tile: [query_per_kvhead, D])
+            #      (idx) 4 x [Dyn] (tile: [1,1]) => Sinked for now, but can be used for future iterations
+            #      (seq_len) 4 x [Dyn] (tile: [1,1]) => Sinked for now, but can be used for future iterations
+            #      (offset) 4 x [Dyn] (tile: [1,1]) => Sinked for now, but can be used for future iterations
+            par_atten_outputs, dyn_par_distribution = build_dynamic_par(
                 step_graph=step_graph,
                 model_config=model_config,
                 query=merged_q,
@@ -246,16 +263,70 @@ def test_qwen_layer():
                 channel_dict=sim_config["channel_dict"],
             )
 
-            for out_i in par_atten_outputs:
-                _ = ConsumerContext(
-                    graph=step_graph,
-                    input=out_i,
-                )
+            # for out_i_idx, out_i in enumerate(par_atten_outputs):
+            #     if out_i_idx == 0:
+            #         _ = PrinterContext(
+            #             graph=step_graph,
+            #             input=out_i,
+            #         )
+            #     else:
+            #         _ = ConsumerContext(
+            #             graph=step_graph,
+            #             input=out_i,
+            #         )
 
-            # [Attention => MoE]
-            # sink idx, seq_len, offset for now
-            # in:  4 x [Dyn] (tile: [])
+            # [Reshape & o_proj]
+            # in:  4 x [Dyn, num_kv_heads] (tile: [query_per_kvhead, D])
+            # out: 1 x [4] (tile: [16, HID])
+            o_proj, dyn_par_collection = reshape_o_proj(
+                step_graph, par_atten_outputs, model_config, sim_config, hidden_dim_tile
+            )
+
+            # [Reorder input tiles before residual add]
+            # in:  4 x [1,1,1] (tile: [16,HID])
+            # out: 1 x [4] (tile: [16,HID])
+            reordered_inputs = input_reassemble(
+                step_graph,
+                par_inputs,
+                dyn_par_distribution,
+                dyn_par_collection,
+                model_config,
+                sim_config,
+            )
+
+            # [Residual Add]
+            # in:  1x [4] (tile: [16,HID])
+            # out: 1x [4] (tile: [16,HID])
+            res_add_0 = BinaryMap(
+                graph=step_graph,
+                in1=o_proj,
+                in2=reordered_inputs,
+                fn=map_fn.Add(),
+                write_back_mu=False,
+                compute_bw=sim_config["compute_bw"]["exp"],
+            )
+
+            # [RMS Norm]
+            # in:  1 x [4] (tile: [16,HID])
+            # out: 1 x [4] (tile: [16,HID])
+            post_attention_layer_norm = rms_norm(
+                step_graph,
+                [res_add_0],
+                model_config,
+                sim_config,
+            )[0]
+
+            # [RMS Norm => MoE]
+            # in:  [4] (tile: [16,HID])
             # out: [64] (tile: [1,HID])
+            prepare_moe = RetileStreamify(
+                graph=step_graph, input=post_attention_layer_norm, split_row=True
+            )
+
+            _ = ConsumerContext(
+                graph=step_graph,
+                input=prepare_moe,
+            )
 
             # The gating network has to be in here, but to preserve the
             # expert routing data, we replace it with a SelectGen node for now.
@@ -265,6 +336,8 @@ def test_qwen_layer():
             # in: [64] (tile: [1,HID])
             # control: [64]
             # timeshare
+
+            # residual add with output of the previous residual add and output of MoE
 
             ############ Handle Output ############
 
@@ -306,7 +379,7 @@ def test_qwen_layer():
             ############ Simulate ############
 
             step_graph = infer_broadcast(step_graph)
-            save_graph = True
+            save_graph = False
 
             if save_graph:
                 OUTPUT_FILENAME = "qkv_gen_attention"
@@ -314,7 +387,7 @@ def test_qwen_layer():
                     step_graph,
                     OUTPUT_FILENAME,
                     [
-                        "dot",
+                        "svg",
                     ],
                 )
 
@@ -326,7 +399,7 @@ def test_qwen_layer():
                 False,  # logging
                 hbm_config,
                 SimConfig(
-                    channel_depth=None,
+                    channel_depth=4,
                     functional_sim=simulate_rust == "full",
                     mock_bf16=sim_config["mock_bf16"],
                 ),
