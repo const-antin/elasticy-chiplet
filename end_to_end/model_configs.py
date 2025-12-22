@@ -57,9 +57,30 @@ class Qwen30B(BaseModelConfig):
 
 
 @dataclass
-class Mixtral8x7B:
-    hidden_dim = 4096
-    head_dim = 128
-    num_heads = 32
-    num_kv_heads = 8
-    query_per_kvhead = 4  # Should be (num_heads / num_kv_heads)
+class SmallerMixtral8x7B(BaseModelConfig):  # 8x scaled down version for each dimension
+    hidden_dim: int = 512  # 409/8
+    head_dim: int = 128 // 4
+    num_heads: int = 32 // 2
+    num_kv_heads: int = 8 // 2
+    query_per_kvhead: int = 4  # Should be (num_heads / num_kv_heads)
+
+    n_routed_experts: int = 8
+    n_activated_experts: int = 2
+    dim: int = 512  # 4096/8
+    moe_inter_dim: int = 1792  # 14336/8 (Can use tile size upto 256)
+
+
+@dataclass
+class Mixtral8x7B(BaseModelConfig):
+    hidden_dim: int = 4096
+    head_dim: int = 128
+    num_heads: int = 32
+    num_kv_heads: int = 8
+    query_per_kvhead: int = 4  # Should be (num_heads / num_kv_heads)
+
+    n_routed_experts: int = 8
+    n_activated_experts: int = 2
+    dim: int = 4096
+    moe_inter_dim: int = (
+        14336  # https://huggingface.co/mistralai/Mixtral-8x7B-Instruct-v0.1/blob/main/config.json#L11
+    )

@@ -1,0 +1,500 @@
+from typing import List, Union, Tuple
+import csv
+from dataclasses import dataclass
+import random
+import math
+
+import torch
+import numpy as np
+from networkx import MultiDiGraph
+
+from step_py.datatype import Float32
+from utils.draw_graph import save_graph_format
+from rewrite.broadcast import infer_broadcast
+
+from sim import SimConfig, simulate, HBMConfig
+
+from step_py.ops import (
+    StepOps,
+    get_stream,
+    LinearOffChipLoad as OffChipLoad,
+    BinaryMap,
+    Flatten,
+    StaticReassemble,
+    RetileStreamify,
+    ReshapePadStream,
+)
+from step_py.utility_ops import PrinterContext, ConsumerContext
+from step_py.functions import map_fn, init_fn
+
+from utils.moe import *
+
+from end_to_end.model_configs import *
+from end_to_end.static_parallel import build_static_par, reshape_o_proj
+from end_to_end.qkv_gen import qkv_gen, rms_norm
+from end_to_end.conversion import qkv_gen_attention, input_reassemble
+from end_to_end.config_timemultiplex import build_and_calculate_metric
+
+
+def run_static_baseline(model_name: str, is_small=False):
+    seed = 5
+    torch.manual_seed(seed)
+
+    # ====== Model config ======
+    model_config: BaseModelConfig
+    if model_name == "mixtral":
+        model_config = SmallerMixtral8x7B() if is_small else Mixtral8x7B()
+    elif model_name == "qwen":
+        model_config = SmallerQwen30B() if is_small else Qwen30B()
+
+    # ====== Simulation config ======
+    sim_config = {
+        "metadata_fifo_depth": 16,
+        "cache_write_back_fifo_depth": 4,
+        "residual_fifo_depth": 32,
+        "par_dispatch": 4,
+        "mock_bf16": True,
+        "channel_dict": {},
+        "compute_bw": {
+            "matmul": 2048,
+            "exp": 2048,
+            "multv": 2048,
+            "tile_wise_rowsum": 2048,
+            "intra_tile_rowsum": 2048,
+            "softmax_div": 2048,
+            "retile": 2048,
+        },
+    }
+
+    # ====== Cache config ======
+    maxN = 6464
+    tile_seq_len = 32
+    cache_row_offset_tiled = maxN // tile_seq_len
+
+    # ====== Tile config ======
+    tile_b = 16  # during QKV generation
+    hidden_dim_tile = 64
+
+    # ====== Input config ======
+    batch = 64
+    par_factor = 4
+    input_tensor = torch.randn(batch, model_config.hidden_dim)  # [B, HID]
+    q_proj = torch.randn(
+        model_config.hidden_dim, model_config.num_heads * model_config.head_dim
+    )
+    k_proj = torch.randn(
+        model_config.hidden_dim, model_config.num_kv_heads * model_config.head_dim
+    )
+    v_proj = torch.randn(
+        model_config.hidden_dim, model_config.num_kv_heads * model_config.head_dim
+    )
+    cos = torch.randn(batch, 1, model_config.head_dim)
+    sin = torch.randn(batch, 1, model_config.head_dim)
+    # cos, sin
+
+    # ====== Data Creation ======
+    k_cache = torch.zeros(batch, maxN, model_config.num_kv_heads, model_config.head_dim)
+    v_cache = torch.zeros(batch, maxN, model_config.num_kv_heads, model_config.head_dim)
+
+    random.seed(42)
+    # num_token_list = [random.randint(8, 30) for _ in range(batch)]
+
+    # ---- config for batch 64 ----
+    batch_list_b64 = {
+        "high": [
+            # batch with high stdev
+            # {"start": 961, "end": 1024, "stdev": 1457},
+            # {"start": 3239, "end": 3302, "stdev": 1374},
+            # {"start": 1727, "end": 1790, "stdev": 1370},
+        ],
+        "med": [
+            # batch with similar stdev
+            # {"start": 4007, "end": 4070, "stdev": 996},
+            # {"start": 3123, "end": 3186, "stdev": 995},
+            # {"start": 733, "end": 796, "stdev": 995},
+        ],
+        "low": [
+            # batch with lowest stdev
+            {"start": 2019, "end": 2082, "stdev": 508},
+            # {"start": 4185, "end": 4248, "stdev": 484},
+            # {"start": 271, "end": 334, "stdev": 477},
+        ],
+    }
+
+    # ---- Time multiplexing config ----
+    n_par_region = 128  # 64
+    round_N = 1
+    tile_F = 48
+
+    expert_per_region = model_config.n_routed_experts // n_par_region
+
+    base_flops = 1024  # unit flop for 128 case (no time sharing)
+    flops_for_weighted_sum = 1024  # fixed among sweep
+
+    sim_config["gate_compute_bw"] = base_flops
+    sim_config["up_compute_bw"] = base_flops
+    sim_config["act_fn_compute_bw"] = base_flops
+    sim_config["mult_compute_bw"] = base_flops
+    sim_config["down_compute_bw"] = base_flops
+    sim_config["weight_scale_compute_bw"] = flops_for_weighted_sum
+    sim_config["accum_compute_bw"] = flops_for_weighted_sum
+
+    # ------------ Expert Indices ------------
+    # iter = 8
+    # layer = 10
+    # expert_selection_file = f"./dyn_tiling/expert_routing/{model_name}_b{batch}/iter_{iter:03d}_layer_{layer:03d}.npz"
+    # expert_indices_npz = np.load(expert_selection_file)
+    # expert_indices = torch.from_numpy(
+    #     expert_indices_npz["data"]
+    # )  # [B, n_activated_experts]
+
+    # # expert_counts: [n_routed_experts] (bincount across all batches)
+    # expert_counts = torch.bincount(
+    #     expert_indices.flatten(), minlength=model_config.n_routed_experts
+    # )
+    # print(f"Expert counts: {expert_counts}")
+
+    # expert_multihot = topk_to_multihot(
+    #     expert_indices, model_config.n_routed_experts
+    # )  # [B, n_routed_experts]
+    # expert_onehot = topk_to_onehot(
+    #     expert_indices, model_config.n_routed_experts
+    # )  # [B, n_activated_experts, n_routed_experts]
+
+    # # Expert routing weights
+    # # Apply softmax to normalize the weights
+    # expert_weights = torch.softmax(
+    #     torch.randn(batch, model_config.n_activated_experts), dim=-1
+    # )  # [B, n_activated_experts]
+
+    # # ---------------- Expert Weights ----------------------
+    # linear_gate_list = [
+    #     torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
+    #     for _ in range(model_config.n_routed_experts)
+    # ]
+    # linear_up_list = [
+    #     torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
+    #     for _ in range(model_config.n_routed_experts)
+    # ]
+    # linear_down_list = [
+    #     torch.nn.Linear(model_config.moe_inter_dim, model_config.dim, bias=False)
+    #     for _ in range(model_config.n_routed_experts)
+    # ]
+
+    # w_gate_list = [
+    #     linear_gate.weight.T.detach().clone().contiguous()
+    #     for linear_gate in linear_gate_list
+    # ]
+    # w_up_list = [
+    #     linear_up.weight.T.detach().clone().contiguous() for linear_up in linear_up_list
+    # ]
+    # w_down_list = [
+    #     linear_down.weight.T.detach().clone().contiguous()
+    #     for linear_down in linear_down_list
+    # ]
+    # ------------------------------------------------------
+
+    for kv_length_var, batch_list in batch_list_b64.items():
+
+        for batch_spec in batch_list:
+            result_dict = {}
+
+            assert (
+                batch == batch_spec["end"] - batch_spec["start"] + 1
+            ), "Batch must be equal to high - low + 1"
+
+            trace_file = f"./dynamic_par/azure_trace/b{batch}/conv_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.npy"
+            raw_np_arr = np.load(trace_file)
+            np_arr_int = raw_np_arr.astype(np.int64)
+            num_token_list = np_arr_int.tolist()
+            print(f"num_token_list: {num_token_list}")
+
+            seq_len_tiled = torch.tensor(
+                [(x + 1 + tile_seq_len - 1) // tile_seq_len for x in num_token_list]
+            )
+
+            offset = torch.tensor([x % tile_seq_len for x in num_token_list])
+
+            # ====== Initialize KV cache ======
+            # k_cache: [batch, maxN, num_kv_heads, head_dim]
+            # v_cache: [batch, maxN, num_kv_heads, head_dim]
+            for i in range(batch):
+                k_cache[i, : num_token_list[i]] = torch.randn(
+                    num_token_list[i], model_config.num_kv_heads, model_config.head_dim
+                )
+                v_cache[i, : num_token_list[i]] = torch.randn(
+                    num_token_list[i], model_config.num_kv_heads, model_config.head_dim
+                )
+
+            # ====== Input Generation ======
+            # 4 x [1,1,1] (tile: [16,HID])
+            par_inputs = [
+                OffChipLoad(
+                    underlying=input_tensor[i * 16 : (i + 1) * 16, :],  # [16, HID]
+                    stride=(1, 1),
+                    out_shape_tiled=(1, 1),
+                    tile_row=tile_b,
+                    tile_col=model_config.hidden_dim,
+                    par_dispatch=sim_config["par_dispatch"],
+                    mock_bf16=sim_config["mock_bf16"],
+                )
+                for i in range(par_factor)
+            ]
+
+            ############ Start building the graph ############
+            step_graph = MultiDiGraph()
+
+            # [Layer Norm (RMS Norm)]
+            # [B,HID] => [B,HID]
+            # input:  4 x [1,1,1] (tile: [16,HID])
+            # output: 4 x [1,1,1] (tile: [16,HID])
+            input_layer_norm = rms_norm(
+                step_graph,
+                par_inputs,
+                model_config,
+                sim_config,
+            )
+
+            # [QKV Gen]
+            # [B,HID] => [B,N_HEAD,HEAD]
+            # input:      4 x [1,1,1] (tile: [16,HID])
+            # output: (q) 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
+            #         (k) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
+            #         (v) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
+            q, k, v = qkv_gen(
+                step_graph=step_graph,
+                inputs=input_layer_norm,
+                q_proj=q_proj,
+                k_proj=k_proj,
+                v_proj=v_proj,
+                cos=cos,
+                sin=sin,
+                model_config=model_config,
+                sim_config=sim_config,
+            )
+
+            # [QKV Gen => Attention]
+            # [B,N_HEAD,HEAD] => [B,N_HEAD,HEAD]
+            # input:  (q) 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
+            #         (k) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
+            #         (v) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
+            # output: (q) 1 x [1,64,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, HEAD])
+            #         (k) 1 x [1,64,N_KV_HEAD] (tile: [1, HEAD])
+            #         (v) 1 x [1,64,N_KV_HEAD] (tile: [1, HEAD])
+            merged_q, merged_k, merged_v = qkv_gen_attention(
+                step_graph, q, k, v, model_config
+            )
+
+            # [Attention]
+            # [64,N_HEAD,HEAD] => [64,N_HEAD,HEAD] => [64,N_HEAD,HEAD,
+            # in : (q) 1 x [1,B,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, HEAD])
+            #      (k) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
+            #      (v) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
+            # tensors: (idx) [B] (tile: [1,1])
+            #          (seq_len) [B] (tile: [1,1])
+            #          (offset) [B] (tile: [1,1])
+            # out: (o) 4 x [16, num_kv_heads] (tile: [query_per_kvhead, D])
+            #      (idx) 4 x [16] (tile: [1,1]) => Sinked for now, but can be used for future iterations
+            #      (seq_len) 4 x [16] (tile: [1,1]) => Sinked for now, but can be used for future iterations
+            #      (offset) 4 x [16] (tile: [1,1]) => Sinked for now, but can be used for future iterations
+            par_atten_outputs = build_static_par(
+                step_graph=step_graph,
+                model_config=model_config,
+                query=merged_q,
+                key=merged_k,
+                value=merged_v,
+                k_cache=k_cache.flatten(0, -2),  # [-1, head_dim]
+                v_cache=v_cache.flatten(0, -2),  # [-1, head_dim]
+                idx=torch.arange(batch, dtype=torch.int64).to(torch.uint64),
+                seq_len=seq_len_tiled.to(torch.uint64),
+                offset=offset.to(torch.uint64),
+                par_factor=4,
+                metadata_fifo_depth=sim_config["metadata_fifo_depth"],
+                cache_write_back_fifo_depth=sim_config["cache_write_back_fifo_depth"],
+                cache_row_offset_tiled=cache_row_offset_tiled,
+                tile_N=tile_seq_len,
+                compute_bw=sim_config["compute_bw"],
+                mock_bf16=sim_config["mock_bf16"],
+                par_dispatch=sim_config["par_dispatch"],
+                channel_dict=sim_config["channel_dict"],
+            )
+
+            # for out_i_idx, out_i in enumerate(par_atten_outputs):
+            #     if out_i_idx == 0:
+            #         _ = PrinterContext(
+            #             graph=step_graph,
+            #             input=out_i,
+            #         )
+            #     else:
+            #         _ = ConsumerContext(
+            #             graph=step_graph,
+            #             input=out_i,
+            #         )
+
+            # [Reshape & o_proj]
+            # in:  4 x [16, num_kv_heads] (tile: [query_per_kvhead, D])
+            # out: 1 x [4] (tile: [16, HID])
+            o_proj = reshape_o_proj(
+                step_graph, par_atten_outputs, model_config, sim_config, hidden_dim_tile
+            )
+
+            # [Reorder input tiles before residual add]
+            # in:  4 x [1,1,1] (tile: [16,HID])
+            #  =>  1 x [4,1,1] (tile: [16,HID])
+            # out: 1 x [4] (tile: [16,HID])
+            reordered_inputs = Flatten(
+                step_graph,
+                StaticReassemble(
+                    step_graph, par_inputs, par_inputs[0].stream.rank, [1] * 4
+                ),
+                0,
+                2,
+            )
+
+            sim_config["channel_dict"][reordered_inputs.instance_id] = sim_config[
+                "residual_fifo_depth"
+            ]
+
+            # [Residual Add]
+            # in:  1x [4] (tile: [16,HID])
+            # out: 1x [4] (tile: [16,HID])
+            res_add_0 = BinaryMap(
+                graph=step_graph,
+                in1=o_proj,
+                in2=reordered_inputs,
+                fn=map_fn.Add(),
+                write_back_mu=False,
+                compute_bw=sim_config["compute_bw"]["exp"],
+            )
+
+            # [RMS Norm]
+            # in:  1 x [4] (tile: [16,HID])
+            # out: 1 x [4] (tile: [16,HID])
+            post_attention_layer_norm = rms_norm(
+                step_graph,
+                [res_add_0],
+                model_config,
+                sim_config,
+            )[0]
+
+            # [RMS Norm => MoE]
+            # in:  [4] (tile: [16,HID])
+            # out: [64] (tile: [1,HID])
+            #   => [1,64] (tile: [1,HID])
+            prepare_moe = ReshapePadStream(
+                graph=step_graph,
+                input=RetileStreamify(
+                    graph=step_graph, input=post_attention_layer_norm, split_row=True
+                ),
+                chunk_size=batch,
+                reshape_rank=0,
+                write_back_mu=False,
+                pad_fn=init_fn.Zero(
+                    shape=(1, model_config.hidden_dim), dtype=Float32()
+                ),
+                have_pad_stream=False,
+            )
+
+            # Calculate the metrics so far
+
+            # Call the function to build the graph for the MoE part & residual add
+            # & Calculate the metric for the MoE part
+
+            # moe_output = build_and_calculate_metric(
+            #     step_graph,
+            #     prepare_moe,
+            #     res_add_0,
+            #     expert_multihot,
+            #     expert_onehot,
+            #     expert_weights,
+            #     w_gate_list,
+            #     w_up_list,
+            #     w_down_list,
+            #     model_config,
+            #     sim_config,
+            #     batch,
+            #     round_N,
+            #     tile_F,
+            #     n_par_region,
+            #     result_dict,
+            # )
+
+            _ = ConsumerContext(
+                graph=step_graph,
+                input=prepare_moe,
+            )
+
+            # The gating network has to be in here, but to preserve the
+            # expert routing data, we replace it with a SelectGen node for now.
+            # In reality, this would be similar to the QKV generation's (linear - normalize) structure.
+
+            ############ Handle Output ############
+
+            # for namei, i in zip(["q", "k", "v"], [merged_q, merged_k, merged_v]):
+            #     for idx, j in enumerate(i):
+            #         # _ = OffChipStore(
+            #         #     graph=step_graph,
+            #         #     input=j,
+            #         #     par_dispatch=sim_config["par_dispatch"],
+            #         #     store_file_name=f"output_{namei}_{idx}",
+            #         # )
+            #         if namei == "q" and idx == 0:
+            #             print(f"output stream shape: {get_stream(j).shape}")
+            #             print(f"output tile shape: {get_stream(j).stream_dtype.shape}")
+            #             _ = PrinterContext(
+            #                 graph=step_graph,
+            #                 input=j,
+            #             )
+            #         else:
+            #             _ = ConsumerContext(
+            #                 graph=step_graph,
+            #                 input=j,
+            #             )
+
+            # for namei, i in zip(["q", "k", "v"], [merged_q, merged_k, merged_v]):
+            #     if namei == "q":
+            #         print(f"output stream shape: {get_stream(i).shape}")
+            #         print(f"output tile shape: {get_stream(i).stream_dtype.shape}")
+            #         _ = PrinterContext(
+            #             graph=step_graph,
+            #             input=i,
+            #         )
+            #     else:
+            #         _ = ConsumerContext(
+            #             graph=step_graph,
+            #             input=i,
+            #         )
+
+            ############ Simulate ############
+
+            step_graph = infer_broadcast(step_graph)
+            save_graph = False
+
+            if save_graph:
+                OUTPUT_FILENAME = "qkv_gen_attention"
+                save_graph_format(
+                    step_graph,
+                    OUTPUT_FILENAME,
+                    [
+                        "svg",
+                    ],
+                )
+
+            simulate_rust = "timing"
+
+            hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
+            cycles, duration_ms, duration_s = simulate(
+                step_graph,
+                False,  # logging
+                hbm_config,
+                SimConfig(
+                    channel_depth=64,
+                    functional_sim=simulate_rust == "full",
+                    mock_bf16=sim_config["mock_bf16"],
+                ),
+                "graph.pb",
+            )
+
+
+def test_static_models():
+    run_static_baseline(model_name="mixtral", is_small=True)

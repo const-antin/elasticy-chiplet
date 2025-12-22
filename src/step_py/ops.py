@@ -3334,7 +3334,7 @@ class RetileStreamify(StepOps):
         in_stream_tile: Union[Tile, DynTile] = in_stream.stream_dtype
 
         if split_row:
-            assert (
+            assert chunk == 1 or (
                 in_stream_tile.shape[0] % chunk == 0
             ), f"Tile row size {in_stream_tile.shape[0]} must be divisible by chunk size {chunk}."
             num_chunks = in_stream_tile.shape[0] // chunk
