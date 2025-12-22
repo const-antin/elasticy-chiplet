@@ -8,61 +8,38 @@ import torch
 import numpy as np
 from networkx import MultiDiGraph
 
+from step_py.datatype import Float32
 from utils.draw_graph import save_graph_format
 from rewrite.broadcast import infer_broadcast
 from sim import SimConfig, simulate, HBMConfig
 
 from step_py.ops import LinearOffChipLoad as OffChipLoad
-from step_py.ops import StepOps, get_stream, BinaryMap, RetileStreamify
+from step_py.ops import (
+    StepOps,
+    get_stream,
+    BinaryMap,
+    RetileStreamify,
+    ReshapePadStream,
+)
 from step_py.utility_ops import PrinterContext, ConsumerContext
-from step_py.functions import map_fn
+from step_py.functions import map_fn, init_fn
+
+from utils.moe import *
 
 from end_to_end.model_configs import *
 from end_to_end.dynamic_parallel import build_dynamic_par, reshape_o_proj
 from end_to_end.qkv_gen import qkv_gen, rms_norm
 from end_to_end.conversion import qkv_gen_attention, input_reassemble
-
-
-def combined_atten_moe(input_streams: List[Union[StepOps, Tuple[StepOps, int]]]):
-    """
-    Docstring for combined_atten_moe
-
-    Args:
-        - input_stremas: [64,N_HEAD] (tile: [1,HEAD])
-        - output_stream: [64,1] (tile: [1,HID])
-    """
-
-    # [QKV Gen => Attention] Stage 1:
-    # input stream: 4 x [16,N_HEAD] (tile: [1,HEAD])
-    # output stream: [1,64,N_HEAD] (tile: [1,HEAD])
-
-    # [Attention] Stage 2:
-    #
-
-    # [Attention] Stage 3: Partition data to parallelize
-    # input stream: [1,64,N_HEAD] (tile: [1,HEAD])
-    # control stream: [1,64] (dtype: multihot)
-    # output stream: 4 x [Dyn,N_HEAD] (tile: [1,HEAD])
-    # for q,k,v,idx,seq_len,offset
-
-    # [Attention] Stage 4:
-    # Build flashattention
-
-    # [Attention] Stage 5: Merge heads
-    # input stream: 4 x [Dyn,N_HEAD] (tile: [1,HEAD])
-    # output stream: 4 x [Dyn,1] (tile: [1,HID])
-
-    # [Attention => MOE] Stage 6: Collect outputs
-    # input stream: 4 x [Dyn,1] (tile: [1,HID])
-    # output stream: [64,1] (tile: [1,HID])
-
-    # [MOE] timeshare_mn_mk_gemm_reshape_fixed_fanout_dyn_tile
+from ent_to_end.config_timemultiplex import build_and_calculate_metric
 
 
 def test_qwen_layer():
+    seed = 5
+    torch.manual_seed(seed)
+
     # ====== Model config ======
     # model_config = Qwen30B()
-    model_config = SmallerQwen30B()
+    model_config: BaseModelConfig = SmallerQwen30B()
 
     # ====== Simulation config ======
     sim_config = {
@@ -138,11 +115,86 @@ def test_qwen_layer():
         ],
     }
 
-    check_intermediate = False
+    # ---- Time multiplexing config ----
+    n_par_region = 32  # 64
+    round_N = 1
+    tile_F = 48
+
+    expert_per_region = model_config.n_routed_experts // n_par_region
+
+    base_flops = 1024  # unit flop for 128 case (no time sharing)
+    flops_for_weighted_sum = 1024  # fixed among sweep
+
+    sim_config["gate_compute_bw"] = base_flops
+    sim_config["up_compute_bw"] = base_flops
+    sim_config["act_fn_compute_bw"] = base_flops
+    sim_config["mult_compute_bw"] = base_flops
+    sim_config["down_compute_bw"] = base_flops
+    sim_config["weight_scale_compute_bw"] = flops_for_weighted_sum
+    sim_config["accum_compute_bw"] = flops_for_weighted_sum
+
+    # Set compute bw accordingly (reference test_qwen_sweep_dyn_tile.py::run_timeshare_mn_mk_gemm_reshape_fixed_fanout_dyn_tile)
+
+    # ------------ Expert Indices ------------
+    iter = 32
+    layer = 12
+    expert_selection_file = f"/home/ginasohn/expert_routing/processed_qwen/expr_per_layer/iter_{iter:03d}_layer_{layer:03d}.npz"
+    expert_indices_npz = np.load(expert_selection_file)
+    expert_indices = torch.from_numpy(
+        expert_indices_npz["data"]
+    )  # [B, n_activated_experts]
+
+    # expert_counts: [n_routed_experts] (bincount across all batches)
+    expert_counts = torch.bincount(
+        expert_indices.flatten(), minlength=model_config.n_routed_experts
+    )
+    print(f"Expert counts: {expert_counts}")
+
+    expert_multihot = topk_to_multihot(
+        expert_indices, model_config.n_routed_experts
+    )  # [B, n_routed_experts]
+    expert_onehot = topk_to_onehot(
+        expert_indices, model_config.n_routed_experts
+    )  # [B, n_activated_experts, n_routed_experts]
+
+    # Expert routing weights
+    # Apply softmax to normalize the weights
+    expert_weights = torch.softmax(
+        torch.randn(B, model_config.n_activated_experts), dim=-1
+    )  # [B, n_activated_experts]
+
+    # ---------------- Expert Weights ----------------------
+    linear_gate_list = [
+        torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
+        for _ in range(model_config.n_routed_experts)
+    ]
+    linear_up_list = [
+        torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
+        for _ in range(model_config.n_routed_experts)
+    ]
+    linear_down_list = [
+        torch.nn.Linear(model_config.moe_inter_dim, model_config.dim, bias=False)
+        for _ in range(model_config.n_routed_experts)
+    ]
+
+    w_gate_list = [
+        linear_gate.weight.T.detach().clone().contiguous()
+        for linear_gate in linear_gate_list
+    ]
+    w_up_list = [
+        linear_up.weight.T.detach().clone().contiguous() for linear_up in linear_up_list
+    ]
+    w_down_list = [
+        linear_down.weight.T.detach().clone().contiguous()
+        for linear_down in linear_down_list
+    ]
+    # ------------------------------------------------------
 
     for kv_length_var, batch_list in batch_list_b64.items():
 
         for batch_spec in batch_list:
+            result_dict = {}
+
             assert (
                 batch == batch_spec["end"] - batch_spec["start"] + 1
             ), "Batch must be equal to high - low + 1"
@@ -319,8 +371,43 @@ def test_qwen_layer():
             # [RMS Norm => MoE]
             # in:  [4] (tile: [16,HID])
             # out: [64] (tile: [1,HID])
-            prepare_moe = RetileStreamify(
-                graph=step_graph, input=post_attention_layer_norm, split_row=True
+            #   => [1,64] (tile: [1,HID])
+            prepare_moe = ReshapePadStream(
+                graph=step_graph,
+                input=RetileStreamify(
+                    graph=step_graph, input=post_attention_layer_norm, split_row=True
+                ),
+                chunk_size=batch,
+                reshape_rank=0,
+                write_back_mu=False,
+                pad_fn=init_fn.Zero(
+                    shape=(1, model_config.hidden_dim), dtype=Float32()
+                ),
+                have_pad_stream=False,
+            )
+
+            # Calculate the metrics so far
+
+            # Call the function to build the graph for the MoE part & residual add
+            # & Calculate the metric for the MoE part
+
+            moe_output = build_and_calculate_metric(
+                step_graph,
+                prepare_moe,
+                res_add_0,
+                expert_multihot,
+                expert_onehot,
+                expert_weights,
+                w_gate_list,
+                w_up_list,
+                w_down_list,
+                model_config,
+                sim_config,
+                batch,
+                round_N,
+                tile_F,
+                n_par_region,
+                result_dict,
             )
 
             _ = ConsumerContext(
@@ -331,13 +418,6 @@ def test_qwen_layer():
             # The gating network has to be in here, but to preserve the
             # expert routing data, we replace it with a SelectGen node for now.
             # In reality, this would be similar to the QKV generation's (linear - normalize) structure.
-
-            # [MoE]
-            # in: [64] (tile: [1,HID])
-            # control: [64]
-            # timeshare
-
-            # residual add with output of the previous residual add and output of MoE
 
             ############ Handle Output ############
 
