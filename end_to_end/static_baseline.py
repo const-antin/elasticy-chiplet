@@ -36,6 +36,8 @@ from end_to_end.attention.static_parallel import build_static_par
 from end_to_end.conversion.o_proj import reshape_o_proj
 from end_to_end.conversion.static_par_input_reassemble import input_reassemble
 
+from end_to_end.moe import build_and_calculate_static_moe_metric
+
 
 def run_static_baseline(model_name: str, is_small=False):
     seed = 5
@@ -123,11 +125,8 @@ def run_static_baseline(model_name: str, is_small=False):
     }
 
     # ---- Time multiplexing config ----
-    n_par_region = 128  # 64
-    round_N = 1
+    tile_N = 32
     tile_F = 48
-
-    expert_per_region = model_config.n_routed_experts // n_par_region
 
     base_flops = 1024  # unit flop for 128 case (no time sharing)
     flops_for_weighted_sum = 1024  # fixed among sweep
@@ -418,28 +417,27 @@ def run_static_baseline(model_name: str, is_small=False):
             # Call the function to build the graph for the MoE part & residual add
             # & Calculate the metric for the MoE part
 
-            # moe_output = build_and_calculate_metric(
-            #     step_graph,
-            #     prepare_moe,
-            #     res_add_0,
-            #     expert_multihot,
-            #     expert_onehot,
-            #     expert_weights,
-            #     w_gate_list,
-            #     w_up_list,
-            #     w_down_list,
-            #     model_config,
-            #     sim_config,
-            #     batch,
-            #     round_N,
-            #     tile_F,
-            #     n_par_region,
-            #     result_dict,
-            # )
+            moe_output = build_and_calculate_static_moe_metric(
+                step_graph,
+                prepare_moe,
+                res_add_0,
+                expert_multihot,
+                expert_onehot,
+                expert_weights,
+                w_gate_list,
+                w_up_list,
+                w_down_list,
+                model_config,
+                sim_config,
+                batch,
+                tile_N,
+                tile_F,
+                result_dict,
+            )
 
             _ = ConsumerContext(
                 graph=step_graph,
-                input=prepare_moe,
+                input=moe_output,
             )
 
             # The gating network has to be in here, but to preserve the
@@ -515,4 +513,4 @@ def run_static_baseline(model_name: str, is_small=False):
 
 
 def test_static_models():
-    run_static_baseline(model_name="mixtral", is_small=True)
+    run_static_baseline(model_name="qwen", is_small=True)

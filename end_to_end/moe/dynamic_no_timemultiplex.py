@@ -1,3 +1,26 @@
+"""
+Spec
+- Dynamic Tiling
+- No configuration time-multiplexing
+- Can be used for both Mixtral and Qwen
+
+This corresponds to the baseline in the configuration time-multiplexing optimization with
+Dynamic Tiles (no time-multiplexing, num_parallel_region == n_routed_experts)
+
+The baseline uses `timeshare_mem_bound/test_membound_qwen_sweep_dyn_tile.py::test_baseline_for_membound_timeshare`.
+
+It calles
+test_baseline_for_membound_timeshare (test_membound_qwen_sweep_dyn_tile.py) >
+run_ws_tile_mn_mk_dyn_tile (test_membound_qwen_sweep_dyn_tile.py) >
+call_ws_tile_mn_mk_gemm_reshape_dyn_tile (test_weight_stationary_gemm_dyn_tile.py) >
+ws_tile_mn_mk_gemm_reshape_dyn_tile (test_weight_stationary_gemm_dyn_tile.py)
+
+The last `ws_tile_mn_mk_gemm_reshape_dyn_tile` contains the core logic for building the
+subgraph. Therefore, this file modifies this function.
+
+
+"""
+
 from typing import Tuple, Union, List, Dict
 
 import torch
