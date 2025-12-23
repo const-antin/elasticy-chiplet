@@ -2340,6 +2340,9 @@ class FlatPartition(StepOps):
             for i in range(num_consumers)
         ]
 
+        if isinstance(get_stream(control).stream_dtype, Select):
+            assert get_stream(control).stream_dtype.total_n == num_consumers
+
     @property
     def stream(self) -> Stream:
         raise NotImplementedError(
