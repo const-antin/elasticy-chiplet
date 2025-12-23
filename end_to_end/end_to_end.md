@@ -37,6 +37,8 @@ Therefore, we need total
 
 * Static Tile + No time-multiplexing
     * Source: `timeshare_mem_bound/test_membound_qwen_sweep_revet.py::test_baseline_for_membound_timeshare`
+        * This calles `timeshare_mem_bound/test_weight_stationary_gemm_dyn_tile.py::ws_tile_mn_mk_gemm_reshape_dyn_tile`
+        * We modify this file mainly to create `dynamic_no_timemultiplex.py`
 
 * Dynamic Tile + Time-multiplexing (Qwen)
     * Source: `timeshare_mem_bound/test_membound_qwen_sweep_dyn_tile.py::test_timeshare_mn_mk_gemm_reshape_dyn_tile`

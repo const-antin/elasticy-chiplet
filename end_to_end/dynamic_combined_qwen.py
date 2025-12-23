@@ -35,7 +35,7 @@ from end_to_end.attention.qkv_gen_attention import qkv_gen_attention
 from end_to_end.attention.dynamic_parallel import build_dynamic_par
 from end_to_end.conversion.o_proj import reshape_o_proj
 from end_to_end.conversion.dyn_par_input_reassemble import input_reassemble
-from end_to_end.moe.dynamic_timemultiplex import build_and_calculate_moe_metric
+from end_to_end.moe import build_and_calculate_dyn_moe_metric
 
 
 def run_dynamic_layer(model_name: str, is_small=False):
@@ -428,28 +428,31 @@ def run_dynamic_layer(model_name: str, is_small=False):
             # Call the function to build the graph for the MoE part & residual add
             # & Calculate the metric for the MoE part
 
-            # moe_output = build_and_calculate_moe_metric(
-            #     step_graph,
-            #     prepare_moe,
-            #     res_add_0,
-            #     expert_multihot,
-            #     expert_onehot,
-            #     expert_weights,
-            #     w_gate_list,
-            #     w_up_list,
-            #     w_down_list,
-            #     model_config,
-            #     sim_config,
-            #     batch,
-            #     round_N,
-            #     tile_F,
-            #     n_par_region,
-            #     result_dict,
-            # )
+            # input1 (prepare_moe): [1,64] (tile: [1,HID])
+            # input2 (res_add_0):   [4] (tile: [16,HID])
+            # output: [1,64] (tile: [1,HID])
+            moe_output = build_and_calculate_dyn_moe_metric(
+                step_graph,
+                prepare_moe,
+                res_add_0,
+                expert_multihot,
+                expert_onehot,
+                expert_weights,
+                w_gate_list,
+                w_up_list,
+                w_down_list,
+                model_config,
+                sim_config,
+                batch,
+                round_N,
+                tile_F,
+                n_par_region,
+                result_dict,
+            )
 
-            _ = ConsumerContext(
+            _ = PrinterContext(
                 graph=step_graph,
-                input=prepare_moe,
+                input=moe_output,
             )
 
             # The gating network has to be in here, but to preserve the
