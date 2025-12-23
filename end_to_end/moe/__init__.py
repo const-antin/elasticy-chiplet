@@ -125,4 +125,5 @@ def build_and_calculate_static_moe_metric(
         mock_bf16=sim_config["mock_bf16"],
         par_dispatch=sim_config["par_dispatch"],
     )
+
     return output_stream

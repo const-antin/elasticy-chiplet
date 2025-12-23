@@ -38,6 +38,7 @@ from step_py.ops import (
     BinaryMapAccum,
     LinearOffChipLoadRef,
     Flatten,
+    ReshapePadStream,
     Reshape,
 )
 from step_py.ops import LinearOffChipLoad as OffChipLoad
@@ -54,7 +55,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     sim_config,
     batch: int,
     input_stream: Union[StepOps, Tuple[StepOps, int]],
-    res_add_stream: Union[StepOps, Tuple[StepOps, int]],
+    input_for_res_add: Union[StepOps, Tuple[StepOps, int]],
     expert_multihot: torch.Tensor,
     expert_onehot: torch.Tensor,
     expert_weights: torch.Tensor,
@@ -446,4 +447,38 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
         sim_config["accum_compute_bw"],
     )  # [1, B] (tile: [1, D])
 
-    return (accumed_stream, unit_expert_on_chip, allocated_comp_flops, moe_subgraph)
+    # [1,64] (tile: [1,HID])
+    # [64]
+    # [4,16] (tile: [1,HID])
+    reshape_moe_output = ReshapePadStream(
+        graph=step_graph,
+        input=Flatten(step_graph, accumed_stream, 0, 1),
+        chunk_size=16,
+        reshape_rank=0,
+        write_back_mu=False,
+        pad_fn=init_fn.Zero(shape=(1, model_config.hidden_dim), dtype=Float32()),
+        have_pad_stream=False,
+    )
+
+    pack_output = Accum(
+        graph=step_graph,
+        input=reshape_moe_output,
+        output_stream_dtype=Tile(Float32(), (16, model_config.hidden_dim)),
+        fn=accum_fn.RetileRow(),
+        init_fn=init_fn.Empty(shape=(0, model_config.hidden_dim), dtype=Float32()),
+        accum_rank=1,
+        write_back_mu=False,
+        compute_bw=sim_config["compute_bw"]["retile"],
+    )
+
+    # [4] (tile: [16,HID])
+    residual_add = BinaryMap(
+        graph=step_graph,
+        in1=pack_output,
+        in2=input_for_res_add,
+        fn=map_fn.Add(),
+        write_back_mu=True,
+        compute_bw=sim_config["compute_bw"]["exp"],
+    )
+
+    return (residual_add, unit_expert_on_chip, allocated_comp_flops, moe_subgraph)

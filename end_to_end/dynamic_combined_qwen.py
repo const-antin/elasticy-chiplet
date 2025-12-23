@@ -18,6 +18,7 @@ from sim import SimConfig, simulate, HBMConfig
 from step_py.ops import (
     StepOps,
     get_stream,
+    Broadcast,
     LinearOffChipLoad as OffChipLoad,
     BinaryMap,
     EagerMerge,
@@ -386,7 +387,7 @@ def run_dynamic_layer(model_name: str, is_small=False):
             # [Residual Add]
             # in:  1x [4] (tile: [16,HID])
             # out: 1x [4] (tile: [16,HID])
-            res_add_0 = BinaryMap(
+            res_add_0_src = BinaryMap(
                 graph=step_graph,
                 in1=o_proj,
                 in2=reordered_inputs,
@@ -395,12 +396,17 @@ def run_dynamic_layer(model_name: str, is_small=False):
                 compute_bw=sim_config["compute_bw"]["exp"],
             )
 
+            res_add_0 = (Broadcast(step_graph, res_add_0_src, 1), 0)
+            sim_config["channel_dict"][res_add_0[0].instance_id] = sim_config[
+                "residual_fifo_depth"
+            ]
+
             # [RMS Norm]
             # in:  1 x [4] (tile: [16,HID])
             # out: 1 x [4] (tile: [16,HID])
             post_attention_layer_norm = rms_norm(
                 step_graph,
-                [res_add_0],
+                [res_add_0_src],
                 model_config,
                 sim_config,
             )[0]
