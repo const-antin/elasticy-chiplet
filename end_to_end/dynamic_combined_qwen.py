@@ -8,16 +8,19 @@ import torch
 import numpy as np
 from networkx import MultiDiGraph
 
+from end_to_end.attention import qkv_gen_attention
 from step_py.datatype import Float32
 from utils.draw_graph import save_graph_format
 from rewrite.broadcast import infer_broadcast
+
 from sim import SimConfig, simulate, HBMConfig
 
-from step_py.ops import LinearOffChipLoad as OffChipLoad
 from step_py.ops import (
     StepOps,
     get_stream,
+    LinearOffChipLoad as OffChipLoad,
     BinaryMap,
+    EagerMerge,
     RetileStreamify,
     ReshapePadStream,
 )
@@ -27,19 +30,25 @@ from step_py.functions import map_fn, init_fn
 from utils.moe import *
 
 from end_to_end.model_configs import *
-from end_to_end.dynamic_parallel import build_dynamic_par, reshape_o_proj
-from end_to_end.qkv_gen import qkv_gen, rms_norm
-from end_to_end.conversion import qkv_gen_attention, input_reassemble
-from ent_to_end.config_timemultiplex import build_and_calculate_metric
+from end_to_end.attention.qkv_gen import qkv_gen, rms_norm
+from end_to_end.attention.qkv_gen_attention import qkv_gen_attention
+from end_to_end.attention.dynamic_parallel import build_dynamic_par
+from end_to_end.conversion.o_proj import reshape_o_proj
+from end_to_end.conversion.dyn_par_input_reassemble import input_reassemble
+from end_to_end.moe.dynamic_timemultiplex import build_and_calculate_moe_metric
 
 
-def test_qwen_layer():
+def run_dynamic_layer(model_name: str, is_small=False):
     seed = 5
     torch.manual_seed(seed)
 
     # ====== Model config ======
     # model_config = Qwen30B()
-    model_config: BaseModelConfig = SmallerQwen30B()
+    model_config: BaseModelConfig
+    if model_name == "mixtral":
+        model_config = SmallerMixtral8x7B() if is_small else Mixtral8x7B()
+    elif model_name == "qwen":
+        model_config = SmallerQwen30B() if is_small else Qwen30B()
 
     # ====== Simulation config ======
     sim_config = {
@@ -136,9 +145,22 @@ def test_qwen_layer():
     # Set compute bw accordingly (reference test_qwen_sweep_dyn_tile.py::run_timeshare_mn_mk_gemm_reshape_fixed_fanout_dyn_tile)
 
     # ------------ Expert Indices ------------
-    iter = 32
-    layer = 12
-    expert_selection_file = f"/home/ginasohn/expert_routing/processed_qwen/expr_per_layer/iter_{iter:03d}_layer_{layer:03d}.npz"
+    iter: int
+    layer: int
+    if model_name == "mixtral" and batch == 64:
+        iter = 8
+        layer = 10
+    elif model_name == "mixtral" and batch == 1024:
+        iter = 19
+        layer = 9
+    elif model_name == "qwen" and batch == 64:
+        iter = 32
+        layer = 12
+    elif model_name == "qwen" and batch == 1024:
+        iter = 22
+        layer = 16
+
+    expert_selection_file = f"./dyn_tiling/expert_routing/{model_name}_b{batch}/iter_{iter:03d}_layer_{layer:03d}.npz"
     expert_indices_npz = np.load(expert_selection_file)
     expert_indices = torch.from_numpy(
         expert_indices_npz["data"]
@@ -160,7 +182,7 @@ def test_qwen_layer():
     # Expert routing weights
     # Apply softmax to normalize the weights
     expert_weights = torch.softmax(
-        torch.randn(B, model_config.n_activated_experts), dim=-1
+        torch.randn(batch, model_config.n_activated_experts), dim=-1
     )  # [B, n_activated_experts]
 
     # ---------------- Expert Weights ----------------------
@@ -327,11 +349,26 @@ def test_qwen_layer():
             #             input=out_i,
             #         )
 
+            # [Collect inputs]
+            # input:  4 x [Dyn,num_kv_heads] (tile: [query_per_kvhead, HEAD]
+            # output:     [64,num_kv_heads]  (tile: [query_per_kvhead, HEAD])
+            eager_merge_inputs = EagerMerge(
+                graph=step_graph,
+                inputs=par_atten_outputs,
+                input_rank=1,
+            )
+            eager_merge_inputs.data_stream().shape = (64, model_config.num_kv_heads)
+            dyn_par_collection = eager_merge_inputs.select_tuple()
+
             # [Reshape & o_proj]
-            # in:  4 x [Dyn, num_kv_heads] (tile: [query_per_kvhead, D])
+            # in:  1 x [64, num_kv_heads] (tile: [query_per_kvhead, HEAD])
             # out: 1 x [4] (tile: [16, HID])
-            o_proj, dyn_par_collection = reshape_o_proj(
-                step_graph, par_atten_outputs, model_config, sim_config, hidden_dim_tile
+            o_proj = reshape_o_proj(
+                step_graph,
+                eager_merge_inputs.data_tuple(),
+                model_config,
+                sim_config,
+                hidden_dim_tile,
             )
 
             # [Reorder input tiles before residual add]
@@ -391,24 +428,24 @@ def test_qwen_layer():
             # Call the function to build the graph for the MoE part & residual add
             # & Calculate the metric for the MoE part
 
-            moe_output = build_and_calculate_metric(
-                step_graph,
-                prepare_moe,
-                res_add_0,
-                expert_multihot,
-                expert_onehot,
-                expert_weights,
-                w_gate_list,
-                w_up_list,
-                w_down_list,
-                model_config,
-                sim_config,
-                batch,
-                round_N,
-                tile_F,
-                n_par_region,
-                result_dict,
-            )
+            # moe_output = build_and_calculate_moe_metric(
+            #     step_graph,
+            #     prepare_moe,
+            #     res_add_0,
+            #     expert_multihot,
+            #     expert_onehot,
+            #     expert_weights,
+            #     w_gate_list,
+            #     w_up_list,
+            #     w_down_list,
+            #     model_config,
+            #     sim_config,
+            #     batch,
+            #     round_N,
+            #     tile_F,
+            #     n_par_region,
+            #     result_dict,
+            # )
 
             _ = ConsumerContext(
                 graph=step_graph,
@@ -479,9 +516,13 @@ def test_qwen_layer():
                 False,  # logging
                 hbm_config,
                 SimConfig(
-                    channel_depth=4,
+                    channel_depth=64,
                     functional_sim=simulate_rust == "full",
                     mock_bf16=sim_config["mock_bf16"],
                 ),
-                "/home/ginasohn/step_tl/graph.pb",
+                "graph.pb",
             )
+
+
+def test_dynamic_models():
+    run_dynamic_layer(model_name="mixtral", is_small=True)

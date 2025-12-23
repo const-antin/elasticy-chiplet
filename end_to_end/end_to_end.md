@@ -1,5 +1,91 @@
 # End-to-end Experiment
 
+## Mixtral
+* Baseline:
+    ```
+    attention (Static interleave parallelization)
+    moe (No time multiplexing, Static Tile)
+    - `timeshare_mem_bound/test_membound_qwen_sweep_revet.py::test_baseline_for_membound_timeshare`
+    - Can use the same logic as Qwen as the model parameters are configurable
+    - Same counting logic but don't subtract the unallocated experts
+    ```
+
+## Qwen
+* Baseline (Can reuse the same one as Mixtral):
+    ```
+    attention (Static interleave parallelization)
+    moe (No time multiplexing, Static Tile)
+    - `timeshare_mem_bound/test_membound_qwen_sweep_revet.py::test_baseline_for_membound_timeshare`
+    - Same counting logic but don't subtract the unallocated experts
+    ```
+* Dynamic
+    ```
+    attention (Dynamic Parallelization)
+    moe (Time multiplexing, Dynamic Tile)
+        - `timeshare_mem_bound/test_membound_qwen_sweep_dyn_tile.py::test_timeshare_mn_mk_gemm_reshape_dyn_tile`
+
+    ```
+
+    
+
+## File Source
+Therefore, we need total 
+* Static Interleave Attention
+    * Source: `dynamic_par/static_parallel.py`
+* Dynamic Interleave Attention
+    * Source: `dynamic_par/dynamic_parallel.py`
+
+* Static Tile + No time-multiplexing
+    * Source: `timeshare_mem_bound/test_membound_qwen_sweep_revet.py::test_baseline_for_membound_timeshare`
+
+* Dynamic Tile + Time-multiplexing (Qwen)
+    * Source: `timeshare_mem_bound/test_membound_qwen_sweep_dyn_tile.py::test_timeshare_mn_mk_gemm_reshape_dyn_tile`
+    
+* Dynamic Tile + No time-multiplexing (Mixtral)
+    * Source: `timeshare_mem_bound/test_membound_qwen_sweep_dyn_tile.py::test_baseline_for_membound_timeshare`
+
+    
+## Files
+```
+4 x [1,1,1] (tile: [16,HID])
+
+attention
+|_ qkv_gen.py: Same for all cases
+    - qkv_gen, rms_norm
+|_ qkv_gen_attention.py: Same for all cases
+|_ flashattn.py: Commonly used for both static and dym
+|_ static_parallel.py
+|_ dynamic_parallel.py
+
+Dyn: 4 x [Dyn, num_kv_heads] (tile: [query_per_kvhead, HID])
+Static: 4 x [16, num_kv_heads] (tile: [query_per_kvhead, HID])
+
+[64,num_kv_heads] (tile: [query_per_kvhead, HID])
+- EagerMerge or StaticReassemble
+
+conversion:
+|_ o_proj.py: reshape_o_proj
+|_ dyn_par_input_reassemble.py: input_reassemble
+|_ static_par_input_reassemble.py: input_reassemble
+
+1 x [B] (tile: [1,HID])
+
+moe
+|_ static_no_timemultiplex.py
+    - Time-multiplexing X
+    - Static tile
+|_ dynamic_no_timemultiplex.py
+    - Time-multiplexing X
+    - Dynamic tile
+|_ dynamic_timemultiplex.py
+    - Time-multiplexing O
+    - Dynamic tile
+```
+
+## Experiment Files
+* `end_to_end/static_baseline.py`: For both Mixtral and Qwen
+* `end_to_end/dynamic_combined.py` (Qwen & Mixtral)
+
 ## Dimensions
 * B: batch
 * HEAD: head dimension

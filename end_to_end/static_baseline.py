@@ -30,10 +30,11 @@ from step_py.functions import map_fn, init_fn
 from utils.moe import *
 
 from end_to_end.model_configs import *
-from end_to_end.static_parallel import build_static_par, reshape_o_proj
-from end_to_end.qkv_gen import qkv_gen, rms_norm
-from end_to_end.conversion import qkv_gen_attention, input_reassemble
-from end_to_end.config_timemultiplex import build_and_calculate_metric
+from end_to_end.attention.qkv_gen import qkv_gen, rms_norm
+from end_to_end.attention.qkv_gen_attention import qkv_gen_attention
+from end_to_end.attention.static_parallel import build_static_par
+from end_to_end.conversion.o_proj import reshape_o_proj
+from end_to_end.conversion.static_par_input_reassemble import input_reassemble
 
 
 def run_static_baseline(model_name: str, is_small=False):
@@ -140,58 +141,71 @@ def run_static_baseline(model_name: str, is_small=False):
     sim_config["accum_compute_bw"] = flops_for_weighted_sum
 
     # ------------ Expert Indices ------------
-    # iter = 8
-    # layer = 10
-    # expert_selection_file = f"./dyn_tiling/expert_routing/{model_name}_b{batch}/iter_{iter:03d}_layer_{layer:03d}.npz"
-    # expert_indices_npz = np.load(expert_selection_file)
-    # expert_indices = torch.from_numpy(
-    #     expert_indices_npz["data"]
-    # )  # [B, n_activated_experts]
+    iter: int
+    layer: int
+    if model_name == "mixtral" and batch == 64:
+        iter = 8
+        layer = 10
+    elif model_name == "mixtral" and batch == 1024:
+        iter = 19
+        layer = 9
+    elif model_name == "qwen" and batch == 64:
+        iter = 32
+        layer = 12
+    elif model_name == "qwen" and batch == 1024:
+        iter = 22
+        layer = 16
 
-    # # expert_counts: [n_routed_experts] (bincount across all batches)
-    # expert_counts = torch.bincount(
-    #     expert_indices.flatten(), minlength=model_config.n_routed_experts
-    # )
-    # print(f"Expert counts: {expert_counts}")
+    expert_selection_file = f"./dyn_tiling/expert_routing/{model_name}_b{batch}/iter_{iter:03d}_layer_{layer:03d}.npz"
+    expert_indices_npz = np.load(expert_selection_file)
+    expert_indices = torch.from_numpy(
+        expert_indices_npz["data"]
+    )  # [B, n_activated_experts]
 
-    # expert_multihot = topk_to_multihot(
-    #     expert_indices, model_config.n_routed_experts
-    # )  # [B, n_routed_experts]
-    # expert_onehot = topk_to_onehot(
-    #     expert_indices, model_config.n_routed_experts
-    # )  # [B, n_activated_experts, n_routed_experts]
+    # expert_counts: [n_routed_experts] (bincount across all batches)
+    expert_counts = torch.bincount(
+        expert_indices.flatten(), minlength=model_config.n_routed_experts
+    )
+    print(f"Expert counts: {expert_counts}")
 
-    # # Expert routing weights
-    # # Apply softmax to normalize the weights
-    # expert_weights = torch.softmax(
-    #     torch.randn(batch, model_config.n_activated_experts), dim=-1
-    # )  # [B, n_activated_experts]
+    expert_multihot = topk_to_multihot(
+        expert_indices, model_config.n_routed_experts
+    )  # [B, n_routed_experts]
+    expert_onehot = topk_to_onehot(
+        expert_indices, model_config.n_routed_experts
+    )  # [B, n_activated_experts, n_routed_experts]
 
-    # # ---------------- Expert Weights ----------------------
-    # linear_gate_list = [
-    #     torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
-    #     for _ in range(model_config.n_routed_experts)
-    # ]
-    # linear_up_list = [
-    #     torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
-    #     for _ in range(model_config.n_routed_experts)
-    # ]
-    # linear_down_list = [
-    #     torch.nn.Linear(model_config.moe_inter_dim, model_config.dim, bias=False)
-    #     for _ in range(model_config.n_routed_experts)
-    # ]
+    # Expert routing weights
+    # Apply softmax to normalize the weights
+    expert_weights = torch.softmax(
+        torch.randn(batch, model_config.n_activated_experts), dim=-1
+    )  # [B, n_activated_experts]
 
-    # w_gate_list = [
-    #     linear_gate.weight.T.detach().clone().contiguous()
-    #     for linear_gate in linear_gate_list
-    # ]
-    # w_up_list = [
-    #     linear_up.weight.T.detach().clone().contiguous() for linear_up in linear_up_list
-    # ]
-    # w_down_list = [
-    #     linear_down.weight.T.detach().clone().contiguous()
-    #     for linear_down in linear_down_list
-    # ]
+    # ---------------- Expert Weights ----------------------
+    linear_gate_list = [
+        torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
+        for _ in range(model_config.n_routed_experts)
+    ]
+    linear_up_list = [
+        torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
+        for _ in range(model_config.n_routed_experts)
+    ]
+    linear_down_list = [
+        torch.nn.Linear(model_config.moe_inter_dim, model_config.dim, bias=False)
+        for _ in range(model_config.n_routed_experts)
+    ]
+
+    w_gate_list = [
+        linear_gate.weight.T.detach().clone().contiguous()
+        for linear_gate in linear_gate_list
+    ]
+    w_up_list = [
+        linear_up.weight.T.detach().clone().contiguous() for linear_up in linear_up_list
+    ]
+    w_down_list = [
+        linear_down.weight.T.detach().clone().contiguous()
+        for linear_down in linear_down_list
+    ]
     # ------------------------------------------------------
 
     for kv_length_var, batch_list in batch_list_b64.items():
@@ -331,24 +345,28 @@ def run_static_baseline(model_name: str, is_small=False):
             #             input=out_i,
             #         )
 
+            # [Collect inputs]
+            # input:  4 x [16,num_kv_heads] (tile: [query_per_kvhead, HEAD]
+            # output:     [64,num_kv_heads]  (tile: [query_per_kvhead, HEAD])
+            collected_inputs = StaticReassemble(
+                graph=step_graph,
+                inputs=par_atten_outputs,
+                merge_rank=1,
+                switch_cycles=[1] * 4,
+            )
+
             # [Reshape & o_proj]
-            # in:  4 x [16, num_kv_heads] (tile: [query_per_kvhead, D])
+            # in:  1 x [64, num_kv_heads] (tile: [query_per_kvhead, D])
             # out: 1 x [4] (tile: [16, HID])
             o_proj = reshape_o_proj(
-                step_graph, par_atten_outputs, model_config, sim_config, hidden_dim_tile
+                step_graph, collected_inputs, model_config, sim_config, hidden_dim_tile
             )
 
             # [Reorder input tiles before residual add]
             # in:  4 x [1,1,1] (tile: [16,HID])
-            #  =>  1 x [4,1,1] (tile: [16,HID])
             # out: 1 x [4] (tile: [16,HID])
-            reordered_inputs = Flatten(
-                step_graph,
-                StaticReassemble(
-                    step_graph, par_inputs, par_inputs[0].stream.rank, [1] * 4
-                ),
-                0,
-                2,
+            reordered_inputs = input_reassemble(
+                step_graph, par_inputs, model_config, sim_config
             )
 
             sim_config["channel_dict"][reordered_inputs.instance_id] = sim_config[

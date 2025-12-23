@@ -501,7 +501,7 @@ def build_dyn_tile_timemultiplex_graph(
     )
 
 
-def build_and_calculate_metric(
+def build_and_calculate_moe_metric(
     step_graph: MultiDiGraph,
     # Input streams
     input_stream: Union[StepOps, Tuple[StepOps, int]],  # [1,64] (tile: [1,HID])
