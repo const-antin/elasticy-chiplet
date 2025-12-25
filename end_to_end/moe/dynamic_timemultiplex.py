@@ -75,7 +75,7 @@ def build_dyn_tile_timemultiplex_graph(
     """
     Constructs the STeP graph
     """
-    moe_subgraph = []
+    op_list = []
 
     allocated_comp_flops = 0
     per_expert_accum_unit_on_chip = 0
@@ -98,12 +98,14 @@ def build_dyn_tile_timemultiplex_graph(
     feature_select_gen = SelectGen(
         is_multihot=True, tensor=expert_multihot, n=model_config.n_routed_experts
     )
+    op_list.append(feature_select_gen)
 
     # - tensor shape: [B, n_activated_experts, n_routed_experts]
     # - stream shape: [1, B, n_activated_experts] (tile: Multihot)
     weight_select_gen = SelectGen(
         is_multihot=True, tensor=expert_onehot, n=model_config.n_routed_experts
     )
+    op_list.append(weight_select_gen)
 
     # ------------ Stage 3: Load the weights for expert weighted sum ------------
     # - tensor shape: [B, n_activated_experts]
@@ -117,6 +119,7 @@ def build_dyn_tile_timemultiplex_graph(
         par_dispatch=sim_config["par_dispatch"],
         mock_bf16=sim_config["mock_bf16"],
     )
+    op_list.append(weights_load)
 
     # ------------ Stage 4: Partition the input feature stream ------------
     # - input stream shape:   [1, B]
@@ -132,28 +135,35 @@ def build_dyn_tile_timemultiplex_graph(
         write_back_mu=False,
         num_consumers=model_config.n_routed_experts,
     )
+    op_list.append(unchunked_expert_feature_streams)
 
     # - input stream shape: [Dyn] x n_routed_experts (tile: [1, D])
     # - output stream:
     #   - after reshape: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, D])
     #   - after flatten: [dyn_1, ((Dyn + round_N -1) // round_N) * round_N] x n_routed_experts (tile: [1, D])
-    round_to_16 = [
-        Flatten(
+    reshape_ops = []
+    round_to_16 = []
+    for i in range(model_config.n_routed_experts):
+        reshape_op = Reshape(
             step_graph,
-            Reshape(
-                step_graph,
-                (unchunked_expert_feature_streams, i),
-                round_N,
-                0,
-                write_back_mu=False,
-                add_outer_dim=True,
-                pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
-            ),
+            (unchunked_expert_feature_streams, i),
+            round_N,
+            0,
+            write_back_mu=False,
+            add_outer_dim=True,
+            pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
+        )
+        reshape_ops.append(reshape_op)
+        op_list.append(reshape_op)
+
+        flatten_op = Flatten(
+            step_graph,
+            reshape_op,
             min_rank=0,
             max_rank=1,
         )
-        for i in range(model_config.n_routed_experts)
-    ]
+        round_to_16.append(flatten_op)
+        op_list.append(flatten_op)
 
     # In this case, we don't need to specify the outermost 1 is a dynamic dim
     # as it gets flattened with the dyn dim
@@ -176,6 +186,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for stream_i in round_to_16
     ]
+    op_list.extend(expert_feature_streams)
 
     # ------------ Stage 5: Reroute input features ------------
     # 5.1: Merge the input features
@@ -190,6 +201,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(n_par_region)
     ]
+    op_list.extend(merged_feature_streams)
 
     # 5.2: Repeat the input features
     # - input stream shape:   [Σdyn_1]              x n_par_region (tile: [Dyn', D])
@@ -202,6 +214,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(n_par_region)
     ]
+    op_list.extend(repeated_feature_streams)
 
     # 5.3: Generate addresses for expert loading
     # - input stream shape:   [Σdyn_1]                 x n_par_region (dtype: Multihot)
@@ -215,6 +228,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(n_par_region)
     ]
+    op_list.extend(expert_addr_gen)
 
     # ------------ Stage 6: Load up parameters ------------
     # - tensor shape: [D, F]
@@ -233,6 +247,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(n_par_region)
     ]
+    op_list.extend(up_loads)
 
     expert_region_unit_on_chip += up_loads[0].on_chip_requirement()
 
@@ -247,6 +262,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(n_par_region)
     ]
+    op_list.extend(ready_up_loads)
 
     # ------------ Stage 7: Compute the up features ------------
     # - input stream shape:   [Σdyn_1, F // tile_F] (tile: [Dyn', D])
@@ -263,6 +279,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for feature, weight in zip(repeated_feature_streams, ready_up_loads)
     ]
+    op_list.extend(up_feature_streams)
     allocated_comp_flops += sim_config["up_compute_bw"] * len(up_feature_streams)
 
     # ------------ Stage 8: Load gate parameters ------------
@@ -282,6 +299,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(n_par_region)
     ]
+    op_list.extend(gate_loads)
     expert_region_unit_on_chip += gate_loads[0].on_chip_requirement()
 
     # - input stream shape:   [Σdyn_1, F // tile_F, 1] (tile: [D, tile_F])
@@ -295,6 +313,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(n_par_region)
     ]
+    op_list.extend(ready_gate_loads)
 
     # ------------ Stage 8: Compute the gate features ------------
     # - input stream shape:   [Σdyn_1, F // tile_F] (tile: [Dyn', D])
@@ -311,6 +330,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
     ]
+    op_list.extend(pre_act_gate_feature_streams)
     allocated_comp_flops += sim_config["gate_compute_bw"] * len(
         pre_act_gate_feature_streams
     )
@@ -328,6 +348,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for feature in pre_act_gate_feature_streams
     ]
+    op_list.extend(gate_feature_streams)
     allocated_comp_flops += sim_config["act_fn_compute_bw"] * len(gate_feature_streams)
 
     # ------------ Stage 10: Compute the projected features ------------
@@ -345,6 +366,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
     ]
+    op_list.extend(projected_feature_streams)
     allocated_comp_flops += sim_config["mult_compute_bw"] * len(
         projected_feature_streams
     )
@@ -366,6 +388,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(n_par_region)
     ]
+    op_list.extend(down_loads)
 
     expert_region_unit_on_chip += down_loads[0].on_chip_requirement()
 
@@ -380,6 +403,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(n_par_region)
     ]
+    op_list.extend(ready_down_loads)
 
     # ------------ Stage 12: Compute the down features ------------
     # - input stream shape:   [Σdyn_1, F // tile_F] (tile: [Dyn', tile_F])
@@ -398,6 +422,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for feature, weight in zip(projected_feature_streams, ready_down_loads)
     ]
+    op_list.extend(chunked_down_feature_streams)
     allocated_comp_flops += sim_config["down_compute_bw"] * len(
         chunked_down_feature_streams
     )
@@ -419,6 +444,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(n_par_region)
     ]
+    op_list.extend(per_expert_results)
 
     for region_i in range(n_par_region):
         for expert_i in range(expert_per_region):
@@ -445,6 +471,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(down_feature_streams)
 
     # Replace the Dyndim with the actual value
     for partitioned_stream, retiled_stream in zip(
@@ -468,6 +495,7 @@ def build_dyn_tile_timemultiplex_graph(
         write_back_mu=False,
         num_consumers=model_config.n_routed_experts,
     )
+    op_list.append(expert_weight_streams)
 
     # ------------ Stage 14: Compute the weighted features ------------
     # - input1 stream shape:   [Dyn] (tile: [1, 1])
@@ -484,6 +512,7 @@ def build_dyn_tile_timemultiplex_graph(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(weighted_feature_streams)
     allocated_comp_flops += sim_config["weight_scale_compute_bw"] * len(
         weighted_feature_streams
     )
@@ -493,6 +522,7 @@ def build_dyn_tile_timemultiplex_graph(
     feature_select_gen_reassemble = SelectGen(
         is_multihot=True, tensor=expert_multihot, n=model_config.n_routed_experts
     )
+    op_list.append(feature_select_gen_reassemble)
 
     reassembled_stream = FlatReassemble(
         step_graph,
@@ -502,6 +532,7 @@ def build_dyn_tile_timemultiplex_graph(
         switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
         write_back_mu=False,
     )  # [1, B, Ragged]
+    op_list.append(reassembled_stream)
 
     # ------------ Stage 16: Accumulate the reassembled features ------------
     accumed_stream = Accum(
@@ -514,21 +545,26 @@ def build_dyn_tile_timemultiplex_graph(
         False,
         sim_config["accum_compute_bw"],
     )  # [1, B] (tile: [1, D])
+    op_list.append(accumed_stream)
 
     allocated_comp_flops += sim_config["accum_compute_bw"]
 
     # [1,64] (tile: [1,HID])
     # [64]
     # [4,16] (tile: [1,HID])
+    flatten_accumed = Flatten(step_graph, accumed_stream, 0, 1)
+    op_list.append(flatten_accumed)
+
     reshape_moe_output = ReshapePadStream(
         graph=step_graph,
-        input=Flatten(step_graph, accumed_stream, 0, 1),
+        input=flatten_accumed,
         chunk_size=16,
         reshape_rank=0,
         write_back_mu=False,
         pad_fn=init_fn.Zero(shape=(1, model_config.hidden_dim), dtype=Float32()),
         have_pad_stream=False,
     )
+    op_list.append(reshape_moe_output)
 
     pack_output = Accum(
         graph=step_graph,
@@ -540,6 +576,7 @@ def build_dyn_tile_timemultiplex_graph(
         write_back_mu=False,
         compute_bw=sim_config["compute_bw"]["retile"],
     )
+    op_list.append(pack_output)
 
     # [4] (tile: [16,HID])
     residual_add = BinaryMap(
@@ -550,11 +587,12 @@ def build_dyn_tile_timemultiplex_graph(
         write_back_mu=True,
         compute_bw=sim_config["compute_bw"]["exp"],
     )
+    op_list.append(residual_add)
 
     return (
         residual_add,
         per_expert_accum_unit_on_chip,
         expert_region_unit_on_chip,
         allocated_comp_flops,
-        moe_subgraph,
+        op_list,
     )

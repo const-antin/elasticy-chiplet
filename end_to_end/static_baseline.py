@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import random
 import math
 
+
 import torch
 import numpy as np
 from networkx import MultiDiGraph
@@ -30,6 +31,7 @@ from step_py.functions import map_fn, init_fn
 
 from utils.moe import *
 
+from end_to_end import ResultDict, AttentionSpec, MoeMetric
 from end_to_end.model_configs import *
 from end_to_end.attention.qkv_gen import qkv_gen, rms_norm
 from end_to_end.attention.qkv_gen_attention import qkv_gen_attention
@@ -40,9 +42,11 @@ from end_to_end.conversion.static_par_input_reassemble import input_reassemble
 from end_to_end.moe import build_and_calculate_static_moe_metric
 
 
-def run_static_baseline(model_name: str, is_small=False):
+def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
     seed = 5
     torch.manual_seed(seed)
+
+    result_dict: ResultDict = {}
 
     # ====== Model config ======
     model_config: BaseModelConfig
@@ -50,6 +54,8 @@ def run_static_baseline(model_name: str, is_small=False):
         model_config = SmallerMixtral8x7B() if is_small else Mixtral8x7B()
     elif model_name == "qwen":
         model_config = SmallerQwen30B() if is_small else Qwen30B()
+
+    result_dict["model_name"] = str(model_config.__class__.__name__)
 
     # ====== Simulation config ======
     sim_config = {
@@ -181,6 +187,8 @@ def run_static_baseline(model_name: str, is_small=False):
         torch.randn(batch, model_config.n_activated_experts), dim=-1
     )  # [B, n_activated_experts]
 
+    sim_config["expert_counts"] = expert_counts
+
     # ---------------- Expert Weights ----------------------
     linear_gate_list = [
         torch.nn.Linear(model_config.dim, model_config.moe_inter_dim, bias=False)
@@ -211,7 +219,12 @@ def run_static_baseline(model_name: str, is_small=False):
     for kv_length_var, batch_list in batch_list_b64.items():
 
         for batch_spec in batch_list:
-            result_dict = {}
+            result_dict["batch"] = batch
+            result_dict["attention_spec"] = AttentionSpec(
+                stdev=batch_spec["stdev"],
+                start=batch_spec["start"],
+                end=batch_spec["end"],
+            )
 
             assert (
                 batch == batch_spec["end"] - batch_spec["start"] + 1
@@ -502,21 +515,26 @@ def run_static_baseline(model_name: str, is_small=False):
                     ],
                 )
 
-            simulate_rust = "timing"
+            # simulate_rust = "timing"
 
-            hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
-            cycles, duration_ms, duration_s = simulate(
-                step_graph,
-                False,  # logging
-                hbm_config,
-                SimConfig(
-                    channel_depth=64,
-                    functional_sim=simulate_rust == "full",
-                    mock_bf16=sim_config["mock_bf16"],
-                ),
-                "graph.pb",
-            )
+            # hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
+            # cycles, duration_ms, duration_s = simulate(
+            #     step_graph,
+            #     False,  # logging
+            #     hbm_config,
+            #     SimConfig(
+            #         channel_depth=64,
+            #         functional_sim=simulate_rust == "full",
+            #         mock_bf16=sim_config["mock_bf16"],
+            #     ),
+            #     "graph.pb",
+            # )
+    return result_dict
 
 
 def test_static_models():
-    run_static_baseline(model_name="qwen", is_small=True)
+    """
+    Test static models and return the result dictionary.
+    """
+
+    result_dict = run_static_baseline(model_name="qwen", is_small=True)

@@ -1,5 +1,7 @@
 from typing import Tuple, Union, List, Dict
 
+import sympy
+
 import torch
 from networkx import MultiDiGraph
 
@@ -7,6 +9,7 @@ from step_py.ops import (
     StepOps,
 )
 
+from end_to_end import ResultDict, MoeMetric
 from end_to_end.model_configs import *
 from end_to_end.moe.dynamic_timemultiplex import build_dyn_tile_timemultiplex_graph
 from end_to_end.moe.dynamic_no_timemultiplex import ws_tile_mn_mk_gemm_reshape_dyn_tile
@@ -34,7 +37,7 @@ def build_and_calculate_dyn_moe_metric(
     tile_F: int,  # Gate & Up (K), Down (N)
     n_par_region: int,
     # Metrics
-    result_dict: Dict,
+    result_dict: ResultDict,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
 
     # call build_dyn_tile_timemultiplex_graph
@@ -105,9 +108,9 @@ def build_and_calculate_static_moe_metric(
     tile_N: int,
     tile_F: int,  # Gate & Up (K), Down (N)
     # Metrics
-    result_dict: Dict,
+    result_dict: ResultDict,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
-    output_stream, _, _ = ws_tile_mn_mk_gemm_reshape_revet(
+    output_stream, _, _, subgraph_nodes = ws_tile_mn_mk_gemm_reshape_revet(
         step_graph=step_graph,
         model_config=model_config,
         sim_config=sim_config,
@@ -125,5 +128,56 @@ def build_and_calculate_static_moe_metric(
         mock_bf16=sim_config["mock_bf16"],
         par_dispatch=sim_config["par_dispatch"],
     )
+
+    total_off_chip_traffic = sympy.Integer(0)
+    total_on_chip_requirement = sympy.Integer(0)
+
+    # off_chip_traffic_list = {}
+    for node in subgraph_nodes:
+        if isinstance(node, StepOps):
+            # if node.off_chip_traffic() != 0:
+            #     off_chip_traffic_list[
+            #         f"{node.__class__.__name__}_{node.instance_id}"
+            #     ] = node.off_chip_traffic()
+            total_off_chip_traffic = sympy.Add(
+                total_off_chip_traffic, node.off_chip_traffic()
+            )
+            total_on_chip_requirement = sympy.Add(
+                total_on_chip_requirement, node.on_chip_requirement()
+            )
+        else:
+            raise ValueError(f"Node {node} in the graph is not a StepOps")
+
+    result_dict["moe_metric"] = MoeMetric()
+
+    # FLOP calculation
+    result_dict["moe_metric"]["flops"] = (
+        (
+            2 * batch * model_config.dim * model_config.moe_inter_dim * 3
+        )  # 3 (Linear layers)
+        + batch * model_config.moe_inter_dim  # 1 (Element-wise mult)
+        + (
+            8 * batch * model_config.dim * model_config.moe_inter_dim
+        )  # silu_flops: 1(neg)+4(exp)+1(add)+1(div)+1(mul)= 8 FLOPs per element
+    )
+
+    # On-chip memory requirement: For static tiling, this is an integer
+    print(f"total_on_chip_requirement: {total_on_chip_requirement}")
+    result_dict["moe_metric"]["on_chip_mem_byte"] = int(total_on_chip_requirement)
+
+    # Off-chip memory traffic: Contains symbols as we pad the batch dimension for each expert
+    free_symbols = sorted(total_off_chip_traffic.free_symbols, key=str)
+    # print(f"total_off_chip_traffic: {total_off_chip_traffic}")
+    # print(f"total_off_chip_traffic symbols: {free_symbols}")
+    # print(f"total number of symbols: {len(free_symbols)}")
+
+    sub_dict = {
+        symbol: value
+        for symbol, value in zip(free_symbols, sim_config["expert_counts"])
+    }
+
+    off_chip_traffic_val = total_off_chip_traffic.subs(sub_dict)
+    print(f"off_chip_traffic_val: {off_chip_traffic_val} (bytes)")
+    result_dict["moe_metric"]["off_chip_traffic_byte"] = int(off_chip_traffic_val)
 
     return output_stream
