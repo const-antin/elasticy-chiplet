@@ -76,8 +76,14 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     tile_F: int,  # Gate & Up (K), Down (N)
     mock_bf16: bool,
     par_dispatch: int,
-) -> Tuple[Union[StepOps, Tuple[StepOps, int]], int, int]:
+) -> Tuple[
+    Union[StepOps, Tuple[StepOps, int]],
+    int,
+    int,
+    List[Union[StepOps, Tuple[StepOps, int]]],
+]:
     # Constructs the STeP graph
+    op_list = []
     allocated_comp_flops = 0
     unit_expert_on_chip = 0
 
@@ -95,12 +101,14 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     feature_select_gen = SelectGen(
         is_multihot=True, tensor=expert_multihot, n=model_config.n_routed_experts
     )
+    op_list.append(feature_select_gen)
 
     # - tensor shape: [B, n_activated_experts, n_routed_experts]
     # - stream shape: [1, B, n_activated_experts] (tile: Multihot)
     weight_select_gen = SelectGen(
         is_multihot=True, tensor=expert_onehot, n=model_config.n_routed_experts
     )
+    op_list.append(weight_select_gen)
 
     # ------------ Stage 3: Load the weights for expert weighted sum ------------
     # - tensor shape: [B, n_activated_experts]
@@ -114,6 +122,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
     )
+    op_list.append(weights_load)
 
     # ------------ Stage 4: Partition the input feature stream ------------
     # - input stream shape:   [1, B]
@@ -129,6 +138,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         write_back_mu=False,
         num_consumers=model_config.n_routed_experts,
     )
+    op_list.append(unchunked_expert_feature_streams)
 
     # - input stream shape: [Dyn] x n_routed_experts (tile: [1, D])
     # - output stream:
@@ -148,19 +158,26 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(reshaped_expert_feature_streams)
 
     # In this case, we don't need to specify the outermost 1 is a dynamic dim
     # as it gets flattened with the dyn dim
 
-    expert_feature_streams = [
-        Accum(
+    flatten_streams = []
+    expert_feature_streams = []
+    for i in range(model_config.n_routed_experts):
+        flatten_op = Flatten(
             step_graph,
-            Flatten(
-                step_graph,
-                reshaped_expert_feature_streams[i],
-                min_rank=1,
-                max_rank=2,
-            ),
+            reshaped_expert_feature_streams[i],
+            min_rank=1,
+            max_rank=2,
+        )
+        flatten_streams.append(flatten_op)
+        op_list.append(flatten_op)
+
+        accum_op = Accum(
+            step_graph,
+            flatten_op,
             Tile(tile_dtype=Float32(), shape=(tile_N, D)),  # output type
             accum_fn.RetileRow(),
             init_fn.Empty(shape=(0, D), dtype=Float32()),
@@ -168,8 +185,8 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             False,
             sim_config["accum_compute_bw"],
         )
-        for i in range(model_config.n_routed_experts)
-    ]  # [dyn_1 * (Dyn + tile_N -1) // tile_N] of tile_N x D
+        expert_feature_streams.append(accum_op)
+        op_list.append(accum_op)  # [dyn_1 * (Dyn + tile_N -1) // tile_N] of tile_N x D
 
     unit_expert_on_chip += expert_feature_streams[0].on_chip_requirement()
 
@@ -184,6 +201,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(repeated_feature_streams)
     unit_expert_on_chip += repeated_feature_streams[0].on_chip_requirement()
 
     # ------------ Stage 6: Load up parameters ------------
@@ -205,6 +223,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(up_loads)
     unit_expert_on_chip += up_loads[0].on_chip_requirement()
 
     # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
@@ -218,6 +237,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(ready_up_loads)
 
     # ------------ Stage 7: Compute the up features ------------
     # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_N, D])
@@ -234,6 +254,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for feature, weight in zip(repeated_feature_streams, ready_up_loads)
     ]
+    op_list.extend(up_feature_streams)
     allocated_comp_flops += sim_config["up_compute_bw"] * len(up_feature_streams)
 
     # ------------ Stage 8: Load gate parameters ------------
@@ -255,6 +276,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(gate_loads)
     unit_expert_on_chip += gate_loads[0].on_chip_requirement()
 
     # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [D, tile_F])
@@ -268,6 +290,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(ready_gate_loads)
 
     # ------------ Stage 8: Compute the gate features ------------
     # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_N, D])
@@ -284,6 +307,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
     ]
+    op_list.extend(pre_act_gate_feature_streams)
     allocated_comp_flops += sim_config["gate_compute_bw"] * len(
         pre_act_gate_feature_streams
     )
@@ -301,6 +325,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for feature in pre_act_gate_feature_streams
     ]
+    op_list.extend(gate_feature_streams)
     allocated_comp_flops += sim_config["act_fn_compute_bw"] * len(gate_feature_streams)
 
     # ------------ Stage 10: Compute the projected features ------------
@@ -318,6 +343,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
     ]
+    op_list.extend(projected_feature_streams)
     allocated_comp_flops += sim_config["mult_compute_bw"] * len(
         projected_feature_streams
     )
@@ -341,6 +367,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(down_loads)
     unit_expert_on_chip += down_loads[0].on_chip_requirement()
 
     # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F, 1] (tile: [tile_F, D])
@@ -354,6 +381,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(ready_down_loads)
 
     # ------------ Stage 12: Compute the down features ------------
     # - input stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_N, tile_F])
@@ -372,6 +400,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for feature, weight in zip(projected_feature_streams, ready_down_loads)
     ]
+    op_list.extend(chunked_down_feature_streams)
     allocated_comp_flops += sim_config["down_compute_bw"] * len(
         chunked_down_feature_streams
     )
@@ -389,6 +418,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(down_feature_streams)
 
     # Replace the Dyndim with the actual value
     for partitioned_stream, retiled_stream in zip(
@@ -412,6 +442,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         write_back_mu=False,
         num_consumers=model_config.n_routed_experts,
     )
+    op_list.append(expert_weight_streams)
 
     # ------------ Stage 14: Compute the weighted features ------------
     # - input1 stream shape:   [Dyn] (tile: [1, 1])
@@ -428,6 +459,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         )
         for i in range(model_config.n_routed_experts)
     ]
+    op_list.extend(weighted_feature_streams)
     allocated_comp_flops += sim_config["weight_scale_compute_bw"] * len(
         weighted_feature_streams
     )
@@ -437,6 +469,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     feature_select_gen_reassemble = SelectGen(
         is_multihot=True, tensor=expert_multihot, n=model_config.n_routed_experts
     )
+    op_list.append(feature_select_gen_reassemble)
 
     reassembled_stream = FlatReassemble(
         step_graph,
@@ -446,6 +479,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
         write_back_mu=False,
     )  # [1, N, Ragged]
+    op_list.append(reassembled_stream)
 
     # ------------ Stage 16: Accumulate the reassembled features ------------
     accumed_stream = Accum(
@@ -458,21 +492,26 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         False,
         sim_config["accum_compute_bw"],
     )  # [1, B] (tile: [1, D])
+    op_list.append(accumed_stream)
 
     allocated_comp_flops += sim_config["accum_compute_bw"]
 
     # [1,64] (tile: [1,HID])
     # [64]
     # [4,16] (tile: [1,HID])
+    flatten_accumed = Flatten(step_graph, accumed_stream, 0, 1)
+    op_list.append(flatten_accumed)
+
     reshape_moe_output = ReshapePadStream(
         graph=step_graph,
-        input=Flatten(step_graph, accumed_stream, 0, 1),
+        input=flatten_accumed,
         chunk_size=16,
         reshape_rank=0,
         write_back_mu=False,
         pad_fn=init_fn.Zero(shape=(1, model_config.hidden_dim), dtype=Float32()),
         have_pad_stream=False,
     )
+    op_list.append(reshape_moe_output)
 
     pack_output = Accum(
         graph=step_graph,
@@ -484,6 +523,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         write_back_mu=False,
         compute_bw=sim_config["compute_bw"]["retile"],
     )
+    op_list.append(pack_output)
 
     # [4] (tile: [16,HID])
     residual_add = BinaryMap(
@@ -494,7 +534,8 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         write_back_mu=True,
         compute_bw=sim_config["compute_bw"]["exp"],
     )
+    op_list.append(residual_add)
 
     # add
 
-    return residual_add, unit_expert_on_chip, allocated_comp_flops
+    return residual_add, unit_expert_on_chip, allocated_comp_flops, op_list
