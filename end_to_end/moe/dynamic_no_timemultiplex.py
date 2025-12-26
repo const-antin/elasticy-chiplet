@@ -515,5 +515,6 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
         compute_bw=sim_config["compute_bw"]["exp"],
     )
     op_list.append(residual_add)
+    allocated_comp_flops += sim_config["compute_bw"]["exp"]
 
     return (residual_add, unit_expert_on_chip, allocated_comp_flops, op_list)

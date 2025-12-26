@@ -588,6 +588,7 @@ def build_dyn_tile_timemultiplex_graph(
         compute_bw=sim_config["compute_bw"]["exp"],
     )
     op_list.append(residual_add)
+    allocated_comp_flops += sim_config["compute_bw"]["exp"]
 
     return (
         residual_add,

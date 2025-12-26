@@ -187,7 +187,7 @@ def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
         torch.randn(batch, model_config.n_activated_experts), dim=-1
     )  # [B, n_activated_experts]
 
-    sim_config["expert_counts"] = expert_counts
+    sim_config["expert_counts"] = expert_counts.tolist()
 
     # ---------------- Expert Weights ----------------------
     linear_gate_list = [

@@ -2438,8 +2438,43 @@ class EagerMerge(StepOps):
         merged_dim = DynDim(sympy.Integer(0)) if has_dyndim_input else 0
         merged_dim = sum([stream.shape[0] for stream in in_streams], start=merged_dim)
 
+        stream_dtype = in_streams[0].stream_dtype
+        if not all(stream.stream_dtype == stream_dtype for stream in in_streams):
+            if all(isinstance(stream.stream_dtype, DynTile) for stream in in_streams):
+                # Helper to compute max that works with both int and DynDim
+                def symbolic_max(values):
+                    # Check if any value is DynDim
+                    has_dyndim = any(isinstance(v, DynDim) for v in values)
+                    if has_dyndim:
+                        # Convert all to sympy expressions
+                        exprs = [
+                            v.expr if isinstance(v, DynDim) else sympy.Integer(v)
+                            for v in values
+                        ]
+                        return DynDim(sympy.Max(*exprs))
+                    else:
+                        # All are integers, use regular max
+                        return max(values)
+
+                tile_row = symbolic_max(
+                    [row_i.stream_dtype.shape[0] for row_i in in_streams]
+                )
+                tile_col = symbolic_max(
+                    [col_i.stream_dtype.shape[1] for col_i in in_streams]
+                )
+
+                stream_dtype = DynTile(
+                    tile_dtype=stream_dtype.tile_dtype,
+                    shape=(tile_row, tile_col),
+                )
+
+            else:
+                raise ValueError(
+                    "All input streams must have the same data type or be DynTile types."
+                )
         data_stream = Stream(
-            stream_dtype=in_streams[0].stream_dtype,
+            stream_dtype=stream_dtype,
+            # stream_dtype=in_streams[0].stream_dtype,
             shape=(merged_dim,) + in_streams[0].shape[1:],
         )
         sel_stream = Stream(

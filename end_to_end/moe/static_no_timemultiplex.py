@@ -535,6 +535,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
         compute_bw=sim_config["compute_bw"]["exp"],
     )
     op_list.append(residual_add)
+    allocated_comp_flops += sim_config["compute_bw"]["exp"]
 
     # add
 
