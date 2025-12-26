@@ -173,7 +173,7 @@ class MultiHot(Select):
 @dataclass
 class Index(Select):
     total_n: int
-    
+
     def size_in_bytes(self) -> sympy.Expr:
         """Return the size of Index in bytes."""
         return sympy.Integer(2 * self.total_n)
@@ -191,9 +191,17 @@ class Stream:
     def total_elements(self) -> sympy.Expr:
         """Return the total number of elements in this stream."""
         total_elements = sympy.Integer(1)
+
         for dim in self.shape:
             if isinstance(dim, DynDim):
                 total_elements = total_elements * dim.expr
             else:
                 total_elements = total_elements * dim
         return total_elements
+
+    def has_ragged_dim(self) -> bool:
+        """Check if any dimension in shape contains a DynDim with is_ragged=True."""
+        for dim in self.shape:
+            if isinstance(dim, DynDim) and dim.is_ragged:
+                return True
+        return False

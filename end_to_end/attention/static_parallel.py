@@ -84,6 +84,7 @@ def build_static_par(
         write_back_mu=False,
         num_consumers=par_factor,
     )
+    # channel_dict[partition_query.instance_id] = 1
 
     # input stream shape:   [1, B, n_kv_head] (tile: [1, D])
     #                  =>   [B, n_kv_head] (tile: [1, D])
@@ -96,6 +97,7 @@ def build_static_par(
         write_back_mu=False,
         num_consumers=par_factor,
     )
+    # channel_dict[partition_key.instance_id] = 1
 
     # input stream shape:   [1, B, n_kv_head] (tile: [1, D])
     #       (after flatten) [B, n_kv_head]    (tile: [1, D])
@@ -108,6 +110,8 @@ def build_static_par(
         write_back_mu=False,
         num_consumers=par_factor,
     )
+
+    # channel_dict[partition_value.instance_id] = 1
 
     # input stream shape:   [1, B] (tile: [1, 1])
     #       (after flatten) [B]    (tile: [1, 1])

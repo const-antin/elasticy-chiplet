@@ -18,20 +18,24 @@ from sim import SimConfig, simulate, HBMConfig
 from step_py.ops import (
     StepOps,
     Broadcast,
+    UnaryMap,
     get_stream,
     LinearOffChipLoad as OffChipLoad,
+    RandomOffChipLoad,
     BinaryMap,
     Flatten,
+    Accum,
     StaticReassemble,
+    BinaryMapAccum,
     RetileStreamify,
     ReshapePadStream,
 )
 from step_py.utility_ops import PrinterContext, ConsumerContext
-from step_py.functions import map_fn, init_fn
+from step_py.functions import map_fn, init_fn, map_accum_fn, accum_fn
 
 from utils.moe import *
 
-from end_to_end import ResultDict, AttentionSpec, MoeMetric
+from end_to_end import ResultDict, AttentionSpec, MoeMetric, AttentionMetric
 from end_to_end.model_configs import *
 from end_to_end.attention.qkv_gen import qkv_gen, rms_norm
 from end_to_end.attention.qkv_gen_attention import qkv_gen_attention
@@ -41,12 +45,203 @@ from end_to_end.conversion.static_par_input_reassemble import input_reassemble
 
 from end_to_end.moe import build_and_calculate_static_moe_metric
 
+import sympy
+
+import json
+import csv
+
+
+def attention_alloc_compute(
+    result_dict: ResultDict,
+    step_graph: MultiDiGraph,
+):
+    allocated_compute = 0
+    for node_tuple in step_graph.nodes(data=True):
+        node, _ = node_tuple
+        if isinstance(node, UnaryMap) and isinstance(
+            node.fn,
+            (
+                map_fn.Pow2,
+                map_fn.RowWiseSum,
+                map_fn.AddImmediate,
+                map_fn.Rsqrt,
+                map_fn.Exp,
+                map_fn.Silu,
+            ),
+        ):
+            allocated_compute += node.compute_bw
+        elif isinstance(node, BinaryMap) and isinstance(
+            node.fn, (map_fn.Add, map_fn.Mul, map_fn.Matmul, map_fn.Div)
+        ):
+            allocated_compute += node.compute_bw
+        elif isinstance(node, BinaryMapAccum) and isinstance(
+            node.fn, (map_accum_fn.Matmul)
+        ):
+            allocated_compute += node.compute_bw
+        elif isinstance(node, Accum) and isinstance(node.fn, (accum_fn.Add)):
+            allocated_compute += node.compute_bw
+
+    result_dict["attention_metric"]["allocated_flops"] = allocated_compute
+
+
+def get_attention_memory_metric(
+    result_dict: ResultDict,
+    step_graph: MultiDiGraph,
+):
+
+    total_off_chip_traffic = sympy.Integer(0)
+    total_off_chip_traffic_equation = sympy.Integer(0)
+    total_on_chip_requirement = sympy.Integer(0)
+
+    for node_tuple in step_graph.nodes(data=True):
+        node, _ = node_tuple
+        if isinstance(node, StepOps):
+            if (
+                isinstance(node, RandomOffChipLoad)
+                and get_stream(node).has_ragged_dim()
+            ):
+                total_off_chip_traffic_equation = sympy.Add(
+                    total_off_chip_traffic_equation, node.off_chip_traffic()
+                )
+                total_on_chip_requirement = sympy.Add(
+                    total_on_chip_requirement, node.on_chip_requirement()
+                )
+                result_dict["tracked_by_sim"].append(
+                    f"{node.__class__.__name__}_{node.instance_id}"
+                )
+                node.track_traffic = True
+            else:
+                total_off_chip_traffic = sympy.Add(
+                    total_off_chip_traffic, node.off_chip_traffic()
+                )
+                total_off_chip_traffic_equation = sympy.Add(
+                    total_off_chip_traffic_equation, node.off_chip_traffic()
+                )
+                total_on_chip_requirement = sympy.Add(
+                    total_on_chip_requirement, node.on_chip_requirement()
+                )
+        else:
+            raise ValueError(f"Node {node} in the graph is not a StepOps")
+
+    # ============= Off-chip memory traffic ==============
+    print(f"total_off_chip_traffic: {total_off_chip_traffic}")
+    result_dict["attention_metric"]["off_chip_traffic_byte"] = int(
+        total_off_chip_traffic
+    )
+    result_dict["attention_metric"][
+        "off_chip_traffic_byte_equation"
+    ] = total_off_chip_traffic_equation
+
+    # ============== On-chip memory requirement ==============
+    print(f"total_on_chip_requirement: {total_on_chip_requirement}")
+    result_dict["attention_metric"]["on_chip_mem_byte"] = int(total_on_chip_requirement)
+
+
+def attention_flops(model_config: BaseModelConfig, num_token_list: List[int]) -> int:
+    """
+    Total FLOPs for attention layer (before FFN MoE):
+    """
+    total_flops = 0
+    batch = len(num_token_list)
+
+    # 1. Input RMS Norm: [B, HID]
+    # Operations: square (HID), sum (HID), rsqrt (1), multiply (HID)
+    # Total: ~3*HID per token
+    rms_norm_input_flops = batch * model_config.hidden_dim * 3
+
+    # 2. QKV Projections: [B, HID] @ [HID, N*HEAD_DIM]
+    # Q projection: [B, HID] @ [HID, num_heads * head_dim]
+    # K projection: [B, HID] @ [HID, num_kv_heads * head_dim]
+    # V projection: [B, HID] @ [HID, num_kv_heads * head_dim]
+    q_proj_flops = (
+        batch
+        * model_config.hidden_dim
+        * model_config.num_heads
+        * model_config.head_dim
+        * 2
+    )
+    k_proj_flops = (
+        batch
+        * model_config.hidden_dim
+        * model_config.num_kv_heads
+        * model_config.head_dim
+        * 2
+    )
+    v_proj_flops = (
+        batch
+        * model_config.hidden_dim
+        * model_config.num_kv_heads
+        * model_config.head_dim
+        * 2
+    )
+
+    # 3. RMS Norm on Q and K: [B, num_heads, head_dim] and [B, num_kv_heads, head_dim]
+    # Operations per head: square (head_dim), sum (head_dim), rsqrt (1), multiply (head_dim)
+    q_rms_norm_flops = batch * model_config.num_heads * model_config.head_dim * 3
+    k_rms_norm_flops = batch * model_config.num_kv_heads * model_config.head_dim * 3
+
+    # 4. Rotary Embedding on Q and K
+    # For each of Q and K:
+    # - rotate_half: negate (head_dim/2)
+    # - multiply with cos: (num_heads * head_dim) for Q, (num_kv_heads * head_dim) for K
+    # - multiply with sin: (num_heads * head_dim) for Q, (num_kv_heads * head_dim) for K
+    # - add: (num_heads * head_dim) for Q, (num_kv_heads * head_dim) for K
+    # Total: ~3 * num_heads * head_dim for Q, ~3 * num_kv_heads * head_dim for K
+    q_rotary_flops = batch * model_config.num_heads * model_config.head_dim * 3
+    k_rotary_flops = batch * model_config.num_kv_heads * model_config.head_dim * 3
+
+    # 5. Attention computation: Q @ K^T + Attention @ V
+    # For each request with kv_length cached tokens:
+    # Q @ K^T: kv_length * head_dim * num_kv_heads * query_per_kvhead * 2 (multiply-add)
+    # Attention @ V: kv_length * head_dim * num_kv_heads * query_per_kvhead * 2
+    attention_core_flops = 0
+    for kv_length in num_token_list:
+        attention_core_flops += (
+            4
+            * kv_length
+            * model_config.head_dim
+            * model_config.num_kv_heads
+            * model_config.query_per_kvhead
+        )
+
+    # 6. O projection: [B, num_heads * head_dim] @ [num_heads * head_dim, HID]
+    o_proj_flops = (
+        batch
+        * model_config.num_heads
+        * model_config.head_dim
+        * model_config.hidden_dim
+        * 2
+    )
+
+    # 7. Residual Add: [B, HID] + [B, HID]
+    residual_add_flops = batch * model_config.hidden_dim
+
+    # Sum all components
+    total_flops = (
+        rms_norm_input_flops
+        + q_proj_flops
+        + k_proj_flops
+        + v_proj_flops
+        + q_rms_norm_flops
+        + k_rms_norm_flops
+        + q_rotary_flops
+        + k_rotary_flops
+        + attention_core_flops
+        + o_proj_flops
+        + residual_add_flops
+    )
+
+    return total_flops
+
 
 def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
     seed = 5
     torch.manual_seed(seed)
 
     result_dict: ResultDict = {}
+    result_dict["attention_metric"] = AttentionMetric()
+    result_dict["moe_metric"] = MoeMetric()
+    result_dict["tracked_by_sim"] = []
 
     # ====== Model config ======
     model_config: BaseModelConfig
@@ -66,13 +261,13 @@ def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
         "mock_bf16": True,
         "channel_dict": {},
         "compute_bw": {
-            "matmul": 2048,
-            "exp": 2048,
-            "multv": 2048,
-            "tile_wise_rowsum": 2048,
-            "intra_tile_rowsum": 2048,
-            "softmax_div": 2048,
-            "retile": 2048,
+            "matmul": 1024,
+            "exp": 1024,
+            "multv": 1024,
+            "tile_wise_rowsum": 1024,
+            "intra_tile_rowsum": 1024,
+            "softmax_div": 1024,
+            "retile": 1024,
         },
     }
 
@@ -346,18 +541,6 @@ def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
                 channel_dict=sim_config["channel_dict"],
             )
 
-            # for out_i_idx, out_i in enumerate(par_atten_outputs):
-            #     if out_i_idx == 0:
-            #         _ = PrinterContext(
-            #             graph=step_graph,
-            #             input=out_i,
-            #         )
-            #     else:
-            #         _ = ConsumerContext(
-            #             graph=step_graph,
-            #             input=out_i,
-            #         )
-
             # [Collect inputs]
             # input:  4 x [16,num_kv_heads] (tile: [query_per_kvhead, HEAD]
             # output:     [64,num_kv_heads]  (tile: [query_per_kvhead, HEAD])
@@ -432,6 +615,11 @@ def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
             )
 
             # Calculate the metrics so far
+            get_attention_memory_metric(result_dict, step_graph)
+            result_dict["attention_metric"]["flops"] = attention_flops(
+                model_config, num_token_list
+            )
+            attention_alloc_compute(result_dict, step_graph)
 
             # Call the function to build the graph for the MoE part & residual add
             # & Calculate the metric for the MoE part
@@ -515,26 +703,119 @@ def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
                     ],
                 )
 
-            # simulate_rust = "timing"
+            simulate_rust = "timing"
 
-            # hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
-            # cycles, duration_ms, duration_s = simulate(
-            #     step_graph,
-            #     False,  # logging
-            #     hbm_config,
-            #     SimConfig(
-            #         channel_depth=64,
-            #         functional_sim=simulate_rust == "full",
-            #         mock_bf16=sim_config["mock_bf16"],
-            #     ),
-            #     "graph.pb",
-            # )
+            hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
+            cycles, duration_ms, duration_s = simulate(
+                step_graph,
+                False,  # logging
+                hbm_config,
+                SimConfig(
+                    channel_depth=2,
+                    functional_sim=simulate_rust == "full",
+                    mock_bf16=sim_config["mock_bf16"],
+                ),
+                "graph.pb",
+            )
+
+            # Update final metrics using the simulation results
+            result_dict["cycles"] = cycles
+
     return result_dict
 
 
-def test_static_models():
+def add_sim_tracked(result_dict: ResultDict):
+    off_chip_traffic = 0
+
+    for node_id in result_dict["tracked_by_sim"]:
+        # open f"{nodd_id}.json" and read the number
+        with open(f"./{node_id}.json", "r") as f:
+            data = f.read()
+            json_data = json.loads(data)
+            off_chip_traffic += int(json_data["total_bytes_read"])
+
+    result_dict["attention_metric"]["off_chip_traffic_byte"] += off_chip_traffic
+
+
+def test_static_mixtral():
     """
     Test static models and return the result dictionary.
     """
 
-    result_dict = run_static_baseline(model_name="qwen", is_small=True)
+    # result_dict = run_static_baseline(model_name="qwen", is_small=True)
+    # result_dict = run_static_baseline(model_name="mixtral", is_small=True)
+    # result_dict = run_static_baseline(model_name="qwen", is_small=False)
+    result_dict = run_static_baseline(model_name="mixtral", is_small=False)
+
+    add_sim_tracked(result_dict)
+
+    data_dict = {
+        "model_name": result_dict["model_name"],
+        "batch": result_dict["batch"],
+        "stdev": result_dict["attention_spec"]["stdev"],
+        "start": result_dict["attention_spec"]["start"],
+        "end": result_dict["attention_spec"]["end"],
+        "cycles": result_dict["cycles"],
+        "flops": result_dict["attention_metric"]["flops"]
+        + result_dict["moe_metric"]["flops"],
+        "on_chip_mem_byte": result_dict["attention_metric"]["on_chip_mem_byte"]
+        + result_dict["moe_metric"]["on_chip_mem_byte"],
+        "off_chip_traffic_byte": result_dict["attention_metric"][
+            "off_chip_traffic_byte"
+        ]
+        + result_dict["moe_metric"]["off_chip_traffic_byte"],
+        "allocated_flops": result_dict["attention_metric"]["allocated_flops"]
+        + result_dict["moe_metric"]["allocated_flops"],
+    }
+
+    print(data_dict)
+
+    # Write single row
+    with open(
+        f'./end_to_end/static_{result_dict["model_name"]}.csv', "w", newline=""
+    ) as csvfile:
+        writer = csv.DictWriter(csvfile, fieldnames=data_dict.keys())
+        writer.writeheader()
+        writer.writerow(data_dict)
+
+
+def test_static_qwen():
+    """
+    Test static models and return the result dictionary.
+    """
+
+    # result_dict = run_static_baseline(model_name="qwen", is_small=True)
+    # result_dict = run_static_baseline(model_name="mixtral", is_small=True)
+    result_dict = run_static_baseline(model_name="qwen", is_small=False)
+    # result_dict = run_static_baseline(model_name="mixtral", is_small=False)
+
+    add_sim_tracked(result_dict)
+
+    data_dict = {
+        "model_name": result_dict["model_name"],
+        "batch": result_dict["batch"],
+        "stdev": result_dict["attention_spec"]["stdev"],
+        "start": result_dict["attention_spec"]["start"],
+        "end": result_dict["attention_spec"]["end"],
+        "cycles": result_dict["cycles"],
+        "flops": result_dict["attention_metric"]["flops"]
+        + result_dict["moe_metric"]["flops"],
+        "on_chip_mem_byte": result_dict["attention_metric"]["on_chip_mem_byte"]
+        + result_dict["moe_metric"]["on_chip_mem_byte"],
+        "off_chip_traffic_byte": result_dict["attention_metric"][
+            "off_chip_traffic_byte"
+        ]
+        + result_dict["moe_metric"]["off_chip_traffic_byte"],
+        "allocated_flops": result_dict["attention_metric"]["allocated_flops"]
+        + result_dict["moe_metric"]["allocated_flops"],
+    }
+
+    print(data_dict)
+
+    # Write single row
+    with open(
+        f'./end_to_end/static_{result_dict["model_name"]}.csv', "w", newline=""
+    ) as csvfile:
+        writer = csv.DictWriter(csvfile, fieldnames=data_dict.keys())
+        writer.writeheader()
+        writer.writerow(data_dict)

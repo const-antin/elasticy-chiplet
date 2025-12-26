@@ -509,6 +509,8 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
         elif isinstance(op, RandomOffChipLoad):
             randomoffchipload_pb = ops_pb2.RandomOffChipLoad()
 
+            randomoffchipload_pb.track_traffic = op.track_traffic
+
             if isinstance(op.raddr, Tuple):
                 raddr_node, idx = op.raddr
                 randomoffchipload_pb.raddr_stream_idx = idx

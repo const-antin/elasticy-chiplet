@@ -13,14 +13,17 @@ class DynDim:
     """
 
     expr: sympy.Expr
+    is_ragged: bool = False
 
-    def __init__(self, name_or_expr: Union[str, sympy.Expr]):
+    def __init__(self, name_or_expr: Union[str, sympy.Expr], is_ragged=False):
         """
         Initialize a DynDim with either a name (string) or an existing sympy.Symbol.
 
         Args:
             name_or_expr: Either a string name for the symbol, or an existing sympy.Symbol
         """
+        self.is_ragged = is_ragged
+
         if isinstance(name_or_expr, str):
             # Create a new integer symbol with the given name
             self.expr = sympy.Symbol(name_or_expr, integer=True, nonnegative=True)

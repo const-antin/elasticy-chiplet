@@ -154,6 +154,7 @@ class RandomOffChipLoad(StepOps):
     par_dispatch: int
     _stream: Stream
     transposed: bool
+    track_traffic: bool
 
     def __init__(
         self,
@@ -212,6 +213,8 @@ class RandomOffChipLoad(StepOps):
 
         raddr_node = raddr if isinstance(raddr, StepOps) else raddr[0]
         graph.add_edge(raddr_node, self)
+
+        self.track_traffic = False
 
     @property
     def stream(self) -> Stream:

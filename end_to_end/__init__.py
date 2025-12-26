@@ -1,4 +1,6 @@
-from typing import TypedDict
+from typing import TypedDict, List
+
+import sympy
 
 
 class AttentionSpec(TypedDict):
@@ -10,6 +12,7 @@ class AttentionSpec(TypedDict):
 class AttentionMetric(TypedDict):
     flops: int
     on_chip_mem_byte: int
+    off_chip_traffic_byte_equation: sympy.Expr
     off_chip_traffic_byte: int
     allocated_flops: int
 
@@ -27,3 +30,5 @@ class ResultDict(TypedDict):
     attention_spec: AttentionSpec
     attention_metric: AttentionMetric
     moe_metric: MoeMetric
+    tracked_by_sim: List[str]
+    cycles: int
