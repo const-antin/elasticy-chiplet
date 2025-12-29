@@ -186,12 +186,14 @@ module mkReassemble#(
     endmethod
 
     method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_Reassemble .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
         end
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
         end

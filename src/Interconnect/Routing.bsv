@@ -88,7 +88,10 @@ module mkRoutingTranslator#(
                 new_target = tagged Tag_Requested in.fst.id;
                 lookup_request.enq(in.fst.id);
                 $display("Requested. New target: ", fshow(new_target));
-            end 
+            end
+        end 
+        if (!in.snd &&& !lookup_request.notFull) begin 
+            $display("I would like to enqueue a request, but the request FIFO is full");
         end 
 
         // Invalidate entries if necessary

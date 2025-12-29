@@ -91,6 +91,7 @@ module mkPromote#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
         // Promote currently has no internal state to restore
         if (state matches tagged Tag_Promote .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
@@ -98,6 +99,7 @@ module mkPromote#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         // Promote has no internal state to reset
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;

@@ -37,22 +37,23 @@ ReconfigurableMETA_CHAIN_3_Config config_counter = ReconfigurableMETA_CHAIN_3_Co
         output_idx: fromInteger(0),
         max: fromInteger(32)
     }),
+    mu2: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 0 },
+    // mu2: tagged Valid (tagged Tag_Broadcast BroadcastConfig {
+    //     input_idx: fromInteger(0),
+    //     output_idx: vecFromListPad(
+    //         Cons(tagged Valid fromInteger(1),
+    //         Cons(tagged Valid fromInteger(0), // Valid fromInteger(1),
+    //         Cons(tagged Invalid,
+    //         Cons(tagged Invalid, Nil)))),
+    //         tagged Invalid)
+    // }),
     // mu2: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 0 },
-    mu2: tagged Valid (tagged Tag_Broadcast BroadcastConfig {
-        input_idx: fromInteger(0),
-        output_idx: vecFromListPad(
-            Cons(tagged Valid fromInteger(1),
-            Cons(tagged Valid fromInteger(0), // Valid fromInteger(1),
-            Cons(tagged Invalid,
-            Cons(tagged Invalid, Nil)))),
-            tagged Invalid)
-    }),
-    // mu2: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 0 },
-    mu3: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 1 }), //tagged Tag_Printer PrinterConfig { input_idx: 1 },
+    mu3: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 1 },
+    // mu3: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 1 }), //tagged Tag_Printer PrinterConfig { input_idx: 1 },
     id: StreamID{ id:0, compute_type: ComputeType_MU },
     targets: vecFromListPad(
-        Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MU }, pid: 0 },
-        Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_MU }, pid: 1 },
+        Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 0 },
+        Cons(tagged Invalid,
         Cons(tagged Invalid,
         Cons(tagged Invalid, Nil)))),
         tagged Invalid),
@@ -61,16 +62,17 @@ ReconfigurableMETA_CHAIN_3_Config config_counter = ReconfigurableMETA_CHAIN_3_Co
 
 // Broadcast receives from Counter and broadcasts to 2 printers
 ReconfigurableMETA_CHAIN_3_Config config_broadcast = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_Counter CounterConfig { 
-        output_idx: fromInteger(0),
-        max: fromInteger(32)
-    }),    
+    mu1: tagged Invalid,
+    //mu1: tagged Valid (tagged Tag_Counter CounterConfig { 
+    //    output_idx: fromInteger(0),
+    //    max: fromInteger(32)
+    //}),    
     mu2: tagged Valid (tagged Tag_Broadcast BroadcastConfig {
         input_idx: fromInteger(0),
         output_idx: vecFromListPad(
-            Cons(tagged Valid fromInteger(1),
-            Cons(tagged Invalid, // Valid fromInteger(1),
             Cons(tagged Valid fromInteger(0),
+            Cons(tagged Valid fromInteger(1),
+            Cons(tagged Invalid, // Valid fromInteger(0),
             Cons(tagged Invalid, Nil)))),
             tagged Invalid)
     }),
@@ -91,13 +93,11 @@ ReconfigurableMETA_CHAIN_3_Config config_printer1 = ReconfigurableMETA_CHAIN_3_C
     mu1: tagged Valid (tagged Tag_Printer PrinterConfig { 
         input_idx: fromInteger(0) 
     }),
-    mu2: tagged Valid (tagged Tag_Printer PrinterConfig { 
-        input_idx: fromInteger(0) 
-    }),
+    mu2: tagged Invalid,
     mu3: tagged Invalid,
     id: StreamID{ id:2, compute_type: ComputeType_MU },
     targets: vecFromListPad(
-        Cons(tagged Invalid,
+        Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:69, compute_type:ComputeType_MU }, pid: 0 },
         Cons(tagged Invalid,
         Cons(tagged Invalid,
         Cons(tagged Invalid, Nil)))),
@@ -110,9 +110,7 @@ ReconfigurableMETA_CHAIN_3_Config config_printer2 = ReconfigurableMETA_CHAIN_3_C
     mu1: tagged Valid (tagged Tag_Printer PrinterConfig { 
         input_idx: fromInteger(1) 
     }),
-    mu2: tagged Valid (tagged Tag_Printer PrinterConfig { 
-        input_idx: fromInteger(1) 
-    }),
+    mu2: tagged Invalid,
     mu3: tagged Invalid,
     id: StreamID{ id:3, compute_type: ComputeType_MU },
     targets: vecFromListPad(

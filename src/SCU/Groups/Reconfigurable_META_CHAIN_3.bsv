@@ -97,40 +97,59 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     endfunction
 
     // Handle configuration/state messages (port 0 only), separate from data forwarding
-    (* preempts = "use_tag_state, forward" *)
     rule use_tag_state if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_State .st); 
         frominterconnect_fifof[0].fifof.deq;
         upcoming_configuration <= tagged Valid frominterconnect_fifof[0].fifof.first;
     endrule
 
-    rule seeing_divider if (frominterconnect_fifof[0].fifof.first.body matches tagged Tag_Divider);
-        $display("Seeing divider");
+    rule status;
+        $display("Meta Chain Status");
         $display("Current id: ", fshow(id));
         // $display("Element in Configuration fifo: ", fshow(configuration_send_fifos[0].first));
         $display("Can enqueue to configuration fifo: ", fshow(configuration_send_fifos[0].notFull));
         $display("Upcoming configuration: ", fshow(upcoming_configuration));
         $display("Configured: ", fshow(configured));
+        $display("Input at [0]: ", fshow(frominterconnect_fifof[0].fifof.first));
+        $display("Input at [1]: ", fshow(frominterconnect_fifof[1].fifof.first));
+        $display("Input at [2]: ", fshow(frominterconnect_fifof[2].fifof.first));
+        $display("Input at [3]: ", fshow(frominterconnect_fifof[3].fifof.first));
     endrule 
 
     rule disp_configuration_fifo_first;
         $display("First in configuration fifo: ", fshow(configuration_send_fifos[0].first));
     endrule 
 
-    (*preempts = "use_divider, forward"*)
-    rule use_divider if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_Divider);
-        $display("Using divider");
-        frominterconnect_fifof[0].fifof.deq;
-        if (isValid(id)) begin
-            configuration_send_fifos[0].enq(id.Valid);
+    function Bool is_my_divider(RecvCommitToFIFOF#(ChannelMessage) fifo);
+        Bool result = False;
+        if (fifo.fifof.notEmpty &&& fifo.fifof.first.body matches tagged Tag_Divider &&& id matches tagged Valid .vid &&& fifo.fifof.first.id.sid == vid.sid) begin 
+            result = True;
         end
+        return result;
+    endfunction
+
+    function Bool do_and(Bool a, Bool b);
+        return a && b;
+    endfunction
+
+    let all_inputs_are_my_divider = fold(do_and, map(is_my_divider, frominterconnect_fifof));
+
+    (*preempts = "use_divider, forward"*)
+    rule use_divider if (!reconfiguring &&& all_inputs_are_my_divider);
+        $display("All dividers arrived. Using divider");
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            frominterconnect_fifof[i].fifof.deq;
+            configuration_send_fifos[i].enq(id.Valid);
+        end
+        
         if (!configured &&& isValid(upcoming_configuration) &&& upcoming_configuration.Valid.body matches tagged Tag_State .st &&& st matches tagged Tag_META_CHAIN_3 .mc_cfg) begin
+            $display("Setting state from prior configuration");
             mu1.set_state(mc_cfg.mu1);
             mu2.set_state(mc_cfg.mu2);
             mu3.set_state(mc_cfg.mu3);
             upcoming_configuration <= tagged Invalid;
             configured <= True;
         end else if (!configured &&& !isValid(upcoming_configuration)) begin
-            // $display("Setting default config");
+            $display("Setting default config");
             mu1.set_default_config();
             mu2.set_default_config();
             mu3.set_default_config();
@@ -138,20 +157,16 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
         end
     endrule
 
+    (* preempts = "use_tag_state, forward" *)
     // Input adaptation (non-state messages)
     rule forward if (!reconfiguring);
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             if (frominterconnect_fifof[i].fifof.notEmpty) begin 
-                if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Divider) begin 
-                    if (configuration_send_fifos[i].notFull) begin 
-                        frominterconnect_fifof[i].fifof.deq;
-                        if (isValid(id)) begin
-                            configuration_send_fifos[i].enq(id.Valid);
-                        end
-                    end else begin 
-                        // $display("Got divider but configuration send fifo is full");
-                    end 
-
+                if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Divider &&& frominterconnect_fifof[i].fifof.first.id.sid == id.Valid.sid) begin 
+                    // Don't put this into the output; use-divider should take care of it.
+                end else if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Divider &&& frominterconnect_fifof[i].fifof.first.id.sid != id.Valid.sid) begin 
+                    $display("Divider id does not match configured id. We'll just drop it.");
+                    frominterconnect_fifof[i].fifof.deq;
                 end else if (unblock_token_out_fifof[i].fifof.notFull &&& frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Unblock .sid) begin 
                     unblock_token_out_fifof[i].fifof.enq(sid);
                     frominterconnect_fifof[i].fifof.deq;
@@ -200,7 +215,12 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
                 if (i == 0 && isValid(pending_config_msg)) begin
                     pending_config_msg <= tagged Invalid;
                 end else begin
-                    output_fifo[i].deq;
+                    if (output_fifo[i].notEmpty) begin
+                        output_fifo[i].deq;
+                    end else begin
+                        $display("Output fifo is empty, but it should not be");
+                        $fatal(-1);
+                    end
                 end
             end
         end

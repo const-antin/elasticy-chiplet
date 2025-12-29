@@ -62,7 +62,7 @@ module mkOutputUnit (OutputUnit_IFC);
 
     rule get_out_was_full if (staged_message_pulse && !dequeue_staged);
         out_was_full <= True;
-        $display("Out was full!");
+        $display("Out was full! Tried to enqueue message: ", fshow(staged_message));
     endrule
 
     interface RecvCommit recv;

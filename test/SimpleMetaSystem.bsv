@@ -29,8 +29,8 @@ typedef 80 NUM_INSTRUCTIONS;  // Number of instructions that can be stored
 typedef 20 MAX_STREAM_IDS_PER_TYPE;  // Maximum stream IDs per compute type
 
 (* synthesize *)
-module mkInterconnect_1x4_5(InterconnectIfc#(1, 4));
-    let ic <- mkInterconnect(1);
+module mkInterconnect_1x4_5#(Bit#(4) port_id)(InterconnectIfc#(1, 4));
+    let ic <- mkInterconnect(5, port_id);
     return ic;
 endmodule
 
@@ -95,7 +95,10 @@ endmodule
 module mkSimpleMetaSystemTest (Empty);
 
     // Create multiple interconnects (one per port)
-    Vector#(NUM_PORTS, InterconnectIfc#(1, 4)) interconnect <- replicateM(mkInterconnect_1x4_5);
+    Vector#(NUM_PORTS, InterconnectIfc#(1, 4)) interconnect = newVector;
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+        interconnect[i] <- mkInterconnect_1x4_5(fromInteger(i));
+    end
     
     // Instantiate meta units
     Vector#(3, ReconfigurableMETA_CHAIN_3) meta_units <- replicateM(mkReconfigurableMETA_CHAIN_3);

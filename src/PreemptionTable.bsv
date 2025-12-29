@@ -120,7 +120,7 @@ module mkPreemptionTable#(
     endfunction 
 
     (* preempts = "handle_request, (handle_input, handle_output)" *)
-    rule handle_output if (initialized &&& findIndex(find_output_candidate, active_read) matches tagged Valid .i);
+    rule handle_output if (initialized &&& cc % 10 == 0 &&& findIndex(find_output_candidate, active_read) matches tagged Valid .i);
         let {x, y, id} = active_read[i].Valid;
         let has_data = storage.notEmpty(idToStorageLocation(id));
         let loc = idToStorageLocation(id);
@@ -129,7 +129,11 @@ module mkPreemptionTable#(
             from_preempt_send.fifof.enq(DataWithTarget {data: ChannelMessage {body: tagged Tag_Divider, id: id}, x: x, y: y});
             sent_divider[loc] <= True;
             $display("[CC: %d] PreemptionTable: Port %0d: Storage empty, deactivating", cc, i);
-        end else if (has_data) begin 
+        end else if (has_data && !divider_not_sent) begin 
+            $display("[CC: %d] PreemptionTable: Port %0d: Storage not empty, divider already sent", cc, i);
+            $display("This should not happen. The compute unit will not resume at the right position.");
+            $finish(-1);
+        end else if (has_data) begin
             let next = storage.first(loc);
             storage.deq(loc);
             from_preempt_send.fifof.enq(DataWithTarget {data: next, x: x, y: y});

@@ -86,6 +86,7 @@ module mkCounter#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_Counter .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
             cur_idx[0] <= tagged Valid s.cur;
             configured <= CONFIGURED;
@@ -94,6 +95,7 @@ module mkCounter#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             cur_idx[0] <= tagged Valid 0;
             configured <= CONFIGURED;

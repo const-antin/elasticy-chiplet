@@ -115,6 +115,7 @@ module mkRepeatStatic#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_RepeatStatic .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
             count <= tagged Valid s.count;
             configured <= CONFIGURED;
@@ -122,6 +123,7 @@ module mkRepeatStatic#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             count <= tagged Valid 0;
             configured <= CONFIGURED;

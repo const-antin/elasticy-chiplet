@@ -82,15 +82,30 @@ module mkScheduler#(
 
     Reg#(Vector#(num_resources, Bool)) last_blocked <- mkReg(replicate(False));
     Reg#(Vector#(num_resources, Maybe#(GlobalPortID))) presently_mapped <- mkReg(replicate(tagged Invalid));
+
+    Vector#(num_resources, PulseWire) next_activity <- replicateM(mkPulseWire);
     Reg#(Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE))) activity <- mkReg(replicate(0));
 
     Wire#(Maybe#(UInt#(TLog#(num_resources)))) w_new <- mkDWire(tagged Invalid);
 
     function is_zero(x) = x == 0; 
     function find_inactive(x) = findIndex(is_zero, activity);
+    function Bool already_allocated(GlobalPortID id, Maybe#(GlobalPortID) mapped) = isValid(mapped) &&& mapped.Valid.sid == id.sid;
 
     rule display_activity if (started);
         $display("Activity for compute type: ", fshow(my_compute_type), fshow(activity));
+    endrule
+
+    rule display_current_mapping if (started);
+        $display("Current resource mapping for compute type %s:", fshow(my_compute_type));
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+            let mapped = presently_mapped[i];
+            if (mapped matches tagged Valid .gpid) begin
+                $display("  Slot %d: %s", i, fshow(gpid));
+            end else begin
+                $display("  Slot %d: (unmapped)", i);
+            end
+        end
     endrule
 
     rule display_ready if (started);
@@ -104,34 +119,56 @@ module mkScheduler#(
 
         let {next_node, needs_response} = ready.top; // Get next configuration to map
         $display("Allocating the new node %s", fshow(next_node));
-        ready.pop;
-        marked_as_ready.upd(truncate(next_node.sid.id), False);
-
-        presently_mapped[idx] <= tagged Valid next_node;
-        let next_config = configs.sub(truncate(next_node.sid.id));
-        $display("Next config: %s", fshow(next_config));
-        let old_is_blocked <- allocate[idx](next_config);
-        let reason = activity_in[idx];
-
-        if (old_is_blocked != last_blocked[idx]) begin 
-            $display("BLOCKED DOES NOT MATCH!");
-            $display("Old is blocked: %d", old_is_blocked);
-            $display("Last blocked: %d", last_blocked[idx]);
-        end 
-        if (presently_mapped[idx] matches tagged Valid .g) begin 
-            let v = g.sid;
-            invalidate_target <= tagged Valid v;
-            blocked.upd(truncate(v.id), old_is_blocked);
-            if (old_is_blocked) begin 
-                $display("Prior node %d is seen as blocked", v.id);
-            end else begin 
-                $display("Prior node %d is seen as idling", v.id);
-            end 
-        end 
-
         let coords = idToGlobalCoords(idx);
-        request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, next_node));
-        w_new <= tagged Valid idx;
+
+        let allocated = findIndex(already_allocated(next_node), presently_mapped);
+
+        if (allocated matches tagged Valid .v) begin 
+            // Mark the node as utilized by updating activity
+            next_activity[v].send();
+            $display("Node %d is already allocated", next_node);
+
+            if (request_to_preemption_table.notFull) begin 
+
+                ready.pop;
+                $display("Enqueuing request for an already allocated node, as to issue the port response a second time");
+                
+                request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, next_node));
+            end else begin 
+                $display("I would like to enqueue a request for an already allocated node, but the request to preemption table FIFO is full");
+            end 
+        end else if (request_to_preemption_table.notFull) begin 
+            ready.pop;
+            marked_as_ready.upd(truncate(next_node.sid.id), False);
+
+            presently_mapped[idx] <= tagged Valid next_node;
+            let next_config = configs.sub(truncate(next_node.sid.id));
+            $display("Next config: %s", fshow(next_config));
+            let old_is_blocked <- allocate[idx](next_config);
+            let reason = activity_in[idx];
+
+            if (old_is_blocked != last_blocked[idx]) begin 
+                $display("BLOCKED DOES NOT MATCH!");
+                $display("Old is blocked: %d", old_is_blocked);
+                $display("Last blocked: %d", last_blocked[idx]);
+            end 
+            if (presently_mapped[idx] matches tagged Valid .g) begin 
+                let v = g.sid;
+                invalidate_target <= tagged Valid v;
+                blocked.upd(truncate(v.id), old_is_blocked);
+                if (old_is_blocked) begin 
+                    $display("Prior node %d is seen as blocked", v.id);
+                end else begin 
+                    $display("Prior node %d is seen as idling", v.id);
+                end 
+            end 
+
+            request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, next_node));
+            w_new <= tagged Valid idx;
+        end else begin 
+            $display("Request to preemption table is full");
+            $display("Cannot schedule node yet.");
+        end 
     endrule
 
     (* descending_urgency = "handle_unblock, schedule_it" *)
@@ -152,7 +189,9 @@ module mkScheduler#(
         $display("Node %d is now ready", x.sid.id);
     endrule 
 
-    function Bool already_allocated(GlobalPortID id, Maybe#(GlobalPortID) mapped) = isValid(mapped) &&& mapped.Valid.sid == id.sid;
+    rule has_request if (started &&& request_from_ic.notEmpty &&& request_from_ic.first.sid.compute_type == my_compute_type);
+        $display("There is a pending request for this scheduler: ", fshow(request_from_ic.first));
+    endrule 
 
     (* descending_urgency = "handle_unblock, handle_request" *)
     rule handle_request if (started &&& request_from_ic.notEmpty &&& request_from_ic.first.sid.compute_type == my_compute_type);
@@ -162,12 +201,18 @@ module mkScheduler#(
         let is_ready = marked_as_ready.sub(truncate(id.sid.id));
 
         if (allocated matches tagged Valid .v) begin 
+            next_activity[v].send();
             $display("Node %d is already allocated", id.sid.id);
-            request_from_ic.deq;
-            // TODO: Enter the correct port id
-            // request_broadcast_to_nodes <= tagged Valid id;
-            let coords = idToGlobalCoords(v);
-            request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, id));
+
+            if (request_to_preemption_table.notFull) begin 
+                request_from_ic.deq;
+                // TODO: Enter the correct port id
+                // request_broadcast_to_nodes <= tagged Valid id;
+                let coords = idToGlobalCoords(v);
+                request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, id));
+            end else begin 
+                $display("I would like to enqueue a request, but the request to preemption table FIFO is full");
+            end 
             
         end else if (ready.notFull &&& !is_ready) begin // TODO: This node should also not be allocated
             $display("We moved the node %s into ready because there is a request and its not blocked", fshow(id.sid.id));
@@ -189,7 +234,9 @@ module mkScheduler#(
         Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) new_activity = activity;
         Vector#(num_resources, Bool) new_blocked = replicate(False);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(num_resources)); i = i + 1) begin 
-            if (activity_in[i] == Active) begin 
+            if (next_activity[i]) begin 
+                new_activity[i] = activity[i] << 1 | 1;
+            end else if (activity_in[i] == Active) begin 
                 // $display("Node %d is active", i);
                 new_activity[i] = activity[i] << 1 | 1;
             end else if (w_new matches tagged Valid .v &&& extend(v) == i) begin 

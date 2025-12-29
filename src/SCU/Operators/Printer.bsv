@@ -73,6 +73,7 @@ module mkPrinter#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
+        reconfiguring.send();
         // Printer currently has no internal state to restore
         if (state matches tagged Tag_Printer .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
@@ -80,6 +81,7 @@ module mkPrinter#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         // Printer has no internal state to reset
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;

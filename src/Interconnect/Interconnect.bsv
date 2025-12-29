@@ -153,21 +153,29 @@ endinterface
 
 module mkInputUnit#(
     Integer initial_credit,
-    Integer x, Integer y
+    Integer x, Integer y,
+    Bit#(4) port_id
 ) (InputUnitIfc);
 
     FIFOF#(DataWithTarget) data_in <- mkFIFOF;
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
 
+    rule cannot_enqueue if (credit_reg[1] == 0);
+        $display("Input unit at (%d, %d, %d) cannot enqueue", fromInteger(x), fromInteger(y), port_id);
+    endrule
+
     method ActionValue#(DataFlit) get_next() if (credit_reg[1] > 0);
         credit_reg[1] <= credit_reg[1] - 1;
         data_in.deq;
-        $display("CU -> Interconnect: Flit: ", fshow(data_in.first));
+        $display("CU -> Interconnect [Port %d]: Flit: ", port_id, fshow(data_in.first));
+        $display("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1] - 1);
         return DataFlit { data: data_in.first.data, src_x: fromInteger(x), src_y: fromInteger(y), x: data_in.first.x, y: data_in.first.y };
     endmethod
 
     method Action put_credit(CreditFlit credit);
         credit_reg[0] <= credit_reg[0] + 1;
+        $display("Input unit at (%d, %d, %d) received credit", fromInteger(x), fromInteger(y), port_id);
+        $display("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[0] + 1);
     endmethod
 
     interface Put put = toPut(data_in);
@@ -180,7 +188,7 @@ interface OutputUnitIfc;
     interface Get#(ChannelMessage) get;
 endinterface
 
-module mkOutputUnit#(Integer x, Integer y, Integer num_credits) (OutputUnitIfc);
+module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id) (OutputUnitIfc);
     FIFOF#(CreditFlit) credit_fifo <- mkPipelineFIFOF;
     Reg#(UInt#(64)) counter <- mkReg(0);
     FIFOF#(DataFlit) data_out <- mkSizedBypassFIFOF(num_credits);
@@ -215,7 +223,7 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits) (OutputUnitIfc);
     interface Get get; 
         method ActionValue#(ChannelMessage) get() if (data_out.notEmpty);
             let data <- toGet(data_out).get;
-            $display("Interconnect -> CU: Flit: ", fshow(data));
+            $display("Interconnect -> CU [Port %d]: Flit: ", port_id, fshow(data));
             credit_fifo.enq(CreditFlit {
                 src_x: fromInteger(x),
                 src_y: fromInteger(y),
@@ -250,7 +258,8 @@ interface InterconnectIfc#(numeric type width, numeric type height);
 endinterface
 
 module mkInterconnect#(
-    Integer initial_credit
+    Integer initial_credit,
+    Bit#(4) port_id
 ) (InterconnectIfc#(width, height));
     Vector#(height, Vector#(width, InputUnitIfc)) input_units = newVector;
     Vector#(height, Vector#(width, OutputUnitIfc)) output_units = newVector;
@@ -262,8 +271,8 @@ module mkInterconnect#(
         for (Integer x = 0; x < valueOf(width); x = x + 1) begin
             data_routers[y][x] <- mkChannelMessageRouter(fromInteger(x), fromInteger(y));
             credit_routers[y][x] <- mkCreditRouter(fromInteger(x), fromInteger(y));
-            input_units[y][x] <- mkInputUnit(initial_credit, x, y);
-            output_units[y][x] <- mkOutputUnit(x, y, initial_credit);
+            input_units[y][x] <- mkInputUnit(initial_credit, x, y, port_id);
+            output_units[y][x] <- mkOutputUnit(x, y, initial_credit, port_id);
             mkConnection(input_units[y][x].get_next(), data_routers[y][x].put_ext());
             mkConnection(credit_routers[y][x].into_ext(), input_units[y][x].put_credit());
 
@@ -305,7 +314,7 @@ module mkInterconnect#(
 endmodule
 
 module mkTestbench(Empty);
-    InterconnectIfc#(3, 3) interconnect <- mkInterconnect(2);
+    InterconnectIfc#(3, 3) interconnect <- mkInterconnect(2, 0);
 
     let fsm <- mkAutoFSM(seq
         interconnect.put[0][0].put(DataWithTarget { data: unpack(0), x: 1, y: 1 });    
