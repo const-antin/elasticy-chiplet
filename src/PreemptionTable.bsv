@@ -130,9 +130,21 @@ module mkPreemptionTable#(
             sent_divider[loc] <= True;
             $display("[CC: %d] PreemptionTable: Port %0d: Storage empty, deactivating", cc, i);
         end else if (has_data && !divider_not_sent) begin 
-            $display("[CC: %d] PreemptionTable: Port %0d: Storage not empty, divider already sent", cc, i);
-            $display("This should not happen. The compute unit will not resume at the right position.");
-            $finish(-1);
+            let next = storage.first(loc);
+            
+            if (next.body matches tagged Tag_Request) begin // legal 
+            end else if (next.body matches tagged Tag_Divider) begin // legal
+            end else begin 
+                // illegal
+                $display("[CC: %d] PreemptionTable: Port %0d: Storage not empty, divider already sent", cc, i);
+                $display("This should not happen. The compute unit will not resume at the right position.");
+                $finish(-1);
+            end
+
+            storage.deq(loc);
+            from_preempt_send.fifof.enq(DataWithTarget {data: next, x: x, y: y});
+            $display("[CC: %d] PreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", cc, i, loc, fshow(next));
+
         end else if (has_data) begin
             let next = storage.first(loc);
             storage.deq(loc);

@@ -176,12 +176,13 @@ typedef Bit#(1) EndToken;
 typedef Bit#(8) InnerPosition;
 
 typedef union tagged {
-    Tuple3#(Data, StopToken, EndToken) Tag_Data;
-    Instruction_Ptr Tag_Instruction;
-    StreamID Tag_Unblock;
-    void Tag_Divider;
-    Tuple4#(Data, StopToken, InnerPosition, EndToken) Tag_Inner;
-    AnyGroupState Tag_State;
+  Tuple3#(Data, StopToken, EndToken)                Tag_Data;
+  Instruction_Ptr                                   Tag_Instruction;
+  StreamID                                          Tag_Unblock;
+  Tuple4#(Data, StopToken, InnerPosition, EndToken) Tag_Inner;
+  AnyGroupState                                     Tag_State;
+  void                                              Tag_Request;
+  void                                              Tag_Divider;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 
 typedef struct {

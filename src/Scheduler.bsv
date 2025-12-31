@@ -12,6 +12,7 @@ import ActivityTypes::*;
 import DReg::*;
 import Stack::*;
 import Configs::*;
+import NewHandshake::*;
 
 typedef 16 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
 
@@ -27,12 +28,12 @@ module mkScheduler#(
     Vector#(num_resources, Reg#(NodeState)) activity_in, // Is a compute unit active rn? If no, why not?
     Vector#(num_resources, function ActionValue#(Bool) configure(config_type s)) allocate, // Methods to change allocation on the compute units
     
-    FIFOF#(GlobalPortID) request_from_ic, // Interconnect enqueues lookup requests here
+    FIFOF#(RequestChannel) request_from_ic, // Interconnect enqueues lookup requests here
     FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) request_to_preemption_table, // (X,Y of new node, address of instruction)
     Reg#(Maybe#(GlobalPortID)) request_broadcast_to_nodes,
 
     // Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
-    Reg#(Maybe#(StreamID)) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
+    Vector#(NUM_PORTS, Reg#(Maybe#(GlobalPortID))) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
 
     Integer unit_base_offset, // Global unit index offset for this compute type
     Integer num_resource_types, // Global interconnect width
@@ -154,7 +155,9 @@ module mkScheduler#(
             end 
             if (presently_mapped[idx] matches tagged Valid .g) begin 
                 let v = g.sid;
-                invalidate_target <= tagged Valid v;
+                for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin 
+                    invalidate_target[i] <= tagged Valid RequestID { sid: g.sid, pid: fromInteger(i) };
+                end
                 blocked.upd(truncate(v.id), old_is_blocked);
                 if (old_is_blocked) begin 
                     $display("Prior node %d is seen as blocked", v.id);
@@ -189,14 +192,34 @@ module mkScheduler#(
         $display("Node %d is now ready", x.sid.id);
     endrule 
 
-    rule has_request if (started &&& request_from_ic.notEmpty &&& request_from_ic.first.sid.compute_type == my_compute_type);
+    rule has_request if (started &&& request_from_ic.notEmpty &&& request_from_ic.first matches tagged Tag_Request .rq &&& rq.sid.compute_type == my_compute_type);
         $display("There is a pending request for this scheduler: ", fshow(request_from_ic.first));
     endrule 
 
+    function Bool is_for_me(RequestChannel rq);
+        Bool p;
+        case (rq) matches 
+            tagged Tag_Request .rq: p = rq.sid.compute_type == my_compute_type;
+            tagged Tag_Divider .rq: p = rq.sid.compute_type == my_compute_type;
+            default: p = False;
+        endcase 
+        return p;
+    endfunction 
+
+    function GlobalPortID get_global_port_id(RequestChannel rq);
+        GlobalPortID p;
+        case (rq) matches 
+            tagged Tag_Request .rq: p = rq;
+            tagged Tag_Divider .rq: p = rq;
+            default: p = ?;
+        endcase 
+        return p;
+    endfunction 
+
     (* descending_urgency = "handle_unblock, handle_request" *)
-    rule handle_request if (started &&& request_from_ic.notEmpty &&& request_from_ic.first.sid.compute_type == my_compute_type);
+    rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(request_from_ic.first));
         $display("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type));
-        let id = request_from_ic.first;
+        let id = get_global_port_id(request_from_ic.first);
         let allocated = findIndex(already_allocated(id), presently_mapped);
         let is_ready = marked_as_ready.sub(truncate(id.sid.id));
 

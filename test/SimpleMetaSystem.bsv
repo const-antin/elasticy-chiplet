@@ -21,6 +21,7 @@ import ConfigReg::*;
 import Parameters::*;
 // import FixedSynthWrappers::*;
 import CommitToFIFO::*;
+import NewHandshake::*;
 
 typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= MAX_STREAM_IDS_PER_TYPE)
 typedef 15 NUM_DEPTH;
@@ -101,7 +102,11 @@ module mkSimpleMetaSystemTest (Empty);
     end
     
     // Instantiate meta units
-    Vector#(3, ReconfigurableMETA_CHAIN_3) meta_units <- replicateM(mkReconfigurableMETA_CHAIN_3);
+    function mkMetaUnit(Integer i) = actionvalue
+        let x <- mkReconfigurableMETA_CHAIN_3(Location { x: 0, y: fromInteger(i + 1) });
+        return x;
+    endactionvalue;
+    Vector#(3, ReconfigurableMETA_CHAIN_3) meta_units <- genWithM(mkMetaUnit);
     
     // Multi-port preemption table
     MultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_DEPTH, NUM_RESOURCES, NUM_PORTS) preemption_table <- mkSimpleMetaPreemptionTable;
@@ -129,10 +134,10 @@ module mkSimpleMetaSystemTest (Empty);
     Vector#(3, Reg#(NodeState)) activity_meta <- replicateM(mkConfigRegU);
     
     // Request FIFOs for meta units - per unit per port
-    Vector#(TMul#(3, NUM_PORTS), FIFOF#(GlobalPortID)) request_meta <- replicateM(mkPipelineFIFOF());
+    Vector#(TMul#(3, NUM_PORTS), FIFOF#(RequestChannel)) request_meta <- replicateM(mkPipelineFIFOF());
     
     // FIFONto1 arbiter for meta units
-    FIFONto1_IFC#(TMul#(3, NUM_PORTS), GlobalPortID) request_meta_n <- mkFIFONto1;
+    FIFONto1_IFC#(TMul#(3, NUM_PORTS), RequestChannel) request_meta_n <- mkFIFONto1;
 
     for (Integer i = 0; i < 3 * fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
         mkConnection(request_meta[i], request_meta_n.inputs[i]);
@@ -144,8 +149,8 @@ module mkSimpleMetaSystemTest (Empty);
     
     Reg#(Maybe#(GlobalPortID)) request_broadcast_to_nodes <- mkReg(tagged Invalid);
     
-    Reg#(Maybe#(Entry)) lookup_response <- mkDReg(tagged Invalid);
-    Reg#(Maybe#(StreamID)) invalidate_target <- mkDReg(tagged Invalid);
+    Vector#(NUM_PORTS, FIFOF#(ResponseChannel)) lookup_response <- replicateM(mkBypassFIFOF());
+    Vector#(NUM_PORTS, Reg#(Maybe#(RequestID))) invalidate_target <- replicateM(mkDReg(tagged Invalid));
 
     // Helper function to get reconfigure_me for meta units
     function get_reconfigure_meta(ReconfigurableMETA_CHAIN_3 x);
@@ -171,7 +176,7 @@ module mkSimpleMetaSystemTest (Empty);
     );
 
     // Create routing translators for meta units per port
-    Vector#(3, Vector#(NUM_PORTS, RoutingTranslator)) routing_meta = newVector;
+    Vector#(3, Vector#(NUM_PORTS, OutputHandshake_IFC)) routing_meta = newVector;
 
     // Helper functions to get x,y coordinates for meta units
     function XLoc getX_Meta(Integer i) = 0;
@@ -180,11 +185,7 @@ module mkSimpleMetaSystemTest (Empty);
     // Create routing translators for Meta units
     for (Integer i = 0; i < 3; i = i + 1) begin
         for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let translator <- mkRoutingTranslator(
-                request_meta[i * fromInteger(valueOf(NUM_PORTS)) + j], 
-                lookup_response, 
-                invalidate_target
-            );
+            let translator <- mkOutputHandshake(Location {x: 0, y: fromInteger(i + 1)});
             routing_meta[i][j] = translator;
         end
     end
@@ -196,8 +197,8 @@ module mkSimpleMetaSystemTest (Empty);
             YLoc y = getY_Meta(i);
             
             // Connect sends
-            mkConnection(meta_units[i].sends[j], routing_meta[i][j].recv);
-            mkConnection(routing_meta[i][j].get, interconnect[j].put[y][x]);
+            mkConnection(meta_units[i].sends[j], routing_meta[i][j].rcv);
+            mkConnection(routing_meta[i][j].snd, interconnect[j].put[y][x]);
             
             // Connect receives
             mkConnection(interconnect[j].get[y][x], meta_units[i].recvs[j]);
@@ -248,19 +249,49 @@ module mkSimpleMetaSystemTest (Empty);
         endseq 
     );
 
-    // Lookup response rules for meta units - per unit per port
+    /////////// LOOKUP REQUEST RULES ///////////
+    rule pass_lookup_request_to_meta_units;
+        for (Integer i = 0; i < 3; i = i + 1) begin 
+            for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
+                if (routing_meta[i][j].has_next_request_to_scheduler()) begin 
+                    let x <- routing_meta[i][j].get_next_request_to_scheduler();
+                    request_meta[i * fromInteger(valueOf(NUM_PORTS)) + j].enq(x);
+                end 
+            end
+        end
+    endrule
+
+    /////////// LOOKUP RESPONSE RULES ///////////
+    // Get lookup response from meta units and enqueue it in the lookup response FIFOs
     for (Integer i = 0; i < 3; i = i + 1) begin 
         for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let x = getX_Meta(i);
-            let y = getY_Meta(i);
             rule pass_lookup_response_meta;
-                let configuration <- meta_units[i].get_configurations[j].get_configuration();
-                $display("Put lookup response for Meta unit ", i, " port ", j, ": ", fshow(configuration));
-                lookup_response <= tagged Valid Entry {id: configuration, x: x, y: y};
+                let configuration <- meta_units[i].get_port_responses[j].get_port_response();
+                lookup_response[j].enq(configuration);
             endrule 
         end
     end
 
+    // Pass lookup response to routing translators
+    for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
+        rule pass_lookup_response_to_routing_translators if (lookup_response[j].notEmpty);
+            Maybe#(ResponseChannel) response = tagged Invalid;
+
+            if (invalidate_target[j] matches tagged Valid .target) begin 
+                response = tagged Valid tagged Tag_Invalidate target;
+            end else if (lookup_response[j].notEmpty) begin 
+                response = tagged Valid lookup_response[j].first;
+                lookup_response[j].deq;
+            end 
+            if (response matches tagged Valid .r) begin 
+                for (Integer i = 0; i < 3; i = i + 1) begin 
+                    routing_meta[i][j].put_response(r);
+                end
+            end 
+        endrule 
+    end
+
+    /////////// ACTIVITY UPDATE RULES ///////////
     // Activity update rules
     (* no_implicit_conditions *)
     rule save_activity_meta;
