@@ -23,7 +23,11 @@ def load_csv(filepath):
 
 
 def create_bar_charts(
-    qwen_static_path, qwen_dynamic_path, mixtral_static_path, mixtral_dynamic_path
+    qwen_static_path,
+    qwen_dynamic_path,
+    mixtral_static_path,
+    mixtral_dynamic_path,
+    is_large,
 ):
     """Create three bar charts comparing static vs dynamic for Qwen and Mixtral"""
 
@@ -206,19 +210,29 @@ def create_bar_charts(
     )
 
     plt.tight_layout()
-    plt.savefig("./end_to_end/model_comparison.png", dpi=300, bbox_inches="tight")
-    print("Saved chart to model_comparison.png")
+    postfix = "_small" if not is_large else ""
+    plt.savefig(
+        f"./end_to_end/model_comparison{postfix}.png", dpi=300, bbox_inches="tight"
+    )
+    print(f"Saved chart to model_comparison{postfix}.png")
     # plt.show()
 
 
 if __name__ == "__main__":
 
-    qwen_model_name = "SmallerQwen30B"
-    mixtral_model_name = "SmallerMixtral8x7B"
+    # qwen_model_name = "SmallerQwen30B"
+    # mixtral_model_name = "SmallerMixtral8x7B"
+    qwen_model_name = "Qwen30B"
+    mixtral_model_name = "Mixtral8x7B"
+    is_large = True
     qwen_static_path = f"./end_to_end/static_{qwen_model_name}.csv"
     qwen_dynamic_path = f"./end_to_end/dynamic_{qwen_model_name}.csv"
     mixtral_static_path = f"./end_to_end/static_{mixtral_model_name}.csv"
     mixtral_dynamic_path = f"./end_to_end/dynamic_{mixtral_model_name}.csv"
     create_bar_charts(
-        qwen_static_path, qwen_dynamic_path, mixtral_static_path, mixtral_dynamic_path
+        qwen_static_path,
+        qwen_dynamic_path,
+        mixtral_static_path,
+        mixtral_dynamic_path,
+        is_large,
     )
