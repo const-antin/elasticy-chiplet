@@ -47,6 +47,8 @@ from end_to_end.conversion.o_proj import reshape_o_proj
 from end_to_end.conversion.dyn_par_input_reassemble import input_reassemble
 from end_to_end.moe import build_and_calculate_dyn_moe_metric
 
+from datetime import datetime, timezone
+
 
 def get_attention_memory_metric(
     result_dict: ResultDict,
@@ -190,13 +192,14 @@ def run_dynamic_layer(model_name: str, is_small=False) -> ResultDict:
         ],
         "med": [
             # batch with similar stdev
+            {"start": 1, "end": 64, "stdev": 1034},
             # {"start": 4007, "end": 4070, "stdev": 996},
             # {"start": 3123, "end": 3186, "stdev": 995},
             # {"start": 733, "end": 796, "stdev": 995},
         ],
         "low": [
             # batch with lowest stdev
-            {"start": 2019, "end": 2082, "stdev": 508},
+            # {"start": 2019, "end": 2082, "stdev": 508},
             # {"start": 4185, "end": 4248, "stdev": 484},
             # {"start": 271, "end": 334, "stdev": 477},
         ],
@@ -625,6 +628,9 @@ def run_dynamic_layer(model_name: str, is_small=False) -> ResultDict:
 
 
 def test_dynamic_models_qwen():
+    now = datetime.now(timezone.utc)
+    print(f"Start dynamic tile: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+
     result_dict = run_dynamic_layer(model_name="qwen", is_small=False)
 
     add_sim_tracked(result_dict)
@@ -660,6 +666,9 @@ def test_dynamic_models_qwen():
 
 
 def test_dynamic_models_mixtral():
+    now = datetime.now(timezone.utc)
+    print(f"Start dynamic tile: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+
     result_dict = run_dynamic_layer(model_name="mixtral", is_small=False)
 
     add_sim_tracked(result_dict)

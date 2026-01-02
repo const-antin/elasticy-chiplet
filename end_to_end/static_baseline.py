@@ -50,6 +50,8 @@ import sympy
 import json
 import csv
 
+from datetime import datetime, timezone
+
 
 def attention_alloc_compute(
     result_dict: ResultDict,
@@ -314,13 +316,14 @@ def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
         ],
         "med": [
             # batch with similar stdev
+            {"start": 1, "end": 64, "stdev": 1034},
             # {"start": 4007, "end": 4070, "stdev": 996},
             # {"start": 3123, "end": 3186, "stdev": 995},
             # {"start": 733, "end": 796, "stdev": 995},
         ],
         "low": [
             # batch with lowest stdev
-            {"start": 2019, "end": 2082, "stdev": 508},
+            # {"start": 2019, "end": 2082, "stdev": 508},
             # {"start": 4185, "end": 4248, "stdev": 484},
             # {"start": 271, "end": 334, "stdev": 477},
         ],
@@ -741,6 +744,8 @@ def test_static_mixtral():
     """
     Test static models and return the result dictionary.
     """
+    now = datetime.now(timezone.utc)
+    print(f"Start static mixtral: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
     # result_dict = run_static_baseline(model_name="qwen", is_small=True)
     # result_dict = run_static_baseline(model_name="mixtral", is_small=True)
@@ -783,6 +788,9 @@ def test_static_qwen():
     """
     Test static models and return the result dictionary.
     """
+
+    now = datetime.now(timezone.utc)
+    print(f"Start static qwen: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
     # result_dict = run_static_baseline(model_name="qwen", is_small=True)
     # result_dict = run_static_baseline(model_name="mixtral", is_small=True)

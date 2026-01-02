@@ -32,9 +32,10 @@ def create_bar_charts(
     """Create three bar charts comparing static vs dynamic for Qwen and Mixtral"""
 
     # Font sizes matching fig11_change_scale.py
-    legend_font = 36 + 12
-    xlabel_font = 40 + 12
-    ylabel_font = 42 + 12
+    uniform_fort = 36
+    legend_font = uniform_fort
+    xlabel_font = uniform_fort
+    ylabel_font = uniform_fort
 
     # Load all CSV files
     qwen_static = load_csv(qwen_static_path)
@@ -69,7 +70,7 @@ def create_bar_charts(
     ]
 
     # Create figure with 3 subplots with custom spacing
-    fig, axes = plt.subplots(1, 3, figsize=(30, 7), gridspec_kw={"wspace": 0.75})
+    fig, axes = plt.subplots(1, 3, figsize=(18, 5), gridspec_kw={"wspace": 0.75})
 
     # Axes spine thickness
     thickness = 2.5
@@ -153,19 +154,79 @@ def create_bar_charts(
     # ax2.set_title("On-chip Memory Usage Comparison", fontsize=xlabel_font)
     ax2.set_xticks(x)
     ax2.set_xticklabels(["Qwen", "Mixtral"], fontsize=xlabel_font)
-    ax2.tick_params(axis="y", which="both", labelsize=ylabel_font + 8)
+    ax2.tick_params(axis="y", which="both", labelsize=ylabel_font)
     ax2.tick_params(axis="x", labelsize=xlabel_font)
 
     # Custom formatter to show plain numbers instead of scientific notation
-    from matplotlib.ticker import FuncFormatter
+    from matplotlib.ticker import FixedLocator, FuncFormatter
 
+    # ax2.yaxis.set_major_locator(LogLocator(base=10, numticks=15))
+    # ax2.yaxis.set_major_formatter(FuncFormatter(lambda y, _: f"{int(y)}"))
+    # Force the exact ticks you want
+    ax2.yaxis.set_major_locator(FixedLocator([100, 60, 40, 30]))
+
+    # Format as plain integers (no ×10^n)
     ax2.yaxis.set_major_formatter(FuncFormatter(lambda y, _: f"{int(y)}"))
 
     # Fix log scale tick label sizes
     for label in ax2.yaxis.get_ticklabels():
-        label.set_fontsize(ylabel_font + 8)
+        label.set_fontsize(ylabel_font)
 
     ax2.grid(True, alpha=0.3, linestyle="-", linewidth=1.5, axis="y")
+
+    # Add arrows showing memory savings for each model
+    for i, model_name in enumerate(["Qwen", "Mixtral"]):
+        # Get static and dynamic memory values
+        static_mem = (
+            qwen_mem[0] / (1024 * 1024) if i == 0 else mixtral_mem[0] / (1024 * 1024)
+        )
+        dynamic_mem = (
+            qwen_mem[1] / (1024 * 1024) if i == 0 else mixtral_mem[1] / (1024 * 1024)
+        )
+
+        # Calculate savings percentage
+        savings_pct = ((static_mem - dynamic_mem) / static_mem) * 100
+
+        # Position of arrow (x coordinate) - centered on dynamic bar
+        x_pos = i + width / 2
+
+        # Add vertical arrow on top of dynamic bar
+        ax2.annotate(
+            "",
+            xy=(x_pos, dynamic_mem),  # End point (dynamic bar top)
+            xytext=(x_pos, static_mem),  # Start point (static bar height)
+            arrowprops=dict(
+                arrowstyle="<->",
+                lw=3,
+                color="black",
+                shrinkA=0,
+                shrinkB=0,
+                mutation_scale=30,  # Larger arrow heads
+            ),
+            zorder=3,
+        )
+
+        # Add text annotation showing percentage savings (no box)
+        mid_y = (static_mem + dynamic_mem) / 2
+
+        # Adjust position for Mixtral (i==1) - move up and left
+        if i == 1:  # Mixtral
+            text_x = x_pos + 0.25  # Move left
+            text_y = mid_y * 1.25  # Move up
+        else:  # Qwen
+            text_x = x_pos + 0.1
+            text_y = mid_y
+
+        ax2.text(
+            text_x,
+            text_y,
+            f"{savings_pct:.0f}%",
+            ha="left" if i == 0 else "right",
+            va="center",
+            fontsize=ylabel_font - 8,
+            fontweight="bold",
+            zorder=4,
+        )
 
     # Chart 3: Allocated FLOPS
     ax3 = axes[2]
@@ -212,9 +273,9 @@ def create_bar_charts(
     plt.tight_layout()
     postfix = "_small" if not is_large else ""
     plt.savefig(
-        f"./end_to_end/model_comparison{postfix}.png", dpi=300, bbox_inches="tight"
+        f"./end_to_end/model_comparison{postfix}.pdf", dpi=300, bbox_inches="tight"
     )
-    print(f"Saved chart to model_comparison{postfix}.png")
+    print(f"Saved chart to model_comparison{postfix}.pdf")
     # plt.show()
 
 
