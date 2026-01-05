@@ -10,7 +10,7 @@ import CommitToFIFO::*;
 import CommitIfc::*;
 import Reconfigurable_Any::*;
 import StmtFSM::*;
-import NewHandshake::*;
+import HandshakeTypes::*;
 import Connectable::*;
 import GetPut::*;
 

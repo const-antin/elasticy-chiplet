@@ -10,7 +10,8 @@ import CommitToFIFO::*;
 import CommitIfc::*;
 import Reconfigurable_Any::*;
 import StmtFSM::*;
-import NewHandshake::*;
+import HandshakeTypes::*;
+import HandshakeInput::*;
 import Connectable::*;
 import GetPut::*;
 
@@ -125,8 +126,26 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         return a && b;
     endfunction
 
-    function get_ready_for_new_data(InputHandshake_IFC x) = x.ready_for_new_data();
-    let all_ready_for_new_data = configured || fold(do_and, map(get_ready_for_new_data, input_handshakes));
+    // The unit is ready for new data if either (a) all previous data that has been sent into the preemption buffer has arrived (indicated by tag_divider)
+    // at the input buffer, or when Tag_Data for the unit from the preemption buffer has arrived (then all internal state has also arrived already).
+    function Bool is_ready_for_new_data(Tuple2#(InputHandshake_IFC, RecvCommitToFIFOF#(ChannelMessage)) x); 
+        let input_hs = tpl_1(x);
+        let from_ic = tpl_2(x);
+        let a = input_hs.ready_for_new_data();
+        let b = False;
+
+        // If data for this unit is already there, this means that all Tag_Inner has been sent already and a divider is still incoming.
+        // In this case, we can also apply the state change.
+        if (from_ic.fifof.notEmpty &&& 
+            from_ic.fifof.first.body matches tagged Tag_Data .data &&& 
+            isValid(id) &&& 
+            from_ic.fifof.first.id.sid == id.Valid.sid) begin 
+            b = True;
+        end 
+        return a || b;
+    endfunction 
+
+    let all_ready_for_new_data = configured || fold(do_and, map(is_ready_for_new_data, zip(input_handshakes, frominterconnect_fifof)));
 
     // Input adaptation (non-state messages)
     (* preempts = "apply_state, forward" *)
@@ -168,7 +187,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
                         $display("Using Tag_State message to configure");
                         frominterconnect_fifof[0].fifof.deq;
                         upcoming_configuration <= tagged Valid frominterconnect_fifof[0].fifof.first;
-                    end else if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Data .d) begin 
+                    end else if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Data .d &&& isValid(id) &&& frominterconnect_fifof[i].fifof.first.id.sid == id.Valid.sid) begin 
                         $display("Waiting with forwarding data because dividers have not all arrived yet");
                     end else begin
                         $display("Forwarding data from interconnect into input_fifo: ", fshow(frominterconnect_fifof[i].fifof.first));

@@ -179,7 +179,7 @@ module mkReconfigurableMetaUnit#(
     endfunction 
 
     rule enqueue_outputs if (!reconfiguring);
-        $display("Running enqueue_outputs");
+        // $display("Running enqueue_outputs");
         Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin

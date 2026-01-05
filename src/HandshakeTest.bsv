@@ -1,5 +1,7 @@
 import Types::*;
-import NewHandshake::*;
+import HandshakeTypes::*;
+import HandshakeInput::*;
+import HandshakeOutput::*;
 import Parameters::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
@@ -20,8 +22,8 @@ module mkHandshakeTest(Empty);
     RecvCommitToFIFOF#(DataWithPTarget) out_recv <- mkRecvCommitToFIFOF;
     mkConnection(source.snd, out_recv.recv);
 
-    FIFOF#(Data) sink_in <- mkFIFOF;
-    FIFOF#(Data) sink_out <- mkFIFOF;
+    FIFOF#(ChannelMessage) sink_in <- mkFIFOF;
+    FIFOF#(ChannelMessage) sink_out <- mkFIFOF;
     InputHandshake_IFC sink <- mkInputHandshake(sink_in, sink_out, Location { x: 1, y: 1 });
 
     GlobalPortID tid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 };

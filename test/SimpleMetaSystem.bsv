@@ -21,7 +21,8 @@ import ConfigReg::*;
 import Parameters::*;
 // import FixedSynthWrappers::*;
 import CommitToFIFO::*;
-import NewHandshake::*;
+import HandshakeTypes::*;
+import HandshakeOutput::*;
 
 typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= MAX_STREAM_IDS_PER_TYPE)
 typedef 15 NUM_DEPTH;

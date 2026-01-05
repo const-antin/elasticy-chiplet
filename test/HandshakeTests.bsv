@@ -4,7 +4,9 @@ import StmtFSM::*;
 import FShow::*;
 import CommitIfc::*;
 import Parameters::*;
-import NewHandshake::*;
+import HandshakeTypes::*;
+import HandshakeInput::*;
+import HandshakeOutput::*;
 import Types::*;
 import InterconnectTypes::*;
 
@@ -16,7 +18,7 @@ function ChannelMessageBody mk_scalar_inner_body(Scalar s);
 endfunction
 
 // ----------------------------------------------------------------
-// Rewritten to follow the *old commented test* in src/NewHandshake.bsv closely:
+// Rewritten to follow the old (now removed) monolithic handshake test closely:
 // - two reconfigurations
 // - two scheduler responses (location x=1 and x=2, y=0)
 // - one invalidate
@@ -151,7 +153,7 @@ module mkOutputHandshakeTest (Empty);
 endmodule
 
 // ----------------------------------------------------------------
-// Rewritten to follow the *old commented test* in src/NewHandshake.bsv closely.
+// Rewritten to follow the old (now removed) monolithic handshake test closely.
 // ----------------------------------------------------------------
 module mkPairCheck (Empty);
     OutputHandshake_IFC source <- mkOutputHandshake(Location { x: 0, y: 0 });
@@ -310,5 +312,6 @@ module mkPairCheck (Empty);
         endseq
     );
 endmodule
+
 
 

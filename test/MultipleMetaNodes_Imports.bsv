@@ -31,8 +31,14 @@ endinterface
         return unpack(zeroExtend(pack(x-1)));
     endfunction
 
+typedef MultiPortPreemptionTable_IFC#(
+    5,  // num_entries
+    10, // depth 
+    2,  // num_resources
+    NUM_PORTS) TestMultiPortPreemptionTable_IFC;
+
 (* synthesize *)
-module mkMultipleMetaNodesPreemptionTable(MultiPortPreemptionTable_IFC#(TMul#(2, NUM_PORTS), 1, 2, NUM_PORTS));
+module mkMultipleMetaNodesPreemptionTable(TestMultiPortPreemptionTable_IFC);
     let p <- mkMultiPortPreemptionTable(idToStorageLocation, storageLocationToId, locationToLinear);
     return p;
 endmodule

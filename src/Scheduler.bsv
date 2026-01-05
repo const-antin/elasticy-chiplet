@@ -12,7 +12,7 @@ import ActivityTypes::*;
 import DReg::*;
 import Stack::*;
 import Configs::*;
-import NewHandshake::*;
+import HandshakeTypes::*;
 
 typedef 16 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
 
