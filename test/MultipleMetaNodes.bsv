@@ -19,6 +19,7 @@ import SpecialFIFOs::*;
 import Configs::*;
 import StmtFSM::*;
 import Reconfigurable_Any::*;
+import SchedulerToPreemptionTypes::*;
 
 import MultipleMetaNodes_Infrastructure::*;
 
@@ -54,25 +55,25 @@ module mkMultipleMetaNodesFSM_Setup (Empty);
 
             $display("Phase 2: Send dividers to meta node 1 to kick off counter");
             action
-                setup.preempt_request_send[0].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }, x: 1, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }, x: 1, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }, x: 1, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }, x: 1, y: 0 });
             endaction
 
             $display("Phase 3: Send dividers to meta node 2 to kick off printer");
             action
-                setup.preempt_request_send[0].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 }, x: 2, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 1 }, x: 2, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 2 }, x: 2, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 3 }, x: 2, y: 0 });
             endaction
 
             $display("Phase 4: Take address requests, and put them into the fitting preemption table entry");
             action
                 let request <- setup.meta_node1.public_output_handshakes[0].get_next_request_to_scheduler();
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
-                setup.interconnect[0].put[0][3].put(DataWithTarget { data: ChannelMessage { body: tagged Tag_Request, id: request.Tag_Request }, x: 0, y: 0 });
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 5: Take address responses, and put them into the fitting output router");
@@ -129,18 +130,18 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
 
             $display("Phase 2: Send dividers to meta node 1 to kick off counter");
             action
-                setup.preempt_request_send[0].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }, x: 1, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }, x: 1, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }, x: 1, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }, x: 1, y: 0 });
             endaction
 
             $display("Phase 3: Send dividers to meta node 2 to kick off printer");
             action
-                setup.preempt_request_send[0].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 }, x: 2, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 1 }, x: 2, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 2 }, x: 2, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 3 }, x: 2, y: 0 });
             endaction
 
             $display("Phase 4: Take address requests, and put them into the fitting preemption table entry");
@@ -149,7 +150,7 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
-                setup.interconnect[0].put[0][3].put(DataWithTarget { data: ChannelMessage { body: tagged Tag_Request, id: request.Tag_Request }, x: 0, y: 0 });
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 5: Take address responses, and put them into the fitting output router");
@@ -170,10 +171,10 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
 
             $display("Phase 8: Send fillers back to first configuration");
             action 
-                setup.preempt_request_send[0].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 0 }, x: 1, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 1 }, x: 1, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 2 }, x: 1, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 3 }, x: 1, y: 0 });
             endaction 
 
             repeat(100) noAction(); // TODO: Do not allow reconfigure while unit is still reconfiguring.
@@ -185,10 +186,10 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
 
 
             action
-                setup.preempt_request_send[0].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }, x: 1, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }, x: 1, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }, x: 1, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }, x: 1, y: 0 });
             endaction 
 
             
@@ -198,7 +199,7 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
-                setup.interconnect[0].put[0][3].put(DataWithTarget { data: ChannelMessage { body: tagged Tag_Request, id: request.Tag_Request }, x: 0, y: 0 });
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 11: Take address responses, and put them into the fitting output router");
@@ -257,18 +258,18 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
 
             $display("Phase 2: Send dividers to meta node 1 to kick off counter");
             action
-                setup.preempt_request_send[0].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }, x: 1, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }, x: 1, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }, x: 1, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }, x: 1, y: 0 });
             endaction
 
             $display("Phase 3: Send dividers to meta node 2 to kick off printer");
             action
-                setup.preempt_request_send[0].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 }, x: 2, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 1 }, x: 2, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 2 }, x: 2, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 3 }, x: 2, y: 0 });
             endaction
 
             repeat(50) noAction();
@@ -279,7 +280,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
-                setup.interconnect[0].put[0][3].put(DataWithTarget { data: ChannelMessage { body: tagged Tag_Request, id: request.Tag_Request }, x: 0, y: 0 });
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 5: Take address responses, and put them into the fitting output router");
@@ -303,10 +304,10 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
 
             action 
             // Make sure the next configuration can be applied
-                setup.preempt_request_send[0].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 0 }, x: 2, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 1 }, x: 2, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 2 }, x: 2, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 3 }, x: 2, y: 0 });
             endaction 
             repeat(20) noAction();
 
@@ -314,10 +315,10 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             action 
                 let _mn4 <- setup.meta_node2.reconfigure_me(meta_node2_config);
                 // Current test: Is the reconfigure_me the blocking method or is it something else?
-                setup.preempt_request_send[0].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 }, x: 2, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 1 }, x: 2, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 2 }, x: 2, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 3 }, x: 2, y: 0 });
             endaction 
 
             repeat(50) noAction();
@@ -326,7 +327,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             action
                 let request <- setup.meta_node1.public_output_handshakes[0].get_next_request_to_scheduler();
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
-                setup.interconnect[0].put[0][3].put(DataWithTarget { data: ChannelMessage { body: tagged Tag_Request, id: request.Tag_Request }, x: 0, y: 0 });
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 10: Take address responses, and put them into the fitting output router");
@@ -349,10 +350,10 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
 
             $display("Phase 13: Send fillers back to first configuration");
             action 
-                setup.preempt_request_send[0].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 0 }, x: 1, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 1 }, x: 1, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 2 }, x: 1, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 3 }, x: 1, y: 0 });
             endaction 
 
             repeat(50) noAction();
@@ -361,10 +362,10 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             action 
                 let _mn1 <- setup.meta_node1.reconfigure_me(meta_node1_config);
 
-                setup.preempt_request_send[0].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }));
-                setup.preempt_request_send[1].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }));
-                setup.preempt_request_send[2].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }));
-                setup.preempt_request_send[3].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }));
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }, x: 1, y: 0 });
+                setup.preempt_request_send[1].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }, x: 1, y: 0 });
+                setup.preempt_request_send[2].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }, x: 1, y: 0 });
+                setup.preempt_request_send[3].fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }, x: 1, y: 0 });
             endaction 
 
             
@@ -374,7 +375,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
-                setup.interconnect[0].put[0][3].put(DataWithTarget { data: ChannelMessage { body: tagged Tag_Request, id: request.Tag_Request }, x: 0, y: 0 });
+                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 16: Take address responses, and put them into the fitting output router");

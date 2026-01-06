@@ -53,7 +53,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     rule forward_output if (!reconfigure_pulse);
         if (pending_reconfigure[0] matches tagged Valid {.cfg, .target}) begin
             may_deq_from_reconfigure.send();
-            let new_output_wire = tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Divider, id: cfg, ctr: 0 }, x: target.x, y: target.y };
+            let new_output_wire = tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Cancel, id: cfg, ctr: 0 }, x: target.x, y: target.y };
             output_wire <= new_output_wire;
             $display("Attached from pending reconfigure: ", fshow(new_output_wire));
         end else if (input_wire matches tagged Valid .in &&& tpl_2(in)) begin
@@ -97,8 +97,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                         response_fifo.first matches tagged Tag_Invalidate .invalidate &&&
                         current_config matches tagged Valid .cfg &&&
                         invalidate == cfg) begin
-                        output_wire <= tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Divider, id: current_config.Valid, ctr: 0 }, x: location.x, y: location.y };
-                        $display("Setting output wire to divider for target %d", current_config.Valid);
+                        output_wire <= tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Cancel, id: current_config.Valid, ctr: 0 }, x: location.x, y: location.y };
+                        $display("Setting output wire to Cancel for target %d", current_config.Valid);
                         // TODO: If the output is blocked here, we cannot enqueue the Divider. This might be a problem!
                         may_deq_from_response_fifo.send();
 
@@ -132,7 +132,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         state[0] <= Idle;
         case (state[0]) matches
             tagged WaitingForResponse: begin
-                request_to_scheduler.enq(tagged Tag_Divider current_config.Valid);
+                request_to_scheduler.enq(tagged Tag_Cancel current_config.Valid);
             end
             tagged Configured .location: begin
                 pending_reconfigure[0] <= tagged Valid tuple2(current_config.Valid, location);

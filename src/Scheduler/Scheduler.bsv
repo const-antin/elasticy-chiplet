@@ -29,8 +29,7 @@ module mkScheduler#(
     Vector#(num_resources, function ActionValue#(Bool) configure(config_type s)) allocate, // Methods to change allocation on the compute units
     
     FIFOF#(RequestChannel) request_from_ic, // Interconnect enqueues lookup requests here
-    FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) request_to_preemption_table, // (X,Y of new node, address of instruction)
-    Reg#(Maybe#(GlobalPortID)) request_broadcast_to_nodes,
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) requests_to_preemption_table, // (X,Y of new node, address of instruction) for each port
 
     // Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
     Vector#(NUM_PORTS, Reg#(Maybe#(GlobalPortID))) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
@@ -128,17 +127,18 @@ module mkScheduler#(
             // Mark the node as utilized by updating activity
             next_activity[v].send();
             $display("Node %d is already allocated", next_node);
+            $display("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase.")
 
-            if (request_to_preemption_table.notFull) begin 
+            if (requests_to_preemption_table[next_node.pid].notFull) begin 
 
                 ready.pop;
                 $display("Enqueuing request for an already allocated node, as to issue the port response a second time");
                 
-                request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, next_node));
+                requests_to_preemption_table[next_node.pid].enq(tagged Tag_StartReading StartReading { request_id: next_node, x: coords.fst, y: coords.snd });
             end else begin 
                 $display("I would like to enqueue a request for an already allocated node, but the request to preemption table FIFO is full");
             end 
-        end else if (request_to_preemption_table.notFull) begin 
+        end else if (requests_to_preemption_table[next_node.pid].notFull) begin 
             ready.pop;
             marked_as_ready.upd(truncate(next_node.sid.id), False);
 
@@ -166,7 +166,7 @@ module mkScheduler#(
                 end 
             end 
 
-            request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, next_node));
+            requests_to_preemption_table[next_node.pid].enq(tagged Tag_StartReading StartReading { request_id: next_node, x: coords.fst, y: coords.snd });
             w_new <= tagged Valid idx;
         end else begin 
             $display("Request to preemption table is full");
@@ -216,6 +216,20 @@ module mkScheduler#(
         return p;
     endfunction 
 
+    function SchedulerToPreemption get_scheduler_to_preemption(RequestChannel rq);
+        SchedulerToPreemption p;
+        case (rq) matches 
+            tagged Tag_Request .rq: p = tagged Tag_Request rq;
+            tagged Tag_Cancel .rq: p = tagged Tag_Cancel rq;
+        endcase 
+        return p;
+    endfunction 
+
+
+    /* This function takes a request and enqueues the correcsponding Tag_Request or Tag_Cancel into the preemption table.
+     * It also marks the node as ready if it is not already.
+     * It does NOT schedule the node yet.
+    */
     (* descending_urgency = "handle_unblock, handle_request" *)
     rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(request_from_ic.first));
         $display("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type));
@@ -227,12 +241,10 @@ module mkScheduler#(
             next_activity[v].send();
             $display("Node %d is already allocated", id.sid.id);
 
-            if (request_to_preemption_table.notFull) begin 
+            if (requests_to_preemption_table[id.pid].notFull) begin 
                 request_from_ic.deq;
-                // TODO: Enter the correct port id
-                // request_broadcast_to_nodes <= tagged Valid id;
                 let coords = idToGlobalCoords(v);
-                request_to_preemption_table.enq(tuple3(coords.fst, coords.snd, id));
+                requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(request_from_ic.first));
             end else begin 
                 $display("I would like to enqueue a request, but the request to preemption table FIFO is full");
             end 
@@ -242,14 +254,16 @@ module mkScheduler#(
             request_from_ic.deq;
             marked_as_ready.upd(truncate(id.sid.id), True);
             ready.push(tuple2(id, True));
+            requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(request_from_ic.first));
         end else begin 
             if (!ready.notFull) begin 
                 $display("We did not move the node %s into ready because there is no space", fshow(id.sid.id));
                 $finish(-1);
             end else begin
                 $display("Node is already in ready: %s", fshow(id.sid.id), fshow(is_ready));
+                request_from_ic.deq;
+                requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(request_from_ic.first));
             end 
-            request_from_ic.deq;
         end 
     endrule
 

@@ -12,6 +12,7 @@ import CommitToFIFO::*;
 import CommitIfc::*;
 import InterconnectTypes::*;
 import Connectable::*;
+import SchedulerToPreemptionTypes::*;
 
 `define DEBUG_PREEMPTION_TABLE 1
 
@@ -23,7 +24,7 @@ interface PreemptionTable_IFC#(
     numeric type num_resources
     );
 
-    interface RecvCommit#(Tuple3#(XLoc, YLoc, GlobalPortID)) preempt_request;
+    interface RecvCommit#(SchedulerToPreemption) preempt_request;
     interface SendCommit#(DataWithTarget) from_preempt;
     interface RecvCommit#(ChannelMessage) into_preempt;
     method Bool is_initialized();
@@ -54,7 +55,7 @@ module mkPreemptionTable#(
         Add#(g__, TLog#(num_entries), 32) // Ensure we can truncate result to num_entries
     );
 
-    RecvCommitToFIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) preempt_request_recv <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_recv <- mkRecvCommitToFIFOF;
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
     RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
 
@@ -140,6 +141,7 @@ module mkPreemptionTable#(
                     end 
                 end 
                 tagged Tag_Request: begin 
+                    $display("FATAL: Preemption Table got Tag_Request on its main bus. This should not happen.");
                     if (states[loc] == Draining) begin 
                         storage.enq(loc, tagged Tag_ChannelMessage in);
                         if (`DEBUG_PREEMPTION_TABLE != 0)
@@ -151,6 +153,18 @@ module mkPreemptionTable#(
                         into_preempt_recv.fifof.deq();
                     end else begin 
                         $display("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got request but not in draining state: %s", cc, loc, fshow(in));
+                        $fatal(-1);
+                    end 
+                end
+                tagged Tag_Cancel: begin 
+                    $display("FATAL: Preemption Table got Tag_Cancel on its main bus. This should not happen.");
+                    if (states[loc] == Draining) begin 
+                        storage.enq(loc, tagged Tag_ChannelMessage in);
+                        if (`DEBUG_PREEMPTION_TABLE != 0)
+                            $display("[CC: %d] PreemptionTable: Port %0d: Got cancel, enqueued to storage", cc, loc);
+                        into_preempt_recv.fifof.deq();
+                    end else begin 
+                        $display("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got cancel but not in draining state: %s", cc, loc, fshow(in));
                         $fatal(-1);
                     end 
                 end
@@ -190,22 +204,36 @@ module mkPreemptionTable#(
     // (* preempts = "handle_request, (handle_input, handle_output)" *)
     rule handle_request if (initialized); 
         let req = preempt_request_recv.fifof.first();
-        let storage_loc = idToStorageLocation(tpl_3(req));
-        let active_read_loc = locationToLinear(req.fst, req.snd.fst);
-        
-        if (`DEBUG_PREEMPTION_TABLE != 0)
-            $display("[CC: %d] PreemptionTable: Handling request from port %d for %s", cc, active_read_loc, fshow(req));        
+        let storage_loc = idToStorageLocation(get_scheduler_to_preemption_global_port_id(req));
+        let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
 
-        if (states[storage_loc] == Draining &&& active_read[0][active_read_loc] matches tagged Invalid) begin
+        if (req matches tagged Tag_StartReading .sr &&& states[storage_loc] == Draining &&& active_read[1][active_read_loc] matches tagged Invalid) begin
+            if (`DEBUG_PREEMPTION_TABLE != 0)
+                $display("[CC: %d] PreemptionTable: Handling request from port %d for %s", cc, active_read_loc, fshow(req));        
+
             if (`DEBUG_PREEMPTION_TABLE != 0)
                 $display("[CC: %d] PreemptionTable: Port %0d: Request received while in draining state. It is now active", cc, active_read_loc);
             preempt_request_recv.fifof.deq();
-            let new_active_read = active_read[0];
-            new_active_read[active_read_loc] = tagged Valid req;
-            active_read[0] <= new_active_read;
+            let new_active_read = active_read[1];
+            new_active_read[active_read_loc] = tagged Valid tuple3(sr.x, sr.y, sr.request_id);
+            active_read[1] <= new_active_read;
+        end else if (req matches tagged Tag_Request .rq &&& states[storage_loc] == Draining) begin
+            preempt_request_recv.fifof.deq();
+            storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
+                body: tagged Tag_Request,
+                id: rq,
+                ctr: 0
+            });
+        end else if (req matches tagged Tag_Cancel .rq &&& states[storage_loc] == Draining) begin
+            preempt_request_recv.fifof.deq();
+            storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
+                body: tagged Tag_Cancel,
+                id: rq,
+                ctr: 0
+            });
         end else begin 
             if (`DEBUG_PREEMPTION_TABLE != 0)
-                $display("[CC: %d] PreemptionTable: Port %0d: Request received while NOT in draining state or while old read is NOT done yet. It has to wait", cc, active_read_loc);
+                $display("[CC: %d] PreemptionTable: Port %0d: Request received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", cc, active_read_loc, fshow(active_read[1][active_read_loc]));
         end 
 
         // TODO: 1. The divider should not come from here anymore. It should come from the NewHandshake module.
@@ -232,17 +260,18 @@ module mkPreemptionTable#(
         end else begin 
             return False;
         end
-    endfunction 
+    endfunction
 
-    rule handle_output if (initialized &&& findIndex(find_output_candidate, active_read[1]) matches tagged Valid .i);
+    (* preempts = "handle_output, handle_request" *)
+    rule handle_output if (initialized &&& findIndex(find_output_candidate, active_read[0]) matches tagged Valid .i);
         if (`DEBUG_PREEMPTION_TABLE != 0) begin
             $display("[CC: %d] PreemptionTable: Port %0d: Sending output", cc, i);
-            let dbg_loc = idToStorageLocation(tpl_3(active_read[1][i].Valid));
+            let dbg_loc = idToStorageLocation(tpl_3(active_read[0][i].Valid));
             $display("[CC: %d] PreemptionTable: The location is %0d", cc, dbg_loc);
             $display("[CC: %d] PreemptionTable: The state is %s", cc, fshow(states[dbg_loc]));
         end
 
-        let {x, y, id} = active_read[1][i].Valid;
+        let {x, y, id} = active_read[0][i].Valid;
         let loc = idToStorageLocation(id);
         
         let next = storage.first(loc);
@@ -255,9 +284,9 @@ module mkPreemptionTable#(
         end else begin 
             if (`DEBUG_PREEMPTION_TABLE != 0)
                 $display("[CC: %d] PreemptionTable: Port %0d: Next would be %s, so we invalidate the active read", cc, i, fshow(next));
-            let new_active_read = active_read[1];
+            let new_active_read = active_read[0];
             new_active_read[i] = tagged Invalid;
-            active_read[1] <= new_active_read;
+            active_read[0] <= new_active_read;
         end 
     endrule
 
@@ -276,7 +305,7 @@ interface MultiPortPreemptionTable_IFC#(
     numeric type num_resources,
     numeric type num_ports
 );
-    interface Vector#(num_ports, RecvCommit#(Tuple3#(XLoc, YLoc, GlobalPortID))) preempt_request;
+    interface Vector#(num_ports, RecvCommit#(SchedulerToPreemption)) preempt_request;
     interface Vector#(num_ports, SendCommit#(DataWithTarget)) from_preempt;
     interface Vector#(num_ports, RecvCommit#(ChannelMessage)) into_preempt;
     method Bool is_initialized();
@@ -341,9 +370,9 @@ module mkPreemptionTableTest(Empty);
 
     FIFOF#(ChannelMessage) into_preempt <- mkFIFOF();
     FIFOF#(DataWithTarget) from_preempt <- mkFIFOF();
-    FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) preempt_request <- mkFIFOF();
+    FIFOF#(SchedulerToPreemption) preempt_request <- mkFIFOF();
     
-    FIFOFToSendCommit#(Tuple3#(XLoc, YLoc, GlobalPortID)) preempt_request_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
     FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
 
@@ -353,7 +382,7 @@ module mkPreemptionTableTest(Empty);
 
     mkAutoFSM(
         seq     
-            preempt_request_send.fifof.enq(tuple3(0, 0, GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}));
+            preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}, x: 0, y: 0 });
             action 
                 $display("Got from preemption table: ", fshow(from_preempt_recv.fifof.first()));
                 from_preempt_recv.fifof.deq();
@@ -363,7 +392,7 @@ module mkPreemptionTableTest(Empty);
 
             noAction();
             noAction();
-            preempt_request_send.fifof.enq(tuple3(0, 0, GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}));
+            preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}, x: 0, y: 0 });
 
             repeat (2)
                 action 
@@ -457,7 +486,7 @@ endmodule
 module mkPreemptionTableFabricTest(Empty);
     PreemptionTable_IFC#(FABRIC_NUM_ENTRIES, FABRIC_DEPTH, FABRIC_NUM_RESOURCES) preemption_table <- mkPreemptionTable2;
 
-    FIFOFToSendCommit#(Tuple3#(XLoc, YLoc, GlobalPortID)) preempt_request_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
     FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
 
@@ -473,7 +502,7 @@ module mkPreemptionTableFabricTest(Empty);
             // Test 1: Request for IO, id 0 from port (0, 1) -> port 0
             // locationToLinear(0, 1) = 1 - 1 = 0
             $display("=== Test 1: Request for IO id 0 from (0,1) -> should get Tag_Divider ===");
-            preempt_request_send.fifof.enq(tuple3(0, 1, GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}));
+            preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}, x: 0, y: 1 });
             action
                 let response = from_preempt_recv.fifof.first();
                 $display("Got response: ", fshow(response));
@@ -492,7 +521,7 @@ module mkPreemptionTableFabricTest(Empty);
             // locationToLinear(2, 0) = 7 + 0 = 7
             // idToStorageLocation(MU,id=1) = 2*MAX_STREAM_IDS_PER_TYPE + 1 = 5
             $display("=== Test 2: Request from (2,0) for MU id 1 -> port 7 -> should get Tag_Divider ===");
-            preempt_request_send.fifof.enq(tuple3(2, 0, GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0}));
+            preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0}, x: 2, y: 0 });
             action
                 let response = from_preempt_recv.fifof.first();
                 $display("Got response: ", fshow(response));
@@ -514,7 +543,7 @@ endmodule
 module mkPreemptionTableMultipleReadsTest(Empty);
     PreemptionTable_IFC#(FABRIC_NUM_ENTRIES, FABRIC_DEPTH, FABRIC_NUM_RESOURCES) preemption_table <- mkPreemptionTable2;
 
-    FIFOFToSendCommit#(Tuple3#(XLoc, YLoc, GlobalPortID)) preempt_request_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
     FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
 
@@ -530,7 +559,7 @@ module mkPreemptionTableMultipleReadsTest(Empty);
             // Test 1: Request for IO, id 0 from port (0, 1) -> port 0
             // locationToLinear(0, 1) = 1 - 1 = 0
             $display("=== Test 1: Request for IO id 0 from (0,1) -> should get Tag_Divider ===");
-            preempt_request_send.fifof.enq(tuple3(0, 1, GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}));
+            preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}, x: 0, y: 1 });
             action
                 let response = from_preempt_recv.fifof.first();
                 $display("Got response: ", fshow(response));
@@ -549,7 +578,7 @@ module mkPreemptionTableMultipleReadsTest(Empty);
             // locationToLinear(2, 0) = 7 + 0 = 7
             // idToStorageLocation for MU id 1 = 2 * MAX_STREAM_IDS_PER_TYPE + 1
             $display("=== Test 2: Request from (2,0) for MU id 1 -> port 7 -> should get Tag_Divider ===");
-            preempt_request_send.fifof.enq(tuple3(2, 0, GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0}));
+            preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0}, x: 2, y: 0 });
             action
                 let response = from_preempt_recv.fifof.first();
                 $display("Got response: ", fshow(response));
@@ -597,7 +626,7 @@ module mkPreemptionTableMultipleReadsTest(Empty);
             // Test 5: Send a scheduler request while still Storing (it should wait), then return DIVIDER.
             // Once DIVIDER arrives, the slot becomes Draining again and we should see DATA then DIVIDER.
             $display("=== Test 5: While Storing, issue request; then inject divider -> expect DATA then DIVIDER ===");
-            preempt_request_send.fifof.enq(tuple3(0, 1, GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}));
+            preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}, x: 0, y: 1 });
 
             into_preempt_send.fifof.enq(ChannelMessage {
                 body: tagged Tag_Divider,

@@ -181,7 +181,8 @@ typedef union tagged {
   StreamID                                          Tag_Unblock;
   Tuple4#(Data, StopToken, InnerPosition, EndToken) Tag_Inner;
   AnyGroupState                                     Tag_State;
-  void                                              Tag_Request;
+  void                                              Tag_Request;  // This is to start a new connection.
+  void                                              Tag_Cancel;   // This is to cancel a connection.
   void                                              Tag_Divider;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 

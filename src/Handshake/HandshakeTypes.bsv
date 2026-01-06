@@ -15,7 +15,7 @@ typedef struct {
 
 typedef union tagged {
     RequestID Tag_Request;      // Request the location of the target.
-    RequestID Tag_Divider;
+    RequestID Tag_Cancel;       // Cancel the connection.
 } RequestChannel deriving (Bits, Eq, FShow);
 
 typedef struct {

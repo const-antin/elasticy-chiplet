@@ -8,7 +8,6 @@ import FIFOF::*;
 import ActivityTypes::*;
 import Configs::*;
 import Reconfigurable_META_CHAIN_3::*;
-import Routing::*;
 import SpecialFIFOs::*;
 import FIFONto1::*;
 import Connectable::*;
@@ -19,7 +18,6 @@ import GetPut::*;
 import DReg::*;
 import ConfigReg::*;
 import Parameters::*;
-// import FixedSynthWrappers::*;
 import CommitToFIFO::*;
 import HandshakeTypes::*;
 import HandshakeOutput::*;
@@ -145,8 +143,7 @@ module mkSimpleMetaSystemTest (Empty);
     end
 
     // Combined request to preemption table
-    FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) request_to_preemption_table <- mkPipelineFIFOF();
-    Vector#(NUM_PORTS, FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID))) request_to_preemption_table_ports <- replicateM(mkPipelineFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID))) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
     
     Reg#(Maybe#(GlobalPortID)) request_broadcast_to_nodes <- mkReg(tagged Invalid);
     
@@ -165,8 +162,7 @@ module mkSimpleMetaSystemTest (Empty);
         activity_meta,
         map(get_reconfigure_meta, meta_units),
         request_meta_n.out,
-        request_to_preemption_table,
-        request_broadcast_to_nodes,
+        requests_to_preemption_table,
         invalidate_target,
         0,  // unit_base_offset (column 0)
         1,  // num_resource_types (1 type: Meta)
@@ -176,20 +172,10 @@ module mkSimpleMetaSystemTest (Empty);
         ComputeType_MU
     );
 
-    // Create routing translators for meta units per port
-    Vector#(3, Vector#(NUM_PORTS, OutputHandshake_IFC)) routing_meta = newVector;
 
     // Helper functions to get x,y coordinates for meta units
     function XLoc getX_Meta(Integer i) = 0;
     function YLoc getY_Meta(Integer i) = fromInteger(i + 1);  // Actual y position (1, 2, 3)
-
-    // Create routing translators for Meta units
-    for (Integer i = 0; i < 3; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let translator <- mkOutputHandshake(Location {x: 0, y: fromInteger(i + 1)});
-            routing_meta[i][j] = translator;
-        end
-    end
 
     // Wire Meta units at (0,1), (0,2), (0,3) - all NUM_PORTS
     for (Integer i = 0; i < 3; i = i + 1) begin 
@@ -198,8 +184,7 @@ module mkSimpleMetaSystemTest (Empty);
             YLoc y = getY_Meta(i);
             
             // Connect sends
-            mkConnection(meta_units[i].sends[j], routing_meta[i][j].rcv);
-            mkConnection(routing_meta[i][j].snd, interconnect[j].put[y][x]);
+            mkConnection(meta_units[i].sends[j], interconnect[j].put[y][x]);
             
             // Connect receives
             mkConnection(interconnect[j].get[y][x], meta_units[i].recvs[j]);
@@ -254,8 +239,8 @@ module mkSimpleMetaSystemTest (Empty);
     rule pass_lookup_request_to_meta_units;
         for (Integer i = 0; i < 3; i = i + 1) begin 
             for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
-                if (routing_meta[i][j].has_next_request_to_scheduler()) begin 
-                    let x <- routing_meta[i][j].get_next_request_to_scheduler();
+                if (meta_units[i].public_output_handshakes[j].has_next_request_to_scheduler()) begin 
+                    let x <- meta_units[i].public_output_handshakes[j].get_next_request_to_scheduler();
                     request_meta[i * fromInteger(valueOf(NUM_PORTS)) + j].enq(x);
                 end 
             end
@@ -264,18 +249,20 @@ module mkSimpleMetaSystemTest (Empty);
 
     /////////// LOOKUP RESPONSE RULES ///////////
     // Get lookup response from meta units and enqueue it in the lookup response FIFOs
-    for (Integer i = 0; i < 3; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            rule pass_lookup_response_meta;
-                let configuration <- meta_units[i].get_port_responses[j].get_port_response();
-                lookup_response[j].enq(configuration);
-            endrule 
+    rule pass_lookup_response_meta;
+        for (Integer i = 0; i < 3; i = i + 1) begin 
+            for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
+                if (meta_units[i].get_port_responses[j].has_port_response()) begin 
+                    let configuration <- meta_units[i].get_port_responses[j].get_port_response();
+                    lookup_response[j].enq(configuration);
+                end
+            end
         end
-    end
+    endrule 
 
-    // Pass lookup response to routing translators
+    // Pass lookup response to meta units
     for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
-        rule pass_lookup_response_to_routing_translators if (lookup_response[j].notEmpty);
+        rule pass_lookup_response_to_meta_units if (lookup_response[j].notEmpty);
             Maybe#(ResponseChannel) response = tagged Invalid;
 
             if (invalidate_target[j] matches tagged Valid .target) begin 
@@ -286,7 +273,7 @@ module mkSimpleMetaSystemTest (Empty);
             end 
             if (response matches tagged Valid .r) begin 
                 for (Integer i = 0; i < 3; i = i + 1) begin 
-                    routing_meta[i][j].put_response(r);
+                    meta_units[i].public_output_handshakes[j].put_response(r);
                 end
             end 
         endrule 

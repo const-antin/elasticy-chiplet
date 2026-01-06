@@ -10,8 +10,10 @@ import HandshakeTypes::*;
 interface InputHandshake_IFC;
     method Action reconfigure(GlobalPortID global_port_id);
     method Bool can_reconfigure();
+
     method ActionValue#(ResponseChannel) get_response();
-    
+    method Bool has_response();
+
     interface FIFOF#(StreamID) unblock_token_out;
 
     method Bool ready_for_new_data(); // This is true when the state machine has moved from Resuming to Paused.
@@ -71,20 +73,11 @@ module mkInputHandshake#(
                 end
             end
             tagged Tag_Divider: begin
-                if (state == Active) begin
+                if (state == Resuming) begin
                     state <= Paused;
                     input_data.deq();
-                end else if (state == Resuming) begin
-                    state <= Paused;
-                    input_data.deq();
-                end else if (state == Preempting) begin
-                    input_data.deq();
-                    state <= Resuming;
-                    output_data.enq(ChannelMessage { body: tagged Tag_Divider, id: data.id, ctr: 0 });
-                    current_config <= next_config;
-                    next_config <= tagged Invalid;
                 end else begin
-                    $display("Got divider for %d but state is not active, loading, or storing", data.id);
+                    $display("Got divider for %d but state is not resuming", fshow(state));
                     $display("This might be because this group was reconfigured very quickly and might not be a problem");
                     $display("But for now, we'll terminate the program");
                     $fatal(-1);
@@ -94,6 +87,21 @@ module mkInputHandshake#(
                 input_data.deq();
                 unblock_token_queue.enq(unb);
             end
+            tagged Tag_Cancel: begin
+                if (state == Active) begin
+                    state <= Paused;
+                    input_data.deq();
+                end else if (state == Preempting) begin
+                    input_data.deq();
+                    state <= Resuming;
+                    output_data.enq(ChannelMessage { body: tagged Tag_Divider, id: data.id, ctr: 0 });
+                    current_config <= next_config;
+                    next_config <= tagged Invalid;
+                end else begin 
+                    $display("Got cancel for %d but state is not active or preempting", fshow(state));
+                    $fatal(-1);
+                end 
+            end 
             default: begin
                 if (state == Active || state == Preempting || state == Resuming) begin // TODO: I think we can even allow tag_data during resuming, but it should not be a problem.
                     output_data.enq(data);
@@ -107,6 +115,10 @@ module mkInputHandshake#(
     endrule
 
     function Bool can_reconfigure_inner = (state == Idle || state == Paused || state == Active);
+
+    method Bool has_response();
+        return response_fifo.notEmpty();
+    endmethod 
 
     method ActionValue#(ResponseChannel) get_response();
         response_fifo.deq();

@@ -18,6 +18,7 @@ import CommitToFIFO::*;
 import CommitIfc::*;
 import SpecialFIFOs::*;
 import Configs::*;
+import SchedulerToPreemptionTypes::*;
 
 import MultipleMetaNodes_Imports::*;
 
@@ -29,7 +30,7 @@ interface MultipleMetaNodesSetupIfc;
     interface ReconfigurableMETA_CHAIN_3 meta_node2;
     interface Vector#(NUM_PORTS, InterconnectIfc#(TAdd#(IC_WIDTH, 1), 1)) interconnect;
     interface TestMultiPortPreemptionTable_IFC preemption_table;
-    interface Vector#(NUM_PORTS, FIFOFToSendCommit#(Tuple3#(XLoc, YLoc, GlobalPortID))) preempt_request_send;
+    interface Vector#(NUM_PORTS, FIFOFToSendCommit#(SchedulerToPreemption)) preempt_request_send;
 endinterface
 
 module mkMultipleMetaNodesSetup(MultipleMetaNodesSetupIfc);
@@ -66,7 +67,7 @@ module mkMultipleMetaNodesSetup(MultipleMetaNodesSetupIfc);
     end
 
     // Preemption Table Input FIFO adapter
-    Vector#(NUM_PORTS, FIFOFToSendCommit#(Tuple3#(XLoc, YLoc, GlobalPortID))) preempt_request_send_inst <- replicateM(mkFIFOFToSendCommit);
+    Vector#(NUM_PORTS, FIFOFToSendCommit#(SchedulerToPreemption)) preempt_request_send_inst <- replicateM(mkFIFOFToSendCommit);
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         mkConnection(preempt_request_send_inst[i].send, preemption_table_inst.preempt_request[i]);
     end

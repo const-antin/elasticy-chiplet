@@ -21,6 +21,7 @@ typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface GetPortResponse;
     method ActionValue#(ResponseChannel) get_port_response();
+    method Bool has_port_response();
 endinterface
 
 interface PublicOutputHandshake;
@@ -99,7 +100,8 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     rule enq_unblock_token;
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             if (input_handshakes[i].unblock_token_out.notEmpty &&& unblock_token_out_fifof[i].fifof.notFull) begin
-                let unblock_token <- input_handshakes[i].unblock_token_out.deq();
+                let unblock_token = input_handshakes[i].unblock_token_out.first();
+                input_handshakes[i].unblock_token_out.deq;
                 unblock_token_out_fifof[i].fifof.enq(unblock_token);
             end
         end 
@@ -133,6 +135,8 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
                 let f <- input_handshakes[i].get_response();
                 return f;
             endmethod 
+            
+            method Bool has_port_response() = input_handshakes[i].has_response();
         endinterface;
     endfunction
 
