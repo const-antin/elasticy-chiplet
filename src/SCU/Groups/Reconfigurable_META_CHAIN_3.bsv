@@ -16,11 +16,6 @@ import Connectable::*;
 import GetPut::*;
 import HandshakeOutput::*;
 
-// State typedef moved to Reconfigurable_Any.bsv
-
-/// TODO: Don't allow the thing to resume until the Divider has arrived. There might be old data coming in before.
-// This is extremely important.
-
 typedef 3 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
@@ -48,47 +43,69 @@ endinterface
 (* synthesize *)
 module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAIN_3);
 
-    Reg#(NodeState) activity <- mkReg(Idle);
-
-    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
-    Vector#(NUM_PORTS, FIFOFToSendCommit#(StreamID)) unblock_token_out_fifof <- replicateM(mkFIFOFToSendCommit);
-
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkPipelineFIFOF);
+    /****** Internal Pipeline ******/
+    // Data in internal pipeline
     Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
 
-    Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
-    Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
-    Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);
 
-    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- replicateM(mkOutputUnit);
-    Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
-    
-    Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
+    /****** IO Interfaces ******/
+    // Data from interconnect: frominterconnect_fifof -> input_fifos -> input_adapter -> internal_fifos
+    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+    // This data is then put into the input_fifos
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkPipelineFIFOF);
 
     // Input adaptation for opening and closing channels:
-        function mkHandshakeTest(Integer i) = actionvalue
+    function mkHandshakeTest(Integer i) = actionvalue
         let x <- mkInputHandshake(input_fifos[i], internal_fifos[0][i], location);
         return x;
     endactionvalue;
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
 
+    // Data into output: output_fifo -> output_units -> output_handshakes
+    let output_fifo = internal_fifos[3];
+    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- replicateM(mkOutputUnit);
+    Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
 
+    // Unblock token output
+    Vector#(NUM_PORTS, FIFOFToSendCommit#(StreamID)) unblock_token_out_fifof <- replicateM(mkFIFOFToSendCommit);
+    
+    /****** Configuration State ******/
+    // Configuration State
+    Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
+    Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);    
+    Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
+    PulseWire reconfiguring <- mkPulseWire;
+    Reg#(Bool) configured <- mkReg(False);
+
+    /****** Activity State ******/
+    Reg#(NodeState) activity <- mkReg(Idle);
+    Wire#(Bool) blocked_wire <- mkDWire(False);
+
+    /****** Internal Units ******/
     // Stages (always instantiated)
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[0], internal_fifos[1], id, 0);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
-
-    PulseWire reconfiguring <- mkPulseWire;
 
     function isFull(OutputUnit_IFC c) = c.blocked();
 
     let active = mu1.active || mu2.active || mu3.active;
     Vector#(NUM_PORTS, Bool) full_units = map(isFull, output_units);
     Bool blocked = pack(full_units) > 0;
-    Wire#(Bool) blocked_wire <- mkDWire(False);
+    
+    /****** Unblock Token Output Management ******/
+    // If an unblock token from a prior node arrives, enqueue it so the scheduler knows to unblock this node.
+    rule enq_unblock_token;
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if (input_handshakes[i].unblock_token_out.notEmpty &&& unblock_token_out_fifof[i].fifof.notFull) begin
+                let unblock_token <- input_handshakes[i].unblock_token_out.deq();
+                unblock_token_out_fifof[i].fifof.enq(unblock_token);
+            end
+        end 
+    endrule 
 
-    Reg#(Bool) configured <- mkReg(False);
-
+    /****** Activity State Management ******/
     (* no_implicit_conditions *)
     rule get_blocked;
         blocked_wire <= blocked;
@@ -180,8 +197,6 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         end
     endrule
 
-    // TODO: An extra check that ensures that all tag_inner messages have arrived at their right stage before 
-    // reconfiguring might be necessary.
     rule forward if (!reconfiguring);
         if (configured) begin 
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
@@ -212,9 +227,6 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
             end
         end 
     endrule
-
-    // Output adaptation
-    let output_fifo = internal_fifos[3];
     
     // Ensure block tokens have priority over regular data messages
     rule attach_out if (!reconfiguring && isValid(id)); 
@@ -257,10 +269,6 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         end
     endrule
 
-    // rule display_output_first;
-    //     $display("First in output: ", fshow(output_fifo[0].first));
-    // endrule 
-
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
         mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
@@ -292,8 +300,6 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
             input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
         end
-
-        
 
         reconfiguring.send();
         configured <= False;
