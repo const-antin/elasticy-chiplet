@@ -229,7 +229,7 @@ endmodule
 
 
 // The original FSM logic extracted from `mkMultipleMetaNodesTest`.
-module mkMultipleMetaNodesFSM_RestartIO (Empty);
+module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
     MultipleMetaNodesSetupIfc setup <- mkMultipleMetaNodesSetup;
 
     ReconfigurableMETA_CHAIN_3_Config meta_node1_config = ReconfigurableMETA_CHAIN_3_Config {
@@ -264,6 +264,15 @@ module mkMultipleMetaNodesFSM_RestartIO (Empty);
             action
                 let _mn1 <- setup.meta_node1.reconfigure_me(meta_node1_config);
                 let _mn2 <- setup.meta_node2.reconfigure_me(meta_node2_config);
+                setup.output_routers[0][0].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 0 });
+                setup.output_routers[0][1].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 1 });
+                setup.output_routers[0][2].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 2 });
+                setup.output_routers[0][3].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 3 });
+
+                setup.output_routers[1][0].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 0 });
+                setup.output_routers[1][1].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 1 });
+                setup.output_routers[1][2].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 2 });
+                setup.output_routers[1][3].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 3 });
                 // TODO: Also reconfigure output routers
             endaction
 
@@ -282,6 +291,8 @@ module mkMultipleMetaNodesFSM_RestartIO (Empty);
                 setup.preempt_request_send[2].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 2 }));
                 setup.preempt_request_send[3].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 3 }));
             endaction
+
+            repeat(50) noAction();
 
             $display("Phase 4: Take address requests, and put them into the fitting preemption table entry");
             action
@@ -305,6 +316,10 @@ module mkMultipleMetaNodesFSM_RestartIO (Empty);
             $display("Phase 7: Tear down the connection by reconfiguring the endpoint");
             action 
                 let _mn3 <- setup.meta_node2.reconfigure_me(meta_node3_config);
+                setup.output_routers[1][0].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 0 });
+                setup.output_routers[1][1].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 1 });
+                setup.output_routers[1][2].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 2 });
+                setup.output_routers[1][3].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 3 });
 
                 // TODO: This here should come from the scheduler into the invalidate bus.
                 setup.output_routers[0][0].put_response(tagged Tag_Invalidate GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 });
@@ -330,6 +345,8 @@ module mkMultipleMetaNodesFSM_RestartIO (Empty);
                 setup.preempt_request_send[2].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 2 }));
                 setup.preempt_request_send[3].fifof.enq(tuple3(2, 0, GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 3 }));
             endaction 
+
+            repeat(50) noAction();
 
             $display("Phase 9: Take re-issued address request, and put it into the fitting preemption table entry");
             action
@@ -358,6 +375,8 @@ module mkMultipleMetaNodesFSM_RestartIO (Empty);
                 // We should not need any invalidate calls here, since the connection is already established.
             endaction 
 
+            repeat(50) noAction();
+
             $display("Phase 13: Send fillers back to first configuration");
             action 
                 setup.preempt_request_send[0].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 0 }));
@@ -366,7 +385,7 @@ module mkMultipleMetaNodesFSM_RestartIO (Empty);
                 setup.preempt_request_send[3].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_MU }, pid: 3 }));
             endaction 
 
-            repeat(10) noAction();
+            repeat(50) noAction();
 
             $display("Phase 14: Re-apply the first configuration. Sending should continue");
             action 
