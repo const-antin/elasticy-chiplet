@@ -5,7 +5,6 @@ import Parameters::*;
 import FIFOF::*;
 import FIFO::*;
 import Configs::*;
-import ReconfigurationFIFO::*;
 import StmtFSM::*;
 import FShow::*;
 import CommitIfc::*;

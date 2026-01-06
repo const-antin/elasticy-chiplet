@@ -11,6 +11,8 @@ interface InputHandshake_IFC;
     method Action reconfigure(GlobalPortID global_port_id);
     method Bool can_reconfigure();
     method ActionValue#(ResponseChannel) get_response();
+    
+    interface FIFOF#(StreamID) unblock_token_out;
 
     method Bool ready_for_new_data(); // This is true when the state machine has moved from Resuming to Paused.
 endinterface
@@ -33,6 +35,7 @@ module mkInputHandshake#(
     Reg#(Maybe#(GlobalPortID)) next_config <- mkReg(tagged Invalid);
 
     FIFOF#(ResponseChannel) response_fifo <- mkPipelineFIFOF;
+    FIFOF#(StreamID) unblock_token_queue <- mkPipelineFIFOF;
 
     Reg#(Maybe#(GlobalPortID)) pause_requested <- mkReg(tagged Invalid);
 
@@ -89,7 +92,7 @@ module mkInputHandshake#(
             end
             tagged Tag_Unblock .unb: begin
                 input_data.deq();
-                $display("GOT UNBLOCK TOKEN: Warning - We currently just toss this one. TODO: Handle this properly.");
+                unblock_token_queue.enq(unb);
             end
             default: begin
                 if (state == Active || state == Preempting || state == Resuming) begin // TODO: I think we can even allow tag_data during resuming, but it should not be a problem.
@@ -140,6 +143,8 @@ module mkInputHandshake#(
     method Bool ready_for_new_data();
         return state == Paused &&& !isValid(pause_requested);
     endmethod
+
+    interface FIFOF unblock_token_out = unblock_token_queue;
 
 endmodule
 

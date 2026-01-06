@@ -3,7 +3,7 @@ package Reconfigurable_META_CHAIN_3_Tests;
 import Types::*; import ActivityTypes::*; import Parameters::*; import Operation::*;
 import Vector::*; import List::*;
 import ReconfigurableMetaUnit::*;
-import ReconfigurationFIFO::*; import Configs::*; import OutputUnit::*;
+import Configs::*; import OutputUnit::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import CommitToFIFO::*;

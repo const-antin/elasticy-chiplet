@@ -6,7 +6,6 @@ import FIFO::*;
 import FIFOF::*;
 import PreemptionTable::*;
 import StmtFSM::*;
-import ReconfigurationFIFO::*;
 import ConfigReg::*;
 import Configs::*;
 import SpecialFIFOs::*;
