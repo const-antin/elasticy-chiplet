@@ -14,6 +14,7 @@ import HandshakeTypes::*;
 import HandshakeInput::*;
 import Connectable::*;
 import GetPut::*;
+import HandshakeOutput::*;
 
 // State typedef moved to Reconfigurable_Any.bsv
 
@@ -27,13 +28,21 @@ interface GetPortResponse;
     method ActionValue#(ResponseChannel) get_port_response();
 endinterface
 
+interface PublicOutputHandshake;
+    method Action put_response(ResponseChannel response);
+    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
+    method Bool has_next_request_to_scheduler();
+endinterface 
+
 interface ReconfigurableMETA_CHAIN_3;
     method ActionValue#(Bool) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config new_config);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
-    interface Vector#(NUM_PORTS, SendCommit#(Tuple2#(ChannelMessage, Bool))) sends;
+    interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     method NodeState get_activity();
     interface Vector#(NUM_PORTS, SendCommit#(StreamID)) unblock_token_out;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
+
+    interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
 endinterface 
 
 (* synthesize *)
@@ -52,7 +61,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);
 
     Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- replicateM(mkOutputUnit);
-
+    Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
     
     Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
 
@@ -93,8 +102,13 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     endrule 
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
-    function SendCommit#(Tuple2#(ChannelMessage, Bool)) get_send(OutputUnit_IFC x) = x.send;
+    function SendCommit#(DataWithPTarget) get_send(OutputHandshake_IFC x) = x.snd;
     function SendCommit#(StreamID) get_unblock_token_out(FIFOFToSendCommit#(StreamID) x) = x.send;
+    function PublicOutputHandshake get_public_output_handshake(OutputHandshake_IFC x) = interface PublicOutputHandshake;
+        method Action put_response(ResponseChannel response) = x.put_response(response);
+        method ActionValue#(RequestChannel) get_next_request_to_scheduler() = x.get_next_request_to_scheduler();
+        method Bool has_next_request_to_scheduler() = x.has_next_request_to_scheduler();
+    endinterface;
 
     function GetPortResponse mkGetPortResponse(Integer i);
         return interface GetPortResponse;
@@ -247,6 +261,10 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     //     $display("First in output: ", fshow(output_fifo[0].first));
     // endrule 
 
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+        mkConnection(output_units[i].send, output_handshakes[i].rcv);
+    end
+
     method ActionValue#(Bool) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config incoming_config) if (!isValid(pending_config_msg));
         // $display("Reconfiguring META_CHAIN_3 to ", fshow(incoming_config));
         // $display("Reconfiguring META_CHAIN_3 to ", fshow(incoming_config));
@@ -268,21 +286,25 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
             let not_blocked <- output_units[i].reconfigure(new_id.sid, incoming_config.targets[i]);
             blocked_units[i] = !not_blocked;
+            output_handshakes[i].reconfigure(incoming_config.targets[i]);
         end
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
             input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
         end
 
+        
+
         reconfiguring.send();
         configured <= False;
         return pack(blocked_units) > 0;
     endmethod 
-    
+
     interface recvs = map(get_recv, frominterconnect_fifof);
-    interface sends = map(get_send, output_units);
+    interface sends = map(get_send, output_handshakes);
     interface unblock_token_out = map(get_unblock_token_out, unblock_token_out_fifof);
     interface get_port_responses = genWith(mkGetPortResponse);
+    interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);
 
     method NodeState get_activity() = activity;
 endmodule

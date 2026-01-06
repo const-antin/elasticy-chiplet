@@ -78,7 +78,7 @@ module mkOutputHandshakeTest (Empty);
     mkAutoFSM(
         seq
             $display("Starting simulation");
-            dut.reconfigure(t0);
+            dut.reconfigure(tagged Valid t0);
             $display("Reconfigured to 0");
             action
                 send_payload <= ChannelMessage { body: mk_scalar_inner_body(0), id: t0, ctr: 0 };
@@ -105,7 +105,7 @@ module mkOutputHandshakeTest (Empty);
             while (sending) noAction();
             $display("All data enqueued and used");
 
-            dut.reconfigure(t1);
+            dut.reconfigure(tagged Valid t1);
             $display("Reconfigured to 1");
             action
                 send_payload <= ChannelMessage { body: mk_scalar_inner_body(1), id: t1, ctr: 0 };
@@ -209,7 +209,7 @@ module mkPairCheck (Empty);
     mkAutoFSM(
         seq
             drain.reconfigure(tgt2);
-            source.reconfigure(src1);
+            source.reconfigure(tagged Valid src1);
 
             action
                 send_payload <= ChannelMessage { body: mk_scalar_inner_body(1), id: tgt2, ctr: 0 };
@@ -237,11 +237,11 @@ module mkPairCheck (Empty);
             $display("Input data should be empty, which is %b", !sending);
 
             action
-                source.reconfigure(src4);
+                source.reconfigure(tagged Valid src4);
             endaction
 
             action
-                source.reconfigure(src1);
+                source.reconfigure(tagged Valid src1);
             endaction
 
             action
@@ -267,7 +267,7 @@ module mkPairCheck (Empty);
 
             action
                 drain.reconfigure(drain3);
-                source.reconfigure(src5);
+                source.reconfigure(tagged Valid src5);
             endaction
 
             // Output checks (kept from old test)

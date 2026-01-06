@@ -70,7 +70,7 @@ module mkMultipleMetaNodesFSM_Setup (Empty);
 
             $display("Phase 4: Take address requests, and put them into the fitting preemption table entry");
             action
-                let request <- setup.output_routers[0][0].get_next_request_to_scheduler();
+                let request <- setup.meta_node1.public_output_handshakes[0].get_next_request_to_scheduler();
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
                 setup.interconnect[0].put[0][3].put(DataWithTarget { data: ChannelMessage { body: tagged Tag_Request, id: request.Tag_Request }, x: 0, y: 0 });
             endaction
@@ -79,7 +79,7 @@ module mkMultipleMetaNodesFSM_Setup (Empty);
             action
                 let response <- setup.meta_node2.get_port_responses[0].get_port_response();
                 $display("Got response from meta node 2: ", fshow(response));
-                setup.output_routers[0][0].put_response(response);
+                setup.meta_node1.public_output_handshakes[0].put_response(response);
             endaction
 
             $display("Phase 6: The connection should now be established.");
@@ -133,10 +133,6 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
                 setup.preempt_request_send[1].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }));
                 setup.preempt_request_send[2].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 }));
                 setup.preempt_request_send[3].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 }));
-                setup.output_routers[0][0].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 0 });
-                setup.output_routers[0][1].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 1 });
-                setup.output_routers[0][2].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 2 });
-                setup.output_routers[0][3].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 3 });
             endaction
 
             $display("Phase 3: Send dividers to meta node 2 to kick off printer");
@@ -149,7 +145,7 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
 
             $display("Phase 4: Take address requests, and put them into the fitting preemption table entry");
             action
-                let request <- setup.output_routers[0][0].get_next_request_to_scheduler();
+                let request <- setup.meta_node1.public_output_handshakes[0].get_next_request_to_scheduler();
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
@@ -160,7 +156,7 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
             action
                 let response <- setup.meta_node2.get_port_responses[0].get_port_response();
                 $display("Got response from meta node 2: ", fshow(response));
-                setup.output_routers[0][0].put_response(response);
+                setup.meta_node1.public_output_handshakes[0].put_response(response);
             endaction
 
             $display("Phase 6: The connection should now be established.");
@@ -169,10 +165,6 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
             $display("Phase 7: Closing the connection on the side of the sender");
             action 
                 let _mn3 <- setup.meta_node1.reconfigure_me(meta_node3_config);
-                setup.output_routers[0][0].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 0 }); // Since there is no target, we just call it with its own ID..
-                setup.output_routers[0][1].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 1 }); // Since there is no target, we just call it with its own ID..
-                setup.output_routers[0][2].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 2 }); // Since there is no target, we just call it with its own ID..
-                setup.output_routers[0][3].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 3 }); // Since there is no target, we just call it with its own ID..
                 // We should not need any invalidate calls here, since the connection is already established.
             endaction 
 
@@ -189,10 +181,6 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
             $display("Phase 9: Re-apply the first configuration.");
             action 
                 let _mn1 <- setup.meta_node1.reconfigure_me(meta_node1_config);
-                setup.output_routers[0][0].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 0 });
-                setup.output_routers[0][1].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 1 });
-                setup.output_routers[0][2].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 2 });
-                setup.output_routers[0][3].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 3 });
             endaction 
 
 
@@ -206,7 +194,7 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
             
             $display("Phase 10: Take address requests, and put them into the fitting preemption table entry");
             action
-                let request <- setup.output_routers[0][0].get_next_request_to_scheduler();
+                let request <- setup.meta_node1.public_output_handshakes[0].get_next_request_to_scheduler();
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
@@ -217,7 +205,7 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
             action
                 let response <- setup.meta_node2.get_port_responses[0].get_port_response();
                 $display("Got response from meta node 2: ", fshow(response));
-                setup.output_routers[0][0].put_response(response);
+                setup.meta_node1.public_output_handshakes[0].put_response(response);
             endaction
 
             $display("Phase 12: The connection should now be established.");
@@ -264,15 +252,6 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             action
                 let _mn1 <- setup.meta_node1.reconfigure_me(meta_node1_config);
                 let _mn2 <- setup.meta_node2.reconfigure_me(meta_node2_config);
-                setup.output_routers[0][0].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 0 });
-                setup.output_routers[0][1].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 1 });
-                setup.output_routers[0][2].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 2 });
-                setup.output_routers[0][3].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 3 });
-
-                setup.output_routers[1][0].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 0 });
-                setup.output_routers[1][1].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 1 });
-                setup.output_routers[1][2].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 2 });
-                setup.output_routers[1][3].reconfigure(GlobalPortID { sid: meta_node2_config.id, pid: 3 });
                 // TODO: Also reconfigure output routers
             endaction
 
@@ -296,7 +275,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
 
             $display("Phase 4: Take address requests, and put them into the fitting preemption table entry");
             action
-                let request <- setup.output_routers[0][0].get_next_request_to_scheduler();
+                let request <- setup.meta_node1.public_output_handshakes[0].get_next_request_to_scheduler();
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
@@ -307,7 +286,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             action
                 let response <- setup.meta_node2.get_port_responses[0].get_port_response();
                 $display("Got response from meta node 2: ", fshow(response));
-                setup.output_routers[0][0].put_response(response);
+                setup.meta_node1.public_output_handshakes[0].put_response(response);
             endaction
 
             $display("Phase 6: The connection should now be established.");
@@ -316,13 +295,8 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             $display("Phase 7: Tear down the connection by reconfiguring the endpoint");
             action 
                 let _mn3 <- setup.meta_node2.reconfigure_me(meta_node3_config);
-                setup.output_routers[1][0].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 0 });
-                setup.output_routers[1][1].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 1 });
-                setup.output_routers[1][2].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 2 });
-                setup.output_routers[1][3].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 3 });
-
                 // TODO: This here should come from the scheduler into the invalidate bus.
-                setup.output_routers[0][0].put_response(tagged Tag_Invalidate GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 });
+                setup.meta_node1.public_output_handshakes[0].put_response(tagged Tag_Invalidate GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 });
             endaction 
 
             repeat(50) noAction();
@@ -350,7 +324,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
 
             $display("Phase 9: Take re-issued address request, and put it into the fitting preemption table entry");
             action
-                let request <- setup.output_routers[0][0].get_next_request_to_scheduler();
+                let request <- setup.meta_node1.public_output_handshakes[0].get_next_request_to_scheduler();
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
                 setup.interconnect[0].put[0][3].put(DataWithTarget { data: ChannelMessage { body: tagged Tag_Request, id: request.Tag_Request }, x: 0, y: 0 });
             endaction
@@ -359,7 +333,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             action
                 let response <- setup.meta_node2.get_port_responses[0].get_port_response();
                 $display("Got response from meta node 2: ", fshow(response));
-                setup.output_routers[0][0].put_response(response);
+                setup.meta_node1.public_output_handshakes[0].put_response(response);
             endaction
             
             $display("Phase 11: The connection should now be re-established.");
@@ -368,10 +342,6 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             $display("Phase 12: Closing the connection on the side of the sender");
             action 
                 let _mn3 <- setup.meta_node1.reconfigure_me(meta_node3_config);
-                setup.output_routers[0][0].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 0 });
-                setup.output_routers[0][1].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 1 });
-                setup.output_routers[0][2].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 2 });
-                setup.output_routers[0][3].reconfigure(GlobalPortID { sid: meta_node3_config.id, pid: 3 });
                 // We should not need any invalidate calls here, since the connection is already established.
             endaction 
 
@@ -390,10 +360,6 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             $display("Phase 14: Re-apply the first configuration. Sending should continue");
             action 
                 let _mn1 <- setup.meta_node1.reconfigure_me(meta_node1_config);
-                setup.output_routers[0][0].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 0 });
-                setup.output_routers[0][1].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 1 });
-                setup.output_routers[0][2].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 2 });
-                setup.output_routers[0][3].reconfigure(GlobalPortID { sid: meta_node1_config.id, pid: 3 });
 
                 setup.preempt_request_send[0].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }));
                 setup.preempt_request_send[1].fifof.enq(tuple3(1, 0, GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 }));
@@ -404,7 +370,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             
             $display("Phase 15: Take address requests, and put them into the fitting preemption table entry");
             action
-                let request <- setup.output_routers[0][0].get_next_request_to_scheduler();
+                let request <- setup.meta_node1.public_output_handshakes[0].get_next_request_to_scheduler();
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
@@ -415,7 +381,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
             action
                 let response <- setup.meta_node2.get_port_responses[0].get_port_response();
                 $display("Got response from meta node 2: ", fshow(response));
-                setup.output_routers[0][0].put_response(response);
+                setup.meta_node1.public_output_handshakes[0].put_response(response);
             endaction
 
             $display("Phase 17: The connection should now be established.");

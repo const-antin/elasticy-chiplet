@@ -13,7 +13,7 @@ import HandshakeTypes::*;
 interface OutputHandshake_IFC;
 
     // Important: This one has to be called with the ID of the TARGET, not with the ID of the unit itself.
-    method Action reconfigure(GlobalPortID new_id);
+    method Action reconfigure(Maybe#(GlobalPortID) new_id);
     method Action put_response(ResponseChannel response);
 
     method ActionValue#(RequestChannel) get_next_request_to_scheduler();
@@ -124,10 +124,10 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         response_fifo.deq();
     endrule
 
-    method Action reconfigure(GlobalPortID new_id);
+    method Action reconfigure(Maybe#(GlobalPortID) new_id);
         // Send a request to close the output connection if it had been
         // requested to be opened before.
-        current_config <= tagged Valid new_id;
+        current_config <= new_id;
         $display("State transition: ", fshow(state[0]), " -> Idle");
         state[0] <= Idle;
         case (state[0]) matches
@@ -135,7 +135,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                 request_to_scheduler.enq(tagged Tag_Divider current_config.Valid);
             end
             tagged Configured .location: begin
-                pending_reconfigure[0] <= tagged Valid tuple2(new_id, location);
+                pending_reconfigure[0] <= tagged Valid tuple2(current_config.Valid, location);
             end
         endcase
     endmethod
@@ -171,7 +171,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     state[1] <= Idle;
                     deq_from_response_fifo.send();
                 end else if (may_deq_from_reconfigure) begin
-                    pending_reconfigure[1] <= tagged Invalid;
+                    pending_reconfigure[1] <= tagged Invalid; // TODO: I recently changed this one, hoping that it's correct.
                 end else begin
                     accept_wire <= True;
                 end

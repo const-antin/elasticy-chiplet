@@ -31,7 +31,7 @@ module mkHandshakeTest(Empty);
     mkAutoFSM(
         seq
             source.reconfigure(tid);
-            sink.reconfigure(tid);
+            sink.reconfigure(tagged Valid tid);
             repeat(5) noAction();
             $finish(0);
         endseq
