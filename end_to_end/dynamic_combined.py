@@ -447,6 +447,7 @@ def run_dynamic_layer(model_name: str, is_small=False) -> ResultDict:
             )
             eager_merge_inputs.data_stream().shape = (64, model_config.num_kv_heads)
             dyn_par_collection = eager_merge_inputs.select_tuple()
+            # sim_config["channel_dict"][eager_merge_inputs.instance_id] = 256
 
             # [Reshape & o_proj]
             # in:  1 x [64, num_kv_heads] (tile: [query_per_kvhead, HEAD])
@@ -470,6 +471,10 @@ def run_dynamic_layer(model_name: str, is_small=False) -> ResultDict:
                 model_config,
                 sim_config,
             )
+
+            sim_config["channel_dict"][reordered_inputs.instance_id] = sim_config[
+                "residual_fifo_depth"
+            ]
 
             # [Residual Add]
             # in:  1x [4] (tile: [16,HID])
@@ -620,6 +625,7 @@ def run_dynamic_layer(model_name: str, is_small=False) -> ResultDict:
                     channel_depth=2,
                     functional_sim=simulate_rust == "full",
                     mock_bf16=sim_config["mock_bf16"],
+                    # config_dict=sim_config["channel_dict"],
                 ),
                 "graph.pb",
             )
@@ -631,6 +637,7 @@ def test_dynamic_models_qwen():
     now = datetime.now(timezone.utc)
     print(f"Start dynamic tile: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
+    # result_dict = run_dynamic_layer(model_name="qwen", is_small=True)
     result_dict = run_dynamic_layer(model_name="qwen", is_small=False)
 
     add_sim_tracked(result_dict)
@@ -669,6 +676,7 @@ def test_dynamic_models_mixtral():
     now = datetime.now(timezone.utc)
     print(f"Start dynamic tile: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
+    # result_dict = run_dynamic_layer(model_name="mixtral", is_small=True)
     result_dict = run_dynamic_layer(model_name="mixtral", is_small=False)
 
     add_sim_tracked(result_dict)

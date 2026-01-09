@@ -84,7 +84,7 @@ def create_bar_charts(
     ]
 
     # Create figure with 3 subplots with custom spacing
-    fig, axes = plt.subplots(1, 3, figsize=(17, 4), gridspec_kw={"wspace": 0.75})
+    fig, axes = plt.subplots(1, 3, figsize=(17, 4), gridspec_kw={"wspace": 0.47})
 
     # Axes spine thickness
     thickness = 2.5
@@ -146,7 +146,9 @@ def create_bar_charts(
     # ax1.set_xlabel("Model", fontsize=xlabel_font, fontweight="bold")
     ax1.set_title("Speedup", fontsize=ylabel_font, pad=15)
     ax1.set_xticks(x)
-    ax1.set_xticklabels(["Mixtral", "Qwen"], fontsize=xlabel_font)
+    ax1.set_xticklabels(
+        ["Mixtral", "Qwen"], fontsize=xlabel_font
+    )  # , rotation=30, ha='right')
     ax1.set_ylim(0.8, 1.5)
     # Add custom y-ticks including 1.25
     ax1.set_yticks([1.0, 1.25, 1.5])
@@ -196,7 +198,9 @@ def create_bar_charts(
     ax2.set_title("On-chip Mem. (MB)", fontsize=ylabel_font, pad=15)
     ax2.set_yscale("log")
     ax2.set_xticks(x)
-    ax2.set_xticklabels(["Mixtral", "Qwen"], fontsize=xlabel_font)
+    ax2.set_xticklabels(
+        ["Mixtral", "Qwen"], fontsize=xlabel_font
+    )  # , rotation=30, ha='right')
     ax2.tick_params(axis="y", which="both", labelsize=ylabel_font)
     ax2.tick_params(axis="x", labelsize=xlabel_font)
 
@@ -309,7 +313,9 @@ def create_bar_charts(
     # ax3.set_xlabel("Model", fontsize=xlabel_font, fontweight="bold")
     ax3.set_title("Allocated Comp.\n(KFLOPs/cycle)", fontsize=ylabel_font, pad=15)
     ax3.set_xticks(x)
-    ax3.set_xticklabels(["Mixtral", "Qwen"], fontsize=xlabel_font)
+    ax3.set_xticklabels(
+        ["Mixtral", "Qwen"], fontsize=xlabel_font
+    )  # , rotation=30, ha='right')
     ax3.tick_params(axis="y", labelsize=ylabel_font)
     ax3.tick_params(axis="x", labelsize=xlabel_font)
     ax3.grid(True, alpha=0.3, linestyle="-", linewidth=1.5, axis="y")
@@ -341,13 +347,18 @@ if __name__ == "__main__":
     # mixtral_model_name = "SmallerMixtral8x7B"
     qwen_model_name = "Qwen30B"
     mixtral_model_name = "Mixtral8x7B"
+
     is_large = True
-    qwen_static_path = f"./end_to_end/static_{qwen_model_name}_tile8.csv"
-    qwen_static2_path = f"./end_to_end/static_{qwen_model_name}_tile64.csv"
-    qwen_dynamic_path = f"./end_to_end/dynamic_{qwen_model_name}.csv"
-    mixtral_static_path = f"./end_to_end/static_{mixtral_model_name}_tile16.csv"
-    mixtral_static2_path = f"./end_to_end/static_{mixtral_model_name}_tile32.csv"
-    mixtral_dynamic_path = f"./end_to_end/dynamic_{mixtral_model_name}.csv"
+    qwen_static_path = f"./end_to_end/20260106/static_{qwen_model_name}_tile8.csv"
+    qwen_static2_path = f"./end_to_end/20260106/static_{qwen_model_name}_tile64.csv"
+    qwen_dynamic_path = f"./end_to_end/20260106/dynamic_{qwen_model_name}.csv"
+    mixtral_static_path = (
+        f"./end_to_end/20260106/static_{mixtral_model_name}_tile16.csv"
+    )
+    mixtral_static2_path = (
+        f"./end_to_end/20260106/static_{mixtral_model_name}_tile32.csv"
+    )
+    mixtral_dynamic_path = f"./end_to_end/20260106/dynamic_{mixtral_model_name}.csv"
     create_bar_charts(
         qwen_static_path,
         qwen_static2_path,

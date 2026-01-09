@@ -236,7 +236,7 @@ def attention_flops(model_config: BaseModelConfig, num_token_list: List[int]) ->
     return total_flops
 
 
-def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
+def run_static_baseline(model_name: str, tile_N, is_small=False) -> ResultDict:
     seed = 5
     torch.manual_seed(seed)
 
@@ -330,7 +330,7 @@ def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
     }
 
     # ---- Time multiplexing config ----
-    tile_N = 32
+    # tile_N = 32
     tile_F = 48
 
     base_flops = 1024  # unit flop for 128 case (no time sharing)
@@ -553,6 +553,7 @@ def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
                 merge_rank=1,
                 switch_cycles=[1] * 4,
             )
+            # sim_config["channel_dict"][collected_inputs.instance_id] = 256
 
             # [Reshape & o_proj]
             # in:  1 x [64, num_kv_heads] (tile: [query_per_kvhead, D])
@@ -717,6 +718,7 @@ def run_static_baseline(model_name: str, is_small=False) -> ResultDict:
                     channel_depth=2,
                     functional_sim=simulate_rust == "full",
                     mock_bf16=sim_config["mock_bf16"],
+                    # config_dict=sim_config["channel_dict"],
                 ),
                 "graph.pb",
             )
@@ -740,17 +742,20 @@ def add_sim_tracked(result_dict: ResultDict):
     result_dict["attention_metric"]["off_chip_traffic_byte"] += off_chip_traffic
 
 
-def test_static_mixtral():
+def test_static_mixtral_tile16():
     """
     Test static models and return the result dictionary.
     """
     now = datetime.now(timezone.utc)
     print(f"Start static mixtral: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
-    # result_dict = run_static_baseline(model_name="qwen", is_small=True)
-    # result_dict = run_static_baseline(model_name="mixtral", is_small=True)
-    # result_dict = run_static_baseline(model_name="qwen", is_small=False)
-    result_dict = run_static_baseline(model_name="mixtral", is_small=False)
+    tile_N = 16
+    # result_dict = run_static_baseline(
+    #     model_name="mixtral", tile_N=tile_N, is_small=True
+    # )
+    result_dict = run_static_baseline(
+        model_name="mixtral", tile_N=tile_N, is_small=False
+    )
 
     add_sim_tracked(result_dict)
 
@@ -777,14 +782,65 @@ def test_static_mixtral():
 
     # Write single row
     with open(
-        f'./end_to_end/static_{result_dict["model_name"]}.csv', "w", newline=""
+        f'./end_to_end/static_{result_dict["model_name"]}_tile{tile_N}.csv',
+        "w",
+        newline="",
     ) as csvfile:
         writer = csv.DictWriter(csvfile, fieldnames=data_dict.keys())
         writer.writeheader()
         writer.writerow(data_dict)
 
 
-def test_static_qwen():
+def test_static_mixtral_tile32():
+    """
+    Test static models and return the result dictionary.
+    """
+    now = datetime.now(timezone.utc)
+    print(f"Start static mixtral: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+
+    tile_N = 32
+    # result_dict = run_static_baseline(
+    #     model_name="mixtral", tile_N=tile_N, is_small=True
+    # )
+    result_dict = run_static_baseline(
+        model_name="mixtral", tile_N=tile_N, is_small=False
+    )
+
+    add_sim_tracked(result_dict)
+
+    data_dict = {
+        "model_name": result_dict["model_name"],
+        "batch": result_dict["batch"],
+        "stdev": result_dict["attention_spec"]["stdev"],
+        "start": result_dict["attention_spec"]["start"],
+        "end": result_dict["attention_spec"]["end"],
+        "cycles": result_dict["cycles"],
+        "flops": result_dict["attention_metric"]["flops"]
+        + result_dict["moe_metric"]["flops"],
+        "on_chip_mem_byte": result_dict["attention_metric"]["on_chip_mem_byte"]
+        + result_dict["moe_metric"]["on_chip_mem_byte"],
+        "off_chip_traffic_byte": result_dict["attention_metric"][
+            "off_chip_traffic_byte"
+        ]
+        + result_dict["moe_metric"]["off_chip_traffic_byte"],
+        "allocated_flops": result_dict["attention_metric"]["allocated_flops"]
+        + result_dict["moe_metric"]["allocated_flops"],
+    }
+
+    print(data_dict)
+
+    # Write single row
+    with open(
+        f'./end_to_end/static_{result_dict["model_name"]}_tile{tile_N}.csv',
+        "w",
+        newline="",
+    ) as csvfile:
+        writer = csv.DictWriter(csvfile, fieldnames=data_dict.keys())
+        writer.writeheader()
+        writer.writerow(data_dict)
+
+
+def test_static_qwen_tile8():
     """
     Test static models and return the result dictionary.
     """
@@ -792,10 +848,9 @@ def test_static_qwen():
     now = datetime.now(timezone.utc)
     print(f"Start static qwen: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
-    # result_dict = run_static_baseline(model_name="qwen", is_small=True)
-    # result_dict = run_static_baseline(model_name="mixtral", is_small=True)
-    result_dict = run_static_baseline(model_name="qwen", is_small=False)
-    # result_dict = run_static_baseline(model_name="mixtral", is_small=False)
+    tile_N = 8
+    # result_dict = run_static_baseline(model_name="qwen", tile_N=tile_N, is_small=True)
+    result_dict = run_static_baseline(model_name="qwen", tile_N=tile_N, is_small=False)
 
     add_sim_tracked(result_dict)
 
@@ -822,7 +877,57 @@ def test_static_qwen():
 
     # Write single row
     with open(
-        f'./end_to_end/static_{result_dict["model_name"]}.csv', "w", newline=""
+        f'./end_to_end/static_{result_dict["model_name"]}_tile{tile_N}.csv',
+        "w",
+        newline="",
+    ) as csvfile:
+        writer = csv.DictWriter(csvfile, fieldnames=data_dict.keys())
+        writer.writeheader()
+        writer.writerow(data_dict)
+
+
+def test_static_qwen_tile64():
+    """
+    Test static models and return the result dictionary.
+    """
+
+    now = datetime.now(timezone.utc)
+    print(f"Start static qwen: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+
+    tile_N = 64
+    # result_dict = run_static_baseline(model_name="qwen", tile_N=tile_N, is_small=True)
+    result_dict = run_static_baseline(model_name="qwen", tile_N=tile_N, is_small=False)
+
+    add_sim_tracked(result_dict)
+
+    print(result_dict)
+
+    data_dict = {
+        "model_name": result_dict["model_name"],
+        "batch": result_dict["batch"],
+        "stdev": result_dict["attention_spec"]["stdev"],
+        "start": result_dict["attention_spec"]["start"],
+        "end": result_dict["attention_spec"]["end"],
+        "cycles": result_dict["cycles"],
+        "flops": result_dict["attention_metric"]["flops"]
+        + result_dict["moe_metric"]["flops"],
+        "on_chip_mem_byte": result_dict["attention_metric"]["on_chip_mem_byte"]
+        + result_dict["moe_metric"]["on_chip_mem_byte"],
+        "off_chip_traffic_byte": result_dict["attention_metric"][
+            "off_chip_traffic_byte"
+        ]
+        + result_dict["moe_metric"]["off_chip_traffic_byte"],
+        "allocated_flops": result_dict["attention_metric"]["allocated_flops"]
+        + result_dict["moe_metric"]["allocated_flops"],
+    }
+
+    print(data_dict)
+
+    # Write single row
+    with open(
+        f'./end_to_end/static_{result_dict["model_name"]}_tile{tile_N}.csv',
+        "w",
+        newline="",
     ) as csvfile:
         writer = csv.DictWriter(csvfile, fieldnames=data_dict.keys())
         writer.writeheader()

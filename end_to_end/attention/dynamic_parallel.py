@@ -208,6 +208,8 @@ def build_dynamic_par(
     for stream, dyn_dim in zip(partition_query.stream_list, req_per_region):
         stream.shape = (dyn_dim,) + stream.shape[1:]
 
+    channel_dict[partition_query.instance_id] = 1
+
     # input stream shape:   [1, B, n_kv_head] (tile: [1, D])
     # control stream shape: [1, B] (dtype: multihot)
     # output stream shape:  [D0,n_kv_head], [D1,n_kv_head], ... [D_{par_factor-1},n_kv_head] (tile: [1,D])
@@ -223,6 +225,8 @@ def build_dynamic_par(
     for stream, dyn_dim in zip(partition_key.stream_list, req_per_region):
         stream.shape = (dyn_dim,) + stream.shape[1:]
 
+    channel_dict[partition_key.instance_id] = 1
+
     # input stream shape:   [1, B, n_kv_head] (tile: [1, D])
     # control stream shape: [1, B] (dtype: multihot)
     # output stream shape:  [D0,n_kv_head], [D1,n_kv_head], ... [D_{par_factor-1},n_kv_head] (tile: [1,D])
@@ -237,6 +241,8 @@ def build_dynamic_par(
     )
     for stream, dyn_dim in zip(partition_value.stream_list, req_per_region):
         stream.shape = (dyn_dim,) + stream.shape[1:]
+
+    channel_dict[partition_value.instance_id] = 1
 
     # input stream shape:   [1, B] (tile: [1,1])
     # control stream shape: [1, B] (dtype: multihot)
@@ -318,7 +324,7 @@ def build_dynamic_par(
             cache_row_offset_tiled=cache_row_offset_tiled,
             cache_write_back_fifo_depth=cache_write_back_fifo_depth,
             tile_N=tile_N,
-            par_dispatch=par_dispatch,
+            par_dispatch=par_dispatch,  # 1
             mock_bf16=mock_bf16,
             compute_bw=compute_bw,
             channel_dict=channel_dict,
