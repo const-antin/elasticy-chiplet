@@ -13,6 +13,7 @@ import DReg::*;
 import Stack::*;
 import Configs::*;
 import HandshakeTypes::*;
+import SchedulerToPreemptionTypes::*;
 
 typedef 16 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
 
@@ -26,13 +27,13 @@ module mkScheduler#(
     FIFOF#(GlobalPortID) unblock_token_in, // This comes from compute units that received unblock tokens
 
     Vector#(num_resources, Reg#(NodeState)) activity_in, // Is a compute unit active rn? If no, why not?
-    Vector#(num_resources, function ActionValue#(Bool) configure(config_type s)) allocate, // Methods to change allocation on the compute units
+    Vector#(num_resources, function ActionValue#(Bit#(NUM_PORTS)) configure(config_type s, Bit#(NUM_PORTS) blocked)) allocate, // Methods to change allocation on the compute units
     
-    FIFOF#(RequestChannel) request_from_ic, // Interconnect enqueues lookup requests here
+    FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic, // Interconnect enqueues lookup requests here
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) requests_to_preemption_table, // (X,Y of new node, address of instruction) for each port
 
     // Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
-    Vector#(NUM_PORTS, Reg#(Maybe#(GlobalPortID))) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
+    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
 
     Integer unit_base_offset, // Global unit index offset for this compute type
     Integer num_resource_types, // Global interconnect width
@@ -78,9 +79,10 @@ module mkScheduler#(
     RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)));
     RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFile(0, fromInteger(valueOf(num_slots)));
 
-    Stack#(num_slots, Tuple2#(GlobalPortID, Bool)) ready <- mkStack(valueOf(num_slots)); // Ready | Needs response on interconnect bus
+    // (node_to_schedule, needs_response_on_interconnect_bus, requestor_location_if_any)
+    Stack#(num_slots, Tuple3#(GlobalPortID, Bool, Maybe#(Location))) ready <- mkStack(valueOf(num_slots));
 
-    Reg#(Vector#(num_resources, Bool)) last_blocked <- mkReg(replicate(False));
+    Reg#(Vector#(num_resources, Bit#(NUM_PORTS))) last_blocked <- mkReg(replicate(0));
     Reg#(Vector#(num_resources, Maybe#(GlobalPortID))) presently_mapped <- mkReg(replicate(tagged Invalid));
 
     Vector#(num_resources, PulseWire) next_activity <- replicateM(mkPulseWire);
@@ -88,8 +90,30 @@ module mkScheduler#(
 
     Wire#(Maybe#(UInt#(TLog#(num_resources)))) w_new <- mkDWire(tagged Invalid);
 
-    function is_zero(x) = x == 0; 
-    function find_inactive(x) = findIndex(is_zero, activity);
+    function is_zero(x) = x == 0;
+    function find_inactive(x) = findIndex(is_zero, x);
+    
+    // If a requestor location is provided, avoid scheduling onto a resource at the same physical location.
+    function Maybe#(UInt#(TLog#(num_resources))) find_inactive_avoiding_location(
+        Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) act,
+        Maybe#(Location) avoid_m
+    );
+        if (!isValid(avoid_m)) begin
+            return find_inactive(act);
+        end else begin
+            let avoid = avoid_m.Valid;
+            Maybe#(UInt#(TLog#(num_resources))) res = tagged Invalid;
+            for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+                UInt#(TLog#(num_resources)) idx = fromInteger(i);
+                let coords = idToGlobalCoords(idx);
+                Bool same_loc = (coords.fst == avoid.x) && (coords.snd == avoid.y);
+                if (!isValid(res) &&& act[idx] == 0 &&& !same_loc) begin
+                    res = tagged Valid idx;
+                end
+            end
+            return res;
+        end
+    endfunction
     function Bool already_allocated(GlobalPortID id, Maybe#(GlobalPortID) mapped) = isValid(mapped) &&& mapped.Valid.sid == id.sid;
 
     rule display_activity if (started);
@@ -113,12 +137,18 @@ module mkScheduler#(
     endrule 
 
     // (* fire_when_enabled *)  // Commented out due to scheduling conflicts
-    rule schedule_it if (started &&& find_inactive(activity) matches tagged Valid .idx); 
+    rule schedule_it if (started &&&
+        find_inactive_avoiding_location(activity, tpl_3(ready.top)) matches tagged Valid .idx
+    );
         $display("chose %d as the inactive node in scheduler for compute type %s", idx, fshow(my_compute_type));
         $display("All nodes: ", fshow(activity));
 
-        let {next_node, needs_response} = ready.top; // Get next configuration to map
+        let entry = ready.top; // (next_node, needs_response, requestor_location_if_any)
+        let next_node = tpl_1(entry);
+        let needs_response = tpl_2(entry);
+        let requestor_loc_m = tpl_3(entry);
         $display("Allocating the new node %s", fshow(next_node));
+        $display("Requestor location constraint: %s", fshow(requestor_loc_m));
         let coords = idToGlobalCoords(idx);
 
         let allocated = findIndex(already_allocated(next_node), presently_mapped);
@@ -127,14 +157,18 @@ module mkScheduler#(
             // Mark the node as utilized by updating activity
             next_activity[v].send();
             $display("Node %d is already allocated", next_node);
-            $display("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase.")
+            $display("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase.");
 
             if (requests_to_preemption_table[next_node.pid].notFull) begin 
 
                 ready.pop;
                 $display("Enqueuing request for an already allocated node, as to issue the port response a second time");
                 
-                requests_to_preemption_table[next_node.pid].enq(tagged Tag_StartReading StartReading { request_id: next_node, x: coords.fst, y: coords.snd });
+                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+                    let node = next_node;
+                    node.pid = fromInteger(i);
+                    requests_to_preemption_table[i].enq(tagged Tag_StartReading StartReading { request_id: node, x: coords.fst, y: coords.snd });
+                end
             end else begin 
                 $display("I would like to enqueue a request for an already allocated node, but the request to preemption table FIFO is full");
             end 
@@ -145,7 +179,7 @@ module mkScheduler#(
             presently_mapped[idx] <= tagged Valid next_node;
             let next_config = configs.sub(truncate(next_node.sid.id));
             $display("Next config: %s", fshow(next_config));
-            let old_is_blocked <- allocate[idx](next_config);
+            let old_is_blocked <- allocate[idx](next_config, last_blocked[idx]);
             let reason = activity_in[idx];
 
             if (old_is_blocked != last_blocked[idx]) begin 
@@ -153,20 +187,27 @@ module mkScheduler#(
                 $display("Old is blocked: %d", old_is_blocked);
                 $display("Last blocked: %d", last_blocked[idx]);
             end 
+
+            let seen_as_blocked = old_is_blocked != 0 || pack(last_blocked[idx]) != 0; // TODO: Check which one is sufficient
+
             if (presently_mapped[idx] matches tagged Valid .g) begin 
                 let v = g.sid;
-                for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin 
-                    invalidate_target[i] <= tagged Valid RequestID { sid: g.sid, pid: fromInteger(i) };
+                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+                    invalidate_target[i].enq(GlobalPortID { sid: g.sid, pid: fromInteger(i) });
                 end
-                blocked.upd(truncate(v.id), old_is_blocked);
-                if (old_is_blocked) begin 
+                blocked.upd(truncate(v.id), seen_as_blocked);
+                if (seen_as_blocked) begin 
                     $display("Prior node %d is seen as blocked", v.id);
                 end else begin 
                     $display("Prior node %d is seen as idling", v.id);
                 end 
             end 
 
-            requests_to_preemption_table[next_node.pid].enq(tagged Tag_StartReading StartReading { request_id: next_node, x: coords.fst, y: coords.snd });
+            for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+                let node = next_node;
+                node.pid = fromInteger(i);
+                requests_to_preemption_table[i].enq(tagged Tag_StartReading StartReading { request_id: node, x: coords.fst, y: coords.snd });
+            end
             w_new <= tagged Valid idx;
         end else begin 
             $display("Request to preemption table is full");
@@ -183,7 +224,7 @@ module mkScheduler#(
         if (!marked_as_ready.sub(truncate(x.sid.id))) begin 
             $display("Node %d is marked as ready", x.sid.id);
             marked_as_ready.upd(truncate(x.sid.id), True);
-            ready.push(tuple2(x, False));
+            ready.push(tuple3(x, False, tagged Invalid));
         end else begin 
             $display("Node %d is already marked as ready", x.sid.id);
         end 
@@ -192,32 +233,35 @@ module mkScheduler#(
         $display("Node %d is now ready", x.sid.id);
     endrule 
 
-    rule has_request if (started &&& request_from_ic.notEmpty &&& request_from_ic.first matches tagged Tag_Request .rq &&& rq.sid.compute_type == my_compute_type);
+    rule has_request if (started &&& request_from_ic.notEmpty &&&
+        tpl_2(request_from_ic.first) matches tagged Tag_Request .rq &&&
+        rq.request_id.sid.compute_type == my_compute_type
+    );
         $display("There is a pending request for this scheduler: ", fshow(request_from_ic.first));
     endrule 
 
     function Bool is_for_me(RequestChannel rq);
-        Bool p;
+        Bool p = ?;
         case (rq) matches 
-            tagged Tag_Request .rq: p = rq.sid.compute_type == my_compute_type;
-            tagged Tag_Divider .rq: p = rq.sid.compute_type == my_compute_type;
+            tagged Tag_Request .rq: p = rq.request_id.sid.compute_type == my_compute_type;
+            tagged Tag_Cancel .rq: p = rq.request_id.sid.compute_type == my_compute_type;
             default: p = False;
         endcase 
         return p;
     endfunction 
 
     function GlobalPortID get_global_port_id(RequestChannel rq);
-        GlobalPortID p;
+        GlobalPortID p = ?;
         case (rq) matches 
-            tagged Tag_Request .rq: p = rq;
-            tagged Tag_Divider .rq: p = rq;
+            tagged Tag_Request .rq: p = rq.request_id;
+            tagged Tag_Cancel .rq: p = rq.request_id;
             default: p = ?;
         endcase 
         return p;
     endfunction 
 
     function SchedulerToPreemption get_scheduler_to_preemption(RequestChannel rq);
-        SchedulerToPreemption p;
+        SchedulerToPreemption p = ?;
         case (rq) matches 
             tagged Tag_Request .rq: p = tagged Tag_Request rq;
             tagged Tag_Cancel .rq: p = tagged Tag_Cancel rq;
@@ -231,9 +275,13 @@ module mkScheduler#(
      * It does NOT schedule the node yet.
     */
     (* descending_urgency = "handle_unblock, handle_request" *)
-    rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(request_from_ic.first));
+    rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
         $display("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type));
-        let id = get_global_port_id(request_from_ic.first);
+        let req_tup = request_from_ic.first;
+        let requestor_loc = tpl_1(req_tup);
+        let rq = tpl_2(req_tup);
+
+        let id = get_global_port_id(rq);
         let allocated = findIndex(already_allocated(id), presently_mapped);
         let is_ready = marked_as_ready.sub(truncate(id.sid.id));
 
@@ -244,7 +292,7 @@ module mkScheduler#(
             if (requests_to_preemption_table[id.pid].notFull) begin 
                 request_from_ic.deq;
                 let coords = idToGlobalCoords(v);
-                requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(request_from_ic.first));
+                requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(rq));
             end else begin 
                 $display("I would like to enqueue a request, but the request to preemption table FIFO is full");
             end 
@@ -253,8 +301,8 @@ module mkScheduler#(
             $display("We moved the node %s into ready because there is a request and its not blocked", fshow(id.sid.id));
             request_from_ic.deq;
             marked_as_ready.upd(truncate(id.sid.id), True);
-            ready.push(tuple2(id, True));
-            requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(request_from_ic.first));
+            ready.push(tuple3(id, True, tagged Valid requestor_loc));
+            requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(rq));
         end else begin 
             if (!ready.notFull) begin 
                 $display("We did not move the node %s into ready because there is no space", fshow(id.sid.id));
@@ -262,18 +310,18 @@ module mkScheduler#(
             end else begin
                 $display("Node is already in ready: %s", fshow(id.sid.id), fshow(is_ready));
                 request_from_ic.deq;
-                requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(request_from_ic.first));
+                requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(rq));
             end 
         end 
     endrule
 
     rule accept_active if (started);
         Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) new_activity = activity;
-        Vector#(num_resources, Bool) new_blocked = replicate(False);
+        Vector#(num_resources, Bit#(NUM_PORTS)) new_blocked = replicate(0);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(num_resources)); i = i + 1) begin 
             if (next_activity[i]) begin 
                 new_activity[i] = activity[i] << 1 | 1;
-            end else if (activity_in[i] == Active) begin 
+            end else if (activity_in[i] == tagged Tag_Active) begin 
                 // $display("Node %d is active", i);
                 new_activity[i] = activity[i] << 1 | 1;
             end else if (w_new matches tagged Valid .v &&& extend(v) == i) begin 
@@ -283,8 +331,8 @@ module mkScheduler#(
             else begin 
                 // $display("Node %d is inactive", i);
                 new_activity[i] = activity[i] << 1 | 0;
-                if (activity_in[i] == Blocked) begin 
-                    new_blocked[i] = True;
+                if (activity_in[i] matches tagged Tag_Blocked .blocked) begin 
+                    new_blocked[i] = blocked;
                 end 
             end
         end 
@@ -300,7 +348,7 @@ module mkScheduler#(
         blocked.upd(id, False);
         marked_as_ready.upd(id, is_ready);
         if (is_ready)
-            ready.push(tuple2(GlobalPortID {sid: getStreamID(cfg), pid: 0}, False));
+            ready.push(tuple3(GlobalPortID {sid: getStreamID(cfg), pid: 0}, False, tagged Invalid));
     endmethod
 
     method Action start();

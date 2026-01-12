@@ -31,7 +31,7 @@ interface PublicOutputHandshake;
 endinterface 
 
 interface ReconfigurableMETA_CHAIN_3;
-    method ActionValue#(Bool) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config new_config);
+    method ActionValue#(Bit#(NUM_PORTS)) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config new_config, Bit#(NUM_PORTS) blocked);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     method NodeState get_activity();
@@ -80,8 +80,8 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     Reg#(Bool) configured <- mkReg(False);
 
     /****** Activity State ******/
-    Reg#(NodeState) activity <- mkReg(Idle);
-    Wire#(Bool) blocked_wire <- mkDWire(False);
+    Reg#(NodeState) activity <- mkReg(tagged Tag_Idle);
+    Wire#(Bit#(NUM_PORTS)) blocked_wire <- mkDWire(0);
 
     /****** Internal Units ******/
     // Stages (always instantiated)
@@ -89,11 +89,12 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
 
-    function isFull(OutputUnit_IFC c) = c.blocked();
+    function isActive(OutputUnit_IFC c) = c.active();
+    PulseWire dequeueing_any <- mkPulseWireOR;
+    let active = mu1.active || mu2.active || mu3.active || dequeueing_any;
 
-    let active = mu1.active || mu2.active || mu3.active;
-    Vector#(NUM_PORTS, Bool) full_units = map(isFull, output_units);
-    Bool blocked = pack(full_units) > 0;
+    function isFull(OutputUnit_IFC c) = c.blocked();
+    Bit#(NUM_PORTS) blocked_units = pack(map(isFull, output_units));
     
     /****** Unblock Token Output Management ******/
     // If an unblock token from a prior node arrives, enqueue it so the scheduler knows to unblock this node.
@@ -110,12 +111,12 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     /****** Activity State Management ******/
     (* no_implicit_conditions *)
     rule get_blocked;
-        blocked_wire <= blocked;
+        blocked_wire <= blocked_units;
     endrule     
 
     (* no_implicit_conditions *)
     rule set_activity;
-        let r = blocked_wire ? Blocked : active ? Active : Idle;
+        NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
         $display("Setting activity to ", fshow(r));
         activity <= r;
     endrule 
@@ -257,8 +258,10 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     // Drop messages once the output unit has acknowledged them (its recv.accept
     // goes high in the same cycle that send.ack is called downstream).
     rule accept_deq;
+        Bool dequeued_any = False;
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (output_units[i].recv.accept()) begin
+                dequeued_any = True;
                 if (i == 0 && isValid(pending_config_msg)) begin
                     pending_config_msg <= tagged Invalid;
                 end else begin
@@ -271,13 +274,16 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
                 end
             end
         end
+        if (dequeued_any) begin
+            dequeueing_any.send();
+        end
     endrule
 
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
         mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
 
-    method ActionValue#(Bool) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config incoming_config) if (!isValid(pending_config_msg));
+    method ActionValue#(Bit#(NUM_PORTS)) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config incoming_config, Bit#(NUM_PORTS) blocked) if (!isValid(pending_config_msg) &&& !isValid(upcoming_configuration));
         // $display("Reconfiguring META_CHAIN_3 to ", fshow(incoming_config));
         // $display("Reconfiguring META_CHAIN_3 to ", fshow(incoming_config));
         targets <= incoming_config.targets;
@@ -296,7 +302,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
 
         Vector#(NUM_PORTS, Bool) blocked_units = replicate(False);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            let not_blocked <- output_units[i].reconfigure(new_id.sid, incoming_config.targets[i]);
+            let not_blocked <- output_units[i].reconfigure(new_id.sid, incoming_config.targets[i], blocked[i]);
             blocked_units[i] = !not_blocked;
             output_handshakes[i].reconfigure(incoming_config.targets[i]);
         end
@@ -307,7 +313,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
 
         reconfiguring.send();
         configured <= False;
-        return pack(blocked_units) > 0;
+        return pack(blocked_units);
     endmethod 
 
     interface recvs = map(get_recv, frominterconnect_fifof);

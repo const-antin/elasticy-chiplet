@@ -13,6 +13,7 @@ import CommitIfc::*;
 import InterconnectTypes::*;
 import Connectable::*;
 import SchedulerToPreemptionTypes::*;
+import HandshakeTypes::*;
 
 `define DEBUG_PREEMPTION_TABLE 1
 
@@ -113,7 +114,7 @@ module mkPreemptionTable#(
         end
     endrule
 
-    rule handle_input if (initialized); 
+    rule handle_input if (initialized &&& cc % 3 == 0); 
         let in = into_preempt_recv.fifof.first();
         let loc = idToStorageLocation(in.id);
 
@@ -140,7 +141,7 @@ module mkPreemptionTable#(
                             $display("[CC: %d] PreemptionTable: Port %0d: Got divider, enqueued Stop_Read, going to storing state", cc, loc);
                     end 
                 end 
-                tagged Tag_Request: begin 
+                tagged Tag_Request .rq: begin 
                     $display("FATAL: Preemption Table got Tag_Request on its main bus. This should not happen.");
                     if (states[loc] == Draining) begin 
                         storage.enq(loc, tagged Tag_ChannelMessage in);
@@ -156,7 +157,7 @@ module mkPreemptionTable#(
                         $fatal(-1);
                     end 
                 end
-                tagged Tag_Cancel: begin 
+                tagged Tag_Cancel .rq: begin 
                     $display("FATAL: Preemption Table got Tag_Cancel on its main bus. This should not happen.");
                     if (states[loc] == Draining) begin 
                         storage.enq(loc, tagged Tag_ChannelMessage in);
@@ -202,7 +203,7 @@ module mkPreemptionTable#(
 
     // (* preempts = "handle_input, handle_request" *)
     // (* preempts = "handle_request, (handle_input, handle_output)" *)
-    rule handle_request if (initialized); 
+    rule handle_request if (initialized &&& cc % 3 == 1); 
         let req = preempt_request_recv.fifof.first();
         let storage_loc = idToStorageLocation(get_scheduler_to_preemption_global_port_id(req));
         let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
@@ -220,20 +221,21 @@ module mkPreemptionTable#(
         end else if (req matches tagged Tag_Request .rq &&& states[storage_loc] == Draining) begin
             preempt_request_recv.fifof.deq();
             storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
-                body: tagged Tag_Request,
-                id: rq,
+                body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
+                id: rq.request_id,
                 ctr: 0
             });
         end else if (req matches tagged Tag_Cancel .rq &&& states[storage_loc] == Draining) begin
             preempt_request_recv.fifof.deq();
             storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
-                body: tagged Tag_Cancel,
-                id: rq,
+                body: tagged Tag_Cancel ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
+                id: rq.request_id,
                 ctr: 0
             });
         end else begin 
             if (`DEBUG_PREEMPTION_TABLE != 0)
                 $display("[CC: %d] PreemptionTable: Port %0d: Request received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", cc, active_read_loc, fshow(active_read[1][active_read_loc]));
+                $display("[CC: %d] Request is: ", cc, fshow(req));
         end 
 
         // TODO: 1. The divider should not come from here anymore. It should come from the NewHandshake module.
@@ -263,7 +265,7 @@ module mkPreemptionTable#(
     endfunction
 
     (* preempts = "handle_output, handle_request" *)
-    rule handle_output if (initialized &&& findIndex(find_output_candidate, active_read[0]) matches tagged Valid .i);
+    rule handle_output if (initialized &&& cc % 3 == 2 &&& findIndex(find_output_candidate, active_read[0]) matches tagged Valid .i);
         if (`DEBUG_PREEMPTION_TABLE != 0) begin
             $display("[CC: %d] PreemptionTable: Port %0d: Sending output", cc, i);
             let dbg_loc = idToStorageLocation(tpl_3(active_read[0][i].Valid));
@@ -596,11 +598,11 @@ module mkPreemptionTableMultipleReadsTest(Empty);
             // A Tag_Request on the network side should be forwardable while Draining.
             // IMPORTANT: `from_preempt_recv.fifof.first()` is blocking, so we must `await(notEmpty)` first.
             $display("=== Test 3: Inject Tag_Request for IO id 0 -> should be forwarded ===");
-            into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Request, id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}, ctr: 1});
+            into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Request ChannelMessageRequestType {location: Location {x: 0, y: 1}, ctr: 0}, id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}, ctr: 1});
             action
                 let response = from_preempt_recv.fifof.first();
                 $display("Got response: ", fshow(response));
-                if (response.data.body matches tagged Tag_Request) begin
+                if (response.data.body matches tagged Tag_Request .rq &&& rq.location == Location {x: 0, y: 1} &&& rq.ctr == 0) begin
                     $display("Test 3 PASSED: Got Tag_Request");
                 end else begin
                     $display("Test 3 FAILED: Expected Tag_Request but got: ", fshow(response.data.body));
@@ -660,7 +662,7 @@ module mkPreemptionTableMultipleReadsTest(Empty);
 
             $display("=== Test 6: Inject Tag_Request for IO id 0 -> should be forwarded ===");
             into_preempt_send.fifof.enq(ChannelMessage {
-                body: tagged Tag_Request, 
+                body: tagged Tag_Request ChannelMessageRequestType {location: Location {x: 0, y: 1}, ctr: 0}, 
                 id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, 
                 pid: 0}, 
                 ctr: 4
@@ -669,7 +671,7 @@ module mkPreemptionTableMultipleReadsTest(Empty);
             action
                 let response = from_preempt_recv.fifof.first();
                 $display("Got response: ", fshow(response));
-                if (response.data.body matches tagged Tag_Request) begin
+                if (response.data.body matches tagged Tag_Request .rq &&& rq.location == Location {x: 0, y: 1} &&& rq.ctr == 0) begin
                     $display("Test 5 step 3 PASSED: Got Tag_Request");
                 end else begin
                     $display("Test 5 step 3 FAILED: Expected Tag_Request but got: ", fshow(response.data.body));

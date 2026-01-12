@@ -55,18 +55,18 @@ module mkInputHandshake#(
         return result;
     endfunction
 
-    rule handle_request if (input_data.notEmpty &&& !reconfigure_pulse &&& output_data.notFull &&& pause_requested matches tagged Invalid);
+    rule handle_request if (input_data.notEmpty &&& !reconfigure_pulse &&& pause_requested matches tagged Invalid);
         let data = input_data.first;
         $display("Handling data: ", fshow(data));
         case (data.body) matches
-            tagged Tag_Request: begin
+            tagged Tag_Request .rq: begin
                 if (state == Paused) begin
-                    $display("Got request for %d, moving from Paused to Active", data.id);
-                    response_fifo.enq(tagged Tag_Response Response {request_id: data.id, location: location});
+                    $display("Got request, moving from Paused to Active. Request details: %s", fshow(rq));
+                    response_fifo.enq(tagged Tag_Response Response {request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr}, location: location});
                     state <= Active;
                     input_data.deq();
                 end else begin
-                    $display("Got request for %d but state is ", data.id, fshow(state));
+                    $display("Got request for %d but state is ", fshow(rq), fshow(state));
                     $display("This might be because this group was reconfigured very quickly and might not be a problem");
                     $display("But for now, we'll terminate the program");
                     $fatal(-1);
@@ -87,25 +87,33 @@ module mkInputHandshake#(
                 input_data.deq();
                 unblock_token_queue.enq(unb);
             end
-            tagged Tag_Cancel: begin
+            tagged Tag_Cancel .canc: begin
                 if (state == Active) begin
                     state <= Paused;
                     input_data.deq();
                 end else if (state == Preempting) begin
-                    input_data.deq();
-                    state <= Resuming;
-                    output_data.enq(ChannelMessage { body: tagged Tag_Divider, id: data.id, ctr: 0 });
-                    current_config <= next_config;
-                    next_config <= tagged Invalid;
-                end else begin 
+                    if (output_data.notFull) begin 
+                        input_data.deq();
+                        state <= Resuming;
+                        output_data.enq(ChannelMessage { body: tagged Tag_Divider, id: data.id, ctr: 0 });
+                        current_config <= next_config;
+                        next_config <= tagged Invalid;
+                    end else begin 
+                        $display("Cannot move from preempting to resuming, output data is full right now.");
+                    end 
+                end else begin
                     $display("Got cancel for %d but state is not active or preempting", fshow(state));
                     $fatal(-1);
                 end 
             end 
             default: begin
                 if (state == Active || state == Preempting || state == Resuming) begin // TODO: I think we can even allow tag_data during resuming, but it should not be a problem.
-                    output_data.enq(data);
-                    input_data.deq();
+                    if (output_data.notFull) begin
+                        output_data.enq(data);
+                        input_data.deq();
+                    end else begin 
+                        $display("Cannot pass data, output data is full right now.");
+                    end 
                 end else begin
                     $display("Got data but state is ", fshow(state));
                     $fatal(-1);

@@ -7,6 +7,11 @@ import GetPut::*;
 import StmtFSM::*;
 import InterconnectTypes::*;
 import Types::*;
+import CommitIfc::*;
+import Parameters::*;
+
+/* Important: The Position (0, 0) in the interconnect has a special treatment and is currently excluded from the credit system. */
+/* This is because the preemption unit at the top left corner sends to MULTIPLE targets, and never sends more data than can be buffered within the target (at least when not accounting for divider/request/response messages). */
 
 interface Router#(type data_t);
     method ActionValue#(Flit#(data_t)) into_top();
@@ -148,7 +153,7 @@ endmodule
 interface InputUnitIfc;
     method ActionValue#(DataFlit) get_next();
     method Action put_credit(CreditFlit credit);
-    interface Put#(DataWithTarget) put;
+    interface RecvCommit#(DataWithTarget) recv;
 endinterface
 
 module mkInputUnit#(
@@ -157,28 +162,50 @@ module mkInputUnit#(
     Bit#(4) port_id
 ) (InputUnitIfc);
 
-    FIFOF#(DataWithTarget) data_in <- mkFIFOF;
+    Wire#(DataWithTarget) data_attached <- mkWire;
+    PulseWire accepted <- mkPulseWire;
+    FIFOF#(DataWithTarget) data_in <- mkPipelineFIFOF;
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
 
-    rule cannot_enqueue if (credit_reg[1] == 0);
+    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || (data_attached.x == 0 && data_attached.y == 0));
+        $display("CU -> Interconnect [Port %d]: Flit: ", port_id, fshow(data_attached));
+        $display("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1] - 1);
+
+        if ((x != 0 || y != 0) &&& (data_attached.x != 0 || data_attached.y != 0)) begin // Only consume credit if we're not (0,0) and if it's not to (0,0)
+            $display("Consuming credit");
+            credit_reg[1] <= credit_reg[1] - 1;
+        end
+        data_in.enq(data_attached);
+        accepted.send();
+    endrule
+
+    rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0));
         $display("Input unit at (%d, %d, %d) cannot enqueue", fromInteger(x), fromInteger(y), port_id);
     endrule
 
-    method ActionValue#(DataFlit) get_next() if (credit_reg[1] > 0);
-        credit_reg[1] <= credit_reg[1] - 1;
+    method ActionValue#(DataFlit) get_next();        
         data_in.deq;
-        $display("CU -> Interconnect [Port %d]: Flit: ", port_id, fshow(data_in.first));
-        $display("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1] - 1);
         return DataFlit { data: data_in.first.data, src_x: fromInteger(x), src_y: fromInteger(y), x: data_in.first.x, y: data_in.first.y };
     endmethod
 
     method Action put_credit(CreditFlit credit);
-        credit_reg[0] <= credit_reg[0] + 1;
+        if ((x != 0 || y != 0) &&& (credit.src_x != 0 || credit.src_y != 0)) begin // Only consume credit if we're not (0,0) or it's not from (0,0)
+            credit_reg[0] <= credit_reg[0] + 1;
+        end
         $display("Input unit at (%d, %d, %d) received credit", fromInteger(x), fromInteger(y), port_id);
         $display("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[0] + 1);
     endmethod
 
-    interface Put put = toPut(data_in);
+    interface RecvCommit recv; 
+        method Action datain(DataWithTarget data);
+            $display("Attached data to input unit at (%d, %d, %d): ", fromInteger(x), fromInteger(y), port_id, fshow(data));
+            data_attached <= data;
+        endmethod 
+
+        method Bool accept();
+            return accepted;
+        endmethod 
+    endinterface 
 endmodule
 
 
@@ -190,8 +217,7 @@ endinterface
 
 module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id) (OutputUnitIfc);
     FIFOF#(CreditFlit) credit_fifo <- mkPipelineFIFOF;
-    Reg#(UInt#(64)) counter <- mkReg(0);
-    FIFOF#(DataFlit) data_out <- mkSizedBypassFIFOF(num_credits);
+    FIFOF#(DataFlit) data_out <- mkSizedBypassFIFOF(num_credits+5); // TODO: Ugly hack that should solve backpressure problem for now
 
     interface FIFOF put; 
         method Action enq(DataFlit data);
@@ -253,7 +279,7 @@ module mkCreditRouter#(UInt#(32) x, UInt#(32) y) (
 endmodule
 
 interface InterconnectIfc#(numeric type width, numeric type height);
-    interface Vector#(height, Vector#(width, Put#(DataWithTarget))) put;
+    interface Vector#(height, Vector#(width, RecvCommit#(DataWithTarget))) recv;
     interface Vector#(height, Vector#(width, Get#(ChannelMessage))) get;
 endinterface
 
@@ -305,10 +331,10 @@ module mkInterconnect#(
         end
     end
 
-    function Put#(DataWithTarget) do_put(InputUnitIfc x) = x.put;
+    function RecvCommit#(DataWithTarget) do_recv(InputUnitIfc x) = x.recv;
     function Get#(ChannelMessage) do_get(OutputUnitIfc x) = x.get;
 
-    interface put = map(map(do_put), input_units);
+    interface recv = map(map(do_recv), input_units);
     interface get = map(map(do_get), output_units);
 
 endmodule
@@ -317,7 +343,10 @@ module mkTestbench(Empty);
     InterconnectIfc#(3, 3) interconnect <- mkInterconnect(2, 0);
 
     let fsm <- mkAutoFSM(seq
-        interconnect.put[0][0].put(DataWithTarget { data: unpack(0), x: 1, y: 1 });    
+        interconnect.recv[0][0].datain(DataWithTarget { data: unpack(0), x: 1, y: 1 });
+        interconnect.recv[0][0].datain(DataWithTarget { data: unpack(0), x: 1, y: 1 });    
+        interconnect.recv[0][0].datain(DataWithTarget { data: unpack(0), x: 1, y: 1 });    
+        interconnect.recv[0][0].datain(DataWithTarget { data: unpack(0), x: 1, y: 1 });    
         action 
             let x <- interconnect.get[1][1].get();
         endaction 

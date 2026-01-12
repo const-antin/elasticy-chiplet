@@ -25,8 +25,8 @@ endinterface
 
 typedef union tagged {
     void Idle;
-    void WaitingForResponse;
-    Location Configured;
+    RequestCtrType WaitingForResponse;
+    Tuple2#(RequestCtrType, Location) Configured;
 } OutputUnitState deriving (Bits, Eq, FShow);
 
 (* synthesize *)
@@ -41,6 +41,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     FIFOF#(ResponseChannel) response_fifo <- mkBypassFIFOF;
     FIFOF#(RequestChannel) request_to_scheduler <- mkBypassFIFOF;
 
+    Reg#(UInt#(8)) request_ctr <- mkReg(0);
+
     Reg#(OutputUnitState) state[2] <- mkCReg(2, Idle);
     Reg#(Maybe#(GlobalPortID)) current_config <- mkReg(tagged Invalid);
 
@@ -53,7 +55,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     rule forward_output if (!reconfigure_pulse);
         if (pending_reconfigure[0] matches tagged Valid {.cfg, .target}) begin
             may_deq_from_reconfigure.send();
-            let new_output_wire = tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Cancel, id: cfg, ctr: 0 }, x: target.x, y: target.y };
+            let new_output_wire = tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Cancel ChannelMessageRequestType {location: target, ctr: request_ctr - 1}, id: cfg}, x: target.x, y: target.y };
             output_wire <= new_output_wire;
             $display("Attached from pending reconfigure: ", fshow(new_output_wire));
         end else if (input_wire matches tagged Valid .in &&& tpl_2(in)) begin
@@ -63,21 +65,28 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         end else begin
             case (state[0]) matches
                 tagged Idle: begin
+                    if (response_fifo.notEmpty &&&
+                        response_fifo.first matches tagged Tag_Invalidate .invalidate) begin
+                        $display("Dropping a response for invalidate since we are idle");
+                        deq_from_response_fifo.send();
+                    end
                     if (input_wire matches tagged Valid .in) begin
-                        state[0] <= WaitingForResponse;
+                        state[0] <= tagged WaitingForResponse request_ctr;
                         $display("Output State transition: Idle -> WaitingForResponse");
                         current_config <= tagged Valid tpl_1(in).id;
-                        request_to_scheduler.enq(tagged Tag_Request tpl_1(in).id);
+                        request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: tpl_1(in).id, location: location, ctr: request_ctr });
+                        request_ctr <= request_ctr + 1;
                         $display("Enqueued request for target %d", tpl_1(in).id);
                         $display("New state is WaitingForResponse");
                     end
                 end
-                tagged WaitingForResponse: begin
+                tagged WaitingForResponse .ctr: begin
                     if (response_fifo.notEmpty &&&
                         response_fifo.first matches tagged Tag_Response .resp &&&
-                        resp.request_id == current_config.Valid) begin
-                        $display("Processing response for request %d to location %d", resp.request_id, resp.location);
-                        state[0] <= tagged Configured resp.location;
+                        resp.request.request_id == current_config.Valid &&&
+                        resp.request.ctr == ctr) begin
+                        $display("Processing response for request %d to location %d", resp.request.request_id, resp.request.location);
+                        state[0] <= tagged Configured tuple2(ctr, resp.location);
                         $display("Output State transition: WaitingForResponse -> Configured");
                         if (input_wire matches tagged Valid .in) begin
                             output_wire <= tagged Valid DataWithPTarget { data: tpl_1(in), x: resp.location.x, y: resp.location.y };
@@ -89,16 +98,18 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                         invalidate == current_config.Valid) begin
                         state[0] <= Idle;
                         deq_from_response_fifo.send();
+                        request_to_scheduler.enq(tagged Tag_Cancel RequestType {request_id: current_config.Valid, location: location, ctr: ctr});
+                        $display("Request was invalidated before connection was established. Trying again.");
                         $display("Output State transition: WaitingForResponse -> Idle");
                     end
                 end
-                tagged Configured .location: begin
+                tagged Configured {.ctr, .location}: begin
                     if (response_fifo.notEmpty &&&
                         response_fifo.first matches tagged Tag_Invalidate .invalidate &&&
                         current_config matches tagged Valid .cfg &&&
-                        invalidate == cfg) begin
-                        output_wire <= tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Cancel, id: current_config.Valid, ctr: 0 }, x: location.x, y: location.y };
-                        $display("Setting output wire to Cancel for target %d", current_config.Valid);
+                        invalidate == cfg &&& ctr == request_ctr) begin
+                        output_wire <= tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Cancel ChannelMessageRequestType {location: location, ctr: ctr}, id: current_config.Valid}, x: location.x, y: location.y };
+                        $display("Received invalidate, setting output wire to Cancel for target", fshow(current_config.Valid));
                         // TODO: If the output is blocked here, we cannot enqueue the Divider. This might be a problem!
                         may_deq_from_response_fifo.send();
 
@@ -109,7 +120,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                 end
             endcase
             if (response_fifo.notEmpty) begin
-                if (response_fifo.first matches tagged Tag_Response .resp &&& resp.request_id == current_config.Valid) begin
+                if (response_fifo.first matches tagged Tag_Response .resp &&& resp.request.request_id == current_config.Valid &&& resp.request.ctr == request_ctr) begin
                     end else if (response_fifo.first matches tagged Tag_Invalidate .invalidate &&& current_config matches tagged Valid .cfg &&& invalidate == cfg) begin end else
                     begin
                         $display("Element in response FIFO that is not for this unit. This should not happen. The element is: ", fshow(response_fifo.first));
@@ -124,6 +135,11 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         response_fifo.deq();
     endrule
 
+    rule display_response_fifo_first;
+        $display("First element in response FIFO: ", fshow(response_fifo.first));
+        $display("Current config: ", fshow(current_config));
+    endrule 
+
     method Action reconfigure(Maybe#(GlobalPortID) new_id);
         // Send a request to close the output connection if it had been
         // requested to be opened before.
@@ -131,17 +147,17 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         $display("State transition: ", fshow(state[0]), " -> Idle");
         state[0] <= Idle;
         case (state[0]) matches
-            tagged WaitingForResponse: begin
-                request_to_scheduler.enq(tagged Tag_Cancel current_config.Valid);
+            tagged WaitingForResponse .ctr: begin
+                request_to_scheduler.enq(tagged Tag_Cancel RequestType {request_id: current_config.Valid, location: location, ctr: ctr});
             end
-            tagged Configured .location: begin
+            tagged Configured {.ctr, .location}: begin
                 pending_reconfigure[0] <= tagged Valid tuple2(current_config.Valid, location);
             end
         endcase
     endmethod
 
     method Action put_response(ResponseChannel response);
-        if (response matches tagged Tag_Response .resp &&& current_config matches tagged Valid .cfg &&& resp.request_id == cfg) begin
+        if (state[0] matches tagged WaitingForResponse .ctr &&& response matches tagged Tag_Response .resp &&& current_config matches tagged Valid .cfg &&& resp.request.request_id == cfg &&& resp.request.ctr == ctr) begin
             response_fifo.enq(response);
         end else if (response matches tagged Tag_Invalidate .invalidate &&& current_config matches tagged Valid .cfg &&& invalidate == cfg) begin
             response_fifo.enq(response);

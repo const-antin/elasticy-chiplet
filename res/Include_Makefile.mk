@@ -84,7 +84,10 @@ BSC_VERILOG_FLAGS = -aggressive-conditions -no-warn-action-shadowing \
 	-show-range-conflict -steps-max-intervals 100000000000 +RTS -K3G -RTS
 
 # BSC_PATHS = -p src:src/SCU/Groups:src/SCU/elements:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
-BSC_PATHS = -p $(shell find src -type d | tr '\n' ':')$(RESOURCES_DIR):+
+#
+# NOTE: some tests keep helper packages under `test/` (e.g. `MultipleMetaNodes_Imports.bsv`),
+# so include `test/` in the package search path as well.
+BSC_PATHS = -p $(shell find src -type d | tr '\n' ':')test:$(RESOURCES_DIR):+
 V_SIM ?= verilator
 
 # ================================================================

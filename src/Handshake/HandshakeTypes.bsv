@@ -1,25 +1,27 @@
 import FShow::*;
 import Routing::*;
-import InterconnectTypes::*;
 import Parameters::*;
 import Types::*;
+import InterconnectTypes::*;
 
 // Types for the Address Request Channel
 typedef GlobalPortID RequestID;
 
 // Types for the Address Response Channel
-typedef struct {
-    XLoc x;
-    YLoc y;
-} Location deriving (Bits, Eq, FShow);
+typedef UInt#(8) RequestCtrType;
+typedef struct { 
+    RequestID request_id;
+    Location location;
+    RequestCtrType ctr;
+} RequestType deriving (Bits, Eq, FShow);
 
 typedef union tagged {
-    RequestID Tag_Request;      // Request the location of the target.
-    RequestID Tag_Cancel;       // Cancel the connection.
+    RequestType Tag_Request;      // Request the location of the target.
+    RequestType Tag_Cancel;       // Cancel the connection.
 } RequestChannel deriving (Bits, Eq, FShow);
 
 typedef struct {
-    GlobalPortID request_id;      // ID of the request that is being responded to.
+    RequestType request;      // ID of the request that is being responded to.
     Location location;            // Physcial location of the data that is being responded to.
 } Response deriving (Bits, Eq, FShow);
 

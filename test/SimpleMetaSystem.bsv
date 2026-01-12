@@ -21,9 +21,10 @@ import Parameters::*;
 import CommitToFIFO::*;
 import HandshakeTypes::*;
 import HandshakeOutput::*;
+import SchedulerToPreemptionTypes::*;
 
 typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= MAX_STREAM_IDS_PER_TYPE)
-typedef 15 NUM_DEPTH;
+typedef 30 NUM_DEPTH;
 typedef 3 NUM_RESOURCES;  // 3 Meta units
 typedef 80 NUM_INSTRUCTIONS;  // Number of instructions that can be stored
 typedef 20 MAX_STREAM_IDS_PER_TYPE;  // Maximum stream IDs per compute type
@@ -133,22 +134,22 @@ module mkSimpleMetaSystemTest (Empty);
     Vector#(3, Reg#(NodeState)) activity_meta <- replicateM(mkConfigRegU);
     
     // Request FIFOs for meta units - per unit per port
-    Vector#(TMul#(3, NUM_PORTS), FIFOF#(RequestChannel)) request_meta <- replicateM(mkPipelineFIFOF());
+    Vector#(TMul#(3, NUM_PORTS), FIFOF#(Tuple2#(Location, RequestChannel))) request_meta <- replicateM(mkPipelineFIFOF());
     
     // FIFONto1 arbiter for meta units
-    FIFONto1_IFC#(TMul#(3, NUM_PORTS), RequestChannel) request_meta_n <- mkFIFONto1;
+    FIFONto1_IFC#(TMul#(3, NUM_PORTS), Tuple2#(Location, RequestChannel)) request_meta_n <- mkFIFONto1;
 
     for (Integer i = 0; i < 3 * fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
         mkConnection(request_meta[i], request_meta_n.inputs[i]);
     end
 
     // Combined request to preemption table
-    Vector#(NUM_PORTS, FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID))) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
     
     Reg#(Maybe#(GlobalPortID)) request_broadcast_to_nodes <- mkReg(tagged Invalid);
     
     Vector#(NUM_PORTS, FIFOF#(ResponseChannel)) lookup_response <- replicateM(mkBypassFIFOF());
-    Vector#(NUM_PORTS, Reg#(Maybe#(RequestID))) invalidate_target <- replicateM(mkDReg(tagged Invalid));
+    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) invalidate_target <- replicateM(mkPipelineFIFOF());
 
     // Helper function to get reconfigure_me for meta units
     function get_reconfigure_meta(ReconfigurableMETA_CHAIN_3 x);
@@ -184,7 +185,7 @@ module mkSimpleMetaSystemTest (Empty);
             YLoc y = getY_Meta(i);
             
             // Connect sends
-            mkConnection(meta_units[i].sends[j], interconnect[j].put[y][x]);
+            mkConnection(meta_units[i].sends[j], interconnect[j].recv[y][x]);
             
             // Connect receives
             mkConnection(interconnect[j].get[y][x], meta_units[i].recvs[j]);
@@ -193,9 +194,9 @@ module mkSimpleMetaSystemTest (Empty);
 
     // Preemption Table connects to Interconnect at (0, 0) - all NUM_PORTS
     for (Integer i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-        mkConnection(preemption_table.from_preempt[i], interconnect[i].put[0][0]);
+        mkConnection(preemption_table.from_preempt[i], interconnect[i].recv[0][0]);
         mkConnection(interconnect[i].get[0][0], preemption_table.into_preempt[i]);
-        mkConnection(preemption_table.preempt_request[i], request_to_preemption_table_ports[i]);
+        mkConnection(preemption_table.preempt_request[i], requests_to_preemption_table[i]);
     end
 
     // Connect unblock_token_out from each meta unit to unblock_tokens FIFOs
@@ -205,15 +206,6 @@ module mkSimpleMetaSystemTest (Empty);
             mkConnection(meta_units[i].unblock_token_out[j], toPut(unblock_tokens[i * fromInteger(valueOf(NUM_PORTS)) + j]));
         end
     end
-
-    // Fanout request_to_preemption_table to all ports
-    rule request_to_preemption_table_fanout;
-        let request = request_to_preemption_table.first();
-        request_to_preemption_table.deq();
-        for (Integer i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            request_to_preemption_table_ports[i].enq(request);
-        end
-    endrule
 
     InstructionDecoder#(AnyGroupConfig, NUM_INSTRUCTIONS) i_reader <- mkInstructionDecoder_AnyGroupConfig_NUM_INSTRUCTIONS;
 
@@ -241,7 +233,11 @@ module mkSimpleMetaSystemTest (Empty);
             for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
                 if (meta_units[i].public_output_handshakes[j].has_next_request_to_scheduler()) begin 
                     let x <- meta_units[i].public_output_handshakes[j].get_next_request_to_scheduler();
-                    request_meta[i * fromInteger(valueOf(NUM_PORTS)) + j].enq(x);
+                    // Attach the physical location of the *requestor* (this meta unit).
+                    request_meta[i * fromInteger(valueOf(NUM_PORTS)) + j].enq(tuple2(
+                        Location { x: getX_Meta(i), y: getY_Meta(i) },
+                        x
+                    ));
                 end 
             end
         end
@@ -249,35 +245,37 @@ module mkSimpleMetaSystemTest (Empty);
 
     /////////// LOOKUP RESPONSE RULES ///////////
     // Get lookup response from meta units and enqueue it in the lookup response FIFOs
-    rule pass_lookup_response_meta;
+    
         for (Integer i = 0; i < 3; i = i + 1) begin 
             for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-                if (meta_units[i].get_port_responses[j].has_port_response()) begin 
+                rule pass_lookup_response_meta;
                     let configuration <- meta_units[i].get_port_responses[j].get_port_response();
                     lookup_response[j].enq(configuration);
-                end
+                endrule 
             end
         end
-    endrule 
 
     // Pass lookup response to meta units
-    for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
-        rule pass_lookup_response_to_meta_units if (lookup_response[j].notEmpty);
+    rule put_addr_response_channel;
+        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
             Maybe#(ResponseChannel) response = tagged Invalid;
 
-            if (invalidate_target[j] matches tagged Valid .target) begin 
-                response = tagged Valid tagged Tag_Invalidate target;
+            if (invalidate_target[j].notEmpty) begin 
+                response = tagged Valid tagged Tag_Invalidate invalidate_target[j].first;
+                $display("Passing invalidate target: ", fshow(invalidate_target[j].first));
+                invalidate_target[j].deq;
             end else if (lookup_response[j].notEmpty) begin 
                 response = tagged Valid lookup_response[j].first;
+                $display("Passing lookup response: ", fshow(lookup_response[j].first));
                 lookup_response[j].deq;
             end 
             if (response matches tagged Valid .r) begin 
-                for (Integer i = 0; i < 3; i = i + 1) begin 
+                for (Integer i = 0; i < 3; i = i + 1) begin     
                     meta_units[i].public_output_handshakes[j].put_response(r);
-                end
-            end 
-        endrule 
-    end
+                end 
+            end
+        end
+    endrule 
 
     /////////// ACTIVITY UPDATE RULES ///////////
     // Activity update rules
@@ -286,6 +284,10 @@ module mkSimpleMetaSystemTest (Empty);
         for (Integer i = 0; i < 3; i = i + 1) begin 
             activity_meta[i] <= meta_units[i].get_activity();
         end
+    endrule 
+
+    rule print_activity_meta;
+        $display("Current activity for Meta units: ", fshow(readVReg(activity_meta)));
     endrule 
 endmodule
 

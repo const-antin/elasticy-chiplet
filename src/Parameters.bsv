@@ -117,4 +117,16 @@ typedef struct {
     Coords coords;
 } StorageAddr deriving(Bits, Eq, FShow);
 
+// Interconnect Parameters
+typedef 20 IC_MAX_WIDTH;
+typedef 5 IC_MAX_HEIGHT;
+
+typedef UInt#(TLog#(IC_MAX_WIDTH)) XLoc;
+typedef UInt#(TLog#(IC_MAX_HEIGHT)) YLoc;
+
+typedef struct {
+    XLoc x;
+    YLoc y;
+} Location deriving (Bits, Eq, FShow);
+
 endpackage

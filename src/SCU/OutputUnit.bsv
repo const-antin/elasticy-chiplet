@@ -13,7 +13,7 @@ import ConfigReg::*;
 interface OutputUnit_IFC;
     // Inputs: id of calling unit, and ID of its new target for the given port (if any)
     // Returns: if output was blocked in the last cycle. 
-    method ActionValue#(Bool) reconfigure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id);
+    method ActionValue#(Bool) reconfigure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id, Bit#(1) was_full);
 
     interface RecvCommit#(Tuple2#(ChannelMessage, Bool)) recv;
     interface SendCommit#(Tuple2#(ChannelMessage, Bool)) send;
@@ -88,10 +88,10 @@ module mkOutputUnit (OutputUnit_IFC);
         endmethod
     endinterface
 
-    method ActionValue#(Bool) reconfigure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id) if (!isValid(block_token));
+    method ActionValue#(Bool) reconfigure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id, Bit#(1) was_full) if (!isValid(block_token));
         // Use the OLD target_id (before updating) for the block token
         reconfiguring.send();
-        if (out_was_full &&& target_id matches tagged Valid .tid) begin
+        if ((was_full != 0) &&& target_id matches tagged Valid .tid) begin
             $display("Enqueuing block token to old target: ", fshow(tid));
             block_token <= tagged Valid tuple2(unit_id, tid);
         end else begin
@@ -102,7 +102,7 @@ module mkOutputUnit (OutputUnit_IFC);
         unit_id <= new_unit_id;
         target_id <= new_target_id;
 
-        return !out_was_full;
+        return out_was_full;
     endmethod
 
     method Bool blocked();
@@ -129,7 +129,7 @@ module mkOutputUnitTest (Empty);
         seq 
             $display("Starting simulation!");
             action 
-                let x <- unit.reconfigure(unpack(0), tagged Valid unpack(1));
+                let x <- unit.reconfigure(unpack(0), tagged Valid unpack(1), 0);
                 $display("Reconfigured: ", fshow(x));
             endaction
             par 
@@ -155,7 +155,7 @@ module mkOutputUnitTest (Empty);
             noAction();
             action 
                 $display("Reconfiguring");
-                let x <- unit.reconfigure(unpack(1), tagged Valid unpack(2));
+                let x <- unit.reconfigure(unpack(1), tagged Valid unpack(2), 0);
                 $display("Output was full? Expected: True, Received: ", fshow(!x));
             endaction 
             action 
