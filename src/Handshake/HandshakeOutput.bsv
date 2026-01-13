@@ -107,7 +107,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     if (response_fifo.notEmpty &&&
                         response_fifo.first matches tagged Tag_Invalidate .invalidate &&&
                         current_config matches tagged Valid .cfg &&&
-                        invalidate == cfg &&& ctr == request_ctr) begin
+                        invalidate == cfg) begin
                         output_wire <= tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Cancel ChannelMessageRequestType {location: location, ctr: ctr}, id: current_config.Valid}, x: location.x, y: location.y };
                         $display("Received invalidate, setting output wire to Cancel for target", fshow(current_config.Valid));
                         // TODO: If the output is blocked here, we cannot enqueue the Divider. This might be a problem!
@@ -120,10 +120,13 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                 end
             endcase
             if (response_fifo.notEmpty) begin
-                if (response_fifo.first matches tagged Tag_Response .resp &&& resp.request.request_id == current_config.Valid &&& resp.request.ctr == request_ctr) begin
-                    end else if (response_fifo.first matches tagged Tag_Invalidate .invalidate &&& current_config matches tagged Valid .cfg &&& invalidate == cfg) begin end else
+                if (response_fifo.first matches tagged Tag_Response .resp &&& resp.request.request_id == current_config.Valid &&& resp.request.ctr == request_ctr - 1) begin
+                    end else if (response_fifo.first matches tagged Tag_Invalidate .invalidate &&& current_config matches tagged Valid .cfg) begin end else
                     begin
                         $display("Element in response FIFO that is not for this unit. This should not happen. The element is: ", fshow(response_fifo.first));
+                        $display("Current config: ", fshow(current_config));
+                        $display("My location: ", fshow(location));
+                        $display("Request ctr: ", fshow(request_ctr));
                         $fatal(-1);
                 end
             end
@@ -138,6 +141,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     rule display_response_fifo_first;
         $display("First element in response FIFO: ", fshow(response_fifo.first));
         $display("Current config: ", fshow(current_config));
+        $display("Current state: ", fshow(state[0]));
     endrule 
 
     method Action reconfigure(Maybe#(GlobalPortID) new_id);
