@@ -42,10 +42,23 @@ module mkInputHandshake#(
     Reg#(Maybe#(GlobalPortID)) pause_requested <- mkReg(tagged Invalid);
 
     rule handle_pause if (pause_requested matches tagged Valid .cfg);
-        state <= Resuming;
-        pause_requested <= tagged Invalid;
-        output_data.enq(ChannelMessage { body: tagged Tag_Divider, id: cfg, ctr: 0 });
+        if (output_data.notFull) begin
+            // $display("Handling pause: Enqueuing divider");
+            // $display("Current config: ", fshow(current_config));
+            // $display("State: ", fshow(state));
+            // $display("Pause requested: ", fshow(pause_requested));
+            // $display("Incoming global port id: ", fshow(cfg));
+            state <= Resuming;
+            pause_requested <= tagged Invalid;
+            output_data.enq(ChannelMessage { body: tagged Tag_Divider, id: cfg, ctr: 0 });
+        end else begin
+            $display("Cannot handle pause, output data is full right now.");
+        end
     endrule
+
+    // rule display_output_data if (output_data.notEmpty);
+    //     $display("Output data is filled with: ", fshow(output_data.first));
+    // endrule
 
     function Bool is_tag_inner(ChannelMessage data);
         Bool result = False;
@@ -138,6 +151,10 @@ module mkInputHandshake#(
     endmethod
 
     method Action reconfigure(GlobalPortID incoming_global_port_id) if (can_reconfigure_inner() &&& pause_requested matches tagged Invalid);
+        $display("Reconfiguring input handshake");
+        $display("Current config: ", fshow(current_config));
+        $display("State: ", fshow(state));
+        $display("Incoming global port id: ", fshow(incoming_global_port_id));
         reconfigure_pulse.send();
 
         case (state) matches

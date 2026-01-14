@@ -15,7 +15,7 @@ import Configs::*;
 import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
 
-typedef 16 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
+typedef 32 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
 
 interface Scheduler#(numeric type num_resources, numeric type num_slots, type config_type);
     method Action write_config(config_type cfg, Bool ready);

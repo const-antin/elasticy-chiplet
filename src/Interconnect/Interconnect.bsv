@@ -10,6 +10,15 @@ import Types::*;
 import CommitIfc::*;
 import Parameters::*;
 
+/* Utility functions */
+function Bool data_is_cancel(ChannelMessage data); 
+    Bool is_cancel = False;
+    if (data.body matches tagged Tag_Cancel .cancel) begin
+        is_cancel = True;
+    end
+    return is_cancel;
+endfunction
+
 /* Important: The Position (0, 0) in the interconnect has a special treatment and is currently excluded from the credit system. */
 /* This is because the preemption unit at the top left corner sends to MULTIPLE targets, and never sends more data than can be buffered within the target (at least when not accounting for divider/request/response messages). */
 
@@ -167,11 +176,11 @@ module mkInputUnit#(
     FIFOF#(DataWithTarget) data_in <- mkPipelineFIFOF;
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
 
-    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || (data_attached.x == 0 && data_attached.y == 0));
+    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || (data_attached.x == 0 && data_attached.y == 0) || data_is_cancel(data_attached.data));
         $display("CU -> Interconnect [Port %d]: Flit: ", port_id, fshow(data_attached));
         $display("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1] - 1);
 
-        if ((x != 0 || y != 0) &&& (data_attached.x != 0 || data_attached.y != 0)) begin // Only consume credit if we're not (0,0) and if it's not to (0,0)
+        if ((x != 0 || y != 0) &&& (data_attached.x != 0 || data_attached.y != 0) &&& !data_is_cancel(data_attached.data)) begin // Only consume credit if we're not (0,0) and if it's not to (0,0)
             $display("Consuming credit");
             credit_reg[1] <= credit_reg[1] - 1;
         end
@@ -250,12 +259,14 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
         method ActionValue#(ChannelMessage) get() if (data_out.notEmpty);
             let data <- toGet(data_out).get;
             $display("Interconnect -> CU [Port %d]: Flit: ", port_id, fshow(data));
-            credit_fifo.enq(CreditFlit {
-                src_x: fromInteger(x),
-                src_y: fromInteger(y),
-                x: data.src_x,
-                y: data.src_y
-            });
+            if (!data_is_cancel(data.data)) begin
+                credit_fifo.enq(CreditFlit {
+                    src_x: fromInteger(x),
+                    src_y: fromInteger(y),
+                    x: data.src_x,
+                    y: data.src_y
+                });
+            end 
             return data.data;
         endmethod
     endinterface

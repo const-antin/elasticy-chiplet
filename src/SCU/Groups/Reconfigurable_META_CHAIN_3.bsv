@@ -57,7 +57,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
 
     // Input adaptation for opening and closing channels:
     function mkHandshakeTest(Integer i) = actionvalue
-        let x <- mkInputHandshake(input_fifos[i], internal_fifos[0][i], location);
+        let x <- mkInputHandshake(frominterconnect_fifof[i].fifof, input_fifos[i], location);
         return x;
     endactionvalue;
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
@@ -117,7 +117,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     (* no_implicit_conditions *)
     rule set_activity;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
-        $display("Setting activity to ", fshow(r));
+        $display("Setting activity to ", r);
         activity <= r;
     endrule 
 
@@ -140,19 +140,6 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
             method Bool has_port_response() = input_handshakes[i].has_response();
         endinterface;
     endfunction
-
-    // rule status;
-    //     $display("Meta Chain Status");
-    //     $display("Current id: ", fshow(id));
-    //     // $display("Element in Configuration fifo: ", fshow(configuration_send_fifos[0].first));
-    //     $display("Can enqueue to configuration fifo: ", fshow(configuration_send_fifos[0].notFull));
-    //     $display("Upcoming configuration: ", fshow(upcoming_configuration));
-    //     $display("Configured: ", fshow(configured));
-    //     $display("Input at [0]: ", fshow(frominterconnect_fifof[0].fifof.first));
-    //     $display("Input at [1]: ", fshow(frominterconnect_fifof[1].fifof.first));
-    //     $display("Input at [2]: ", fshow(frominterconnect_fifof[2].fifof.first));
-    //     $display("Input at [3]: ", fshow(frominterconnect_fifof[3].fifof.first));
-    // endrule 
 
     // rule disp_configuration_fifo_first;
     //     $display("First in configuration fifo: ", fshow(configuration_send_fifos[0].first));
@@ -205,28 +192,28 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     rule forward if (!reconfiguring);
         if (configured) begin 
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-                if (frominterconnect_fifof[i].fifof.notEmpty &&& input_fifos[i].notFull) begin
-                    let msg = frominterconnect_fifof[i].fifof.first;
+                if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
+                    let msg = input_fifos[i].first;
                     if (msg.body matches tagged Tag_Data .d &&& isValid(id) &&& msg.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
                         msg.body = tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d));
                     end
-                    input_fifos[i].enq(msg);
-                    frominterconnect_fifof[i].fifof.deq;
+                    internal_fifos[0][i].enq(msg);
+                    input_fifos[i].deq;
                 end 
             end
         end else begin 
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-                if (frominterconnect_fifof[i].fifof.notEmpty &&& input_fifos[i].notFull) begin
-                    if (i == 0 &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_State .st) begin 
+                if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
+                    if (i == 0 &&& input_fifos[0].first.body matches tagged Tag_State .st) begin 
                         $display("Using Tag_State message to configure");
-                        frominterconnect_fifof[0].fifof.deq;
-                        upcoming_configuration <= tagged Valid frominterconnect_fifof[0].fifof.first;
-                    end else if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Data .d &&& isValid(id) &&& frominterconnect_fifof[i].fifof.first.id.sid == id.Valid.sid) begin 
+                        input_fifos[0].deq;
+                        upcoming_configuration <= tagged Valid input_fifos[0].first;
+                    end else if (input_fifos[i].first.body matches tagged Tag_Data .d &&& isValid(id) &&& input_fifos[i].first.id.sid == id.Valid.sid) begin 
                         $display("Waiting with forwarding data because dividers have not all arrived yet");
                     end else begin
-                        $display("Forwarding data from interconnect into input_fifo: ", fshow(frominterconnect_fifof[i].fifof.first));
-                        input_fifos[i].enq(frominterconnect_fifof[i].fifof.first);
-                        frominterconnect_fifof[i].fifof.deq;
+                        $display("Forwarding data from interconnect into input_fifo: ", fshow(input_fifos[i].first));
+                        internal_fifos[0][i].enq(input_fifos[i].first);
+                        input_fifos[i].deq;
                     end 
                 end 
             end
