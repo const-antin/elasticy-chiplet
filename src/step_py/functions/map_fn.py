@@ -404,6 +404,50 @@ class Exp(MapFn):
             raise TypeError("Input to Exp must be of type Tile.")
 
 
+class Pow2(MapFn):
+    """
+    A function that applies the power-of-2 function (2^x).
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 1:
+            raise ValueError("Pow2 requires exactly one input type.")
+
+        in_tile = input_tp[0]
+
+        if isinstance(in_tile, Tile):
+            return Tile(tile_dtype=in_tile.tile_dtype, shape=in_tile.shape)
+        elif isinstance(in_tile, DynTile):
+            return DynTile(tile_dtype=in_tile.tile_dtype, shape=in_tile.shape)
+        else:
+            raise TypeError("Input to Pow2 must be of type Tile.")
+
+
+class Rsqrt(MapFn):
+    """
+    A function that applies the reciprocal square root function (1/sqrt(x)).
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 1:
+            raise ValueError("Rsqrt requires exactly one input type.")
+
+        in_tile = input_tp[0]
+
+        if isinstance(in_tile, Tile):
+            return Tile(tile_dtype=in_tile.tile_dtype, shape=in_tile.shape)
+        elif isinstance(in_tile, DynTile):
+            return DynTile(tile_dtype=in_tile.tile_dtype, shape=in_tile.shape)
+        else:
+            raise TypeError("Input to Rsqrt must be of type Tile.")
+
+
 class MaskRow(MapFn):
     """
     A function that applies a mask to the input tile.

@@ -216,9 +216,10 @@ class CacheReadAddrGen(StepOps):
         self.idx = idx
         self.seq_len = seq_len
         self.row_offset = row_offset
+        new_dyn_dim = DynDim(f"{str(self)}", True)
         self._stream = Stream(
             stream_dtype=Tile(tile_dtype=Uint64(), shape=(1, 1)),
-            shape=get_stream(idx).shape + (DynDim(f"{str(self)}"),),
+            shape=get_stream(idx).shape + (new_dyn_dim,),
         )
 
         idx_node = idx if isinstance(idx, StepOps) else idx[0]

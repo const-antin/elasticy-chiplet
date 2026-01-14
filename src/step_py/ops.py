@@ -154,6 +154,7 @@ class RandomOffChipLoad(StepOps):
     par_dispatch: int
     _stream: Stream
     transposed: bool
+    track_traffic: bool
 
     def __init__(
         self,
@@ -212,6 +213,8 @@ class RandomOffChipLoad(StepOps):
 
         raddr_node = raddr if isinstance(raddr, StepOps) else raddr[0]
         graph.add_edge(raddr_node, self)
+
+        self.track_traffic = False
 
     @property
     def stream(self) -> Stream:
@@ -2340,6 +2343,9 @@ class FlatPartition(StepOps):
             for i in range(num_consumers)
         ]
 
+        if isinstance(get_stream(control).stream_dtype, Select):
+            assert get_stream(control).stream_dtype.total_n == num_consumers
+
     @property
     def stream(self) -> Stream:
         raise NotImplementedError(
@@ -2435,8 +2441,43 @@ class EagerMerge(StepOps):
         merged_dim = DynDim(sympy.Integer(0)) if has_dyndim_input else 0
         merged_dim = sum([stream.shape[0] for stream in in_streams], start=merged_dim)
 
+        stream_dtype = in_streams[0].stream_dtype
+        if not all(stream.stream_dtype == stream_dtype for stream in in_streams):
+            if all(isinstance(stream.stream_dtype, DynTile) for stream in in_streams):
+                # Helper to compute max that works with both int and DynDim
+                def symbolic_max(values):
+                    # Check if any value is DynDim
+                    has_dyndim = any(isinstance(v, DynDim) for v in values)
+                    if has_dyndim:
+                        # Convert all to sympy expressions
+                        exprs = [
+                            v.expr if isinstance(v, DynDim) else sympy.Integer(v)
+                            for v in values
+                        ]
+                        return DynDim(sympy.Max(*exprs))
+                    else:
+                        # All are integers, use regular max
+                        return max(values)
+
+                tile_row = symbolic_max(
+                    [row_i.stream_dtype.shape[0] for row_i in in_streams]
+                )
+                tile_col = symbolic_max(
+                    [col_i.stream_dtype.shape[1] for col_i in in_streams]
+                )
+
+                stream_dtype = DynTile(
+                    tile_dtype=stream_dtype.tile_dtype,
+                    shape=(tile_row, tile_col),
+                )
+
+            else:
+                raise ValueError(
+                    "All input streams must have the same data type or be DynTile types."
+                )
         data_stream = Stream(
-            stream_dtype=in_streams[0].stream_dtype,
+            stream_dtype=stream_dtype,
+            # stream_dtype=in_streams[0].stream_dtype,
             shape=(merged_dim,) + in_streams[0].shape[1:],
         )
         sel_stream = Stream(
@@ -3145,7 +3186,7 @@ class ReshapePadStream(StepOps):
             return sympy.Integer(0)
 
         # Get the size of the stream's data type
-        stream_size = self._stream.stream_dtype.size_in_bytes()
+        stream_size = self._stream[0].stream_dtype.size_in_bytes()
         return sympy.Mul(stream_size, sympy.Integer(2))
 
 
@@ -3309,6 +3350,7 @@ class RetileStreamify(StepOps):
     _input: Union[StepOps, Tuple[StepOps, int]]
     split_row: bool
     filter_mask: bool
+    chunk: int
     _stream: Stream
 
     def __init__(
@@ -3317,11 +3359,13 @@ class RetileStreamify(StepOps):
         input: Union[StepOps, Tuple[StepOps, int]],
         split_row: bool,
         filter_mask: bool = False,
+        chunk: int = 1,
     ):
         super().__init__()
         self._input = input
         self.split_row = split_row
         self.filter_mask = filter_mask
+        self.chunk = chunk
         in_stream: Stream = get_stream(input)
 
         assert isinstance(
@@ -3329,40 +3373,51 @@ class RetileStreamify(StepOps):
         ), "Input stream must be a Tile type."
 
         in_stream_tile: Union[Tile, DynTile] = in_stream.stream_dtype
+
         if split_row:
+            assert chunk == 1 or (
+                in_stream_tile.shape[0] % chunk == 0
+            ), f"Tile row size {in_stream_tile.shape[0]} must be divisible by chunk size {chunk}."
+            num_chunks = in_stream_tile.shape[0] // chunk
+
             if filter_mask:
                 output_stream_shape = in_stream.shape[:-1] + (
                     DynDim(f"{str(self)}_dyn"),
                 )
                 output_stream_dtype = Tile(
-                    shape=(1, in_stream_tile.shape[1]),
+                    shape=(chunk, in_stream_tile.shape[1]),
                     tile_dtype=in_stream_tile.tile_dtype,
                 )
 
             else:
                 output_stream_shape = in_stream.shape[:-1] + (
-                    in_stream.shape[-1] * in_stream_tile.shape[0],
+                    in_stream.shape[-1] * num_chunks,
                 )
                 output_stream_dtype = Tile(
-                    shape=(1, in_stream_tile.shape[1]),
+                    shape=(chunk, in_stream_tile.shape[1]),
                     tile_dtype=in_stream_tile.tile_dtype,
                 )
 
         else:
+            assert (
+                in_stream_tile.shape[1] % chunk == 0
+            ), f"Tile col size {in_stream_tile.shape[1]} must be divisible by chunk size {chunk}."
+            num_chunks = in_stream_tile.shape[1] // chunk
+
             if filter_mask:
                 output_stream_shape = in_stream.shape[:-1] + (
                     DynDim(f"{str(self)}_dyn"),
                 )
                 output_stream_dtype = Tile(
-                    shape=(in_stream.stream_dtype.shape[0], 1),
+                    shape=(in_stream.stream_dtype.shape[0], chunk),
                     tile_dtype=in_stream_tile.tile_dtype,
                 )
             else:
                 output_stream_shape = in_stream.shape[:-1] + (
-                    in_stream.shape[-1] * in_stream_tile.shape[1],
+                    in_stream.shape[-1] * num_chunks,
                 )
                 output_stream_dtype = Tile(
-                    shape=(in_stream.stream_dtype.shape[0], 1),
+                    shape=(in_stream.stream_dtype.shape[0], chunk),
                     tile_dtype=in_stream_tile.tile_dtype,
                 )
 

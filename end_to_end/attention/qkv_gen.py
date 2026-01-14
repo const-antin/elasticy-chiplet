@@ -1,0 +1,560 @@
+from typing import List, Tuple, Union
+
+import torch
+from networkx import MultiDiGraph
+
+from step_py.ops import LinearOffChipLoad as OffChipLoad
+from step_py.ops import (
+    RepeatStatic,
+    Flatten,
+    BinaryMap,
+    UnaryMap,
+    Parallelize,
+    StaticReassemble,
+    Accum,
+    RetileStreamify,
+    ReshapePadStream,
+    get_stream,
+    StepOps,
+)
+from step_py.functions import map_fn, map_accum_fn, accum_fn, init_fn
+from step_py.datatype import Float32, Tile
+from step_py.utility_ops import SelectGen
+
+
+def projection(
+    step_graph: MultiDiGraph,
+    inputs: List[Union[StepOps, Tuple[StepOps, int]]],
+    proj_matrix: torch.Tensor,
+    tile_n: int,
+    model_config,
+    sim_config,
+) -> Union[StepOps, Tuple[StepOps, int]]:
+    """
+    Assume tiled N
+    - input: [1,1,1]          (tile: [M,K])
+    - weight: [1,1,N//tile_n] (tile: [K,tile_n])]
+        - proj_matrix: [K, N]
+    - out: [1,1,N//tile_n] (tile: [M, tile_n])
+    """
+    K, N = proj_matrix.shape
+
+    # input:  [1,1,1]           (tile: [M,K])
+    # output: [1,1,N//tile_n]   (tile: [M,K])
+    repeated_inputs = [
+        RepeatStatic(
+            graph=step_graph,
+            input=Flatten(step_graph, in_i, 0, 1),
+            repeat_factor=N // tile_n,
+        )
+        for in_i in inputs
+    ]
+
+    # output: [1,1,N//tile_n]   (tile: [K,tile_n])
+    weight = OffChipLoad(
+        underlying=proj_matrix,
+        stride=(1, 1),
+        out_shape_tiled=(1, N // tile_n),
+        tile_row=K,
+        tile_col=tile_n,
+        par_dispatch=sim_config["par_dispatch"],
+        mock_bf16=sim_config["mock_bf16"],
+    )
+
+    # in1:  [1,1,N//tile_n]   (tile: [M,K])
+    # in2:  [1,1,N//tile_n]   (tile: [K,tile_n])
+    # out:  [1,1,N//tile_n]   (tile: [M,tile_n])
+    return [
+        BinaryMap(
+            graph=step_graph,
+            in1=repeated_input,
+            in2=weight,
+            fn=map_fn.Matmul(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["matmul"],
+        )
+        for repeated_input in repeated_inputs
+    ]
+
+
+def view(
+    step_graph: MultiDiGraph,
+    inputs: List[Union[StepOps, Tuple[StepOps, int]]],
+    model_config,
+    sim_config,
+) -> List[Union[StepOps, Tuple[StepOps, int]]]:
+    """
+    [16,N_HEAD*HEAD] => [16,N_HEAD,HEAD]
+    input:  4x [1,1,N_HEAD]  (tile: [16,HEAD])
+    output: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    """
+    tile_dtype = get_stream(inputs[0]).stream_dtype.tile_dtype
+    n_head = get_stream(inputs[0]).shape[-1]
+
+    # [1,1,N_HEAD]  (tile: [16,HEAD])
+    retile_col_n_head = [
+        Accum(
+            graph=step_graph,
+            input=in_i,
+            output_stream_dtype=Tile(tile_dtype, (16, model_config.head_dim)),
+            fn=accum_fn.RetileCol(),
+            init_fn=init_fn.Empty(shape=(16, 0), dtype=tile_dtype),
+            accum_rank=1,
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["retile"],
+        )
+        for in_i in inputs
+    ]
+    # [1,1]  (tile: [16,N_HEAD*HEAD])
+
+    retile_streamify_row = [
+        RetileStreamify(graph=step_graph, input=in_i, split_row=True)
+        for in_i in retile_col_n_head
+    ]
+
+    # [1,16] (tile: [1,N_HEAD*HEAD])
+    create_inner_1 = [
+        ReshapePadStream(
+            graph=step_graph,
+            input=in_i,
+            chunk_size=1,
+            reshape_rank=0,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
+        )
+        for in_i in retile_streamify_row
+    ]
+
+    # [1,16,1] (tile: [1,N_HEAD*HEAD])
+
+    retile_streamify_col = [
+        RetileStreamify(
+            graph=step_graph, input=in_i, split_row=False, chunk=model_config.head_dim
+        )
+        for in_i in create_inner_1
+    ]
+
+    # [1,16,N_HEAD] (tile: [1,HEAD])
+
+    retile_row = [
+        Accum(
+            graph=step_graph,
+            input=in_i,
+            output_stream_dtype=Tile(
+                tile_dtype,
+                (n_head, model_config.head_dim),
+            ),
+            fn=accum_fn.RetileRow(),
+            init_fn=init_fn.Empty(shape=(0, model_config.head_dim), dtype=tile_dtype),
+            accum_rank=1,
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["retile"],
+        )
+        for in_i in retile_streamify_col
+    ]
+    # [1,16] (tile: [N_HEAD,HEAD])
+
+    return [
+        ReshapePadStream(
+            graph=step_graph,
+            input=ReshapePadStream(
+                graph=step_graph,
+                input=in_i,
+                chunk_size=1,
+                reshape_rank=0,
+                write_back_mu=False,
+                pad_fn=None,
+                have_pad_stream=False,
+            ),
+            chunk_size=1,
+            reshape_rank=0,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
+        )
+        for in_i in retile_row
+    ]
+
+    # [1,16,1,1] (tile: [N_HEAD,HEAD])
+
+
+def rms_norm(
+    step_graph: MultiDiGraph,
+    inputs: List[Union[StepOps, Tuple[StepOps, int]]],
+    model_config,
+    sim_config,
+) -> List[Union[StepOps, Tuple[StepOps, int]]]:
+    """
+    [16,N_HEAD,HEAD] => [16,N_HEAD,HEAD]
+    input:  4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    output: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    """
+
+    final_out_streams = []
+    for in_i in inputs:
+
+        # [1,16,1,1]    (tile: [N_HEAD,HEAD])
+
+        pow2 = UnaryMap(
+            graph=step_graph,
+            input=UnaryMap(
+                graph=step_graph,
+                input=in_i,
+                fn=map_fn.Pow2(),
+                write_back_mu=False,
+                compute_bw=sim_config["compute_bw"]["exp"],
+            ),
+            fn=map_fn.MulImmediate(constant=1 / model_config.head_dim),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+
+        # [1,16,1,1]    (tile: [N_HEAD,HEAD])
+
+        norm = UnaryMap(
+            graph=step_graph,
+            input=pow2,
+            fn=map_fn.RowWiseSum(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["intra_tile_rowsum"],
+        )
+
+        # [1,16,1,1]    (tile: [N_HEAD,1])
+
+        add_eps = UnaryMap(
+            graph=step_graph,
+            input=norm,
+            fn=map_fn.AddImmediate(constant=1e-06),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+
+        # [1,16,1,1]    (tile: [N_HEAD,1])
+
+        rsqrt = UnaryMap(
+            graph=step_graph,
+            input=add_eps,
+            fn=map_fn.Rsqrt(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+
+        # [1,16,1,1]    (tile: [N_HEAD,HEAD])
+        # [1,16,1,1]    (tile: [N_HEAD,1])
+
+        final_out = BinaryMap(
+            graph=step_graph,
+            in1=in_i,
+            in2=rsqrt,
+            fn=map_fn.Mul(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+        final_out_streams.append(final_out)
+
+    return final_out_streams
+
+
+def rotate_half(
+    step_graph: MultiDiGraph,
+    inputs: List[Union[StepOps, Tuple[StepOps, int]]],
+    model_config,
+    sim_config,
+) -> List[Union[StepOps, Tuple[StepOps, int]]]:
+    tile_dtype = get_stream(inputs[0]).stream_dtype.tile_dtype
+    n_head = get_stream(inputs[0]).stream_dtype.shape[0]
+
+    output_streams = []
+
+    for in_i in inputs:
+        # [1,16,1,1] [N_HEAD,HEAD]
+        split_half = RetileStreamify(
+            graph=step_graph,
+            input=in_i,
+            split_row=False,
+            chunk=model_config.head_dim // 2,
+        )
+
+        # [1,16,1,2] [N_HEAD,HEAD//2]
+
+        flattened = Flatten(graph=step_graph, input=split_half, min_rank=0, max_rank=3)
+
+        # [32] [N_HEAD,HEAD//2]
+
+        splitted = Parallelize(
+            graph=step_graph,
+            input=flattened,
+            parallelize_rank=0,
+            num_consumers=2,
+            switch_cycles=[1] * 2,
+        )
+
+        # [16] x 2 [N_HEAD,HEAD//2]
+
+        negate = UnaryMap(
+            graph=step_graph,
+            input=(splitted, 1),
+            fn=map_fn.MulImmediate(constant=-1.0),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+
+        # [16] x 2 [N_HEAD,HEAD//2]
+
+        concat = StaticReassemble(
+            graph=step_graph,
+            inputs=[negate, (splitted, 0)],
+            merge_rank=0,
+            switch_cycles=[1] * 2,
+        )
+
+        # [32] [N_HEAD,HEAD//2]
+
+        reshape = ReshapePadStream(
+            graph=step_graph,
+            input=concat,
+            chunk_size=2,
+            reshape_rank=0,
+            write_back_mu=False,
+            pad_fn=init_fn.Zero(
+                shape=(
+                    n_head,
+                    model_config.head_dim // 2,
+                ),
+                dtype=tile_dtype,
+            ),
+            have_pad_stream=False,
+        )
+
+        # [16,2] [N_HEAD,HEAD//2]
+
+        concat_tile = Accum(
+            graph=step_graph,
+            input=reshape,
+            output_stream_dtype=Tile(tile_dtype, (n_head, model_config.head_dim)),
+            fn=accum_fn.RetileCol(),
+            init_fn=init_fn.Empty(shape=(n_head, 0), dtype=tile_dtype),
+            accum_rank=1,
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["retile"],
+        )
+
+        # [16] [N_HEAD,HEAD]
+
+        reshape_inner = ReshapePadStream(
+            graph=step_graph,
+            input=ReshapePadStream(
+                graph=step_graph,
+                input=concat_tile,
+                chunk_size=1,
+                reshape_rank=0,
+                write_back_mu=False,
+                pad_fn=None,
+                have_pad_stream=False,
+            ),
+            chunk_size=1,
+            reshape_rank=0,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
+        )
+
+        # [16,1,1] [N_HEAD,HEAD]
+        reshape_outer = ReshapePadStream(
+            graph=step_graph,
+            input=reshape_inner,
+            chunk_size=16,
+            reshape_rank=2,
+            write_back_mu=False,
+            pad_fn=None,
+            have_pad_stream=False,
+        )
+
+        # [1,16,1,1] [N_HEAD,HEAD]
+        output_streams.append(reshape_outer)
+
+    return output_streams
+
+
+def qkv_gen(
+    step_graph: MultiDiGraph,
+    inputs: List[Union[StepOps, Tuple[StepOps, int]]],
+    q_proj: torch.Tensor,  # [HID,N_HEAD*HEAD]
+    k_proj: torch.Tensor,  # [HID,N_KV_HEAD*HEAD]
+    v_proj: torch.Tensor,  # [HID,N_KV_HEAD*HEAD]
+    cos: torch.Tensor,  # [B,1,HEAD]
+    sin: torch.Tensor,  # [B,1,HEAD]
+    model_config,
+    sim_config,
+) -> Tuple[List[Union[StepOps, Tuple[StepOps, int]]], ...]:
+    """
+    Docstring for qkv_gen
+
+    Args:
+    - inputs: 4 x [1,1,1] (tile: [16,HID])
+    """
+
+    # ---------- proj ----------
+    # [16,HID] => [16,N_HEAD*HEAD]
+    # input:   4x [1,1,1]       (tile: [16,HID])
+    # out: (q) 4x [1,1,N_HEAD]  (tile: [16,HEAD])
+    #      (k) 4x [1,1,N_KV_HEAD]  (tile: [16,HEAD])
+    q_proj_stream = projection(
+        step_graph, inputs, q_proj, model_config.head_dim, model_config, sim_config
+    )
+    k_proj_stream = projection(
+        step_graph, inputs, k_proj, model_config.head_dim, model_config, sim_config
+    )
+    v_proj_stream = projection(
+        step_graph, inputs, v_proj, model_config.head_dim, model_config, sim_config
+    )
+
+    # ---------- view ----------
+    # [16,N_HEAD*HEAD] => [16,N_HEAD,HEAD]
+    # input:  4x [1,1,N_HEAD]  (tile: [16,HEAD])
+    # output: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    q_view = view(
+        step_graph,
+        q_proj_stream,
+        model_config,
+        sim_config,
+    )
+    k_view = view(
+        step_graph,
+        k_proj_stream,
+        model_config,
+        sim_config,
+    )
+    v_view = view(
+        step_graph,
+        v_proj_stream,
+        model_config,
+        sim_config,
+    )
+
+    # ---------- RMS norm (q,k) ----------
+    # [16,N_HEAD,HEAD] => [16,N_HEAD,HEAD]
+    # input: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    # output:4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    # Since the granularity for RMS norm aligns with the tile shape, do Map
+    q_norm = rms_norm(step_graph, q_view, model_config, sim_config)
+    k_norm = rms_norm(step_graph, k_view, model_config, sim_config)
+
+    # ---------- transpose ----------
+    # [batch,seq,n_head,head_dim] => [batch,head_dim,seq,n_head]
+    # However, during inference, seq=1. Therefore, the tiled inner two dimensions will be
+    # n_head, head_dim in both cases. Therefore, it gets cancelled out.
+
+    # ---------- rotary embedding (rotate_half) ----------
+    # [16,N_HEAD,HEAD] => [16,N_HEAD,HEAD]
+    # input: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    # output:4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    q_rotate_half = rotate_half(step_graph, q_norm, model_config, sim_config)
+    k_rotate_half = rotate_half(step_graph, k_norm, model_config, sim_config)
+
+    # ---------- Mul with cos (q*cos), (k*cos) ----------
+    # [16,N_HEAD,HEAD] * [16,1,HEAD] => [16,N_HEAD,HEAD]
+    # input1: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    # input2: 4x [1,16,1,1]    (tile: [1,HEAD])
+    # output: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    cos_load = [
+        OffChipLoad(
+            underlying=cos[i * 16 : (i + 1) * 16],  # [16,1,HEAD]
+            stride=(1, 1, 1),
+            out_shape_tiled=(16, 1, 1),
+            tile_row=1,
+            tile_col=model_config.head_dim,
+            par_dispatch=sim_config["par_dispatch"],
+            mock_bf16=sim_config["mock_bf16"],
+        )
+        for i in range(4)
+    ]
+    q_cos = [
+        BinaryMap(
+            graph=step_graph,
+            in1=q_norm[i],
+            in2=cos_load[i],
+            fn=map_fn.Mul(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+        for i in range(4)
+    ]
+    k_cos = [
+        BinaryMap(
+            graph=step_graph,
+            in1=k_norm[i],
+            in2=cos_load[i],
+            fn=map_fn.Mul(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+        for i in range(4)
+    ]
+
+    # ---------- Mul with sin (rotate_half(q)*sin), (rotate_half(k)*sin) ----------
+    sin_load = [
+        OffChipLoad(
+            underlying=sin[i * 16 : (i + 1) * 16],  # [16,1,HEAD]
+            stride=(1, 1, 1),
+            out_shape_tiled=(16, 1, 1),
+            tile_row=1,
+            tile_col=model_config.head_dim,
+            par_dispatch=sim_config["par_dispatch"],
+            mock_bf16=sim_config["mock_bf16"],
+        )
+        for i in range(4)
+    ]
+    q_sin = [
+        BinaryMap(
+            graph=step_graph,
+            in1=q_rotate_half[i],
+            in2=sin_load[i],
+            fn=map_fn.Mul(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+        for i in range(4)
+    ]
+    k_sin = [
+        BinaryMap(
+            graph=step_graph,
+            in1=k_rotate_half[i],
+            in2=sin_load[i],
+            fn=map_fn.Mul(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+        for i in range(4)
+    ]
+
+    # ---------- element-wise add ----------
+    # [16,N_HEAD,HEAD] + [16,N_HEAD,HEAD] => [16,N_HEAD,HEAD]
+    # input1: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    # input2: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    # output: 4x [1,16,1,1]    (tile: [N_HEAD,HEAD])
+    q_rotary = [
+        BinaryMap(
+            graph=step_graph,
+            in1=q_cos[i],
+            in2=q_sin[i],
+            fn=map_fn.Add(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+        for i in range(4)
+    ]
+    k_rotary = [
+        BinaryMap(
+            graph=step_graph,
+            in1=k_cos[i],
+            in2=k_sin[i],
+            fn=map_fn.Add(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["exp"],
+        )
+        for i in range(4)
+    ]
+
+    return q_rotary, k_rotary, v_view
