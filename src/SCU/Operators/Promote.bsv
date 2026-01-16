@@ -50,13 +50,13 @@ module mkPromote#(
                 body: tagged Tag_Inner tuple4(inner_data, st_out, inner_count + 1, end_token),
                 id: inmsg.id
             };
-            activityWire <= True;
         end
     endrule
 
     interface SendCommit send; 
         method Action ack();
             dequeued <= True;
+            activityWire <= True;
         endmethod 
 
         method Maybe#(ChannelMessage) dataout();

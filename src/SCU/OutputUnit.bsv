@@ -39,6 +39,10 @@ module mkOutputUnit (OutputUnit_IFC);
 
     Reg#(Bool) out_was_full <- mkDReg(False);
 
+    rule has_block_token if (isValid(block_token));
+        $display("Has block token: ", fshow(block_token.Valid));
+    endrule
+
     rule process_block_token if (isValid(block_token) &&& !reconfiguring);
         let bt = block_token.Valid;
         let tk = tuple2(ChannelMessage {body: tagged Tag_Unblock tpl_1(bt), id: tpl_2(bt), ctr: 0}, True);

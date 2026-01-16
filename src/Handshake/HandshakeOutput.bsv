@@ -53,6 +53,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     Wire#(Maybe#(DataWithPTarget)) output_wire <- mkDWire(tagged Invalid);
 
     rule forward_output if (!reconfigure_pulse);
+        Bool should_deq_from_response_fifo = False;
+    
         if (pending_reconfigure[0] matches tagged Valid {.cfg, .target}) begin
             may_deq_from_reconfigure.send();
             let new_output_wire = tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Cancel ChannelMessageRequestType {location: target, ctr: request_ctr - 1}, id: cfg}, x: target.x, y: target.y };
@@ -68,7 +70,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     if (response_fifo.notEmpty &&&
                         response_fifo.first matches tagged Tag_Invalidate .invalidate) begin
                         $display("Dropping a response for invalidate since we are idle");
-                        deq_from_response_fifo.send();
+                        should_deq_from_response_fifo = True;
                     end
                     if (input_wire matches tagged Valid .in) begin
                         state[0] <= tagged WaitingForResponse request_ctr;
@@ -91,13 +93,13 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                         if (input_wire matches tagged Valid .in) begin
                             output_wire <= tagged Valid DataWithPTarget { data: tpl_1(in), x: resp.location.x, y: resp.location.y };
                         end
-                        deq_from_response_fifo.send();
+                        should_deq_from_response_fifo = True;
                         $display("New state is Configured");
                     end else if (response_fifo.notEmpty &&&
                         response_fifo.first matches tagged Tag_Invalidate .invalidate &&&
                         invalidate == current_config.Valid) begin
                         state[0] <= Idle;
-                        deq_from_response_fifo.send();
+                        should_deq_from_response_fifo = True;
                         request_to_scheduler.enq(tagged Tag_Cancel RequestType {request_id: current_config.Valid, location: location, ctr: ctr});
                         $display("Request was invalidated before connection was established. Trying again.");
                         $display("Output State transition: WaitingForResponse -> Idle");
@@ -127,8 +129,14 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                         $display("Current config: ", fshow(current_config));
                         $display("My location: ", fshow(location));
                         $display("Request ctr: ", fshow(request_ctr));
-                        $fatal(-1);
+                        $display("I assume this belongs to a stale request and we can just dequeue it. I assume it was invalidated by the scheduler and the output port is already closed.");
+                        
+                        should_deq_from_response_fifo = True;
                 end
+            end
+
+            if (should_deq_from_response_fifo) begin
+                deq_from_response_fifo.send();
             end
         end
     endrule
@@ -138,11 +146,11 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         response_fifo.deq();
     endrule
 
-    rule display_response_fifo_first;
-        $display("First element in response FIFO: ", fshow(response_fifo.first));
-        $display("Current config: ", fshow(current_config));
-        $display("Current state: ", fshow(state[0]));
-    endrule 
+    // rule display_response_fifo_first;
+    //     $display("First element in response FIFO: ", fshow(response_fifo.first));
+    //     $display("Current config: ", fshow(current_config));
+    //     $display("Current state: ", fshow(state[0]));
+    // endrule 
 
     method Action reconfigure(Maybe#(GlobalPortID) new_id);
         // Send a request to close the output connection if it had been

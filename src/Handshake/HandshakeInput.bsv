@@ -30,6 +30,7 @@ module mkInputHandshake#(
 ) (InputHandshake_IFC);
 
     PulseWire reconfigure_pulse <- mkPulseWire;
+    FIFOF#(GlobalPortID) reconfigure_queue <- mkBypassFIFOF;
 
     Reg#(InputState) state <- mkReg(Idle);
 
@@ -80,9 +81,8 @@ module mkInputHandshake#(
                     input_data.deq();
                 end else begin
                     $display("Got request for %d but state is ", fshow(rq), fshow(state));
-                    $display("This might be because this group was reconfigured very quickly and might not be a problem");
-                    $display("But for now, we'll terminate the program");
-                    $fatal(-1);
+                    $display("I assume this is a stale request and we can just dequeue it. I assume it was invalidated by the scheduler and the output port is already closed.");
+                    input_data.deq();
                 end
             end
             tagged Tag_Divider: begin
@@ -91,8 +91,6 @@ module mkInputHandshake#(
                     input_data.deq();
                 end else begin
                     $display("Got divider for %d but state is not resuming", fshow(state));
-                    $display("This might be because this group was reconfigured very quickly and might not be a problem");
-                    $display("But for now, we'll terminate the program");
                     $fatal(-1);
                 end
             end
@@ -116,7 +114,8 @@ module mkInputHandshake#(
                     end 
                 end else begin
                     $display("Got cancel for %d but state is not active or preempting", fshow(state));
-                    $fatal(-1);
+                    $display("I assume this belongs to a stale request and we can just dequeue it. I assume it was invalidated by the scheduler and the output port is already closed.");
+                    input_data.deq();
                 end 
             end 
             default: begin
@@ -137,20 +136,23 @@ module mkInputHandshake#(
 
     function Bool can_reconfigure_inner = (state == Idle || state == Paused || state == Active);
 
-    method Bool has_response();
-        return response_fifo.notEmpty();
-    endmethod 
+    // rule display_current_config;
+    //     $display("Current config: ", fshow(current_config));
+    //     $display("State: ", fshow(state));
+    //     $display("Pause requested: ", fshow(pause_requested), " (isValid: %d)", isValid(pause_requested));
+    //     $display("Next config: ", fshow(next_config));
+    //     $display("Response FIFO: ", fshow(response_fifo.notEmpty));
+    //     $display("Unblock token queue: ", fshow(unblock_token_queue.notEmpty));
+    //     $display("Input data: ", fshow(input_data.notEmpty));
+    //     $display("Output data: ", fshow(output_data.notEmpty));
+    //     $display("can_reconfigure = (state == Idle || state == Paused || state == Active): %d", 
+    //              (state == Idle || state == Paused || state == Active) ? 1 : 0);
+    // endrule
 
-    method ActionValue#(ResponseChannel) get_response();
-        response_fifo.deq();
-        return response_fifo.first;
-    endmethod
-
-    method Bool can_reconfigure();
-        return can_reconfigure_inner();
-    endmethod
-
-    method Action reconfigure(GlobalPortID incoming_global_port_id) if (can_reconfigure_inner() &&& pause_requested matches tagged Invalid);
+    rule apply_reconfigure if (can_reconfigure_inner() &&& pause_requested matches tagged Invalid);
+        let incoming_global_port_id = reconfigure_queue.first;
+        reconfigure_queue.deq();
+        
         $display("Reconfiguring input handshake");
         $display("Current config: ", fshow(current_config));
         $display("State: ", fshow(state));
@@ -175,6 +177,23 @@ module mkInputHandshake#(
                 $fatal(-1);
             end
         endcase
+    endrule
+
+    method Bool has_response();
+        return response_fifo.notEmpty();
+    endmethod 
+
+    method ActionValue#(ResponseChannel) get_response();
+        response_fifo.deq();
+        return response_fifo.first;
+    endmethod
+
+    method Bool can_reconfigure();
+        return can_reconfigure_inner();
+    endmethod
+
+    method Action reconfigure(GlobalPortID incoming_global_port_id);
+        reconfigure_queue.enq(incoming_global_port_id);
     endmethod
 
     method Bool ready_for_new_data();

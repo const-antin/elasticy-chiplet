@@ -90,7 +90,6 @@ module mkBroadcast#(
     interface RecvCommit recv;
         method Action datain(ChannelMessage msg);
             input_message <= msg;
-            $display("Received input message: ", fshow(msg));
         endmethod
 
         method Bool accept();

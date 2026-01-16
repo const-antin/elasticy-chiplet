@@ -72,7 +72,6 @@ module mkAccumBigTile#(
             compute_outputs[0] <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, st), id: cur.id};
             input_used[0] <= True;
             input_used[1] <= True;
-            activityWire <= True;
         end // drain
         else if (input_fifos[input_idx[1]].notEmpty &&& output_fifos[output_idx[1]].notFull &&& state == AccumBigTile_Drain) begin 
             let cur_in = input_fifos[input_idx[1]].first.body;
@@ -93,7 +92,6 @@ module mkAccumBigTile#(
 
             compute_outputs[1] <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile tpl_1(data).Tag_Tile, out_st), id: input_fifos[input_idx[1]].first.id};
             input_used[1] <= True;
-            activityWire <= True;
         end
     endrule
     

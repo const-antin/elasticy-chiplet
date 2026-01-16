@@ -15,6 +15,7 @@ import HandshakeInput::*;
 import Connectable::*;
 import GetPut::*;
 import HandshakeOutput::*;
+import ConfigReg::*;
 
 typedef 3 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
@@ -77,7 +78,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);    
     Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
-    Reg#(Bool) configured <- mkReg(False);
+    Reg#(Bool) configured <- mkConfigReg(False);
 
     /****** Activity State ******/
     Reg#(NodeState) activity <- mkReg(tagged Tag_Idle);
@@ -91,7 +92,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
 
     function isActive(OutputUnit_IFC c) = c.active();
     PulseWire dequeueing_any <- mkPulseWireOR;
-    let active = mu1.active || mu2.active || mu3.active || dequeueing_any;
+    
 
     function isFull(OutputUnit_IFC c) = c.blocked();
     Bit#(NUM_PORTS) blocked_units = pack(map(isFull, output_units));
@@ -116,6 +117,8 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
 
     (* no_implicit_conditions *)
     rule set_activity;
+        let loading_configuration = isValid(id) && !configured;
+        let active = mu1.active || mu2.active || mu3.active || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
         $display("Setting activity to ", r);
         activity <= r;
@@ -269,6 +272,12 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
         mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
+
+    // rule display_can_reconfigure;
+    //     $display("Can reconfigure: ", !isValid(pending_config_msg) &&& !isValid(upcoming_configuration));
+    //     $display("Pending config msg: ", fshow(pending_config_msg));
+    //     $display("Upcoming configuration: ", fshow(upcoming_configuration));
+    // endrule
 
     method ActionValue#(Bit#(NUM_PORTS)) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config incoming_config, Bit#(NUM_PORTS) blocked) if (!isValid(pending_config_msg) &&& !isValid(upcoming_configuration));
         // $display("Reconfiguring META_CHAIN_3 to ", fshow(incoming_config));
