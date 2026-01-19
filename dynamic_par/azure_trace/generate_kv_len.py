@@ -48,37 +48,43 @@ if __name__ == "__main__":
     # Example: extract ContextTokens for indices 2 to 4
     input_filename = "/home/ginasohn/step_tl/dynamic_par/azure_trace/AzureLLMInferenceTrace_conv_1_5000.csv"
 
-    # batch_size = 64
-    # batch_list_b64 = [
-    #     # batch with high stdev
-    #     {"start": 961, "end": 1024, "stdev": 1457},
-    #     {"start": 3239, "end": 3302, "stdev": 1374},
-    #     {"start": 1727, "end": 1790, "stdev": 1370},
-    #     # batch with medium_high stdev
-    #     {"start": 3897, "end": 3960, "stdev": 1226},
-    #     {"start": 881, "end": 944, "stdev": 1226},
-    #     {"start": 1013, "end": 1076, "stdev": 1226},
-    #     # batch with similar stdev
-    #     {"start": 4007, "end": 4070, "stdev": 996},
-    #     {"start": 3123, "end": 3186, "stdev": 995},
-    #     {"start": 733, "end": 796, "stdev": 995},
-    #     # batch with medium_low stdev
-    #     {"start": 1505, "end": 1568, "stdev": 754},
-    #     {"start": 355, "end": 418, "stdev": 754},
-    #     {"start": 181, "end": 244, "stdev": 754},
-    #     # batch with lowest stdev
-    #     {"start": 2019, "end": 2082, "stdev": 508},
-    #     {"start": 4185, "end": 4248, "stdev": 484},
-    #     {"start": 271, "end": 334, "stdev": 477},
-    # ]
-    # for batch in batch_list_b64:
-    #     extract_context_tokens(
-    #         input_filename,
-    #         f"/home/ginasohn/step_tl/dynamic_par/azure_trace/b{batch_size}/conv_stdev{batch['stdev']:04d}_{batch['start']:04d}_{batch['end']:04d}.npy",
-    #         batch["start"],
-    #         batch["end"],
-    #         batch_size,
-    #     )
+    batch_size = 64
+    batch_list_b64 = [
+        # batch with high stdev
+        # {"start": 961, "end": 1024, "stdev": 1457},
+        # {"start": 3239, "end": 3302, "stdev": 1374},
+        # {"start": 1727, "end": 1790, "stdev": 1370},
+        # batch with medium_high stdev
+        # {"start": 3897, "end": 3960, "stdev": 1226},
+        # {"start": 881, "end": 944, "stdev": 1226},
+        # {"start": 1013, "end": 1076, "stdev": 1226},
+        # batch with median stdev
+        {"start": 4097, "end": 4160, "stdev": 1052},
+        {"start": 2817, "end": 2880, "stdev": 1061},
+        {"start": 1, "end": 64, "stdev": 1034},
+        {"start": 1025, "end": 1088, "stdev": 1062},
+        {"start": 3393, "end": 3456, "stdev": 1062},
+        # batch with similar stdev (average)
+        # {"start": 4007, "end": 4070, "stdev": 996},
+        # {"start": 3123, "end": 3186, "stdev": 995},
+        # {"start": 733, "end": 796, "stdev": 995},
+        # batch with medium_low stdev
+        # {"start": 1505, "end": 1568, "stdev": 754},
+        # {"start": 355, "end": 418, "stdev": 754},
+        # {"start": 181, "end": 244, "stdev": 754},
+        # # batch with lowest stdev
+        # {"start": 2019, "end": 2082, "stdev": 508},
+        # {"start": 4185, "end": 4248, "stdev": 484},
+        # {"start": 271, "end": 334, "stdev": 477},
+    ]
+    for batch in batch_list_b64:
+        extract_context_tokens(
+            input_filename,
+            f"/home/ginasohn/step_tl/dynamic_par/azure_trace/b{batch_size}/conv_stdev{batch['stdev']:04d}_{batch['start']:04d}_{batch['end']:04d}.npy",
+            batch["start"],
+            batch["end"],
+            batch_size,
+        )
 
     # batch_size = 16
     # batch_list_b16 = [
@@ -120,34 +126,34 @@ if __name__ == "__main__":
     #         batch_size,
     #     )
 
-    batch_size = 80
-    batch_list_b80 = [
-        # batch with high stdev
-        {"start": 981, "end": 1060, "stdev": 1413},
-        {"start": 3227, "end": 3306, "stdev": 1334},
-        {"start": 815, "end": 894, "stdev": 1310},
-        # batch with medium_high stdev
-        {"start": 3537, "end": 3616, "stdev": 1226},
-        {"start": 4059, "end": 4138, "stdev": 1225},
-        {"start": 869, "end": 948, "stdev": 1224},
-        # batch with similar stdev
-        {"start": 4687, "end": 4766, "stdev": 987},
-        {"start": 3989, "end": 4068, "stdev": 986},
-        {"start": 1891, "end": 1970, "stdev": 987},
-        # batch with medium_low stdev
-        {"start": 309, "end": 388, "stdev": 755},
-        {"start": 2115, "end": 2194, "stdev": 754},
-        {"start": 101, "end": 180, "stdev": 754},
-        # batch with lowest stdev
-        {"start": 4181, "end": 4260, "stdev": 562},
-        {"start": 135, "end": 214, "stdev": 531},
-        {"start": 2025, "end": 2104, "stdev": 529},
-    ]
-    for batch in batch_list_b80:
-        extract_context_tokens(
-            input_filename,
-            f"/home/ginasohn/step_tl/dynamic_par/azure_trace/b{batch_size}/conv_stdev{batch['stdev']:04d}_{batch['start']:04d}_{batch['end']:04d}.npy",
-            batch["start"],
-            batch["end"],
-            batch_size,
-        )
+    # batch_size = 80
+    # batch_list_b80 = [
+    #     # batch with high stdev
+    #     {"start": 981, "end": 1060, "stdev": 1413},
+    #     {"start": 3227, "end": 3306, "stdev": 1334},
+    #     {"start": 815, "end": 894, "stdev": 1310},
+    #     # batch with medium_high stdev
+    #     {"start": 3537, "end": 3616, "stdev": 1226},
+    #     {"start": 4059, "end": 4138, "stdev": 1225},
+    #     {"start": 869, "end": 948, "stdev": 1224},
+    #     # batch with similar stdev
+    #     {"start": 4687, "end": 4766, "stdev": 987},
+    #     {"start": 3989, "end": 4068, "stdev": 986},
+    #     {"start": 1891, "end": 1970, "stdev": 987},
+    #     # batch with medium_low stdev
+    #     {"start": 309, "end": 388, "stdev": 755},
+    #     {"start": 2115, "end": 2194, "stdev": 754},
+    #     {"start": 101, "end": 180, "stdev": 754},
+    #     # batch with lowest stdev
+    #     {"start": 4181, "end": 4260, "stdev": 562},
+    #     {"start": 135, "end": 214, "stdev": 531},
+    #     {"start": 2025, "end": 2104, "stdev": 529},
+    # ]
+    # for batch in batch_list_b80:
+    #     extract_context_tokens(
+    #         input_filename,
+    #         f"/home/ginasohn/step_tl/dynamic_par/azure_trace/b{batch_size}/conv_stdev{batch['stdev']:04d}_{batch['start']:04d}_{batch['end']:04d}.npy",
+    #         batch["start"],
+    #         batch["end"],
+    #         batch_size,
+    #     )
