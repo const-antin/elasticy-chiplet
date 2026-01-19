@@ -162,6 +162,33 @@ def create_bar_charts(
 
     ax1.grid(True, alpha=0.3, linestyle="-", linewidth=1.5, axis="y")
 
+    # Add curved arrows from static to dynamic for each model
+    for i, model_name in enumerate(["Mixtral", "Qwen"]):
+        # Get static and dynamic speedup values
+        static_speedup = mixtral_speedup[0] if i == 0 else qwen_speedup[0]
+        dynamic_speedup = mixtral_speedup[2] if i == 0 else qwen_speedup[2]
+
+        # Position of arrows
+        x_static = i - width  # Position of static bar (center)
+        x_dynamic = i + width - width / 2  # Center of dynamic bar
+
+        # Add curved arrow from top of static bar to center of dynamic bar
+        ax1.annotate(
+            "",
+            xy=(x_dynamic, dynamic_speedup),  # End point (center of dynamic bar)
+            xytext=(x_static, static_speedup),  # Start point (static bar top)
+            arrowprops=dict(
+                arrowstyle="->",
+                lw=4,
+                color="black",
+                connectionstyle="arc3,rad=-0.3",  # Creates curved arrow (negative = curve upwards)
+                shrinkA=0,
+                shrinkB=0,
+                mutation_scale=35,  # Larger arrow head
+            ),
+            zorder=3,
+        )
+
     # Chart 2: On-chip Memory
     ax2 = axes[1]
     bars2_static = ax2.bar(
@@ -244,12 +271,12 @@ def create_bar_charts(
             xy=(x_pos, dynamic_mem),  # End point (dynamic bar top)
             xytext=(x_pos, static_mem),  # Start point (static bar height)
             arrowprops=dict(
-                arrowstyle="<->",
-                lw=3,
+                arrowstyle="->",
+                lw=4,
                 color="black",
                 shrinkA=0,
                 shrinkB=0,
-                # mutation_scale=30,  # Larger arrow heads
+                mutation_scale=25,  # Larger arrow heads
             ),
             zorder=3,
         )
@@ -349,9 +376,9 @@ if __name__ == "__main__":
     mixtral_model_name = "Mixtral8x7B"
 
     is_large = True
-    qwen_static_path = f"./end_to_end/20260106/static_{qwen_model_name}_tile8.csv"
-    qwen_static2_path = f"./end_to_end/20260106/static_{qwen_model_name}_tile64.csv"
-    qwen_dynamic_path = f"./end_to_end/20260106/dynamic_{qwen_model_name}.csv"
+    qwen_static_path = f"./end_to_end/20260110/static_{qwen_model_name}_tile8.csv"
+    qwen_static2_path = f"./end_to_end/20260110/static_{qwen_model_name}_tile64.csv"
+    qwen_dynamic_path = f"./end_to_end/20260110/dynamic_{qwen_model_name}.csv"
     mixtral_static_path = (
         f"./end_to_end/20260106/static_{mixtral_model_name}_tile16.csv"
     )
