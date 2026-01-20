@@ -4,6 +4,13 @@ import RegFile::*;
 import Vector::*;
 import Types::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_METADATA_GEN_HELPER
+`define DEBUG_METADATA_GEN_HELPER_DISPLAY(args) $display args
+`else
+`define DEBUG_METADATA_GEN_HELPER_DISPLAY(args) if (False) $display args
+`endif
+
 // ========================= Interfaces =========================
 
 interface MetaDataGenEncoder#(type t);
@@ -45,7 +52,7 @@ module mkMetaDataGenEncoder (MetaDataGenEncoder#(t)) provisos (Bits#(t, 32));
   method Action init(UInt#(7) file) if (!inited);
     let f <- $fopen(pathForId(file), "w");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not create %0s", file);
+      `DEBUG_METADATA_GEN_HELPER_DISPLAY(("ERROR: Could not create %0s", file));
       $finish(1);
     end
     $fclose(f);
@@ -56,7 +63,7 @@ module mkMetaDataGenEncoder (MetaDataGenEncoder#(t)) provisos (Bits#(t, 32));
   method Action write(UInt#(7) file, Int#(32) select) if (inited);
     let f <- $fopen(pathForId(file), "w");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not open %0s for write", file);
+      `DEBUG_METADATA_GEN_HELPER_DISPLAY(("ERROR: Could not open %0s for write", file));
       $finish(1);
     end
     $fdisplay(f, "%032h", select);

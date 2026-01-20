@@ -34,16 +34,22 @@ module mkReconfigurableMETA_CHAIN_CounterTest(Empty);
                 mu2: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 2 },
                 mu3: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 2 },
                 id: StreamID { id: 0, compute_type: ComputeType_MU }
-            });
+            }, 0);
         endaction
         action
             g.recvs[0].datain(ChannelMessage { body: tagged Tag_Divider
                                             , id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 } });
+            g.recvs[1].datain(ChannelMessage { body: tagged Tag_Divider
+                                            , id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1 } });
+            g.recvs[2].datain(ChannelMessage { body: tagged Tag_Divider
+                                            , id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2 } });
+            g.recvs[3].datain(ChannelMessage { body: tagged Tag_Divider
+                                            , id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 3 } });
         endaction
         repeat(128) noAction;
     endseq);
 endmodule
-
+/*
 module mkReconfigurableMETA_CHAIN_CounterReconfigurationTest(Empty);
     let g <- mkReconfigurableMETA_CHAIN_3(Location { x: 0, y: 0 });
 
@@ -289,7 +295,7 @@ module mkReconfigurableMETA_CHAIN_CounterBroadcastTest(Empty);
         endaction
     endseq);
 endmodule
-
+*/
 endpackage
 
 

@@ -10,6 +10,13 @@ import Connectable::*;
 import GetPut::*;
 import ConfigReg::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_BROADCAST
+    `define DEBUG_BROADCAST_DISPLAY(args) $display args
+`else
+    `define DEBUG_BROADCAST_DISPLAY(args) if (False) $display args
+`endif
+
 // Broadcast
 interface Broadcast_IFC;
 
@@ -70,7 +77,7 @@ module mkBroadcast#(
 
         accept_wire <= all_dequeued;
         if (all_dequeued) begin
-            $display("All dequeued. Resetting dequeued flags");
+            `DEBUG_BROADCAST_DISPLAY(("All dequeued. Resetting dequeued flags"));
             function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
             mapM_(set_false, dequeued);
         end else begin 
@@ -101,7 +108,7 @@ module mkBroadcast#(
         function SendCommit#(Maybe#(ChannelMessage)) mkSendInterface(Integer i);
             return (interface SendCommit;
                 method Action ack();
-                    $display("Acking output %d", i);
+                    `DEBUG_BROADCAST_DISPLAY(("Acking output %d", i));
                     new_dequeued[i] <= True;
                 endmethod
 
@@ -190,7 +197,7 @@ module mkBroadcastTest (Empty);
         rule dequeue if (cycle % (7*i + 1) == 0);
             let msg = b.send()[i].dataout();
             if (go_dequeue[i]) begin
-                $display("Dequeued %d", i);
+                `DEBUG_BROADCAST_DISPLAY(("Dequeued %d", i));
                 go_dequeue[i] <= False;
                 done_dequeue[i] <= True;
                 b.send()[i].ack();
@@ -209,7 +216,7 @@ module mkBroadcastTest (Empty);
         seq 
             action 
                 let x <- b.set_new_config(b_config);
-                $display("Configured Broadcast");
+                `DEBUG_BROADCAST_DISPLAY(("Configured Broadcast"));
             endaction 
             action 
                 b.set_default_config();
@@ -220,10 +227,10 @@ module mkBroadcastTest (Empty);
             while (!done_dequeue[0] || !done_dequeue[1]) noAction;
             action 
                 let x <- b.set_new_config(b_config_intermediate);
-                $display("Configured Broadcast Intermediate. Got state: ", fshow(x));
+                `DEBUG_BROADCAST_DISPLAY(("Configured Broadcast Intermediate. Got state: ", fshow(x)));
                 b_state <= x;
                 if (!isValid(data_input)) begin
-                    $display("ERROR: Broadcast dequeued the input element too early");
+                    `DEBUG_BROADCAST_DISPLAY(("ERROR: Broadcast dequeued the input element too early"));
                     $fatal(-1);
                 end 
             endaction 
@@ -232,7 +239,7 @@ module mkBroadcastTest (Empty);
             endaction 
             action 
                 let x <- b.set_state(b_state.Valid);
-                $display("Set State Broadcast");
+                `DEBUG_BROADCAST_DISPLAY(("Set State Broadcast"));
             endaction 
             go_dequeue[2] <= True;
             go_dequeue[3] <= True;
@@ -243,10 +250,10 @@ module mkBroadcastTest (Empty);
             noAction;
             action 
                 if (isValid(data_input)) begin
-                    $display("ERROR: Broadcast should have dequeued the input element");
+                    `DEBUG_BROADCAST_DISPLAY(("ERROR: Broadcast should have dequeued the input element"));
                     $fatal(-1);
                 end else begin
-                    $display("SUCCESS: No more input element to dequeue");
+                    `DEBUG_BROADCAST_DISPLAY(("SUCCESS: No more input element to dequeue"));
                 end
             endaction 
         endseq 
@@ -257,7 +264,7 @@ module mkBroadcastSmokeTest (Empty);
     let b <- mkBroadcast(0);
 
     rule fin;
-        $display("This module built successfully");
+        `DEBUG_BROADCAST_DISPLAY(("This module built successfully"));
         $finish(0);
     endrule
 endmodule
@@ -266,7 +273,7 @@ module mkBroadcastAcceptWireIsFalseWhenNotConfigured (Empty);
     let b <- mkBroadcast(0);
 
     rule fin;
-        $display("This module built successfully");
+        `DEBUG_BROADCAST_DISPLAY(("This module built successfully"));
         $finish(0);
     endrule
 endmodule

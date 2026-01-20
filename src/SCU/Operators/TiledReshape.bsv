@@ -6,6 +6,13 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_TILEDRESHAPE
+`define DEBUG_TILEDRESHAPE_DISPLAY(args) $display args
+`else
+`define DEBUG_TILEDRESHAPE_DISPLAY(args) if (False) $display args
+`endif
+
 typedef 4 ACCUM_TILED_RETILE_NUM_INPUTS;
 typedef 4 ACCUM_TILED_RETILE_NUM_OUTPUTS;
 
@@ -46,8 +53,8 @@ module mkTiledReshape#(
 
     rule compute if (configured == CONFIGURED && !reconfiguring);
         if (input_message.body matches tagged Tag_Data .current) begin
-            $display("Reshape: input: %s", fshow(current));
-            $display("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank);
+            `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: input: %s", fshow(current)));
+            `DEBUG_TILEDRESHAPE_DISPLAY(("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank));
 
             let col = col_this_rank;
             let row = row_this_rank;
@@ -58,18 +65,18 @@ module mkTiledReshape#(
             if (st == 0) begin 
                 col_this_rank <= col_this_rank + 1;
                 if (col + 1 >= num_cols) begin 
-                    $display("Col overflow");
+                    `DEBUG_TILEDRESHAPE_DISPLAY(("Col overflow"));
                     $finish(-1);
                 end 
             end else if (st == 1) begin
                 col_this_rank <= col_this_rank + 1;
                 row_this_rank <= row_this_rank + 1;
                 if (col != num_cols) begin 
-                    $display("Reshape: Error: Tokens until rank 1 did not shape a tile.");
+                    `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: Error: Tokens until rank 1 did not shape a tile."));
                     $finish(-1);
                 end
                 if ((row + 1) >= num_rows) begin 
-                    $display("Reshape: Row overflow");
+                    `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: Row overflow"));
                     $finish(-1);
                 end 
             end 
@@ -80,7 +87,7 @@ module mkTiledReshape#(
                 activityWire <= True;
             end else if (st == 2) begin 
                 if (col + 1 != num_cols || row + 1 != num_rows) begin 
-                    $display("invalid st2");
+                    `DEBUG_TILEDRESHAPE_DISPLAY(("invalid st2"));
                     $finish(-1);
                 end
                 row_this_rank <= 0;
@@ -103,7 +110,7 @@ module mkTiledReshape#(
                         let bv_packed = pack(replicate(pad_value.Valid));
                         el = tuple2(tagged Tag_Tile bv_packed, 0);
                     end else begin 
-                        $display("Would have to pad, but don't have pad value");
+                        `DEBUG_TILEDRESHAPE_DISPLAY(("Would have to pad, but don't have pad value"));
                         $finish(-1);
                     end 
                 end
@@ -137,7 +144,7 @@ module mkTiledReshape#(
                     input_used <= True;
                     activityWire <= True;
                 end else begin 
-                    $display("Reshape: Invalid case");
+                    `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: Invalid case"));
                     $finish(-1);
                 end 
             end 
@@ -173,7 +180,7 @@ module mkTiledReshape#(
                 input_used <= True;
                 activityWire <= True;
             end else begin 
-                $display("Reshape: Invalid case");
+                `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: Invalid case"));
                 $finish(-1);
             end 
         end 

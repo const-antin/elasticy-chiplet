@@ -5,6 +5,13 @@ import Vector::*;
 import Types::*;
 import Configs::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_SERDESINSTRUCTION
+    `define DEBUG_SERDESINSTRUCTION_DISPLAY(args) $display args
+`else
+    `define DEBUG_SERDESINSTRUCTION_DISPLAY(args) if (False) $display args
+`endif
+
 // Module to encode and write instructions to a hex file
 // Parametric over bit vector width to support arbitrary length
 
@@ -32,23 +39,23 @@ module mkInstructionEncoder(InstructionEncoder#(t)) provisos(Bits#(t, tSize));
     rule initialize (!initialized);
         File fh <- $fopen("instructions.hex", "w");
         if (fh == InvalidFile) begin
-            $display("ERROR: Could not create instructions.hex");
+            `DEBUG_SERDESINSTRUCTION_DISPLAY(("ERROR: Could not create instructions.hex"));
             $finish(1);
         end
         // Write placeholder for instruction count (will be updated in close())
         $fwrite(fh, "00000000\n");
         $fclose(fh);
         initialized <= True;
-        $display("InstructionEncoder: Initialized instructions.hex");
+        `DEBUG_SERDESINSTRUCTION_DISPLAY(("InstructionEncoder: Initialized instructions.hex"));
     endrule
     
     // Write an instruction by opening in append mode
     method Action writeInstruction(t instruction) if (initialized);
         File fh <- $fopen("instructions.hex", "a");
         if (fh == InvalidFile) begin
-            $display("ERROR: Could not open instructions.hex for appending");
+            `DEBUG_SERDESINSTRUCTION_DISPLAY(("ERROR: Could not open instructions.hex for appending"));
         end else begin
-            $display("Writing instruction[%d]: %h", instructionCount, pack(instruction));
+            `DEBUG_SERDESINSTRUCTION_DISPLAY(("Writing instruction[%d]: %h", instructionCount, pack(instruction)));
             $fwrite(fh, "%h\n", pack(instruction));
             $fclose(fh);
             instructionCount <= instructionCount + 1;
@@ -60,11 +67,11 @@ module mkInstructionEncoder(InstructionEncoder#(t)) provisos(Bits#(t, tSize));
         // Reopen the file in write mode to update the count
         File fh <- $fopen("instructions.hex", "r+");
         if (fh == InvalidFile) begin
-            $display("ERROR: Could not reopen instructions.hex to write count");
+            `DEBUG_SERDESINSTRUCTION_DISPLAY(("ERROR: Could not reopen instructions.hex to write count"));
         end else begin
             $fwrite(fh, "%08h", instructionCount);
             $fclose(fh);
-            $display("InstructionEncoder: Wrote instruction count %d to file", instructionCount);
+            `DEBUG_SERDESINSTRUCTION_DISPLAY(("InstructionEncoder: Wrote instruction count %d to file", instructionCount));
         end
     endmethod
 endmodule
@@ -89,19 +96,19 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
         
         // Assert that the count is smaller than maxInstructions
         if (count > fromInteger(valueOf(maxInstructions))) begin
-            $display("ERROR: Instruction count %d exceeds maxInstructions %d", count, valueOf(maxInstructions));
+            `DEBUG_SERDESINSTRUCTION_DISPLAY(("ERROR: Instruction count %d exceeds maxInstructions %d", count, valueOf(maxInstructions)));
             $finish(1);
         end
         
         totalInstructions <= count;
         initialized <= True;
-        $display("InstructionDecoder: Loaded %d instructions from instructions.hex (max: %d)", count, valueOf(maxInstructions));
+        `DEBUG_SERDESINSTRUCTION_DISPLAY(("InstructionDecoder: Loaded %d instructions from instructions.hex (max: %d)", count, valueOf(maxInstructions)));
     endrule
     
     // Read an instruction (starting from index 1, since index 0 is the count)
     method ActionValue#(t) readInstruction() if (initialized && readIndex < totalInstructions);
         let instruction = instructions.sub(truncate(readIndex + 1));
-        $display("Read instruction[%d]: %h", readIndex, instruction);
+        `DEBUG_SERDESINSTRUCTION_DISPLAY(("Read instruction[%d]: %h", readIndex, instruction));
         readIndex <= readIndex + 1;
         return unpack(instruction);
     endmethod
@@ -113,7 +120,7 @@ module mkInstructionDecoder(InstructionDecoder#(t, maxInstructions))
     
     // Close method (no-op)
     method Action close() if (initialized);
-        $display("InstructionDecoder: Close called (no-op)");
+        `DEBUG_SERDESINSTRUCTION_DISPLAY(("InstructionDecoder: Close called (no-op)"));
     endmethod
 endmodule
 

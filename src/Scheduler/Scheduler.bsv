@@ -16,6 +16,18 @@ import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
 
 typedef 32 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
+`include "DebugFlags.bsv"
+
+`ifdef DEBUG_SCHEDULER
+    // Single-arg macro trick: pass the *entire* $display argument list as one
+    // parenthesized token, e.g.:
+    //   `DEBUG_SCHEDULER_DISPLAY(("msg", arg1, arg2, ...));
+    // This avoids needing variadic macros.
+    `define DEBUG_SCHEDULER_DISPLAY(args) $display args
+`else
+    // Keep argument parsing/typing intact, but never execute.
+    `define DEBUG_SCHEDULER_DISPLAY(args) if (False) $display args
+`endif
 
 interface Scheduler#(numeric type num_resources, numeric type num_slots, type config_type);
     method Action write_config(config_type cfg, Bool ready);
@@ -117,38 +129,38 @@ module mkScheduler#(
     function Bool already_allocated(GlobalPortID id, Maybe#(GlobalPortID) mapped) = isValid(mapped) &&& mapped.Valid.sid == id.sid;
 
     rule display_activity if (started);
-        $display("Activity for compute type: ", fshow(my_compute_type), fshow(activity));
+        `DEBUG_SCHEDULER_DISPLAY(("Activity for compute type: ", fshow(my_compute_type), fshow(activity)));
     endrule
 
     rule display_current_mapping if (started);
-        $display("Current resource mapping for compute type %s:", fshow(my_compute_type));
+        `DEBUG_SCHEDULER_DISPLAY(("Current resource mapping for compute type %s:", fshow(my_compute_type)));
         for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
             let mapped = presently_mapped[i];
             if (mapped matches tagged Valid .gpid) begin
-                $display("  Slot %d: %s", i, fshow(gpid));
+                `DEBUG_SCHEDULER_DISPLAY(("  Slot %d: %s", i, fshow(gpid)));
             end else begin
-                $display("  Slot %d: (unmapped)", i);
+                `DEBUG_SCHEDULER_DISPLAY(("  Slot %d: (unmapped)", i));
             end
         end
     endrule
 
     rule display_ready if (started);
-        $display("Next ready node for compute type %s: %s", fshow(my_compute_type), fshow(ready.top));
+        `DEBUG_SCHEDULER_DISPLAY(("Next ready node for compute type %s: %s", fshow(my_compute_type), fshow(ready.top)));
     endrule 
 
     // (* fire_when_enabled *)  // Commented out due to scheduling conflicts
     rule schedule_it if (started &&&
         find_inactive_avoiding_location(activity, tpl_3(ready.top)) matches tagged Valid .idx
     );
-        $display("chose %d as the inactive node in scheduler for compute type %s", idx, fshow(my_compute_type));
-        $display("All nodes: ", fshow(activity));
+        `DEBUG_SCHEDULER_DISPLAY(("chose %d as the inactive node in scheduler for compute type %s", idx, fshow(my_compute_type)));
+        `DEBUG_SCHEDULER_DISPLAY(("All nodes: ", fshow(activity)));
 
         let entry = ready.top; // (next_node, needs_response, requestor_location_if_any)
         let next_node = tpl_1(entry);
         let needs_response = tpl_2(entry);
         let requestor_loc_m = tpl_3(entry);
-        $display("Allocating the new node %s", fshow(next_node));
-        $display("Requestor location constraint: %s", fshow(requestor_loc_m));
+        `DEBUG_SCHEDULER_DISPLAY(("Allocating the new node %s", fshow(next_node)));
+        `DEBUG_SCHEDULER_DISPLAY(("Requestor location constraint: %s", fshow(requestor_loc_m)));
         let coords = idToGlobalCoords(idx);
 
         let allocated = findIndex(already_allocated(next_node), presently_mapped);
@@ -156,13 +168,13 @@ module mkScheduler#(
         if (allocated matches tagged Valid .v) begin 
             // Mark the node as utilized by updating activity
             next_activity[v].send();
-            $display("Node %d is already allocated", next_node);
-            $display("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase.");
+            `DEBUG_SCHEDULER_DISPLAY(("Node %d is already allocated", next_node));
+            `DEBUG_SCHEDULER_DISPLAY(("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase."));
 
             if (requests_to_preemption_table[next_node.pid].notFull) begin 
 
                 ready.pop;
-                $display("Enqueuing request for an already allocated node, as to issue the port response a second time");
+                `DEBUG_SCHEDULER_DISPLAY(("Enqueuing request for an already allocated node, as to issue the port response a second time"));
                 
                 for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
                     let node = next_node;
@@ -170,7 +182,7 @@ module mkScheduler#(
                     requests_to_preemption_table[i].enq(tagged Tag_StartReading StartReading { request_id: node, x: coords.fst, y: coords.snd });
                 end
             end else begin 
-                $display("I would like to enqueue a request for an already allocated node, but the request to preemption table FIFO is full");
+                `DEBUG_SCHEDULER_DISPLAY(("I would like to enqueue a request for an already allocated node, but the request to preemption table FIFO is full"));
             end 
         end else if (requests_to_preemption_table[next_node.pid].notFull) begin 
             ready.pop;
@@ -178,14 +190,14 @@ module mkScheduler#(
 
             presently_mapped[idx] <= tagged Valid next_node;
             let next_config = configs.sub(truncate(next_node.sid.id));
-            $display("Next config: %s", fshow(next_config));
+            `DEBUG_SCHEDULER_DISPLAY(("Next config: %s", fshow(next_config)));
             let old_is_blocked <- allocate[idx](next_config, last_blocked[idx]);
             let reason = activity_in[idx];
 
             if (old_is_blocked != last_blocked[idx]) begin 
-                $display("BLOCKED DOES NOT MATCH!");
-                $display("Old is blocked: %d", old_is_blocked);
-                $display("Last blocked: %d", last_blocked[idx]);
+                `DEBUG_SCHEDULER_DISPLAY(("BLOCKED DOES NOT MATCH!"));
+                `DEBUG_SCHEDULER_DISPLAY(("Old is blocked: %d", old_is_blocked));
+                `DEBUG_SCHEDULER_DISPLAY(("Last blocked: %d", last_blocked[idx]));
             end 
 
             let seen_as_blocked = old_is_blocked != 0 || pack(last_blocked[idx]) != 0; // TODO: Check which one is sufficient
@@ -197,9 +209,9 @@ module mkScheduler#(
                 end
                 blocked.upd(truncate(v.id), seen_as_blocked);
                 if (seen_as_blocked) begin 
-                    $display("Prior node %d is seen as blocked", v.id);
+                    `DEBUG_SCHEDULER_DISPLAY(("Prior node %d is seen as blocked", v.id));
                 end else begin 
-                    $display("Prior node %d is seen as idling", v.id);
+                    `DEBUG_SCHEDULER_DISPLAY(("Prior node %d is seen as idling", v.id));
                 end 
             end 
 
@@ -210,34 +222,39 @@ module mkScheduler#(
             end
             w_new <= tagged Valid idx;
         end else begin 
-            $display("Request to preemption table is full");
-            $display("Cannot schedule node yet.");
+            `DEBUG_SCHEDULER_DISPLAY(("Request to preemption table is full"));
+            `DEBUG_SCHEDULER_DISPLAY(("Cannot schedule node yet."));
         end 
     endrule
 
     (* descending_urgency = "handle_unblock, schedule_it" *)
     rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == True);
-        $display("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type));
-        $display("Moving node into ready");
+        `DEBUG_SCHEDULER_DISPLAY(("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type)));
+        `DEBUG_SCHEDULER_DISPLAY(("Moving node into ready"));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
         if (!marked_as_ready.sub(truncate(x.sid.id))) begin 
-            $display("Node %d is marked as ready", x.sid.id);
+            `DEBUG_SCHEDULER_DISPLAY(("Node %d is marked as ready", x.sid.id));
             marked_as_ready.upd(truncate(x.sid.id), True);
             ready.push(tuple3(x, False, tagged Invalid));
         end else begin 
-            $display("Node %d is already marked as ready", x.sid.id);
+            `DEBUG_SCHEDULER_DISPLAY(("Node %d is already marked as ready", x.sid.id));
         end 
         
         blocked.upd(truncate(x.sid.id), False);
-        $display("Node %d is now ready", x.sid.id);
+        `DEBUG_SCHEDULER_DISPLAY(("Node %d is now ready", x.sid.id));
     endrule 
 
     rule has_request if (started &&& request_from_ic.notEmpty &&&
         tpl_2(request_from_ic.first) matches tagged Tag_Request .rq &&&
         rq.request_id.sid.compute_type == my_compute_type
     );
-        $display("There is a pending request for this scheduler: ", fshow(request_from_ic.first));
+        `DEBUG_SCHEDULER_DISPLAY( ("There is a pending request for this scheduler: ", fshow(request_from_ic.first)) );
+    endrule 
+
+    rule finish if (started &&& pack(activity) == 0 &&& !ready.notEmpty);
+        `DEBUG_SCHEDULER_DISPLAY(("All nodes are inactive and there are no ready nodes, program execution is complete"));
+        $finish;
     endrule 
 
     function Bool is_for_me(RequestChannel rq);
@@ -276,7 +293,7 @@ module mkScheduler#(
     */
     (* descending_urgency = "handle_unblock, handle_request" *)
     rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
-        $display("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type));
+        `DEBUG_SCHEDULER_DISPLAY( ("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type)) );
         let req_tup = request_from_ic.first;
         let requestor_loc = tpl_1(req_tup);
         let rq = tpl_2(req_tup);
@@ -287,28 +304,28 @@ module mkScheduler#(
 
         if (allocated matches tagged Valid .v) begin 
             next_activity[v].send();
-            $display("Node %d is already allocated", id.sid.id);
+            `DEBUG_SCHEDULER_DISPLAY(("Node %d is already allocated", id.sid.id));
 
             if (requests_to_preemption_table[id.pid].notFull) begin 
                 request_from_ic.deq;
                 let coords = idToGlobalCoords(v);
                 requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(rq));
             end else begin 
-                $display("I would like to enqueue a request, but the request to preemption table FIFO is full");
+                `DEBUG_SCHEDULER_DISPLAY(("I would like to enqueue a request, but the request to preemption table FIFO is full"));
             end 
             
         end else if (ready.notFull &&& !is_ready) begin // TODO: This node should also not be allocated
-            $display("We moved the node %s into ready because there is a request and its not blocked", fshow(id.sid.id));
+            `DEBUG_SCHEDULER_DISPLAY(("We moved the node %s into ready because there is a request and its not blocked", fshow(id.sid.id)));
             request_from_ic.deq;
             marked_as_ready.upd(truncate(id.sid.id), True);
             ready.push(tuple3(id, True, tagged Valid requestor_loc));
             requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(rq));
         end else begin 
             if (!ready.notFull) begin 
-                $display("We did not move the node %s into ready because there is no space", fshow(id.sid.id));
+                `DEBUG_SCHEDULER_DISPLAY(("We did not move the node %s into ready because there is no space", fshow(id.sid.id)));
                 $finish(-1);
             end else begin
-                $display("Node is already in ready: %s", fshow(id.sid.id), fshow(is_ready));
+                `DEBUG_SCHEDULER_DISPLAY(("Node is already in ready: %s", fshow(id.sid.id), fshow(is_ready)));
                 request_from_ic.deq;
                 requests_to_preemption_table[id.pid].enq(get_scheduler_to_preemption(rq));
             end 
@@ -343,7 +360,7 @@ module mkScheduler#(
 
     method Action write_config(config_type cfg, Bool is_ready) if (!started);
         UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
-        $display("Writing to id %d: Instruction", id, fshow(cfg));
+        `DEBUG_SCHEDULER_DISPLAY(("Writing to id %d: Instruction", id, fshow(cfg)));
         configs.upd(id, cfg);
         blocked.upd(id, False);
         marked_as_ready.upd(id, is_ready);

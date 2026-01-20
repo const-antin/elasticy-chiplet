@@ -9,6 +9,13 @@ import StmtFSM::*;
 import FShow::*;
 import CommitIfc::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_UNARYMAP
+    `define DEBUG_UNARYMAP_DISPLAY(args) $display args
+`else
+    `define DEBUG_UNARYMAP_DISPLAY(args) if (False) $display args
+`endif
+
 interface UnaryMap_IFC;
     interface RecvCommit#(ChannelMessage) recv;
     interface SendCommit#(Maybe#(ChannelMessage)) send;
@@ -162,13 +169,13 @@ module mkUnaryMapTest (Empty);
             noAction;
             action 
                 if (isValid(output_message)) begin
-                    $display("ERROR: Output message is Valid, even though unit is not configured");
+                    `DEBUG_UNARYMAP_DISPLAY(("ERROR: Output message is Valid, even though unit is not configured"));
                     $fatal(-1);
                 end
             endaction 
             action 
                 let x <- u.set_new_config(initial_config);
-                $display("Configured UnaryMap with ID opcode");
+                `DEBUG_UNARYMAP_DISPLAY(("Configured UnaryMap with ID opcode"));
             endaction
             action 
                 // Set state to enable the unit (even if x is Invalid, we need to set configured to True)
@@ -176,22 +183,22 @@ module mkUnaryMapTest (Empty);
             endaction 
             action 
                 let x = u.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With ID opcode, output should equal input
                         if (tile != test_tile_1) begin
-                            $display("ERROR: Output tile does not match input tile for ID opcode");
+                            `DEBUG_UNARYMAP_DISPLAY(("ERROR: Output tile does not match input tile for ID opcode"));
                             $fatal(-1);
                         end
                     end
                     if (inner_count != 1) begin
-                        $display("ERROR: Inner count is not 1, got %0d", inner_count);
+                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
                         $fatal(-1);
                     end
                     if (st != 0) begin
-                        $display("ERROR: Stop token is not 0, got %0d", st);
+                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Stop token is not 0, got %0d", st));
                         $fatal(-1);
                     end
                 end
@@ -206,22 +213,22 @@ module mkUnaryMapTest (Empty);
             endaction 
             action 
                 let x = u.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With ID opcode, output should still equal input (not negated)
                         if (tile != test_tile_2) begin
-                            $display("ERROR: Output tile does not match input tile for ID opcode");
+                            `DEBUG_UNARYMAP_DISPLAY(("ERROR: Output tile does not match input tile for ID opcode"));
                             $fatal(-1);
                         end
                     end
                     if (inner_count != 1) begin
-                        $display("ERROR: Inner count is not 1, got %0d", inner_count);
+                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
                         $fatal(-1);
                     end
                     if (st != 1) begin
-                        $display("ERROR: Stop token is not 1, got %0d", st);
+                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Stop token is not 1, got %0d", st));
                         $fatal(-1);
                     end
                 end
@@ -235,7 +242,7 @@ module mkUnaryMapTest (Empty);
                     output_idx: 0
                 };
                 let x <- u.set_new_config(negate_config);
-                $display("Reconfigured UnaryMap with NEGATE_BF16 opcode");
+                `DEBUG_UNARYMAP_DISPLAY(("Reconfigured UnaryMap with NEGATE_BF16 opcode"));
             endaction
             action 
                 // Restore state if we had one, otherwise create new state
@@ -251,27 +258,27 @@ module mkUnaryMapTest (Empty);
             endaction 
             action 
                 let x = u.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With NEGATE_BF16 opcode, output should be negated
                         let expected = negate_tile(test_tile_1);
                         if (tile != expected) begin
-                            $display("ERROR: Output tile is not negated correctly");
+                            `DEBUG_UNARYMAP_DISPLAY(("ERROR: Output tile is not negated correctly"));
                             $fatal(-1);
                         end
                     end
                     if (inner_count != 1) begin
-                        $display("ERROR: Inner count is not 1, got %0d", inner_count);
+                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
                         $fatal(-1);
                     end
                     if (st != 2) begin
-                        $display("ERROR: Stop token is not 2, got %0d", st);
+                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Stop token is not 2, got %0d", st));
                         $fatal(-1);
                     end
                     if (end_token != 1) begin
-                        $display("ERROR: End token is not 1, got %0d", end_token);
+                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: End token is not 1, got %0d", end_token));
                         $fatal(-1);
                     end
                 end
@@ -279,12 +286,12 @@ module mkUnaryMapTest (Empty);
             endaction 
             action 
                 if (isValid(input_message)) begin
-                    $display("ERROR: Input message is Valid, but it should be invalidated");
+                    `DEBUG_UNARYMAP_DISPLAY(("ERROR: Input message is Valid, but it should be invalidated"));
                     $fatal(-1);
                 end
             endaction 
             action 
-                $display("SUCCESS: UnaryMap unit passed all tests");
+                `DEBUG_UNARYMAP_DISPLAY(("SUCCESS: UnaryMap unit passed all tests"));
             endaction 
         endseq 
     );

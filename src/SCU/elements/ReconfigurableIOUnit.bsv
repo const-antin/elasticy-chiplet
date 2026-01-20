@@ -15,6 +15,13 @@ import Configs::*;
 import Transpose_tile::*;
 import SpecialFIFOs::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RECONFIGURABLEIOUNIT
+`define DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(args) $display args
+`else
+`define DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(args) if (False) $display args
+`endif
+
 // TODO SOMEDAY: If we can read select gen and meta data gen, we should presumably be able to write them as well. 
 
 typedef 4 NUM_INPUTS;
@@ -278,6 +285,7 @@ module mkAR_Linear#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_AR_Linear .s) begin
             idxV <= s.idxV;
             extent <= s.extent;
@@ -288,6 +296,7 @@ module mkAR_Linear#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         metaReady <= False;
         idxV <= replicate(0);
         extent <= replicate(1);
@@ -418,8 +427,8 @@ module mkAR_Dynamic#(
         emitted    <= 0;
         metaReady  <= True;
 
-        $display("AR_Dyn derive_meta: ext=%v act=%v totalTiles=%0d lastDim=%0d",
-                 ext, act, tot, ld);
+        `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AR_Dyn derive_meta: ext=%v act=%v totalTiles=%0d lastDim=%0d",
+                 ext, act, tot, ld));
     endrule
 
     Wire#(Vector#(NUM_INPUTS, Bool)) input_used      <- mkDWire(replicate(False));
@@ -455,8 +464,8 @@ module mkAR_Dynamic#(
                     Bool isLast = (newEmitted == totalTiles);
                     EndToken end_token = isLast ? 1 : 0;
 
-                    $display("AR_Dyn: emitted=%0d / %0d, idxV=%v, ST=%0d",
-                             newEmitted, totalTiles, idxV, st);
+                    `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AR_Dyn: emitted=%0d / %0d, idxV=%v, ST=%0d",
+                             newEmitted, totalTiles, idxV, st));
 
                     staging[output_idx] = tagged Valid ChannelMessage {
                         body: tagged Tag_Inner tuple4(tagged Tag_Tile t,
@@ -585,6 +594,7 @@ module mkAR_Dynamic#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_AR_Dynamic .s) begin
             idxV      <= s.idxV;
             extent    <= s.extent;
@@ -598,6 +608,7 @@ module mkAR_Dynamic#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         metaReady <= False;
         doneReading <= False;
         idxV <= replicate(0);
@@ -837,6 +848,7 @@ module mkAR_Random#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_AR_Random .s) begin
             r <= s.r;
             c <= s.c;
@@ -845,6 +857,7 @@ module mkAR_Random#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         metaReady <= False;
         r <= 0;
         c <= 0;
@@ -940,7 +953,7 @@ module mkAW_Linear#(
                     if (seen + 1 == totalNeeded) begin
                         $fclose(fh);
                         doneWriting <= True;
-                        $display("AW_Linear: wrote %0d tiles", totalNeeded);
+                        `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AW_Linear: wrote %0d tiles", totalNeeded));
                     end
                 end
             end else begin
@@ -991,6 +1004,7 @@ module mkAW_Linear#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_AW_Linear .s) begin
             seen <= s.seen;
             append_mode <= True;
@@ -998,6 +1012,7 @@ module mkAW_Linear#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         metaReady <= False;
         seen <= 0;
         append_mode <= False;
@@ -1120,7 +1135,7 @@ module mkAW_Random#(
                     let base_u   = toU32(base_addr);
                     UInt#(32) addr_u   = curAddr;
                     let line     = base_u + (addr_u * blkTiles) + (row * sc_u) + col;
-                    $display("AW_Random: addr=%0d row=%0d col=%0d -> line=%0d", addr_u, row, col, line);
+                    `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AW_Random: addr=%0d row=%0d col=%0d -> line=%0d", addr_u, row, col, line));
                     $fwrite(fh, "%h\n", tile);
 
                     dequeues[input_data_idx] = True;
@@ -1135,7 +1150,7 @@ module mkAW_Random#(
                     if (seen + 1 == totalNeeded) begin
                         $fclose(fh);
                         doneWriting <= True;
-                        $display("AW_Random: wrote %0d tiles (blocks of %0d)", totalNeeded, blkTiles);
+                        `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AW_Random: wrote %0d tiles (blocks of %0d)", totalNeeded, blkTiles));
                     end
                 end
             end else begin
@@ -1191,6 +1206,7 @@ module mkAW_Random#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_AW_Random .s) begin
             seen <= s.seen;
             curAddr <= s.curAddr;
@@ -1200,6 +1216,7 @@ module mkAW_Random#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         metaReady <= False;
         seen <= 0;
         haveAddr <= False;
@@ -1245,7 +1262,7 @@ module mkSelectGen#(
         r.open(pathForId(file_path_id));
         // Don't reset nextIdx here - it should be set by set_new_config or set_state
         opened <= True;
-        $display("SELECTGEN: opened selector file id=%0d, resuming at nextIdx=%0d", file_path_id, nextIdx);
+        `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("SELECTGEN: opened selector file id=%0d, resuming at nextIdx=%0d", file_path_id, nextIdx));
     endrule
 
     // read once, emit once
@@ -1291,12 +1308,14 @@ module mkSelectGen#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_SelectGen .s) begin
             nextIdx <= s.nextIdx;
         end
     endmethod
     
     method Action set_default_config();
+        reconfiguring.send();
         nextIdx <= 0;
     endmethod
 
@@ -1333,7 +1352,7 @@ module mkMetaDataGen#(
         r.open(pathForId(file_path_id));
         // Don't reset nextIdx here - it should be set by set_new_config or set_state
         opened <= True;
-        $display("METADATAGEN: opened metadata file id=%0d, resuming at nextIdx=%0d", file_path_id, nextIdx);
+        `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("METADATAGEN: opened metadata file id=%0d, resuming at nextIdx=%0d", file_path_id, nextIdx));
     endrule
 
     // read once, emit once
@@ -1381,12 +1400,14 @@ module mkMetaDataGen#(
     endmethod
 
     method Action set_state(ReconfigurableIOUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_MetaDataGen .s) begin
             nextIdx <= s.nextIdx;
         end
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         nextIdx <= 0;
     endmethod
 
@@ -1464,7 +1485,7 @@ Bit#(4) id
         last_cfg <= cfg;
         selected_io_unit <= get_selected_io(cfg);
         if (cfg matches tagged Valid .v) begin 
-            $display("Put IO Unit into configuration ", fshow(v));
+            let _unused = `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("Put IO Unit into configuration ", fshow(v)));
         end 
 
         Vector#(7, Maybe#(ReconfigurableIOUnitState)) c_old;
@@ -1489,6 +1510,7 @@ Bit#(4) id
     endmethod
 
     method Action set_state(Maybe#(ReconfigurableIOUnitState) st);
+        reconfiguring.send();
         if (st matches tagged Valid .state) begin
             ar_linear.set_state(state);
             ar_dynamic.set_state(state);
@@ -1503,6 +1525,7 @@ Bit#(4) id
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         ar_linear.set_default_config();
         ar_dynamic.set_default_config();
         ar_random.set_default_config();

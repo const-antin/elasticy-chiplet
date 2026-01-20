@@ -4,6 +4,13 @@ import RegFile::*;
 import Vector::*;
 import Types::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_SELECTGENHELPER
+`define DEBUG_SELECTGENHELPER_DISPLAY(args) $display args
+`else
+`define DEBUG_SELECTGENHELPER_DISPLAY(args) if (False) $display args
+`endif
+
 // ========================= Interfaces =========================
 
 interface SelectGenEncoder#(type t);
@@ -45,7 +52,7 @@ module mkSelectGenEncoder (SelectGenEncoder#(t)) provisos (Bits#(t, 128));
   method Action init(UInt#(7) file) if (!inited);
     let f <- $fopen(pathForId(file), "w");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not create %0s", file);
+      `DEBUG_SELECTGENHELPER_DISPLAY(("ERROR: Could not create %0s", file));
       $finish(1);
     end
     $fclose(f);
@@ -56,7 +63,7 @@ module mkSelectGenEncoder (SelectGenEncoder#(t)) provisos (Bits#(t, 128));
   method Action write(UInt#(7) file, UInt#(128) select) if (inited);
     let f <- $fopen(pathForId(file), "w");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not open %0s for write", file);
+      `DEBUG_SELECTGENHELPER_DISPLAY(("ERROR: Could not open %0s for write", file));
       $finish(1);
     end
     $fdisplay(f, "%032h", select);

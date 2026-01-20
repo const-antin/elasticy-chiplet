@@ -8,6 +8,13 @@ import FIFO::*;      // only for types
 import Randomizable::*;
 // No Randomizable: use a simple LFSR to avoid type headaches
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RANDOMREADERS
+    `define DEBUG_RANDOMREADERS_DISPLAY(args) $display args
+`else
+    `define DEBUG_RANDOMREADERS_DISPLAY(args) if (False) $display args
+`endif
+
 module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
     // let randomizer <- mkGenericRandomizer;
     Reg#(Int#(32)) ctr <- mkReg(1);
@@ -33,10 +40,10 @@ module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, GetS
         if (ctr > List::last(size)) begin
             data = tagged Tag_EndToken (?);
             sent_end <= True;
-            $display("RandomOffChipLoad %0d sent end token at cycle %0d", id, cc);
+            `DEBUG_RANDOMREADERS_DISPLAY(("RandomOffChipLoad %0d sent end token at cycle %0d", id, cc));
         end else begin
-            $display("Index: %d", ctr);
-            $display("Size: ", fshow(size));
+            `DEBUG_RANDOMREADERS_DISPLAY(("Index: %d", ctr));
+            `DEBUG_RANDOMREADERS_DISPLAY(("Size: ", fshow(size)));
             StopToken st = 0;
             for (Int#(32) i = 0; i < fromInteger(List::length(shape)); i = i + 1) begin
                 if (ctr % size[i] == 0) begin

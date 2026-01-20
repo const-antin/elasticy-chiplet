@@ -11,6 +11,13 @@ import Operation::*;
 import RegFile::*;
 import GetPut::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RANDOMLOAD
+    `define DEBUG_RANDOMLOAD_DISPLAY(args) $display args
+`else
+    `define DEBUG_RANDOMLOAD_DISPLAY(args) if (False) $display args
+`endif
+
 module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, GetS#(ChannelMessage)) input_fifos, Vector#(1, Put#(ChannelMessage)) output_fifos) (Empty);
     let randomizer <- mkGenericRandomizer;
     Reg#(Int#(32)) ctr <- mkReg(1);
@@ -37,8 +44,8 @@ module mkRandomOffChipLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(0, GetS
             data = Tag_EndToken;
             sent_end <= True;
         end else begin
-            $display("Index: %d", ctr);
-            $display("Size: ", fshow(size));
+            `DEBUG_RANDOMLOAD_DISPLAY(("Index: %d", ctr));
+            `DEBUG_RANDOMLOAD_DISPLAY(("Size: ", fshow(size)));
             StopToken st = 0;
             for (Int#(32) i = 0; i < fromInteger(List::length(shape)); i = i + 1) begin
                 if (ctr % size[i] == 0) begin
@@ -83,7 +90,7 @@ module mkDynamicRandomLoad#(UInt#(32) id, List#(Int#(32)) shape, Vector#(1, GetS
     endrule
 
     rule init if (state matches tagged Tag_DLS_Uninitialized);
-        $display("Dynamic Random Load initialized");
+        `DEBUG_RANDOMLOAD_DISPLAY(("Dynamic Random Load initialized"));
         randomizer.cntrl.init();
         state <= Tag_DLS_Waiting;
     endrule
@@ -204,7 +211,7 @@ module mkRandomOffChipLoadTest (Empty);
 
     rule drain;
         fifo.deq;
-        $display("Received tile: ", fshow(tpl_2(fifo.first.Tag_Data)));
+        `DEBUG_RANDOMLOAD_DISPLAY(("Received tile: ", fshow(tpl_2(fifo.first.Tag_Data))));
     endrule
 endmodule
 
@@ -221,15 +228,15 @@ module mkDynamicRandomLoadTest (Empty);
             seq 
                 action
                     in.enq(tagged Tag_Data tuple2(Tag_Ref (unpack(0)), 0));
-                    $display("Put tile with ref 0");
+                    `DEBUG_RANDOMLOAD_DISPLAY(("Put tile with ref 0"));
                 endaction
                 action
                     in.enq(tagged Tag_Data tuple2(Tag_Ref (unpack(1)), 1));
-                    $display("Put tile with ref 1");
+                    `DEBUG_RANDOMLOAD_DISPLAY(("Put tile with ref 1"));
                 endaction
                 action
                     in.enq(tagged Tag_EndToken);
-                    $display("Put end token");
+                    `DEBUG_RANDOMLOAD_DISPLAY(("Put end token"));
                 endaction
             endseq
             seq
@@ -239,7 +246,7 @@ module mkDynamicRandomLoadTest (Empty);
                     if (t matches tagged Tag_Data .td &&& tpl_2(td) == 1) begin
                         // nothing 
                     end else begin
-                        $display("Error: Expected tile with ref 1, got", fshow(t));
+                        `DEBUG_RANDOMLOAD_DISPLAY(("Error: Expected tile with ref 1, got", fshow(t)));
                         $finish(-1);
                     end 
                 endaction
@@ -249,7 +256,7 @@ module mkDynamicRandomLoadTest (Empty);
                     if (t matches tagged Tag_Data .td &&& tpl_2(td) == 3) begin
                         // nothing 
                     end else begin
-                        $display("Error: Expected tile with ref 3, got", fshow(t));
+                        `DEBUG_RANDOMLOAD_DISPLAY(("Error: Expected tile with ref 3, got", fshow(t)));
                         $finish(-1);
                     end 
                 endaction
@@ -259,7 +266,7 @@ module mkDynamicRandomLoadTest (Empty);
                     if (t matches tagged Tag_Data .td &&& tpl_2(td) == 1) begin
                         // nothing 
                     end else begin
-                        $display("Error: Expected tile with ref 1, got", fshow(t));
+                        `DEBUG_RANDOMLOAD_DISPLAY(("Error: Expected tile with ref 1, got", fshow(t)));
                         $finish(-1);
                     end 
                 endaction
@@ -269,7 +276,7 @@ module mkDynamicRandomLoadTest (Empty);
                     if (t matches tagged Tag_Data .td &&& tpl_2(td) == 4) begin
                         // nothing 
                     end else begin
-                        $display("Error: Expected tile with ref 4, got", fshow(t));
+                        `DEBUG_RANDOMLOAD_DISPLAY(("Error: Expected tile with ref 4, got", fshow(t)));
                         $finish(-1);
                     end 
                 endaction
@@ -277,9 +284,9 @@ module mkDynamicRandomLoadTest (Empty);
                     let t = in.first;
                     in.deq;
                     if (t matches tagged Tag_EndToken) begin
-                        $display("Received end token");
+                        `DEBUG_RANDOMLOAD_DISPLAY(("Received end token"));
                     end else begin
-                        $display("Error: Expected end token, got", fshow(t));
+                        `DEBUG_RANDOMLOAD_DISPLAY(("Error: Expected end token, got", fshow(t)));
                         $finish(-1);
                     end
                 endaction
@@ -302,18 +309,18 @@ module mkLongDynamicRandomLoadTest (Empty);
             seq 
                 action
                     in.enq(tagged Tag_Data tuple2(Tag_Ref (unpack(0)), 0));
-                    $display("Put tile with ref 0 / Should be discarded");
+                    `DEBUG_RANDOMLOAD_DISPLAY(("Put tile with ref 0 / Should be discarded"));
                 endaction
                 action
                     in.enq(tagged Tag_Data tuple2(Tag_Ref (unpack(0)), 2));
-                    $display("Put tile with ref 2");
+                    `DEBUG_RANDOMLOAD_DISPLAY(("Put tile with ref 2"));
                 endaction
             endseq
             seq
                 while (True)
                     action
                             out.deq;
-                            $display(fshow(out.first));
+                            `DEBUG_RANDOMLOAD_DISPLAY((fshow(out.first)));
                     endaction  
             endseq 
         endpar
@@ -331,11 +338,11 @@ module mkFileSelectGenTest (Empty);
         seq
             repeat (num_elements)
                 action
-                    $display("Got %b", tpl_1(fifo.first.Tag_Data).Tag_Selector);
+                    `DEBUG_RANDOMLOAD_DISPLAY(("Got %b", tpl_1(fifo.first.Tag_Data).Tag_Selector));
                     fifo.deq;
                 endaction 
             action
-                $display("Got ", fshow(fifo.first));
+                `DEBUG_RANDOMLOAD_DISPLAY(("Got ", fshow(fifo.first)));
                 fifo.deq;
             endaction 
         endseq 

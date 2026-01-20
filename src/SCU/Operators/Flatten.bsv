@@ -5,6 +5,9 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 import StmtFSM::*;
+import DebugFlags::*;
+
+`ifdef DEBUG_FLATTEN `define DEBUG_FLATTEN_DISPLAY(args) $display args `else `define DEBUG_FLATTEN_DISPLAY(args) if (False) $display args `endif
 
 typedef 4 FLATTEN_NUM_INPUTS;
 typedef 4 FLATTEN_NUM_OUTPUTS;
@@ -81,11 +84,12 @@ module mkFlatten#(
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
         let prev_configured = configured;
-        configured <= NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Flatten .x) begin 
-            input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank;
+            rank <= x.rank;
             configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end
+        end else begin 
+            configured <= NOT_SELECTED;
+        end 
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (prev_configured == CONFIGURED) begin
             state = tagged Valid tagged Tag_Flatten FlattenState{};
@@ -94,13 +98,14 @@ module mkFlatten#(
     endmethod
     
     method Action set_state(ReconfigurableMetaUnitState state);
-        // Flatten currently has no internal state to restore
+        reconfiguring.send();
         if (state matches tagged Tag_Flatten .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
         end
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
         end
@@ -156,20 +161,20 @@ module mkFlattenTest (Empty);
             noAction;
             action 
                 if (isValid(output_message)) begin
-                    $display("ERROR: Output message is Valid, even through unit is not configured");
+                    `DEBUG_FLATTEN_DISPLAY(("ERROR: Output message is Valid, even through unit is not configured"));
                     $fatal(-1);
                 end
             endaction 
             action 
                 let x <- f.set_new_config(initial_config);
-                $display("Configured Flatten");
+                `DEBUG_FLATTEN_DISPLAY(("Configured Flatten"));
             endaction 
             action 
                 let x = f.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_FLATTEN_DISPLAY(("Output message: ", fshow(x)));
                 let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 0) begin
-                    $display("ERROR: Stop token is not 0, but it should just pass through (st < rank)");
+                    `DEBUG_FLATTEN_DISPLAY(("ERROR: Stop token is not 0, but it should just pass through (st < rank)"));
                     $fatal(-1);
                 end
                 f.send.ack();
@@ -183,10 +188,10 @@ module mkFlattenTest (Empty);
             endaction 
             action 
                 let x = f.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_FLATTEN_DISPLAY(("Output message: ", fshow(x)));
                 let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 0) begin
-                    $display("ERROR: Stop token is not 0, but it should flatten to 0 (st == rank)");
+                    `DEBUG_FLATTEN_DISPLAY(("ERROR: Stop token is not 0, but it should flatten to 0 (st == rank)"));
                     $fatal(-1);
                 end
                 f.send.ack();
@@ -200,22 +205,22 @@ module mkFlattenTest (Empty);
             endaction 
             action 
                 let x = f.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_FLATTEN_DISPLAY(("Output message: ", fshow(x)));
                 let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 2) begin
-                    $display("ERROR: Stop token is not 2, but it should flatten to 2 (st > rank)");
+                    `DEBUG_FLATTEN_DISPLAY(("ERROR: Stop token is not 2, but it should flatten to 2 (st > rank)"));
                     $fatal(-1);
                 end
                 f.send.ack();
             endaction 
             action 
                 if (isValid(input_message)) begin
-                    $display("ERROR: Input message is Valid, but it should be invalidated");
+                    `DEBUG_FLATTEN_DISPLAY(("ERROR: Input message is Valid, but it should be invalidated"));
                     $fatal(-1);
                 end
             endaction 
             action 
-                $display("SUCCESS: Flatten unit passed all tests");
+                `DEBUG_FLATTEN_DISPLAY(("SUCCESS: Flatten unit passed all tests"));
             endaction 
         endseq 
     );

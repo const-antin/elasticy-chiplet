@@ -7,6 +7,13 @@ import Configs::*;
 import CommitIfc::*;
 import StmtFSM::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_ACCUM
+`define DEBUG_ACCUM_DISPLAY(args) $display args
+`else
+`define DEBUG_ACCUM_DISPLAY(args) if (False) $display args
+`endif
+
 interface Accum_IFC;
     interface RecvCommit#(ChannelMessage) recv;
     interface SendCommit#(Maybe#(ChannelMessage)) send;
@@ -138,7 +145,7 @@ module mkAccumSmokeTest (Empty);
     let a <- mkAccum(addBF16, 0);
 
     rule fin;
-        $display("SUCCESS");
+        `DEBUG_ACCUM_DISPLAY(("SUCCESS"));
         $finish(0);
     endrule 
 endmodule
@@ -193,28 +200,28 @@ module mkAccumTest (Empty);
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid first_msg;
-                $display("Step 1: Attached first input");
+                `DEBUG_ACCUM_DISPLAY(("Step 1: Attached first input"));
             endaction
             noAction;
             noAction;
             // Step 2: Check that it does not pass through before being reconfigured
             action
                 if (isValid(output_message)) begin
-                    $display("ERROR: Output message is Valid, even though unit is not configured");
+                    `DEBUG_ACCUM_DISPLAY(("ERROR: Output message is Valid, even though unit is not configured"));
                     $fatal(-1);
                 end
-                $display("Step 2: Verified no output before reconfiguration");
+                `DEBUG_ACCUM_DISPLAY(("Step 2: Verified no output before reconfiguration"));
             endaction
             // Step 3: Reconfigure it
             action
                 let state <- a.set_new_config(initial_config);
                 saved_config <= initial_config;
-                $display("Step 3: Reconfigured Accum with rank=%0d, opc=ADD_BF16", accum_rank);
+                `DEBUG_ACCUM_DISPLAY(("Step 3: Reconfigured Accum with rank=%0d, opc=ADD_BF16", accum_rank));
             endaction
             action
                 // Set state to enable the unit
                 a.set_state(tagged Tag_Accum AccumulateState { acc: tagged Invalid });
-                $display("Step 3: Set state to enable unit");
+                `DEBUG_ACCUM_DISPLAY(("Step 3: Set state to enable unit"));
             endaction
             // Step 4: Attach some data to fill the accumulator a little bit
             // Send tiles with stop_token < rank so they accumulate but don't output
@@ -224,7 +231,7 @@ module mkAccumTest (Empty);
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid fill_msg_1;
-                $display("Step 4: Sending first tile to fill accumulator (stop_token=0)");
+                `DEBUG_ACCUM_DISPLAY(("Step 4: Sending first tile to fill accumulator (stop_token=0)"));
             endaction
             // Wait for the input to be accepted (cleared by ack_input rule)
             while (isValid(input_message)) noAction;
@@ -234,7 +241,7 @@ module mkAccumTest (Empty);
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid fill_msg_2;
-                $display("Step 4: Sending second tile to fill accumulator (stop_token=1)");
+                `DEBUG_ACCUM_DISPLAY(("Step 4: Sending second tile to fill accumulator (stop_token=1)"));
             endaction
             // Wait for the input to be accepted (cleared by ack_input rule)
             while (isValid(input_message)) noAction;
@@ -242,7 +249,7 @@ module mkAccumTest (Empty);
             action
                 let state <- a.set_new_config(tagged Invalid);
                 saved_state <= state;
-                $display("Step 5: Reconfigured to Invalid, saved state: ", fshow(state));
+                `DEBUG_ACCUM_DISPLAY(("Step 5: Reconfigured to Invalid, saved state: ", fshow(state)));
             endaction
             // Step 6: Attach inputs, check nothing goes through
             action
@@ -251,30 +258,30 @@ module mkAccumTest (Empty);
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
-                $display("Step 6: Sending input while unit is invalid");
+                `DEBUG_ACCUM_DISPLAY(("Step 6: Sending input while unit is invalid"));
             endaction
             noAction;
             noAction;
             action
                 if (isValid(output_message)) begin
-                    $display("ERROR: Output message is Valid, even though unit is reconfigured to Invalid");
+                    `DEBUG_ACCUM_DISPLAY(("ERROR: Output message is Valid, even though unit is reconfigured to Invalid"));
                     $fatal(-1);
                 end
-                $display("Step 6: Verified no output when unit is Invalid");
+                `DEBUG_ACCUM_DISPLAY(("Step 6: Verified no output when unit is Invalid"));
             endaction
             // Step 7: Reconfigure it back to saved config
             action
                 let state <- a.set_new_config(saved_config);
-                $display("Step 7: Reconfigured back to saved config");
+                `DEBUG_ACCUM_DISPLAY(("Step 7: Reconfigured back to saved config"));
             endaction
             action
                 // Restore the saved state
                 if (saved_state matches tagged Valid .s) begin
                     a.set_state(s);
-                    $display("Step 7: Restored saved state");
+                    `DEBUG_ACCUM_DISPLAY(("Step 7: Restored saved state"));
                 end else begin
                     a.set_state(tagged Tag_Accum AccumulateState { acc: tagged Invalid });
-                    $display("Step 7: Set default state (no saved state)");
+                    `DEBUG_ACCUM_DISPLAY(("Step 7: Set default state (no saved state)"));
                 end
             endaction
             // Step 8: Now it should continue accumulating
@@ -285,7 +292,7 @@ module mkAccumTest (Empty);
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid continue_msg;
-                $display("Step 8: Sending tile to continue accumulation (stop_token=1)");
+                `DEBUG_ACCUM_DISPLAY(("Step 8: Sending tile to continue accumulation (stop_token=1)"));
             endaction
             // Wait for the input to be accepted (cleared by ack_input rule)
             while (isValid(input_message)) noAction;
@@ -299,7 +306,7 @@ module mkAccumTest (Empty);
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid final_msg;
-                $display("Step 9: Sending final tile with stop_token=%0d (2*rank+1) and endtoken=1 to produce output with stop_token=rank+1", final_input_stop_token);
+                `DEBUG_ACCUM_DISPLAY(("Step 9: Sending final tile with stop_token=%0d (2*rank+1) and endtoken=1 to produce output with stop_token=rank+1", final_input_stop_token));
             endaction
             // Wait for output to appear (when stop_token >= rank, output is produced but input is not accepted)
             // Need to wait for run_accum rule to fire and produce output
@@ -312,26 +319,26 @@ module mkAccumTest (Empty);
             action
                 // Use the captured output from the rule
                 let out_msg = captured_output;
-                $display("Step 10: Received output message: ", fshow(out_msg));
+                `DEBUG_ACCUM_DISPLAY(("Step 10: Received output message: ", fshow(out_msg)));
                 // Verify the message is valid
                 if (out_msg.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     // Check stop token: user expects rank+1
-                    $display("Output stop_token: %0d, expected: %0d (rank+1)", st, accum_rank + 1);
+                    `DEBUG_ACCUM_DISPLAY(("Output stop_token: %0d, expected: %0d (rank+1)", st, accum_rank + 1));
                     if (st != (accum_rank + 1)) begin
-                        $display("ERROR: Stop token is %0d, expected %0d (rank+1)", st, accum_rank + 1);
+                        `DEBUG_ACCUM_DISPLAY(("ERROR: Stop token is %0d, expected %0d (rank+1)", st, accum_rank + 1));
                         $fatal(-1);
                     end
-                    $display("Verified stop_token = rank+1");
+                    `DEBUG_ACCUM_DISPLAY(("Verified stop_token = rank+1"));
                     // Check end token
                     if (end_token != 1) begin
-                        $display("ERROR: End token is %0d, expected 1", end_token);
+                        `DEBUG_ACCUM_DISPLAY(("ERROR: End token is %0d, expected 1", end_token));
                         $fatal(-1);
                     end
-                    $display("Verified end_token = 1");
+                    `DEBUG_ACCUM_DISPLAY(("Verified end_token = 1"));
                     // Check inner_count
                     if (inner_count != 1) begin
-                        $display("ERROR: Inner count is %0d, expected 1", inner_count);
+                        `DEBUG_ACCUM_DISPLAY(("ERROR: Inner count is %0d, expected 1", inner_count));
                         $fatal(-1);
                     end
                     // Verify the accumulated result
@@ -340,13 +347,13 @@ module mkAccumTest (Empty);
                         // Expected: 1 + 2 + 3 + 1 = 7
                         let expected_tile = add_tile(add_tile(add_tile(test_tile_1, test_tile_2), test_tile_3), test_tile_1);
                         if (tile != expected_tile) begin
-                            $display("ERROR: Accumulated tile does not match expected");
+                            `DEBUG_ACCUM_DISPLAY(("ERROR: Accumulated tile does not match expected"));
                             $fatal(-1);
                         end
-                        $display("Verified accumulated tile is correct");
+                        `DEBUG_ACCUM_DISPLAY(("Verified accumulated tile is correct"));
                     end
                 end else begin
-                    $display("ERROR: Output message body is not Tag_Inner");
+                    `DEBUG_ACCUM_DISPLAY(("ERROR: Output message body is not Tag_Inner"));
                     $fatal(-1);
                 end
                 // Acknowledge the output (this clears the accumulator state)
@@ -356,13 +363,13 @@ module mkAccumTest (Empty);
             endaction
             action 
                 if (isValid(output_message)) begin
-                    $display("ERROR: Output message is Valid, but it should be Invalid");
-                    $display("Output message: ", fshow(output_message));
+                    `DEBUG_ACCUM_DISPLAY(("ERROR: Output message is Valid, but it should be Invalid"));
+                    `DEBUG_ACCUM_DISPLAY(("Output message: ", fshow(output_message)));
                     $fatal(-1);
                 end
             endaction 
             action
-                $display("SUCCESS: Accum test passed all checks");
+                `DEBUG_ACCUM_DISPLAY(("SUCCESS: Accum test passed all checks"));
                 $finish(0);
             endaction
         endseq

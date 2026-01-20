@@ -8,6 +8,13 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_BINARYMAP
+`define DEBUG_BINARYMAP_DISPLAY(args) $display args
+`else
+`define DEBUG_BINARYMAP_DISPLAY(args) if (False) $display args
+`endif
+
 interface BinaryMap_IFC;
     interface Vector#(2, RecvCommit#(ChannelMessage)) recv;
     interface SendCommit#(Maybe#(ChannelMessage)) send;
@@ -44,16 +51,16 @@ module mkBinaryMap#(
             let {inner_data2, st2, inner_count2, end_token2} = inner_tuple2;
 
             if (st1 != st2) begin
-                $display("ERROR: BinaryMap received inputs with different stop tokens");
-                $display("Input 1: ", fshow(input_messages[0]));
-                $display("Input 2: ", fshow(input_messages[1]));
+                `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different stop tokens"));
+                `DEBUG_BINARYMAP_DISPLAY(("Input 1: ", fshow(input_messages[0])));
+                `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
                 $fatal(-1);
             end
 
             if (end_token1 != 0 || end_token2 != 0) begin
-                $display("ERROR: BinaryMap received inputs with end tokens");
-                $display("Input 1: ", fshow(input_messages[0]));
-                $display("Input 2: ", fshow(input_messages[1]));
+                `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with end tokens"));
+                `DEBUG_BINARYMAP_DISPLAY(("Input 1: ", fshow(input_messages[0])));
+                `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
                 $fatal(-1);
             end
 
@@ -131,7 +138,7 @@ module mkBinaryMap#(
 
     interface SendCommit send; 
         method Action ack();
-        $display("BinaryMap: ack");
+            let _unused = `DEBUG_BINARYMAP_DISPLAY(("BinaryMap: ack"));
             activityWire <= True;
             output_enqueued.send();
         endmethod 
@@ -196,12 +203,12 @@ module mkBinaryMapTest (Empty);
 
     rule ack_input1 if (bm.recv[0].accept());
         input_message1 <= tagged Invalid;
-        $display("BinaryMap: ack_input1");
+        `DEBUG_BINARYMAP_DISPLAY(("BinaryMap: ack_input1"));
     endrule
 
     rule ack_input2 if (bm.recv[1].accept());
         input_message2 <= tagged Invalid;
-        $display("BinaryMap: ack_input2");
+        `DEBUG_BINARYMAP_DISPLAY(("BinaryMap: ack_input2"));
     endrule
 
     mkAutoFSM(
@@ -214,13 +221,13 @@ module mkBinaryMapTest (Empty);
             noAction;
             action 
                 if (isValid(output_message)) begin
-                    $display("ERROR: Output message is Valid, even though unit is not configured");
+                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: Output message is Valid, even though unit is not configured"));
                     $fatal(-1);
                 end
             endaction 
             action 
                 let x <- bm.set_new_config_raw(initial_config);
-                $display("Configured BinaryMap");
+                `DEBUG_BINARYMAP_DISPLAY(("Configured BinaryMap"));
             endaction 
             action 
                 bm.set_state_raw(tagged Invalid);
@@ -245,15 +252,15 @@ module mkBinaryMapTest (Empty);
             noAction;
             action 
                 let x = bm.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_BINARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 let out_tile = tpl_1(x.Valid.body.Tag_Inner).Tag_Tile;
                 if (out_tile != add_tile(scalar_to_tile(1), scalar_to_tile(2))) begin
-                    $display("ERROR: Output tile does not match expected result");
+                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: Output tile does not match expected result"));
                     $fatal(-1);
                 end
                 let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 0) begin
-                    $display("ERROR: Stop token is not 0");
+                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: Stop token is not 0"));
                     $fatal(-1);
                 end
                 bm.send.ack();
@@ -274,21 +281,21 @@ module mkBinaryMapTest (Empty);
                 };
                 input_message1 <= tagged Valid msg1;
                 input_message2 <= tagged Valid msg2;
-                $display("Put input messages in");
+                `DEBUG_BINARYMAP_DISPLAY(("Put input messages in"));
             endaction 
             noAction;
             noAction;
             action 
                 let x = bm.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_BINARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 let out_tile = tpl_1(x.Valid.body.Tag_Inner).Tag_Tile;
                 if (out_tile != add_tile(scalar_to_tile(5), scalar_to_tile(3))) begin
-                    $display("ERROR: Output tile does not match expected result (5+3=8)");
+                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: Output tile does not match expected result (5+3=8)"));
                     $fatal(-1);
                 end
                 let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 1) begin
-                    $display("ERROR: Stop token is not 1");
+                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: Stop token is not 1"));
                     $fatal(-1);
                 end
                 bm.send.ack();
@@ -297,12 +304,12 @@ module mkBinaryMapTest (Empty);
             noAction;
             action 
                 if (isValid(input_message1) || isValid(input_message2)) begin
-                    $display("ERROR: Input messages are Valid, but they should be invalidated");
+                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: Input messages are Valid, but they should be invalidated"));
                     $fatal(-1);
                 end
             endaction 
             action 
-                $display("SUCCESS: BinaryMap unit passed all tests");
+                `DEBUG_BINARYMAP_DISPLAY(("SUCCESS: BinaryMap unit passed all tests"));
             endaction 
         endseq 
     );

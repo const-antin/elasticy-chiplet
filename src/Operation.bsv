@@ -11,6 +11,13 @@ import StmtFSM::*;
 import Parameters::*;
 import GetPut::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_OPERATION
+    `define DEBUG_OPERATION_DISPLAY(args) $display args
+`else
+    `define DEBUG_OPERATION_DISPLAY(args) if (False) $display args
+`endif
+
 interface Operation_IFC;
     method Action put(Int#(32) input_port, ChannelMessage msg);
     method ActionValue#(ChannelMessage) get(Int#(32) output_port);
@@ -19,7 +26,7 @@ endinterface
 function Action print_debug(UInt#(64) cycle_count, String module_name, UInt#(32) id);
     return action 
         if (valueOf(PRINT_DEBUG_OPERATION) == 1) begin 
-            $display("[Cycle %d, id: %d] Module %s active", cycle_count, id, module_name);
+            `DEBUG_OPERATION_DISPLAY(("[Cycle %d, id: %d] Module %s active", cycle_count, id, module_name));
         end 
     endaction;
 endfunction
@@ -34,9 +41,9 @@ endfunction
 function Action enq(Put#(ChannelMessage) x, ChannelMessage d, String m, UInt#(32) id, UInt#(64) cc, UInt#(32) port_);
     return action if (valueOf(PRINT_ENQUEUE) == 1) begin
         if (d.body matches tagged Tag_Data .current) begin 
-            $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Tag_Data st: ", cc, id, m, port_, tpl_2(current));
+            `DEBUG_OPERATION_DISPLAY(("[Cycle %d, ID %d] Module %s enqueued to port %d, Tag_Data st: ", cc, id, m, port_, tpl_2(current)));
         end else begin
-            $display("[Cycle %d, ID %d] Module %s enqueued to port %d, Data: ", cc, id, m, port_, fshow(d));
+            `DEBUG_OPERATION_DISPLAY(("[Cycle %d, ID %d] Module %s enqueued to port %d, Data: ", cc, id, m, port_, fshow(d)));
         end
     end
     x.put(d);
@@ -60,10 +67,10 @@ module mkPrinter#(UInt#(32) id, parameter String name, Vector#(1, GetS#(ChannelM
         let cur = input_fifo[0].first;
         input_fifo[0].deq;
         
-        $display("[cycle %d] %s (ID %d): ", cc, name, id, fshow(cur));
+        `DEBUG_OPERATION_DISPLAY(("[cycle %d] %s (ID %d): ", cc, name, id, fshow(cur)));
 
         if (tpl_2(cur.body.Tag_Data) == 5) begin // Hardcoded for Ginas application.
-            $display("Finished at cycle %d", cc);
+            `DEBUG_OPERATION_DISPLAY(("Finished at cycle %d", cc));
             $finish;
         end
     endrule

@@ -114,6 +114,18 @@ instance HasStreamID#(ReconfigurableMETA_CHAIN_3_Config);
     function StreamID getStreamID(ReconfigurableMETA_CHAIN_3_Config x) = x.id;
 endinstance
 
+instance HasStreamID#(ReconfigurableIO_3META_Config);
+    function StreamID getStreamID(ReconfigurableIO_3META_Config x) = x.id;
+endinstance
+
+instance HasStreamID#(ReconfigurablePMU_3META_COMPUTE_Config);
+    function StreamID getStreamID(ReconfigurablePMU_3META_COMPUTE_Config x) = x.id;
+endinstance
+
+instance HasStreamID#(ReconfigurableMATMUL_0PRE_0POST_Config);
+    function StreamID getStreamID(ReconfigurableMATMUL_0PRE_0POST_Config x) = x.id;
+endinstance
+
 function ReconfigurableMETA_CHAIN_3_Config createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID id);
     return ReconfigurableMETA_CHAIN_3_Config {
         mu1: tagged Invalid,

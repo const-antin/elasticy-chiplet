@@ -28,6 +28,13 @@ import PMU::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_FABRIC
+    `define DEBUG_FABRIC_DISPLAY(args) $display args
+`else
+    `define DEBUG_FABRIC_DISPLAY(args) if (False) $display args
+`endif
+
 typedef 5 NUM_ENTRIES_SCALAR_PCU;
 typedef 5 NUM_ENTRIES_MMU;
 typedef 5 NUM_ENTRIES_PMU;
@@ -587,7 +594,7 @@ module mkReconfigurableFabric (Empty);
                         meta_scheduler.write_config(cfg, cfg.ready);
                     end
                 endcase
-                $display("Writing config: ", fshow(instr));
+                `DEBUG_FABRIC_DISPLAY(("Writing config: ", fshow(instr)));
             endaction
             while (!p_table.is_initialized()) noAction;
             scalar_scheduler.start();
@@ -595,7 +602,7 @@ module mkReconfigurableFabric (Empty);
             pmu_scheduler.start();
             io_scheduler.start();
             meta_scheduler.start();
-            $display("Started execution.");
+            `DEBUG_FABRIC_DISPLAY(("Started execution."));
             while (True) noAction;
         endseq 
     );

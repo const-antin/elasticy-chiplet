@@ -7,6 +7,13 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_REASSEMBLE
+    `define DEBUG_REASSEMBLE_DISPLAY(args) $display args
+`else
+    `define DEBUG_REASSEMBLE_DISPLAY(args) if (False) $display args
+`endif
+
 // Reassemble
 interface Reassemble_IFC;
     interface RecvCommit#(ChannelMessage) recv_selector;
@@ -39,7 +46,7 @@ module mkReassemble#(
     Wire#(Bool) select_used <- mkDWire(False);
     
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
-    Wire#(ChannelMessage) input_message <- mkWire;
+    Wire#(Maybe#(ChannelMessage)) input_message <- mkDWire(tagged Invalid);
     Wire#(ChannelMessage) select_message <- mkWire;
 
     // Priority-encode the first '1' bit position in a 128-bit selector.
@@ -110,23 +117,23 @@ module mkReassemble#(
         return rv;
     endfunction
 
-    rule compute_next_port if (configured == CONFIGURED &&& !reconfiguring);
-        if (select_message.body matches tagged Tag_Data {.selected_pack, .st}) begin
-            let sel_mask = selected_pack.Tag_Selector;
-            let m_sel_pos = firstOne128(sel_mask);
-            if (m_sel_pos matches tagged Valid .sel_pos) begin
-                next_port <= tagged Valid findLocalInputPort(sel_pos, idx_lo, idx_hi, num_inputs, partition_indices);
-            end else begin
-                select_used <= True;
-            end
-        end
-    endrule
+    // rule compute_next_port if (configured == CONFIGURED &&& !reconfiguring);
+    //     if (select_message.body matches tagged Tag_Data {.selected_pack, .st}) begin
+    //         let sel_mask = selected_pack.Tag_Selector;
+    //         let m_sel_pos = firstOne128(sel_mask);
+    //         if (m_sel_pos matches tagged Valid .sel_pos) begin
+    //             next_port <= tagged Valid findLocalInputPort(sel_pos, idx_lo, idx_hi, num_inputs, partition_indices);
+    //         end else begin
+    //             select_used <= True;
+    //         end
+    //     end
+    // endrule
 
     function RecvCommit#(ChannelMessage) mkRecvInput(Integer i);
         return (interface RecvCommit;
             method Action datain(ChannelMessage msg);
                 if (next_port matches tagged Valid .p &&& fromInteger(i) == p) begin
-                    input_message <= msg;
+                    input_message <= tagged Valid msg;
                 end
             endmethod
             method Bool accept();
@@ -153,12 +160,12 @@ module mkReassemble#(
 
     interface SendCommit send ;
         method Action ack();
-            select_used <= True;
-            input_used <= True;
-            activityWire <= True;
+            // select_used <= True;
+            // input_used <= True;
+            // activityWire <= True;
         endmethod
         method Maybe#(ChannelMessage) dataout();
-            return tagged Valid input_message;
+            return input_message;
         endmethod
     endinterface
 
@@ -208,7 +215,7 @@ module mkReassembleSmokeTest (Empty);
     let r <- mkReassemble(0);
 
     rule fin;
-        $display("SUCCESS");
+        `DEBUG_REASSEMBLE_DISPLAY(("SUCCESS"));
         $finish(0);
     endrule
 endmodule
@@ -326,28 +333,28 @@ module mkReassembleTest (Empty);
     mkAutoFSM(
         seq
             action
-                $display("=== Reassemble Test Starting ===");
+                `DEBUG_REASSEMBLE_DISPLAY(("=== Reassemble Test Starting ==="));
             endaction
             action
                 // Test 1: Unit should not output anything when not configured
                 if (isValid(output_message)) begin
-                    $display("ERROR: Output message is Valid, even though unit is not configured");
+                    `DEBUG_REASSEMBLE_DISPLAY(("ERROR: Output message is Valid, even though unit is not configured"));
                     $fatal(-1);
                 end
             endaction
             action
                 // Configure the unit
                 let x <- r.allocate(initial_snapshot);
-                $display("Configured Reassemble: idx_lo=3, idx_hi=5, num_inputs=3, partition_indices=[4, 5]");
+                `DEBUG_REASSEMBLE_DISPLAY(("Configured Reassemble: idx_lo=3, idx_hi=5, num_inputs=3, partition_indices=[4, 5]"));
             endaction
             action
                 // Set state to enable the unit
                 r.set_state(tagged Tag_Reassemble ReassembleState {});
-                $display("Reassemble unit enabled");
+                `DEBUG_REASSEMBLE_DISPLAY(("Reassemble unit enabled"));
             endaction
             action
                 // Test 2: Select bit 3 (should route to input port 0)
-                $display("Test 2: Sending selector with bit 3 set (should select input port 0)");
+                `DEBUG_REASSEMBLE_DISPLAY(("Test 2: Sending selector with bit 3 set (should select input port 0)"));
                 selector_reg <= tagged Valid selector_msg_3;
             endaction
             noAction;  // Allow selector to be processed and next_port to be computed
@@ -359,22 +366,22 @@ module mkReassembleTest (Empty);
             action
                 // Read output (input_message is set when input is accepted)
                 let out_msg = r.send.dataout();
-                $display("Got output message: ", fshow(out_msg));
+                `DEBUG_REASSEMBLE_DISPLAY(("Got output message: ", fshow(out_msg)));
                 if (out_msg.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         if (tile != test_tile_0) begin
-                            $display("ERROR: Expected tile from input port 0 (value 10), got different tile");
+                            `DEBUG_REASSEMBLE_DISPLAY(("ERROR: Expected tile from input port 0 (value 10), got different tile"));
                             $fatal(-1);
                         end
-                        $display("SUCCESS: Correctly selected input port 0 for selector bit 3");
+                        `DEBUG_REASSEMBLE_DISPLAY(("SUCCESS: Correctly selected input port 0 for selector bit 3"));
                     end
                 end
                 r.send.ack();
             endaction
             action
                 // Test 3: Select bit 4 (should route to input port 1)
-                $display("Test 3: Sending selector with bit 4 set (should select input port 1)");
+                `DEBUG_REASSEMBLE_DISPLAY(("Test 3: Sending selector with bit 4 set (should select input port 1)"));
                 selector_reg <= tagged Valid selector_msg_4;
             endaction
             noAction;  // Allow selector to be processed and next_port to be computed
@@ -386,22 +393,22 @@ module mkReassembleTest (Empty);
             action
                 // Read output (input_message is set when input is accepted)
                 let out_msg = r.send.dataout();
-                $display("Got output message: ", fshow(out_msg));
+                `DEBUG_REASSEMBLE_DISPLAY(("Got output message: ", fshow(out_msg)));
                 if (out_msg.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         if (tile != test_tile_1) begin
-                            $display("ERROR: Expected tile from input port 1 (value 20), got different tile");
+                            `DEBUG_REASSEMBLE_DISPLAY(("ERROR: Expected tile from input port 1 (value 20), got different tile"));
                             $fatal(-1);
                         end
-                        $display("SUCCESS: Correctly selected input port 1 for selector bit 4");
+                        `DEBUG_REASSEMBLE_DISPLAY(("SUCCESS: Correctly selected input port 1 for selector bit 4"));
                     end
                 end
                 r.send.ack();
             endaction
             action
                 // Test 4: Select bit 5 (should route to input port 2)
-                $display("Test 4: Sending selector with bit 5 set (should select input port 2)");
+                `DEBUG_REASSEMBLE_DISPLAY(("Test 4: Sending selector with bit 5 set (should select input port 2)"));
                 selector_reg <= tagged Valid selector_msg_5;
             endaction
             noAction;  // Allow selector to be processed and next_port to be computed
@@ -413,21 +420,21 @@ module mkReassembleTest (Empty);
             action
                 // Read output (input_message is set when input is accepted)
                 let out_msg = r.send.dataout();
-                $display("Got output message: ", fshow(out_msg));
+                `DEBUG_REASSEMBLE_DISPLAY(("Got output message: ", fshow(out_msg)));
                 if (out_msg.Valid.body matches tagged Tag_Inner .inner_tuple) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         if (tile != test_tile_2) begin
-                            $display("ERROR: Expected tile from input port 2 (value 30), got different tile");
+                            `DEBUG_REASSEMBLE_DISPLAY(("ERROR: Expected tile from input port 2 (value 30), got different tile"));
                             $fatal(-1);
                         end
-                        $display("SUCCESS: Correctly selected input port 2 for selector bit 5");
+                        `DEBUG_REASSEMBLE_DISPLAY(("SUCCESS: Correctly selected input port 2 for selector bit 5"));
                     end
                 end
                 r.send.ack();
             endaction
             action
-                $display("=== SUCCESS: Reassemble unit passed all tests ===");
+                `DEBUG_REASSEMBLE_DISPLAY(("=== SUCCESS: Reassemble unit passed all tests ==="));
             endaction
         endseq
     );

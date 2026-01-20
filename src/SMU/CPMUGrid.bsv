@@ -6,6 +6,13 @@ import Parameters::*;
 import Configs::*;
 import Operation::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_CPMUGRID
+`define DEBUG_CPMUGRID_DISPLAY(args) $display args
+`else
+`define DEBUG_CPMUGRID_DISPLAY(args) if (False) $display args
+`endif
+
 // --- Port wire format used only at the C boundary ---
 typedef enum { C_DATA, C_TOKEN, C_END } CTag deriving (Bits, Eq);
 
@@ -25,34 +32,39 @@ typedef struct {
 // --------- pack/unpack ----------
 function CPortMsg ch2c(ChannelMessage m);
   case (m.body) matches
-    tagged Tag_Data .pair: begin
-      let d  = tpl_1(pair);
-      UInt#(8) st = unpack(pack(tpl_2(pair)));
-      case (d) matches
-        tagged Tag_Tile   .t: return CPortMsg {
-          tag:      zeroExtend(pack(C_DATA)), st:unpack(zeroExtend(pack(st))),
-          id:0,     dealloc:0,              tile:t
-        };
-        tagged Tag_Ref    .r: return CPortMsg {
-          tag:      zeroExtend(pack(C_TOKEN)), st:unpack(zeroExtend(pack(st))),
-          id:       tpl_1(r),
-          dealloc:  zeroExtend(pack(tpl_2(r))), // Bool -> Bit#(32)
-          tile:0
-        };
-        tagged Tag_Scalar .*: return CPortMsg {
-          tag:      zeroExtend(pack(C_END)), st:0,
-          id:0,     dealloc:0,                 tile:0
-        };
-      endcase
+    tagged Tag_Data .triple: begin
+      let d        = tpl_1(triple);
+      StopToken st = tpl_2(triple);
+      EndToken end_tok = tpl_3(triple);
+
+      CPortMsg pm = CPortMsg { tag: zeroExtend(pack(C_END)), st: 0, id: 0, dealloc: 0, tile: 0 };
+
+      if (end_tok == 1) begin
+        pm = CPortMsg { tag: zeroExtend(pack(C_END)), st: 0, id: 0, dealloc: 0, tile: 0 };
+      end else begin
+        case (d) matches
+          tagged Tag_Tile   .t: pm = CPortMsg {
+            tag:      zeroExtend(pack(C_DATA)), st: unpack(zeroExtend(pack(st))),
+            id:0,     dealloc:0,              tile:t
+          };
+          tagged Tag_Ref    .r: pm = CPortMsg {
+            tag:      zeroExtend(pack(C_TOKEN)), st: unpack(zeroExtend(pack(st))),
+            id:       tpl_1(r),
+            dealloc:  zeroExtend(pack(tpl_2(r))), // Bool -> Bit#(32)
+            tile:0
+          };
+          tagged Tag_Scalar .*: pm = CPortMsg {
+            tag:      zeroExtend(pack(C_END)), st:0,
+            id:0,     dealloc:0,                 tile:0
+          };
+        endcase
+      end
+
+      return pm;
     end
     tagged Tag_Instruction .*: return CPortMsg {
       tag:zeroExtend(pack(C_END)), st:0, id:0, dealloc:0, tile:0
     };
-    tagged Tag_EndToken: begin
-        return CPortMsg {
-            tag:zeroExtend(pack(C_END)), st:0, id:0, dealloc:0, tile:0
-        };
-    end
   endcase
 endfunction
 
@@ -74,16 +86,16 @@ function ChannelMessage c2ch(CMsgBits bits);
         C_DATA: begin
             Tile tile_unpacked = unpack(tile_bits);
             StopToken st = unpack(truncate(pack(st_bits))); // st_bits is already Int#(32) which matches StopToken
-            return ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile tile_unpacked, st)};
+            return ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile tile_unpacked, st, 0)};
         end
         C_TOKEN: begin
             Bit#(32) id_truncated = truncate(id_bits);
             Bool deallocate = (dealloc_bits != 0);
             StopToken st = unpack(truncate(pack(st_bits)));
-            return ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Ref tuple2(id_truncated, deallocate), st)};
+            return ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Ref tuple2(id_truncated, deallocate), st, 0)};
         end
         C_END: begin
-            return ChannelMessage {body: tagged Tag_EndToken};
+            return ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Scalar 0, 0, 1)};
         end
     endcase
 endfunction
@@ -193,16 +205,13 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
 
   method Action put_data(ChannelMessage m) if (c_grid_can_put(fromInteger(x), fromInteger(y), 0));
     case (m.body) matches
-      tagged Tag_Data .pair: begin
-        let d  = tpl_1(pair);
-        let st = tpl_2(pair);
-        $display("PMU %0d,%0d put data with stop token %d", x, y, st);
-      end
-      tagged Tag_EndToken: begin
-        $display("PMU %0d,%0d put end token", x, y);
+      tagged Tag_Data .triple: begin
+        let st = tpl_2(triple);
+        let end_tok = tpl_3(triple);
+        `DEBUG_CPMUGRID_DISPLAY(("PMU %0d,%0d put data with stop token %d end_tok %d", x, y, st, end_tok));
       end
       default: begin
-        $display("PMU %0d,%0d put data (not Tag_Data)", x, y);
+        `DEBUG_CPMUGRID_DISPLAY(("PMU %0d,%0d put data (not Tag_Data)", x, y));
       end
     endcase
     let pm = ch2c(m);
@@ -212,10 +221,10 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     CMsgBits bits <- c_grid_get_bits(fromInteger(x), fromInteger(y), 0);
     
     // Debug: Show what we received
-    $display("BSV: Raw words received:");
+    `DEBUG_CPMUGRID_DISPLAY(("BSV: Raw words received:"));
     for (Integer i = 0; i < 4; i = i + 1) begin
         Bit#(32) word = bits[31+i*32:i*32];
-        $display("  word[%0d] = 0x%08x", i, word);
+        `DEBUG_CPMUGRID_DISPLAY(("  word[%0d] = 0x%08x", i, word));
     end
     
     // Skip the problematic unpack() and work directly with raw bits
@@ -223,27 +232,25 @@ module mkCPMUCell#(Integer x, Integer y) (PMU_IFC);
     
     // Debug: Show what we extracted
     case (result.body) matches
-        tagged Tag_Data .pair: begin
-            let d = tpl_1(pair);
-            let st = tpl_2(pair);
+        tagged Tag_Data .triple: begin
+            let d = tpl_1(triple);
+            let st = tpl_2(triple);
+            let end_tok = tpl_3(triple);
             case (d) matches
                 tagged Tag_Ref .r: begin
-                    $display("SUCCESS: Extracted TOKEN - id=%0d, dealloc=%0d, st=%0d", 
-                             tpl_1(r), tpl_2(r), st);
+                    `DEBUG_CPMUGRID_DISPLAY(("SUCCESS: Extracted TOKEN - id=%0d, dealloc=%0d, st=%0d end_tok=%0d",
+                             tpl_1(r), tpl_2(r), st, end_tok));
                 end
                 tagged Tag_Tile .t: begin
-                    $display("SUCCESS: Extracted DATA - st=%0d", st);
+                    `DEBUG_CPMUGRID_DISPLAY(("SUCCESS: Extracted DATA - st=%0d end_tok=%0d", st, end_tok));
                 end
                 default: begin
-                    $display("SUCCESS: Extracted other data type");
+                    `DEBUG_CPMUGRID_DISPLAY(("SUCCESS: Extracted other data type"));
                 end
             endcase
         end
-        tagged Tag_EndToken: begin
-            $display("SUCCESS: Extracted END token");
-        end
         default: begin
-            $display("SUCCESS: Extracted other message type");
+            `DEBUG_CPMUGRID_DISPLAY(("SUCCESS: Extracted other message type"));
         end
     endcase
     

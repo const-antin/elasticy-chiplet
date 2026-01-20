@@ -10,6 +10,13 @@ import DReg::*;
 import StmtFSM::*;
 import ConfigReg::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_OUTPUTUNIT
+    `define DEBUG_OUTPUTUNIT_DISPLAY(args) $display args
+`else
+    `define DEBUG_OUTPUTUNIT_DISPLAY(args) if (False) $display args
+`endif
+
 interface OutputUnit_IFC;
     // Inputs: id of calling unit, and ID of its new target for the given port (if any)
     // Returns: if output was blocked in the last cycle. 
@@ -40,7 +47,7 @@ module mkOutputUnit (OutputUnit_IFC);
     Reg#(Bool) out_was_full <- mkDReg(False);
 
     rule has_block_token if (isValid(block_token));
-        $display("Has block token: ", fshow(block_token.Valid));
+        `DEBUG_OUTPUTUNIT_DISPLAY(("Has block token: ", fshow(block_token.Valid)));
     endrule
 
     rule process_block_token if (isValid(block_token) &&& !reconfiguring);
@@ -49,8 +56,8 @@ module mkOutputUnit (OutputUnit_IFC);
         staged_message <= tk;
         staged_message_pulse.send();
 
-        $display("Enqueued unblock token into output unit");
-        $display("Unblock token: ", fshow(tk));
+        `DEBUG_OUTPUTUNIT_DISPLAY(("Enqueued unblock token into output unit"));
+        `DEBUG_OUTPUTUNIT_DISPLAY(("Unblock token: ", fshow(tk)));
         sent_block.send();
     endrule
 
@@ -60,19 +67,19 @@ module mkOutputUnit (OutputUnit_IFC);
     endrule
 
     rule dequeue_staged_block if (dequeue_staged && isValid(block_token) &&& !reconfiguring &&& sent_block);
-        $display("Dequeuing block token from output unit");
+        `DEBUG_OUTPUTUNIT_DISPLAY(("Dequeuing block token from output unit"));
         block_token <= tagged Invalid;
     endrule 
 
     rule get_out_was_full if (staged_message_pulse && !dequeue_staged);
         out_was_full <= True;
-        $display("Out was full! Tried to enqueue message: ", fshow(staged_message));
+        `DEBUG_OUTPUTUNIT_DISPLAY(("Out was full! Tried to enqueue message: ", fshow(staged_message)));
     endrule
 
     interface RecvCommit recv;
         method Action datain(Tuple2#(ChannelMessage, Bool) msg);
             if (!isValid(block_token) &&& !reconfiguring &&& !sent_block) begin
-                $display("Current data in: ", fshow(msg));
+                `DEBUG_OUTPUTUNIT_DISPLAY(("Current data in: ", fshow(msg)));
                 recent_input <= msg;
             end
         endmethod
@@ -96,10 +103,10 @@ module mkOutputUnit (OutputUnit_IFC);
         // Use the OLD target_id (before updating) for the block token
         reconfiguring.send();
         if ((was_full != 0) &&& target_id matches tagged Valid .tid) begin
-            $display("Enqueuing block token to old target: ", fshow(tid));
+            `DEBUG_OUTPUTUNIT_DISPLAY(("Enqueuing block token to old target: ", fshow(tid)));
             block_token <= tagged Valid tuple2(unit_id, tid);
         end else begin
-            $display("Not enqueuing block token");
+            `DEBUG_OUTPUTUNIT_DISPLAY(("Not enqueuing block token"));
             block_token <= tagged Invalid;
         end
 
@@ -131,46 +138,46 @@ module mkOutputUnitTest (Empty);
 
     mkAutoFSM(
         seq 
-            $display("Starting simulation!");
+            `DEBUG_OUTPUTUNIT_DISPLAY(("Starting simulation!"));
             action 
                 let x <- unit.reconfigure(unpack(0), tagged Valid unpack(1), 0);
-                $display("Reconfigured: ", fshow(x));
+                `DEBUG_OUTPUTUNIT_DISPLAY(("Reconfigured: ", fshow(x)));
             endaction
             par 
                 seq 
                     action 
                         send_input_one <= True;
-                        $display("Sending input one");
+                        `DEBUG_OUTPUTUNIT_DISPLAY(("Sending input one"));
                     endaction 
                     while (send_input_one) noAction;
-                    $display("Input one sent");
+                    `DEBUG_OUTPUTUNIT_DISPLAY(("Input one sent"));
                 endseq 
                 action 
                     let x = unit.send.dataout;
-                    $display("Received input one: ", fshow(x));
+                    `DEBUG_OUTPUTUNIT_DISPLAY(("Received input one: ", fshow(x)));
                     unit.send.ack();
                 endaction 
             endpar 
             action 
-                $display("Attaching second input");
+                `DEBUG_OUTPUTUNIT_DISPLAY(("Attaching second input"));
                 send_input_one <= True;
             endaction 
             noAction();
             noAction();
             action 
-                $display("Reconfiguring");
+                `DEBUG_OUTPUTUNIT_DISPLAY(("Reconfiguring"));
                 let x <- unit.reconfigure(unpack(1), tagged Valid unpack(2), 0);
-                $display("Output was full? Expected: True, Received: ", fshow(!x));
+                `DEBUG_OUTPUTUNIT_DISPLAY(("Output was full? Expected: True, Received: ", fshow(!x)));
             endaction 
             action 
                 let x = unit.send.dataout;
                 unit.send.ack();
-                $display("Expecting unblock token. Received: ", fshow(x));
+                `DEBUG_OUTPUTUNIT_DISPLAY(("Expecting unblock token. Received: ", fshow(x)));
             endaction 
             action 
                 let x = unit.send.dataout;
                 unit.send.ack();
-                $display("Expecting data. Received: ", fshow(x));
+                `DEBUG_OUTPUTUNIT_DISPLAY(("Expecting data. Received: ", fshow(x)));
             endaction 
         endseq 
     );
@@ -187,10 +194,10 @@ module mkOutputUnitStaysIdleTest (Empty);
 
     rule get_if_blocked;
         if (unit.blocked()) begin
-            $display("ERROR: Output unit is blocked");
+            `DEBUG_OUTPUTUNIT_DISPLAY(("ERROR: Output unit is blocked"));
             $fatal(1);
         end else begin
-            $display("SUCCESS: Output unit is not blocked");
+            `DEBUG_OUTPUTUNIT_DISPLAY(("SUCCESS: Output unit is not blocked"));
             $finish(0);
         end
     endrule

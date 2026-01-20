@@ -4,6 +4,13 @@ import RegFile::*;
 import Vector::*;
 import Types::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_IOHELPER
+`define DEBUG_IOHELPER_DISPLAY(args) $display args
+`else
+`define DEBUG_IOHELPER_DISPLAY(args) if (False) $display args
+`endif
+
 // ========================= Interfaces =========================
 
 interface IOEncoder#(type t);
@@ -46,7 +53,7 @@ module mkIOEncoder
   method Action init_shape(UInt#(7) shape_file) if (!initS);
     let f <- $fopen(pathForId(shape_file), "w");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not create %0s", shape_file);
+      `DEBUG_IOHELPER_DISPLAY(("ERROR: Could not create %0s", shape_file));
       $finish(1);
     end
     $fclose(f);
@@ -56,7 +63,7 @@ module mkIOEncoder
   method Action init_tiles(UInt#(7) tile_file) if (!initT);
     let f <- $fopen(pathForId(tile_file), "w");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not create %0s", tile_file);
+      `DEBUG_IOHELPER_DISPLAY(("ERROR: Could not create %0s", tile_file));
       $finish(1);
     end
     $fclose(f);
@@ -69,7 +76,7 @@ module mkIOEncoder
     if (initS);
     let f <- $fopen(pathForId(shape_file), "w");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not open %0s for write", shape_file);
+      `DEBUG_IOHELPER_DISPLAY(("ERROR: Could not open %0s for write", shape_file));
       $finish(1);
     end
     $fdisplay(f, "%08x", pack(rank));
@@ -82,7 +89,7 @@ module mkIOEncoder
   method Action writeTile(UInt#(7) tile_file, t tile) if (initT);
     let f <- $fopen(pathForId(tile_file), "a");
     if (f == InvalidFile) begin
-      $display("ERROR: Could not open %0s for append", tile_file);
+      `DEBUG_IOHELPER_DISPLAY(("ERROR: Could not open %0s for append", tile_file));
       $finish(1);
     end
     Bit#(256) b = pack(tile);
@@ -299,21 +306,23 @@ module mkIOReaderTest(Empty);
         if (mshape matches tagged Valid .sh) begin
             let rk  = tpl_1(sh);
             let dsv = tpl_2(sh);
-            $display("READ SHAPE: rank=%0d dims=%0d %0d %0d %0d %0d %0d %0d %0d",
-                    rk, dsv[0], dsv[1], dsv[2], dsv[3], dsv[4], dsv[5], dsv[6], dsv[7]);
+            `DEBUG_IOHELPER_DISPLAY((
+                "READ SHAPE: rank=%0d dims=%0d %0d %0d %0d %0d %0d %0d %0d",
+                rk, dsv[0], dsv[1], dsv[2], dsv[3], dsv[4], dsv[5], dsv[6], dsv[7]
+            ));
             breaker <= False;
         end
         endaction
     endseq
 
     action let mt <- r.readTileAt(0);
-      if (mt matches tagged Valid .t) $display("TILE0 = %064h", t);
-      else                            $display("TILE0 = <invalid>");
+      if (mt matches tagged Valid .t) `DEBUG_IOHELPER_DISPLAY(("TILE0 = %064h", t));
+      else                            `DEBUG_IOHELPER_DISPLAY(("TILE0 = <invalid>"));
     endaction
 
     action let mt <- r.readTileAt(2);
-      if (mt matches tagged Valid .t) $display("TILE1 = %064h", t);
-      else                            $display("TILE1 = <invalid>");
+      if (mt matches tagged Valid .t) `DEBUG_IOHELPER_DISPLAY(("TILE1 = %064h", t));
+      else                            `DEBUG_IOHELPER_DISPLAY(("TILE1 = <invalid>"));
     endaction
 
     r.close();

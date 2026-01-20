@@ -14,6 +14,13 @@ import CPMUGrid::*;
 import Configs::*;
 import SpecialFIFOs::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RECONFIGURABLEMEMORYUNIT
+`define DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(args) $display args
+`else
+`define DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(args) if (False) $display args
+`endif
+
 // -----------------------------------------------------------------------------
 // Defaults (may be overridden by enclosing package)
 typedef 4 NUM_INPUTS;
@@ -74,7 +81,7 @@ module mkMemoryUnit#(
             case (m.body) matches
                 tagged Tag_Inner .inner_tuple: begin
                     if (isValid(my_id) &&& m.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                        let {inner_data, st, inner_count} = inner_tuple;
+                        let {inner_data, st, inner_count, end_tok} = inner_tuple;
                         case (inner_data) matches
                             tagged Tag_Tile .t: begin
                                 c_grid_put_bits(pack(x), pack(y), 0, 0, st, 0, 0, t);
@@ -83,16 +90,18 @@ module mkMemoryUnit#(
                         endcase
                     end
                 end
-                tagged Tag_EndToken: begin
-                    c_grid_put_bits(pack(x), pack(y), 0, 2, 0, 0, 0, 0);
-                    should_process = True;
+                tagged Tag_Data .triple: begin
+                    if (tpl_3(triple) == 1) begin
+                        c_grid_put_bits(pack(x), pack(y), 0, 2, 0, 0, 0, 0);
+                        should_process = True;
+                    end
                 end
                 default: noAction; // ignore tokens on data_in
             endcase
             if (should_process) begin
                 data_in_used <= True;
                 any_pmu_activity = True;
-                $display("data_in_used: ", fshow(m));
+                `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("data_in_used: ", fshow(m)));
             end
         end
 
@@ -103,7 +112,7 @@ module mkMemoryUnit#(
             case (m.body) matches
                 tagged Tag_Inner .inner_tuple: begin
                     if (isValid(my_id) &&& m.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                        let {inner_data, st, inner_count} = inner_tuple;
+                        let {inner_data, st, inner_count, end_tok} = inner_tuple;
                         case (inner_data) matches
                             tagged Tag_Ref .r: begin
                                 c_grid_put_bits(pack(x), pack(y), 1, 1, st, tpl_1(r), (tpl_2(r) ? 1 : 0), 0);
@@ -112,16 +121,18 @@ module mkMemoryUnit#(
                         endcase
                     end
                 end
-                tagged Tag_EndToken: begin
-                    c_grid_put_bits(pack(x), pack(y), 1, 2, 0, 0, 0, 0);
-                    should_process = True;
+                tagged Tag_Data .triple: begin
+                    if (tpl_3(triple) == 1) begin
+                        c_grid_put_bits(pack(x), pack(y), 1, 2, 0, 0, 0, 0);
+                        should_process = True;
+                    end
                 end
                 default: noAction; // ignore data on token_in
             endcase
             if (should_process) begin
                 token_in_used <= True;
                 any_pmu_activity = True;
-                $display("token_in_used: ", fshow(m));
+                `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_used: ", fshow(m)));
             end
         end
 
@@ -134,11 +145,11 @@ module mkMemoryUnit#(
                 m.id = my_id.Valid;
             end
             // Wrap in Tag_Inner if it's Tag_Data and matches our stream ID
-            if (isValid(my_id) &&& m.body matches tagged Tag_Data .pair) begin
-                m.body = tagged Tag_Inner tuple3(tpl_1(pair), tpl_2(pair), unpack(zeroExtend(stage_position)) + 1);
+            if (isValid(my_id) &&& m.body matches tagged Tag_Data .triple) begin
+                m.body = tagged Tag_Inner tuple4(tpl_1(triple), tpl_2(triple), unpack(zeroExtend(stage_position)) + 1, tpl_3(triple));
             end
             token_out_msg <= tagged Valid m;
-            $display("token_out_msg: ", fshow(m));
+            `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_out_msg: ", fshow(m)));
             any_pmu_activity = True;
         end
 
@@ -151,11 +162,11 @@ module mkMemoryUnit#(
                 m.id = my_id.Valid;
             end
             // Wrap in Tag_Inner if it's Tag_Data and matches our stream ID
-            if (isValid(my_id) &&& m.body matches tagged Tag_Data .pair) begin
-                m.body = tagged Tag_Inner tuple3(tpl_1(pair), tpl_2(pair), unpack(zeroExtend(stage_position)) + 1);
+            if (isValid(my_id) &&& m.body matches tagged Tag_Data .triple) begin
+                m.body = tagged Tag_Inner tuple4(tpl_1(triple), tpl_2(triple), unpack(zeroExtend(stage_position)) + 1, tpl_3(triple));
             end
             data_out_msg <= tagged Valid m;
-            $display("data_out_msg: ", fshow(m));
+            `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("data_out_msg: ", fshow(m)));
             any_pmu_activity = True;
         end
         
@@ -201,7 +212,7 @@ module mkMemoryUnit#(
                     // Handle Tag_Inner messages: increment inner_count if they match our stream ID
                 if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
                     if (truncate(i) != rg_token_out_idx &&& truncate(i) != rg_data_out_idx &&& truncate(i) != rg_data_in_idx &&& truncate(i) != rg_token_in_idx) begin
-                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let next_tuple = tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
                         let outmsg = ChannelMessage {
                             body: tagged Tag_Inner next_tuple,
                             id: inmsg.id
@@ -228,7 +239,7 @@ module mkMemoryUnit#(
 
     method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg);
         reconfiguring.send();
-        $display("set_new_config called for PMU at (%d, %d)", x, y);
+        let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("set_new_config called for PMU at (%d, %d)", x, y));
         last_cfg <= new_cfg;
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
@@ -275,9 +286,11 @@ module mkMemoryUnit#(
                                      pack(buff_state.token_counter_paused));
                     stored_loc_paused <= buff_state.stored_loc_paused;
                     loaded_loc_paused <= buff_state.loaded_loc_paused;
-                    $display("PMU[%0d,%0d] Restored state via set_state: stored=", x, y, 
-                             fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
-                             " token_counter=", buff_state.token_counter_paused);
+                    let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY((
+                        "PMU[%0d,%0d] Restored state via set_state: stored=", x, y,
+                        fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
+                        " token_counter=", buff_state.token_counter_paused
+                    ));
                 end
             endcase
         end

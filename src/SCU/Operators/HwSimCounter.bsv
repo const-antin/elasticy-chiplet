@@ -8,6 +8,13 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_HWSIMCOUNTER
+    `define DEBUG_HWSIMCOUNTER_DISPLAY(args) $display args
+`else
+    `define DEBUG_HWSIMCOUNTER_DISPLAY(args) if (False) $display args
+`endif
+
 interface Counter_IFC; 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
@@ -48,13 +55,13 @@ module mkCounter#(
                 id: gen_id
             };
             next_idx <= tagged Valid (cur_idx[0].Valid + 1);
-            $display("Counter computed output. Cur_idx is ", fshow(cur_idx[0].Valid), " and max_idx is ", fshow(max_idx.Valid));
+            `DEBUG_HWSIMCOUNTER_DISPLAY(("Counter computed output. Cur_idx is ", fshow(cur_idx[0].Valid), " and max_idx is ", fshow(max_idx.Valid)));
         end
     endrule
 
     interface SendCommit send; 
         method Action ack();
-            $display("Ack called. Next_idx is ", fshow(next_idx));
+            `DEBUG_HWSIMCOUNTER_DISPLAY(("Ack called. Next_idx is ", fshow(next_idx)));
             if (next_idx matches tagged Valid .v) begin
                 cur_idx[1] <= next_idx;
             end
@@ -91,7 +98,7 @@ module mkCounter#(
             cur_idx[0] <= tagged Valid s.cur;
             configured <= CONFIGURED;
         end 
-        $display("Set state. Cur_idx is ", fshow(cur_idx[0]));
+        `DEBUG_HWSIMCOUNTER_DISPLAY(("Set state. Cur_idx is ", fshow(cur_idx[0])));
     endmethod
 
     method Action set_default_config();
@@ -99,7 +106,7 @@ module mkCounter#(
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             cur_idx[0] <= tagged Valid 0;
             configured <= CONFIGURED;
-            $display("Set default config. Cur_idx is ", fshow(cur_idx[0]));
+            `DEBUG_HWSIMCOUNTER_DISPLAY(("Set default config. Cur_idx is ", fshow(cur_idx[0])));
         end
     endmethod
     
@@ -141,9 +148,9 @@ module mkCounterTest (Empty);
                 match {.data, .st, .inner_count, .end_token} = inner;
                 if (data matches tagged Tag_Tile .val) begin
                     UInt#(32) counter_val = unpack(truncate(val));
-                    $display("Dequeued counter value: %d (expected: %d)", counter_val, expected_value);
+                    `DEBUG_HWSIMCOUNTER_DISPLAY(("Dequeued counter value: %d (expected: %d)", counter_val, expected_value));
                     if (counter_val != expected_value) begin
-                        $display("ERROR: Expected counter value %d but got %d", expected_value, counter_val);
+                        `DEBUG_HWSIMCOUNTER_DISPLAY(("ERROR: Expected counter value %d but got %d", expected_value, counter_val));
                         $fatal(-1);
                     end
                     last_counter_value <= counter_val;
@@ -156,14 +163,14 @@ module mkCounterTest (Empty);
                 end else begin
                     dequeue_retry_count <= dequeue_retry_count + 1;
                     if (dequeue_retry_count > 10) begin
-                        $display("ERROR: Message data is not Tag_Tile after 10 retries, got: ", fshow(data));
+                        `DEBUG_HWSIMCOUNTER_DISPLAY(("ERROR: Message data is not Tag_Tile after 10 retries, got: ", fshow(data)));
                         $fatal(-1);
                     end
                 end
             end else begin
                 dequeue_retry_count <= dequeue_retry_count + 1;
                 if (dequeue_retry_count > 10) begin
-                    $display("ERROR: Message body is not Tag_Inner after 10 retries, got: ", fshow(msg));
+                    `DEBUG_HWSIMCOUNTER_DISPLAY(("ERROR: Message body is not Tag_Inner after 10 retries, got: ", fshow(msg)));
                     $fatal(-1);
                 end
             end
@@ -174,7 +181,7 @@ module mkCounterTest (Empty);
         stop_check_cycles <= stop_check_cycles + 1;
         // After a few cycles, if we haven't seen new messages, the counter has stopped
         if (stop_check_cycles > 5) begin
-            $display("SUCCESS: Counter stopped counting after invalid reconfiguration (checked for %d cycles)", stop_check_cycles);
+            `DEBUG_HWSIMCOUNTER_DISPLAY(("SUCCESS: Counter stopped counting after invalid reconfiguration (checked for %d cycles)", stop_check_cycles));
             check_stopped <= False;
         end
     endrule
@@ -183,7 +190,7 @@ module mkCounterTest (Empty);
         seq 
             action 
                 let x <- c.set_new_config(c_config);
-                $display("Configured Counter to count up to 10");
+                `DEBUG_HWSIMCOUNTER_DISPLAY(("Configured Counter to count up to 10"));
             endaction 
             action 
                 c.set_default_config();
@@ -192,7 +199,7 @@ module mkCounterTest (Empty);
             action
                 expected_value <= 0;
                 dequeue_count <= 0;
-                $display("Starting to dequeue first 4 elements");
+                `DEBUG_HWSIMCOUNTER_DISPLAY(("Starting to dequeue first 4 elements"));
             endaction
             while (dequeue_count < 4) seq
                 action
@@ -202,22 +209,22 @@ module mkCounterTest (Empty);
             endseq
             action 
                 let x <- c.set_new_config(c_config_invalid);
-                $display("Reconfigured Counter to invalid config. Got state: ", fshow(x));
+                `DEBUG_HWSIMCOUNTER_DISPLAY(("Reconfigured Counter to invalid config. Got state: ", fshow(x)));
                 c_state <= x;
                 check_stopped <= True;
                 stop_check_cycles <= 0;
-                $display("Checking that counter stops counting...");
+                `DEBUG_HWSIMCOUNTER_DISPLAY(("Checking that counter stops counting..."));
             endaction 
             // Wait a bit to ensure it stops counting
             while (check_stopped) noAction;
             action 
                 let x <- c.set_new_config(c_config);
-                $display("Reconfigured Counter back to original config");
+                `DEBUG_HWSIMCOUNTER_DISPLAY(("Reconfigured Counter back to original config"));
             endaction 
             action 
-                $display("Setting Counter state back to: ", fshow(c_state.Valid));
+                `DEBUG_HWSIMCOUNTER_DISPLAY(("Setting Counter state back to: ", fshow(c_state.Valid)));
                 c.set_state(c_state.Valid);
-                $display("Set Counter state back. Expected value should be 4");
+                `DEBUG_HWSIMCOUNTER_DISPLAY(("Set Counter state back. Expected value should be 4"));
             endaction 
             // Wait a few cycles for the counter to generate the next message
             noAction;
@@ -225,17 +232,17 @@ module mkCounterTest (Empty);
             noAction;
             // Continue dequeuing the remaining 6 elements (4, 5, 6, 7, 8, 9)
             action
-                $display("Starting to dequeue remaining elements (expecting 4-9)");
+                `DEBUG_HWSIMCOUNTER_DISPLAY(("Starting to dequeue remaining elements (expecting 4-9)"));
             endaction
             while (dequeue_count < 10) seq
                 action
-                    $display("Attempting to dequeue (count: %d, expected value: %d)", dequeue_count, expected_value);
+                    `DEBUG_HWSIMCOUNTER_DISPLAY(("Attempting to dequeue (count: %d, expected value: %d)", dequeue_count, expected_value));
                     kickoff.send();
                 endaction
                 while (!done_dequeue) noAction;
             endseq
             action 
-                $display("SUCCESS: Counter completed counting up to 10");
+                `DEBUG_HWSIMCOUNTER_DISPLAY(("SUCCESS: Counter completed counting up to 10"));
                 $finish(0);
             endaction 
         endseq 
@@ -246,7 +253,7 @@ module mkCounterSmokeTest (Empty);
     let c <- mkCounter(0);
     
     rule fin;
-        $display("This module built successfully");
+        `DEBUG_HWSIMCOUNTER_DISPLAY(("This module built successfully"));
         $finish(0);
     endrule
 endmodule

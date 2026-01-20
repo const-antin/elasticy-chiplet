@@ -3,6 +3,13 @@ import Types::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_COMMITTOFIFO
+    `define DEBUG_COMMITTOFIFO_DISPLAY(args) $display args
+`else
+    `define DEBUG_COMMITTOFIFO_DISPLAY(args) if (False) $display args
+`endif
+
 interface RecvCommitToFIFOF#(type t);
     interface FIFOF#(t) fifof;
     interface RecvCommit#(t) recv;
@@ -93,6 +100,6 @@ module mkTestNotFullPropagation(Empty);
     endrule 
 
     rule print_not_full;
-        $display("Not full: %d", send.fifof.notFull());
+        `DEBUG_COMMITTOFIFO_DISPLAY(("Not full: %d", send.fifof.notFull()));
     endrule 
 endmodule

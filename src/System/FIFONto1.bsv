@@ -6,6 +6,13 @@ import CommitToFIFO::*;
 import CommitIfc::*;
 import Connectable::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_FIFONTO1
+    `define DEBUG_FIFONTO1_DISPLAY(args) $display args
+`else
+    `define DEBUG_FIFONTO1_DISPLAY(args) if (False) $display args
+`endif
+
 interface FIFONto1_IFC#(numeric type n, type t);
     interface Vector#(n, RecvCommit#(t)) inputs;
     interface FIFOF#(t) out;
@@ -65,12 +72,12 @@ module mkFIFONto1 (FIFONto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
         endmethod 
 
         method Action clear();
-            $display("FIFONto1: clear not implemented");
+            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: clear not implemented"));
             $finish(-1);
         endmethod 
 
         method Action enq(Tuple2#(UInt#(TLog#(n)), t) item);
-            $display("FIFONto1: enq not implemented");
+            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: enq not implemented"));
             $finish(-1);
         endmethod 
 
@@ -128,7 +135,7 @@ module mkTest (Empty);
             endseq
             seq 
             repeat(3) action 
-                $display("Output: ", fshow(arbiter.out.first));
+                `DEBUG_FIFONTO1_DISPLAY(("Output: ", fshow(arbiter.out.first)));
                 arbiter.out.deq;
             endaction
             endseq 

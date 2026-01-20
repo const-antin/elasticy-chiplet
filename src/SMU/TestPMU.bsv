@@ -12,6 +12,13 @@ import Operation::*;        // Added for the new test
 import InstantiateGrid::*; // Import the grid instantiation module
 // import YourRepeatPackage::*;  // Uncomment and specify the correct package for mkRepeatStatic
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_TESTPMU
+`define DEBUG_TESTPMU_DISPLAY(args) $display args
+`else
+`define DEBUG_TESTPMU_DISPLAY(args) if (False) $display args
+`endif
+
 // Existing test parameters
 typedef 40 NUM_TEST_VALUES;
 
@@ -272,22 +279,22 @@ module mkTestPMUGrid(Empty);
                 case (d) matches
                     tagged Tag_Ref {.r, .deallocate}: begin
                         // tokens.upd(getIndex, tuple2(r, deallocate));
-                        $display("[TESTBENCH] Got token %d %d %d", r, deallocate, st);
+                        `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] Got token %d %d %d", r, deallocate, st));
                         getIndex <= getIndex + 1;
                         pmus[1][1].put_token(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(r, False), st));
                     end
                     default: begin
-                        $display("Expected scalar token, got something else");
+                        `DEBUG_TESTPMU_DISPLAY(("Expected scalar token, got something else"));
                         $finish(0);
                     end
                 endcase
             end
             tagged Tag_EndToken .et: begin
-                $display("[TESTBENCH] End token received in token out");
+                `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] End token received in token out"));
                 pmus[1][1].put_token(tagged Tag_EndToken 0);
             end
             default: begin
-                $display("Expected Tag_Data in token_out");
+                `DEBUG_TESTPMU_DISPLAY(("Expected Tag_Data in token_out"));
                 $finish(0);
             end
         endcase
@@ -305,40 +312,40 @@ module mkTestPMUGrid(Empty);
                         valIndex <= valIndex + 1;
 
                         if (TaggedTile { t: t, st: st } == expected) begin
-                            $display("[TESTBENCH] PASSED:");
+                            `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] PASSED:"));
                             // printTile(TaggedTile { t: t, st: st });
-                            $display("Expected [st = %0d]:", expected.st);
-                            $display("Got [st = %0d]:", st);
+                            `DEBUG_TESTPMU_DISPLAY(("Expected [st = %0d]:", expected.st));
+                            `DEBUG_TESTPMU_DISPLAY(("Got [st = %0d]:", st));
                             // printTile(expected);
                         end else begin
-                            $display("[TESTBENCH] FAILED:");
+                            `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] FAILED:"));
                             // printTile(TaggedTile { t: t, st: st });
-                            $display("Expected [st = %0d]:", expected.st);
-                            $display("Got [st = %0d]:", st);
+                            `DEBUG_TESTPMU_DISPLAY(("Expected [st = %0d]:", expected.st));
+                            `DEBUG_TESTPMU_DISPLAY(("Got [st = %0d]:", st));
                             // printTile(expected);
                             // $finish(0); // Exits on failure
                         end
                     end
                     default: begin
-                        $display("Expected tile, got something else");
+                        `DEBUG_TESTPMU_DISPLAY(("Expected tile, got something else"));
                         $finish(0);
                     end
                 endcase
             end
             tagged Tag_EndToken .et: begin
-                $display("[TESTBENCH] End token received");
-                $display("All tests completed at cycle %d", pmus[1][1].get_cycle_count());
+                `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] End token received"));
+                `DEBUG_TESTPMU_DISPLAY(("All tests completed at cycle %d", pmus[1][1].get_cycle_count()));
                 $finish(0);
             end
             default: begin
-                $display("Expected Tag_Data in data_out");
+                `DEBUG_TESTPMU_DISPLAY(("Expected Tag_Data in data_out"));
                 $finish(0);
             end
         endcase
     endrule
 
     rule print_grid_info (!initialized);
-        $display("[GRID] Created %dx%d PMU grid", valueOf(NUM_PMUS), valueOf(NUM_PMUS));
+        `DEBUG_TESTPMU_DISPLAY(("[GRID] Created %dx%d PMU grid", valueOf(NUM_PMUS), valueOf(NUM_PMUS)));
         initialized <= True;
     endrule
 
@@ -417,22 +424,22 @@ module mkTestPMUGrid2(Empty);
                 case (d) matches
                     tagged Tag_Ref {.r, .deallocate}: begin
                         // tokens.upd(getIndex, tuple2(r, deallocate));
-                        $display("[TESTBENCH] Got token %d %d %d", r, deallocate, st);
+                        `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] Got token %d %d %d", r, deallocate, st));
                         getIndex0 <= getIndex0 + 1;
                         pmus[1][1].put_token(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(r, False), st));
                     end
                     default: begin
-                        $display("Expected scalar token, got something else");
+                        `DEBUG_TESTPMU_DISPLAY(("Expected scalar token, got something else"));
                         $finish(0);
                     end
                 endcase
             end
             tagged Tag_EndToken .et: begin
-                $display("[TESTBENCH] End token received in token out");
+                `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] End token received in token out"));
                 pmus[1][1].put_token(tagged Tag_EndToken 0);
             end
             default: begin
-                $display("Expected Tag_Data in token_out");
+                `DEBUG_TESTPMU_DISPLAY(("Expected Tag_Data in token_out"));
                 $finish(0);
             end
         endcase
@@ -445,22 +452,22 @@ module mkTestPMUGrid2(Empty);
                 case (d) matches
                     tagged Tag_Ref {.r, .deallocate}: begin
                         // tokens.upd(getIndex, tuple2(r, deallocate));
-                        $display("[TESTBENCH] Got token %d %d %d", r, deallocate, st);
+                        `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] Got token %d %d %d", r, deallocate, st));
                         getIndex1 <= getIndex1 + 1;
                         pmus[2][1].put_token(tagged Tag_Data tuple2(tagged Tag_Ref tuple2(r, False), st));
                     end
                     default: begin
-                        $display("Expected scalar token, got something else");
+                        `DEBUG_TESTPMU_DISPLAY(("Expected scalar token, got something else"));
                         $finish(0);
                     end
                 endcase
             end
             tagged Tag_EndToken .et: begin
-                $display("[TESTBENCH] End token received in token out");
+                `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] End token received in token out"));
                 pmus[2][1].put_token(tagged Tag_EndToken 0);
             end
             default: begin
-                $display("Expected Tag_Data in token_out");
+                `DEBUG_TESTPMU_DISPLAY(("Expected Tag_Data in token_out"));
                 $finish(0);
             end
         endcase
@@ -478,43 +485,43 @@ module mkTestPMUGrid2(Empty);
                         valIndex0 <= valIndex0 + 1;
 
                         if (TaggedTile { t: t, st: st } == expected) begin
-                            $display("[TESTBENCH] PASSED (pmu[1][1]):");
+                            `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] PASSED (pmu[1][1]):"));
                             // printTile(TaggedTile { t: t, st: st });
-                            $display("Expected [st = %0d]:", expected.st);
-                            $display("Got [st = %0d]:", st);
+                            `DEBUG_TESTPMU_DISPLAY(("Expected [st = %0d]:", expected.st));
+                            `DEBUG_TESTPMU_DISPLAY(("Got [st = %0d]:", st));
                             // printTile(expected);
                         end else begin
-                            $display("[TESTBENCH] FAILED (pmu[1][1]):");
+                            `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] FAILED (pmu[1][1]):"));
                             // printTile(TaggedTile { t: t, st: st });
-                            $display("Expected [st = %0d]:", expected.st);
-                            $display("Got [st = %0d]:", st);
+                            `DEBUG_TESTPMU_DISPLAY(("Expected [st = %0d]:", expected.st));
+                            `DEBUG_TESTPMU_DISPLAY(("Got [st = %0d]:", st));
                             // printTile(expected);
                             // $finish(0); // Exits on failure
                         end
                     end
                     default: begin
-                        $display("Expected tile, got something else");
+                        `DEBUG_TESTPMU_DISPLAY(("Expected tile, got something else"));
                         $finish(0);
                     end
                 endcase
             end
             tagged Tag_EndToken .et: begin
-                $display("[TESTBENCH] End token received");
-                $display("All tests completed at cycle %d", pmus[1][1].get_cycle_count());
+                `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] End token received"));
+                `DEBUG_TESTPMU_DISPLAY(("All tests completed at cycle %d", pmus[1][1].get_cycle_count()));
                 if (valIndex1 < fromInteger(valueOf(NUM_TEST_VALUES2))) begin
-                    $display("[TESTBENCH] Not all values were processed in PMU 2");
+                    `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] Not all values were processed in PMU 2"));
                 end else if (valIndex1 > fromInteger(valueOf(NUM_TEST_VALUES2))) begin
-                    $display("[TESTBENCH] More values were processed in PMU 2 than expected");
+                    `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] More values were processed in PMU 2 than expected"));
                 end
                 if (valIndex0 < fromInteger(valueOf(NUM_TEST_VALUES1))) begin
-                    $display("[TESTBENCH] Not all values were processed in PMU 1");
+                    `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] Not all values were processed in PMU 1"));
                 end else if (valIndex0 > fromInteger(valueOf(NUM_TEST_VALUES1))) begin
-                    $display("[TESTBENCH] More values were processed in PMU 1 than expected");
+                    `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] More values were processed in PMU 1 than expected"));
                 end
                 // $finish(0);
             end
             default: begin
-                $display("Expected Tag_Data in data_out");
+                `DEBUG_TESTPMU_DISPLAY(("Expected Tag_Data in data_out"));
                 $finish(0);
             end
         endcase
@@ -531,40 +538,40 @@ module mkTestPMUGrid2(Empty);
                         valIndex1 <= valIndex1 + 1;
 
                         if (TaggedTile { t: t, st: st } == expected) begin
-                            $display("[TESTBENCH] PASSED (pmu[2][1]):");
+                            `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] PASSED (pmu[2][1]):"));
                             // printTile(TaggedTile { t: t, st: st });
-                            $display("Expected [st = %0d]:", expected.st);
-                            $display("Got [st = %0d]:", st);
+                            `DEBUG_TESTPMU_DISPLAY(("Expected [st = %0d]:", expected.st));
+                            `DEBUG_TESTPMU_DISPLAY(("Got [st = %0d]:", st));
                             // printTile(expected);
                         end else begin
-                            $display("[TESTBENCH] FAILED (pmu[2][1]):");
+                            `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] FAILED (pmu[2][1]):"));
                             // printTile(TaggedTile { t: t, st: st });
-                            $display("Expected [st = %0d]:", expected.st);
-                            $display("Got [st = %0d]:", st);
+                            `DEBUG_TESTPMU_DISPLAY(("Expected [st = %0d]:", expected.st));
+                            `DEBUG_TESTPMU_DISPLAY(("Got [st = %0d]:", st));
                             // printTile(expected);
                             // $finish(0); // Exits on failure
                         end
                     end
                     default: begin
-                        $display("Expected tile, got something else");
+                        `DEBUG_TESTPMU_DISPLAY(("Expected tile, got something else"));
                         $finish(0);
                     end
                 endcase
             end
             tagged Tag_EndToken .et: begin
-                $display("[TESTBENCH] End token received");
-                $display("All tests completed at cycle %d", pmus[1][1].get_cycle_count());
+                `DEBUG_TESTPMU_DISPLAY(("[TESTBENCH] End token received"));
+                `DEBUG_TESTPMU_DISPLAY(("All tests completed at cycle %d", pmus[1][1].get_cycle_count()));
                 // $finish(0);
             end
             default: begin
-                $display("Expected Tag_Data in data_out");
+                `DEBUG_TESTPMU_DISPLAY(("Expected Tag_Data in data_out"));
                 $finish(0);
             end
         endcase
     endrule
 
     rule print_grid_info (!initialized);
-        $display("[GRID] Created %dx%d PMU grid", valueOf(NUM_PMUS), valueOf(NUM_PMUS));
+        `DEBUG_TESTPMU_DISPLAY(("[GRID] Created %dx%d PMU grid", valueOf(NUM_PMUS), valueOf(NUM_PMUS)));
         initialized <= True;
     endrule
 

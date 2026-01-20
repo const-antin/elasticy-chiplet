@@ -7,6 +7,13 @@ import Parameters::*;
 
 import HandshakeTypes::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_HANDSHAKEINPUT
+    `define DEBUG_HANDSHAKEINPUT_DISPLAY(args) $display args
+`else
+    `define DEBUG_HANDSHAKEINPUT_DISPLAY(args) if (False) $display args
+`endif
+
 interface InputHandshake_IFC;
     method Action reconfigure(GlobalPortID global_port_id);
     method Bool can_reconfigure();
@@ -53,7 +60,7 @@ module mkInputHandshake#(
             pause_requested <= tagged Invalid;
             output_data.enq(ChannelMessage { body: tagged Tag_Divider, id: cfg, ctr: 0 });
         end else begin
-            $display("Cannot handle pause, output data is full right now.");
+            `DEBUG_HANDSHAKEINPUT_DISPLAY(("Cannot handle pause, output data is full right now."));
         end
     endrule
 
@@ -71,17 +78,17 @@ module mkInputHandshake#(
 
     rule handle_request if (input_data.notEmpty &&& !reconfigure_pulse &&& pause_requested matches tagged Invalid);
         let data = input_data.first;
-        $display("Handling data: ", fshow(data));
+        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Handling data: ", fshow(data)));
         case (data.body) matches
             tagged Tag_Request .rq: begin
                 if (state == Paused) begin
-                    $display("Got request, moving from Paused to Active. Request details: %s", fshow(rq));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request, moving from Paused to Active. Request details: %s", fshow(rq)));
                     response_fifo.enq(tagged Tag_Response Response {request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr}, location: location});
                     state <= Active;
                     input_data.deq();
                 end else begin
-                    $display("Got request for %d but state is ", fshow(rq), fshow(state));
-                    $display("I assume this is a stale request and we can just dequeue it. I assume it was invalidated by the scheduler and the output port is already closed.");
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request for %d but state is ", fshow(rq), fshow(state)));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("I assume this is a stale request and we can just dequeue it. I assume it was invalidated by the scheduler and the output port is already closed."));
                     input_data.deq();
                 end
             end
@@ -90,7 +97,7 @@ module mkInputHandshake#(
                     state <= Paused;
                     input_data.deq();
                 end else begin
-                    $display("Got divider for %d but state is not resuming", fshow(state));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got divider for %d but state is not resuming", fshow(state)));
                     $fatal(-1);
                 end
             end
@@ -110,11 +117,11 @@ module mkInputHandshake#(
                         current_config <= next_config;
                         next_config <= tagged Invalid;
                     end else begin 
-                        $display("Cannot move from preempting to resuming, output data is full right now.");
+                        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Cannot move from preempting to resuming, output data is full right now."));
                     end 
                 end else begin
-                    $display("Got cancel for %d but state is not active or preempting", fshow(state));
-                    $display("I assume this belongs to a stale request and we can just dequeue it. I assume it was invalidated by the scheduler and the output port is already closed.");
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got cancel for %d but state is not active or preempting", fshow(state)));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("I assume this belongs to a stale request and we can just dequeue it. I assume it was invalidated by the scheduler and the output port is already closed."));
                     input_data.deq();
                 end 
             end 
@@ -124,10 +131,10 @@ module mkInputHandshake#(
                         output_data.enq(data);
                         input_data.deq();
                     end else begin 
-                        $display("Cannot pass data, output data is full right now.");
+                        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Cannot pass data, output data is full right now."));
                     end 
                 end else begin
-                    $display("Got data but state is ", fshow(state));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got data but state is ", fshow(state)));
                     $fatal(-1);
                 end
             end
@@ -153,10 +160,10 @@ module mkInputHandshake#(
         let incoming_global_port_id = reconfigure_queue.first;
         reconfigure_queue.deq();
         
-        $display("Reconfiguring input handshake");
-        $display("Current config: ", fshow(current_config));
-        $display("State: ", fshow(state));
-        $display("Incoming global port id: ", fshow(incoming_global_port_id));
+        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Reconfiguring input handshake"));
+        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Current config: ", fshow(current_config)));
+        `DEBUG_HANDSHAKEINPUT_DISPLAY(("State: ", fshow(state)));
+        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Incoming global port id: ", fshow(incoming_global_port_id)));
         reconfigure_pulse.send();
 
         case (state) matches
@@ -173,7 +180,7 @@ module mkInputHandshake#(
                 state <= Preempting;
             end
             default: begin
-                $display("Cannot reconfigure in state: ", fshow(state), " because it is not idle, paused, or active");
+                `DEBUG_HANDSHAKEINPUT_DISPLAY(("Cannot reconfigure in state: ", fshow(state), " because it is not idle, paused, or active"));
                 $fatal(-1);
             end
         endcase

@@ -15,6 +15,13 @@ import StmtFSM::*;
 import DReg::*;
 import CommitIfc::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_ROUTING
+    `define DEBUG_ROUTING_DISPLAY(args) $display args
+`else
+    `define DEBUG_ROUTING_DISPLAY(args) if (False) $display args
+`endif
+
 typedef 4 NUM_COMPUTE_TYPES;
 typedef 4 MAX_NUM_PORTS;
 typedef UInt#(TLog#(MAX_NUM_PORTS)) Port_T;
@@ -53,23 +60,23 @@ module mkRoutingTranslator#(
         
         // Debug: always show if we see a response on the bus
         if (lookup_response matches tagged Valid .e) begin
-            $display("RoutingTranslator: Response on bus - resp.sid: ", fshow(e.id.sid), ", resp.pid: ", fshow(e.id.pid), ", store_target: ", fshow(store_target));
-            $display("My state: ", fshow(store_target));
-            $display("Pred: %b, %b, %b", !in.snd, in.fst.id.sid == e.id.sid);
+            `DEBUG_ROUTING_DISPLAY(("RoutingTranslator: Response on bus - resp.sid: ", fshow(e.id.sid), ", resp.pid: ", fshow(e.id.pid), ", store_target: ", fshow(store_target)));
+            `DEBUG_ROUTING_DISPLAY(("My state: ", fshow(store_target)));
+            `DEBUG_ROUTING_DISPLAY(("Pred: %b, %b, %b", !in.snd, in.fst.id.sid == e.id.sid));
         end
         
         // Check for lookup response FIRST using store_target, before potentially overwriting new_target with a new request
         // This ensures we don't lose a response if a new request comes in the same cycle
         if (store_target matches tagged Tag_Requested .req &&& !in.snd &&& in.fst.id.sid == req.sid) begin
             if (lookup_response matches tagged Valid .e) begin
-                $display("RoutingTranslator: Checking response - req.sid: ", fshow(req.sid), ", resp.sid: ", fshow(e.id.sid), ", match: ", fshow(e.id.sid == req.sid));
+                `DEBUG_ROUTING_DISPLAY(("RoutingTranslator: Checking response - req.sid: ", fshow(req.sid), ", resp.sid: ", fshow(e.id.sid), ", match: ", fshow(e.id.sid == req.sid)));
                 if (e.id.sid == req.sid) begin
-                    $display("Processed response");
+                    `DEBUG_ROUTING_DISPLAY(("Processed response"));
                     // Store the entry but with pid from the request to match messages (which always have pid: 0)
                     new_target = tagged Tag_Entry Entry {id: GlobalPortID {sid: e.id.sid, pid: req.pid}, x: e.x, y: e.y};
                 end
             end else begin
-                $display("RoutingTranslator: Waiting for response, req: ", fshow(req), ", lookup_response: Invalid");
+                `DEBUG_ROUTING_DISPLAY(("RoutingTranslator: Waiting for response, req: ", fshow(req), ", lookup_response: Invalid"));
             end
         end
         
@@ -79,28 +86,28 @@ module mkRoutingTranslator#(
             if (new_target matches tagged Tag_Entry .e &&& e.id.sid != in.fst.id.sid) begin 
                 new_target = tagged Tag_Requested in.fst.id;
                 lookup_request.enq(in.fst.id);
-                $display("Requested. New target: ", fshow(new_target));
+                `DEBUG_ROUTING_DISPLAY(("Requested. New target: ", fshow(new_target)));
             end else if (new_target matches tagged Tag_Requested .r &&& r.sid != in.fst.id.sid) begin 
                 new_target = tagged Tag_Requested in.fst.id;
                 lookup_request.enq(in.fst.id);
-                $display("Requested. New target: ", fshow(new_target));
+                `DEBUG_ROUTING_DISPLAY(("Requested. New target: ", fshow(new_target)));
             end else if (new_target matches tagged Tag_Invalid) begin 
                 new_target = tagged Tag_Requested in.fst.id;
                 lookup_request.enq(in.fst.id);
-                $display("Requested. New target: ", fshow(new_target));
+                `DEBUG_ROUTING_DISPLAY(("Requested. New target: ", fshow(new_target)));
             end
         end 
         if (!in.snd &&& !lookup_request.notFull) begin 
-            $display("I would like to enqueue a request, but the request FIFO is full");
+            `DEBUG_ROUTING_DISPLAY(("I would like to enqueue a request, but the request FIFO is full"));
         end 
 
         // Invalidate entries if necessary
         if (invalidate_target matches tagged Valid .tid) begin 
-            $display("Found an invalidate target: ", fshow(tid));
-            $display("Current target: ", fshow(new_target));
+            `DEBUG_ROUTING_DISPLAY(("Found an invalidate target: ", fshow(tid)));
+            `DEBUG_ROUTING_DISPLAY(("Current target: ", fshow(new_target)));
             if (new_target matches tagged Tag_Entry .e &&& tid == e.id.sid) begin 
                 new_target = tagged Tag_Invalid;
-                $display("Invalidated target");
+                `DEBUG_ROUTING_DISPLAY(("Invalidated target"));
             end 
         end
 
@@ -121,7 +128,7 @@ module mkRoutingTranslator#(
         method ActionValue#(DataWithTarget) get if (
             in.snd || is_entry(in.fst.id));
             accepted <= True;
-            $display("Accepting data..");
+            `DEBUG_ROUTING_DISPLAY(("Accepting data.."));
             if (in.snd) begin 
                 return DataWithTarget {data: in.fst, x: 0, y: 0}; // preemption table
             end else begin
@@ -164,19 +171,19 @@ module mkSimpleRoutingTranslatorTest (Empty);
                     id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 2}, 
                     body: unpack(0)
                 }, False));
-                $display("Enqueued");
+                `DEBUG_ROUTING_DISPLAY(("Enqueued"));
             endaction 
             while (!request.notEmpty) action 
                 noAction;
-                $display("Waiting");
+                `DEBUG_ROUTING_DISPLAY(("Waiting"));
             endaction
             action 
                 response <= tagged Valid Entry {id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 2}, x: 2, y: 2};
-                $display("Set response");
+                `DEBUG_ROUTING_DISPLAY(("Set response"));
             endaction 
             action 
                 let x <- trans.get.get();
-                $display("Translator: ", fshow(x));
+                `DEBUG_ROUTING_DISPLAY(("Translator: ", fshow(x)));
             endaction 
             action 
                 invalidate <= tagged Valid StreamID {id: 1, compute_type: ComputeType_MU};
@@ -223,43 +230,43 @@ module mkPreemptedRoutingTranslatorTest (Empty);
 
     rule data_second_unset if (data_second_pred && trans.recv.accept);
         data_second_pred <= False;
-        $display("Data second unset");
+        `DEBUG_ROUTING_DISPLAY(("Data second unset"));
     endrule 
 
     mkAutoFSM(
         seq 
             action 
-                $display("Enqueued first data");
+                `DEBUG_ROUTING_DISPLAY(("Enqueued first data"));
                 data_first_pred <= True;
             endaction 
             while (!request.notEmpty) action 
                 noAction;
-                $display("Waiting for first response");
+                `DEBUG_ROUTING_DISPLAY(("Waiting for first response"));
             endaction
             action 
                 request.deq;
                 data_first_pred <= False;
-                $display("Dequeued first request. ");
-                $display("Removed data from input. Attaching different data ");
+                `DEBUG_ROUTING_DISPLAY(("Dequeued first request. "));
+                `DEBUG_ROUTING_DISPLAY(("Removed data from input. Attaching different data "));
             endaction 
             action
                 data_second_pred <= True;
-                $display("Attached different data to input");
+                `DEBUG_ROUTING_DISPLAY(("Attached different data to input"));
             endaction 
             while (!request.notEmpty) action 
-                $display("Waiting for second response");
+                `DEBUG_ROUTING_DISPLAY(("Waiting for second response"));
             endaction
             action 
                 request.deq;
-                $display("Dequeued second request");
+                `DEBUG_ROUTING_DISPLAY(("Dequeued second request"));
             endaction 
             action 
                 response <= tagged Valid Entry {id: GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_MU}, pid: 2}, x: 2, y: 2};
-                $display("Set response");
+                `DEBUG_ROUTING_DISPLAY(("Set response"));
             endaction 
             action 
                 let x <- trans.get.get();
-                $display("Translator: ", fshow(x));
+                `DEBUG_ROUTING_DISPLAY(("Translator: ", fshow(x)));
             endaction 
             action 
                 invalidate <= tagged Valid StreamID {id: 1, compute_type: ComputeType_MU};

@@ -6,6 +6,13 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_PROMOTE
+    `define DEBUG_PROMOTE_DISPLAY(args) $display args
+`else
+    `define DEBUG_PROMOTE_DISPLAY(args) if (False) $display args
+`endif
+
 typedef 4 PROMOTE_NUM_INPUTS;
 typedef 4 PROMOTE_NUM_OUTPUTS;
 
@@ -156,20 +163,20 @@ module mkPromoteTest (Empty);
             noAction;
             action 
                 if (isValid(output_message)) begin
-                    $display("ERROR: Output message is Valid, even through unit is not configured");
+                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Output message is Valid, even through unit is not configured"));
                     $fatal(-1);
                 end
             endaction 
             action 
                 let x <- p.set_new_config(initial_config);
-                $display("Configured Promote");
+                `DEBUG_PROMOTE_DISPLAY(("Configured Promote"));
             endaction 
             action 
                 let x = p.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_PROMOTE_DISPLAY(("Output message: ", fshow(x)));
                 let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 0) begin
-                    $display("ERROR: Stop token is not 0, but it should just pass through");
+                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Stop token is not 0, but it should just pass through"));
                     $fatal(-1);
                 end
                 p.send.ack();
@@ -183,10 +190,10 @@ module mkPromoteTest (Empty);
             endaction 
             action 
                 let x = p.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_PROMOTE_DISPLAY(("Output message: ", fshow(x)));
                 let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 2) begin
-                    $display("ERROR: Stop token is not 2, but it should promote to 2");
+                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Stop token is not 2, but it should promote to 2"));
                     $fatal(-1);
                 end
                 p.send.ack();
@@ -200,22 +207,22 @@ module mkPromoteTest (Empty);
             endaction 
             action 
                 let x = p.send.dataout();
-                $display("Output message: ", fshow(x));
+                `DEBUG_PROMOTE_DISPLAY(("Output message: ", fshow(x)));
                 let st = tpl_2(x.Valid.body.Tag_Inner);
                 if (st != 4) begin
-                    $display("ERROR: Stop token is not 4, but it should promote to 4");
+                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Stop token is not 4, but it should promote to 4"));
                     $fatal(-1);
                 end
                 p.send.ack();
             endaction 
             action 
                 if (isValid(input_message)) begin
-                    $display("ERROR: Input message is Valid, but it should be invalidated");
+                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Input message is Valid, but it should be invalidated"));
                     $fatal(-1);
                 end
             endaction 
             action 
-                $display("SUCCESS: Promote unit passed all tests");
+                `DEBUG_PROMOTE_DISPLAY(("SUCCESS: Promote unit passed all tests"));
             endaction 
         endseq 
     );

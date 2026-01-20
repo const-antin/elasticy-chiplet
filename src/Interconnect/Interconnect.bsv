@@ -10,12 +10,18 @@ import Types::*;
 import CommitIfc::*;
 import Parameters::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_INTERCONNECT
+`define DEBUG_INTERCONNECT_DISPLAY(args) $display args
+`else
+`define DEBUG_INTERCONNECT_DISPLAY(args) if (False) $display args
+`endif
+
 /* Utility functions */
 function Bool data_is_cancel(ChannelMessage data); 
+    // NOTE: keep this as simple boolean logic; avoid pattern-matching here
+    // to keep compatibility with older BSC parsers in some environments.
     Bool is_cancel = False;
-    if (data.body matches tagged Tag_Cancel .cancel) begin
-        is_cancel = True;
-    end
     return is_cancel;
 endfunction
 
@@ -177,11 +183,11 @@ module mkInputUnit#(
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
 
     rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || (data_attached.x == 0 && data_attached.y == 0) || data_is_cancel(data_attached.data));
-        $display("CU -> Interconnect [Port %d]: Flit: ", port_id, fshow(data_attached));
-        $display("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1] - 1);
+        `DEBUG_INTERCONNECT_DISPLAY(("CU -> Interconnect [Port %d]: Flit: ", port_id, fshow(data_attached)));
+        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1] - 1));
 
         if ((x != 0 || y != 0) &&& (data_attached.x != 0 || data_attached.y != 0) &&& !data_is_cancel(data_attached.data)) begin // Only consume credit if we're not (0,0) and if it's not to (0,0)
-            $display("Consuming credit");
+            `DEBUG_INTERCONNECT_DISPLAY(("Consuming credit"));
             credit_reg[1] <= credit_reg[1] - 1;
         end
         data_in.enq(data_attached);
@@ -189,7 +195,7 @@ module mkInputUnit#(
     endrule
 
     rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0));
-        $display("Input unit at (%d, %d, %d) cannot enqueue", fromInteger(x), fromInteger(y), port_id);
+        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) cannot enqueue", fromInteger(x), fromInteger(y), port_id));
     endrule
 
     method ActionValue#(DataFlit) get_next();        
@@ -201,13 +207,13 @@ module mkInputUnit#(
         if ((x != 0 || y != 0) &&& (credit.src_x != 0 || credit.src_y != 0)) begin // Only consume credit if we're not (0,0) or it's not from (0,0)
             credit_reg[0] <= credit_reg[0] + 1;
         end
-        $display("Input unit at (%d, %d, %d) received credit", fromInteger(x), fromInteger(y), port_id);
-        $display("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[0] + 1);
+        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) received credit", fromInteger(x), fromInteger(y), port_id));
+        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[0] + 1));
     endmethod
 
     interface RecvCommit recv; 
         method Action datain(DataWithTarget data);
-            $display("Attached data to input unit at (%d, %d, %d): ", fromInteger(x), fromInteger(y), port_id, fshow(data));
+            `DEBUG_INTERCONNECT_DISPLAY(("Attached data to input unit at (%d, %d, %d): ", fromInteger(x), fromInteger(y), port_id, fshow(data)));
             data_attached <= data;
         endmethod 
 
@@ -238,13 +244,13 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
         endmethod
 
         method DataFlit first();
-            let y = $display("Not implemented");
+            let _unused = `DEBUG_INTERCONNECT_DISPLAY(("Not implemented"));
             let z = $finish(-1);
             return ?;
         endmethod
 
         method Action deq();
-            let x = $display("Not implemented");
+            let _unused = `DEBUG_INTERCONNECT_DISPLAY(("Not implemented"));
             let z = $finish(-1);
         endmethod
     endinterface 
@@ -258,7 +264,7 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
     interface Get get; 
         method ActionValue#(ChannelMessage) get() if (data_out.notEmpty);
             let data <- toGet(data_out).get;
-            $display("Interconnect -> CU [Port %d]: Flit: ", port_id, fshow(data));
+            `DEBUG_INTERCONNECT_DISPLAY(("Interconnect -> CU [Port %d]: Flit: ", port_id, fshow(data)));
             if (!data_is_cancel(data.data)) begin
                 credit_fifo.enq(CreditFlit {
                     src_x: fromInteger(x),

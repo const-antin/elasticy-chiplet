@@ -4,6 +4,13 @@ import FIFOF::*;
 
 import RamulatorFIFO::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RAMULATORARBITER
+`define DEBUG_RAMULATORARBITER_DISPLAY(args) $display args
+`else
+`define DEBUG_RAMULATORARBITER_DISPLAY(args) if (False) $display args
+`endif
+
 interface RamulatorArbiterIO;
     method Action send_request(Bit#(8) port_id, Bit#(56) addr, Bool is_write);
     method ActionValue#(Bit#(56)) get_response(Bit#(8) port_id);
@@ -42,7 +49,7 @@ module mkRamulatorArbiter#(Integer num_ports) (RamulatorArbiter_IFC#(num_ports))
                 );
                 requests[i].deq;
             end else begin 
-                $display("responses buffer not empty, thats why we don't enqueue.", i);
+                `DEBUG_RAMULATORARBITER_DISPLAY(("responses buffer not empty, thats why we don't enqueue.", i));
             end
         endrule
 
@@ -154,23 +161,23 @@ module mkRamulatorArbiterTest(Empty);
         // $display("Response: %d at cycle %d", addr, cycle);
         received_responses_a <= received_responses_a + 1;
         if (addr != extend(received_responses_a)) begin
-            $display("Error: Response %d does not match expected response %d", addr, received_responses_a);
+            `DEBUG_RAMULATORARBITER_DISPLAY(("Error: Response %d does not match expected response %d", addr, received_responses_a));
             // $finish(1);
         end
     endrule
 
     rule get_response_b if (received_responses_b < num_requests);
         let addr <- arbiter.ports.get_response(1);
-        $display("Response: %d at cycle %d", addr, cycle);
+        `DEBUG_RAMULATORARBITER_DISPLAY(("Response: %d at cycle %d", addr, cycle));
         received_responses_b <= received_responses_b + 1;
         if (addr != extend(num_requests + received_responses_b)) begin
-            $display("Error: Response %d does not match expected response %d", addr, num_requests + received_responses_b);
+            `DEBUG_RAMULATORARBITER_DISPLAY(("Error: Response %d does not match expected response %d", addr, num_requests + received_responses_b));
             // $finish(1);
         end
     endrule
 
     rule exit if (received_responses_a == num_requests && received_responses_b == num_requests);
-        $display("SUCCESS at cycle %d", cycle);
+        `DEBUG_RAMULATORARBITER_DISPLAY(("SUCCESS at cycle %d", cycle));
         $finish(0);
     endrule
 endmodule
@@ -196,16 +203,16 @@ module mkRamulatorArbiterSinglePortTest(Empty);
 
     rule get_response if (received_responses < num_requests);
         let addr <- arbiter.ports.get_response(0);
-        $display("Response: %d at cycle %d", addr, cycle);
+        `DEBUG_RAMULATORARBITER_DISPLAY(("Response: %d at cycle %d", addr, cycle));
         received_responses <= received_responses + 1;
         if (addr != extend(received_responses)) begin
-            $display("Error: Response %d does not match expected response %d", addr, received_responses);
+            `DEBUG_RAMULATORARBITER_DISPLAY(("Error: Response %d does not match expected response %d", addr, received_responses));
             $finish(1);
         end
     endrule
 
     rule exit if (received_responses == num_requests);
-        $display("SUCCESS at cycle %d", cycle);
+        `DEBUG_RAMULATORARBITER_DISPLAY(("SUCCESS at cycle %d", cycle));
         $finish(0);
     endrule
 endmodule

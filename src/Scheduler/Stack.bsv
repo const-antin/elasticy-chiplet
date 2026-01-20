@@ -1,11 +1,19 @@
 import Vector::*;
 import StmtFSM::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_STACK
+    `define DEBUG_STACK_DISPLAY(args) $display args
+`else
+    `define DEBUG_STACK_DISPLAY(args) if (False) $display args
+`endif
+
 interface Stack#(numeric type depth, type t);
     method Action push(t item);
     method Action pop();
     method t top();
     method Bool notFull();
+    method Bool notEmpty();
 endinterface 
 
 module mkStack#(Integer depth) (Stack#(depth, t)) provisos (Bits#(t, a__));
@@ -26,6 +34,10 @@ module mkStack#(Integer depth) (Stack#(depth, t)) provisos (Bits#(t, a__));
     method Bool notFull();
         return !isValid(stack[depth-1]);
     endmethod
+
+    method Bool notEmpty();
+        return isValid(stack[0]);
+    endmethod
 endmodule
 
 module mkStackTest(Empty);
@@ -35,11 +47,11 @@ module mkStackTest(Empty);
             stack.push(1);
             stack.push(2);
             stack.push(3);
-            $display(stack.top());
+            `DEBUG_STACK_DISPLAY((stack.top()));
             stack.pop();
-            $display(stack.top());
+            `DEBUG_STACK_DISPLAY((stack.top()));
             stack.pop();
-            $display(stack.top());
+            `DEBUG_STACK_DISPLAY((stack.top()));
             stack.pop();
         endseq
     );

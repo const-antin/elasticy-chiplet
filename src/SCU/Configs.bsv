@@ -110,7 +110,9 @@ typedef struct {
 
 typedef struct {} FlattenState deriving (Bits, FShow, Eq);
 
-typedef struct {} PartitionState deriving (Bits, FShow, Eq);
+typedef struct {
+    Vector#(NUM_PORTS, Bool) dequeued;
+} PartitionState deriving (Bits, FShow, Eq);
 
 typedef struct {} PromoteState deriving (Bits, FShow, Eq);
 

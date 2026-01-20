@@ -23,10 +23,10 @@ import GetPut::*;
 import DReg::*;
 import ConfigReg::*;
 import Parameters::*;
-import FixedSynthWrappers::*;
 import CommitToFIFO::*;
-import CPMUGrid::*;
-import PMU::*;
+import CommitIfc::*;
+import HandshakeTypes::*;
+import SchedulerToPreemptionTypes::*;
 
 typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= 5 * MAX_STREAM_IDS_PER_TYPE)
 typedef 15 NUM_DEPTH;
@@ -123,94 +123,114 @@ endmodule
 
 module mkModernHeteroSystemTest (Empty);
 
-    // Create multiple interconnects (one per port)
-    Vector#(NUM_PORTS, InterconnectIfc#(5, 4)) interconnect <- replicateM(mkInterconnect_5x4_5);
-    
-    // Instantiate compute units
-    Vector#(3, ReconfigurableIO_3META) io_units <- replicateM(mkReconfigurableIO_3META);
-    Vector#(4, ReconfigurableCOMPUTE_DIRECT) compute_units <- replicateM(mkReconfigurableCOMPUTE_DIRECT);
-    Vector#(4, ReconfigurableMETA_CHAIN_3) meta_units <- replicateM(mkReconfigurableMETA_CHAIN_3);
-    Vector#(4, ReconfigurableMATMUL_0PRE_0POST) matmul_units <- replicateM(mkReconfigurableMATMUL_0PRE_0POST);
-    // PMU grid: Vector#(Y, Vector#(X, PMU_IFC)) where Y=rows, X=columns
-    // Layout: 4 PMUs in 1 column (system positions (4,0), (4,1), (4,2), (4,3))
-    // Grid indexing: pmus[y][x] where y=0..3 (rows), x=0 (single column)
-    Vector#(4, Vector#(1, PMU_IFC)) pmus <- mkCPMUGrid;
-    // PMU units need x,y coordinates - create them individually
-    // Note: System coordinates are (4, i) but C grid is 4x4 (0..3), so map x=4 -> x=0
+    // Layout: 5 columns x 4 rows
+    // Column 0: p-table at (0,0), IO at (0,1), (0,2), (0,3)
+    // Column 1: ComputeDirect at (1,0), (1,1), (1,2), (1,3)
+    // Column 2: Meta at (2,0), (2,1), (2,2), (2,3)
+    // Column 3: Matmul at (3,0), (3,1), (3,2), (3,3)
+    // Column 4: PMU at (4,0), (4,1), (4,2), (4,3)
+
+    // Create one interconnect instance per port (port_id = port index)
+    Vector#(NUM_PORTS, InterconnectIfc#(5, 4)) interconnects = newVector;
+    for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+        interconnects[p] <- mkInterconnect(1, fromInteger(p));
+    end
+
+    // Instantiate compute units with correct physical Location
+    Vector#(3, ReconfigurableIO_3META) io_units = newVector;
+    for (Integer i = 0; i < 3; i = i + 1) begin
+        io_units[i] <- mkReconfigurableIO_3META(Location { x: 0, y: fromInteger(i + 1) });
+    end
+
+    Vector#(4, ReconfigurableCOMPUTE_DIRECT) compute_units = newVector;
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        compute_units[i] <- mkReconfigurableCOMPUTE_DIRECT(Location { x: 1, y: fromInteger(i) });
+    end
+
+    Vector#(4, ReconfigurableMETA_CHAIN_3) meta_units = newVector;
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        meta_units[i] <- mkReconfigurableMETA_CHAIN_3(Location { x: 2, y: fromInteger(i) });
+    end
+
+    Vector#(4, ReconfigurableMATMUL_0PRE_0POST) matmul_units = newVector;
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        matmul_units[i] <- mkReconfigurableMATMUL_0PRE_0POST(Location { x: 3, y: fromInteger(i) });
+    end
+
     Vector#(4, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (Integer i = 0; i < 4; i = i + 1) begin
-        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(fromInteger(0), fromInteger(i));
+        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 4, y: fromInteger(i) });
     end
     
     // Multi-port preemption table
     MultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_DEPTH, NUM_RESOURCES, NUM_PORTS) preemption_table <- mkHeteroPreemptionTable;
 
-    // Unblock token input (combined from all types and all ports)
-    // Total: (3 IO + 4 Compute + 4 Meta + 4 Matmul + 4 PMU) × NUM_PORTS
-    // Note: Units send StreamID, so we use StreamID in the arbiter
-    Vector#(TMul#(NUM_RESOURCES, NUM_PORTS), FIFOF#(StreamID)) unblock_tokens <- replicateM(mkPipelineFIFOF);
-    FIFONto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblock_token_in_n <- mkFIFONto1;
-    
-    // Connect unblock_tokens FIFOs to the arbiter
-    for (Integer i = 0; i < valueOf(TMul#(NUM_RESOURCES, NUM_PORTS)); i = i + 1) begin
-        mkConnection(unblock_token_in_n.inputs[i], unblock_tokens[i]);
-    end
-    
-    // Convert StreamID to GlobalPortID for scheduler (pid=0 since we don't care about port ID for unblock tokens)
-    FIFOF#(GlobalPortID) unblock_token_global <- mkPipelineFIFOF;
-    rule convert_streamid_to_globalportid;
-        let sid = unblock_token_in_n.out.first;
-        unblock_token_in_n.out.deq;
-        unblock_token_global.enq(GlobalPortID {sid: sid, pid: 0});
-    endrule
-    
     // Activity registers for each type
     Vector#(3, Reg#(NodeState)) activity_io <- replicateM(mkConfigRegU);
     Vector#(4, Reg#(NodeState)) activity_compute <- replicateM(mkConfigRegU);
     Vector#(4, Reg#(NodeState)) activity_meta <- replicateM(mkConfigRegU);
     Vector#(4, Reg#(NodeState)) activity_matmul <- replicateM(mkConfigRegU);
     Vector#(4, Reg#(NodeState)) activity_pmu <- replicateM(mkConfigRegU);
-    
-    // Request FIFOs for each type - per unit per port
-    Vector#(TMul#(3, NUM_PORTS), FIFOF#(GlobalPortID)) request_io <- replicateM(mkPipelineFIFOF());
-    Vector#(TMul#(4, NUM_PORTS), FIFOF#(GlobalPortID)) request_compute <- replicateM(mkPipelineFIFOF());
-    Vector#(TMul#(4, NUM_PORTS), FIFOF#(GlobalPortID)) request_meta <- replicateM(mkPipelineFIFOF());
-    Vector#(TMul#(4, NUM_PORTS), FIFOF#(GlobalPortID)) request_matmul <- replicateM(mkPipelineFIFOF());
-    Vector#(TMul#(4, NUM_PORTS), FIFOF#(GlobalPortID)) request_pmu <- replicateM(mkPipelineFIFOF());
-    
-    // FIFONto1 arbiters for each type
-    FIFONto1_IFC#(TMul#(3, NUM_PORTS), GlobalPortID) request_io_n <- mkFIFONto1;
-    FIFONto1_IFC#(TMul#(4, NUM_PORTS), GlobalPortID) request_compute_n <- mkFIFONto1;
-    FIFONto1_IFC#(TMul#(4, NUM_PORTS), GlobalPortID) request_meta_n <- mkFIFONto1;
-    FIFONto1_IFC#(TMul#(4, NUM_PORTS), GlobalPortID) request_matmul_n <- mkFIFONto1;
-    FIFONto1_IFC#(TMul#(4, NUM_PORTS), GlobalPortID) request_pmu_n <- mkFIFONto1;
-    FIFONto1_IFC#(TMul#(5, NUM_PORTS), GlobalPortID) all_request_n <- mkFIFONto1;
 
-    for (Integer i = 0; i < 3 * fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-        mkConnection(request_io[i], request_io_n.inputs[i]);
-    end
-    for (Integer i = 0; i < 4 * fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-        mkConnection(request_compute[i], request_compute_n.inputs[i]);
-        mkConnection(request_meta[i], request_meta_n.inputs[i]);
-        mkConnection(request_matmul[i], request_matmul_n.inputs[i]);
-        mkConnection(request_pmu[i], request_pmu_n.inputs[i]);
-    end
-    mkConnection(all_request_n.inputs[0], request_io_n.out);
-    mkConnection(all_request_n.inputs[1], request_compute_n.out);
-    mkConnection(all_request_n.inputs[2], request_meta_n.out);
-    mkConnection(all_request_n.inputs[3], request_matmul_n.out);
-    mkConnection(all_request_n.inputs[4], request_pmu_n.out);
+    // Scheduler request inputs (from output handshakes), demuxed by target compute type
+    FIFOF#(Tuple2#(Location, RequestChannel)) requests_all <- mkPipelineFIFOF;
+    FIFOF#(Tuple2#(Location, RequestChannel)) requests_io <- mkPipelineFIFOF;
+    FIFOF#(Tuple2#(Location, RequestChannel)) requests_cu <- mkPipelineFIFOF;
+    FIFOF#(Tuple2#(Location, RequestChannel)) requests_mu <- mkPipelineFIFOF;
+    FIFOF#(Tuple2#(Location, RequestChannel)) requests_mmu <- mkPipelineFIFOF;
+    FIFOF#(Tuple2#(Location, RequestChannel)) requests_pmu <- mkPipelineFIFOF;
 
-    // Combined request to preemption table
-    // Note: IO scheduler sends (0,0), (0,1), (0,2) but actual positions are (0,1), (0,2), (0,3)
-    // We need to adjust IO requests before sending to preemption table
-    FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID)) request_to_preemption_table <- mkPipelineFIFOF();
-    Vector#(NUM_PORTS, FIFOF#(Tuple3#(XLoc, YLoc, GlobalPortID))) request_to_preemption_table_ports <- replicateM(mkPipelineFIFOF());
-    
-    Reg#(Maybe#(GlobalPortID)) request_broadcast_to_nodes <- mkReg(tagged Invalid);
-    
-    Reg#(Maybe#(Entry)) lookup_response <- mkDReg(tagged Invalid);
-    Reg#(Maybe#(StreamID)) invalidate_target <- mkDReg(tagged Invalid);
+    // Unblock token inputs (from input handshakes), demuxed by compute type
+    FIFOF#(GlobalPortID) unblock_all <- mkPipelineFIFOF;
+    FIFOF#(GlobalPortID) unblock_io <- mkPipelineFIFOF;
+    FIFOF#(GlobalPortID) unblock_cu <- mkPipelineFIFOF;
+    FIFOF#(GlobalPortID) unblock_mu <- mkPipelineFIFOF;
+    FIFOF#(GlobalPortID) unblock_mmu <- mkPipelineFIFOF;
+    FIFOF#(GlobalPortID) unblock_pmu <- mkPipelineFIFOF;
+
+    function GlobalPortID request_id_of(RequestChannel rc);
+        GlobalPortID p = ?;
+        case (rc) matches
+            tagged Tag_Request .rq: p = rq.request_id;
+            tagged Tag_Cancel .rq: p = rq.request_id;
+        endcase
+        return p;
+    endfunction
+
+    function Location request_loc_of(RequestChannel rc);
+        Location l = ?;
+        case (rc) matches
+            tagged Tag_Request .rq: l = rq.location;
+            tagged Tag_Cancel .rq: l = rq.location;
+        endcase
+        return l;
+    endfunction
+
+    rule demux_requests if (requests_all.notEmpty);
+        let t = requests_all.first;
+        let rc = tpl_2(t);
+        let id = request_id_of(rc);
+        case (id.sid.compute_type) matches
+            ComputeType_IO: begin if (requests_io.notFull) begin requests_io.enq(t); requests_all.deq; end end
+            ComputeType_CU: begin if (requests_cu.notFull) begin requests_cu.enq(t); requests_all.deq; end end
+            ComputeType_MU: begin if (requests_mu.notFull) begin requests_mu.enq(t); requests_all.deq; end end
+            ComputeType_MMU: begin if (requests_mmu.notFull) begin requests_mmu.enq(t); requests_all.deq; end end
+            ComputeType_PMU: begin if (requests_pmu.notFull) begin requests_pmu.enq(t); requests_all.deq; end end
+            default: begin requests_all.deq; end
+        endcase
+    endrule
+
+    rule demux_unblock if (unblock_all.notEmpty);
+        let gpid = unblock_all.first;
+        case (gpid.sid.compute_type) matches
+            ComputeType_IO: begin if (unblock_io.notFull) begin unblock_io.enq(gpid); unblock_all.deq; end end
+            ComputeType_CU: begin if (unblock_cu.notFull) begin unblock_cu.enq(gpid); unblock_all.deq; end end
+            ComputeType_MU: begin if (unblock_mu.notFull) begin unblock_mu.enq(gpid); unblock_all.deq; end end
+            ComputeType_MMU: begin if (unblock_mmu.notFull) begin unblock_mmu.enq(gpid); unblock_all.deq; end end
+            ComputeType_PMU: begin if (unblock_pmu.notFull) begin unblock_pmu.enq(gpid); unblock_all.deq; end end
+            default: begin unblock_all.deq; end
+        endcase
+    endrule
 
     // Helper function to get reconfigure_me for each type
     function get_reconfigure_io(ReconfigurableIO_3META x);
@@ -234,16 +254,27 @@ module mkModernHeteroSystemTest (Empty);
         return y.reconfigure_me;
     endfunction
 
-    // Create schedulers for each compute type
-    // IO scheduler: 3 units, column 0, x_offset=0, but skip (0,0) which is p-table
+    // Per-scheduler outputs (merged later)
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_io <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_cu <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_mu <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_mmu <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_pmu <- replicateM(mkPipelineFIFOF);
+
+    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) inv_io <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) inv_cu <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) inv_mu <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) inv_mmu <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) inv_pmu <- replicateM(mkPipelineFIFOF);
+
+    // Create schedulers for each compute type (each has its own request/unblock FIFO)
     Scheduler#(3, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) scheduler_io <- mkScheduler(
-        unblock_token_global,
+        unblock_io,
         activity_io,
         map(get_reconfigure_io, io_units),
-        all_request_n.out,
-        request_to_preemption_table,
-        request_broadcast_to_nodes,
-        invalidate_target,
+        requests_io,
+        stp_io,
+        inv_io,
         0,  // unit_base_offset (column 0)
         5,  // num_resource_types (5 types: IO, Compute, Meta, Matmul, PMU)
         5,  // num_x_resources_total (5 columns)
@@ -254,13 +285,12 @@ module mkModernHeteroSystemTest (Empty);
 
     // ComputeDirect scheduler: 4 units, column 1
     Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config) scheduler_compute <- mkScheduler(
-        unblock_token_global,
+        unblock_cu,
         activity_compute,
         map(get_reconfigure_compute, compute_units),
-        all_request_n.out,
-        request_to_preemption_table,
-        request_broadcast_to_nodes,
-        invalidate_target,
+        requests_cu,
+        stp_cu,
+        inv_cu,
         1,  // unit_base_offset (column 1)
         5,  // num_resource_types
         5,  // num_x_resources_total
@@ -271,13 +301,12 @@ module mkModernHeteroSystemTest (Empty);
 
     // Meta scheduler: 4 units, column 2
     Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMETA_CHAIN_3_Config) scheduler_meta <- mkScheduler(
-        unblock_token_global,
+        unblock_mu,
         activity_meta,
         map(get_reconfigure_meta, meta_units),
-        all_request_n.out,
-        request_to_preemption_table,
-        request_broadcast_to_nodes,
-        invalidate_target,
+        requests_mu,
+        stp_mu,
+        inv_mu,
         2,  // unit_base_offset (column 2)
         5,  // num_resource_types
         5,  // num_x_resources_total
@@ -288,13 +317,12 @@ module mkModernHeteroSystemTest (Empty);
 
     // Matmul scheduler: 4 units, column 3
     Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config) scheduler_matmul <- mkScheduler(
-        unblock_token_global,
+        unblock_mmu,
         activity_matmul,
         map(get_reconfigure_matmul, matmul_units),
-        all_request_n.out,
-        request_to_preemption_table,
-        request_broadcast_to_nodes,
-        invalidate_target,
+        requests_mmu,
+        stp_mmu,
+        inv_mmu,
         3,  // unit_base_offset (column 3)
         5,  // num_resource_types
         5,  // num_x_resources_total
@@ -305,13 +333,12 @@ module mkModernHeteroSystemTest (Empty);
 
     // PMU scheduler: 4 units, column 4
     Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) scheduler_pmu <- mkScheduler(
-        unblock_token_global,
+        unblock_pmu,
         activity_pmu,
         map(get_reconfigure_pmu, pmu_units),
-        all_request_n.out,
-        request_to_preemption_table,
-        request_broadcast_to_nodes,
-        invalidate_target,
+        requests_pmu,
+        stp_pmu,
+        inv_pmu,
         4,  // unit_base_offset (column 4)
         5,  // num_resource_types
         5,  // num_x_resources_total
@@ -320,216 +347,240 @@ module mkModernHeteroSystemTest (Empty);
         ComputeType_PMU
     );
 
-    // Create routing translators for all units per port
-    Vector#(3, Vector#(NUM_PORTS, RoutingTranslator)) routing_io = newVector;
-    Vector#(4, Vector#(NUM_PORTS, RoutingTranslator)) routing_compute = newVector;
-    Vector#(4, Vector#(NUM_PORTS, RoutingTranslator)) routing_meta = newVector;
-    Vector#(4, Vector#(NUM_PORTS, RoutingTranslator)) routing_matmul = newVector;
-    Vector#(4, Vector#(NUM_PORTS, RoutingTranslator)) routing_pmu = newVector;
+    // Wire units into the interconnects
+    for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+        // IO at (0,1..3)
+        for (Integer i = 0; i < 3; i = i + 1) begin
+            mkConnection(io_units[i].sends[p], interconnects[p].recv[fromInteger(i + 1)][0]);
+            mkConnection(io_units[i].recvs[p], interconnects[p].get[fromInteger(i + 1)][0]);
+        end
+        // Compute at (1,0..3)
+        for (Integer i = 0; i < 4; i = i + 1) begin
+            mkConnection(compute_units[i].sends[p], interconnects[p].recv[fromInteger(i)][1]);
+            mkConnection(compute_units[i].recvs[p], interconnects[p].get[fromInteger(i)][1]);
+        end
+        // Meta at (2,0..3)
+        for (Integer i = 0; i < 4; i = i + 1) begin
+            mkConnection(meta_units[i].sends[p], interconnects[p].recv[fromInteger(i)][2]);
+            mkConnection(meta_units[i].recvs[p], interconnects[p].get[fromInteger(i)][2]);
+        end
+        // Matmul at (3,0..3)
+        for (Integer i = 0; i < 4; i = i + 1) begin
+            mkConnection(matmul_units[i].sends[p], interconnects[p].recv[fromInteger(i)][3]);
+            mkConnection(matmul_units[i].recvs[p], interconnects[p].get[fromInteger(i)][3]);
+        end
+        // PMU at (4,0..3)
+        for (Integer i = 0; i < 4; i = i + 1) begin
+            mkConnection(pmu_units[i].sends[p], interconnects[p].recv[fromInteger(i)][4]);
+            mkConnection(pmu_units[i].recvs[p], interconnects[p].get[fromInteger(i)][4]);
+        end
+    end
 
-    // Helper functions to get x,y coordinates for each unit type
-    function XLoc getX_IO(Integer i) = 0;
-    function YLoc getY_IO(Integer i) = fromInteger(i + 1);  // Actual y position (1, 2, 3)
-    
-    function XLoc getX_Compute(Integer i) = 1;
-    function YLoc getY_Compute(Integer i) = fromInteger(i);
-    
-    function XLoc getX_Meta(Integer i) = 2;
-    function YLoc getY_Meta(Integer i) = fromInteger(i);
-    
-    function XLoc getX_Matmul(Integer i) = 3;
-    function YLoc getY_Matmul(Integer i) = fromInteger(i);
-    
-    function XLoc getX_PMU(Integer i) = 4;
-    function YLoc getY_PMU(Integer i) = fromInteger(i);
+    // Preemption table at (0,0)
+    for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+        mkConnection(preemption_table.from_preempt[p], interconnects[p].recv[0][0]);
+        mkConnection(preemption_table.into_preempt[p], interconnects[p].get[0][0]);
+    end
 
-    // Create routing translators for IO units
+    // Merge scheduler->preemption traffic across compute types, per port
+    Vector#(NUM_PORTS, FIFONto1_IFC#(5, SchedulerToPreemption)) stp_arbs <- replicateM(mkFIFONto1);
+    for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+        mkConnection(stp_io[p], stp_arbs[p].inputs[0]);
+        mkConnection(stp_cu[p], stp_arbs[p].inputs[1]);
+        mkConnection(stp_mu[p], stp_arbs[p].inputs[2]);
+        mkConnection(stp_mmu[p], stp_arbs[p].inputs[3]);
+        mkConnection(stp_pmu[p], stp_arbs[p].inputs[4]);
+        mkConnection(preemption_table.preempt_request[p], toGet(stp_arbs[p].out));
+    end
+
+    // Bridges for unblock tokens (StreamID -> GlobalPortID(pid=0)) and enqueue into unblock_all
+    Vector#(TMul#(NUM_RESOURCES, NUM_PORTS), RecvCommitToFIFOF#(StreamID)) unblk_bridges <- replicateM(mkRecvCommitToFIFOF);
+    Integer np = fromInteger(valueOf(NUM_PORTS));
+    // IO: 3
     for (Integer i = 0; i < 3; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let translator <- mkRoutingTranslator(
-                request_io[i * fromInteger(valueOf(NUM_PORTS)) + j], 
-                lookup_response, 
-                invalidate_target
-            );
-            routing_io[i][j] = translator;
+        for (Integer p = 0; p < np; p = p + 1) begin
+            Integer idx = 0 * np + i * np + p;
+            mkConnection(io_units[i].unblock_token_out[p], unblk_bridges[idx].recv);
         end
     end
-
-    // Create routing translators for Compute units
+    // Compute: 4
     for (Integer i = 0; i < 4; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let translator <- mkRoutingTranslator(
-                request_compute[i * fromInteger(valueOf(NUM_PORTS)) + j], 
-                lookup_response, 
-                invalidate_target
-            );
-            routing_compute[i][j] = translator;
+        for (Integer p = 0; p < np; p = p + 1) begin
+            Integer idx = 3 * np + i * np + p;
+            mkConnection(compute_units[i].unblock_token_out[p], unblk_bridges[idx].recv);
         end
     end
-
-    // Create routing translators for Meta units
+    // Meta: 4
     for (Integer i = 0; i < 4; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let translator <- mkRoutingTranslator(
-                request_meta[i * fromInteger(valueOf(NUM_PORTS)) + j], 
-                lookup_response, 
-                invalidate_target
-            );
-            routing_meta[i][j] = translator;
+        for (Integer p = 0; p < np; p = p + 1) begin
+            Integer idx = 7 * np + i * np + p;
+            mkConnection(meta_units[i].unblock_token_out[p], unblk_bridges[idx].recv);
         end
     end
-
-    // Create routing translators for Matmul units
+    // Matmul: 4
     for (Integer i = 0; i < 4; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let translator <- mkRoutingTranslator(
-                request_matmul[i * fromInteger(valueOf(NUM_PORTS)) + j], 
-                lookup_response, 
-                invalidate_target
-            );
-            routing_matmul[i][j] = translator;
+        for (Integer p = 0; p < np; p = p + 1) begin
+            Integer idx = 11 * np + i * np + p;
+            mkConnection(matmul_units[i].unblock_token_out[p], unblk_bridges[idx].recv);
         end
     end
-
-    // Create routing translators for PMU units
+    // PMU: 4
     for (Integer i = 0; i < 4; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let translator <- mkRoutingTranslator(
-                request_pmu[i * fromInteger(valueOf(NUM_PORTS)) + j], 
-                lookup_response, 
-                invalidate_target
-            );
-            routing_pmu[i][j] = translator;
+        for (Integer p = 0; p < np; p = p + 1) begin
+            Integer idx = 15 * np + i * np + p;
+            mkConnection(pmu_units[i].unblock_token_out[p], unblk_bridges[idx].recv);
         end
     end
 
-    // Wire IO units at (0,1), (0,2), (0,3) - all NUM_PORTS
-    for (Integer i = 0; i < 3; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            XLoc x = getX_IO(i);
-            YLoc y = getY_IO(i);
-            
-            // Connect sends
-            mkConnection(io_units[i].sends[j], routing_io[i][j].recv);
-            mkConnection(routing_io[i][j].get, interconnect[j].put[y][x]);
-            
-            // Connect receives
-            mkConnection(interconnect[j].get[y][x], io_units[i].recvs[j]);
-        end
+    FIFONto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblk_arb <- mkFIFONto1;
+    for (Integer i = 0; i < valueOf(TMul#(NUM_RESOURCES, NUM_PORTS)); i = i + 1) begin
+        mkConnection(unblk_bridges[i].fifof, unblk_arb.inputs[i]);
     end
 
-    // Wire ComputeDirect units at (1,0), (1,1), (1,2), (1,3) - all NUM_PORTS
-    for (Integer i = 0; i < 4; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            XLoc x = getX_Compute(i);
-            YLoc y = getY_Compute(i);
-            
-            // Connect sends
-            mkConnection(compute_units[i].sends[j], routing_compute[i][j].recv);
-            mkConnection(routing_compute[i][j].get, interconnect[j].put[y][x]);
-            
-            // Connect receives
-            mkConnection(interconnect[j].get[y][x], compute_units[i].recvs[j]);
+    rule convert_unblock_streamid if (unblk_arb.out.notEmpty &&& unblock_all.notFull);
+        let sid = unblk_arb.out.first;
+        unblk_arb.out.deq;
+        unblock_all.enq(GlobalPortID { sid: sid, pid: 0 });
+    endrule
+
+    // Collect handshake requests from all units/ports into requests_all
+    rule collect_requests;
+        Bool done = False;
+        // IO
+        for (Integer i = 0; i < 3; i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                if (!done &&& io_units[i].public_output_handshakes[p].has_next_request_to_scheduler() &&& requests_all.notFull) begin
+                    let rc <- io_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
+                    requests_all.enq(tuple2(request_loc_of(rc), rc));
+                    done = True;
+                end
+            end
         end
+        // Compute
+        for (Integer i = 0; i < 4; i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                if (!done &&& compute_units[i].public_output_handshakes[p].has_next_request_to_scheduler() &&& requests_all.notFull) begin
+                    let rc <- compute_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
+                    requests_all.enq(tuple2(request_loc_of(rc), rc));
+                    done = True;
+                end
+            end
+        end
+        // Meta
+        for (Integer i = 0; i < 4; i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                if (!done &&& meta_units[i].public_output_handshakes[p].has_next_request_to_scheduler() &&& requests_all.notFull) begin
+                    let rc <- meta_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
+                    requests_all.enq(tuple2(request_loc_of(rc), rc));
+                    done = True;
+                end
+            end
+        end
+        // Matmul
+        for (Integer i = 0; i < 4; i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                if (!done &&& matmul_units[i].public_output_handshakes[p].has_next_request_to_scheduler() &&& requests_all.notFull) begin
+                    let rc <- matmul_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
+                    requests_all.enq(tuple2(request_loc_of(rc), rc));
+                    done = True;
+                end
+            end
+        end
+        // PMU
+        for (Integer i = 0; i < 4; i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                if (!done &&& pmu_units[i].public_output_handshakes[p].has_next_request_to_scheduler() &&& requests_all.notFull) begin
+                    let rc <- pmu_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
+                    requests_all.enq(tuple2(request_loc_of(rc), rc));
+                    done = True;
+                end
+            end
+        end
+    endrule
+
+    // Merge invalidations from all schedulers/ports and broadcast to ALL output handshakes
+    FIFONto1_IFC#(TMul#(5, NUM_PORTS), GlobalPortID) inv_arb <- mkFIFONto1;
+    for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+        mkConnection(inv_io[p],  inv_arb.inputs[p*5 + 0]);
+        mkConnection(inv_cu[p],  inv_arb.inputs[p*5 + 1]);
+        mkConnection(inv_mu[p],  inv_arb.inputs[p*5 + 2]);
+        mkConnection(inv_mmu[p], inv_arb.inputs[p*5 + 3]);
+        mkConnection(inv_pmu[p], inv_arb.inputs[p*5 + 4]);
     end
 
-    // Wire Meta units at (2,0), (2,1), (2,2), (2,3) - all NUM_PORTS
-    for (Integer i = 0; i < 4; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            XLoc x = getX_Meta(i);
-            YLoc y = getY_Meta(i);
-            
-            // Connect sends
-            mkConnection(meta_units[i].sends[j], routing_meta[i][j].recv);
-            mkConnection(routing_meta[i][j].get, interconnect[j].put[y][x]);
-            
-            // Connect receives
-            mkConnection(interconnect[j].get[y][x], meta_units[i].recvs[j]);
+    rule broadcast_invalidate if (inv_arb.out.notEmpty);
+        let id = inv_arb.out.first;
+        inv_arb.out.deq;
+        ResponseChannel resp = tagged Tag_Invalidate id;
+        // Broadcast to ALL output handshakes (they will drop if not relevant)
+        for (Integer i = 0; i < 3; i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                io_units[i].public_output_handshakes[p].put_response(resp);
+            end
         end
-    end
+        for (Integer i = 0; i < 4; i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                compute_units[i].public_output_handshakes[p].put_response(resp);
+                meta_units[i].public_output_handshakes[p].put_response(resp);
+                matmul_units[i].public_output_handshakes[p].put_response(resp);
+                pmu_units[i].public_output_handshakes[p].put_response(resp);
+            end
+        end
+    endrule
 
-    // Wire Matmul units at (3,0), (3,1), (3,2), (3,3) - all NUM_PORTS
-    for (Integer i = 0; i < 4; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            XLoc x = getX_Matmul(i);
-            YLoc y = getY_Matmul(i);
-            
-            // Connect sends
-            mkConnection(matmul_units[i].sends[j], routing_matmul[i][j].recv);
-            mkConnection(routing_matmul[i][j].get, interconnect[j].put[y][x]);
-            
-            // Connect receives
-            mkConnection(interconnect[j].get[y][x], matmul_units[i].recvs[j]);
-        end
-    end
+    // Drain ONE input-side response per cycle and broadcast to ALL output handshakes (lookup response goes to ALL units)
+    rule broadcast_one_port_response;
+        Bool done = False;
+        ResponseChannel resp = ?;
 
-    // Wire PMU units at (4,0), (4,1), (4,2), (4,3) - all NUM_PORTS
-    for (Integer i = 0; i < 4; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            XLoc x = getX_PMU(i);
-            YLoc y = getY_PMU(i);
-            
-            // Connect sends
-            mkConnection(pmu_units[i].sends[j], routing_pmu[i][j].recv);
-            mkConnection(routing_pmu[i][j].get, interconnect[j].put[y][x]);
-            
-            // Connect receives
-            mkConnection(interconnect[j].get[y][x], pmu_units[i].recvs[j]);
+        for (Integer i = 0; i < 3; i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                if (!done &&& io_units[i].get_port_responses[p].has_port_response()) begin
+                    let r <- io_units[i].get_port_responses[p].get_port_response();
+                    resp = r;
+                    done = True;
+                end
+            end
         end
-    end
+        for (Integer i = 0; i < 4; i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                if (!done &&& compute_units[i].get_port_responses[p].has_port_response()) begin
+                    let r <- compute_units[i].get_port_responses[p].get_port_response();
+                    resp = r;
+                    done = True;
+                end
+                if (!done &&& meta_units[i].get_port_responses[p].has_port_response()) begin
+                    let r <- meta_units[i].get_port_responses[p].get_port_response();
+                    resp = r;
+                    done = True;
+                end
+                if (!done &&& matmul_units[i].get_port_responses[p].has_port_response()) begin
+                    let r <- matmul_units[i].get_port_responses[p].get_port_response();
+                    resp = r;
+                    done = True;
+                end
+                if (!done &&& pmu_units[i].get_port_responses[p].has_port_response()) begin
+                    let r <- pmu_units[i].get_port_responses[p].get_port_response();
+                    resp = r;
+                    done = True;
+                end
+            end
+        end
 
-    // Preemption Table connects to Interconnect at (0, 0) - all NUM_PORTS
-    for (Integer i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-        mkConnection(preemption_table.from_preempt[i], interconnect[i].put[0][0]);
-        mkConnection(interconnect[i].get[0][0], preemption_table.into_preempt[i]);
-        mkConnection(preemption_table.preempt_request[i], request_to_preemption_table_ports[i]);
-    end
-
-    // Connect unblock_token_out from each unit to unblock_tokens FIFOs using bridges
-    // Each unit has NUM_PORTS outputs, so we need to connect each port individually
-    
-    // IO units: 3 units x NUM_PORTS = indices 0 to (3*NUM_PORTS-1)
-    for (Integer i = 0; i < 3; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            mkConnection(io_units[i].unblock_token_out[j], toPut(unblock_tokens[i * fromInteger(valueOf(NUM_PORTS)) + j]));
-        end
-    end
-    
-    // Compute units: 4 units x NUM_PORTS, starting at index 3*NUM_PORTS
-    for (Integer i = 0; i < 4; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            mkConnection(compute_units[i].unblock_token_out[j], toPut(unblock_tokens[3 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
-        end
-    end
-    
-    // Meta units: 4 units x NUM_PORTS, starting at index 7*NUM_PORTS
-    for (Integer i = 0; i < 4; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            mkConnection(meta_units[i].unblock_token_out[j], toPut(unblock_tokens[7 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
-        end
-    end
-    
-    // Matmul units: 4 units x NUM_PORTS, starting at index 11*NUM_PORTS
-    for (Integer i = 0; i < 4; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            mkConnection(matmul_units[i].unblock_token_out[j], toPut(unblock_tokens[11 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
-        end
-    end
-    
-    // PMU units: 4 units x NUM_PORTS, starting at index 15*NUM_PORTS
-    for (Integer i = 0; i < 4; i = i + 1) begin
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            mkConnection(pmu_units[i].unblock_token_out[j], toPut(unblock_tokens[15 * fromInteger(valueOf(NUM_PORTS)) + i * fromInteger(valueOf(NUM_PORTS)) + j]));
-        end
-    end
-
-    // Fanout request_to_preemption_table to all ports
-    // Note: Scheduler now sends correct coordinates (including y_offset), so no adjustment needed
-    rule request_to_preemption_table_fanout;
-        let request = request_to_preemption_table.first();
-        request_to_preemption_table.deq();
-        for (Integer i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            request_to_preemption_table_ports[i].enq(request);
+        if (done) begin
+            for (Integer i = 0; i < 3; i = i + 1) begin
+                for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                    io_units[i].public_output_handshakes[p].put_response(resp);
+                end
+            end
+            for (Integer i = 0; i < 4; i = i + 1) begin
+                for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                    compute_units[i].public_output_handshakes[p].put_response(resp);
+                    meta_units[i].public_output_handshakes[p].put_response(resp);
+                    matmul_units[i].public_output_handshakes[p].put_response(resp);
+                    pmu_units[i].public_output_handshakes[p].put_response(resp);
+                end
+            end
         end
     endrule
 
@@ -568,67 +619,6 @@ module mkModernHeteroSystemTest (Empty);
             while (True) noAction;
         endseq 
     );
-
-    // Lookup response rules for each type - per unit per port
-    for (Integer i = 0; i < 3; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let x = getX_IO(i);
-            let y = getY_IO(i);
-            rule pass_lookup_response_io;
-                let configuration <- io_units[i].get_configurations[j].get_configuration();
-                $display("Put lookup response for IO unit ", i, " port ", j, ": ", fshow(configuration));
-                lookup_response <= tagged Valid Entry {id: configuration, x: x, y: y};
-            endrule 
-        end
-    end
-
-    for (Integer i = 0; i < 4; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let x = getX_Compute(i);
-            let y = getY_Compute(i);
-            rule pass_lookup_response_compute;
-                let configuration <- compute_units[i].get_configurations[j].get_configuration();
-                $display("Put lookup response for Compute unit ", i, " port ", j, ": ", fshow(configuration));
-                lookup_response <= tagged Valid Entry {id: configuration, x: x, y: y};
-            endrule 
-        end
-    end
-
-    for (Integer i = 0; i < 4; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let x = getX_Meta(i);
-            let y = getY_Meta(i);
-            rule pass_lookup_response_meta;
-                let configuration <- meta_units[i].get_configurations[j].get_configuration();
-                $display("Put lookup response for Meta unit ", i, " port ", j, ": ", fshow(configuration));
-                lookup_response <= tagged Valid Entry {id: configuration, x: x, y: y};
-            endrule 
-        end
-    end
-
-    for (Integer i = 0; i < 4; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let x = getX_Matmul(i);
-            let y = getY_Matmul(i);
-            rule pass_lookup_response_matmul;
-                let configuration <- matmul_units[i].get_configurations[j].get_configuration();
-                $display("Put lookup response for Matmul unit ", i, " port ", j, ": ", fshow(configuration));
-                lookup_response <= tagged Valid Entry {id: configuration, x: x, y: y};
-            endrule 
-        end
-    end
-
-    for (Integer i = 0; i < 4; i = i + 1) begin 
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            let x = getX_PMU(i);
-            let y = getY_PMU(i);
-            rule pass_lookup_response_pmu;
-                let configuration <- pmu_units[i].get_configurations[j].get_configuration();
-                $display("Put lookup response for PMU unit ", i, " port ", j, ": ", fshow(configuration));
-                lookup_response <= tagged Valid Entry {id: configuration, x: x, y: y};
-            endrule 
-        end
-    end
 
     // Activity update rules
     rule save_activity_io;

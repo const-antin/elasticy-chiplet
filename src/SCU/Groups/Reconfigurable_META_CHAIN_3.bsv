@@ -20,6 +20,18 @@ import ConfigReg::*;
 typedef 3 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_META_CHAIN_3
+    // Single-arg macro trick: pass the *entire* $display argument list as one
+    // parenthesized token, e.g.:
+    //   `DEBUG_META_CHAIN_3_DISPLAY(("msg", arg1, arg2, ...));
+    // This avoids needing variadic macros.
+    `define DEBUG_META_CHAIN_3_DISPLAY(args) $display args
+`else
+    // Keep argument parsing/typing intact, but never execute.
+    `define DEBUG_META_CHAIN_3_DISPLAY(args) if (False) $display args
+`endif
+
 interface GetPortResponse;
     method ActionValue#(ResponseChannel) get_port_response();
     method Bool has_port_response();
@@ -120,7 +132,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         let loading_configuration = isValid(id) && !configured;
         let active = mu1.active || mu2.active || mu3.active || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
-        $display("Setting activity to ", r);
+        `DEBUG_META_CHAIN_3_DISPLAY(("Setting activity to ", r));
         activity <= r;
     endrule 
 
@@ -177,14 +189,14 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     (* preempts = "apply_state, forward" *)
     rule apply_state if (!reconfiguring &&& all_ready_for_new_data && !configured);
         if (isValid(upcoming_configuration) &&& upcoming_configuration.Valid.body matches tagged Tag_State .st &&& st matches tagged Tag_META_CHAIN_3 .mc_cfg) begin
-            $display("Setting state from prior configuration");
+            `DEBUG_META_CHAIN_3_DISPLAY(("Setting state from prior configuration"));
             mu1.set_state(mc_cfg.mu1);
             mu2.set_state(mc_cfg.mu2);
             mu3.set_state(mc_cfg.mu3);
             upcoming_configuration <= tagged Invalid;
             configured <= True;
         end else if (!isValid(upcoming_configuration)) begin
-            $display("Setting default config");
+            `DEBUG_META_CHAIN_3_DISPLAY(("Setting default config"));
             mu1.set_default_config();
             mu2.set_default_config();
             mu3.set_default_config();
@@ -208,13 +220,13 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
                 if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
                     if (i == 0 &&& input_fifos[0].first.body matches tagged Tag_State .st) begin 
-                        $display("Using Tag_State message to configure");
+                        `DEBUG_META_CHAIN_3_DISPLAY(("Using Tag_State message to configure"));
                         input_fifos[0].deq;
                         upcoming_configuration <= tagged Valid input_fifos[0].first;
                     end else if (input_fifos[i].first.body matches tagged Tag_Data .d &&& isValid(id) &&& input_fifos[i].first.id.sid == id.Valid.sid) begin 
-                        $display("Waiting with forwarding data because dividers have not all arrived yet");
+                        `DEBUG_META_CHAIN_3_DISPLAY(("Waiting with forwarding data because dividers have not all arrived yet"));
                     end else begin
-                        $display("Forwarding data from interconnect into input_fifo: ", fshow(input_fifos[i].first));
+                        `DEBUG_META_CHAIN_3_DISPLAY(("Forwarding data from interconnect into input_fifo: ", fshow(input_fifos[i].first)));
                         internal_fifos[0][i].enq(input_fifos[i].first);
                         input_fifos[i].deq;
                     end 
@@ -258,7 +270,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
                     if (output_fifo[i].notEmpty) begin
                         output_fifo[i].deq;
                     end else begin
-                        $display("FATAL: Output fifo is empty, but it should not be");
+                        `DEBUG_META_CHAIN_3_DISPLAY(("FATAL: Output fifo is empty, but it should not be"));
                         // $fatal(-1);
                     end
                 end

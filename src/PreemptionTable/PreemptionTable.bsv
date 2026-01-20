@@ -15,7 +15,12 @@ import Connectable::*;
 import SchedulerToPreemptionTypes::*;
 import HandshakeTypes::*;
 
-`define DEBUG_PREEMPTION_TABLE 1
+`include "DebugFlags.bsv"
+`ifdef DEBUG_PREEMPTIONTABLE
+    `define DEBUG_PREEMPTIONTABLE_DISPLAY(args) $display args
+`else
+    `define DEBUG_PREEMPTIONTABLE_DISPLAY(args) if (False) $display args
+`endif
 
 // Each instance of the PreemptionTable is responsible for all resource types,
 // but only a single port
@@ -128,8 +133,7 @@ module mkPreemptionTable#(
                 tagged Tag_Divider: begin 
                     if (states[loc] == Storing) begin 
                         states[loc] <= Draining;
-                        if (`DEBUG_PREEMPTION_TABLE != 0)
-                            $display("[CC: %d] PreemptionTable: Port %0d: Got divider, going to draining state", cc, loc);
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got divider, going to draining state", cc, loc));
                         storage.enq(loc, tagged Tag_ChannelMessage in);
                         into_preempt_recv.fifof.deq();
                     end else begin 
@@ -137,43 +141,39 @@ module mkPreemptionTable#(
                         // before
                         states[loc] <= Storing;
                         storage.enq(loc, tagged Tag_StopRead);
-                        if (`DEBUG_PREEMPTION_TABLE != 0)
-                            $display("[CC: %d] PreemptionTable: Port %0d: Got divider, enqueued Stop_Read, going to storing state", cc, loc);
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got divider, enqueued Stop_Read, going to storing state", cc, loc));
                     end 
                 end 
                 tagged Tag_Request .rq: begin 
-                    $display("FATAL: Preemption Table got Tag_Request on its main bus. This should not happen.");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL: Preemption Table got Tag_Request on its main bus. This should not happen."));
                     if (states[loc] == Draining) begin 
                         storage.enq(loc, tagged Tag_ChannelMessage in);
-                        if (`DEBUG_PREEMPTION_TABLE != 0)
-                            $display("[CC: %d] PreemptionTable: Port %0d: Got request, enqueued to storage", cc, loc);
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got request, enqueued to storage", cc, loc));
                         // BUGFIX: we're consuming `in` from `into_preempt_recv`, so dequeue it.
                         // Dequeuing `preempt_request_recv` leaves the Tag_Request stuck at the
                         // head of `into_preempt_recv`, causing repeated enqueues until `storage`
                         // becomes full.
                         into_preempt_recv.fifof.deq();
                     end else begin 
-                        $display("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got request but not in draining state: %s", cc, loc, fshow(in));
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got request but not in draining state: %s", cc, loc, fshow(in)));
                         $fatal(-1);
                     end 
                 end
                 tagged Tag_Cancel .rq: begin 
-                    $display("FATAL: Preemption Table got Tag_Cancel on its main bus. This should not happen.");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL: Preemption Table got Tag_Cancel on its main bus. This should not happen."));
                     if (states[loc] == Draining) begin 
                         storage.enq(loc, tagged Tag_ChannelMessage in);
-                        if (`DEBUG_PREEMPTION_TABLE != 0)
-                            $display("[CC: %d] PreemptionTable: Port %0d: Got cancel, enqueued to storage", cc, loc);
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got cancel, enqueued to storage", cc, loc));
                         into_preempt_recv.fifof.deq();
                     end else begin 
-                        $display("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got cancel but not in draining state: %s", cc, loc, fshow(in));
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got cancel but not in draining state: %s", cc, loc, fshow(in)));
                         $fatal(-1);
                     end 
                 end
 
                 tagged Tag_Unblock .unb: begin // KH: My unverified hypothesis: Unblock tokens MAY pass right through, but they also may be stored when in storing state.
                     storage.enq(loc, tagged Tag_ChannelMessage in);
-                    if (`DEBUG_PREEMPTION_TABLE != 0)
-                        $display("[CC: %d] PreemptionTable: Port %0d: Got unblock token, enqueued to storage", cc, loc);
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got unblock token, enqueued to storage", cc, loc));
                     // BUGFIX: we're consuming `in` from `into_preempt_recv`, so dequeue it.
                     // Dequeuing `preempt_request_recv` leaves the Tag_Request stuck at the
                     // head of `into_preempt_recv`, causing repeated enqueues until `storage`
@@ -185,19 +185,16 @@ module mkPreemptionTable#(
                     if (states[loc] == Draining) begin 
                         states[loc] <= Storing;
                         storage.enq(loc, tagged Tag_StopRead);
-                        if (`DEBUG_PREEMPTION_TABLE != 0)
-                            $display("[CC: %d] PreemptionTable: Port %0d: Got data, enqueued Stop_Read, going to storing state", cc, loc);
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got data, enqueued Stop_Read, going to storing state", cc, loc));
                     end else begin 
                         storage.enq(loc, tagged Tag_ChannelMessage in);
                         into_preempt_recv.fifof.deq();
-                        if (`DEBUG_PREEMPTION_TABLE != 0)
-                            $display("[CC: %d] PreemptionTable: Stored message to FIFO %0d, msg: %s", cc, loc, fshow(in));
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Stored message to FIFO %0d, msg: %s", cc, loc, fshow(in)));
                     end
                 end 
             endcase
         end else begin 
-            if (`DEBUG_PREEMPTION_TABLE != 0)
-                $display("[CC: %d] PreemptionTable: Port %0d: Storage full, cannot enqueue: %s", cc, loc, fshow(in));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Storage full, cannot enqueue: %s", cc, loc, fshow(in)));
         end 
     endrule
 
@@ -209,11 +206,9 @@ module mkPreemptionTable#(
         let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
 
         if (req matches tagged Tag_StartReading .sr &&& states[storage_loc] == Draining &&& active_read[1][active_read_loc] matches tagged Invalid) begin
-            if (`DEBUG_PREEMPTION_TABLE != 0)
-                $display("[CC: %d] PreemptionTable: Handling request from port %d for %s", cc, active_read_loc, fshow(req));        
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Handling request from port %d for %s", cc, active_read_loc, fshow(req)));        
 
-            if (`DEBUG_PREEMPTION_TABLE != 0)
-                $display("[CC: %d] PreemptionTable: Port %0d: Request received while in draining state. It is now active", cc, active_read_loc);
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Request received while in draining state. It is now active", cc, active_read_loc));
             preempt_request_recv.fifof.deq();
             let new_active_read = active_read[1];
             new_active_read[active_read_loc] = tagged Valid tuple3(sr.x, sr.y, sr.request_id);
@@ -233,9 +228,8 @@ module mkPreemptionTable#(
                 ctr: 0
             });
         end else begin 
-            if (`DEBUG_PREEMPTION_TABLE != 0)
-                $display("[CC: %d] PreemptionTable: Port %0d: Request received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", cc, active_read_loc, fshow(active_read[1][active_read_loc]));
-                $display("[CC: %d] Request is: ", cc, fshow(req));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Request received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", cc, active_read_loc, fshow(active_read[1][active_read_loc])));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] Request is: ", cc, fshow(req)));
         end 
 
         // TODO: 1. The divider should not come from here anymore. It should come from the NewHandshake module.
@@ -266,12 +260,10 @@ module mkPreemptionTable#(
 
     (* preempts = "handle_output, handle_request" *)
     rule handle_output if (initialized &&& cc % 3 == 2 &&& findIndex(find_output_candidate, active_read[0]) matches tagged Valid .i);
-        if (`DEBUG_PREEMPTION_TABLE != 0) begin
-            $display("[CC: %d] PreemptionTable: Port %0d: Sending output", cc, i);
-            let dbg_loc = idToStorageLocation(tpl_3(active_read[0][i].Valid));
-            $display("[CC: %d] PreemptionTable: The location is %0d", cc, dbg_loc);
-            $display("[CC: %d] PreemptionTable: The state is %s", cc, fshow(states[dbg_loc]));
-        end
+        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sending output", cc, i));
+        let dbg_loc = idToStorageLocation(tpl_3(active_read[0][i].Valid));
+        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: The location is %0d", cc, dbg_loc));
+        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: The state is %s", cc, fshow(states[dbg_loc])));
 
         let {x, y, id} = active_read[0][i].Valid;
         let loc = idToStorageLocation(id);
@@ -281,11 +273,9 @@ module mkPreemptionTable#(
 
         if (next matches tagged Tag_ChannelMessage .msg) begin
             from_preempt_send.fifof.enq(DataWithTarget {data: msg, x: x, y: y});
-            if (`DEBUG_PREEMPTION_TABLE != 0)
-                $display("[CC: %d] PreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", cc, i, loc, fshow(next));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", cc, i, loc, fshow(next)));
         end else begin 
-            if (`DEBUG_PREEMPTION_TABLE != 0)
-                $display("[CC: %d] PreemptionTable: Port %0d: Next would be %s, so we invalidate the active read", cc, i, fshow(next));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Next would be %s, so we invalidate the active read", cc, i, fshow(next)));
             let new_active_read = active_read[0];
             new_active_read[i] = tagged Invalid;
             active_read[0] <= new_active_read;
@@ -386,7 +376,7 @@ module mkPreemptionTableTest(Empty);
         seq     
             preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}, x: 0, y: 0 });
             action 
-                $display("Got from preemption table: ", fshow(from_preempt_recv.fifof.first()));
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got from preemption table: ", fshow(from_preempt_recv.fifof.first())));
                 from_preempt_recv.fifof.deq();
             endaction 
 
@@ -398,13 +388,13 @@ module mkPreemptionTableTest(Empty);
 
             repeat (2)
                 action 
-                    $display("Got from preemption table: ", fshow(from_preempt_recv.fifof.first()));
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got from preemption table: ", fshow(from_preempt_recv.fifof.first())));
                     from_preempt_recv.fifof.deq();
                 endaction 
 
             into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Unblock unpack(0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}});
             action 
-                $display("Got from preemption table: ", fshow(from_preempt_recv.fifof.first()));
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got from preemption table: ", fshow(from_preempt_recv.fifof.first())));
                 from_preempt_recv.fifof.deq();
             endaction 
 
@@ -503,15 +493,15 @@ module mkPreemptionTableFabricTest(Empty);
             
             // Test 1: Request for IO, id 0 from port (0, 1) -> port 0
             // locationToLinear(0, 1) = 1 - 1 = 0
-            $display("=== Test 1: Request for IO id 0 from (0,1) -> should get Tag_Divider ===");
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("=== Test 1: Request for IO id 0 from (0,1) -> should get Tag_Divider ==="));
             preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}, x: 0, y: 1 });
             action
                 let response = from_preempt_recv.fifof.first();
-                $display("Got response: ", fshow(response));
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got response: ", fshow(response)));
                 if (response.data.body matches tagged Tag_Divider) begin
-                    $display("Test 1 PASSED: Got Tag_Divider for empty FIFO");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 1 PASSED: Got Tag_Divider for empty FIFO"));
                 end else begin
-                    $display("Test 1 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body));
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 1 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body)));
                     $finish(1);
                 end
                 from_preempt_recv.fifof.deq();
@@ -522,21 +512,21 @@ module mkPreemptionTableFabricTest(Empty);
             // Test 2: Request from (2,0) for MU id 1 -> port 7 (matches the original trace)
             // locationToLinear(2, 0) = 7 + 0 = 7
             // idToStorageLocation(MU,id=1) = 2*MAX_STREAM_IDS_PER_TYPE + 1 = 5
-            $display("=== Test 2: Request from (2,0) for MU id 1 -> port 7 -> should get Tag_Divider ===");
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("=== Test 2: Request from (2,0) for MU id 1 -> port 7 -> should get Tag_Divider ==="));
             preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0}, x: 2, y: 0 });
             action
                 let response = from_preempt_recv.fifof.first();
-                $display("Got response: ", fshow(response));
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got response: ", fshow(response)));
                 if (response.data.body matches tagged Tag_Divider) begin
-                    $display("Test 2 PASSED: Got Tag_Divider for empty FIFO");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 2 PASSED: Got Tag_Divider for empty FIFO"));
                 end else begin
-                    $display("Test 2 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body));
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 2 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body)));
                     $finish(1);
                 end
                 from_preempt_recv.fifof.deq();
             endaction
 
-            $display("=== ALL TESTS PASSED ===");
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("=== ALL TESTS PASSED ==="));
             $finish(0);
         endseq
     );
@@ -560,15 +550,15 @@ module mkPreemptionTableMultipleReadsTest(Empty);
             
             // Test 1: Request for IO, id 0 from port (0, 1) -> port 0
             // locationToLinear(0, 1) = 1 - 1 = 0
-            $display("=== Test 1: Request for IO id 0 from (0,1) -> should get Tag_Divider ===");
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("=== Test 1: Request for IO id 0 from (0,1) -> should get Tag_Divider ==="));
             preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}, x: 0, y: 1 });
             action
                 let response = from_preempt_recv.fifof.first();
-                $display("Got response: ", fshow(response));
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got response: ", fshow(response)));
                 if (response.data.body matches tagged Tag_Divider) begin
-                    $display("Test 1 PASSED: Got Tag_Divider for empty FIFO");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 1 PASSED: Got Tag_Divider for empty FIFO"));
                 end else begin
-                    $display("Test 1 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body));
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 1 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body)));
                     $finish(1);
                 end
                 from_preempt_recv.fifof.deq();
@@ -579,15 +569,15 @@ module mkPreemptionTableMultipleReadsTest(Empty);
             // Test 2: Request from (2, 0) for MU id 1 -> port 7
             // locationToLinear(2, 0) = 7 + 0 = 7
             // idToStorageLocation for MU id 1 = 2 * MAX_STREAM_IDS_PER_TYPE + 1
-            $display("=== Test 2: Request from (2,0) for MU id 1 -> port 7 -> should get Tag_Divider ===");
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("=== Test 2: Request from (2,0) for MU id 1 -> port 7 -> should get Tag_Divider ==="));
             preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0}, x: 2, y: 0 });
             action
                 let response = from_preempt_recv.fifof.first();
-                $display("Got response: ", fshow(response));
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got response: ", fshow(response)));
                 if (response.data.body matches tagged Tag_Divider) begin
-                    $display("Test 2 PASSED: Got Tag_Divider for empty FIFO");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 2 PASSED: Got Tag_Divider for empty FIFO"));
                 end else begin
-                    $display("Test 2 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body));
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 2 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body)));
                     $finish(1);
                 end
                 from_preempt_recv.fifof.deq();
@@ -597,15 +587,15 @@ module mkPreemptionTableMultipleReadsTest(Empty);
             // Test 3: Send another request for IO, id 0 from (0, 1) -> port 0
             // A Tag_Request on the network side should be forwardable while Draining.
             // IMPORTANT: `from_preempt_recv.fifof.first()` is blocking, so we must `await(notEmpty)` first.
-            $display("=== Test 3: Inject Tag_Request for IO id 0 -> should be forwarded ===");
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("=== Test 3: Inject Tag_Request for IO id 0 -> should be forwarded ==="));
             into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Request ChannelMessageRequestType {location: Location {x: 0, y: 1}, ctr: 0}, id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}, ctr: 1});
             action
                 let response = from_preempt_recv.fifof.first();
-                $display("Got response: ", fshow(response));
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got response: ", fshow(response)));
                 if (response.data.body matches tagged Tag_Request .rq &&& rq.location == Location {x: 0, y: 1} &&& rq.ctr == 0) begin
-                    $display("Test 3 PASSED: Got Tag_Request");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 3 PASSED: Got Tag_Request"));
                 end else begin
-                    $display("Test 3 FAILED: Expected Tag_Request but got: ", fshow(response.data.body));
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 3 FAILED: Expected Tag_Request but got: ", fshow(response.data.body)));
                     $finish(1);
                 end
                 from_preempt_recv.fifof.deq();
@@ -613,21 +603,21 @@ module mkPreemptionTableMultipleReadsTest(Empty);
             
             // Test 4: Send some data and a divider for IO, id 0 from (0, 1) -> port 0
             // This should NOT be forwarded until the divider returns (slot is Storing after DATA).
-            $display("=== Test 4: Inject Tag_Data for IO id 0 -> should NOT be forwarded yet (Storing) ===");
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("=== Test 4: Inject Tag_Data for IO id 0 -> should NOT be forwarded yet (Storing) ==="));
             into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}, ctr: 2});
             repeat (10) noAction();
             action
                 if (from_preempt_recv.fifof.notEmpty()) begin
-                    $display("Test 4 FAILED: Expected no output while Storing, but got: ", fshow(from_preempt_recv.fifof.first()));
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 4 FAILED: Expected no output while Storing, but got: ", fshow(from_preempt_recv.fifof.first())));
                     $finish(1);
                 end else begin
-                    $display("Test 4 PASSED: No output while Storing");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 4 PASSED: No output while Storing"));
                 end
             endaction
 
             // Test 5: Send a scheduler request while still Storing (it should wait), then return DIVIDER.
             // Once DIVIDER arrives, the slot becomes Draining again and we should see DATA then DIVIDER.
-            $display("=== Test 5: While Storing, issue request; then inject divider -> expect DATA then DIVIDER ===");
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("=== Test 5: While Storing, issue request; then inject divider -> expect DATA then DIVIDER ==="));
             preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0}, x: 0, y: 1 });
 
             into_preempt_send.fifof.enq(ChannelMessage {
@@ -638,11 +628,11 @@ module mkPreemptionTableMultipleReadsTest(Empty);
 
             action
                 let response = from_preempt_recv.fifof.first();
-                $display("Got response: ", fshow(response));
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got response: ", fshow(response)));
                 if (response.data.body matches tagged Tag_Data .data) begin
-                    $display("Test 5 step 1 PASSED: Got Tag_Data");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 5 step 1 PASSED: Got Tag_Data"));
                 end else begin
-                    $display("Test 5 step 1 FAILED: Expected Tag_Data but got: ", fshow(response.data.body));
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 5 step 1 FAILED: Expected Tag_Data but got: ", fshow(response.data.body)));
                     $finish(1);
                 end
                 from_preempt_recv.fifof.deq();
@@ -650,17 +640,17 @@ module mkPreemptionTableMultipleReadsTest(Empty);
 
             action
                 let response = from_preempt_recv.fifof.first();
-                $display("Got response: ", fshow(response));
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got response: ", fshow(response)));
                 if (response.data.body matches tagged Tag_Divider) begin
-                    $display("Test 5 step 2 PASSED: Got Tag_Divider");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 5 step 2 PASSED: Got Tag_Divider"));
                 end else begin
-                    $display("Test 5 step 2 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body));
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 5 step 2 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body)));
                     $finish(1);
                 end
                 from_preempt_recv.fifof.deq();
             endaction
 
-            $display("=== Test 6: Inject Tag_Request for IO id 0 -> should be forwarded ===");
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("=== Test 6: Inject Tag_Request for IO id 0 -> should be forwarded ==="));
             into_preempt_send.fifof.enq(ChannelMessage {
                 body: tagged Tag_Request ChannelMessageRequestType {location: Location {x: 0, y: 1}, ctr: 0}, 
                 id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, 
@@ -670,16 +660,16 @@ module mkPreemptionTableMultipleReadsTest(Empty);
 
             action
                 let response = from_preempt_recv.fifof.first();
-                $display("Got response: ", fshow(response));
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got response: ", fshow(response)));
                 if (response.data.body matches tagged Tag_Request .rq &&& rq.location == Location {x: 0, y: 1} &&& rq.ctr == 0) begin
-                    $display("Test 5 step 3 PASSED: Got Tag_Request");
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 5 step 3 PASSED: Got Tag_Request"));
                 end else begin
-                    $display("Test 5 step 3 FAILED: Expected Tag_Request but got: ", fshow(response.data.body));
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Test 5 step 3 FAILED: Expected Tag_Request but got: ", fshow(response.data.body)));
                     $finish(1);
                 end
             endaction 
 
-            $display("=== ALL TESTS PASSED ===");
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("=== ALL TESTS PASSED ==="));
             $finish(0);
         endseq
     );

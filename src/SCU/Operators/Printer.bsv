@@ -8,6 +8,13 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_PRINTER
+    `define DEBUG_PRINTER_DISPLAY(args) $display args
+`else
+    `define DEBUG_PRINTER_DISPLAY(args) if (False) $display args
+`endif
+
 // Debugging only!
 interface Printer_IFC; 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
@@ -136,7 +143,7 @@ module mkPrinterTest (Empty);
             noAction;
             action 
                 let x <- p.set_new_config(initial_config);
-                $display("Configured Printer");
+                `DEBUG_PRINTER_DISPLAY(("Configured Printer"));
             endaction 
             action 
                 let cmsg_2 = ChannelMessage {
@@ -151,12 +158,12 @@ module mkPrinterTest (Empty);
             // The Printer does handle EndToken, but creating test messages is complex 
             action 
                 if (isValid(input_message)) begin
-                    $display("ERROR: Input message is Valid, but it should be invalidated");
+                    `DEBUG_PRINTER_DISPLAY(("ERROR: Input message is Valid, but it should be invalidated"));
                     $fatal(-1);
                 end
             endaction 
             action 
-                $display("SUCCESS: Printer unit passed all tests");
+                `DEBUG_PRINTER_DISPLAY(("SUCCESS: Printer unit passed all tests"));
             endaction 
         endseq 
     );

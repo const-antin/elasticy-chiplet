@@ -4,6 +4,13 @@ import Types::*;
 import Parameters::*;
 import Vector::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_TRANSPOSE_TILE
+`define DEBUG_TRANSPOSE_TILE_DISPLAY(args) $display args
+`else
+`define DEBUG_TRANSPOSE_TILE_DISPLAY(args) if (False) $display args
+`endif
+
 // Transpose a TILE_SIZE x TILE_SIZE tile packed as Bit vector "Tile".
 function Tile transpose_tile(Tile t);
 	Vector#(TMul#(TILE_SIZE, TILE_SIZE), Scalar) flat = unpack(t);
@@ -55,12 +62,12 @@ module mkTransposeTileTest(Empty);
 		let expT = mkExpectedTranspose();
 
 		if (outT == expT) begin
-			$display("[mkTransposeTileTest] PASS: transpose correct for TILE_SIZE=%0d", ts);
+			`DEBUG_TRANSPOSE_TILE_DISPLAY(("[mkTransposeTileTest] PASS: transpose correct for TILE_SIZE=%0d", ts));
 		end else begin
-			$display("[mkTransposeTileTest] FAIL: transpose mismatch");
-			$display("  in  = %0d bits", inT);
-			$display("  out = %0d bits", outT);
-			$display("  exp = %0d bits", expT);
+			`DEBUG_TRANSPOSE_TILE_DISPLAY(("[mkTransposeTileTest] FAIL: transpose mismatch"));
+			`DEBUG_TRANSPOSE_TILE_DISPLAY(("  in  = %0d bits", inT));
+			`DEBUG_TRANSPOSE_TILE_DISPLAY(("  out = %0d bits", outT));
+			`DEBUG_TRANSPOSE_TILE_DISPLAY(("  exp = %0d bits", expT));
 		end
 
 		$finish(0);

@@ -16,6 +16,13 @@ import RepeatStatic::*;
 import HwSimCounter::*;
 import Printer::*;
 import SpecialFIFOs::*;
+import AccumRetile::*;
+import Flatten::*;
+import Partition::*;
+import TiledRetileStreamify::*;
+
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
 
 typedef enum {
     AccumRetile_Selected,
@@ -73,21 +80,22 @@ module mkReconfigurableMetaUnit#(
 
     PulseWire reconfiguring <- mkPulseWire;
 
-    // let retile <- mkAccumRetile(inputs, outputs, , my_id, id);
     let broadcast <- mkBroadcast(id);
-    // let flatten <- mkFlatten(inputs, outputs, , my_id, id);
-    // let partition <- mkPartition(inputs, outputs, , my_id, id);
+    let counter <- mkCounter(id);
+    let flatten <- mkFlatten(id);
+    let partition <- mkPartition(id);
+    let printer <- mkPrinter(id);
     let promote <- mkPromote(id);
     let reassemble <- mkReassemble(id);
     let repeat_static <- mkRepeatStatic(id);
-    // let tiledretilestreamify <- mkTiledRetileStreamify(id);
-    let printer <- mkPrinter(id);
-    let counter <- mkCounter(id);
+    let retile <- mkAccumRetile(id);
+    let tiledretilestreamify <- mkTiledRetileStreamify(id);
 
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
     Vector#(NUM_PORTS, Wire#(Bool)) passed_through <- replicateM(mkDWire(False));
 
+    // (* no_implicit_conditions *)
     rule attach_inputs if (!reconfiguring);
         // 1. Demux the inputs
         Vector#(NUM_PORTS, Maybe#(ChannelMessage)) demuxed_inputs = replicate(tagged Invalid);
@@ -102,57 +110,69 @@ module mkReconfigurableMetaUnit#(
         // 2. Attach the demuxed inputs to the appropriate operators
         if (demuxed_inputs[0] matches tagged Valid .v) begin
             broadcast.recv.datain(v);
-            promote.recv.datain(v);
-            // reassemble.recv.datain(v);
-            repeat_static.recv.datain(v);
+            flatten.recv.datain(v);
+            partition.recv_selector.datain(v);
             printer.recv.datain(v);
-            // counter.recv.datain(v);
-        end 
+            promote.recv.datain(v);
+            reassemble.recv_selector.datain(v);
+            repeat_static.recv.datain(v);
+            retile.recv.datain(v);
+            tiledretilestreamify.recv.datain(v);
+        end else if (demuxed_inputs[1] matches tagged Valid .v) begin
+            partition.recv_inputs.datain(v);
+            reassemble.recv_inputs[0].datain(v);
+        end else if (demuxed_inputs[2] matches tagged Valid .v) begin
+            reassemble.recv_inputs[1].datain(v);
+        end else if (demuxed_inputs[3] matches tagged Valid .v) begin
+            reassemble.recv_inputs[2].datain(v);
+        end
         // $display("Attached inputs");
     endrule 
 
     function findOutput(Integer i);
         Maybe#(Tuple2#(ChannelMessage, Action)) r = tagged Invalid;
+        // Extended: Add all relevant multi-output units where appropriate per output i.
+        // i==0: promote, reassemble, repeat_static, printer, counter, flatten, broadcast[0]
+        // i==1: partition[1], broadcast[1]
+        // i==2: tiledretilestreamify, partition[2], broadcast[2]
+        // i==3: partition[3], broadcast[3]
         if (i == 0) begin 
-            if (promote.send.dataout() matches tagged Valid .v) begin
-                // let x = $display("Found output from promote");
-                r = tagged Valid tuple2(v, promote.send.ack);
-            // end else if (reassemble.send.dataout() matches tagged Valid .v) begin
-                // r = tagged Valid tuple2(v, reassemble.send.ack);
-            end else if (repeat_static.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, repeat_static.send.ack);
-            // end else if (printer.send.dataout() matches tagged Valid .v) begin
-            //     r = tagged Valid tuple2(v, printer.send.ack);
+            if (broadcast.send()[0].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, broadcast.send()[0].ack);
             end else if (counter.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, counter.send.ack);
-            end else if (broadcast.send()[0].dataout() matches tagged Valid .v) begin 
-                r = tagged Valid tuple2(v, broadcast.send()[0].ack);
-            end else begin
-                r = tagged Invalid;
+            end else if (flatten.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, flatten.send.ack);
+            end else if (partition.send_outputs[0].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, partition.send_outputs[0].ack);
+            end else if (promote.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, promote.send.ack);
+            end else if (reassemble.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, reassemble.send.ack);
+            end else if (repeat_static.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, repeat_static.send.ack);
+            end else if (tiledretilestreamify.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, tiledretilestreamify.send.ack);
             end
         end else if (i == 1) begin
             if (broadcast.send()[1].dataout() matches tagged Valid .v) begin
-                // let x = $display("Found output from broadcast[1]");
                 r = tagged Valid tuple2(v, broadcast.send()[1].ack);
-            end else begin
-                r = tagged Invalid;
+            end else if (partition.send_outputs[1].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, partition.send_outputs[1].ack);
             end
         end else if (i == 2) begin
             if (broadcast.send()[2].dataout() matches tagged Valid .v) begin
-                // let x = $display("Found output from broadcast[2]");
                 r = tagged Valid tuple2(v, broadcast.send()[2].ack);
-            end else begin
-                r = tagged Invalid;
+            end else if (partition.send_outputs[2].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, partition.send_outputs[2].ack);
             end
         end else if (i == 3) begin
             if (broadcast.send()[3].dataout() matches tagged Valid .v) begin
-                // let x = $display("Found output from broadcast[3]");
                 r = tagged Valid tuple2(v, broadcast.send()[3].ack);
-            end else begin
-                r = tagged Invalid;
-            end
+            end else if (partition.send_outputs[3].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, partition.send_outputs[3].ack);
+            end 
         end
-        //.. todo: Add this for the other outputs too
         return r;
     endfunction
 
@@ -174,10 +194,10 @@ module mkReconfigurableMetaUnit#(
                 r = False;
             end
         end
-        // r = False; // TODO: Remove this
         return r;
     endfunction 
 
+    // (* no_implicit_conditions *)
     rule enqueue_outputs if (!reconfiguring);
         // $display("Running enqueue_outputs");
         Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
@@ -215,6 +235,7 @@ module mkReconfigurableMetaUnit#(
         end 
     endrule 
 
+    // (* no_implicit_conditions *)
     rule dequeue_inputs if (!reconfiguring);
         Vector#(NUM_PORTS, Bool) deq_from = replicate(False);
 
@@ -273,14 +294,14 @@ module mkReconfigurableMetaUnit#(
         
         Vector#(10, Maybe#(ReconfigurableMetaUnitState)) c_old = replicate(tagged Invalid);
 
-        // c_old[0] <- retile.set_new_config(new_config);
+        c_old[0] <- retile.set_new_config(new_config);
         c_old[1] <- broadcast.set_new_config(new_config);
-        // c_old[2] <- flatten.set_new_config(new_config);
-        // c_old[3] <- partition.allocate(tuple2(new_config, tagged Invalid));
+        c_old[2] <- flatten.set_new_config(new_config);
+        c_old[3] <- partition.allocate(tuple2(new_config, tagged Invalid));
         c_old[4] <- promote.set_new_config(new_config);
         c_old[5] <- reassemble.allocate(tuple2(new_config, tagged Invalid));
         c_old[6] <- repeat_static.set_new_config(new_config);
-        // c_old[7] <- tiledretilestreamify.set_new_config(new_config);
+        c_old[7] <- tiledretilestreamify.set_new_config(new_config);
         c_old[8] <- printer.set_new_config(new_config);
         c_old[9] <- counter.set_new_config(new_config);
 
@@ -295,43 +316,43 @@ module mkReconfigurableMetaUnit#(
     endmethod 
     
     method Action set_state(Maybe#(ReconfigurableMetaUnitState) state);
+        // Block datapath rules while restoring state.
         reconfiguring.send();
-        // Don't fire reconfiguring wire during state restoration - only during actual reconfiguration
         if (state matches tagged Valid .v) begin
-            // retile.set_state(v);
+            retile.set_state(v);
             broadcast.set_state(v);
-            // flatten.set_state(v);
+            flatten.set_state(v);
             promote.set_state(v);
             repeat_static.set_state(v);
-            // tiledretilestreamify.set_state(v);
+            tiledretilestreamify.set_state(v);
             printer.set_state(v);
             counter.set_state(v);
         end
     endmethod 
 
     method Action set_default_config();
+        // Block datapath rules while applying defaults.
         reconfiguring.send();
-        // retile.set_default_config();
+        retile.set_default_config();
         broadcast.set_default_config();
-        // flatten.set_default_config();
-        // partition and reassemble use allocate pattern, skip them
+        flatten.set_default_config();
         promote.set_default_config();
         repeat_static.set_default_config();
-        // tiledretilestreamify.set_default_config();
+        tiledretilestreamify.set_default_config();
         printer.set_default_config();
         counter.set_default_config();
     endmethod
     
     method Bool active();
         return 
-        // retile.active() || 
+        retile.active() || 
         broadcast.active() || 
-        // flatten.active() || 
-        // partition.active() || 
+        flatten.active() || 
+        partition.active() || 
         promote.active() || 
         reassemble.active() || 
         repeat_static.active() || 
-        // tiledretilestreamify.active() || 
+        tiledretilestreamify.active() || 
         printer.active() || 
         counter.active();
     endmethod
@@ -358,15 +379,15 @@ module mkReconfigurableMetaUnitSmokeTest (Empty);
                     ctr: 0
                 }
             );
-            $display("Put input");
+            `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Put input"));
             action 
-                $display("Output: ", fshow(outputs[0].first));
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Output: ", fshow(outputs[0].first)));
                 outputs[0].deq;
             endaction 
             action 
                 let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Promote PromoteConfig { input_idx: 0, output_idx: 0 });
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0};
-                $display("Set config: ", fshow(x));
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
             action 
                 inputs[0].enq(
@@ -378,7 +399,7 @@ module mkReconfigurableMetaUnitSmokeTest (Empty);
                 );
             endaction 
             action 
-                $display("Output: ", fshow(outputs[0].first));
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Output: ", fshow(outputs[0].first)));
                 outputs[0].deq;
             endaction 
         endseq 
@@ -405,16 +426,16 @@ module mkReconfigurableMetaUnitCounterTest (Empty);
             action 
                 let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Counter CounterConfig { output_idx: 3, max: 10 });
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
-                $display("Set config: ", fshow(x));
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
             meta_unit.set_default_config();
             repeat (8)
                 action 
-                    $display("Output: ", fshow(outputs[3].first));
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Output: ", fshow(outputs[3].first)));
                     if (outputs[3].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_1(inner_tuple) matches tagged Tag_Tile .val &&& val == extend(res_ctr)) begin
                         res_ctr <= res_ctr + 1;
                     end else begin
-                        $display("Fatal: Output does not match expected value");
+                        `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: Output does not match expected value"));
                         $fatal(1);
                     end
                     outputs[3].deq;
@@ -422,14 +443,14 @@ module mkReconfigurableMetaUnitCounterTest (Empty);
             action 
                 let x <- meta_unit.set_new_config(tagged Invalid);
                 old_state <= x;
-                $display("Set invalid config: ", fshow(x));
-                $display("Got old state: ", fshow(x));
-                $display("Latest output: ", fshow(outputs[3].first));
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set invalid config: ", fshow(x)));
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Got old state: ", fshow(x)));
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Latest output: ", fshow(outputs[3].first)));
                 outputs[3].deq;
                 if (outputs[3].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_1(inner_tuple) matches tagged Tag_Tile .val &&& val == extend(res_ctr)) begin
                         res_ctr <= res_ctr + 1;
                 end else begin
-                    $display("Fatal: Output does not match expected value");
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: Output does not match expected value"));
                     $fatal(1);
                 end
             endaction 
@@ -441,23 +462,23 @@ module mkReconfigurableMetaUnitCounterTest (Empty);
             endaction 
             repeat (1) 
                 action 
-                    $display("Output after reconfiguring: ", fshow(outputs[3].first));
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Output after reconfiguring: ", fshow(outputs[3].first)));
                     outputs[3].deq;
                     if (outputs[3].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_1(inner_tuple) matches tagged Tag_Tile .val &&& val == extend(res_ctr)) begin
                         res_ctr <= res_ctr + 1;
                     end else begin
-                        $display("Fatal: Output does not match expected value");
+                        `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: Output does not match expected value"));
                         $fatal(1);
                     end
                 endaction 
             repeat (10) action 
                 if (outputs[3].notEmpty) begin
-                    $display("Fatal: Output should be empty");
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: Output should be empty"));
                     $fatal(1);
                 end
             endaction 
             action 
-                $display("SUCCESS: Counter test passed");
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("SUCCESS: Counter test passed"));
                 $finish(0);
             endaction 
         endseq 
@@ -482,26 +503,26 @@ module mkReconfigurableMetaUnitPassthroughTest (Empty);
             action 
                 let x <- meta_unit.set_new_config(tagged Invalid);
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
-                $display("Set config: ", fshow(x));
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
             meta_unit.set_default_config();
             action 
                 inputs[2].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
             endaction 
             action 
-                $display("Output: ", fshow(outputs[2].first));
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Output: ", fshow(outputs[2].first)));
                 if (outputs[2].first.body matches tagged Tag_Inner .inner_tuple &&& tpl_3(inner_tuple) == 1) begin
-                    $display("Output matches expected value");
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Output matches expected value"));
                 end else begin 
-                    $display("Fatal: Output does not match expected value");
-                    $display("Expected: ", fshow(tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 1, 0)));
-                    $display("Got: ", fshow(outputs[2].first));
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: Output does not match expected value"));
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Expected: ", fshow(tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 1, 0))));
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Got: ", fshow(outputs[2].first)));
                     $fatal(1);
                 end 
                 outputs[2].deq;
             endaction 
             action 
-                $display("SUCCESS: Passthrough test passed");
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("SUCCESS: Passthrough test passed"));
                 $finish(0);
             endaction 
         endseq 
@@ -526,7 +547,7 @@ module mkReconfigurableMetaUnitBroadcastTest (Empty);
         if (outputs[0].notEmpty) begin
             outputs[0].deq;
             broadcast_recv_ctr_a <= broadcast_recv_ctr_a + 1;
-            $display("Received broadcast on port 0: ", fshow(broadcast_recv_ctr_a));
+            `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Received broadcast on port 0: ", fshow(broadcast_recv_ctr_a)));
         end
     endrule 
 
@@ -534,7 +555,7 @@ module mkReconfigurableMetaUnitBroadcastTest (Empty);
         if (outputs[1].notEmpty) begin
             outputs[1].deq;
             broadcast_recv_ctr_b <= broadcast_recv_ctr_b + 1;
-            $display("Received broadcast on port 1: ", fshow(broadcast_recv_ctr_b));
+            `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Received broadcast on port 1: ", fshow(broadcast_recv_ctr_b)));
         end
     endrule 
 
@@ -556,7 +577,7 @@ module mkReconfigurableMetaUnitBroadcastTest (Empty);
                         cons(tagged Invalid, nil))))
                 });
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
-                $display("Set config (old config is): ", fshow(x));
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config (old config is): ", fshow(x)));
             endaction 
             action 
                 meta_unit.set_default_config();
@@ -565,15 +586,19 @@ module mkReconfigurableMetaUnitBroadcastTest (Empty);
             seq 
                 action 
                     inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Sent input 0"));
                 endaction 
                 action 
                     inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Sent input 1"));
                 endaction 
                 action 
                     inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Sent input 2"));
                 endaction 
                 action 
                     inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 3, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Sent input 3"));
                 endaction 
             endseq 
             seq
