@@ -6,6 +6,7 @@
 #include "fifo.h"
 #include "policy.h"
 #include <stdlib.h>
+#include "bounds.h"
 
 #ifndef PMU_LOG_LEVEL
 #define PMU_LOG_LEVEL 1
@@ -150,6 +151,30 @@ static inline bool pmu_try_mem_read(PMU* p, MRKind k, StorageAddr loc, bool deal
   return true;
 }
 
+// ---- Bounds helpers (fail-fast) ----
+static inline void pmu_check_dir(int dir, const char* what) {
+  PMU_BOUNDS_CHECK_I(dir, DIRS, what);
+}
+
+static inline void pmu_check_token_id(TokID id, const char* what) {
+  // TokID is uint32_t; only upper bound matters.
+  PMU_BOUNDS_CHECK_U(id, (TokID)MAX_ENTRIES, what);
+}
+
+static inline bool pmu_is_offchip_addr(StorageAddr a) {
+  return a.set == -1;
+}
+
+static inline void pmu_check_onchip_addr(PMU* p, StorageAddr a, const char* what) {
+  (void)p;
+  PMU_BOUNDS_CHECK(a.set >= 0 && a.set < SETS,
+                  "%s: set out of bounds: set=%d (valid 0..%d) coords=(%d,%d) frame=%d",
+                  what, (int)a.set, (int)(SETS - 1), a.coords.x, a.coords.y, (int)a.frame);
+  PMU_BOUNDS_CHECK(a.frame >= 0 && a.frame < FRPS,
+                  "%s: frame out of bounds: frame=%d (valid 0..%d) coords=(%d,%d) set=%d",
+                  what, (int)a.frame, (int)(FRPS - 1), a.coords.x, a.coords.y, (int)a.set);
+}
+
 // Stage a metadata link write (applied in commit)
 static inline void pmu_stage_link(PMU* p, StorageAddr prev, StorageAddr next){
   PMU_ASSERT(p->upd.n < PMU_MAX_META_WRITES);
@@ -158,6 +183,8 @@ static inline void pmu_stage_link(PMU* p, StorageAddr prev, StorageAddr next){
 
 // Convenience
 static inline bool pmu_is_tail(PMU* p, StorageAddr a){
+  if (pmu_is_offchip_addr(a)) return true;
+  pmu_check_onchip_addr(p, a, "pmu_is_tail");
   return a.frame==FRPS-1 || !p->mems.next_valid[a.set][a.frame];
 }
 
@@ -224,6 +251,7 @@ static inline bool can_forward_message(PMU* p, Fifo* src_fifo, Fifo* outboxes) {
         if (!coords_eq(&m.target, &p->coords)) {
             // printf("Cannot forward message to %d, %d because target is not the same as the current coordinates\n", m.target.x, m.target.y);
             int dir = routing_direction(&p->coords, &m.target);
+            pmu_check_dir(dir, "routing_direction(outboxes)");
             if (fifo_full(&outboxes[dir])) {
                 printf(PMU_PREFIX "Cannot forward: outbox[%d] full\n", PMU_COORDS(p), dir);
                 return false;

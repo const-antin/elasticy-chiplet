@@ -136,11 +136,13 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     
     bool upd_neighbor_cond = !coords_eq(&PMU_GET(p, prev).coords, &p->coords) && PMU_GET(p, prev).frame == FRPS - 1;
     int prev_neigh_idx = routing_direction(&p->coords, &PMU_GET(p, prev).coords);
+    if (upd_neighbor_cond) pmu_check_dir(prev_neigh_idx, "prev_neigh_idx(store-self)");
     if (NOW_FLAG(p, have_next_free) && (!upd_neighbor_cond || fifo_empty(&p->ports.out_data[prev_neigh_idx])) && fifo_take_tag(&p->ports.data_in, MSG_DATA, &m)) {
         printf(PMU_PREFIX "handling STORE from self (st=%d) at cycle %d\n", PMU_COORDS(p), m.data.st.st, p->cycle);
         StorageAddr loc = NOW_FLAG(p, next_free);
         // actually do the store (to self or neighbor)
         int curr_neigh_idx = routing_direction(&p->coords, &loc.coords);
+        if (!coords_eq(&loc.coords, &p->coords)) pmu_check_dir(curr_neigh_idx, "curr_neigh_idx(store-self)");
         if (!coords_eq(&loc.coords, &p->coords) && fifo_full(&p->ports.out_data[curr_neigh_idx])) {printf("didn't actually store"); return;} // cannot send to neighbor if their fifo is full
         if (!coords_eq(&loc.coords, &p->coords)) {
             printf(PMU_PREFIX "SENT STORE DATA TO NEIGHBOR %d, %d for loc %d, %d, with upd_neighbor_cond: %d at cycle %d\n", PMU_COORDS(p), loc.coords.x, loc.coords.y, loc.set, loc.frame, upd_neighbor_cond, p->cycle);
@@ -151,15 +153,19 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
                 printf(PMU_PREFIX "STORING OFF-CHIP DATA at cycle %d\n", PMU_COORDS(p), p->cycle);
                 offchip_store(p, (TaggedTile) { .t=m.data.t, .st=m.data.st });
             } else {
+                pmu_check_onchip_addr(p, loc, "store(self)->mem");
                 printf(PMU_PREFIX "STORING to mem[set=%d][frame=%d], st=%d, tile[0:3]=%04x %04x %04x %04x\n", 
                        PMU_COORDS(p), loc.set, loc.frame, m.data.st.st,
                        m.data.t.word[0], m.data.t.word[1], m.data.t.word[2], m.data.t.word[3]);
                 p->mems.mem[loc.set][loc.frame] = (TaggedTile) { .t=m.data.t, .st=m.data.st };
             }
         }
+        pmu_check_token_id((TokID)PMU_GET(p, token_counter), "token_counter(first_valid)");
         if (!p->mems.first_valid[PMU_GET(p, token_counter)]) {
+            pmu_check_token_id((TokID)PMU_GET(p, next_free_token), "next_free_token(assign)");
             PMU_SET(p, token_counter, PMU_GET(p, next_free_token));
             PMU_SET(p, next_free_token, PMU_GET(p, next_free_token) + 1);
+            pmu_check_token_id((TokID)PMU_GET(p, token_counter), "token_counter(write first_*)");
             p->mems.first_valid[PMU_GET(p, token_counter)] = true;
             p->mems.first_entry[PMU_GET(p, token_counter)] = loc;
         } else {
@@ -206,6 +212,7 @@ handle_neighbor_store:
             } 
             StorageAddr loc=n.dw.loc;
             printf(PMU_PREFIX "STORING DATA at loc %d,%d cycle %d\n", PMU_COORDS(p), loc.set, loc.frame, p->cycle);
+            if (!pmu_is_offchip_addr(loc)) pmu_check_onchip_addr(p, loc, "store(neighbor)->mem");
             p->mems.mem[loc.set][loc.frame] = n.dw.data; // (optionally, stage write)
             // Link update (local) - not necessary because we don't store next pointers within a set
             if (loc.frame>0) {
@@ -333,6 +340,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                         PMU_SET(p, off_chip_ready, false);
                         printf(PMU_PREFIX "Off-chip load complete at cycle %d\n", PMU_COORDS(p), p->cycle);
                     }
+                    PMU_BOUNDS_CHECK_I((int)PMU_GET(p, off_chip_load_num_read), NUM_OFF_CHIP_PIPELINED, "offchip_read_result index");
                     fifo_enq(&p->ports.data_out, msg_data(p->coords, p->offchip_read_result.out[PMU_GET(p, off_chip_load_num_read)].t, p->offchip_read_result.out[PMU_GET(p, off_chip_load_num_read)].st));
                     if (p->offchip_read_result.next_valid[PMU_GET(p, off_chip_load_num_read)]) {
                         printf(PMU_PREFIX "OFF CHIP Initializing next load of loc (%d, %d) %d %d at cycle %d\n", PMU_COORDS(p), p->offchip_read_result.next_ptr[PMU_GET(p, off_chip_load_num_read)].coords.x, p->offchip_read_result.next_ptr[PMU_GET(p, off_chip_load_num_read)].coords.y, p->offchip_read_result.next_ptr[PMU_GET(p, off_chip_load_num_read)].set, p->offchip_read_result.next_ptr[PMU_GET(p, off_chip_load_num_read)].frame, p->cycle);
@@ -341,24 +349,30 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                     } else {
                         printf(PMU_PREFIX "OFF CHIP First load complete at cycle %d\n", PMU_COORDS(p), p->cycle);
                         PMU_SET(p, load_in_progress, false);
+                        pmu_check_token_id((TokID)PMU_GET(p, next_load_addr).orig_token, "orig_token(clear first_valid offchip self-load)");
                         p->mems.first_valid[PMU_GET(p, next_load_addr).orig_token] = false; // mark token as complete
                     }
                 }
             } 
             return;
         }
+        pmu_check_onchip_addr(p, loc, "load(self):next_valid");
         if (!p->mems.next_valid[loc.set][loc.frame]) {
             printf(PMU_PREFIX "Load complete at cycle %d\n", PMU_COORDS(p), p->cycle);
             PMU_SET(p, load_in_progress, false);
             if (deallocate) {
                 printf(PMU_PREFIX "Deallocate. %d\n", PMU_COORDS(p), p->cycle);
+                pmu_check_token_id((TokID)PMU_GET(p, next_load_addr).orig_token, "orig_token(clear first_valid)");
                 p->mems.first_valid[PMU_GET(p, next_load_addr).orig_token] = false; // mark token as complete
             }
         } else {
             printf(PMU_PREFIX "Chaining load at cycle %d\n", PMU_COORDS(p), p->cycle);
-            StorageAddr n = loc.frame == FRPS-1 ? p->mems.next_ptr[loc.set] : (StorageAddr){.coords = loc.coords, .set = loc.set, .frame = loc.frame + 1};
+            pmu_check_onchip_addr(p, loc, "load(self):next_valid");
+            StorageAddr n = loc.frame == FRPS-1 ? (pmu_check_onchip_addr(p, loc, "load(self):next_ptr"), p->mems.next_ptr[loc.set])
+                                                : (StorageAddr){.coords = loc.coords, .set = loc.set, .frame = loc.frame + 1};
             PMU_SET(p, next_load_addr, ((LoadState){.addr = n, .deallocate = deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .requestor = p->coords}));
         }
+        pmu_check_onchip_addr(p, loc, "load(self)->mem_read");
         fifo_enq(&p->ports.out_mem_read, msg_mem_read(p->coords, MR_FromLoadSelf, loc, deallocate, st, p->coords));
         return;
     }
@@ -401,8 +415,11 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
     }
     if (hasLoadForNeighbor) {
         printf(PMU_PREFIX "Loading for neighbor at cycle %d\n", PMU_COORDS(p), p->cycle);
+        if (!pmu_is_offchip_addr(loc) && coords_eq(&loc.coords, &p->coords)) pmu_check_onchip_addr(p, loc, "load(neighbor)->mem_read");
         fifo_enq(&p->ports.out_mem_read, msg_mem_read(p->coords, MR_FromReq, loc, deallocate, (StopToken) {0}, original_requestor));
-        StorageAddr next = loc.frame == FRPS-1 ? p->mems.next_ptr[loc.set] : (StorageAddr){.coords = loc.coords, .set = loc.set, .frame = loc.frame + 1};
+        StorageAddr next = loc.frame == FRPS-1 ? (pmu_check_onchip_addr(p, loc, "load(neighbor):next_ptr"), p->mems.next_ptr[loc.set])
+                                              : (StorageAddr){.coords = loc.coords, .set = loc.set, .frame = loc.frame + 1};
+        if (!pmu_is_offchip_addr(loc)) pmu_check_onchip_addr(p, loc, "load(neighbor):next_valid");
         if (p->mems.next_valid[loc.set][loc.frame] && coords_eq(&next.coords, &p->coords)) {
             PMU_SET(p, loading_for_neighbor, true);
             printf(PMU_PREFIX "Next load for neighbor is also from here\n", PMU_COORDS(p));
@@ -417,7 +434,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
     // then issue our own self load (from token_in) if ready (simplified)
     // printf(PMU_PREFIX "Before processing token at cycle %d\n", PMU_COORDS(p), p->cycle);
     Message tk;
-    if (fifo_peek(&p->ports.token_in, &tk) && (tk.tag != MSG_TOKEN || p->mems.first_valid[tk.tk.id] == false)) {
+    if (fifo_peek(&p->ports.token_in, &tk) && (tk.tag != MSG_TOKEN || (pmu_check_token_id((TokID)tk.tk.id, "token_in.id(peek)"), p->mems.first_valid[tk.tk.id] == false))) {
         printf("[PMU %d, %d] Not loading from token\n", p->coords.x, p->coords.y);
         return; // no valid token at head of fifo
     }
@@ -425,12 +442,15 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
         PMU_SET(p, input_token_st, tk.tk.st);
         printf(PMU_PREFIX "Processing token %d with stop token %d at cycle %d\n", PMU_COORDS(p), tk.tk.id, tk.tk.st, p->cycle);
         TokID id = tk.tk.id;
+        pmu_check_token_id(id, "token_in.id(take)");
         if (p->mems.first_valid[id]) {
             StorageAddr loc = p->mems.first_entry[id];
             if (!coords_eq(&loc.coords, &p->coords)) {
                 printf(PMU_PREFIX "Load going to neighbor at cycle %d\n", PMU_COORDS(p), p->cycle);
-                if (!fifo_empty(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)])) return; // can't enqueue yet
-                fifo_enq(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)], msg_load_req(p->coords, loc, tk.tk.deallocate, loc.coords));
+                int dir = routing_direction(&p->coords, &loc.coords);
+                pmu_check_dir(dir, "routing_direction(load->neighbor)");
+                if (!fifo_empty(&p->ports.out_req_data[dir])) return; // can't enqueue yet
+                fifo_enq(&p->ports.out_req_data[dir], msg_load_req(p->coords, loc, tk.tk.deallocate, loc.coords));
                 WIRE_SET(p, data_req_in_flight, true);
                 printf(PMU_PREFIX "Updated data_req_in_flight to true at cycle %d\n", PMU_COORDS(p), p->cycle);
                 PMU_SET(p, load_in_progress, true);
@@ -450,6 +470,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                         if (PMU_GET(p, off_chip_load_num_read) == PMU_GET(p, off_chip_load_num_total) - 1) {
                             PMU_SET(p, off_chip_ready, false);
                         }
+                        PMU_BOUNDS_CHECK_I((int)PMU_GET(p, off_chip_load_num_read), NUM_OFF_CHIP_PIPELINED, "offchip_read_result index (token serve)");
                         fifo_enq(&p->ports.data_out, msg_data(p->coords, p->offchip_read_result.out[PMU_GET(p, off_chip_load_num_read)].t, p->offchip_read_result.out[0].st));
                         if (p->offchip_read_result.next_valid[PMU_GET(p, off_chip_load_num_read)]) {
                             printf(PMU_PREFIX "OFF CHIP Initializing next load at cycle %d\n", PMU_COORDS(p), p->cycle);
@@ -464,12 +485,14 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                 }
                 return;
             }
+            pmu_check_onchip_addr(p, loc, "load(self)->mem_read(serve)");
             fifo_enq(&p->ports.out_mem_read, msg_mem_read(p->coords, MR_FromLoadServe, loc, tk.tk.deallocate, tk.tk.st, p->coords));
             printf(PMU_PREFIX "Issued enqueue for self load at cycle %d\n", PMU_COORDS(p), p->cycle);
             if (p->mems.next_valid[loc.set][loc.frame]) {
                 printf(PMU_PREFIX "Initializing next load at cycle %d\n", PMU_COORDS(p), p->cycle);
                 PMU_SET(p, load_in_progress, true);
-                StorageAddr n = loc.frame == FRPS-1 ? p->mems.next_ptr[loc.set] : (StorageAddr){.coords = loc.coords, .set = loc.set, .frame = loc.frame + 1};
+                StorageAddr n = loc.frame == FRPS-1 ? (pmu_check_onchip_addr(p, loc, "load(self):next_ptr(serve)"), p->mems.next_ptr[loc.set])
+                                                    : (StorageAddr){.coords = loc.coords, .set = loc.set, .frame = loc.frame + 1};
                 PMU_SET(p, next_load_addr, ((LoadState) { .addr = n, .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .requestor = p->coords }));
             } else if (tk.tk.deallocate) {
                 printf(PMU_PREFIX "First load complete at cycle %d\n", PMU_COORDS(p), p->cycle);
@@ -492,6 +515,7 @@ static void ph_mem_read_response(PMU* p) {
     if (fifo_take_tag(&p->ports.in_mem_read, MSG_MEM_READ, &m)) {
         switch (m.mem_read.kind) {
             case MR_FromLoadServe: case MR_FromLoadSelf: {
+                pmu_check_onchip_addr(p, m.mem_read.loc, "mem_read_response(load)->mem");
                 TaggedTile tt = p->mems.mem[m.mem_read.loc.set][m.mem_read.loc.frame];
                 // printf(PMU_PREFIX "Mem read response for load serve at cycle %d\n", PMU_COORDS(p), p->cycle);
                 printf(PMU_PREFIX "LOADING from mem[set=%d][frame=%d], st=%d, tile[0:3]=%04x %04x %04x %04x\n", 
@@ -510,13 +534,16 @@ static void ph_mem_read_response(PMU* p) {
                 break;
             }
             case MR_FromReq: {
+                pmu_check_onchip_addr(p, m.mem_read.loc, "mem_read_response(req)->mem");
                 TaggedTile tt = p->mems.mem[m.mem_read.loc.set][m.mem_read.loc.frame];
                 bool has_next = p->mems.next_valid[m.mem_read.loc.set][m.mem_read.loc.frame];
                 printf(PMU_PREFIX "LOADING DATA from mem[set=%d][frame=%d] at cycle %d\n", PMU_COORDS(p), m.mem_read.loc.set, m.mem_read.loc.frame, p->cycle);                
-                StorageAddr next = m.mem_read.loc.frame == FRPS-1 ? p->mems.next_ptr[m.mem_read.loc.set] : (StorageAddr){.coords = m.mem_read.loc.coords, .set = m.mem_read.loc.set, .frame = m.mem_read.loc.frame + 1};
+                StorageAddr next = m.mem_read.loc.frame == FRPS-1 ? p->mems.next_ptr[m.mem_read.loc.set]
+                                                                 : (StorageAddr){.coords = m.mem_read.loc.coords, .set = m.mem_read.loc.set, .frame = m.mem_read.loc.frame + 1};
                 DataWithNext dw = {.data = tt, .loc = m.mem_read.loc, .has_next = has_next, .next = next};
                 printf(PMU_PREFIX "Mem read response for req load at cycle %d, has next=%d. Loc was (%d, %d), %d, %d\n", PMU_COORDS(p), p->cycle, has_next, m.mem_read.loc.coords.x, m.mem_read.loc.coords.y, m.mem_read.loc.set, m.mem_read.loc.frame);
                 int dir = routing_direction(&p->coords, &m.mem_read.requestor);
+                pmu_check_dir(dir, "routing_direction(reqor)");
                 fifo_enq(&p->ports.out_data[dir], msg_load(p->coords, dw, m.mem_read.requestor));
                 if (m.mem_read.deallocate && pmu_is_tail(p, m.mem_read.loc)) {
                     p->space.free_set(p->space.ctx, m.mem_read.loc.set);
@@ -552,6 +579,7 @@ static void ph_recv_data_from_neighbor(PMU* p) {
             if (!m.dw.has_next) { 
                 PMU_SET(p, load_in_progress, false);
                 WIRE_SET(p, data_req_in_flight, false);
+                pmu_check_token_id((TokID)PMU_GET(p, next_load_addr).orig_token, "orig_token(clear first_valid neighbor-load)");
                 p->mems.first_valid[PMU_GET(p, next_load_addr).orig_token] = false; // mark token as complete
                 printf(PMU_PREFIX "Setting data_req_in_flight to false at cycle %d\n", PMU_COORDS(p), p->cycle);
             }
@@ -685,6 +713,7 @@ static inline void pmu_apply_meta(PMU* p){
             offchip_upd_next(p, prev, next);
             printf(PMU_PREFIX "Called offchip_upd_next for staged link at cycle %d: prev=(%d, %d), %d, %d -> next=(%d, %d), %d, %d\n", PMU_COORDS(p), p->cycle, p->upd.buf[i].prev.coords.x, p->upd.buf[i].prev.coords.y, p->upd.buf[i].prev.set, p->upd.buf[i].prev.frame, p->upd.buf[i].next.coords.x, p->upd.buf[i].next.coords.y, p->upd.buf[i].next.set, p->upd.buf[i].next.frame);
         } else {
+            pmu_check_onchip_addr(p, prev, "apply_meta(prev)");
             if (prev.set != next.set) {
                 printf(PMU_PREFIX "Applying staged link at cycle %d: prev=(%d, %d), %d, %d -> next=(%d, %d), %d, %d\n", PMU_COORDS(p), p->cycle, p->upd.buf[i].prev.coords.x, p->upd.buf[i].prev.coords.y, p->upd.buf[i].prev.set, p->upd.buf[i].prev.frame, p->upd.buf[i].next.coords.x, p->upd.buf[i].next.coords.y, p->upd.buf[i].next.set, p->upd.buf[i].next.frame);
                 p->mems.next_ptr[prev.set] = next;

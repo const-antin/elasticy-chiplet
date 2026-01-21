@@ -1,6 +1,7 @@
 // policy_rr_firstfree.c
 #include "policy_rr_firstfree.h"
 #include <stdlib.h>
+#include "bounds.h"
 
 // ---------- RR arbitration ----------
 static int rr_pick(void *ctx, const bool has[DIRS], int rr) {
@@ -33,11 +34,19 @@ static bool ff_alloc(void *vctx, uint16_t *out_set) {
 static void ff_free(void *vctx, uint16_t set) {
   FirstFreeCtx *c = (FirstFreeCtx *)vctx;
   if (!c || !c->free_bits || c->sets <= 0) return;
-  if (set < (uint16_t)c->sets) c->free_bits[set] = true;
+  if (set < (uint16_t)c->sets) {
+    c->free_bits[set] = true;
+  } else {
+    PMU_BOUNDS_FAIL("ff_free: set out of bounds: set=%u sets=%d", (unsigned)set, c->sets);
+  }
 }
 static bool ff_isfree(void *vctx, uint16_t set) {
   FirstFreeCtx *c = (FirstFreeCtx *)vctx;
-  return c && c->free_bits && c->sets > 0 && set < (uint16_t)c->sets && c->free_bits[set];
+  if (!c || !c->free_bits || c->sets <= 0) return false;
+  if (set >= (uint16_t)c->sets) {
+    PMU_BOUNDS_FAIL("ff_isfree: set out of bounds: set=%u sets=%d", (unsigned)set, c->sets);
+  }
+  return c->free_bits[set];
 }
 
 SpacePolicy make_space_first_free(bool *set_free_bitmap, int sets) {
