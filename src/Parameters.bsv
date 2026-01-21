@@ -20,7 +20,7 @@ typedef 1 NUM_IO_Y;
 typedef 1 NUM_MMUS_X; 
 typedef 1 NUM_MMUS_Y; 
 
-typedef 1 NUM_PMUS_X; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
+typedef 4 NUM_PMUS_X; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
 typedef 4 NUM_PMUS_Y;
 
 typedef 1 NUM_META_X;
