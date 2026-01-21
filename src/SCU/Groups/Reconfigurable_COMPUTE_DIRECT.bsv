@@ -30,18 +30,6 @@ import Connectable::*;
 
 typedef 2 NUM_STAGES;
 
-// Avoid `CommitIfc`'s `fire_when_enabled` mkConnection assertions by using an
-// explicit link module (one instance per connection).
-module mkCommitLink#(SendCommit#(t) s, RecvCommit#(t) r)(Empty) provisos (Bits#(t, a__));
-    rule connectData;
-        r.datain(s.dataout());
-    endrule
-
-    rule connectAck (r.accept());
-        s.ack();
-    endrule
-endmodule
-
 interface GetPortResponse;
     method ActionValue#(ResponseChannel) get_port_response();
     method Bool has_port_response();
@@ -96,7 +84,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     /****** Configuration State ******/
     // Configuration State
     Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
-    Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
+    Reg#(Maybe#(GlobalPortID)) id <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);    
     Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
@@ -289,7 +277,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     endrule
 
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-        mkCommitLink(output_units[i].send, output_handshakes[i].rcv);
+        mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
 
     // rule display_can_reconfigure;
@@ -337,5 +325,9 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
 
     method NodeState get_activity() = activity;
 endmodule
+
+module mkEmpty(Empty);
+    let compute_direct <- mkReconfigurableCOMPUTE_DIRECT(Location { x: 0, y: 0 });
+endmodule 
 
 endpackage

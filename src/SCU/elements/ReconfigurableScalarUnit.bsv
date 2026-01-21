@@ -1,25 +1,26 @@
-import Types::*;
 import Vector::*;
-import Parameters::*;
 import GetPut::*;
-import FIFO::*;
 import FIFOF::*;
-import PreemptionTable::*;
+import FIFO::*;
+import Types::*;
+import Parameters::*;
 import StmtFSM::*;
 import ConfigReg::*;
 import Configs::*;
 import SpecialFIFOs::*;
+import CommitIfc::*;
 import ALU::*;
 
+import Accum::*;
+import UnaryMap::*;
+import BinaryMap::*;
 
-typedef 4 ACCUM_NUM_INPUTS;
-typedef 4 ACCUM_NUM_OUTPUTS; 
-typedef 4 UNARYMAP_NUM_INPUTS;
-typedef 4 UNARYMAP_NUM_OUTPUTS;
-typedef 4 BINARYMAP_NUM_INPUTS;
-typedef 4 BINARYMAP_NUM_OUTPUTS;
-typedef 4 ACCUM_BIG_TILE_NUM_INPUTS;
-typedef 4 ACCUM_BIG_TILE_NUM_OUTPUTS;
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RECONFIGURABLESCALARUNIT
+`define DEBUG_RECONFIGURABLESCALARUNIT_DISPLAY(args) $display args
+`else
+`define DEBUG_RECONFIGURABLESCALARUNIT_DISPLAY(args) if (False) $display args
+`endif
 
 typedef enum {
     Accum_Selected,
@@ -29,116 +30,258 @@ typedef enum {
     None_Selected
 } SelectedCU deriving (Bits, Eq, FShow);
 
-// Definition of encompassing unit 
+// Definition of encompassing unit
 interface ReconfigurableComputeUnit_IFC;
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(Maybe#(ReconfigurableComputeUnitState) state);
     method Action set_default_config();
     method Bool active();
-endinterface 
+endinterface
 
 function SelectedCU get_selected_cu(Maybe#(ReconfigurableComputeUnitConfig) new_config);
-    if (new_config matches tagged Valid .v) begin 
+    if (new_config matches tagged Valid .v) begin
         case (v) matches
             tagged Tag_Accum .x: return Accum_Selected;
             tagged Tag_UnaryMap .x: return UnaryMap_Selected;
             tagged Tag_BinaryMap .x: return BinaryMap_Selected;
             tagged Tag_AccumBigTile .x: return AccumBigTile_Selected;
         endcase
-    end else begin 
+    end else begin
         return None_Selected;
     end
-endfunction 
+endfunction
+
+function Tuple2#(
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))),
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))
+) decodeComputeUnitIndices(ReconfigurableComputeUnitConfig cfg);
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_indices = replicate(tagged Invalid);
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_indices = replicate(tagged Invalid);
+
+    case (cfg) matches
+        tagged Tag_Accum .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_UnaryMap .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_BinaryMap .x: begin
+            input_indices[0] = tagged Valid x.input_idx[0];
+            input_indices[1] = tagged Valid x.input_idx[1];
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_AccumBigTile .x: begin
+            // NOTE: AccumBigTile operator is currently not wired in this unit.
+            // We still decode indices so future wiring is drop-in.
+            input_indices[0] = tagged Valid x.input_idx;
+            input_indices[1] = tagged Valid x.partial_input_idx;
+            output_indices[0] = tagged Valid x.partial_output_idx;
+            output_indices[1] = tagged Valid x.output_idx;
+        end
+    endcase
+
+    return tuple2(input_indices, output_indices);
+endfunction
 
 module mkReconfigurableComputeUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs, 
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs,
     Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) id
 ) (ReconfigurableComputeUnit_IFC);
 
-    ALU alu <- mkALU();
+    // NOTE: BSV interface methods are single-ported resources. Since we feed
+    // `compute_binary` into multiple operators, we instantiate separate ALUs
+    // to avoid "needs more than 1 ports" elaboration errors.
+    ALU alu_accum <- mkALU();
+    ALU alu_unary <- mkALU();
+    ALU alu_binary <- mkALU();
     PulseWire reconfiguring <- mkPulseWire;
-    Reg#(SelectedCU) selected_cu <- mkReg(None_Selected);
-    Reg#(SelectedCU) allocated_cu <- mkReg(None_Selected);
 
-    // TODO: Actually insert ALU logic
-    // Note: These modules need to be properly instantiated with correct interfaces
-    // For now, commented out to allow compilation - this module is not used by SimpleMetaSystem
-    // let accum <- mkAccum(alu.compute_binary, id);
-    // let unarymap <- mkUnaryMap(alu.compute_unary, id);
-    // let binarymap <- mkBinaryMap(alu.compute_binary, id);
-    // let accumbigtile <- mkAccumBigTile(alu.compute_binary, inputs, outputs, allocated_cu, my_id, id);
+    // Operators (always instantiated; config selects which one is active)
+    let accum <- mkAccum(alu_accum.compute_binary, id);
+    let unarymap <- mkUnaryMap(alu_unary.compute_unary, id);
+    let binarymap <- mkBinaryMap(alu_binary.compute_binary, id);
 
-    rule pass_none if (selected_cu == None_Selected && !reconfiguring);
+    // Logical -> physical port selectors (MetaUnit-style)
+    Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
+    Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
+    Vector#(NUM_PORTS, Wire#(Bool)) passed_through <- replicateM(mkDWire(False));
+
+    rule attach_inputs if (!reconfiguring);
+        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) demuxed_inputs = replicate(tagged Invalid);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-            if (inputs[i].notEmpty &&& outputs[i].notFull) begin 
-                if (inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
-                    let next_tuple = tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
-                    let outmsg = ChannelMessage {
-                        body: tagged Tag_Inner next_tuple,
-                        id: inputs[i].first.id
-                    };
-                    outputs[i].enq(outmsg);
-                    inputs[i].deq;
-                end else begin 
-                    outputs[i].enq(inputs[i].first);
-                    inputs[i].deq;
+            if (input_selector[i] matches tagged Valid .v) begin
+                if (inputs[v].notEmpty) begin
+                    demuxed_inputs[i] = tagged Valid inputs[v].first;
                 end
-            end 
-        end     
-    endrule 
-    
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
-        reconfiguring.send();  // Prevent pass_none and other rules from firing
-        // TODO: Fix when operators are properly instantiated
-        // Vector#(3, Maybe#(ReconfigurableComputeUnitState)) c_old; // todo: change back to 4
-        // c_old[0] <- accum.set_new_config(new_config);
-        // c_old[1] <- unarymap.set_new_config(new_config);
-        // c_old[2] <- binarymap.set_new_config(new_config);
-        // c_old[3] <- accumbigtile.set_new_config(new_config);
-
-        selected_cu <= get_selected_cu(new_config);
-
-        // Maybe#(ReconfigurableComputeUnitState) c_to_store = tagged Invalid;
-        // for (UInt#(32) i = 0; i < 3; i = i + 1) begin 
-        //     if (c_old[i] matches tagged Valid .c) begin 
-        //         c_to_store = c_old[i];
-        //     end 
-        // end
-
-        allocated_cu <= None_Selected;
-
-        return tagged Invalid; // c_to_store;
-    endmethod 
-    
-    method Action set_state(Maybe#(ReconfigurableComputeUnitState) state);
-        if (state matches tagged Valid .v) begin
-            // TODO: Fix when operators are properly instantiated
-            // accum.set_state(v);
-            // unarymap.set_state(v);
-            // binarymap.set_state(v);
-            // accumbigtile.set_state(v);
-
-            allocated_cu <= selected_cu;
+            end
         end
-    endmethod 
+
+        // Logical input 0: primary stream
+        if (demuxed_inputs[0] matches tagged Valid .m) begin
+            accum.recv.datain(m);
+            unarymap.recv.datain(m);
+            binarymap.recv[0].datain(m);
+        end
+
+        // Logical input 1: secondary stream (BinaryMap second operand)
+        if (demuxed_inputs[1] matches tagged Valid .m) begin
+            binarymap.recv[1].datain(m);
+        end
+    endrule
+
+    function Maybe#(Tuple2#(ChannelMessage, Action)) findOutput(Integer i);
+        Maybe#(Tuple2#(ChannelMessage, Action)) r = tagged Invalid;
+        if (i == 0) begin
+            if (accum.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, accum.send.ack);
+            end else if (unarymap.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, unarymap.send.ack);
+            end else if (binarymap.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, binarymap.send.ack);
+            end
+        end
+        return r;
+    endfunction
+
+    function Bool notForUnit(Integer idx);
+        Bool r = True;
+        for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
+            if (
+                input_selector[logical] matches tagged Valid .phys
+                &&& phys == fromInteger(idx)
+                &&& inputs[idx].notEmpty
+                &&& inputs[idx].first.body matches tagged Tag_Inner .inner_tuple
+                &&& isValid(my_id)
+                &&& inputs[idx].first.id.sid == my_id.Valid.sid
+                &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
+            ) begin
+                r = False;
+            end
+        end
+        return r;
+    endfunction
+
+    rule enqueue_outputs if (!reconfiguring);
+        Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
+
+        // 1) Ack outputs first (commit), only if the selected physical output has space.
+        for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
+            if (output_selector[logical] matches tagged Valid .phys
+                &&& outputs[phys].notFull
+                &&& unit_outputs_standard_order[logical] matches tagged Valid {.out, .ack}) begin
+                ack();
+            end
+        end
+
+        // 2) Build inverse mapping physical -> logical
+        Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) sel_inverse = replicate(tagged Invalid);
+        for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
+            if (output_selector[logical] matches tagged Valid .phys) begin
+                sel_inverse[phys] = tagged Valid fromInteger(logical);
+            end
+        end
+
+        // 3) Enqueue unit outputs to selected physical outputs, otherwise passthrough
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if (sel_inverse[i] matches tagged Valid .logical
+                &&& outputs[i].notFull
+                &&& unit_outputs_standard_order[logical] matches tagged Valid {.out, .ack}) begin
+                outputs[i].enq(out);
+            end else if (inputs[i].notEmpty &&& notForUnit(i) &&& outputs[i].notFull) begin
+                if (inputs[i].first.body matches tagged Tag_Inner .inner_tuple
+                    &&& isValid(my_id)
+                    &&& inputs[i].first.id.sid == my_id.Valid.sid
+                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
+                    outputs[i].enq(ChannelMessage { body: tagged Tag_Inner next_tuple, id: inputs[i].first.id });
+                end else begin
+                    outputs[i].enq(inputs[i].first);
+                end
+                passed_through[i] <= True;
+            end
+        end
+    endrule
+
+    rule dequeue_inputs if (!reconfiguring);
+        Vector#(NUM_PORTS, Bool) deq_from = replicate(False);
+
+        // Logical input 0 can be consumed by Accum/UnaryMap/BinaryMap(op0)
+        deq_from[0] =
+            accum.recv.accept
+            || unarymap.recv.accept
+            || binarymap.recv[0].accept;
+
+        // Logical input 1 is consumed by BinaryMap(op1)
+        deq_from[1] =
+            binarymap.recv[1].accept;
+
+        Vector#(NUM_PORTS, Bool) to_deq = replicate(False);
+        for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
+            if (input_selector[logical] matches tagged Valid .phys &&& deq_from[logical]) begin
+                to_deq[phys] = True;
+            end
+        end
+
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if ((to_deq[i] || passed_through[i]) &&& inputs[i].notEmpty) begin
+                inputs[i].deq;
+            end
+        end
+    endrule
+
+    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+        reconfiguring.send();
+
+        // Decode input/output indices from config
+        if (new_config matches tagged Valid .cfg) begin
+            let {input_indices, output_indices} = decodeComputeUnitIndices(cfg);
+            input_selector <= input_indices;
+            output_selector <= output_indices;
+        end else begin
+            input_selector <= replicate(tagged Invalid);
+            output_selector <= replicate(tagged Invalid);
+        end
+
+        Vector#(3, Maybe#(ReconfigurableComputeUnitState)) c_old = replicate(tagged Invalid);
+        c_old[0] <- accum.set_new_config(new_config);
+        c_old[1] <- unarymap.set_new_config(new_config);
+        c_old[2] <- binarymap.set_new_config(new_config);
+
+        Maybe#(ReconfigurableComputeUnitState) c_to_store = tagged Invalid;
+        for (UInt#(32) i = 0; i < 3; i = i + 1) begin
+            if (c_old[i] matches tagged Valid .c) begin
+                c_to_store = c_old[i];
+            end
+        end
+
+        return c_to_store;
+    endmethod
+
+    method Action set_state(Maybe#(ReconfigurableComputeUnitState) state);
+        reconfiguring.send();
+        if (state matches tagged Valid .v) begin
+            accum.set_state(v);
+            unarymap.set_state(v);
+            binarymap.set_state(v);
+        end
+    endmethod
 
     method Action set_default_config();
-        // TODO: Fix when operators are properly instantiated
-        // accum.set_default_config();
-        // unarymap.set_default_config();
-        // binarymap.set_default_config();
-        // accumbigtile.set_default_config();
+        reconfiguring.send();
+        accum.set_default_config();
+        unarymap.set_default_config();
+        binarymap.set_default_config();
+    endmethod
 
-        allocated_cu <= selected_cu;
-    endmethod
-    
     method Bool active();
-        // TODO: Fix when operators are properly instantiated
-        return False; // accum.active() || unarymap.active() || binarymap.active() ; //|| accumbigtile.active();
+        return accum.active() || unarymap.active() || binarymap.active();
     endmethod
-endmodule 
+endmodule
 // 
 // module mkReconfigurableComputeUnitTest (Empty);
 //     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) interconnect <- replicateM(mkFIFOF());

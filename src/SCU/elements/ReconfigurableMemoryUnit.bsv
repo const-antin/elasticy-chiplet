@@ -39,13 +39,13 @@ module mkMemoryUnit#(
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  output_fifos, 
     Int#(32) x, 
     Int#(32) y,
-    Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) stage_position
 ) (MemoryUnit);
 
     // State
     Reg#(Maybe#(StorageAddr)) stored_loc_paused <- mkReg(tagged Invalid);
     Reg#(Maybe#(StorageAddr)) loaded_loc_paused <- mkReg(tagged Invalid);
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
 
     // avoid shadowing
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_in_idx     <- mkReg(0);
@@ -53,7 +53,6 @@ module mkMemoryUnit#(
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_token_out_idx   <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_out_idx    <- mkReg(1);
     Reg#(Maybe#(StorageAddr)) rg_prev_location  <- mkReg(tagged Invalid);
-    Reg#(Maybe#(ReconfigurableMemoryUnitConfig)) last_cfg <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -240,7 +239,6 @@ module mkMemoryUnit#(
     method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg);
         reconfiguring.send();
         let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("set_new_config called for PMU at (%d, %d)", x, y));
-        last_cfg <= new_cfg;
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
         // If a valid config is provided, configure the PMU
@@ -266,9 +264,15 @@ module mkMemoryUnit#(
                         stored_loc_paused: stored_loc,
                         loaded_loc_paused: loaded_loc
                     });
+                    my_id <= tagged Valid buff.id;
                 end
+                default: begin
+                    my_id <= tagged Invalid;
+                end 
             endcase
-        end
+        end else begin 
+            my_id <= tagged Invalid;
+        end 
 
         return state;
     endmethod
@@ -307,6 +311,11 @@ module mkMemoryUnit#(
     endmethod
 endmodule
 
+module mkEmpty (Empty);
+    let fifo <- replicateM(mkFIFOF());
+    let fifo2 <- replicateM(mkFIFOF());
+    let memory_unit <- mkMemoryUnit(fifo, fifo2, 0, 0, 0);
+endmodule 
 
 endpackage
 

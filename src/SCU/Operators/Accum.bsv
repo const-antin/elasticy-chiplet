@@ -39,7 +39,7 @@ module mkAccum#(
     Wire#(Maybe#(Tile)) next_acc <- mkWire;
 
     Wire#(Bool) activityWire <- mkDWire(False);
-    PulseWire activity <- mkPulseWire;
+    PulseWire activity <- mkPulseWireOR;
 
     PulseWire input_used <- mkPulseWireOR;
 
@@ -85,10 +85,12 @@ module mkAccum#(
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         let prev_configured = configured;
-        configured <= NOT_SELECTED;
+        
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin 
             rank <= x.rank; opc <= x.opc;
             configured <= SELECTED_BUT_NOT_CONFIGURED;
+        end else begin 
+            configured <= NOT_SELECTED;
         end 
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
         if (prev_configured == CONFIGURED) begin 
@@ -98,6 +100,7 @@ module mkAccum#(
     endmethod 
 
     method Action set_state(ReconfigurableComputeUnitState state);
+        reconfiguring.send();
         if (state matches tagged Tag_Accum .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
             acc <= s.acc;
             configured <= CONFIGURED;
@@ -105,6 +108,7 @@ module mkAccum#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             acc <= tagged Invalid;
             configured <= CONFIGURED;

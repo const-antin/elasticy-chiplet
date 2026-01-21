@@ -134,7 +134,9 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
 
     (* no_implicit_conditions *)
     rule set_activity;
-        let loading_configuration = isValid(id) && !configured;
+        // Avoid reading `id` here to prevent scheduling cycles with `reconfigure_me`
+        // (which writes `id`) once internal units have real activity signals.
+        let loading_configuration = !configured;
         let active = mmu1.active() || cu1.active() || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
         `DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(("Setting activity to ", r));

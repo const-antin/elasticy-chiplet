@@ -121,7 +121,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
 
     /****** Internal Units ******/
     // Stages (always instantiated)
-    let pmu1 <- mkMemoryUnit(input_fifos, internal_fifos[0], x, y, id, 0);
+    let pmu1 <- mkMemoryUnit(input_fifos, internal_fifos[0], x, y, 0);
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[0], internal_fifos[1], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 3);
@@ -361,4 +361,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
     method NodeState get_activity() = activity;
 
 endmodule
+
+module mkEmpty (Empty);
+    let x <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 0, y: 0 });
+endmodule 
+
 endpackage

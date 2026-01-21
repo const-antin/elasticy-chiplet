@@ -157,12 +157,12 @@ typedef Tuple2#(Maybe#(ReconfigurableMetaUnitConfig), Maybe#(ReconfigurableMetaU
 
 // Universal decode function that extracts input and output indices from any metaunit config
 // Returns: (input_indices, output_indices) where each is Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))
-function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) 
+function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))))
     decodeMetaUnitIndices(ReconfigurableMetaUnitConfig cfg);
-    
+
     Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_indices = replicate(tagged Invalid);
     Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_indices = replicate(tagged Invalid);
-    
+
     case (cfg) matches
         tagged Tag_AccumRetile .x: begin
             input_indices[0] = tagged Valid x.input_idx;
@@ -187,7 +187,7 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         end
         tagged Tag_Reassemble .x: begin
             // Reassemble has vector of input indices, but only up to REASSEMBLE_MAX_NUM_INPUTS
-            // TODO: Selector input index should be used here. 
+            // Selector input index should be used here.
             input_indices[0] = tagged Valid x.sel_fifo_idx;
             for (Integer i = 1; i < valueOf(REASSEMBLE_MAX_NUM_INPUTS) && i < valueOf(NUM_PORTS); i = i + 1) begin
                 input_indices[i] = x.input_idx[i-1];
@@ -215,7 +215,81 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[0] = tagged Valid x.input_idx;
         end
     endcase
-    
+
+    return tuple2(input_indices, output_indices);
+endfunction
+
+function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))))
+    decodeIOUnitIndices(ReconfigurableIOUnitConfig cfg);
+
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_indices = replicate(tagged Invalid);
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_indices = replicate(tagged Invalid);
+
+    case (cfg) matches
+        tagged Tag_AR_Linear .x: begin
+            // AR_Linear: 1 input, 1 output
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_AR_Dynamic .x: begin
+            // AR_Dynamic: 1 pulse input, 1 output
+            input_indices[0] = tagged Valid x.pulse_in_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_AR_Random .x: begin
+            // AR_Random: 1 input (addr), 1 output (data)
+            input_indices[0] = tagged Valid x.addr_in_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_AW_Linear .x: begin
+            // AW_Linear: 1 input, 1 output
+            input_indices[0] = tagged Valid x.input_idx;
+        end
+        tagged Tag_AW_Random .x: begin
+            // AW_Random: 2 inputs (addr, data); no output
+            input_indices[0] = tagged Valid x.input_addr_idx;
+            input_indices[1] = tagged Valid x.input_data_idx;
+        end
+        tagged Tag_SelectGen .x: begin
+            // SelectGen: 1 input, 1 output
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_MetaDataGen .x: begin
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+    endcase
+
+
+    return tuple2(input_indices, output_indices);
+endfunction
+
+function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))))
+    decodeComputeUnitIndices(ReconfigurableComputeUnitConfig cfg);
+
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_indices = replicate(tagged Invalid);
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_indices = replicate(tagged Invalid);
+
+    case (cfg) matches
+        tagged Tag_UnaryMap .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_BinaryMap .x: begin
+            input_indices[0] = tagged Valid x.input_idx[0];
+            input_indices[1] = tagged Valid x.input_idx[1];
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_AccumBigTile .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            input_indices[1] = tagged Valid x.partial_input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+            output_indices[1] = tagged Valid x.partial_output_idx;
+        end
+        tagged Tag_Accum .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+    endcase
+
     return tuple2(input_indices, output_indices);
 endfunction
 
@@ -321,14 +395,14 @@ typedef Tuple2#(Maybe#(ReconfigurableMemoryUnitConfig), Maybe#(ReconfigurableMem
     ReconfigurableMemoryUnitSnapshot;
 
 // Per-mode cfgs
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_LinearCfg deriving (Bits, FShow, Eq);
-typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_DynCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; GlobalPortID id;} AR_LinearCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; GlobalPortID id;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
-typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; GlobalPortID id; } AR_RandCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID input_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id;} AW_LinearCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID input_data_idx; PortID input_addr_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AW_RandCfg deriving (Bits, FShow, Eq);
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } SelectGenCfg deriving (Bits, FShow, Eq);
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } MetaDataGenCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; GlobalPortID id; } SelectGenCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; GlobalPortID id; } MetaDataGenCfg deriving (Bits, FShow, Eq);
 
 // Per-mode States
 typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_LinearState deriving (Bits, FShow, Eq);
@@ -365,6 +439,7 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS))  token_output_idx;
     UInt#(TLog#(NUM_PORTS))  token_input_idx;
     UInt#(TLog#(NUM_PORTS))  data_output_idx;
+    GlobalPortID id;
     Maybe#(StorageAddr) prevLocation;
 } BufferizeConfig deriving (Bits, FShow, Eq);
 

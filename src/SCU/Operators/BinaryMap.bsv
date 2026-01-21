@@ -88,11 +88,13 @@ module mkBinaryMap#(
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         let prev_configured = configured;
-        configured <= NOT_SELECTED;
+        
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_BinaryMap .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
             configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end
+        end else begin 
+            configured <= NOT_SELECTED;
+        end 
 
         Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
         if (prev_configured == CONFIGURED) begin 
@@ -103,6 +105,7 @@ module mkBinaryMap#(
     
     method Action set_state(ReconfigurableComputeUnitState state);
         // BinaryMap currently has no internal state to restore
+        reconfiguring.send();
         if (state matches tagged Tag_BinaryMap .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
         end
@@ -110,15 +113,18 @@ module mkBinaryMap#(
     
     method ActionValue#(Maybe#(BinaryMapState)) set_new_config_raw(Maybe#(BinaryMapConfig) new_config);
         reconfiguring.send();
-        configured <= NOT_SELECTED;
+        
         if (new_config matches tagged Valid .x) begin 
             opc <= x.opc;
             configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end
+        end else begin 
+            configured <= NOT_SELECTED;
+        end 
         return tagged Invalid;
     endmethod 
     
     method Action set_state_raw(Maybe#(BinaryMapState) state);
+        reconfiguring.send();
         // No state to restore for BinaryMap
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
@@ -126,6 +132,7 @@ module mkBinaryMap#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         // BinaryMap has no internal state to reset
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;

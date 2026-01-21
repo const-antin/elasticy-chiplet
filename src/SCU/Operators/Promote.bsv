@@ -33,13 +33,9 @@ module mkPromote#(
     ) (Promote_IFC);
 
     PulseWire reconfiguring <- mkPulseWireOR;
-    Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkReg(0);
-    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     Reg#(StopToken) rank <- mkReg(0);
         
     Wire#(Bool) activityWire <- mkDWire(False);
-    Wire#(Bool) input_used <- mkDWire(False);
-    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
@@ -85,7 +81,7 @@ module mkPromote#(
         reconfiguring.send();
         let prev_configured = configured;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Promote .x) begin 
-            input_idx <= x.input_idx; output_idx <= x.output_idx; rank <= x.rank;
+            rank <= x.rank;
             configured <= SELECTED_BUT_NOT_CONFIGURED;
         end else begin 
             configured <= NOT_SELECTED;

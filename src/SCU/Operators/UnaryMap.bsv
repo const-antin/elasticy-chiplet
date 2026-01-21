@@ -72,6 +72,7 @@ module mkUnaryMap#(
     endmethod
     
     method Action set_state(ReconfigurableComputeUnitState state);
+        reconfiguring.send();
         // UnaryMap currently has no internal state to restore
         if (state matches tagged Tag_UnaryMap .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
@@ -79,6 +80,7 @@ module mkUnaryMap#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         // UnaryMap has no internal state to reset
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
