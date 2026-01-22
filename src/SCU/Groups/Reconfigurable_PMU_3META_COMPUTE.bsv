@@ -95,7 +95,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
 
     // Data into output: output_fifo -> output_units -> output_handshakes
-    let output_fifo = internal_fifos[4];
+    let output_fifo = internal_fifos[5];
     Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- replicateM(mkOutputUnit);
     Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
 
@@ -121,11 +121,11 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
 
     /****** Internal Units ******/
     // Stages (always instantiated)
-    let pmu1 <- mkMemoryUnit(input_fifos, internal_fifos[0], x, y, 0);
-    let mu1 <- mkReconfigurableMetaUnit(internal_fifos[0], internal_fifos[1], id, 1);
-    let mu2 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 2);
-    let mu3 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 3);
-    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[3], internal_fifos[4], id, 4);
+    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], x, y, 0);
+    let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
+    let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
+    let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[4], internal_fifos[5], id, 4);
     PulseWire dequeueing_any <- mkPulseWireOR;
     
 

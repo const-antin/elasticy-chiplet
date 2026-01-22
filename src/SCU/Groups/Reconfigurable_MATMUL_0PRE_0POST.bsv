@@ -84,7 +84,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
 
     // Data into output: output_fifo -> output_units -> output_handshakes
-    let output_fifo = internal_fifos[1];
+    let output_fifo = internal_fifos[2];
     Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- replicateM(mkOutputUnit);
     Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
 
@@ -106,8 +106,8 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
 
     /****** Internal Units ******/
     // Stages (always instantiated)
-    let mmu1 <- mkReconfigurableMatmulUnit(input_fifos, internal_fifos[0], id, 0);
-    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[0], internal_fifos[1], id, 1);
+    let mmu1 <- mkReconfigurableMatmulUnit(internal_fifos[0], internal_fifos[1], id, 0);
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[1], internal_fifos[2], id, 1);
     PulseWire dequeueing_any <- mkPulseWireOR;
     
 

@@ -74,7 +74,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
 
     // Data into output: output_fifo -> output_units -> output_handshakes
-    let output_fifo = internal_fifos[1];
+    let output_fifo = internal_fifos[2];
     Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- replicateM(mkOutputUnit);
     Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
 
@@ -96,8 +96,8 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
 
     /****** Internal Units ******/
     // Stages (always instantiated)
-    let cu1 <- mkReconfigurableComputeUnit(input_fifos, internal_fifos[0], id, 0);
-    let cu2 <- mkReconfigurableComputeUnit(internal_fifos[0], internal_fifos[1], id, 1);
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[0], internal_fifos[1], id, 0);
+    let cu2 <- mkReconfigurableComputeUnit(internal_fifos[1], internal_fifos[2], id, 1);
 
     function isActive(OutputUnit_IFC c) = c.active();
     PulseWire dequeueing_any <- mkPulseWireOR;
