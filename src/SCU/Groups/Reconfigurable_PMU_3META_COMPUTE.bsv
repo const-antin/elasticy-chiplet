@@ -361,9 +361,4 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
     method NodeState get_activity() = activity;
 
 endmodule
-
-module mkEmpty (Empty);
-    let x <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 0, y: 0 });
-endmodule 
-
 endpackage

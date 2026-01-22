@@ -15,6 +15,7 @@ import Configs::*;
 import Transpose_tile::*;
 import SpecialFIFOs::*;
 import CommitIfc::*;
+import StmtFSM::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEIOUNIT
@@ -102,6 +103,7 @@ interface AR_Linear;
 endinterface
 
 // ================== Reader mode children (stubs) ==================
+(* synthesize *)
 module mkAR_Linear#(
     Bit#(4) stage_position
     ) (AR_Linear);
@@ -1579,6 +1581,10 @@ Bit#(4) id
                     };
                     outputs[i].enq(to_enq);
                 end else begin
+                    // Display the individual conditions and the element that is being passed
+                    $display("enqueue_outputs: inputs[%0d].notEmpty=%0d, notForUnit(%0d)=%0d, outputs[%0d].notFull=%0d", 
+                             i, inputs[i].notEmpty, i, notForUnit(i), i, outputs[i].notFull);
+                    // $display("enqueue_outputs: passing through message: %0d", fshow(inputs[i].first));
                     outputs[i].enq(inputs[i].first);
                 end
                 passed_through[i] <= True;
@@ -1691,4 +1697,20 @@ module mkReconfigurableIOUnitSmokeTest (Empty);
     Bit#(4) id = 0;
 
     let x <- mkReconfigurableIOUnit(inputs, outputs, my_id, id);
+
+    rule display_output;
+        $display("output: %0d", fshow(outputs[0].first));
+        outputs[0].deq;
+    endrule 
+
+    let fsm <- mkAutoFSM(
+        seq
+            action 
+                let _ <- x.set_new_config(tagged Invalid);
+            endaction 
+            my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0};
+            inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}, ctr: 0 });
+            inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}, ctr: 0 });
+        endseq
+    );
 endmodule
