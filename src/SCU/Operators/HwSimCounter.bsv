@@ -80,6 +80,7 @@ module mkCounter#(
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
             output_idx <= x.output_idx; max_idx <= tagged Valid x.max;
             next_configured = SELECTED_BUT_NOT_CONFIGURED;
+            my_id <= tagged Valid x.my_id;
         end else begin 
             max_idx <= tagged Invalid;
         end 

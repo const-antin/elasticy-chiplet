@@ -77,6 +77,7 @@ typedef struct {
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) output_idx;
     UInt#(16) max;
+    GlobalPortID my_id;
 } CounterConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
