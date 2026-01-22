@@ -19,9 +19,10 @@ import Parameters::*;
 
 /* Utility functions */
 function Bool data_is_cancel(ChannelMessage data); 
-    // NOTE: keep this as simple boolean logic; avoid pattern-matching here
-    // to keep compatibility with older BSC parsers in some environments.
     Bool is_cancel = False;
+    if (data.body matches tagged Tag_Cancel .canc) begin
+        is_cancel = True;
+    end
     return is_cancel;
 endfunction
 
