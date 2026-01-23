@@ -51,7 +51,9 @@ module mkPromote#(
             let st_out = (st >= rank) ? st + 1 : st;
             output_message <= tagged Valid ChannelMessage {
                 body: tagged Tag_Inner tuple4(inner_data, st_out, inner_count + 1, end_token),
-                id: inmsg.id
+                id: inmsg.id,
+                // Preserve message counter through this operator so messages compare deterministically.
+                ctr: inmsg.ctr
             };
         end
     endrule
@@ -121,21 +123,8 @@ endmodule
 module mkPromoteTest (Empty); 
     let p <- mkPromote(0);
 
-    let dummy_message = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0),
-        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
-    };
-
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
-
-    Maybe#(ReconfigurableMetaUnitConfig) initial_config = tagged Valid tagged Tag_Promote PromoteConfig {
-        input_idx: 0,
-        output_idx: 0,
-        rank: 1
-    };
-
     Maybe#(ReconfigurableMetaUnitConfig) intermediate_config = tagged Invalid;
-
     Reg#(Maybe#(ChannelMessage)) input_message <- mkReg(tagged Invalid);
 
     rule stage_output;
@@ -150,13 +139,61 @@ module mkPromoteTest (Empty);
         input_message <= tagged Invalid;
     endrule
 
+    Maybe#(ReconfigurableMetaUnitConfig) initial_config = tagged Valid tagged Tag_Promote PromoteConfig {
+        input_idx: 0,
+        output_idx: 0,
+        rank: 1
+    };
+
+    // 0th input:
+    let cmsg_st_0 = ChannelMessage {
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0),
+        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
+        ctr: 0
+    };
+
+    // Expected 0th output:
+    let cmsg_st_0_expected = ChannelMessage {
+        // Stop token should not be incremented, stage counter should be incremented by number of pipeline stages (1)
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 1, 0),
+        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
+        ctr: 0
+    };
+
+    // First input: 
+    let cmsg_st_1 = ChannelMessage {
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 1, 0, 0),
+        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
+        ctr: 0
+    };
+
+    // Expected first output: 
+    let cmsg_st_1_expected = ChannelMessage {
+        // Stop token should be incremented by 1, stage counter should be incremented by number of pipeline stages (1) 
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 2, 1, 0), 
+        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
+        ctr: 0
+    };
+
+    let cmsg_st_2 = ChannelMessage {
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 3, 0, 1),
+        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
+        ctr: 0
+    };
+
+    let cmsg_st_2_expected = ChannelMessage {
+        // Stop token should be incremented by 1, stage counter should be incremented by number of pipeline stages (1), end token should be kept the same
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 4, 1, 1),
+        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
+        ctr: 0
+    };
+
     mkAutoFSM(
         seq 
             action 
-                input_message <= tagged Valid dummy_message;
-            endaction  
-            noAction;
-            noAction;
+                input_message <= tagged Valid cmsg_st_0;
+            endaction 
+            repeat(2) noAction;
             action 
                 if (isValid(output_message)) begin
                     `DEBUG_PROMOTE_DISPLAY(("ERROR: Output message is Valid, even through unit is not configured"));
@@ -168,55 +205,67 @@ module mkPromoteTest (Empty);
                 `DEBUG_PROMOTE_DISPLAY(("Configured Promote"));
             endaction 
             action 
+                p.set_default_config();
+                `DEBUG_PROMOTE_DISPLAY(("Set default config"));
+            endaction 
+
+            await(isValid(p.send.dataout()));
+            action 
                 let x = p.send.dataout();
-                `DEBUG_PROMOTE_DISPLAY(("Output message: ", fshow(x)));
-                let st = tpl_2(x.Valid.body.Tag_Inner);
-                if (st != 0) begin
-                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Stop token is not 0, but it should just pass through"));
+                if (x != tagged Valid cmsg_st_0_expected) begin
+                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Output message is not as expected."));
+                    `DEBUG_PROMOTE_DISPLAY(("Expected: ", fshow(tagged Valid cmsg_st_0_expected)));
+                    `DEBUG_PROMOTE_DISPLAY(("Actual: ", fshow(x)));
                     $fatal(-1);
-                end
+                end else begin 
+                    `DEBUG_PROMOTE_DISPLAY(("First output is as expected"));
+                end 
                 p.send.ack();
             endaction 
-            action 
-                let cmsg_st_1 = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 1, 0, 0),
-                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
-                };
+            
+            action
                 input_message <= tagged Valid cmsg_st_1;
-            endaction 
+            endaction
+
+            await(isValid(p.send.dataout()));
             action 
                 let x = p.send.dataout();
-                `DEBUG_PROMOTE_DISPLAY(("Output message: ", fshow(x)));
-                let st = tpl_2(x.Valid.body.Tag_Inner);
-                if (st != 2) begin
-                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Stop token is not 2, but it should promote to 2"));
+                if (x != tagged Valid cmsg_st_1_expected) begin
+                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Output message is not as expected."));
+                    `DEBUG_PROMOTE_DISPLAY(("Expected: ", fshow(tagged Valid cmsg_st_1_expected)));
+                    `DEBUG_PROMOTE_DISPLAY(("Actual: ", fshow(x)));
                     $fatal(-1);
-                end
+                end else begin 
+                    `DEBUG_PROMOTE_DISPLAY(("Second output is as expected"));
+                end 
                 p.send.ack();
             endaction
+            
             action 
-                let cmsg_st_2 = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 3, 0, 1),
-                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
-                };
                 input_message <= tagged Valid cmsg_st_2;
             endaction 
+
+            await(isValid(p.send.dataout()));
             action 
                 let x = p.send.dataout();
-                `DEBUG_PROMOTE_DISPLAY(("Output message: ", fshow(x)));
-                let st = tpl_2(x.Valid.body.Tag_Inner);
-                if (st != 4) begin
-                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Stop token is not 4, but it should promote to 4"));
+                if (x != tagged Valid cmsg_st_2_expected) begin
+                    `DEBUG_PROMOTE_DISPLAY(("ERROR: Output message is not as expected."));
+                    `DEBUG_PROMOTE_DISPLAY(("Expected: ", fshow(tagged Valid cmsg_st_2_expected)));
+                    `DEBUG_PROMOTE_DISPLAY(("Actual: ", fshow(x)));
                     $fatal(-1);
-                end
+                end else begin 
+                    `DEBUG_PROMOTE_DISPLAY(("Third output is as expected"));
+                end 
                 p.send.ack();
             endaction 
+
             action 
                 if (isValid(input_message)) begin
                     `DEBUG_PROMOTE_DISPLAY(("ERROR: Input message is Valid, but it should be invalidated"));
                     $fatal(-1);
                 end
             endaction 
+
             action 
                 `DEBUG_PROMOTE_DISPLAY(("SUCCESS: Promote unit passed all tests"));
             endaction 
