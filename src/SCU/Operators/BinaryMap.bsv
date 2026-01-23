@@ -57,8 +57,8 @@ module mkBinaryMap#(
                 $fatal(-1);
             end
 
-            if (end_token1 != 0 || end_token2 != 0) begin
-                `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with end tokens"));
+            if (end_token1 != end_token2) begin
+                `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different end tokens"));
                 `DEBUG_BINARYMAP_DISPLAY(("Input 1: ", fshow(input_messages[0])));
                 `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
                 $fatal(-1);
