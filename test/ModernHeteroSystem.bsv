@@ -407,32 +407,35 @@ module mkModernHeteroSystemTest (Empty);
     endrule
 
     // Merge invalidations from all schedulers/ports and broadcast to ALL output handshakes
-    FIFONto1_IFC#(TMul#(5, NUM_PORTS), GlobalPortID) inv_arb <- mkFIFONto1;
+    Vector#(NUM_PORTS, FIFONto1_IFC#(5, GlobalPortID)) inv_arbs <- replicateM(mkFIFONto1);
     for (Int#(8) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        mkConnection(inv_io[p],  inv_arb.inputs[p*5 + 0]);
-        mkConnection(inv_cu[p],  inv_arb.inputs[p*5 + 1]);
-        mkConnection(inv_mu[p],  inv_arb.inputs[p*5 + 2]);
-        mkConnection(inv_mmu[p], inv_arb.inputs[p*5 + 3]);
-        mkConnection(inv_pmu[p], inv_arb.inputs[p*5 + 4]);
+        mkConnection(inv_io[p],  inv_arbs[p].inputs[0]);
+        mkConnection(inv_cu[p],  inv_arbs[p].inputs[1]);
+        mkConnection(inv_mu[p],  inv_arbs[p].inputs[2]);
+        mkConnection(inv_mmu[p], inv_arbs[p].inputs[3]);
+        mkConnection(inv_pmu[p], inv_arbs[p].inputs[4]);
     end
 
-    rule broadcast_invalidate if (inv_arb.out.notEmpty);
-        let id = inv_arb.out.first;
-        inv_arb.out.deq;
-        ResponseChannel resp = tagged Tag_Invalidate id;
+    (* descending_urgency = "broadcast_invalidate, broadcast_one_port_response" *)
+    rule broadcast_invalidate;
+        let id = inv_arbs[0].out.first;
+        $display("Broadcasting invalidate for address ", fshow(id));
         // Broadcast to ALL output handshakes (they will drop if not relevant)
         for (Int#(4) i = 0; i < 3; i = i + 1) begin
             for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-                io_units[i].public_output_handshakes[p].put_response(resp);
+                io_units[i].public_output_handshakes[p].put_response(tagged Tag_Invalidate inv_arbs[p].out.first);
             end
         end
         for (Int#(4) i = 0; i < 4; i = i + 1) begin
             for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-                compute_units[i].public_output_handshakes[p].put_response(resp);
-                meta_units[i].public_output_handshakes[p].put_response(resp);
-                matmul_units[i].public_output_handshakes[p].put_response(resp);
-                pmu_units[i].public_output_handshakes[p].put_response(resp);
+                compute_units[i].public_output_handshakes[p].put_response(tagged Tag_Invalidate inv_arbs[p].out.first);
+                meta_units[i].public_output_handshakes[p].put_response(tagged Tag_Invalidate inv_arbs[p].out.first);
+                matmul_units[i].public_output_handshakes[p].put_response(tagged Tag_Invalidate inv_arbs[p].out.first);
+                pmu_units[i].public_output_handshakes[p].put_response(tagged Tag_Invalidate inv_arbs[p].out.first);
             end
+        end
+        for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+            inv_arbs[p].out.deq;
         end
     endrule
 
@@ -547,4 +550,11 @@ module mkModernHeteroSystemTest (Empty);
             activity_pmu[i] <= pmu_units[i].get_activity();
         end
     endrule
+
+    rule fin;
+        if (scheduler_io.is_finished() &&& scheduler_compute.is_finished() &&& scheduler_meta.is_finished() &&& scheduler_matmul.is_finished() &&& scheduler_pmu.is_finished()) begin
+            $display("All schedulers and PMUs are finished");
+            $finish;
+        end
+    endrule 
 endmodule

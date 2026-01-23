@@ -122,7 +122,7 @@ endmodule
 
 (* synthesize *)
 module mkInterconnect_ModernHeteroSystem#(Bit#(4) port_id) (InterconnectIfc#(5, 4));
-    let i <- mkInterconnect(1, port_id);
+    let i <- mkInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS), port_id);
     return i;
 endmodule
 
