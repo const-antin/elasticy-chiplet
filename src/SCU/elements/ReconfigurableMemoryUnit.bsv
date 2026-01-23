@@ -37,15 +37,17 @@ endinterface
 module mkMemoryUnit#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) input_fifos,
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  output_fifos, 
+    Reg#(Maybe#(GlobalPortID)) my_id,
     Int#(32) x, 
     Int#(32) y,
     Bit#(4) stage_position
 ) (MemoryUnit);
 
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+
     // State
     Reg#(Maybe#(StorageAddr)) stored_loc_paused <- mkReg(tagged Invalid);
     Reg#(Maybe#(StorageAddr)) loaded_loc_paused <- mkReg(tagged Invalid);
-    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
 
     // avoid shadowing
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_in_idx     <- mkReg(0);
@@ -70,7 +72,7 @@ module mkMemoryUnit#(
     // actually use the FIFOs, select via case/mux on the indices.
 
     // ================== PMU HANDLING (wires only) ==================
-    rule pmu_handle if (!reconfiguring);
+    rule pmu_handle if (!reconfiguring &&& configured == CONFIGURED);
         Bool any_pmu_activity = False;
         
         // Handle DATA input -> C grid
@@ -184,9 +186,9 @@ module mkMemoryUnit#(
             Bool cond4_val = False;
             
             // Check if this port should output PMU token
-            if (truncate(i) == rg_token_out_idx &&& isValid(token_out_msg)) cond1_val = True;
+            if (truncate(i) == rg_token_out_idx &&& isValid(token_out_msg) &&& configured == CONFIGURED) cond1_val = True;
             // Check if this port should output PMU data
-            if (truncate(i) == rg_data_out_idx &&& isValid(data_out_msg)) cond2_val = True;
+            if (truncate(i) == rg_data_out_idx &&& isValid(data_out_msg) &&& configured == CONFIGURED) cond2_val = True;
             // Check if this port should dequeue data input
             if (truncate(i) == rg_data_in_idx &&& data_in_used) cond3_val = True;
             // Check if this port should dequeue token input
@@ -210,7 +212,7 @@ module mkMemoryUnit#(
                 let inmsg = input_fifos[i].first;
                     // Handle Tag_Inner messages: increment inner_count if they match our stream ID
                 if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    if (truncate(i) != rg_token_out_idx &&& truncate(i) != rg_data_out_idx &&& truncate(i) != rg_data_in_idx &&& truncate(i) != rg_token_in_idx) begin
+                    if (configured == NOT_SELECTED || (truncate(i) != rg_token_out_idx &&& truncate(i) != rg_data_out_idx &&& truncate(i) != rg_data_in_idx &&& truncate(i) != rg_token_in_idx)) begin
                         let next_tuple = tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
                         let outmsg = ChannelMessage {
                             body: tagged Tag_Inner next_tuple,
@@ -242,6 +244,7 @@ module mkMemoryUnit#(
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
         // If a valid config is provided, configure the PMU
+        let next_configured = NOT_SELECTED;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
@@ -264,23 +267,21 @@ module mkMemoryUnit#(
                         stored_loc_paused: stored_loc,
                         loaded_loc_paused: loaded_loc
                     });
-                    my_id <= tagged Valid buff.id;
+                    next_configured = SELECTED_BUT_NOT_CONFIGURED;
                 end
-                default: begin
-                    my_id <= tagged Invalid;
-                end 
             endcase
-        end else begin 
-            my_id <= tagged Invalid;
         end 
 
+        configured <= next_configured;
         return state;
     endmethod
 
     method Action set_state(Maybe#(ReconfigurableMemoryUnitState) st);
-        if (st matches tagged Valid .state) begin
+        reconfiguring.send();
+        if (st matches tagged Valid .state &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             case (state) matches
                 tagged Tag_Bufferize .buff_state: begin
+                    configured <= CONFIGURED;
                     // Resume with the provided state
                     Bit#(64) stored_bits = packStorageAddrMaybe(buff_state.stored_loc_paused);
                     Bit#(64) loaded_bits = packStorageAddrMaybe(buff_state.loaded_loc_paused);
@@ -301,9 +302,13 @@ module mkMemoryUnit#(
     endmethod
 
     method Action set_default_config();
-        stored_loc_paused <= tagged Invalid;
-        loaded_loc_paused <= tagged Invalid;
-        // Memory unit has no default config to set; state is managed by C grid
+        reconfiguring.send();
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            stored_loc_paused <= tagged Invalid;
+            loaded_loc_paused <= tagged Invalid;
+            // Memory unit has no default config to set; state is managed by C grid
+            configured <= CONFIGURED;
+        end
     endmethod
 
     method Bool active();
@@ -314,7 +319,8 @@ endmodule
 module mkEmpty (Empty);
     let fifo <- replicateM(mkFIFOF());
     let fifo2 <- replicateM(mkFIFOF());
-    let memory_unit <- mkMemoryUnit(fifo, fifo2, 0, 0, 0);
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
+    let memory_unit <- mkMemoryUnit(fifo, fifo2, my_id, 0, 0, 0);
 endmodule 
 
 endpackage
