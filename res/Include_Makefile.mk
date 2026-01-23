@@ -222,7 +222,7 @@ v_link:
 .PHONY: v_sim
 v_sim:
 	@echo Verilog simulation...
-	$(V_SIM_EXE)
+	./$(V_SIM_EXE)
 	@echo Verilog simulation finished
 
 .PHONY: v_sim_vcd
