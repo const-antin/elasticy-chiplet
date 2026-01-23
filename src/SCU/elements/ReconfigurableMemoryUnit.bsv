@@ -48,6 +48,7 @@ module mkMemoryUnit#(
     // State
     Reg#(Maybe#(StorageAddr)) stored_loc_paused <- mkReg(tagged Invalid);
     Reg#(Maybe#(StorageAddr)) loaded_loc_paused <- mkReg(tagged Invalid);
+    Reg#(UInt#(32)) token_counter_paused <- mkReg(0);
 
     // avoid shadowing
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_in_idx     <- mkReg(0);
@@ -216,7 +217,8 @@ module mkMemoryUnit#(
                         let next_tuple = tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
                         let outmsg = ChannelMessage {
                             body: tagged Tag_Inner next_tuple,
-                            id: inmsg.id
+                            id: inmsg.id,
+                            ctr: inmsg.ctr
                         };
                         output_fifos[i].enq(outmsg);
                         input_fifos[i].deq;
@@ -256,17 +258,11 @@ module mkMemoryUnit#(
                     rg_prev_location  <= buff.prevLocation;
                     
                     // Capture current state after config
-                    let paused_bits <- c_grid_pause_bits(y, x);
-                    Bit#(64) stored_bits = truncate(paused_bits);
-                    Bit#(64) loaded_bits = truncateLSB(paused_bits);
-                    let stored_loc = unpackStorageAddrMaybe(stored_bits);
-                    let loaded_loc = unpackStorageAddrMaybe(loaded_bits);
-                    stored_loc_paused <= stored_loc;
-                    loaded_loc_paused <= loaded_loc;
-                    state = tagged Valid (tagged Tag_Bufferize BufferizeState {
-                        stored_loc_paused: stored_loc,
-                        loaded_loc_paused: loaded_loc
-                    });
+                    BufferizeState paused_st <- c_grid_pause(y, x);
+                    stored_loc_paused <= paused_st.stored_loc_paused;
+                    loaded_loc_paused <= paused_st.loaded_loc_paused;
+                    token_counter_paused <= paused_st.token_counter_paused;
+                    state = tagged Valid (tagged Tag_Bufferize paused_st);
                     next_configured = SELECTED_BUT_NOT_CONFIGURED;
                 end
             endcase
@@ -291,6 +287,7 @@ module mkMemoryUnit#(
                                      pack(buff_state.token_counter_paused));
                     stored_loc_paused <= buff_state.stored_loc_paused;
                     loaded_loc_paused <= buff_state.loaded_loc_paused;
+                    token_counter_paused <= buff_state.token_counter_paused;
                     let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY((
                         "PMU[%0d,%0d] Restored state via set_state: stored=", x, y,
                         fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
@@ -304,9 +301,9 @@ module mkMemoryUnit#(
     method Action set_default_config();
         reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            stored_loc_paused <= tagged Invalid;
-            loaded_loc_paused <= tagged Invalid;
-            // Memory unit has no default config to set; state is managed by C grid
+            // Resume PMU using the paused snapshot captured in set_new_config.
+            // (Leaving the C PMU "paused" can block internal progress and corrupt subsequent behavior.)
+            c_grid_resume(y, x, stored_loc_paused, loaded_loc_paused, token_counter_paused);
             configured <= CONFIGURED;
         end
     endmethod

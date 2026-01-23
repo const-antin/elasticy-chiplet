@@ -160,14 +160,21 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
                 p->mems.mem[loc.set][loc.frame] = (TaggedTile) { .t=m.data.t, .st=m.data.st };
             }
         }
-        pmu_check_token_id((TokID)PMU_GET(p, token_counter), "token_counter(first_valid)");
-        if (!p->mems.first_valid[PMU_GET(p, token_counter)]) {
-            pmu_check_token_id((TokID)PMU_GET(p, next_free_token), "next_free_token(assign)");
-            PMU_SET(p, token_counter, PMU_GET(p, next_free_token));
-            PMU_SET(p, next_free_token, PMU_GET(p, next_free_token) + 1);
-            pmu_check_token_id((TokID)PMU_GET(p, token_counter), "token_counter(write first_*)");
-            p->mems.first_valid[PMU_GET(p, token_counter)] = true;
-            p->mems.first_entry[PMU_GET(p, token_counter)] = loc;
+        // NOTE: Avoid double-writing token_counter in one tick.
+        // The "first_valid" assignment and the "emit token => increment" both
+        // want to update token_counter, so we compute the effective token once
+        // and do at most one PMU_SET(token_counter, ...).
+        TokID tok = (TokID)PMU_GET(p, token_counter);
+        pmu_check_token_id(tok, "token_counter(first_valid)");
+        bool assigned_new_tok = false;
+        if (!p->mems.first_valid[tok]) {
+            TokID nf = (TokID)PMU_GET(p, next_free_token);
+            pmu_check_token_id(nf, "next_free_token(assign)");
+            tok = nf;
+            assigned_new_tok = true;
+            PMU_SET(p, next_free_token, (uint32_t)(nf + 1));
+            p->mems.first_valid[tok] = true;
+            p->mems.first_entry[tok] = loc;
         } else {
             if (coords_eq(&PMU_GET(p, prev).coords, &p->coords) && !storage_addr_eq(&loc, &PMU_GET(p, prev))) {
                 printf(PMU_PREFIX "Staging link local between (%d, %d), %d, %d -> (%d, %d), %d, %d at cycle %d\n", PMU_COORDS(p), PMU_GET(p, prev).coords.x, PMU_GET(p, prev).coords.y, PMU_GET(p, prev).set, PMU_GET(p, prev).frame, loc.coords.x, loc.coords.y, loc.set, loc.frame, p->cycle);
@@ -181,10 +188,13 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
         }
         PMU_SET(p, prev, loc);
         if (se.emit) {
-            printf(PMU_PREFIX "Emitting token %d at cycle %d\n", PMU_COORDS(p), PMU_GET(p, token_counter), p->cycle);
+            printf(PMU_PREFIX "Emitting token %d at cycle %d\n", PMU_COORDS(p), tok, p->cycle);
             fflush(stdout);
-            fifo_enq(&p->ports.token_out, msg_token(p->coords, PMU_GET(p, token_counter), true, se.new_st));
-            PMU_SET(p, token_counter, PMU_GET(p, token_counter)+1);
+            fifo_enq(&p->ports.token_out, msg_token(p->coords, tok, true, se.new_st));
+            PMU_SET(p, token_counter, (uint32_t)(tok + 1));
+        } else if (assigned_new_tok) {
+            // Commit the newly assigned token counter even if we didn't emit yet.
+            PMU_SET(p, token_counter, (uint32_t)tok);
         }
         // advance frame or release set
         bool full = ((loc.frame+1)>=FRPS || se.emit);
