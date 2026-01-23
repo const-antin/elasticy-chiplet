@@ -33,6 +33,7 @@ interface Scheduler#(numeric type num_resources, numeric type num_slots, type co
     method Action write_config(config_type cfg, Bool ready);
     method Action start();
     method Bool is_allocated(StreamID sid); 
+    method Bool is_finished;
 endinterface
 
 module mkScheduler#(
@@ -252,11 +253,6 @@ module mkScheduler#(
         `DEBUG_SCHEDULER_DISPLAY( ("There is a pending request for this scheduler: ", fshow(request_from_ic.first)) );
     endrule 
 
-    rule finish if (started &&& pack(activity) == 0 &&& !ready.notEmpty);
-        `DEBUG_SCHEDULER_DISPLAY(("All nodes are inactive and there are no ready nodes, program execution is complete"));
-        $finish;
-    endrule 
-
     function Bool is_for_me(RequestChannel rq);
         Bool p = ?;
         case (rq) matches 
@@ -383,6 +379,10 @@ module mkScheduler#(
         endfunction 
 
         return pack(map(eq(sid), presently_mapped)) > 0;
+    endmethod 
+
+    method Bool is_finished();
+        return started &&& pack(activity) == 0 &&& !ready.notEmpty;
     endmethod 
 
 endmodule
