@@ -57,7 +57,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
 
     /****** Internal Pipeline ******/
     // Data in internal pipeline
-    Vector#(NUM_STAGES, Vector#(NUM_PORTS, FIFOF#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
+    Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
 
 
     /****** IO Interfaces ******/
