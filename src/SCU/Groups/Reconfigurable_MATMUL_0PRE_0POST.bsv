@@ -94,7 +94,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     /****** Configuration State ******/
     // Configuration State
     Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
-    Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
+    Reg#(Maybe#(GlobalPortID)) id <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);    
     Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
@@ -134,9 +134,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
 
     (* no_implicit_conditions *)
     rule set_activity;
-        // Avoid reading `id` here to prevent scheduling cycles with `reconfigure_me`
-        // (which writes `id`) once internal units have real activity signals.
-        let loading_configuration = !configured;
+        let loading_configuration = !configured &&& isValid(id);
         let active = mmu1.active() || cu1.active() || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
         `DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(("Setting activity to ", r));
