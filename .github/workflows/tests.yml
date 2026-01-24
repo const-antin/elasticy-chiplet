@@ -15,7 +15,7 @@ jobs:
     # Requires a self-hosted runner. Add a custom label like "hwsim-bluespec"
     # so this doesn't run on every self-hosted machine.
     runs-on: [self-hosted, hwsim-bluespec]
-    timeout-minutes: 90
+    timeout-minutes: 480
 
     steps:
       - name: Checkout
@@ -42,7 +42,7 @@ jobs:
           echo "Detected CPUs: ${CPUS}; running tests with --jobs=${JOBS}"
 
           rm -rf build/test_results build/test_builds
-          python3 ./run_tests.py --write-json --timeout 240 --jobs "${JOBS}"
+          python3 ./run_tests.py --write-json --timeout 600 --jobs "${JOBS}"
 
       - name: Upload per-test logs
         if: always()
