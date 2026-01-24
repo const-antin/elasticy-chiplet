@@ -30,7 +30,7 @@ jobs:
           uname -a
           python3 --version
           make --version || true
-          bsc -version
+          bsc -show-version
 
       - name: Run Bluespec tests
         shell: bash
