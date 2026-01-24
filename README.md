@@ -1,7 +1,7 @@
 # HWSIM Bluespec
 
 ## Test Status
-[![bluespec-tests](https://github.com/const-antin/hwsim-bluespec/actions/workflows/tests.yml/badge.svg?branch=<branch>)](https://github.com/const-antin/hwsim-bluespec/actions/workflows/tests.yml)
+[![bluespec-tests](https://github.com/const-antin/hwsim-bluespec/actions/workflows/tests.yml/badge.svg?branch=feature/preempt-with-handshake-system-test)](https://github.com/const-antin/hwsim-bluespec/actions/workflows/tests.yml)
 
 ## Prerequisites
 
