@@ -1,5 +1,8 @@
 # HWSIM Bluespec
 
+## Test Status
+[![bluespec-tests](https://github.com/const-antin/hwsim-bluespec/actions/workflows/tests.yml/badge.svg?branch=<branch>)](https://github.com/const-antin/hwsim-bluespec/actions/workflows/tests.yml)
+
 ## Prerequisites
 
 - Bluespec SystemVerilog (BSV) compiler
