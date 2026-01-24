@@ -5,17 +5,7 @@ This is a classic Bluespec SystemVerilog (BSV) project that demonstrates:
 - Testbench creation
 - Verilog generation
 - Simulation and testing
-
-## Project Structure
-
-```
-hwsim-bluespec/
-├── Makefile          # Build configuration
-├── README.md         # This file
-└── src/
-    └── Top.bsv       # Main program with counter and test
-```
-
+  
 ## Prerequisites
 
 You need to have Bluespec SystemVerilog (BSV) compiler installed. You can download it from:
