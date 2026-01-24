@@ -133,7 +133,8 @@ module mkPreemptionTable#(
                 tagged Tag_Divider: begin 
                     if (states[loc] == Storing) begin 
                         states[loc] <= Draining;
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got divider, going to draining state", cc, loc));
+                        let t <- get_time();
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got divider, going to draining state", t, loc));
                         storage.enq(loc, tagged Tag_ChannelMessage in);
                         into_preempt_recv.fifof.deq();
                     end else begin 
@@ -141,21 +142,24 @@ module mkPreemptionTable#(
                         // before
                         states[loc] <= Storing;
                         storage.enq(loc, tagged Tag_StopRead);
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got divider, enqueued Stop_Read, going to storing state", cc, loc));
+                        let t <- get_time();
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got divider, enqueued Stop_Read, going to storing state", t, loc));
                     end 
                 end 
                 tagged Tag_Request .rq: begin 
                     `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL: Preemption Table got Tag_Request on its main bus. This should not happen."));
                     if (states[loc] == Draining) begin 
                         storage.enq(loc, tagged Tag_ChannelMessage in);
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got request, enqueued to storage", cc, loc));
+                        let t <- get_time();
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got request, enqueued to storage", t, loc));
                         // BUGFIX: we're consuming `in` from `into_preempt_recv`, so dequeue it.
                         // Dequeuing `preempt_request_recv` leaves the Tag_Request stuck at the
                         // head of `into_preempt_recv`, causing repeated enqueues until `storage`
                         // becomes full.
                         into_preempt_recv.fifof.deq();
                     end else begin 
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got request but not in draining state: %s", cc, loc, fshow(in)));
+                        let t <- get_time();
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got request but not in draining state: %s", t, loc, fshow(in)));
                         $fatal(-1);
                     end 
                 end
@@ -163,17 +167,20 @@ module mkPreemptionTable#(
                     `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL: Preemption Table got Tag_Cancel on its main bus. This should not happen."));
                     if (states[loc] == Draining) begin 
                         storage.enq(loc, tagged Tag_ChannelMessage in);
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got cancel, enqueued to storage", cc, loc));
+                        let t <- get_time();
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got cancel, enqueued to storage", t, loc));
                         into_preempt_recv.fifof.deq();
                     end else begin 
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got cancel but not in draining state: %s", cc, loc, fshow(in)));
+                        let t <- get_time();
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got cancel but not in draining state: %s", t, loc, fshow(in)));
                         $fatal(-1);
                     end 
                 end
 
                 tagged Tag_Unblock .unb: begin // KH: My unverified hypothesis: Unblock tokens MAY pass right through, but they also may be stored when in storing state.
                     storage.enq(loc, tagged Tag_ChannelMessage in);
-                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got unblock token, enqueued to storage", cc, loc));
+                    let t <- get_time();
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got unblock token, enqueued to storage", t, loc));
                     // BUGFIX: we're consuming `in` from `into_preempt_recv`, so dequeue it.
                     // Dequeuing `preempt_request_recv` leaves the Tag_Request stuck at the
                     // head of `into_preempt_recv`, causing repeated enqueues until `storage`
@@ -185,16 +192,19 @@ module mkPreemptionTable#(
                     if (states[loc] == Draining) begin 
                         states[loc] <= Storing;
                         storage.enq(loc, tagged Tag_StopRead);
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got data, enqueued Stop_Read, going to storing state", cc, loc));
+                        let t <- get_time();
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Got data, enqueued Stop_Read, going to storing state", t, loc));
                     end else begin 
                         storage.enq(loc, tagged Tag_ChannelMessage in);
                         into_preempt_recv.fifof.deq();
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Stored message to FIFO %0d, msg: %s", cc, loc, fshow(in)));
+                        let t <- get_time();
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Stored message to FIFO %0d, msg: %s", t, loc, fshow(in)));
                     end
                 end 
             endcase
         end else begin 
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Storage full, cannot enqueue: %s", cc, loc, fshow(in)));
+            let t <- get_time();
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Storage full, cannot enqueue: %s", t, loc, fshow(in)));
         end 
     endrule
 
@@ -206,9 +216,10 @@ module mkPreemptionTable#(
         let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
 
         if (req matches tagged Tag_StartReading .sr &&& states[storage_loc] == Draining &&& active_read[1][active_read_loc] matches tagged Invalid) begin
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Handling request from port %d for %s", cc, active_read_loc, fshow(req)));        
+            let t <- get_time();
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Handling request from port %d for %s", t, active_read_loc, fshow(req)));        
 
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Request received while in draining state. It is now active", cc, active_read_loc));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Request received while in draining state. It is now active", t, active_read_loc));
             preempt_request_recv.fifof.deq();
             let new_active_read = active_read[1];
             new_active_read[active_read_loc] = tagged Valid tuple3(sr.x, sr.y, sr.request_id);
@@ -228,8 +239,9 @@ module mkPreemptionTable#(
                 ctr: 0
             });
         end else begin 
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Request received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", cc, active_read_loc, fshow(active_read[1][active_read_loc])));
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] Request is: ", cc, fshow(req)));
+            let t <- get_time();
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Request received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", t, active_read_loc, fshow(active_read[1][active_read_loc])));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] Request is: ", t, fshow(req)));
         end 
 
         // TODO: 1. The divider should not come from here anymore. It should come from the NewHandshake module.
@@ -260,10 +272,11 @@ module mkPreemptionTable#(
 
     (* preempts = "handle_output, handle_request" *)
     rule handle_output if (initialized &&& cc % 3 == 2 &&& findIndex(find_output_candidate, active_read[0]) matches tagged Valid .i);
-        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sending output", cc, i));
+        let t <- get_time();
+        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sending output", t, i));
         let dbg_loc = idToStorageLocation(tpl_3(active_read[0][i].Valid));
-        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: The location is %0d", cc, dbg_loc));
-        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: The state is %s", cc, fshow(states[dbg_loc])));
+        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: The location is %0d", t, dbg_loc));
+        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: The state is %s", t, fshow(states[dbg_loc])));
 
         let {x, y, id} = active_read[0][i].Valid;
         let loc = idToStorageLocation(id);
@@ -273,9 +286,9 @@ module mkPreemptionTable#(
 
         if (next matches tagged Tag_ChannelMessage .msg) begin
             from_preempt_send.fifof.enq(DataWithTarget {data: msg, x: x, y: y});
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", cc, i, loc, fshow(next)));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", t, i, loc, fshow(next)));
         end else begin 
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Next would be %s, so we invalidate the active read", cc, i, fshow(next)));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Next would be %s, so we invalidate the active read", t, i, fshow(next)));
             let new_active_read = active_read[0];
             new_active_read[i] = tagged Invalid;
             active_read[0] <= new_active_read;

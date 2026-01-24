@@ -34,20 +34,16 @@ module mkPrinter#(
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
     
     Wire#(Bool) activityWire <- mkDWire(False);
-    Reg#(UInt#(64)) cc <- mkReg(0);
 
     Wire#(ChannelMessage) input_message <- mkWire;
     PulseWire dequeued <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    rule ccplus; 
-        cc <= cc + 1;
-    endrule
-
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         let inmsg = input_message;
         if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
-            $display("[CC: %d] Printer received message: ", cc, fshow(inmsg));
+            let t <- get_time();
+            $display("[CC: %d] Printer received message: ", t, fshow(inmsg));
             activityWire <= True;
             dequeued.send();
         end

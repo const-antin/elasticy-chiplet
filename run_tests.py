@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import re
@@ -116,6 +117,7 @@ def run_one_test(
     t: DiscoveredTest,
     out_dir: Path,
     timeout_s: float | None,
+    make_vars: dict[str, str] | None = None,
 ) -> tuple[bool, int]:
     stdout_path = out_dir / f"{t.stable_id}.out"
     stderr_path = out_dir / f"{t.stable_id}.err"
@@ -126,6 +128,9 @@ def run_one_test(
         f"TOPFILE={t.rel_file}",
         f"TOPMODULE={t.module}",
     ]
+    if make_vars:
+        for k, v in make_vars.items():
+            cmd.append(f"{k}={v}")
 
     env = os.environ.copy()
     env["LC_ALL"] = "C"
@@ -215,6 +220,12 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="Write a machine-readable results.json into --out-dir.",
     )
+    ap.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="Number of tests to run in parallel (default: 1).",
+    )
     args = ap.parse_args(argv)
 
     root = Path(__file__).resolve().parent
@@ -247,18 +258,28 @@ def main(argv: list[str]) -> int:
     results: list[dict[str, object]] = []
     failed: list[dict[str, object]] = []
 
-    for t in tests:
+    if args.jobs < 1:
+        print("--jobs must be >= 1", file=sys.stderr)
+        return 2
+
+    def _timeout_desc(t: DiscoveredTest) -> str:
         effective_timeout_s = t.timeout_s if t.timeout_s is not None else timeout_s
         if effective_timeout_s is None:
-            timeout_desc = "timeout=disabled"
-        else:
-            timeout_desc = f"timeout={effective_timeout_s:.0f}s"
-        print(f"==== Running {t.module} from {t.rel_file} ({timeout_desc}) ====")
-        passed, rc = run_one_test(root, t, out_dir, timeout_s)
+            return "timeout=disabled"
+        return f"timeout={effective_timeout_s:.0f}s"
 
+    def _make_vars_for(t: DiscoveredTest) -> dict[str, str] | None:
+        # In parallel mode, isolate per-test build outputs to avoid any collisions
+        # (e.g. same TOPMODULE name in multiple files).
+        if args.jobs <= 1:
+            return None
+        build_root = f"build/test_builds/{t.stable_id}"
+        return {"BUILD_ROOT": build_root}
+
+    def _record_result(t: DiscoveredTest, passed: bool, rc: int) -> dict[str, object]:
         out_p = out_dir / f"{t.stable_id}.out"
         err_p = out_dir / f"{t.stable_id}.err"
-        rec: dict[str, object] = {
+        return {
             "file": t.rel_file,
             "line": t.line,
             "module": t.module,
@@ -269,25 +290,65 @@ def main(argv: list[str]) -> int:
             "stdout": str(out_p),
             "stderr": str(err_p),
         }
-        results.append(rec)
 
-        if passed:
-            if t.expect_failure:
-                print(f"✅ PASS (expected failure): {t.module} (exit={rc})")
+    if args.jobs == 1:
+        for t in tests:
+            print(f"==== Running {t.module} from {t.rel_file} ({_timeout_desc(t)}) ====")
+            passed, rc = run_one_test(root, t, out_dir, timeout_s, _make_vars_for(t))
+            rec = _record_result(t, passed, rc)
+            results.append(rec)
+
+            if passed:
+                if t.expect_failure:
+                    print(f"✅ PASS (expected failure): {t.module} (exit={rc})")
+                else:
+                    print(f"✅ PASS: {t.module}")
             else:
-                print(f"✅ PASS: {t.module}")
-        else:
-            fail_count += 1
-            failed.append(rec)
-            if t.expect_failure:
-                print(
-                    f"❌ FAIL (expected non-zero exit): {t.module} (exit={rc}). Logs: {out_p} {err_p}"
-                )
-            else:
-                print(
-                    f"❌ FAIL: {t.module} (exit={rc}). Logs: {out_p} {err_p}"
-                )
-        print("")
+                fail_count += 1
+                failed.append(rec)
+                out_p = out_dir / f"{t.stable_id}.out"
+                err_p = out_dir / f"{t.stable_id}.err"
+                if t.expect_failure:
+                    print(
+                        f"❌ FAIL (expected non-zero exit): {t.module} (exit={rc}). Logs: {out_p} {err_p}"
+                    )
+                else:
+                    print(f"❌ FAIL: {t.module} (exit={rc}). Logs: {out_p} {err_p}")
+            print("")
+    else:
+        print(f"Running {len(tests)} tests with --jobs={args.jobs} ...\n")
+
+        def _worker(t: DiscoveredTest) -> tuple[DiscoveredTest, bool, int]:
+            passed, rc = run_one_test(root, t, out_dir, timeout_s, _make_vars_for(t))
+            return (t, passed, rc)
+
+        # `run_one_test` is subprocess-heavy; threads are sufficient and avoid pickling.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+            futs = [ex.submit(_worker, t) for t in tests]
+            for fut in concurrent.futures.as_completed(futs):
+                t, passed, rc = fut.result()
+                rec = _record_result(t, passed, rc)
+                results.append(rec)
+
+                if passed:
+                    if t.expect_failure:
+                        print(f"✅ PASS (expected failure): {t.module} (exit={rc})")
+                    else:
+                        print(f"✅ PASS: {t.module}")
+                else:
+                    fail_count += 1
+                    failed.append(rec)
+                    out_p = out_dir / f"{t.stable_id}.out"
+                    err_p = out_dir / f"{t.stable_id}.err"
+                    if t.expect_failure:
+                        print(
+                            f"❌ FAIL (expected non-zero exit): {t.module} (exit={rc}). Logs: {out_p} {err_p}"
+                        )
+                    else:
+                        print(f"❌ FAIL: {t.module} (exit={rc}). Logs: {out_p} {err_p}")
+
+        # Keep JSON output stable and human-friendly.
+        results.sort(key=lambda r: (str(r["file"]), int(r["line"]), str(r["module"])))
 
     if args.write_json:
         (out_dir / "results.json").write_text(
@@ -310,6 +371,7 @@ def main(argv: list[str]) -> int:
         lines: list[str] = []
         lines.append("## Bluespec tests\n")
         lines.append(f"- Total: **{len(results)}**\n")
+        lines.append(f"- Jobs: **{args.jobs}**\n")
         lines.append(
             f"- Default timeout: **{('disabled' if timeout_s is None else str(timeout_s)+'s')}**\n"
         )

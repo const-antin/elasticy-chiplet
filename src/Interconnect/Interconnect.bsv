@@ -184,7 +184,8 @@ module mkInputUnit#(
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
 
     rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || (data_attached.x == 0 && data_attached.y == 0) || data_is_cancel(data_attached.data));
-        `DEBUG_INTERCONNECT_DISPLAY(("CU -> Interconnect [Port %d]: Flit: ", port_id, fshow(data_attached)));
+        let t <- get_time();
+        `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] CU -> Interconnect [Port %d]: Flit: ", t, port_id, fshow(data_attached)));
         `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1] - 1));
 
         if ((x != 0 || y != 0) &&& (data_attached.x != 0 || data_attached.y != 0) &&& !data_is_cancel(data_attached.data)) begin // Only consume credit if we're not (0,0) and if it's not to (0,0)
@@ -265,7 +266,8 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
     interface Get get; 
         method ActionValue#(ChannelMessage) get() if (data_out.notEmpty);
             let data <- toGet(data_out).get;
-            `DEBUG_INTERCONNECT_DISPLAY(("Interconnect -> CU [Port %d]: Flit: ", port_id, fshow(data)));
+            let t <- get_time();
+            `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> CU [Port %d]: Flit: ", t, port_id, fshow(data)));
             if (!data_is_cancel(data.data)) begin
                 credit_fifo.enq(CreditFlit {
                     src_x: fromInteger(x),
@@ -354,22 +356,5 @@ module mkInterconnect#(
 
     interface recv = map(map(do_recv), input_units);
     interface get = map(map(do_get), output_units);
-
-endmodule
-
-module mkTestbench(Empty);
-    InterconnectIfc#(3, 3) interconnect <- mkInterconnect(2, 0);
-
-    let fsm <- mkAutoFSM(seq
-        interconnect.recv[0][0].datain(DataWithTarget { data: unpack(0), x: 1, y: 1 });
-        interconnect.recv[0][0].datain(DataWithTarget { data: unpack(0), x: 1, y: 1 });    
-        interconnect.recv[0][0].datain(DataWithTarget { data: unpack(0), x: 1, y: 1 });    
-        interconnect.recv[0][0].datain(DataWithTarget { data: unpack(0), x: 1, y: 1 });    
-        action 
-            let x <- interconnect.get[1][1].get();
-        endaction 
-        $finish();
-    endseq);
-    
 
 endmodule

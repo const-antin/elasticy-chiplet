@@ -35,8 +35,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf build/test_results
-          python3 ./run_tests.py --write-json --timeout 240
+          CPUS="$( (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2) | tr -d '\n' )"
+          JOBS="$(( CPUS / 2 ))"
+          if [ "$JOBS" -lt 1 ]; then JOBS=1; fi
+
+          echo "Detected CPUs: ${CPUS}; running tests with --jobs=${JOBS}"
+
+          rm -rf build/test_results build/test_builds
+          python3 ./run_tests.py --write-json --timeout 240 --jobs "${JOBS}"
 
       - name: Upload per-test logs
         if: always()

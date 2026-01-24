@@ -4,6 +4,13 @@
 // Centralized debug-enable flags.
 // Toggle prints by commenting/uncommenting the corresponding `define below.
 
+function ActionValue#(UInt#(64)) get_time();
+    return actionvalue
+        let x <- $time;
+        return unpack(pack(x) / 10);
+    endactionvalue;
+endfunction
+
 `define DEBUG_PREEMPTIONTABLE 1
 `define DEBUG_TILEDRETILESTREAMIFY 1
 `define DEBUG_ACCUMRETILE 1
@@ -34,8 +41,6 @@
 `define DEBUG_FIFONTO1 1
 `define DEBUG_RAMULATORINTERFACE 1
 `define DEBUG_FILEREADER 1
-`define DEBUG_RANDOMLOAD 1
-`define DEBUG_RANDOMREADERS 1
 `define DEBUG_OPERATION 1
 `define DEBUG_COMMITTOFIFO 1
 `define DEBUG_ROUTING 1

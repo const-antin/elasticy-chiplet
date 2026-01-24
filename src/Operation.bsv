@@ -54,39 +54,4 @@ module mkTileReader#(UInt#(32) id, Integer num_entries, String filename, Bit#(8)
     FileReader_IFC#(TaggedTile) reader <- mkFileReader(num_entries, filename, port_id, arbiter);
 endmodule
 
-module mkPrinter#(UInt#(32) id, parameter String name, Vector#(1, GetS#(ChannelMessage)) input_fifo, Vector#(0, Put#(ChannelMessage)) output_fifo) (Empty);
-    Reg#(Bool) allocated <- mkReg(False);
-    Reg#(Int#(32)) input_idx <- mkReg(0);
-    Reg#(Int#(32)) output_idx <- mkReg(0);
-
-    Reg#(UInt#(64)) cc <- mkReg(0);
-
-    rule print if (allocated);
-        print_debug(cc, "mkPrinter", id);
-
-        let cur = input_fifo[0].first;
-        input_fifo[0].deq;
-        
-        `DEBUG_OPERATION_DISPLAY(("[cycle %d] %s (ID %d): ", cc, name, id, fshow(cur)));
-
-        if (tpl_2(cur.body.Tag_Data) == 5) begin // Hardcoded for Ginas application.
-            `DEBUG_OPERATION_DISPLAY(("Finished at cycle %d", cc));
-            $finish;
-        end
-    endrule
-
-    rule cc_rule;
-        cc <= cc + 1;
-    endrule
-
-endmodule
-
-module mkSelectGen#(UInt#(32) id, parameter String name, Vector#(1, GetS#(ChannelMessage)) input_fifo, Vector#(1, Put#(ChannelMessage)) output_fifo) (Empty);
-
-endmodule 
-
-module mkDynOffChipLoad#(UInt#(32) id, parameter String addr, Bool pred, Vector#(1, GetS#(ChannelMessage)) input_fifo, Vector#(1, Put#(ChannelMessage)) output_fifo) (Empty);
-
-endmodule
-
 endpackage
