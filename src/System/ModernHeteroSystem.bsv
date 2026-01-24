@@ -32,6 +32,7 @@ import CPMUGrid::*;
 import PMU::*;
 import TestBase::*;
 
+// [timeout_minutes=0.00001]
 module mkModernHeteroSystemTest (Test);
 
     // Layout: 5 columns x 4 rows
