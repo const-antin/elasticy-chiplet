@@ -5,6 +5,13 @@ import Types::*; import Parameters::*; import Configs::*; import Operation::*;
 import Vector::*; import List::*; import StmtFSM::*;
 import TestBase::*;
 
+// Program: 
+// [IO UNIT: Counter], [IO UNIT: Counter]
+//      |               |
+// [ MATMUL UNIT: MATMUL & Accumulate ]
+//      |
+// [ IO UNIT: Printer ]
+
 function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
   provisos (Bits#(t, _));
 
