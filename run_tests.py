@@ -40,9 +40,13 @@ def iter_bsv_files(root: Path) -> Iterable[Path]:
     # "all files ending in .bsv", but avoid scanning generated/build outputs.
     skip_dir_prefixes = (
         ".git",
+        # New unified build output directory (preferred).
+        "build",
+        # Legacy build outputs (kept for backwards compatibility / old checkouts).
         "build_b_sim",
         "build_v",
         "verilog_RTL",
+        # Test output directories.
         "test_results",
         "bin",
     )
@@ -191,8 +195,10 @@ def main(argv: list[str]) -> int:
     )
     ap.add_argument(
         "--out-dir",
-        default="test_results",
-        help="Directory to write per-test .out/.err logs (default: test_results).",
+        default="build/test_results",
+        help=(
+            "Directory to write per-test .out/.err logs (default: build/test_results)."
+        ),
     )
     ap.add_argument(
         "--timeout",

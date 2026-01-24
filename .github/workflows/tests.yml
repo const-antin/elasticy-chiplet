@@ -35,7 +35,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf test_results
+          rm -rf build/test_results
           python3 ./run_tests.py --write-json --timeout 240
 
       - name: Upload per-test logs
@@ -44,8 +44,8 @@ jobs:
         with:
           name: test_results-${{ github.run_id }}
           path: |
-            test_results/**/*.out
-            test_results/**/*.err
-            test_results/results.json
+            build/test_results/**/*.out
+            build/test_results/**/*.err
+            build/test_results/results.json
           if-no-files-found: warn
 

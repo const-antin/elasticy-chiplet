@@ -33,7 +33,7 @@ This will:
 - Automatically discover all test modules in the codebase (`module mk*(Test);`)
 - Run each test via `LC_ALL=C LANG=C make lightning TOPFILE=... TOPMODULE=...`
 - Apply a per-test timeout (default 4 minutes; can be overridden in BSV)
-- Generate per-test output files in `test_results/`
+- Generate per-test output files in `build/test_results/`
 - Report pass/fail status for each test
 
 ### Run Specific Tests
@@ -70,7 +70,7 @@ endmodule
 
 ### Test Output / Logs
 
-Test results are stored in the `test_results/` directory:
+Test results are stored in the `build/test_results/` directory:
 - `{ModuleName}__{file}.out`: Standard output from the test
 - `{ModuleName}__{file}.err`: Standard error from the test
 - `results.json` (when run with `--write-json`)
@@ -79,7 +79,7 @@ Test results are stored in the `test_results/` directory:
 
 The workflow in `.github/workflows/tests.yml` runs the full test suite on a self-hosted runner
 with the label `hwsim-bluespec`. When tests fail, the job summary lists the failing tests and
-`test_results/` is uploaded as an artifact for inspection.
+`build/test_results/` is uploaded as an artifact for inspection.
 
 ## Configuration
 
