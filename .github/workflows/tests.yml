@@ -1,0 +1,52 @@
+name: bluespec-tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "**"
+
+concurrency:
+  group: bluespec-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Requires a self-hosted runner. Add a custom label like "hwsim-bluespec"
+    # so this doesn't run on every self-hosted machine.
+    runs-on: [self-hosted, hwsim-bluespec]
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Environment info
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          python3 --version
+          make --version || true
+          bsc -version
+
+      - name: Run Bluespec tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf test_results
+          python3 ./run_tests.py --write-json --timeout 240
+
+      - name: Upload per-test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test_results-${{ github.run_id }}
+          path: |
+            test_results/**/*.out
+            test_results/**/*.err
+            test_results/results.json
+          if-no-files-found: warn
+

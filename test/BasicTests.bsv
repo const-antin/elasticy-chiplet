@@ -3,6 +3,7 @@ import TestBase::*;
 
 // Pattern for creating basic tests in bluespec.
 // If the test is expected to fail, add [expect_failure] to the module declaration.
+// It is possible to change the default timeout of the test by adding [timeout_minutes=10] to the module declaration.
 // Every test has to inherit from the Test interface to be run by the test runner.
 
 // [expect_failure]
@@ -15,6 +16,7 @@ module mkTestFailure(Test);
     );
 endmodule
 
+// [timeout_minutes=1]
 module mkTestSuccess(Test);
     mkAutoFSM(
         seq 

@@ -203,6 +203,22 @@ time-build:
 V_DIRS = -vdir verilog_RTL_$(TOPFILE_BASE)_$(TOPMODULE) -bdir $(V_BUILD_DIR) -info-dir $(V_BUILD_DIR)
 V_SIM_EXE = $(TOPMODULE)_v_sim
 
+# Verilog sim also needs the BDPI/DPI C objects linked (e.g. for `import "BDPI" ...`),
+# otherwise the external simulator link step fails with undefined symbols.
+V_DPI_OBJS := $(patsubst %.c,$(V_BUILD_DIR)/%.o,$(BDPI_SRCS))
+V_DPI_CFLAGS ?= -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Idpi
+
+ifeq ($(BDPI),1)
+$(V_BUILD_DIR)/%.o : %.c
+	@mkdir -p $(dir $@)
+	$(CC) -c $(V_DPI_CFLAGS) $< -o $@
+endif
+
+# When using Verilator as the Verilog simulator, `bsc -verilog -e` drives Verilator,
+# and the right way to inject extra objects is via Verilator's `-LDFLAGS` option.
+# (`-Xl` is for the C/C++ linker used by Bluesim/SystemC flows and is not forwarded.)
+V_VERILATOR_LDFLAGS := -Xv -LDFLAGS -Xv "$(abspath $(V_DPI_OBJS))"
+
 .PHONY: v_all
 v_all: v_compile v_link v_sim
 
@@ -214,9 +230,9 @@ v_compile:
 	@echo Compiling for Verilog finished
 
 .PHONY: v_link
-v_link:
+v_link: $(V_DPI_OBJS)
 	@echo Linking for Verilog sim ...
-	bsc -e $(TOPMODULE) -verilog -use-dpi -o $(V_SIM_EXE) $(V_DIRS) -vsim $(V_SIM) $(V_BUILD_DIR)/rtl/$(TOPMODULE).v
+	bsc -e $(TOPMODULE) -verilog -use-dpi -o $(V_SIM_EXE) $(V_DIRS) -vsim $(V_SIM) $(V_VERILATOR_LDFLAGS) $(V_BUILD_DIR)/rtl/$(TOPMODULE).v
 	@echo Linking for Verilog sim finished
 
 .PHONY: v_sim

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -18,6 +19,7 @@ class DiscoveredTest:
     module: str
     line: int
     expect_failure: bool
+    timeout_s: float | None
 
     @property
     def stable_id(self) -> str:
@@ -28,6 +30,10 @@ class DiscoveredTest:
 
 MODULE_RE = re.compile(r"\bmodule\s+(mk[^\s(]+)\s*\(\s*Test\s*\)\s*;", re.MULTILINE)
 EXPECT_FAILURE_RE = re.compile(r"\[\s*expect_failure\s*\]", re.IGNORECASE)
+TIMEOUT_MINUTES_RE = re.compile(
+    r"\[\s*timeout(?:_minutes)?\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*\]",
+    re.IGNORECASE,
+)
 
 
 def iter_bsv_files(root: Path) -> Iterable[Path]:
@@ -80,6 +86,10 @@ def discover_tests(root: Path) -> list[DiscoveredTest]:
             end_line_idx = min(len(lines), decl_line - 1 + 1)
             neighborhood = "\n".join(lines[start_line_idx:end_line_idx])
             expect_failure = EXPECT_FAILURE_RE.search(neighborhood) is not None
+            timeout_s: float | None = None
+            tm = TIMEOUT_MINUTES_RE.search(neighborhood)
+            if tm:
+                timeout_s = float(tm.group(1)) * 60.0
 
             rel = os.path.relpath(path, root)
             tests.append(
@@ -88,6 +98,7 @@ def discover_tests(root: Path) -> list[DiscoveredTest]:
                     module=module,
                     line=decl_line,
                     expect_failure=expect_failure,
+                    timeout_s=timeout_s,
                 )
             )
 
@@ -120,6 +131,8 @@ def run_one_test(
     rc: int
     timed_out = False
 
+    effective_timeout_s = t.timeout_s if t.timeout_s is not None else timeout_s
+
     with stdout_path.open("wb") as out_f, stderr_path.open("wb") as err_f:
         try:
             p = subprocess.run(
@@ -128,14 +141,16 @@ def run_one_test(
                 env=env,
                 stdout=out_f,
                 stderr=err_f,
-                timeout=timeout_s,
+                timeout=effective_timeout_s,
             )
             rc = int(p.returncode)
         except subprocess.TimeoutExpired:
             timed_out = True
             rc = 124
             err_f.write(
-                f"TIMEOUT after {timeout_s}s running: {' '.join(cmd)}\n".encode("utf-8")
+                f"TIMEOUT after {effective_timeout_s}s running: {' '.join(cmd)}\n".encode(
+                    "utf-8"
+                )
             )
 
         duration_s = time.time() - start
@@ -183,7 +198,16 @@ def main(argv: list[str]) -> int:
         "--timeout",
         type=float,
         default=240.0,
-        help="Per-test timeout seconds (default: 240). Use 0 to disable.",
+        help=(
+            "Default per-test timeout seconds (default: 240). "
+            "Can be overridden per-test in BSV via e.g. `// [timeout_minutes=6]`. "
+            "Use 0 to disable timeouts."
+        ),
+    )
+    ap.add_argument(
+        "--write-json",
+        action="store_true",
+        help="Write a machine-readable results.json into --out-dir.",
     )
     args = ap.parse_args(argv)
 
@@ -200,7 +224,12 @@ def main(argv: list[str]) -> int:
     if args.list:
         for t in tests:
             ef = " [expect_failure]" if t.expect_failure else ""
-            print(f"{t.rel_file}:{t.line} {t.module}{ef}")
+            to = (
+                f" [timeout_minutes={t.timeout_s/60.0:g}]"
+                if t.timeout_s is not None
+                else ""
+            )
+            print(f"{t.rel_file}:{t.line} {t.module}{ef}{to}")
         return 0
 
     if not tests:
@@ -209,10 +238,32 @@ def main(argv: list[str]) -> int:
 
     timeout_s = None if args.timeout == 0 else float(args.timeout)
     fail_count = 0
+    results: list[dict[str, object]] = []
+    failed: list[dict[str, object]] = []
 
     for t in tests:
-        print(f"==== Running {t.module} from {t.rel_file} ====")
+        effective_timeout_s = t.timeout_s if t.timeout_s is not None else timeout_s
+        if effective_timeout_s is None:
+            timeout_desc = "timeout=disabled"
+        else:
+            timeout_desc = f"timeout={effective_timeout_s:.0f}s"
+        print(f"==== Running {t.module} from {t.rel_file} ({timeout_desc}) ====")
         passed, rc = run_one_test(root, t, out_dir, timeout_s)
+
+        out_p = out_dir / f"{t.stable_id}.out"
+        err_p = out_dir / f"{t.stable_id}.err"
+        rec: dict[str, object] = {
+            "file": t.rel_file,
+            "line": t.line,
+            "module": t.module,
+            "expect_failure": t.expect_failure,
+            "timeout_s": t.timeout_s,
+            "passed": passed,
+            "exit_code": rc,
+            "stdout": str(out_p),
+            "stderr": str(err_p),
+        }
+        results.append(rec)
 
         if passed:
             if t.expect_failure:
@@ -221,8 +272,7 @@ def main(argv: list[str]) -> int:
                 print(f"✅ PASS: {t.module}")
         else:
             fail_count += 1
-            out_p = out_dir / f"{t.stable_id}.out"
-            err_p = out_dir / f"{t.stable_id}.err"
+            failed.append(rec)
             if t.expect_failure:
                 print(
                     f"❌ FAIL (expected non-zero exit): {t.module} (exit={rc}). Logs: {out_p} {err_p}"
@@ -233,8 +283,63 @@ def main(argv: list[str]) -> int:
                 )
         print("")
 
+    if args.write_json:
+        (out_dir / "results.json").write_text(
+            json.dumps(
+                {
+                    "total": len(results),
+                    "failed": fail_count,
+                    "results": results,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    # If running in GitHub Actions, write a nice summary panel.
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        lines: list[str] = []
+        lines.append("## Bluespec tests\n")
+        lines.append(f"- Total: **{len(results)}**\n")
+        lines.append(
+            f"- Default timeout: **{('disabled' if timeout_s is None else str(timeout_s)+'s')}**\n"
+        )
+        if fail_count:
+            lines.append(f"- Failed: **{fail_count}**\n\n")
+            lines.append("### Failed tests\n")
+            for r in failed:
+                tmo = (
+                    f", timeout={int(r['timeout_s'])}s"
+                    if r.get("timeout_s") is not None
+                    else ""
+                )
+                lines.append(
+                    f"- `{r['module']}` from `{r['file']}` (exit={r['exit_code']}{tmo})  \n"
+                    f"  logs: `{r['stdout']}`, `{r['stderr']}`\n"
+                )
+        else:
+            lines.append("- Failed: **0**\n")
+        Path(summary_path).write_text("".join(lines), encoding="utf-8")
+
     if fail_count:
-        print(f"{fail_count} test(s) failed.")
+        print("Failed tests:")
+        for r in failed:
+            tmo = (
+                f" timeout={int(r['timeout_s'])}s"
+                if r.get("timeout_s") is not None
+                else (
+                    f" timeout={int(timeout_s)}s"
+                    if timeout_s is not None
+                    else " timeout=disabled"
+                )
+            )
+            print(
+                f"- {r['module']} ({r['file']}:{r['line']}) exit={r['exit_code']}{tmo}"
+            )
+        print(f"\n{fail_count} test(s) failed.")
         return 1
     print("All tests passed.")
     return 0
