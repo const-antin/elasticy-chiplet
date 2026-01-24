@@ -14,8 +14,9 @@ import IOHelper::*;
 import SelectGenHelper::*;
 import MetaDataGenHelper::*;
 import Transpose_tile::*;
+import TestBase::*;
 
-module mkARLinearTest(Empty);
+module mkARLinearTest(Test);
 
     // --- Wiring ---
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
@@ -117,32 +118,51 @@ module mkARLinearTest(Empty);
 
         StopToken st = 0;
         if (m.body matches tagged Tag_Inner .d) st = tpl_2(d);
-        else $fatal(1, "Unexpected message kind");
+        else begin
+            $display("ERROR: Unexpected message kind");
+            test_failure();
+        end
 
         // Count one
         seen <= seen + 1;
 
         $display("Stop token=%0d at seen=%0d", st, seen);
 
+        let seen_next = seen + 1;
         // On final tile, stop token must indicate ALL dimensions complete
-        // if (seen + 1 == expect_count) begin
-        // if (st != unpack(zeroExtend(pack(expect_last)))) $fatal(1, "Bad final StopToken: got %0d want %0d", st, expect_last);
-        // $display("PASS: emitted %0d tiles with final ST=%0d by cc=%0d", expect_count, st, cc);
-        // $finish(0);
-        // end
-        // else begin
-        // // Before final, stop token should be less than the final marker (not all dims complete yet)
-        // if (st == unpack(zeroExtend(pack(expect_last)))) $fatal(1, "Early final StopToken at seen=%0d", seen);
-        // end
+        if (seen_next == expect_count) begin
+            if (st != unpack(zeroExtend(pack(expect_last)))) begin
+                $display(
+                    "ERROR: Bad final StopToken: got %0d want %0d",
+                    st,
+                    expect_last
+                );
+                test_failure_with_code(1);
+            end
+            $display(
+                "PASS: emitted %0d tiles with final ST=%0d by cc=%0d",
+                expect_count,
+                st,
+                cc
+            );
+            test_success();
+        end else begin
+            // Before final, stop token should be less than the final marker (not all dims complete yet)
+            if (st == unpack(zeroExtend(pack(expect_last)))) begin
+                $display("ERROR: Early final StopToken at seen=%0d", seen_next);
+                test_failure_with_code(1);
+            end
+        end
     endrule
 
     // --- Timeout guard ---
     rule timeout (cc > 20000);
-        $fatal(1, "Timeout: seen=%0d expected=%0d", seen, expect_count);
+        $display("ERROR: Timeout: seen=%0d expected=%0d", seen, expect_count);
+        test_failure_with_code(1);
     endrule
 endmodule
 
-module mkARDynamicTest(Empty);
+module mkARDynamicTest(Test);
 
     // --- Wiring ---
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
@@ -243,7 +263,8 @@ module mkARDynamicTest(Empty);
             st = tpl_2(inner_tuple);
         end
         else begin
-            $fatal(1, "Unexpected message kind");
+            $display("ERROR: Unexpected message kind");
+            test_failure_with_code(1);
         end
 
         seen <= seen + 1;
@@ -252,35 +273,54 @@ module mkARDynamicTest(Empty);
         // Before final tile, must not see "all-dims" token
         if (seen < expect_count &&
             st == unpack(zeroExtend(pack(expect_last)))) begin
-            $fatal(1, "Early final StopToken at seen=%0d", seen);
+            $display("ERROR: Early final StopToken at seen=%0d", seen);
+            test_failure_with_code(1);
         end
 
         // Final tile: check ST and pulse/output matching
         if (seen == expect_count) begin
             if (st != unpack(zeroExtend(pack(expect_last))))
-                $fatal(1, "Bad final StopToken: got %0d want %0d", st, expect_last);
+                begin
+                    $display(
+                        "ERROR: Bad final StopToken: got %0d want %0d",
+                        st,
+                        expect_last
+                    );
+                    test_failure_with_code(1);
+                end
 
             if (pulses_sent != expect_count)
-                $fatal(1, "Pulse/output mismatch: pulses=%0d expected=%0d",
-                       pulses_sent, expect_count);
+                begin
+                    $display(
+                        "ERROR: Pulse/output mismatch: pulses=%0d expected=%0d",
+                        pulses_sent,
+                        expect_count
+                    );
+                    test_failure_with_code(1);
+                end
 
             $display("PASS: emitted %0d tiles (pulses=%0d) with final ST=%0d by cc=%0d",
                      expect_count, pulses_sent, st, cc);
-            $finish(0);
+            test_success();
         end
     endrule
 
     // --- Timeout guard ---
     rule timeout (cc > 20000);
-        $fatal(1, "Timeout: seen=%0d pulses=%0d expected=%0d",
-               seen, pulses_sent, expect_count);
+        $display(
+            "ERROR: Timeout: seen=%0d pulses=%0d expected=%0d",
+            seen,
+            pulses_sent,
+            expect_count
+        );
+        test_failure_with_code(1);
     endrule
 endmodule
 
 
 
 // ================== Random Reader Test (address-driven expansion) ==================
-module mkARRandomTest(Empty);
+module mkARRandomTest(Test);
 
     // --- Wiring ---
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
@@ -367,13 +407,25 @@ module mkARRandomTest(Empty);
 
         StopToken st_recv = 0;
         if (m.body matches tagged Tag_Data .d) st_recv = tpl_2(d);
-        else $fatal(1, "Unexpected message kind");
+        else begin
+            $display("ERROR: Unexpected message kind");
+            test_failure_with_code(1);
+        end
 
         // Compare stop token to expectation
         let st_exp = expectST(row, col);
         if (st_recv != st_exp)
-            $fatal(1, "Bad ST at seen=%0d (r=%0d,c=%0d): got %0d want %0d",
-                   seen, row, col, st_recv, st_exp);
+            begin
+                $display(
+                    "ERROR: Bad ST at seen=%0d (r=%0d,c=%0d): got %0d want %0d",
+                    seen,
+                    row,
+                    col,
+                    st_recv,
+                    st_exp
+                );
+                test_failure_with_code(1);
+            end
 
         seen <= seen + 1;
 
@@ -382,7 +434,16 @@ module mkARRandomTest(Empty);
         if (st_recv == 2) begin
             // End of block: we must be at (sr-1, sc-1), next starts at (0,0)
             if (!(row + 1 == sr && col + 1 == sc))
-                $fatal(1, "ST=2 not at block end (r=%0d,c=%0d sr=%0d sc=%0d)", row, col, sr, sc);
+                begin
+                    $display(
+                        "ERROR: ST=2 not at block end (r=%0d,c=%0d sr=%0d sc=%0d)",
+                        row,
+                        col,
+                        sr,
+                        sc
+                    );
+                    test_failure_with_code(1);
+                end
             inBlk <= 0; row <= 0; col <= 0;
         end else begin
             inBlk <= (inBlk + 1) % perBlk;
@@ -391,10 +452,13 @@ module mkARRandomTest(Empty);
 
         if (seen + 1 == expects) begin
             // Final emission must be ST=2
-            if (st_recv != 2) $fatal(1, "Final ST not 2: got %0d", st_recv);
+            if (st_recv != 2) begin
+                $display("ERROR: Final ST not 2: got %0d", st_recv);
+                test_failure_with_code(1);
+            end
             $display("PASS: %0d logical addrs x %0d tiles/block = %0d tiles. Stop tokens OK.",
                      l, perBlk, expects);
-            $finish(0);
+            test_success();
         end
     endrule
 
@@ -406,11 +470,17 @@ module mkARRandomTest(Empty);
     Reg#(UInt#(32)) cc <- mkReg(0);
     rule tick; cc <= cc + 1; endrule
     rule timeout (cc > 20000);
-        $fatal(1, "Timeout: seen=%0d expected=%0d addr_sent=%0d", seen, expects, addr_sent);
+        $display(
+            "ERROR: Timeout: seen=%0d expected=%0d addr_sent=%0d",
+            seen,
+            expects,
+            addr_sent
+        );
+        test_failure_with_code(1);
     endrule
 endmodule
 
-module mkLinearWriterTest(Empty);
+module mkLinearWriterTest(Test);
 
     // Fabric
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage))  ins  <- replicateM(mkFIFOF);
@@ -466,17 +536,18 @@ module mkLinearWriterTest(Empty);
         // allow a few cycles to flush and close
         if (cc > 100) begin
         $display("PASS: AW_Linear consumed %0d tiles; wrote to %0s", expects, pathForId(7));
-        $finish(0);
+        test_success();
         end
     endrule
 
     rule timeout (cc > 20000);
-        $fatal(1, "Timeout: sent=%0d expected=%0d", sent, expects);
+        $display("ERROR: Timeout: sent=%0d expected=%0d", sent, expects);
+        test_failure_with_code(1);
     endrule
 endmodule
 
 // ================== AW_Random Address Computation Test ==================
-module mkAWRandomAddrTest(Empty);
+module mkAWRandomAddrTest(Test);
 
   Vector#(NUM_INPUTS, FIFOF#(ChannelMessage)) ins <- replicateM(mkFIFOF);
   Reg#(SelectedIOUnit) selected <- mkReg(AW_Random_Selected);
@@ -546,7 +617,10 @@ module mkAWRandomAddrTest(Empty);
       let curBits = 0;
       if (dataQ.first.body matches tagged Tag_Data .d) curBits = pack(tpl_1(d));
       let curID = unpack(truncate(curBits));
-      if (headValid && curID != headPrevID) $fatal(1, "Consumed before any address");
+      if (headValid && curID != headPrevID) begin
+        $display("ERROR: Consumed before any address");
+        test_failure_with_code(1);
+      end
       headPrevID <= curID;
       newHead = True;
     end
@@ -585,7 +659,16 @@ module mkAWRandomAddrTest(Empty);
     if (headValid && curID != headPrevID) begin
       let exp = expectedLine(curAddr, curK);
       if (headPrevID != exp)
-        $fatal(1, "Bad line: got %0d exp %0d (addr=%0d k=%0d)", headPrevID, exp, curAddr, curK);
+        begin
+          $display(
+              "ERROR: Bad line: got %0d exp %0d (addr=%0d k=%0d)",
+              headPrevID,
+              exp,
+              curAddr,
+              curK
+          );
+          test_failure_with_code(1);
+        end
 
       // advance (k, addr)
       if (curK + 1 < perBlk) curK <= curK + 1;
@@ -602,7 +685,16 @@ module mkAWRandomAddrTest(Empty);
     if (headValid) begin
       let exp = expectedLine(curAddr, curK);
       if (headPrevID != exp)
-        $fatal(1, "Bad line at empty-pop: got %0d exp %0d (addr=%0d k=%0d)", headPrevID, exp, curAddr, curK);
+        begin
+          $display(
+              "ERROR: Bad line at empty-pop: got %0d exp %0d (addr=%0d k=%0d)",
+              headPrevID,
+              exp,
+              curAddr,
+              curK
+          );
+          test_failure_with_code(1);
+        end
 
       if (curK + 1 < perBlk) curK <= curK + 1;
       else begin curK <= 0; if (curAddr + 1 < l) curAddr <= curAddr + 1; end
@@ -616,7 +708,7 @@ module mkAWRandomAddrTest(Empty);
   if (seen == totalTiles) begin
     $display("PASS: %0d addrs x %0d tiles/block = %0d tiles; address->line mapping verified (base=%0d, sr=%0d, sc=%0d).",
              l, perBlk, totalTiles, base, sr, sc);
-    $finish(0);
+    test_success();
   end
 endrule
 
@@ -624,18 +716,30 @@ endrule
   Reg#(UInt#(32)) cc <- mkReg(0);
   rule tick; cc <= cc + 1; endrule
   rule timeout (cc > 20000);
-    $fatal(1, "Timeout: seen=%0d tilesEnq=%0d/%0d addrsEnq=%0d/%0d curAddr=%0d curK=%0d",
-           seen, tilesEnq, totalTiles, addrsEnq, l, curAddr, curK);
+    $display(
+        "ERROR: Timeout: seen=%0d tilesEnq=%0d/%0d addrsEnq=%0d/%0d curAddr=%0d curK=%0d",
+        seen,
+        tilesEnq,
+        totalTiles,
+        addrsEnq,
+        l,
+        curAddr,
+        curK
+    );
+    test_failure_with_code(1);
   endrule
 endmodule
 
-module mkSelectGenTest(Empty);
+module mkSelectGenTest(Test);
   // ----------------- Test helpers -----------------
 
   function Action write64Lines(Int#(32) id, UInt#(128) base);
     return action
       File f <- $fopen(pathForId(id), "w");
-      if (f == InvalidFile) $fatal(1, "cannot open %0s", pathForId(id));
+      if (f == InvalidFile) begin
+        $display("ERROR: cannot open %0s", pathForId(id));
+        test_failure_with_code(1);
+      end
       for (Integer i = 0; i < 64; i = i + 1) begin
         $fdisplay(f, "%032h", base + fromInteger(i));
       end
@@ -695,38 +799,57 @@ module mkSelectGenTest(Empty);
       UInt#(128) want   = base_sel + zeroExtend(seen);
 
       // Check payload
-      if (low128 != want) $fatal(1, "mismatch idx=%0d got=%032h want=%032h", seen, low128, want);
+      if (low128 != want) begin
+        $display(
+            "ERROR: mismatch idx=%0d got=%032h want=%032h",
+            seen,
+            low128,
+            want
+        );
+        test_failure_with_code(1);
+      end
 
       // Check EOS: only last line should carry end token (expect 3)
-      if (seen != 63 && st != 3)  $fatal(1, "unexpected ST before end: idx=%0d st=%0d", seen, st);
-      if (seen == 63 && st != 4) $fatal(1, "missing ST at end: st=%0d", st);
+      if (seen != 63 && st != 3)  begin
+        $display("ERROR: unexpected ST before end: idx=%0d st=%0d", seen, st);
+        test_failure_with_code(1);
+      end
+      if (seen == 63 && st != 4) begin
+        $display("ERROR: missing ST at end: st=%0d", st);
+        test_failure_with_code(1);
+      end
 
       seen <= seen + 1;
       if (seen == 63) done <= True;
     end
     else begin
-      $fatal(1, "unexpected message kind");
+      $display("ERROR: unexpected message kind");
+      test_failure_with_code(1);
     end
   endrule
 
   // 4) Finish or timeout
   rule finish (done);
     $display("SUCCESS: received 64 selectors by cc=%0d", cc);
-    $finish(0);
+    test_success();
   endrule
 
   rule timeout (cc > 20000 && !done);
-    $fatal(1, "timeout: no completion by cc=%0d (seen=%0d)", cc, seen);
+    $display("ERROR: timeout: no completion by cc=%0d (seen=%0d)", cc, seen);
+    test_failure_with_code(1);
   endrule
 endmodule
 
-module mkMetaDataGenTest(Empty);
+module mkMetaDataGenTest(Test);
   // ----------------- Test helpers -----------------
 
   function Action write64Lines(Int#(32) id, Int#(32) base);
     return action
       File f <- $fopen(pathForId(id), "w");
-      if (f == InvalidFile) $fatal(1, "cannot open %0s", pathForId(id));
+      if (f == InvalidFile) begin
+        $display("ERROR: cannot open %0s", pathForId(id));
+        test_failure_with_code(1);
+      end
       for (Integer i = 0; i < 64; i = i + 1) begin
         $fdisplay(f, "%08h", base + fromInteger(i));
       end
@@ -786,28 +909,44 @@ module mkMetaDataGenTest(Empty);
       Int#(32) want   = base_sel + zeroExtend(unpack(pack(seen)));
 
       // Check payload
-      if (low32 != want) $fatal(1, "mismatch idx=%0d got=%032h want=%032h", seen, low32, want);
+      if (low32 != want) begin
+        $display(
+            "ERROR: mismatch idx=%0d got=%032h want=%032h",
+            seen,
+            low32,
+            want
+        );
+        test_failure_with_code(1);
+      end
 
       // Check EOS: only last line should carry end token (expect 3)
-      if (seen != 63 && st != 3)  $fatal(1, "unexpected ST before end: idx=%0d st=%0d", seen, st);
-      if (seen == 63 && st != 4) $fatal(1, "missing ST at end: st=%0d", st);
+      if (seen != 63 && st != 3)  begin
+        $display("ERROR: unexpected ST before end: idx=%0d st=%0d", seen, st);
+        test_failure_with_code(1);
+      end
+      if (seen == 63 && st != 4) begin
+        $display("ERROR: missing ST at end: st=%0d", st);
+        test_failure_with_code(1);
+      end
 
       seen <= seen + 1;
       if (seen == 63) done <= True;
     end
     else begin
-      $fatal(1, "unexpected message kind");
+      $display("ERROR: unexpected message kind");
+      test_failure_with_code(1);
     end
   endrule
 
   // 4) Finish or timeout
   rule finish (done);
     $display("SUCCESS: received 64 selectors by cc=%0d", cc);
-    $finish(0);
+    test_success();
   endrule
 
   rule timeout (cc > 20000 && !done);
-    $fatal(1, "timeout: no completion by cc=%0d (seen=%0d)", cc, seen);
+    $display("ERROR: timeout: no completion by cc=%0d (seen=%0d)", cc, seen);
+    test_failure_with_code(1);
   endrule
 endmodule
 

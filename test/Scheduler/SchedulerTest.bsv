@@ -11,10 +11,11 @@ import GetPut::*;
 import FIFOF::*;
 import DReg::*;
 import StmtFSM::*;
+import TestBase::*;
 
 typedef 10 NUM_ENTRIES;
 
-module mkEncode(Empty);
+module mkEncode(Test);
     InstructionEncoder#(ReconfigurableTileUnitConfig) encoder <- mkInstructionEncoder;
 
     let instr_1 = createEmptyReconfigurableTileUnitConfig(StreamID {id: 0, compute_type: ComputeType_CU});
@@ -26,11 +27,12 @@ module mkEncode(Empty);
         seq
             encoder.writeInstruction(instr_1);
             encoder.close();
+            test_success();
         endseq
     );
 endmodule
 
-module mkSchedulerTest (Empty); 
+module mkSchedulerTest (Test); 
 
     FIFOF#(StreamID) unblock_token_in <- mkFIFOF;
     let block_token_out <- mkFIFOF;

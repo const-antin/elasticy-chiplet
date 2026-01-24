@@ -30,8 +30,9 @@ import SchedulerToPreemptionTypes::*;
 import ModernHeteroSystemImports::*;
 import CPMUGrid::*;
 import PMU::*;
+import TestBase::*;
 
-module mkModernHeteroSystemTest (Empty);
+module mkModernHeteroSystemTest (Test);
 
     // Layout: 5 columns x 4 rows
     // Column 0: p-table at (0,0), IO at (0,1), (0,2), (0,3)

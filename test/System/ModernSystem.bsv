@@ -21,6 +21,7 @@ import ConfigReg::*;
 import Parameters::*;
 import FixedSynthWrappers::*;
 import CommitToFIFO::*;
+import TestBase::*;
 
 typedef 10 NUM_ENTRIES;
 typedef 5 NUM_DEPTH;
@@ -46,7 +47,7 @@ module mkMetaPreemptionTable(MultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_DEPT
     return p;
 endmodule
 
-module mkModernSystemTest (Empty);
+module mkModernSystemTest (Test);
 
     // 2x3 meta unit layout: (1,0), (2,0), (1,1), (2,1), (1,2), (2,2)
     // Preemption table at (0,0)

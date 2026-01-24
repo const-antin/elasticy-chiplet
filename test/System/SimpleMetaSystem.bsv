@@ -22,6 +22,7 @@ import CommitToFIFO::*;
 import HandshakeTypes::*;
 import HandshakeOutput::*;
 import SchedulerToPreemptionTypes::*;
+import TestBase::*;
 
 typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= MAX_STREAM_IDS_PER_TYPE)
 typedef 30 NUM_DEPTH;
@@ -93,7 +94,7 @@ module mkSimpleMetaPreemptionTable(MultiPortPreemptionTable_IFC#(NUM_ENTRIES, NU
     return p;
 endmodule
 
-module mkSimpleMetaSystemTest (Empty);
+module mkSimpleMetaSystemTest (Test);
 
     // Create multiple interconnects (one per port)
     Vector#(NUM_PORTS, InterconnectIfc#(1, 4)) interconnect = newVector;

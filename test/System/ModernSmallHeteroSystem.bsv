@@ -27,6 +27,7 @@ import FixedSynthWrappers::*;
 import CommitToFIFO::*;
 import CPMUGrid::*;
 import PMU::*;
+import TestBase::*;
 
 typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= 5 * MAX_STREAM_IDS_PER_TYPE)
 typedef 15 NUM_DEPTH;
@@ -121,7 +122,7 @@ module mkHeteroPreemptionTable(MultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_DE
     return p;
 endmodule
 
-module mkModernHeteroSystemTest (Empty);
+module mkModernHeteroSystemTest (Test);
 
     // Create multiple interconnects (one per port)
     Vector#(NUM_PORTS, InterconnectIfc#(5, 4)) interconnect <- replicateM(mkInterconnect_5x4_5);

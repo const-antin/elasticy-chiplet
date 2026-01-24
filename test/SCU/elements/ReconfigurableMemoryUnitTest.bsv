@@ -11,8 +11,9 @@ import SpecialFIFOs::*;
 import CPMUGrid::*;
 import PMU::*;
 import Reconfigurable_Any::*;
+import TestBase::*;
 
-module mkReconfigurableMemoryUnitTest(Empty);
+module mkReconfigurableMemoryUnitTest(Test);
 
     Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
 
@@ -79,7 +80,7 @@ module mkReconfigurableMemoryUnitTest(Empty);
             endaction 
             action
                 $display("SUCCESS: ReconfigurableMemoryUnitTest finished successfully");
-                $finish(0);
+                test_success();
             endaction
         endseq
     );

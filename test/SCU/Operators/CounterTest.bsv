@@ -8,8 +8,9 @@ import Parameters::*;
 import Configs::*;
 import GetPut::*;
 import SpecialFIFOs::*;
+import TestBase::*;
 
-module mkCounterTest(Empty);
+module mkCounterTest(Test);
     // Create input and output FIFOs for the counter
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) output_fifos <- replicateM(mkPipelineFIFOF);
@@ -77,11 +78,11 @@ module mkCounterTest(Empty);
                     $display("Passthrough test PASSED: message passed through unchanged (tile value: %d, stream ID: %d)", tile_val, msg.id.sid.id);
                 end else begin
                     $display("Passthrough test FAILED: message was modified (tile value: %d, expected 42; stream ID: %d, expected 1)", tile_val, msg.id.sid.id);
-                    $finish(1);
+                    test_failure_with_code(1);
                 end
             end else begin
                 $display("Passthrough test FAILED: unexpected message format");
-                $finish(1);
+                test_failure_with_code(1);
             end
         end
     endrule
@@ -90,7 +91,7 @@ module mkCounterTest(Empty);
     rule check_completion;
         if (received_count == 4 && passthrough_received) begin
             $display("Counter test complete: all 4 counter values and passthrough message received");
-            $finish(0);
+            test_success();
         end
     endrule
     

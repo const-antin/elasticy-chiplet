@@ -3,6 +3,7 @@ import Reconfigurable_Any::*;
 import SerDesInstruction::*;
 import Types::*; import Parameters::*; import Configs::*; import Operation::*;
 import Vector::*; import List::*; import StmtFSM::*;
+import TestBase::*;
 
 function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
   provisos (Bits#(t, _));
@@ -32,11 +33,28 @@ function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
 endfunction
 
 // Counter generates numbers 0-31
-ReconfigurableMETA_CHAIN_3_Config config_counter = ReconfigurableMETA_CHAIN_3_Config {
+
+ReconfigurableIO_3META_Config in_a = ReconfigurableIO_3META_Config {
+    io1: tagged Invalid,
+    /* Valid (
+      tagged Tag_AR_Linear AR_LinearCfg { 
+        output_idx: fromInteger(0), 
+        tensor_shape: vecFromListPad(Cons(fromInteger(128), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), 
+        out_shape: vecFromListPad(Cons(fromInteger(128), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), 
+        stride: vecFromListPad(Cons(fromInteger(128), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), 
+        transposed: False, 
+        file_path_id: fromInteger(0), 
+        id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0 } }),*/
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { 
         output_idx: fromInteger(0),
-        max: fromInteger(128)
+        max: fromInteger(128),
+        my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0 }
     }),
+    // mu1: tagged Valid (tagged Tag_Counter CounterConfig { 
+    //     output_idx: fromInteger(0),
+    //     max: fromInteger(128),
+    //     my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }
+    // }),
     mu2: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 0 },
     // mu2: tagged Valid (tagged Tag_Broadcast BroadcastConfig {
     //     input_idx: fromInteger(0),
@@ -50,9 +68,9 @@ ReconfigurableMETA_CHAIN_3_Config config_counter = ReconfigurableMETA_CHAIN_3_Co
     // mu2: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 0 },
     mu3: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 1 },
     // mu3: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 1 }), //tagged Tag_Printer PrinterConfig { input_idx: 1 },
-    id: StreamID{ id:0, compute_type: ComputeType_MU },
+    id: StreamID{ id:0, compute_type: ComputeType_IO },
     targets: vecFromListPad(
-        Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 0 },
+        Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 0 },
         Cons(tagged Invalid,
         Cons(tagged Invalid,
         Cons(tagged Invalid, Nil)))),
@@ -60,22 +78,69 @@ ReconfigurableMETA_CHAIN_3_Config config_counter = ReconfigurableMETA_CHAIN_3_Co
     ready: True
 };
 
+ReconfigurableIO_3META_Config in_b = ReconfigurableIO_3META_Config {
+    io1: tagged Invalid, /*tagged Valid (
+      tagged Tag_AR_Linear AR_LinearCfg { 
+        output_idx: fromInteger(1), 
+        tensor_shape: vecFromListPad(Cons(fromInteger(128), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), 
+        out_shape: vecFromListPad(Cons(fromInteger(128), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), 
+        stride: vecFromListPad(Cons(fromInteger(128), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), 
+        transposed: False, 
+        file_path_id: fromInteger(0), 
+        id: GlobalPortID{ sid: StreamID{ id:1, compute_type: ComputeType_IO }, pid: 1 } }),*/
+    mu1: tagged Valid (tagged Tag_Counter CounterConfig { 
+        output_idx: fromInteger(1),
+        max: fromInteger(128),
+        my_id: GlobalPortID{ sid: StreamID{ id:1, compute_type: ComputeType_IO }, pid: 1 }
+    }),
+    // mu1: tagged Valid (tagged Tag_Counter CounterConfig { 
+    //     output_idx: fromInteger(0),
+    //     max: fromInteger(128),
+    //     my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }
+    // }),
+    mu2: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 0 },
+    // mu2: tagged Valid (tagged Tag_Broadcast BroadcastConfig {
+    //     input_idx: fromInteger(0),
+    //     output_idx: vecFromListPad(
+    //         Cons(tagged Valid fromInteger(1),
+    //         Cons(tagged Valid fromInteger(0), // Valid fromInteger(1),
+    //         Cons(tagged Invalid,
+    //         Cons(tagged Invalid, Nil)))),
+    //         tagged Invalid)
+    // }),
+    // mu2: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 0 },
+    mu3: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 1 },
+    // mu3: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 1 }), //tagged Tag_Printer PrinterConfig { input_idx: 1 },
+    id: StreamID{ id:1, compute_type: ComputeType_IO },
+    targets: vecFromListPad(
+        Cons(tagged Invalid,
+        Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 1 },
+        Cons(tagged Invalid,
+        Cons(tagged Invalid, Nil)))),
+        tagged Invalid),
+    ready: True
+};
+
+ReconfigurableCOMPUTE_DIRECT_Config cu_a = ReconfigurableCOMPUTE_DIRECT_Config {
+    cu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: ADD_BF16, input_idx: vecFromListPad(Cons(fromInteger(0), Cons(fromInteger(1), Nil)), 0), output_idx: fromInteger(0) }),
+    cu2: tagged Invalid,
+    id: StreamID{ id:0, compute_type: ComputeType_CU },
+    targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 0 }),
+    ready: False
+};
+
 // Broadcast receives from Counter and broadcasts to 2 printers
 ReconfigurableMETA_CHAIN_3_Config config_broadcast = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Invalid,
-    //mu1: tagged Valid (tagged Tag_Counter CounterConfig { 
-    //    output_idx: fromInteger(0),
-    //    max: fromInteger(32)
-    //}),    
-    mu2: tagged Valid (tagged Tag_Broadcast (BroadcastConfig {
+    mu1: tagged Valid (tagged Tag_Broadcast (BroadcastConfig {
         input_idx: fromInteger(0),
         output_idx: cons(tagged Valid fromInteger(0),
                     cons(tagged Valid fromInteger(1),
-                    cons(tagged Valid fromInteger(2), // Valid fromInteger(0),
-                    cons(tagged Valid fromInteger(3), nil))))
+                    cons(tagged Valid fromInteger(2), 
+                    cons(tagged Valid fromInteger(3),
+                     nil))))
     })),
-    // mu2: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 0 },
-    mu3: tagged Invalid, //tagged Tag_Printer PrinterConfig { input_idx: 1 },
+    mu2: tagged Invalid,
+    mu3: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 3 }), //tagged Tag_Printer PrinterConfig { input_idx: 1 },
     id: StreamID{ id:1, compute_type: ComputeType_MU },
     targets: vecFromListPad(
         Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MU }, pid: 0 },
@@ -134,15 +199,25 @@ ReconfigurableMETA_CHAIN_3_Config config_printer4 = ReconfigurableMETA_CHAIN_3_C
 };
 
 (* synthesize *)
-module mkBroadcastWith2Printers(Empty);
+module mkBroadcastWith2Printers(Test);
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   
   mkAutoFSM(seq
     // Configure Counter (id=0, generates data)
     action
-      encoder.writeInstruction(tagged Tag_META_CHAIN_3 config_counter);
+      encoder.writeInstruction(tagged Tag_IO_3META in_a);
       $display("[%0t] Wrote Counter config (id=0, max=32)", $time);
     endaction
+
+    action 
+      encoder.writeInstruction(tagged Tag_IO_3META in_b);
+      $display("[%0t] Wrote Counter config (id=1, max=32)", $time);
+    endaction 
+
+    action 
+      encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT cu_a);
+      $display("[%0t] Wrote ComputeDirect config (id=0)", $time);
+    endaction 
     
     // Configure Broadcast (id=1, broadcasts to 2 printers)
     action
@@ -187,7 +262,7 @@ module mkBroadcastWith2Printers(Empty);
       $display("[%0t] BroadcastWith2Printers: Test complete", $time);
       $display("[%0t] Expected: Both printers should display the same sequence 0-31", $time);
       $display("[%0t] Architecture: Counter -> Broadcast(1->2) -> 2 Printers", $time);
-      $finish(0);
+      test_success();
     endaction
   endseq);
 endmodule

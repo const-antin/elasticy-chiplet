@@ -1,6 +1,6 @@
+import TestBase::*;
 
-
-module mkAccumRetileTest (Empty);
+module mkAccumRetileTest (Test);
     let a <- mkAccumRetile(0);
 
     // Helper function to create a test tile with a specific value in all positions
@@ -68,7 +68,7 @@ module mkAccumRetileTest (Empty);
                 // Should not have valid output since unit is not configured
                 if (isValid(output_message)) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Output message is Valid, even though unit is not configured"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 1 PASSED: Unit correctly ignores messages when not configured"));
             endaction 
@@ -94,7 +94,7 @@ module mkAccumRetileTest (Empty);
                 // Should accept the input (dequeued should be true)
                 if (!a.recv.accept()) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should accept input but accept() returned False"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
                 // Acknowledge to update internal state
                 a.send.ack();
@@ -112,7 +112,7 @@ module mkAccumRetileTest (Empty);
             action 
                 if (!a.recv.accept()) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should accept input but accept() returned False"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
                 a.send.ack();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 4 PASSED: Unit accepted second tile"));
@@ -129,7 +129,7 @@ module mkAccumRetileTest (Empty);
             action 
                 if (!a.recv.accept()) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should accept input but accept() returned False"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
                 a.send.ack();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 5 PASSED: Unit accepted third tile"));
@@ -147,7 +147,7 @@ module mkAccumRetileTest (Empty);
                 // Should not accept (will output instead)
                 if (a.recv.accept()) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should output, not accept, when col_ptr reaches TILE_SIZE"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 6: Output message: ", fshow(x)));
@@ -167,19 +167,19 @@ module mkAccumRetileTest (Empty);
                         );
                         if (tile != expected) begin
                             `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Output tile does not match expected accumulated tile"));
-                            $fatal(-1);
+                            test_exit(1);
                         end
                     end
                     if (inner_count != 1) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                     // When col_ptr reaches TILE_SIZE, we output with out_rank = st - rank
                     // If st < rank, this wraps (e.g., 0 - 2 = 254 for UInt#(8))
                     // For st=0, rank=2: out_rank = 254 (wrapping)
                     if (st != 254) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 254 (st - rank = 0 - 2 wraps to 254), got %0d", st));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                 end
                 a.send.ack();
@@ -198,7 +198,7 @@ module mkAccumRetileTest (Empty);
                 // Should output immediately since st >= rank
                 if (a.recv.accept()) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should output, not accept, when st >= rank"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 7: Output message: ", fshow(x)));
@@ -209,12 +209,12 @@ module mkAccumRetileTest (Empty);
                         let expected = create_tile_at_column(1, 0);
                         if (tile != expected) begin
                             `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Output tile does not match expected (should be just input tile)"));
-                            $fatal(-1);
+                            test_exit(1);
                         end
                     end
                     if (st != 0) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 0 (st - rank = 2 - 2 = 0), got %0d", st));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                 end
                 a.send.ack();
@@ -236,7 +236,7 @@ module mkAccumRetileTest (Empty);
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (st != 1) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 1 (st - rank = 3 - 2 = 1), got %0d", st));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                 end
                 a.send.ack();
@@ -268,7 +268,7 @@ module mkAccumRetileTest (Empty);
             action 
                 if (!a.recv.accept()) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should accept input"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
                 a.send.ack();
             endaction
@@ -284,7 +284,7 @@ module mkAccumRetileTest (Empty);
             action 
                 if (!a.recv.accept()) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should accept input (st=1 < rank=2)"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
                 a.send.ack();
             endaction
@@ -310,12 +310,12 @@ module mkAccumRetileTest (Empty);
                         );
                         if (tile != expected) begin
                             `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Output tile does not match expected accumulated tile"));
-                            $fatal(-1);
+                            test_exit(1);
                         end
                     end
                     if (st != 0) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 0 (st - rank = 2 - 2 = 0), got %0d", st));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                 end
                 a.send.ack();
@@ -324,11 +324,12 @@ module mkAccumRetileTest (Empty);
             action 
                 if (isValid(input_message)) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Input message is Valid, but it should be invalidated"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
             endaction 
             action 
                 `DEBUG_ACCUMRETILE_DISPLAY(("SUCCESS: AccumRetile unit passed all tests"));
+                test_success();
             endaction 
         endseq 
     );

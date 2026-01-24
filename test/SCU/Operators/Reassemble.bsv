@@ -3,6 +3,7 @@ import Reconfigurable_Any::*;
 import SerDesInstruction::*;
 import Types::*; import Parameters::*; import Configs::*; import Operation::*;
 import Vector::*; import List::*; import StmtFSM::*;
+import TestBase::*;
 function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
   provisos (Bits#(t, _));
 
@@ -194,7 +195,7 @@ ReconfigurableIO_3META_Config config_16 = ReconfigurableIO_3META_Config {
  };
 
 (* synthesize *)
-module mkPackedConfigsSmoke(Empty);
+module mkPackedConfigsSmoke(Test);
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);
   function UInt#(32) divB(UInt#(32) x); return x / fromInteger(16); endfunction
@@ -233,7 +234,7 @@ module mkPackedConfigsSmoke(Empty);
         idx <= idx + 1;
       endaction
     action encoder.close(); endaction
-    action $display("PackedConfigs: touched all configs (0..17)"); $finish(0); endaction
+    action $display("PackedConfigs: touched all configs (0..17)"); test_success(); endaction
   endseq);
 endmodule
 endpackage

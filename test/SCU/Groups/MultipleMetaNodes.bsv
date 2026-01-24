@@ -20,10 +20,11 @@ import Configs::*;
 import StmtFSM::*;
 import Reconfigurable_Any::*;
 import SchedulerToPreemptionTypes::*;
+import TestBase::*;
 
 import MultipleMetaNodes_Infrastructure::*;
 
-module mkMultipleMetaNodesFSM_Setup (Empty);
+module mkMultipleMetaNodesFSM_Setup (Test);
     MultipleMetaNodesSetupIfc setup <- mkMultipleMetaNodesSetup;
 
     ReconfigurableMETA_CHAIN_3_Config meta_node1_config = ReconfigurableMETA_CHAIN_3_Config {
@@ -90,7 +91,7 @@ module mkMultipleMetaNodesFSM_Setup (Empty);
 endmodule
 
 // The original FSM logic extracted from `mkMultipleMetaNodesTest`.
-module mkMultipleMetaNodesFSM_RestartInputTest (Empty);
+module mkMultipleMetaNodesFSM_RestartInputTest (Test);
     MultipleMetaNodesSetupIfc setup <- mkMultipleMetaNodesSetup;
 
     ReconfigurableMETA_CHAIN_3_Config meta_node1_config = ReconfigurableMETA_CHAIN_3_Config {
@@ -218,7 +219,7 @@ endmodule
 
 
 // The original FSM logic extracted from `mkMultipleMetaNodesTest`.
-module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
+module mkMultipleMetaNodesFSM_RestartIOTest (Test);
     MultipleMetaNodesSetupIfc setup <- mkMultipleMetaNodesSetup;
 
     ReconfigurableMETA_CHAIN_3_Config meta_node1_config = ReconfigurableMETA_CHAIN_3_Config {
@@ -392,7 +393,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Empty);
     );
 endmodule
 
-module mkMultipleMetaNodesFSM_ReconfigureOnly (Empty);
+module mkMultipleMetaNodesFSM_ReconfigureOnly (Test);
     MultipleMetaNodesSetupIfc setup <- mkMultipleMetaNodesSetup;
 
     ReconfigurableMETA_CHAIN_3_Config meta_node1_config = ReconfigurableMETA_CHAIN_3_Config {
@@ -420,7 +421,7 @@ module mkMultipleMetaNodesFSM_ReconfigureOnly (Empty);
                 let _mn2 <- setup.meta_node2.reconfigure_me(meta_node2_config);
             endaction
             repeat (10) noAction;
-            $finish(0);
+            test_success();
         endseq
     );
 endmodule

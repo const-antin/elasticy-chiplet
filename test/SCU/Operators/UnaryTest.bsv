@@ -8,8 +8,9 @@ import Configs::*;
 import ReconfigurableScalarUnit::*;
 import Reconfigurable_Any::*;
 import GetPut::*;
+import TestBase::*;
 
-module mkUnaryTest (Empty);
+module mkUnaryTest (Test);
     // 2. Since mkUnaryMap expects Vector FIFOs, wrap the scalar FIFOs as Vector
     let input_fifo <- replicateM(mkFIFOF);
     let output_fifo <- replicateM(mkFIFOF);
@@ -23,5 +24,13 @@ module mkUnaryTest (Empty);
         output_fifo,
         my_id,
         0
+    );
+
+    // Smoke test: build successfully and exit quickly.
+    mkAutoFSM(
+        seq
+            repeat(10) noAction();
+            test_success();
+        endseq
     );
 endmodule

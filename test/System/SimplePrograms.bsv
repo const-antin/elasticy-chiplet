@@ -8,8 +8,9 @@ import StmtFSM::*;
 import Vector::*;
 import Configs::*;
 import Reconfigurable_Any::*;
+import TestBase::*;
 
-module mkSimpleProgramEncoder(Empty);
+module mkSimpleProgramEncoder(Test);
     InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
 
     // Meta group 1: two counters (0-5) enqueuing into port 0 and port 1
@@ -73,6 +74,7 @@ module mkSimpleProgramEncoder(Empty);
             encoder.writeInstruction(compute_unit_3);
             encoder.writeInstruction(meta_group_3);
             encoder.close();
+            test_success();
         endseq
     );
 endmodule

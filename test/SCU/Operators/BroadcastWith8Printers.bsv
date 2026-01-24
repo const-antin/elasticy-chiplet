@@ -3,6 +3,7 @@ import Reconfigurable_Any::*;
 import SerDesInstruction::*;
 import Types::*; import Parameters::*; import Configs::*; import Operation::*;
 import Vector::*; import List::*; import StmtFSM::*;
+import TestBase::*;
 
 function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
   provisos (Bits#(t, _));
@@ -224,7 +225,7 @@ ReconfigurableMETA_CHAIN_3_Config config_printer3 = ReconfigurableMETA_CHAIN_3_C
 
 
 (* synthesize *)
-module mkBroadcastWith8Printers(Empty);
+module mkBroadcastWith8Printers(Test);
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);
   
@@ -305,7 +306,7 @@ module mkBroadcastWith8Printers(Empty);
       $display("[%0t] BroadcastWith8Printers: Test complete", $time);
       $display("[%0t] Expected: All 8 printers should display the same sequence 0-31", $time);
       $display("[%0t] Architecture: Counter -> Broadcast(1->4) -> 4x Broadcast(1->2) -> 8 Printers", $time);
-      $finish(0);
+      test_success();
     endaction
   endseq);
 endmodule

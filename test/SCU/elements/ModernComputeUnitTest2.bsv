@@ -11,8 +11,9 @@ import Reconfigurable_COMPUTE_DIRECT::*;
 import CommitToFIFO::*;
 import Reconfigurable_Any::*;
 import GetPut::*;
+import TestBase::*;
 
-module mkModernComputeUnitTest (Empty);
+module mkModernComputeUnitTest (Test);
 
     // Adapters for compute direct module
     Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessage)) inputs <- replicateM(mkFIFOFToSendCommit);
@@ -49,15 +50,15 @@ module mkModernComputeUnitTest (Empty);
             endseq 
             seq 
             // input_fifos[1].enq(ChannelMessage{body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0), id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid:1}});
-            while (True) seq 
-                action 
-                    let {msg, _} = outputs[0].fifof.first;
-                    outputs[0].fifof.deq;
-                    $display("t: ", fshow(msg));
-                endaction 
-            endseq
+            await(outputs[0].fifof.notEmpty);
+            action 
+                let {msg, _} = outputs[0].fifof.first;
+                outputs[0].fifof.deq;
+                $display("t: ", fshow(msg));
+            endaction 
             endseq 
             endpar 
+            test_success();
         endseq 
     );
 endmodule

@@ -1,13 +1,15 @@
 
-module mkTiledRetileStreamifySmokeTest (Empty);
+import TestBase::*;
+
+module mkTiledRetileStreamifySmokeTest (Test);
     let t <- mkTiledRetileStreamify(0);
 
     rule stop;
-        $finish();
+        test_success();
     endrule 
 endmodule
 
-module mkTiledRetileStreamifyTest (Empty);
+module mkTiledRetileStreamifyTest (Test);
     let t <- mkTiledRetileStreamify(0);
 
     // Helper function to create a test tile with different values at each scalar position
@@ -81,7 +83,7 @@ module mkTiledRetileStreamifyTest (Empty);
                 // Should not have valid output since unit is not configured
                 if (isValid(output_message)) begin
                     `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output message is Valid, even though unit is not configured"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 1 PASSED: Unit correctly ignores messages when not configured"));
             endaction 
@@ -113,16 +115,16 @@ module mkTiledRetileStreamifyTest (Empty);
                         let expected = extract_scalar_as_tile(test_tile, 0);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 0 extraction"));
-                            $fatal(-1);
+                            test_exit(1);
                         end
                     end
                     if (inner_count != 1) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                     if (st != 0) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Stop token is not 0, got %0d", st));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                 end
                 t.send.ack();
@@ -147,16 +149,16 @@ module mkTiledRetileStreamifyTest (Empty);
                         let expected = extract_scalar_as_tile(test_tile, 0);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 0 extraction"));
-                            $fatal(-1);
+                            test_exit(1);
                         end
                     end
                     if (inner_count != 1) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                     if (st != 2) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Stop token should be promoted from 1 to 2, got %0d", st));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                 end
                 t.send.ack();
@@ -181,12 +183,12 @@ module mkTiledRetileStreamifyTest (Empty);
                         let expected = extract_scalar_as_tile(test_tile, 1);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 1 extraction"));
-                            $fatal(-1);
+                            test_exit(1);
                         end
                     end
                     if (st != 2) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Stop token should be 2, got %0d", st));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                 end
                 t.send.ack();
@@ -211,12 +213,12 @@ module mkTiledRetileStreamifyTest (Empty);
                         let expected = extract_scalar_as_tile(test_tile, 2);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 2 extraction"));
-                            $fatal(-1);
+                            test_exit(1);
                         end
                     end
                     if (end_token != 1) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: End token should be 1, got %0d", end_token));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                 end
                 t.send.ack();
@@ -241,7 +243,7 @@ module mkTiledRetileStreamifyTest (Empty);
                         let expected = extract_scalar_as_tile(test_tile, 0);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 0 extraction after reset"));
-                            $fatal(-1);
+                            test_exit(1);
                         end
                     end
                 end
@@ -267,12 +269,12 @@ module mkTiledRetileStreamifyTest (Empty);
                         let expected = extract_scalar_as_tile(test_tile, 1);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 1 extraction"));
-                            $fatal(-1);
+                            test_exit(1);
                         end
                     end
                     if (st != 2) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Stop token should remain 2, got %0d", st));
-                        $fatal(-1);
+                        test_exit(1);
                     end
                 end
                 t.send.ack();
@@ -297,7 +299,7 @@ module mkTiledRetileStreamifyTest (Empty);
                         let expected = extract_scalar_as_tile(test_tile, 0);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 0 extraction after st>=2 reset"));
-                            $fatal(-1);
+                            test_exit(1);
                         end
                     end
                 end
@@ -331,11 +333,12 @@ module mkTiledRetileStreamifyTest (Empty);
             action 
                 if (isValid(input_message)) begin
                     `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Input message is Valid, but it should be invalidated"));
-                    $fatal(-1);
+                    test_exit(1);
                 end
             endaction 
             action 
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("SUCCESS: TiledRetileStreamify unit passed all tests"));
+                test_success();
             endaction 
         endseq 
     );

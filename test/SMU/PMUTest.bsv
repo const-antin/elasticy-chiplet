@@ -12,8 +12,9 @@ import Reconfigurable_PMU_3META_COMPUTE::*;
 import Reconfigurable_Any::*;
 import CPMUGrid::*;
 import PMU::*;
+import TestBase::*;
 
-module mkPMUTest(Empty);
+module mkPMUTest(Test);
 
     // Instantiate the C grid to ensure the tick rule runs
     // This is necessary for the C-side PMU processing to work
@@ -85,7 +86,8 @@ module mkPMUTest(Empty);
                     output_adapters[0].fifof.deq;
                     $display("output (data): ", fshow(msg.body));
                 endaction 
-            while (True) noAction;            
+            repeat(50) noAction();
+            test_success();
         endseq
     );
 

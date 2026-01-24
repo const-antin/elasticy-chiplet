@@ -8,12 +8,13 @@ import Parameters::*;
 import StmtFSM::*;
 import Configs::*;
 import GetPut::*;
+import TestBase::*;
 
 // Test: Configure SelectGen, pause after a few tiles, wait 10 cycles, then resume
 // and verify it continues reading from the correct position.
 
 (* synthesize *)
-module mkIOUnitPauseResumeTest(Empty);
+module mkIOUnitPauseResumeTest(Test);
     // --- Setup ---
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
     Reg#(SelectedIOUnit) selected <- mkReg(None_Selected);
@@ -134,7 +135,7 @@ module mkIOUnitPauseResumeTest(Empty);
     
     // Phase 6: Done
     rule finish_test (phase == 6);
-        $finish(0);
+        test_success();
     endrule
     
     // Timeout watchdog (simplified to avoid scheduling conflicts)
@@ -149,7 +150,7 @@ module mkIOUnitPauseResumeTest(Empty);
             $display("[%0t] TIMEOUT - Test did not complete", $time);
             $display("  Final phase: %0d", phase);
             $display("  Tiles received: %0d/64", rcvd);
-            $finish(1);
+            test_failure_with_code(1);
         end
     endrule
     

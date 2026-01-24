@@ -87,7 +87,7 @@ make TOPFILE=test/BroadcastWith8Printers.bsv TOPMODULE=mkBroadcastWith8Printers 
 
 ### Run
 ```bash
-./mkBroadcastWith8Printers_b_sim
+build/bin/mkBroadcastWith8Printers_b_sim
 ```
 
 ## Expected Output
@@ -95,8 +95,8 @@ All 8 printers should display the same sequence of numbers from 0 to 31, demonst
 
 ## Files
 - **Source**: `test/BroadcastWith8Printers.bsv`
-- **Executable**: `mkBroadcastWith8Printers_b_sim`
-- **Build Directory**: `build_b_sim_BroadcastWith8Printers_mkBroadcastWith8Printers/`
+- **Executable**: `build/bin/mkBroadcastWith8Printers_b_sim`
+- **Build Directory**: `build/bluesim/BroadcastWith8Printers_mkBroadcastWith8Printers/`
 
 ## Configuration Details
 

@@ -3,10 +3,11 @@ package RegFileOfFIFOsFullTest;
 import RegFileOfFIFOs::*;
 import Vector::*;
 import StmtFSM::*;
+import TestBase::*;
 
 // Comprehensive test module for RegFile-based FIFOs
 (* synthesize *)
-module mkRegFileOfFIFOsFullTest (Empty);
+module mkRegFileOfFIFOsFullTest (Test);
     // Create test instances with different configurations
     
     // Small instance: 4 FIFOs of depth 4
@@ -589,7 +590,7 @@ module mkRegFileOfFIFOsFullTest (Empty);
             $display("========================================\n");
         endaction
         
-        $finish(0);
+        test_success();
     endseq;
     
     mkAutoFSM(test_sequence);

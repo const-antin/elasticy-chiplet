@@ -9,6 +9,7 @@ import HandshakeInput::*;
 import HandshakeOutput::*;
 import Types::*;
 import InterconnectTypes::*;
+import TestBase::*;
 
 function ChannelMessageBody mk_scalar_inner_body(Scalar s);
     StopToken st = 0;
@@ -27,7 +28,7 @@ endfunction
 // We keep FIFO bridges because they reproduce the old FIFO-style enqueue/dequeue
 // while correctly driving CommitIfc.
 // ----------------------------------------------------------------
-module mkOutputHandshakeTest (Empty);
+module mkOutputHandshakeTest (Test);
     Location my_loc = Location { x: 0, y: 0 };
     OutputHandshake_IFC dut <- mkOutputHandshake(my_loc);
 
@@ -56,7 +57,7 @@ module mkOutputHandshakeTest (Empty);
         return action
             if (!out_fifo.notEmpty) begin
                 $display("ERROR: expected output but out_fifo is empty");
-                $finish(-1);
+                test_failure();
             end
             let got = out_fifo.first;
             out_fifo.deq();
@@ -66,7 +67,7 @@ module mkOutputHandshakeTest (Empty);
                 $display("  expected: DataWithPTarget { data: ChannelMessage { body: ",
                          fshow(expected_body), ", id: ", fshow(expected_vt),
                          " }, x: ", fshow(expected_loc.x), ", y: ", fshow(expected_loc.y), " }");
-                $finish(-1);
+                test_failure();
             end
         endaction;
     endfunction
@@ -155,7 +156,7 @@ endmodule
 // ----------------------------------------------------------------
 // Rewritten to follow the old (now removed) monolithic handshake test closely.
 // ----------------------------------------------------------------
-module mkPairCheck (Empty);
+module mkPairCheck (Test);
     OutputHandshake_IFC source <- mkOutputHandshake(Location { x: 0, y: 0 });
 
     Reg#(Bool) sending <- mkReg(False);
@@ -278,7 +279,7 @@ module mkPairCheck (Empty);
                 ChannelMessageBody expected_body = mk_scalar_inner_body(1);
                 if (data_out_second.first.body != expected_body) begin
                     $display("ERROR: Data out second body: ", fshow(data_out_second.first.body), " does not match expected: ", fshow(expected_body));
-                    $finish(-1);
+                    test_failure();
                 end
             endaction
 
@@ -289,7 +290,7 @@ module mkPairCheck (Empty);
                 ChannelMessageBody expected_body = mk_scalar_inner_body(2);
                 if (data_out_second.first.body != expected_body) begin
                     $display("ERROR: Data out second body: ", fshow(data_out_second.first.body), " does not match expected: ", fshow(expected_body));
-                    $finish(-1);
+                    test_failure();
                 end
             endaction
 
@@ -303,7 +304,7 @@ module mkPairCheck (Empty);
                 endcase;
                 if (!got_divider || data_out_second.first.id != src5) begin
                     $display("ERROR: Expected divider for ", fshow(src5), " but got: ", fshow(data_out_second.first));
-                    $finish(-1);
+                    test_failure();
                 end
             endaction
 

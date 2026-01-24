@@ -3,6 +3,7 @@ import Reconfigurable_Any::*;
 import SerDesInstruction::*;
 import Types::*; import Parameters::*; import Configs::*; import Operation::*;
 import Vector::*; import List::*; import StmtFSM::*;
+import TestBase::*;
 
 function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
   provisos (Bits#(t, _));
@@ -108,7 +109,7 @@ ReconfigurableMETA_CHAIN_3_Config config_printer2 = ReconfigurableMETA_CHAIN_3_C
 };
 
 (* synthesize *)
-module mkBroadcastWithPrinter(Empty);
+module mkBroadcastWithPrinter(Test);
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);
   
@@ -153,7 +154,7 @@ module mkBroadcastWithPrinter(Empty);
     action 
       $display("[%0t] BroadcastWithPrinter: Test complete - Counter->Broadcast->Printers", $time);
       $display("[%0t] Expected: Both printers should display the same sequence 0-15", $time);
-      $finish(0);
+      test_success();
     endaction
   endseq);
 endmodule

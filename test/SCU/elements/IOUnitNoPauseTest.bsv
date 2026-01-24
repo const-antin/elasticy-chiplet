@@ -8,12 +8,13 @@ import Parameters::*;
 import StmtFSM::*;
 import Configs::*;
 import GetPut::*;
+import TestBase::*;
 
 // Test: Read all 64 tiles from SelectGen without any pause/resume
 // This is the baseline to compare against the pause/resume test
 
 (* synthesize *)
-module mkIOUnitNoPauseTest(Empty);
+module mkIOUnitNoPauseTest(Test);
     // --- Setup ---
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
     Reg#(SelectedIOUnit) selected <- mkReg(None_Selected);
@@ -63,7 +64,7 @@ module mkIOUnitNoPauseTest(Empty);
             $display("========================================");
             $display("[%0t] NO-PAUSE SUCCESS! All 64 tiles received!", $time);
             $display("========================================");
-            $finish(0);
+            test_success();
         end
     endrule
     
@@ -77,7 +78,7 @@ module mkIOUnitNoPauseTest(Empty);
         if (cycles > 100000) begin
             $display("[%0t] TIMEOUT - Test did not complete", $time);
             $display("  Tiles received: %0d/64", rcvd);
-            $finish(1);
+            test_failure_with_code(1);
         end
     endrule
     

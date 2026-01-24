@@ -3,6 +3,7 @@ import Reconfigurable_Any::*;
 import SerDesInstruction::*;
 import Types::*; import Parameters::*; import Configs::*; import Operation::*;
 import Vector::*; import List::*; import StmtFSM::*;
+import TestBase::*;
 
 function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
   provisos (Bits#(t, _));
@@ -42,7 +43,7 @@ ReconfigurableIO_3META_Config config_selectgen = ReconfigurableIO_3META_Config {
     mu2: tagged Invalid, mu3: tagged Invalid, id: StreamID{ id:0, compute_type: ComputeType_IO }, targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid), ready: True };
 
 (* synthesize *)
-module mkSelectGenWithPrinter(Empty);
+module mkSelectGenWithPrinter(Test);
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);
   
@@ -65,7 +66,7 @@ module mkSelectGenWithPrinter(Empty);
     
     action 
       $display("[%0t] SelectGenWithPrinter: Wrote 2 configs to instructions.hex", $time);
-      $finish(0);
+      test_success();
     endaction
   endseq);
 endmodule

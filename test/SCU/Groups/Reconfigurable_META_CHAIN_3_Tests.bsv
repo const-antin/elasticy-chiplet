@@ -13,18 +13,19 @@ import StmtFSM::*;
 import HandshakeTypes::*;
 import Connectable::*;
 import GetPut::*;
+import TestBase::*;
 
 import Reconfigurable_META_CHAIN_3::*;
 
-module mkReconfigurableMETA_CHAIN_3SmokeTest(Empty);
+module mkReconfigurableMETA_CHAIN_3SmokeTest(Test);
     let g <- mkReconfigurableMETA_CHAIN_3(Location { x: 0, y: 0 });
 
     rule test;
-        $finish(0);
+        test_success();
     endrule
 endmodule
 
-module mkReconfigurableMETA_CHAIN_CounterTest(Empty);
+module mkReconfigurableMETA_CHAIN_CounterTest(Test);
     let g <- mkReconfigurableMETA_CHAIN_3(Location { x: 0, y: 0 });
 
     mkAutoFSM(seq
@@ -50,7 +51,7 @@ module mkReconfigurableMETA_CHAIN_CounterTest(Empty);
     endseq);
 endmodule
 /*
-module mkReconfigurableMETA_CHAIN_CounterReconfigurationTest(Empty);
+module mkReconfigurableMETA_CHAIN_CounterReconfigurationTest(Test);
     let g <- mkReconfigurableMETA_CHAIN_3(Location { x: 0, y: 0 });
 
     Reg#(Bit#(8)) res_ctr <- mkReg(0);
@@ -204,12 +205,12 @@ module mkReconfigurableMETA_CHAIN_CounterReconfigurationTest(Empty);
         endaction
         while (res_ctr < 10) noAction;
         $display("SUCCESS: Counter test with reconfiguration passed");
-        $finish(0);
+        test_success();
     endseq);
 endmodule
 
 // Counter -> Broadcast (outputs 0 and 1) and dequeue just the outputs.
-module mkReconfigurableMETA_CHAIN_CounterBroadcastTest(Empty);
+module mkReconfigurableMETA_CHAIN_CounterBroadcastTest(Test);
     let g <- mkReconfigurableMETA_CHAIN_3(Location { x: 0, y: 0 });
 
     // Track what each broadcast leg produced.
@@ -241,7 +242,7 @@ module mkReconfigurableMETA_CHAIN_CounterBroadcastTest(Empty);
             $display("Received value0: ", fshow(val));
         end else begin
             $display("Fatal: output0 mismatch: ", fshow(d));
-            $fatal(1);
+            test_failure_with_code(1);
         end
         g.sends[0].ack();
     endrule
@@ -254,7 +255,7 @@ module mkReconfigurableMETA_CHAIN_CounterBroadcastTest(Empty);
             $display("Received value: ", fshow(val));
         end else begin
             $display("Fatal: output1 mismatch: ", fshow(d));
-            $fatal(1);
+            test_failure_with_code(1);
         end
         g.sends[1].ack();
     endrule
@@ -291,7 +292,7 @@ module mkReconfigurableMETA_CHAIN_CounterBroadcastTest(Empty);
 
         action
             $display("SUCCESS: Counter->Broadcast produced mirrored outputs 0..3 on ports 0 and 1");
-            $finish(0);
+            test_success();
         endaction
     endseq);
 endmodule

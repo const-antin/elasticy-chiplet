@@ -6,8 +6,9 @@ import Vector::*;
 import StmtFSM::*;
 import Configs::*;
 import SpecialFIFOs::*;
+import TestBase::*;
 
-module mkScalarUnaryMapTest (Empty);
+module mkScalarUnaryMapTest (Test);
 
     // Create ALU for binary operations
     ALU alu <- mkALU();
@@ -34,6 +35,7 @@ module mkScalarUnaryMapTest (Empty);
     );
 
     mkAutoFSM (
+        seq
         par 
         seq 
             action 
@@ -127,5 +129,9 @@ module mkScalarUnaryMapTest (Empty);
             endpar 
         endseq 
         endpar
+        action
+            test_success();
+        endaction
+        endseq
     );
 endmodule

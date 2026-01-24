@@ -5,8 +5,9 @@ import Types::*;
 import Vector::*;
 import Instructions::*;
 import StmtFSM::*;
+import TestBase::*;
 
-module mkReconfigurabilityTest(Empty);
+module mkReconfigurabilityTest(Test);
 
     Vector#(NUM_PCUS, PCU_IFC) pcus <- replicateM(mkPCU);
     
@@ -116,7 +117,7 @@ module mkReconfigurabilityTest(Empty);
                         let t <- interconnect.system_get_from_interconnect(0);
                         $display("Received message from system: %s", fshow(t));
                         if (t matches tagged Tag_EndToken) begin
-                            $finish(0);
+                            test_success();
                         end
                     endaction
             endseq 

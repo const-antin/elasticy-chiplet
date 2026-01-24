@@ -10,8 +10,9 @@ import CommitToFIFO::*;
 import CommitIfc::*;
 import Connectable::*;
 import StmtFSM::*;
+import TestBase::*;
 
-module mkPMUPassthroughTest (Empty);
+module mkPMUPassthroughTest (Test);
     Vector#(NUM_PMUS_X, Vector#(NUM_PMUS_Y, PMU_IFC)) cpmus <- mkCPMUGrid;
 
     let i <- replicateM(mkPipelineFIFOF);
@@ -55,10 +56,8 @@ module mkPMUPassthroughTest (Empty);
                     i[i].enq(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: i }, ctr: 0 });
                 end
             endaction 
-            action 
-
-            endaction 
-            
+            repeat(200) noAction();
+            test_success();
         endseq
     );
 endmodule 

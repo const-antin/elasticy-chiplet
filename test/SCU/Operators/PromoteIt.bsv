@@ -3,6 +3,7 @@ import Reconfigurable_Any::*;
 import SerDesInstruction::*;
 import Types::*; import Parameters::*; import Configs::*; import Operation::*;
 import Vector::*; import List::*; import StmtFSM::*;
+import TestBase::*;
 
 function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
   provisos (Bits#(t, _));
@@ -112,7 +113,7 @@ ReconfigurableMETA_CHAIN_3_Config config_printer4 = ReconfigurableMETA_CHAIN_3_C
 };
 
 (* synthesize *)
-module mkPromoteIt(Empty);
+module mkPromoteIt(Test);
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   
   mkAutoFSM(seq
@@ -164,7 +165,7 @@ module mkPromoteIt(Empty);
     action 
       $display("[%0t] PromoteIt: Codegen completed", $time);
       $display("[%0t] Architecture: Counter -> Promote -> Promote -> Promote -> Promote -> Printer", $time);
-      $finish(0);
+      test_success();
     endaction
   endseq);
 endmodule

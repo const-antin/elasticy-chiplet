@@ -3,10 +3,11 @@ package RegFileOfFIFOsSimpleTest;
 import RegFileOfFIFOs::*;
 import Vector::*;
 import StmtFSM::*;
+import TestBase::*;
 
 // Simple but comprehensive test for RegFile-based FIFOs
 (* synthesize *)
-module mkRegFileOfFIFOsSimpleTest (Empty);
+module mkRegFileOfFIFOsSimpleTest (Test);
     // Create a small test instance
     RegFileOfFIFOs#(4, 4, UInt#(32)) fifos <- mkRegFileOfFIFOs();
     
@@ -340,7 +341,7 @@ module mkRegFileOfFIFOsSimpleTest (Empty);
             $display("========================================\n");
         endaction
         
-        $finish(0);
+        test_success();
     endseq;
     
     mkAutoFSM(test_sequence);

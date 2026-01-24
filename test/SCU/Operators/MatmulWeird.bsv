@@ -3,6 +3,7 @@ import Reconfigurable_Any::*;
 import SerDesInstruction::*;
 import Types::*; import Parameters::*; import Configs::*; import Operation::*;
 import Vector::*; import List::*; import StmtFSM::*;
+import TestBase::*;
 
 function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
   provisos (Bits#(t, _));
@@ -32,12 +33,12 @@ function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
 endfunction
 
 (* synthesize *)
-module mkPackedConfigsSmoke(Empty);
+module mkPackedConfigsSmoke(Test);
 
 // Group Configurations
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     io1: tagged Invalid, // Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: fromInteger(1), tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(8), Nil)))), fromInteger(0)), out_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(8), Nil)))), fromInteger(0)), stride: vecFromListPad(Cons(fromInteger(8), Cons(fromInteger(8), Cons(fromInteger(16), Cons(fromInteger(1), Nil)))), fromInteger(0)), transposed: False, file_path_id: fromInteger(0)}),
-    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 32} /* no meta node in group */,
+    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 32, my_id: GlobalPortID {sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0}} /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_IO },
@@ -46,7 +47,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
  };
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
     io1: tagged Invalid, // Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: fromInteger(0), tensor_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(3), Cons(fromInteger(8), Cons(fromInteger(2), Nil)))), fromInteger(0)), out_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(3), Cons(fromInteger(1), Cons(fromInteger(2), Cons(fromInteger(8), Nil))))), fromInteger(0)), stride: vecFromListPad(Cons(fromInteger(0), Cons(fromInteger(16), Cons(fromInteger(48), Cons(fromInteger(1), Cons(fromInteger(16), Nil))))), fromInteger(0)), transposed: True, file_path_id: fromInteger(3)}),
-    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: 1, max: 32} /* no meta node in group */,
+    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: 1, max: 32, my_id: GlobalPortID {sid: StreamID{ id:1, compute_type: ComputeType_IO }, pid: 1}} /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:1, compute_type: ComputeType_IO },
@@ -97,7 +98,7 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
         idx <= idx + 1;
       endaction
     action encoder.close(); endaction
-    action $display("PackedConfigs: touched all configs (0..7)"); $finish(0); endaction
+    action $display("PackedConfigs: touched all configs (0..7)"); test_success(); endaction
   endseq);
 endmodule
 endpackage

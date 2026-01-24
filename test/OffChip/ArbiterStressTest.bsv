@@ -2,8 +2,9 @@ import Operation::*;
 import RamulatorArbiter::*;
 import Debug::*;
 import FShow::*;
+import TestBase::*;
 
-module mkSingleArbiter(Empty);
+module mkSingleArbiter(Test);
     RamulatorArbiter_IFC#(1) arbiter <- mkRamulatorArbiter(1);
     Reg#(Int#(64)) cc <- mkReg(0);
     Reg#(Int#(64)) count <- mkReg(0);
@@ -19,9 +20,14 @@ module mkSingleArbiter(Empty);
         $display("mod_0 output %d at cycle %d", count, cc);
         count <= count + 1;
     endrule
+
+    rule done (cc > 5000);
+        $display("PASS: mkSingleArbiter ran for %0d cycles (count=%0d)", cc, count);
+        test_success();
+    endrule
 endmodule
 
-module mkArbiterStressTest(Empty);
+module mkArbiterStressTest(Test);
     RamulatorArbiter_IFC#(4) arbiter <- mkRamulatorArbiter(4);
 
     let cc <- mkReg(0);
@@ -54,5 +60,10 @@ module mkArbiterStressTest(Empty);
     rule mod_3_output if (cc % 1024 == 0);
         let msg <- mod_3.get(0);
         $display("mod_3 output:", fshow(msg));
+    endrule
+
+    rule done (cc > 20000);
+        $display("PASS: mkArbiterStressTest ran for %0d cycles", cc);
+        test_success();
     endrule
 endmodule

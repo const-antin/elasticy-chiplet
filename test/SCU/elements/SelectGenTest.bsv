@@ -8,9 +8,10 @@ import Parameters::*;
 import StmtFSM::*;
 import Configs::*;
 import GetPut::*;
+import TestBase::*;
 
 (* synthesize *)
-module mkSelectGenTest(Empty);
+module mkSelectGenTest(Test);
     // --- Setup ---
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
     Reg#(SelectedIOUnit) selected <- mkReg(SelectGen_Selected);
@@ -65,7 +66,7 @@ module mkSelectGenTest(Empty);
         // Check for completion
         if (rcvd == 63) begin
             $display("[%0t] SelectGenTest: SUCCESS - Received all 64 tiles!", $time);
-            $finish(0);
+            test_success();
         end
     endrule
     
@@ -79,7 +80,7 @@ module mkSelectGenTest(Empty);
         end
         if (cycles > 100000) begin
             $display("[%0t] SelectGenTest: TIMEOUT - only received %0d/64 tiles", $time, rcvd);
-            $finish(1);
+            test_failure();
         end
     endrule
 

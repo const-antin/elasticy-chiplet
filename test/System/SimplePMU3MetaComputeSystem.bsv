@@ -25,6 +25,7 @@ import SchedulerToPreemptionTypes::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
 import CPMUGrid::*;
 import PMU::*;
+import TestBase::*;
 
 typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= MAX_STREAM_IDS_PER_TYPE)
 typedef 30 NUM_DEPTH;
@@ -95,7 +96,7 @@ module mkSimplePMU3MetaComputePreemptionTable(MultiPortPreemptionTable_IFC#(NUM_
     return p;
 endmodule
 
-module mkSimplePMU3MetaComputeSystemTest (Empty);
+module mkSimplePMU3MetaComputeSystemTest (Test);
 
     // Instantiate the C grid to ensure the tick rule runs
     // This is necessary for the C-side PMU processing to work

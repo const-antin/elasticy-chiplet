@@ -8,8 +8,9 @@ import SpecialFIFOs::*;
 import StmtFSM::*;
 import Connectable::*;
 import CommitToFIFO::*;
+import TestBase::*;
 
-module mkHandshakeTest(Empty);
+module mkHandshakeTest(Test);
 
     // Minimal smoke test to ensure the NewHandshake interfaces build and
     // the simulation terminates (so auto_tests doesn't time out).
@@ -30,10 +31,10 @@ module mkHandshakeTest(Empty);
 
     mkAutoFSM(
         seq
-            source.reconfigure(tid);
-            sink.reconfigure(tagged Valid tid);
+            source.reconfigure(tagged Valid tid);
+            sink.reconfigure(tid);
             repeat(5) noAction();
-            $finish(0);
+            test_success();
         endseq
     );
 endmodule 

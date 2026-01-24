@@ -4,9 +4,10 @@ import Parameters::*;
 import StmtFSM::*;
 import GetPut::*;
 import InterconnectTypes::*;
+import TestBase::*;
 
-module mkInterconnectBlockTest(Empty);
-    InterconnectIfc#(4, 1) interconnect <- mkInterconnect(2);
+module mkInterconnectBlockTest(Test);
+    InterconnectIfc#(4, 1) interconnect <- mkInterconnect(2, 0);
 
     let sender_2 <- mkAutoFSM(
         seq

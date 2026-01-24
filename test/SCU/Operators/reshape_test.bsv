@@ -6,8 +6,9 @@ import FIFO::*;
 import List::*;
 import Vector::*;
 import GetPut::*;
+import TestBase::*;
 
-module mkReshapeTest (Empty);
+module mkReshapeTest (Test);
     let input_fifo <- mkFIFO;
     let output_fifo <- mkFIFO;
     Empty mod_7 <- mkTiledReshape(7, 16, 512, 1, tagged Valid 0, cons(fifoToGetS(input_fifo), nil), cons(toPut(output_fifo), nil));
@@ -44,7 +45,7 @@ module mkReshapeTest (Empty);
                 $display("output: %s", fshow(output_fifo.first));
                 output_fifo.deq;
                 if (output_fifo.first == tagged Tag_EndToken) begin 
-                    $finish();
+                    test_success();
                 end 
             endaction
         endpar 

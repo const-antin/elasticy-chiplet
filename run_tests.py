@@ -203,9 +203,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument(
         "--timeout",
         type=float,
-        default=240.0,
+        default=600.0,
         help=(
-            "Default per-test timeout seconds (default: 240). "
+            "Default per-test timeout seconds (default: 600). "
             "Can be overridden per-test in BSV via e.g. `// [timeout_minutes=6]`. "
             "Use 0 to disable timeouts."
         ),

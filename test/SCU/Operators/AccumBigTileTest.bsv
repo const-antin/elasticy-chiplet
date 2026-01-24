@@ -4,6 +4,7 @@ import Types::*;
 import Vector::*;
 import FShow::*;
 import FIFO::*;
+import TestBase::*;
 
 function Int#(32) state_to_st(Int#(32) i);
     Int#(32) t;
@@ -35,7 +36,7 @@ function Int#(32) state_to_output_st(Int#(32) i);
     return t;
 endfunction
 
-module mkAccumBigTileTest(Empty);
+module mkAccumBigTileTest(Test);
     let accum_rank = 3;
     let accum <- mkAccumBigTile(add_tile, accum_rank);
     let sized_fifo <- mkSizedFIFO(128);
@@ -67,7 +68,7 @@ module mkAccumBigTileTest(Empty);
         
         if (tpl_1(k.Tag_Data).Tag_Tile != 4 || tpl_2(k.Tag_Data) != state_to_output_st(drained)) begin
             $display("FAIL");
-            $finish(-1);
+            test_failure_with_code(1);
         end
         $display("drained: %d (Tile ", drained, fshow(k), ")");
         drained <= drained + 1;
@@ -76,12 +77,12 @@ module mkAccumBigTileTest(Empty);
     rule finish;
         if (drained == 4) begin
             $display("SUCCESS");
-            $finish(0);
+            test_success();
         end
     endrule
 endmodule
 
-module mkAccumBigTileWithBufferizeTest(Empty);
+module mkAccumBigTileWithBufferizeTest(Test);
     let accum_rank = 3;
     let accum <- mkAccumBigTile(add_tile, accum_rank);
     Bufferize#(16, 4) bufferize <- mkSimpleBufferize(16, 2, 4);
@@ -117,7 +118,7 @@ module mkAccumBigTileWithBufferizeTest(Empty);
         
         if (tpl_1(k.Tag_Data).Tag_Tile != 4 || tpl_2(k.Tag_Data) != state_to_output_st(drained)) begin
             $display("FAIL");
-            $finish(-1);
+            test_failure_with_code(1);
         end
         $display("drained: %d (Tile ", drained, fshow(k), ")");
         drained <= drained + 1;
@@ -126,7 +127,7 @@ module mkAccumBigTileWithBufferizeTest(Empty);
     rule finish;
         if (drained == 4) begin
             $display("SUCCESS");
-            $finish(0);
+            test_success();
         end
     endrule
 endmodule

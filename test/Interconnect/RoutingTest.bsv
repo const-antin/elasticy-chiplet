@@ -1,19 +1,19 @@
 package RoutingTest;
 
 import FIFO::*;
+import FIFOF::*;
 import Vector::*;
 import Types::*;
 import Parameters::*;
 import Operation::*;
 import GetPut::*;
 import Routing::*;
+import StmtFSM::*;
+import TestBase::*;
 
-interface RoutingTestbench_IFC;
-endinterface
-
-module mkRoutingTestbench (RoutingTestbench_IFC);
+module mkRoutingTestbench (Test);
     RoutingMesh_IFC mesh <- mkRoutingMesh;
-    
+
     // Test state
     Reg#(UInt#(32)) cycle_count <- mkReg(0);
     Reg#(UInt#(8)) test_phase <- mkReg(0);
@@ -28,7 +28,7 @@ module mkRoutingTestbench (RoutingTestbench_IFC);
         cycle_count <= cycle_count + 1;
         if (cycle_count > 500) begin
             $display("Test timed out at cycle %d", cycle_count);
-            $finish();
+            test_failure();
         end
     endrule
 
@@ -99,9 +99,11 @@ module mkRoutingTestbench (RoutingTestbench_IFC);
                 $display("SUCCESS: Received correct message at (1,1) PMU: tile=%d", tile_val);
             end else begin
                 $display("ERROR: Wrong tile data received at (1,1) PMU");
+                test_failure();
             end
         end else begin
             $display("ERROR: Wrong message type received at (1,1) PMU");
+            test_failure();
         end
         
         test_phase <= test_phase + 1;
@@ -119,9 +121,11 @@ module mkRoutingTestbench (RoutingTestbench_IFC);
                 $display("SUCCESS: Received correct message at (1,1) PMU: tile=%d", tile_val);
             end else begin
                 $display("ERROR: Wrong tile data received at (1,1) PMU");
+                test_failure();
             end
         end else begin
             $display("ERROR: Wrong message type received at (1,1) PMU");
+            test_failure();
         end
         
         test_phase <= test_phase + 1;
@@ -159,9 +163,11 @@ module mkRoutingTestbench (RoutingTestbench_IFC);
                 $display("SUCCESS: Received correct message at (2,2) PCU0: tile=%d", tile_val);
             end else begin
                 $display("ERROR: Wrong tile data received at (2,2) PCU0");
+                test_failure();
             end
         end else begin
             $display("ERROR: Wrong message type received at (2,2) PCU0");
+            test_failure();
         end
         
         test_phase <= test_phase + 1;
@@ -199,9 +205,11 @@ module mkRoutingTestbench (RoutingTestbench_IFC);
                 $display("SUCCESS: PCU-to-PCU message received correctly: tile=%d", tile_val);
             end else begin
                 $display("ERROR: Wrong PCU-to-PCU tile data");
+                test_failure();
             end
         end else begin
             $display("ERROR: Wrong PCU-to-PCU message type");
+            test_failure();
         end
         
         test_phase <= test_phase + 1;
@@ -217,14 +225,15 @@ module mkRoutingTestbench (RoutingTestbench_IFC);
             $display("SUCCESS: All routing tests passed!");
         end else begin
             $display("FAILURE: Packet count mismatch");
+            test_failure();
         end
         
-        $finish();
+        test_success();
     endrule
     
 endmodule
 
-module mkTestRoutingMesh (Empty);
+module mkTestRoutingMesh (Test);
     RoutingTestbench_IFC testbench <- mkRoutingTestbench;
 endmodule
 

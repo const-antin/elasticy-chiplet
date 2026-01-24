@@ -3,6 +3,7 @@ import Reconfigurable_Any::*;
 import SerDesInstruction::*;
 import Types::*; import Parameters::*; import Configs::*; import Operation::*;
 import Vector::*; import List::*; import StmtFSM::*;
+import TestBase::*;
 function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
   provisos (Bits#(t, _));
   function Vector#(n, t) fill(Integer i, List#(t) lst, Vector#(n, t) acc);
@@ -93,7 +94,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_6 = ReconfigurableMATMUL_0PRE_0POS
     ready: False
  };
 (* synthesize *)
-module mkPackedConfigsSmoke(Empty);
+module mkPackedConfigsSmoke(Test);
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);
   function UInt#(32) divB(UInt#(32) x); return x / fromInteger(16); endfunction
@@ -119,7 +120,7 @@ module mkPackedConfigsSmoke(Empty);
         idx <= idx + 1;
       endaction
     action encoder.close(); endaction
-    action $display("PackedConfigs: touched all configs (0..7)"); $finish(0); endaction
+    action $display("PackedConfigs: touched all configs (0..7)"); test_success(); endaction
   endseq);
 endmodule
 endpackage

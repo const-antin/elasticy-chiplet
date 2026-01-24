@@ -3,6 +3,7 @@ import Reconfigurable_Any::*;
 import SerDesInstruction::*;
 import Types::*; import Parameters::*; import Configs::*; import Operation::*;
 import Vector::*; import List::*; import StmtFSM::*;
+import TestBase::*;
 
 
 function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
@@ -33,7 +34,7 @@ function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)
 endfunction
 
 (* synthesize *)
-module mkPackedConfigsSmoke(Empty);
+module mkPackedConfigsSmoke(Test);
 
 
 // Group Configurations
@@ -152,7 +153,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
         idx <= idx + 1;
       endaction
     action encoder.close(); endaction
-    action $display("PackedConfigs: touched all configs (0..7)"); $finish(0); endaction
+    action $display("PackedConfigs: touched all configs (0..7)"); test_success(); endaction
   endseq);
 endmodule
 endpackage
