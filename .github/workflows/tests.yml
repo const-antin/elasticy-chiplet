@@ -15,7 +15,7 @@ jobs:
     # Requires a self-hosted runner. Add a custom label like "hwsim-bluespec"
     # so this doesn't run on every self-hosted machine.
     runs-on: [self-hosted, hwsim-bluespec]
-    timeout-minutes: 480
+    timeout-minutes: 960
 
     steps:
       - name: Checkout
@@ -43,6 +43,36 @@ jobs:
 
           rm -rf build/test_results build/test_builds
           python3 ./run_tests.py --write-json --timeout 600 --jobs "${JOBS}"
+
+      - name: Build mkModernHeteroSystemTest (Bluesim compile+link)
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/test_results
+
+          # Ensure artifact represents *this* run (avoid stale outputs).
+          rm -rf \
+            build/bluesim/ModernHeteroSystem_mkModernHeteroSystemTest \
+            build/bin/mkModernHeteroSystemTest_b_sim \
+            build/bin/mkModernHeteroSystemTest_b_sim.so
+
+          {
+            echo "=== b_compile ==="
+            LC_ALL=C LANG=C make b_compile TOPFILE=src/System/ModernHeteroSystem.bsv TOPMODULE=mkModernHeteroSystemTest
+            echo "=== b_link ==="
+            LC_ALL=C LANG=C make b_link TOPFILE=src/System/ModernHeteroSystem.bsv TOPMODULE=mkModernHeteroSystemTest
+          } > build/test_results/mkModernHeteroSystemTest_build.out 2> build/test_results/mkModernHeteroSystemTest_build.err
+
+      - name: Upload mkModernHeteroSystemTest Bluesim build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mkModernHeteroSystemTest-bluesim-${{ github.run_id }}
+          path: |
+            build/bluesim/ModernHeteroSystem_mkModernHeteroSystemTest/**
+            build/bin/mkModernHeteroSystemTest_b_sim*
+          if-no-files-found: warn
 
       - name: Upload per-test logs
         if: always()

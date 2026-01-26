@@ -71,9 +71,14 @@ def iter_bsv_files(root: Path) -> Iterable[Path]:
                 yield Path(dirpath) / fn
 
 
-def discover_tests(root: Path) -> list[DiscoveredTest]:
+def discover_tests(repo_root: Path, scan_root: Path | None = None) -> list[DiscoveredTest]:
+    # By convention, auto-discovered tests live under `test/`.
+    # (This avoids accidentally treating modules under `src/` as runnable tests.)
+    if scan_root is None:
+        scan_root = repo_root / "test"
+
     tests: list[DiscoveredTest] = []
-    for path in iter_bsv_files(root):
+    for path in iter_bsv_files(scan_root):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -96,7 +101,7 @@ def discover_tests(root: Path) -> list[DiscoveredTest]:
             if tm:
                 timeout_s = float(tm.group(1)) * 60.0
 
-            rel = os.path.relpath(path, root)
+            rel = os.path.relpath(path, repo_root)
             tests.append(
                 DiscoveredTest(
                     rel_file=rel,
