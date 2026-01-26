@@ -1,7 +1,7 @@
 import Types::*;
 import Parameters::*;
 
-typedef 8 INTERCONNECT_CREDIT_SLOTS;
+typedef 14 INTERCONNECT_CREDIT_SLOTS;
 
 typedef UInt#(4) CreditCount;
 
