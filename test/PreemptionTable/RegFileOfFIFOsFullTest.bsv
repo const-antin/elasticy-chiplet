@@ -62,7 +62,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: Expected 100, got %0d", val);
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ First = 100 (correct)");
+                $display("  First = 100 (correct)");
             small_fifos.deq(0);
         endaction
         
@@ -72,7 +72,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: Expected 101, got %0d", val);
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ First = 101 (correct)");
+                $display("  First = 101 (correct)");
             small_fifos.deq(0);
         endaction
         
@@ -82,7 +82,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: Expected 102, got %0d", val);
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ First = 102 (correct)");
+                $display("  First = 102 (correct)");
             small_fifos.deq(0);
         endaction
         
@@ -117,10 +117,10 @@ module mkRegFileOfFIFOsFullTest (Test);
         action
             if (!small_fifos.notEmpty(0) || !small_fifos.notEmpty(1) || 
                 !small_fifos.notEmpty(2) || !small_fifos.notEmpty(3)) begin
-                $display("  ERROR: Some FIFOs are empty when they shouldn't be");
+                $display("  ERROR: Some FIFOs are empty when they shouldnt be");
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ All FIFOs 0-3 are not empty");
+                $display("  All FIFOs 0-3 are not empty");
         endaction
         
         // Drain in reverse order
@@ -128,7 +128,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(16) val = small_fifos.first(3);
             small_fifos.deq(3);
             if (val == 4000)
-                $display("  ✓ FIFO 3: dequeued 4000 (correct)");
+                $display("  FIFO 3: dequeued 4000 (correct)");
             else begin
                 $display("  ERROR: FIFO 3 expected 4000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -139,7 +139,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(16) val = small_fifos.first(2);
             small_fifos.deq(2);
             if (val == 3000)
-                $display("  ✓ FIFO 2: dequeued 3000 (correct)");
+                $display("  FIFO 2: dequeued 3000 (correct)");
             else begin
                 $display("  ERROR: FIFO 2 expected 3000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -150,7 +150,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(16) val = small_fifos.first(1);
             small_fifos.deq(1);
             if (val == 2000)
-                $display("  ✓ FIFO 1: dequeued 2000 (correct)");
+                $display("  FIFO 1: dequeued 2000 (correct)");
             else begin
                 $display("  ERROR: FIFO 1 expected 2000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -161,7 +161,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(16) val = small_fifos.first(0);
             small_fifos.deq(0);
             if (val == 1000)
-                $display("  ✓ FIFO 0: dequeued 1000 (correct)");
+                $display("  FIFO 0: dequeued 1000 (correct)");
             else begin
                 $display("  ERROR: FIFO 0 expected 1000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -198,7 +198,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: FIFO should be full");
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ FIFO is full");
+                $display("  FIFO is full");
         endaction
         
         // Dequeue 2 elements
@@ -229,7 +229,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: FIFO should be full after circular wrap");
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ FIFO is full after wrap-around");
+                $display("  FIFO is full after wrap-around");
         endaction
         
         // Drain and verify order
@@ -237,7 +237,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(16) val = small_fifos.first(1);
             small_fifos.deq(1);
             if (val == 30)
-                $display("  ✓ Dequeued 30 (correct)");
+                $display("  Dequeued 30 (correct)");
             else begin
                 $display("  ERROR: Expected 30, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -247,7 +247,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(16) val = small_fifos.first(1);
             small_fifos.deq(1);
             if (val == 40)
-                $display("  ✓ Dequeued 40 (correct)");
+                $display("  Dequeued 40 (correct)");
             else begin
                 $display("  ERROR: Expected 40, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -257,7 +257,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(16) val = small_fifos.first(1);
             small_fifos.deq(1);
             if (val == 50)
-                $display("  ✓ Dequeued 50 (correct)");
+                $display("  Dequeued 50 (correct)");
             else begin
                 $display("  ERROR: Expected 50, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -267,7 +267,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(16) val = small_fifos.first(1);
             small_fifos.deq(1);
             if (val == 60)
-                $display("  ✓ Dequeued 60 (correct)");
+                $display("  Dequeued 60 (correct)");
             else begin
                 $display("  ERROR: Expected 60, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -299,7 +299,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: FIFO should not be empty");
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ FIFO is not empty before clear");
+                $display("  FIFO is not empty before clear");
         endaction
         
         // Clear it
@@ -314,7 +314,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: FIFO should be empty after clear");
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ FIFO is empty after clear");
+                $display("  FIFO is empty after clear");
         endaction
         
         // Verify it's not full
@@ -323,7 +323,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: FIFO should not be full after clear");
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ FIFO is not full after clear");
+                $display("  FIFO is not full after clear");
         endaction
         
         // =============================================
@@ -370,7 +370,7 @@ module mkRegFileOfFIFOsFullTest (Test);
         action
             if (med_fifos.notEmpty(0) && med_fifos.notEmpty(1) && 
                 med_fifos.notEmpty(2) && med_fifos.notEmpty(3))
-                $display("  ✓ FIFOs 0-3 are not empty");
+                $display("  FIFOs 0-3 are not empty");
             else begin
                 $display("  ERROR: Some FIFOs 0-3 are empty");
                 test_errors <= test_errors + 1;
@@ -381,7 +381,7 @@ module mkRegFileOfFIFOsFullTest (Test);
         action
             if (med_fifos.notEmpty(4) && med_fifos.notEmpty(5) && 
                 med_fifos.notEmpty(6) && med_fifos.notEmpty(7))
-                $display("  ✓ FIFOs 4-7 are not empty");
+                $display("  FIFOs 4-7 are not empty");
             else begin
                 $display("  ERROR: Some FIFOs 4-7 are empty");
                 test_errors <= test_errors + 1;
@@ -393,7 +393,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(32) val = med_fifos.first(0);
             med_fifos.deq(0);
             if (val == 0)
-                $display("  ✓ FIFO 0: dequeued 0 (correct)");
+                $display("  FIFO 0: dequeued 0 (correct)");
             else begin
                 $display("  ERROR: FIFO 0 expected 0, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -403,7 +403,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(32) val = med_fifos.first(1);
             med_fifos.deq(1);
             if (val == 1000)
-                $display("  ✓ FIFO 1: dequeued 1000 (correct)");
+                $display("  FIFO 1: dequeued 1000 (correct)");
             else begin
                 $display("  ERROR: FIFO 1 expected 1000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -413,7 +413,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(32) val = med_fifos.first(2);
             med_fifos.deq(2);
             if (val == 2000)
-                $display("  ✓ FIFO 2: dequeued 2000 (correct)");
+                $display("  FIFO 2: dequeued 2000 (correct)");
             else begin
                 $display("  ERROR: FIFO 2 expected 2000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -423,7 +423,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(32) val = med_fifos.first(3);
             med_fifos.deq(3);
             if (val == 3000)
-                $display("  ✓ FIFO 3: dequeued 3000 (correct)");
+                $display("  FIFO 3: dequeued 3000 (correct)");
             else begin
                 $display("  ERROR: FIFO 3 expected 3000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -433,7 +433,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(32) val = med_fifos.first(4);
             med_fifos.deq(4);
             if (val == 4000)
-                $display("  ✓ FIFO 4: dequeued 4000 (correct)");
+                $display("  FIFO 4: dequeued 4000 (correct)");
             else begin
                 $display("  ERROR: FIFO 4 expected 4000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -443,7 +443,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(32) val = med_fifos.first(5);
             med_fifos.deq(5);
             if (val == 5000)
-                $display("  ✓ FIFO 5: dequeued 5000 (correct)");
+                $display("  FIFO 5: dequeued 5000 (correct)");
             else begin
                 $display("  ERROR: FIFO 5 expected 5000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -453,7 +453,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(32) val = med_fifos.first(6);
             med_fifos.deq(6);
             if (val == 6000)
-                $display("  ✓ FIFO 6: dequeued 6000 (correct)");
+                $display("  FIFO 6: dequeued 6000 (correct)");
             else begin
                 $display("  ERROR: FIFO 6 expected 6000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -463,7 +463,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             UInt#(32) val = med_fifos.first(7);
             med_fifos.deq(7);
             if (val == 7000)
-                $display("  ✓ FIFO 7: dequeued 7000 (correct)");
+                $display("  FIFO 7: dequeued 7000 (correct)");
             else begin
                 $display("  ERROR: FIFO 7 expected 7000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -496,7 +496,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             Int#(32) val = large_fifos.first(0);
             large_fifos.deq(0);
             if (val == -1000)
-                $display("  ✓ FIFO 0: dequeued -1000 (correct)");
+                $display("  FIFO 0: dequeued -1000 (correct)");
             else begin
                 $display("  ERROR: FIFO 0 expected -1000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -507,7 +507,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             Int#(32) val = large_fifos.first(15);
             large_fifos.deq(15);
             if (val == 1000)
-                $display("  ✓ FIFO 15: dequeued 1000 (correct)");
+                $display("  FIFO 15: dequeued 1000 (correct)");
             else begin
                 $display("  ERROR: FIFO 15 expected 1000, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -518,7 +518,7 @@ module mkRegFileOfFIFOsFullTest (Test);
             Int#(32) val = large_fifos.first(7);
             large_fifos.deq(7);
             if (val == 0)
-                $display("  ✓ FIFO 7: dequeued 0 (correct)");
+                $display("  FIFO 7: dequeued 0 (correct)");
             else begin
                 $display("  ERROR: FIFO 7 expected 0, got %0d", val);
                 test_errors <= test_errors + 1;
@@ -537,7 +537,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: Empty FIFO reports notEmpty");
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ Empty FIFO: notEmpty = False");
+                $display("  Empty FIFO: notEmpty = False");
         endaction
         
         action
@@ -545,7 +545,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: Empty FIFO reports full");
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ Empty FIFO: notFull = True");
+                $display("  Empty FIFO: notFull = True");
         endaction
         
         // Add one element
@@ -559,7 +559,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: Non-empty FIFO reports empty");
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ Non-empty FIFO: notEmpty = True");
+                $display("  Non-empty FIFO: notEmpty = True");
         endaction
         
         action
@@ -567,7 +567,7 @@ module mkRegFileOfFIFOsFullTest (Test);
                 $display("  ERROR: Non-full FIFO reports full");
                 test_errors <= test_errors + 1;
             end else
-                $display("  ✓ Non-full FIFO: notFull = True");
+                $display("  Non-full FIFO: notFull = True");
         endaction
         
         // Drain it
@@ -584,9 +584,9 @@ module mkRegFileOfFIFOsFullTest (Test);
             $display("========================================");
             $display("Total Errors: %0d", test_errors);
             if (test_errors == 0)
-                $display("✓ ALL TESTS PASSED!");
+                $display("ALL TESTS PASSED!");
             else
-                $display("✗ SOME TESTS FAILED");
+                $display("SOME TESTS FAILED");
             $display("========================================\n");
         endaction
         
