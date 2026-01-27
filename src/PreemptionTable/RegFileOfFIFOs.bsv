@@ -22,6 +22,9 @@ interface RegFileOfFIFOs#(numeric type num_fifos, numeric type fifo_depth, type 
     // Check if the FIFO at the specified address is not empty
     // This method can be called for multiple FIFOs in the same cycle
     method Bool notEmpty(UInt#(TLog#(num_fifos)) fifo_sel);
+
+    // Return all not empty FIFOs as a bit vector
+    method Bit#(num_fifos) notEmptyVector();
     
     // Check if the FIFO at the specified address is not full
     // This method can only be called for one FIFO in the same cycle
@@ -55,7 +58,7 @@ module mkRegFileOfFIFOs(RegFileOfFIFOs#(num_fifos, fifo_depth, fifo_type))
     RegFile#(UInt#(TLog#(num_fifos)), UInt#(TLog#(TAdd#(fifo_depth, 1)))) read_ptrs <- mkRegFileFull();
     RegFile#(UInt#(TLog#(num_fifos)), UInt#(TLog#(TAdd#(fifo_depth, 1)))) write_ptrs <- mkRegFileFull();
     RegFile#(UInt#(TLog#(num_fifos)), UInt#(TLog#(TAdd#(fifo_depth, 1)))) counts <- mkRegFileFull();
-    Vector#(num_fifos, Reg#(Bool)) not_empty <- replicateM(mkReg(False));
+    Reg#(Vector#(num_fifos, Bool)) not_empty <- mkReg(replicate(False));
     
     // Helper function to compute storage address
     function UInt#(TLog#(TMul#(num_fifos, fifo_depth))) computeAddr(
@@ -79,7 +82,9 @@ module mkRegFileOfFIFOs(RegFileOfFIFOs#(num_fifos, fifo_depth, fifo_type))
             next_write = 0;
         write_ptrs.upd(fifo_sel, next_write);
         counts.upd(fifo_sel, count + 1);
-        not_empty[fifo_sel] <= True;
+        let new_not_empty = not_empty;
+        new_not_empty[fifo_sel] = True;
+        not_empty <= new_not_empty;
     endmethod
     
     method Action deq(UInt#(TLog#(num_fifos)) fifo_sel);
@@ -92,7 +97,9 @@ module mkRegFileOfFIFOs(RegFileOfFIFOs#(num_fifos, fifo_depth, fifo_type))
         read_ptrs.upd(fifo_sel, next_read);
         let next_count = count - 1;
         counts.upd(fifo_sel, next_count);
-        not_empty[fifo_sel] <= (next_count > 0);
+        let new_not_empty = not_empty;
+        new_not_empty[fifo_sel] = (next_count > 0);
+        not_empty <= new_not_empty;
     endmethod
     
     method fifo_type first(UInt#(TLog#(num_fifos)) fifo_sel);
@@ -104,6 +111,10 @@ module mkRegFileOfFIFOs(RegFileOfFIFOs#(num_fifos, fifo_depth, fifo_type))
     method Bool notEmpty(UInt#(TLog#(num_fifos)) fifo_sel);
         return not_empty[fifo_sel];
     endmethod
+
+    method Bit#(num_fifos) notEmptyVector();
+        return pack(not_empty);
+    endmethod
     
     method Bool notFull(UInt#(TLog#(num_fifos)) fifo_sel);
         return counts.sub(fifo_sel) < fromInteger(valueOf(fifo_depth));
@@ -113,7 +124,9 @@ module mkRegFileOfFIFOs(RegFileOfFIFOs#(num_fifos, fifo_depth, fifo_type))
         read_ptrs.upd(fifo_sel, 0);
         write_ptrs.upd(fifo_sel, 0);
         counts.upd(fifo_sel, 0);
-        not_empty[fifo_sel] <= False;
+        let new_not_empty = not_empty;
+        new_not_empty[fifo_sel] = False;
+        not_empty <= new_not_empty;
     endmethod
 endmodule
 
