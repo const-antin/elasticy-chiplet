@@ -18,9 +18,6 @@ endinterface
 module mkDebugOperation#(Operation_IFC op, String name) (DebugOperation);
     method Action put(Int#(32) input_port, ChannelMessage msg);
         case (msg) matches
-            tagged Tag_EndToken .end_val: begin
-                `DEBUG_DEBUG_DISPLAY(("DebugOperation: %s put <%d, EndToken>", name, input_port));
-            end
             tagged Tag_Data .data_tuple: begin
                 let st = tpl_2(data_tuple);
                 `DEBUG_DEBUG_DISPLAY(("DebugOperation: %s put <%d, %d>", name, input_port, st));
