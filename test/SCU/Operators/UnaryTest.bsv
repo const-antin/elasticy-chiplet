@@ -9,28 +9,14 @@ import ReconfigurableScalarUnit::*;
 import Reconfigurable_Any::*;
 import GetPut::*;
 import TestBase::*;
+import ALU::*;
+import UnaryMap::*;
 
-module mkUnaryTest (Test);
-    // 2. Since mkUnaryMap expects Vector FIFOs, wrap the scalar FIFOs as Vector
-    let input_fifo <- replicateM(mkFIFOF);
-    let output_fifo <- replicateM(mkFIFOF);
-    Reg#(SelectedCU) selected_cu <- mkReg(UnaryMap_Selected);
-    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-
+module mkUnarySmokeTest (Test);
     let alu <- mkALU;
+    let unary_map <- mkUnaryMap(alu.compute_unary, 0);
 
-    let unary_map <- mkReconfigurableComputeUnit(
-        input_fifo,
-        output_fifo,
-        my_id,
-        0
-    );
-
-    // Smoke test: build successfully and exit quickly.
-    mkAutoFSM(
-        seq
-            repeat(10) noAction();
-            test_success();
-        endseq
-    );
+    rule fin;
+        test_success();
+    endrule
 endmodule
