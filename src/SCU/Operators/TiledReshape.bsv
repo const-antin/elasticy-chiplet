@@ -5,6 +5,7 @@ import FIFOF::*;
 import CommitIfc::*;
 import Configs::*;
 import FShow::*;
+import ReconfigurableMetaUnit::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_TILEDRESHAPE
@@ -256,13 +257,4 @@ module mkTiledReshape#(
             return output_message;
         endmethod
     endinterface
-endmodule
-
-module mkTiledReshapeTest (Empty);
-    let in_fifos <- replicateM(mkFIFOF);
-    let out_fifos <- replicateM(mkFIFOF);
-    Reg#(SelectedMU) selected_mu <- mkReg(TiledReshape_Selected);
-    Reg#(Maybe#(GlobalPortID)) my_id <- mkRegU;
-    Bit#(4) stage_position = 0;
-    let tiledreshape <- mkTiledReshape(in_fifos, out_fifos, selected_mu, my_id, stage_position);
 endmodule
