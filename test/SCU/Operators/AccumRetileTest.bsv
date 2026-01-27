@@ -1,4 +1,27 @@
 import TestBase::*;
+import Vector::*;
+import Types::*;
+import Parameters::*;
+import FIFOF::*;
+import FIFO::*;
+import CommitIfc::*;
+import Configs::*;
+import FShow::*;
+import StmtFSM::*;
+import AccumRetile::*;
+
+module mkAccumRetileSmokeTest (Test);
+    let a <- mkAccumRetile(0);
+
+    rule try_both;
+        a.send.ack();
+        let x = a.send.dataout();
+    endrule 
+
+    rule stop;
+        test_success();
+    endrule 
+endmodule
 
 module mkAccumRetileTest (Test);
     let a <- mkAccumRetile(0);

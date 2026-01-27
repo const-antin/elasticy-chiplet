@@ -333,8 +333,4 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     method NodeState get_activity() = activity;
 endmodule
 
-module mkEmpty (Empty);
-    let meta_chain_3 <- mkReconfigurableMETA_CHAIN_3(Location { x: 0, y: 0 });
-endmodule 
-
 endpackage

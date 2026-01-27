@@ -28,12 +28,3 @@ module mkScan#(
     Bit#(4) stage_position
 ) (Scan_IFC);
 endmodule
-
-module mkScanSmokeTest (Empty);
-    let s <- mkScan(0);
-
-    rule fin;
-        `DEBUG_SCAN_DISPLAY(("SUCCESS"));
-        $finish(0);
-    endrule 
-endmodule

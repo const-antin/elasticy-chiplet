@@ -6,7 +6,7 @@ import Vector::*; import List::*; import StmtFSM::*;
 import TestBase::*;
 
 // Program: 
-// [IO UNIT: Counter], [IO UNIT: Counter]
+// [IO UNIT: Address Reader] [IO UNIT: Address Reader]
 //      |               |
 // [ MATMUL UNIT: MATMUL ]
 //      |

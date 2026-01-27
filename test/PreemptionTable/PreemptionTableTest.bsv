@@ -14,6 +14,66 @@ import TestBase::*;
 `include "DebugFlags.bsv"
 `include "PreemptionTable/PreemptionTable.bsv"
 
+
+
+typedef 2 NUM_RESOURCES_TEST;
+typedef 10 NUM_ENTRIES_TEST;
+
+// Synthesized version of PreemptionTable for testing
+module mkPreemptionTable1(PreemptionTable_IFC#(NUM_ENTRIES_TEST, 5, NUM_RESOURCES_TEST));
+    function idToStorageLocation(x) = truncate(x.sid.id);
+    function storageLocationToId(x) = GlobalPortID {sid: StreamID {id: extend(x), compute_type: ComputeType_CU}, pid: 0};
+    function locationToLinear(x, y) = 1;
+    
+    PreemptionTable_IFC#(NUM_ENTRIES_TEST, 5, NUM_RESOURCES_TEST) _ifc <- mkPreemptionTable(idToStorageLocation, storageLocationToId, locationToLinear);
+    return _ifc;
+endmodule
+
+module mkPreemptionTableTest(Test); 
+    PreemptionTable_IFC#(NUM_ENTRIES_TEST, 5, NUM_RESOURCES_TEST) preemption_table <- mkPreemptionTable1;
+
+    FIFOF#(ChannelMessage) into_preempt <- mkFIFOF();
+    FIFOF#(DataWithTarget) from_preempt <- mkFIFOF();
+    FIFOF#(SchedulerToPreemption) preempt_request <- mkFIFOF();
+    
+    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
+    RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
+    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+
+    mkConnection(preemption_table.preempt_request, preempt_request_send.send);
+    mkConnection(preemption_table.from_preempt, from_preempt_recv.recv);
+    mkConnection(preemption_table.into_preempt, into_preempt_send.send);
+
+    mkAutoFSM(
+        seq     
+            preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}, x: 0, y: 0 });
+            action 
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got from preemption table: ", fshow(from_preempt_recv.fifof.first())));
+                from_preempt_recv.fifof.deq();
+            endaction 
+
+            into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}});
+
+            noAction();
+            noAction();
+            preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading { request_id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}, x: 0, y: 0 });
+
+            repeat (2)
+                action 
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got from preemption table: ", fshow(from_preempt_recv.fifof.first())));
+                    from_preempt_recv.fifof.deq();
+                endaction 
+
+            into_preempt_send.fifof.enq(ChannelMessage {body: tagged Tag_Unblock unpack(0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_CU}, pid: 0}});
+            action 
+                `DEBUG_PREEMPTIONTABLE_DISPLAY(("Got from preemption table: ", fshow(from_preempt_recv.fifof.first())));
+                from_preempt_recv.fifof.deq();
+            endaction 
+
+        endseq
+    );
+endmodule
+
 // ----------------------------------------------------------------
 // "Fabric" test configuration (keep as small as possible)
 //

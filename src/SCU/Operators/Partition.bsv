@@ -170,8 +170,3 @@ module mkPartition#(
     endmethod
 endmodule
 
-module mkPartitionTest (Empty);
-    Bit#(4) stage_position = 0;
-    let partition <- mkPartition(stage_position);
-
-endmodule

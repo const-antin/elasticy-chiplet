@@ -213,31 +213,3 @@ module mkReconfigurableMatmulUnit#(
         return binarymap.active();
     endmethod
 endmodule 
-
-module mkEmpty (Empty); 
-    let ff1 <- replicateM(mkFIFOF());
-    let ff2 <- replicateM(mkFIFOF());
-    Reg#(Maybe#(GlobalPortID)) test_my_id <- mkReg(tagged Invalid);
-    let matmulunit <- mkReconfigurableMatmulUnit(ff1, ff2, test_my_id, 0);
-
-    // TODO: Fix test code - commented out to allow compilation
-    // ReconfigurableMatmulUnitSnapshot cfg = tuple2(tagged Valid BinaryMapConfig {input_idx: cons(0, cons(1, nil)), output_idx: 0}, tagged Invalid);
-
-    // TODO: Fix test code - commented out to allow compilation
-    // mkAutoFSM(
-    //     seq
-    //         action
-    //             let t <- matmulunit.set_new_config(tpl_1(cfg));
-    //         endaction 
-    //         ff1[0].enq(ChannelMessage{body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0), id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_MMU }, pid:0}});
-    //         ff1[1].enq(ChannelMessage{body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0), id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_MMU }, pid:1}});
-    //         action 
-    //             let first = ff2[0].first;
-    //             ff2[0].deq;
-    //             $display("Output: ", fshow(first));
-    //         endaction 
-    //         $finish();
-    //     endseq
-    // );
-
-endmodule

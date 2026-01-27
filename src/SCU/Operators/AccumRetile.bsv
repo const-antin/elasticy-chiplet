@@ -150,16 +150,3 @@ module mkAccumRetile#(
         return activityWire;
     endmethod
 endmodule
-
-module mkAccumRetileSmokeTest (Empty);
-    let a <- mkAccumRetile(0);
-
-    rule try_both;
-        a.send.ack();
-        let x = a.send.dataout();
-    endrule 
-
-    rule stop;
-        $finish();
-    endrule 
-endmodule

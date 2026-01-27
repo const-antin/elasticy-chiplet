@@ -326,8 +326,4 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     method NodeState get_activity() = activity;
 endmodule
 
-module mkEmpty(Empty);
-    let compute_direct <- mkReconfigurableCOMPUTE_DIRECT(Location { x: 0, y: 0 });
-endmodule 
-
 endpackage

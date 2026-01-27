@@ -16,6 +16,32 @@ import MetaDataGenHelper::*;
 import Transpose_tile::*;
 import TestBase::*;
 
+module mkReconfigurableIOUnitSmokeTest (Test);
+    let inputs <- replicateM(mkPipelineFIFOF());
+    let outputs <- replicateM(mkPipelineFIFOF());
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
+    Bit#(4) id = 0;
+
+    let x <- mkReconfigurableIOUnit(inputs, outputs, my_id, id);
+
+    rule display_output;
+        $display("output: %0d", fshow(outputs[0].first));
+        outputs[0].deq;
+    endrule 
+
+    let fsm <- mkAutoFSM(
+        seq
+            action 
+                let _ <- x.set_new_config(tagged Invalid);
+            endaction 
+            my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0};
+            inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}, ctr: 0 });
+            inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}, ctr: 0 });
+        endseq
+    );
+endmodule
+
+
 module mkARLinearTest(Test);
 
     // --- Wiring ---

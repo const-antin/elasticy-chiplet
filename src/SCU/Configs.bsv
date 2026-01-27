@@ -449,7 +449,3 @@ typedef struct {
     Maybe#(StorageAddr) loaded_loc_paused;
     UInt#(32) token_counter_paused;
 } BufferizeState deriving (Bits, FShow, Eq);
-
-module mkEmpty (Empty); 
-
-endmodule 

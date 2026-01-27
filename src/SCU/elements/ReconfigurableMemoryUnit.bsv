@@ -313,12 +313,5 @@ module mkMemoryUnit#(
     endmethod
 endmodule
 
-module mkEmpty (Empty);
-    let fifo <- replicateM(mkFIFOF());
-    let fifo2 <- replicateM(mkFIFOF());
-    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    let memory_unit <- mkMemoryUnit(fifo, fifo2, my_id, 0, 0, 0);
-endmodule 
-
 endpackage
 

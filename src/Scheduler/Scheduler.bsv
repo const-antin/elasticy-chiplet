@@ -386,7 +386,3 @@ module mkScheduler#(
     endmethod 
 
 endmodule
-
-module mkEmpty (Empty);
-
-endmodule
