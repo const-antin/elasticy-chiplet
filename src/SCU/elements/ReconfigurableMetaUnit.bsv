@@ -24,41 +24,6 @@ import TiledRetileStreamify::*;
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
 
-typedef enum {
-    AccumRetile_Selected,
-    Broadcast_Selected,
-    Flatten_Selected,
-    Partition_Selected,
-    Promote_Selected,
-    Reassemble_Selected,
-    RepeatStatic_Selected,
-    TiledReshape_Selected,
-    TiledRetileStreamify_Selected,
-    Counter_Selected,
-    Printer_Selected,
-    None_Selected
-} SelectedMU deriving (Bits, Eq, FShow);
-
-function SelectedMU get_selected_mu(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    if (new_config matches tagged Valid .v) begin 
-        case (v) matches
-            tagged Tag_AccumRetile .x: return AccumRetile_Selected;
-            tagged Tag_Broadcast .x: return Broadcast_Selected;
-            tagged Tag_Flatten .x: return Flatten_Selected;
-            tagged Tag_Partition .x: return Partition_Selected;
-            tagged Tag_Promote .x: return Promote_Selected;
-            tagged Tag_Reassemble .x: return Reassemble_Selected;
-            tagged Tag_RepeatStatic .x: return RepeatStatic_Selected;
-            tagged Tag_TiledReshape .x: return TiledReshape_Selected;
-            tagged Tag_RetileStreamify .x: return TiledRetileStreamify_Selected;
-            tagged Tag_Counter .x: return Counter_Selected;
-            tagged Tag_Printer .x: return Printer_Selected;
-        endcase
-    end else begin 
-        return None_Selected;
-    end
-endfunction 
-
 // Definition of encompassing unit 
 interface ReconfigurableMetaUnit_IFC;
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recv_inputs;
