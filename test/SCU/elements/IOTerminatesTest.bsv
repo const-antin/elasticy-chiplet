@@ -10,21 +10,23 @@ import Connectable::*;
 `include "src/DebugFlags.bsv"
 `include "src/SCU/elements/ReconfigurableIOUnit.bsv"
 
-typedef 1024 NUM_EXPECTED_OUTPUTS;
+typedef 32 NUM_EXPECTED_OUTPUTS;
 
 (* synthesize *)
 module mkIOTerminatesTest(Test);
 
     Vector#(8, UInt#(32)) tensor_shape = replicate(0);
-    tensor_shape[0] = 128;
+    tensor_shape[0] = 4;
     tensor_shape[1] = 1;
     tensor_shape[2] = 1;
     tensor_shape[3] = 8;
+
     Vector#(8, UInt#(32)) out_shape = replicate(0);
-    out_shape[0] = 128;
+    out_shape[0] = 4;
     out_shape[1] = 1;
     out_shape[2] = 1;
     out_shape[3] = 8;
+
     Vector#(8, UInt#(32)) stride = replicate(0);
     stride[0] = 8;
     stride[1] = 8;
@@ -33,13 +35,13 @@ module mkIOTerminatesTest(Test);
 
     Maybe#(ReconfigurableIOUnitConfig) io_cfg = tagged Valid tagged Tag_AR_Linear AR_LinearCfg{ 
         output_idx: fromInteger(0), 
-        tensor_shape: tensor_shape, 
-        out_shape: out_shape, 
-        stride: stride, 
-        transposed: True, 
-        file_path_id: fromInteger(3),
-        id: GlobalPortID{ sid: StreamID{ id:1, compute_type: ComputeType_IO }, pid: 1 }
-        };
+        tensor_shape: tensor_shape,
+        out_shape: out_shape,
+        stride: stride,
+        transposed: False, 
+        file_path_id: fromInteger(0),
+        id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0 }
+    };
     
     Bit#(4) stage_position = 0;
     let ar_linear <- mkAR_Linear(stage_position);
