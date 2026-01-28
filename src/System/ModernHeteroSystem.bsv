@@ -299,53 +299,85 @@ module mkModernHeteroSystemTest (Test);
     end
 
     // Merge scheduler->preemption traffic across compute types, per port
-    Vector#(NUM_PORTS, FIFONto1_IFC#(5, SchedulerToPreemption)) stp_arbs <- replicateM(mkFIFONto1);
+    Vector#(NUM_PORTS, FIFONto1_IFC#(5, SchedulerToPreemption)) stp_arbs <- replicateM(mkSchedulerToPreemptionArbiter);
+    rule put_stp;
+        for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+            if (stp_io[p].notEmpty &&& stp_arbs[p].inputs_fifo[0].notFull) begin
+                stp_arbs[p].inputs_fifo[0].enq(stp_io[p].first);
+                stp_io[p].deq;
+            end 
+            if (stp_cu[p].notEmpty &&& stp_arbs[p].inputs_fifo[1].notFull) begin
+                stp_arbs[p].inputs_fifo[1].enq(stp_cu[p].first);
+                stp_cu[p].deq;
+            end 
+            if (stp_mu[p].notEmpty &&& stp_arbs[p].inputs_fifo[2].notFull) begin
+                stp_arbs[p].inputs_fifo[2].enq(stp_mu[p].first);
+                stp_mu[p].deq;
+            end 
+            if (stp_mmu[p].notEmpty &&& stp_arbs[p].inputs_fifo[3].notFull) begin
+                stp_arbs[p].inputs_fifo[3].enq(stp_mmu[p].first);
+                stp_mmu[p].deq;
+            end 
+            if (stp_pmu[p].notEmpty &&& stp_arbs[p].inputs_fifo[4].notFull) begin
+                stp_arbs[p].inputs_fifo[4].enq(stp_pmu[p].first);
+                stp_pmu[p].deq;
+            end 
+        end 
+    endrule 
     for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        mkConnection(stp_io[p], stp_arbs[p].inputs[0]);
-        mkConnection(stp_cu[p], stp_arbs[p].inputs[1]);
-        mkConnection(stp_mu[p], stp_arbs[p].inputs[2]);
-        mkConnection(stp_mmu[p], stp_arbs[p].inputs[3]);
-        mkConnection(stp_pmu[p], stp_arbs[p].inputs[4]);
         mkConnection(preemption_table.preempt_request[p], toGet(stp_arbs[p].out));
     end
 
     FIFONto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblk_arb <- mkUnblockArbiter;
     Int#(8) np = fromInteger(valueOf(NUM_PORTS));
     // IO: 3
-    for (Int#(8) i = 0; i < 3; i = i + 1) begin
-        for (Int#(8) p = 0; p < np; p = p + 1) begin
-            Int#(8) idx = 0 * np + i * np + p;
-            mkConnection(io_units[i].unblock_token_out[p], unblk_arb.inputs[idx]);
+    rule put_unblock;
+        for (Int#(8) i = 0; i < 3; i = i + 1) begin
+            for (Int#(8) p = 0; p < np; p = p + 1) begin
+                Int#(8) idx = 0 * np + i * np + p;
+                if (io_units[i].unblock_token_out[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
+                    unblk_arb.inputs_fifo[idx].enq(io_units[i].unblock_token_out[p].first);
+                    io_units[i].unblock_token_out[p].deq;
+                end
+            end
         end
-    end
-    // Compute: 4
-    for (Int#(8) i = 0; i < 4; i = i + 1) begin
-        for (Int#(8) p = 0; p < np; p = p + 1) begin
-            Int#(8) idx = 3 * np + i * np + p;
-            mkConnection(compute_units[i].unblock_token_out[p], unblk_arb.inputs[idx]);
+        for (Int#(8) i = 0; i < 4; i = i + 1) begin
+            for (Int#(8) p = 0; p < np; p = p + 1) begin
+                Int#(8) idx = 3 * np + i * np + p;
+                if (compute_units[i].unblock_token_out[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
+                    unblk_arb.inputs_fifo[idx].enq(compute_units[i].unblock_token_out[p].first);
+                    compute_units[i].unblock_token_out[p].deq;
+                end
+            end
         end
-    end
-    // Meta: 4
-    for (Int#(8) i = 0; i < 4; i = i + 1) begin
-        for (Int#(8) p = 0; p < np; p = p + 1) begin
-            Int#(8) idx = 7 * np + i * np + p;
-            mkConnection(meta_units[i].unblock_token_out[p], unblk_arb.inputs[idx]);
+        for (Int#(8) i = 0; i < 4; i = i + 1) begin
+            for (Int#(8) p = 0; p < np; p = p + 1) begin
+                Int#(8) idx = 7 * np + i * np + p;
+                if (meta_units[i].unblock_token_out[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
+                    unblk_arb.inputs_fifo[idx].enq(meta_units[i].unblock_token_out[p].first);
+                    meta_units[i].unblock_token_out[p].deq;
+                end
+            end
         end
-    end
-    // Matmul: 4
-    for (Int#(8) i = 0; i < 4; i = i + 1) begin
-        for (Int#(8) p = 0; p < np; p = p + 1) begin
-            Int#(8) idx = 11 * np + i * np + p;
-            mkConnection(matmul_units[i].unblock_token_out[p], unblk_arb.inputs[idx]);
+        for (Int#(8) i = 0; i < 4; i = i + 1) begin
+            for (Int#(8) p = 0; p < np; p = p + 1) begin
+                Int#(8) idx = 11 * np + i * np + p;
+                if (matmul_units[i].unblock_token_out[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
+                    unblk_arb.inputs_fifo[idx].enq(matmul_units[i].unblock_token_out[p].first);
+                    matmul_units[i].unblock_token_out[p].deq;
+                end
+            end
         end
-    end
-    // PMU: 4
-    for (Int#(8) i = 0; i < 4; i = i + 1) begin
-        for (Int#(8) p = 0; p < np; p = p + 1) begin
-            Int#(8) idx = 15 * np + i * np + p;
-            mkConnection(pmu_units[i].unblock_token_out[p], unblk_arb.inputs[idx]);
+        for (Int#(8) i = 0; i < 4; i = i + 1) begin
+            for (Int#(8) p = 0; p < np; p = p + 1) begin
+                Int#(8) idx = 15 * np + i * np + p;
+                if (pmu_units[i].unblock_token_out[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
+                    unblk_arb.inputs_fifo[idx].enq(pmu_units[i].unblock_token_out[p].first);
+                    pmu_units[i].unblock_token_out[p].deq;
+                end
+            end
         end
-    end
+    endrule 
 
     rule convert_unblock_streamid if (unblk_arb.out.notEmpty &&& unblock_all.notFull);
         let sid = unblk_arb.out.first;
@@ -409,14 +441,31 @@ module mkModernHeteroSystemTest (Test);
     endrule
 
     // Merge invalidations from all schedulers/ports and broadcast to ALL output handshakes
-    Vector#(NUM_PORTS, FIFONto1_IFC#(5, GlobalPortID)) inv_arbs <- replicateM(mkFIFONto1);
-    for (Int#(8) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        mkConnection(inv_io[p],  inv_arbs[p].inputs[0]);
-        mkConnection(inv_cu[p],  inv_arbs[p].inputs[1]);
-        mkConnection(inv_mu[p],  inv_arbs[p].inputs[2]);
-        mkConnection(inv_mmu[p], inv_arbs[p].inputs[3]);
-        mkConnection(inv_pmu[p], inv_arbs[p].inputs[4]);
-    end
+    Vector#(NUM_PORTS, FIFONto1_IFC#(5, GlobalPortID)) inv_arbs <- replicateM(mkInvalidationArbiter);
+    rule pass_invalidation;
+        for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+            if (inv_io[p].notEmpty &&& inv_arbs[p].inputs_fifo[0].notFull) begin
+                inv_arbs[p].inputs_fifo[0].enq(inv_io[p].first);
+                inv_io[p].deq;
+            end 
+            if (inv_cu[p].notEmpty &&& inv_arbs[p].inputs_fifo[1].notFull) begin
+                inv_arbs[p].inputs_fifo[1].enq(inv_cu[p].first);
+                inv_cu[p].deq;
+            end 
+            if (inv_mu[p].notEmpty &&& inv_arbs[p].inputs_fifo[2].notFull) begin
+                inv_arbs[p].inputs_fifo[2].enq(inv_mu[p].first);
+                inv_mu[p].deq;
+            end 
+            if (inv_mmu[p].notEmpty &&& inv_arbs[p].inputs_fifo[3].notFull) begin
+                inv_arbs[p].inputs_fifo[3].enq(inv_mmu[p].first);
+                inv_mmu[p].deq;
+            end 
+            if (inv_pmu[p].notEmpty &&& inv_arbs[p].inputs_fifo[4].notFull) begin
+                inv_arbs[p].inputs_fifo[4].enq(inv_pmu[p].first);
+                inv_pmu[p].deq;
+            end 
+        end 
+    endrule 
 
     (* descending_urgency = "broadcast_invalidate, broadcast_one_port_response" *)
     rule broadcast_invalidate;

@@ -15,6 +15,8 @@ import Connectable::*;
 
 interface FIFONto1_IFC#(numeric type n, type t);
     interface Vector#(n, RecvCommit#(t)) inputs;
+    interface Vector#(n, FIFOF#(t)) inputs_fifo;
+
     interface FIFOF#(t) out;
     interface FIFOF#(Tuple2#(UInt#(TLog#(n)), t)) outWithIndex;
 endinterface
@@ -87,6 +89,7 @@ module mkFIFONto1 (FIFONto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
     endinterface 
 
     interface inputs = recvs;
+    interface inputs_fifo = in;
 endmodule
 
 interface FIFO1ToN_IFC#(numeric type n, type t);
