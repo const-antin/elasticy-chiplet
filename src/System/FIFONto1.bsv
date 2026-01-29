@@ -13,16 +13,15 @@ import Connectable::*;
     `define DEBUG_FIFONTO1_DISPLAY(args) if (False) $display args
 `endif
 
-interface FIFONto1_IFC#(numeric type n, type t);
+interface Commit_Nto1_IFC#(numeric type n, type t);
     interface Vector#(n, RecvCommit#(t)) inputs;
-    interface Vector#(n, FIFOF#(t)) inputs_fifo;
 
     interface FIFOF#(t) out;
     interface FIFOF#(Tuple2#(UInt#(TLog#(n)), t)) outWithIndex;
 endinterface
 
 // n to 1 FIFOF arbiter with priority to the first one that is not empty
-module mkFIFONto1 (FIFONto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
+module mkCommit_Nto1_CommitToFIFOF (Commit_Nto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
     function toRecvCommit(x) = x.recv;
     function FIFOF#(t) toFIFOF(RecvCommitToFIFOF#(t) x) = x.fifof;
 
@@ -48,10 +47,12 @@ module mkFIFONto1 (FIFONto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
         endmethod 
 
         method Action clear();
+            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: clear not implemented"));
             $finish(-1);
         endmethod 
 
         method Action enq(t item);
+            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: enq not implemented"));
             $finish(-1);
         endmethod 
 
@@ -89,6 +90,81 @@ module mkFIFONto1 (FIFONto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
     endinterface 
 
     interface inputs = recvs;
+endmodule
+
+
+interface FIFO_Nto1_IFC#(numeric type n, type t);
+    interface Vector#(n, FIFOF#(t)) inputs_fifo;
+
+    interface FIFOF#(t) out;
+    interface FIFOF#(Tuple2#(UInt#(TLog#(n)), t)) outWithIndex;
+endinterface
+
+// n to 1 FIFOF arbiter with priority to the first one that is not empty
+module mkFIFO_Nto1 (FIFO_Nto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
+    
+    Vector#(n, FIFOF#(t)) in <- replicateM(mkFIFOF);
+
+    function notEmpty_fn(x) = x.notEmpty;
+    let notEmptyIdx = findIndex(notEmpty_fn, in);
+    let notEmpty = isValid(notEmptyIdx);
+
+    interface FIFOF out;
+        method Bool notEmpty();
+            return notEmpty;
+        endmethod 
+
+        method t first() if (notEmpty);
+            return in[notEmptyIdx.Valid].first;
+        endmethod 
+
+        method Action deq() if (notEmpty);
+            in[notEmptyIdx.Valid].deq;
+        endmethod 
+
+        method Action clear();
+            `DEBUG_FIFONTO1_DISPLAY(("FIFO_Nto1: clear not implemented"));
+            $finish(-1);
+        endmethod 
+
+        method Action enq(t item);
+            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: enq not implemented"));
+            $finish(-1);
+        endmethod 
+
+        method Bool notFull();
+            return False;
+        endmethod 
+    endinterface 
+
+    interface FIFOF outWithIndex;
+        method Bool notEmpty();
+            return notEmpty;
+        endmethod 
+
+        method Tuple2#(UInt#(TLog#(n)), t) first() if (notEmpty);
+            return tuple2(notEmptyIdx.Valid, in[notEmptyIdx.Valid].first);
+        endmethod 
+
+        method Action deq() if (notEmpty);
+            in[notEmptyIdx.Valid].deq;
+        endmethod 
+
+        method Action clear();
+            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: clear not implemented"));
+            $finish(-1);
+        endmethod 
+
+        method Action enq(Tuple2#(UInt#(TLog#(n)), t) item);
+            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: enq not implemented"));
+            $finish(-1);
+        endmethod 
+
+        method Bool notFull();
+            return False;
+        endmethod  
+    endinterface 
+
     interface inputs_fifo = in;
 endmodule
 
