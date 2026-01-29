@@ -207,20 +207,24 @@ module mkReconfigurableMetaUnit#(
         // 1. Collect all dequeue signals
         deq_from[0] = 
             promote.recv.accept || 
-            reassemble.recv_inputs[0].accept || // TODO: Reassemble is not connected correctly yet. The selector is missing. Solution: Put the selector on port 0, the rest on the remaining ports.
+            reassemble.recv_selector.accept || // TODO: Reassemble is not connected correctly yet. The selector is missing. Solution: Put the selector on port 0, the rest on the remaining ports.
             repeat_static.recv.accept || 
             printer.recv.accept || 
-            broadcast.recv.accept
-            ;
+            broadcast.recv.accept ||
+            flatten.recv.accept ||
+            partition.recv_selector.accept ||
+            retile.recv.accept ||
+            tiledretilestreamify.recv.accept;
 
         deq_from[1] =
-            reassemble.recv_inputs[1].accept;
+            reassemble.recv_inputs[0].accept ||
+            partition.recv_inputs.accept;
 
         deq_from[2] =
-            reassemble.recv_inputs[2].accept;
+            reassemble.recv_inputs[1].accept;
 
         deq_from[3] =
-            reassemble.recv_inputs[3].accept;
+            reassemble.recv_inputs[2].accept;
 
 
         // Combine passthrough dequeues with logical dequeue requests remapped
@@ -262,7 +266,7 @@ module mkReconfigurableMetaUnit#(
         c_old[0] <- retile.set_new_config(new_config);
         c_old[1] <- broadcast.set_new_config(new_config);
         c_old[2] <- flatten.set_new_config(new_config);
-        c_old[3] <- partition.allocate(tuple2(new_config, tagged Invalid));
+        c_old[3] <- partition.set_new_config(new_config);
         c_old[4] <- promote.set_new_config(new_config);
         c_old[5] <- reassemble.allocate(tuple2(new_config, tagged Invalid));
         c_old[6] <- repeat_static.set_new_config(new_config);
