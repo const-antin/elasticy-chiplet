@@ -263,43 +263,122 @@ module mkModernHeteroSystemTest (Test);
         ComputeType_PMU
     );
 
-    // Wire units into the interconnects
-    for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        // IO at (0,1..3)
-        for (Int#(4) i = 0; i < 3; i = i + 1) begin
-            mkConnection(io_units[i].sends[p], interconnects[p].recv[i + 1][0]);
-            mkConnection(io_units[i].recvs[p], interconnects[p].get[i + 1][0]);
-        end
-        // Compute at (1,0..3)
-        for (Int#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(compute_units[i].sends[p], interconnects[p].recv[i][1]);
-            mkConnection(compute_units[i].recvs[p], interconnects[p].get[i][1]);
-        end
-        // Meta at (2,0..3)
-        for (Int#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(meta_units[i].sends[p], interconnects[p].recv[i][2]);
-            mkConnection(meta_units[i].recvs[p], interconnects[p].get[i][2]);
-        end
-        // Matmul at (3,0..3)
-        for (Int#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(matmul_units[i].sends[p], interconnects[p].recv[i][3]);
-            mkConnection(matmul_units[i].recvs[p], interconnects[p].get[i][3]);
-        end
-        // PMU at (4,0..3)
-        for (Int#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(pmu_units[i].sends[p], interconnects[p].recv[i][4]);
-            mkConnection(pmu_units[i].recvs[p], interconnects[p].get[i][4]);
-        end
-    end
+    rule do_attach_out;
+        // Wire units into the interconnects
+        for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+            // IO at (0,1..3)
+            for (Int#(4) i = 0; i < 3; i = i + 1) begin
+                let send_io = io_units[i].sends[p];
+                let recv_ic = interconnects[p].recv[i + 1][0];
 
-    // Preemption table at (0,0)
-    for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        mkConnection(preemption_table.from_preempt[p], interconnects[p].recv[0][0]);
-        mkConnection(preemption_table.into_preempt[p], interconnects[p].get[0][0]);
-    end
+                if (send_io.dataout matches tagged Valid .data) begin
+                    recv_ic.datain(data);
+                end
+            end
+            // Compute at (1,0..3)
+            for (Int#(4) i = 0; i < 4; i = i + 1) begin
+                let send_compute = compute_units[i].sends[p];
+                let recv_ic = interconnects[p].recv[i][1];
+
+                if (send_compute.dataout matches tagged Valid .data) begin
+                    recv_ic.datain(data);
+                end
+            end
+            // Meta at (2,0..3)
+            for (Int#(4) i = 0; i < 4; i = i + 1) begin
+                let send_meta = meta_units[i].sends[p];
+                let recv_ic = interconnects[p].recv[i][2];
+
+                if (send_meta.dataout matches tagged Valid .data) begin
+                    recv_ic.datain(data);
+                end
+            end
+            // Matmul at (3,0..3)
+            for (Int#(4) i = 0; i < 4; i = i + 1) begin
+                let send_matmul = matmul_units[i].sends[p];
+                let recv_ic = interconnects[p].recv[i][3];
+
+                if (send_matmul.dataout matches tagged Valid .data) begin
+                    recv_ic.datain(data);
+                end
+            end
+            // PMU at (4,0..3)
+            for (Int#(4) i = 0; i < 4; i = i + 1) begin
+                let send_pmu = pmu_units[i].sends[p];
+                let recv_ic = interconnects[p].recv[i][4];
+
+                if (send_pmu.dataout matches tagged Valid .data) begin
+                    recv_ic.datain(data);
+                end
+            end
+
+            let recv_ic_p = interconnects[p].recv[0][0];
+            if (preemption_table.from_preempt[p].dataout matches tagged Valid .data) begin
+                recv_ic_p.datain(data);
+            end 
+        end
+    endrule 
+
+    rule do_attach_in;
+        // Wire units into the interconnects
+        for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+            // IO at (0,1..3)
+            for (Int#(4) i = 0; i < 3; i = i + 1) begin
+
+                let recv_io = io_units[i].recvs[p];
+                let get_ic = interconnects[p].get[i + 1][0];
+
+                if (get_ic.dataout matches tagged Valid .data) begin
+                    recv_io.datain(data);
+                end 
+            end
+            // Compute at (1,0..3)
+            for (Int#(4) i = 0; i < 4; i = i + 1) begin
+                let recv_compute = compute_units[i].recvs[p];
+                let get_ic = interconnects[p].get[i][1];
+
+                if (get_ic.dataout matches tagged Valid .data) begin
+                    recv_compute.datain(data);
+                end
+            end
+            // Meta at (2,0..3)
+            for (Int#(4) i = 0; i < 4; i = i + 1) begin
+
+                let recv_meta = meta_units[i].recvs[p];
+                let get_ic = interconnects[p].get[i][2];
+
+                if (get_ic.dataout matches tagged Valid .data) begin
+                    recv_meta.datain(data);
+                end
+            end
+            // Matmul at (3,0..3)
+            for (Int#(4) i = 0; i < 4; i = i + 1) begin
+                let recv_matmul = matmul_units[i].recvs[p];
+                let get_ic = interconnects[p].get[i][3];
+
+                if (get_ic.dataout matches tagged Valid .data) begin
+                    recv_matmul.datain(data);
+                end
+            end
+            // PMU at (4,0..3)
+            for (Int#(4) i = 0; i < 4; i = i + 1) begin
+                let recv_pmu = pmu_units[i].recvs[p];
+                let get_ic = interconnects[p].get[i][4];
+
+                if (get_ic.dataout matches tagged Valid .data) begin
+                    recv_pmu.datain(data);
+                end
+            end
+
+            let send_ic_p = interconnects[p].get[0][0];
+            if (send_ic_p.dataout matches tagged Valid .data) begin
+                preemption_table.into_preempt[p].datain(data);
+            end 
+        end
+    endrule 
 
     // Merge scheduler->preemption traffic across compute types, per port
-    Vector#(NUM_PORTS, FIFONto1_IFC#(5, SchedulerToPreemption)) stp_arbs <- replicateM(mkSchedulerToPreemptionArbiter);
+    Vector#(NUM_PORTS, FIFO_Nto1_IFC#(5, SchedulerToPreemption)) stp_arbs <- replicateM(mkSchedulerToPreemptionArbiter);
     rule put_stp;
         for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
             if (stp_io[p].notEmpty &&& stp_arbs[p].inputs_fifo[0].notFull) begin
@@ -328,52 +407,57 @@ module mkModernHeteroSystemTest (Test);
         mkConnection(preemption_table.preempt_request[p], toGet(stp_arbs[p].out));
     end
 
-    FIFONto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblk_arb <- mkUnblockArbiter;
+    FIFO_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblk_arb <- mkUnblockArbiter;
     Int#(8) np = fromInteger(valueOf(NUM_PORTS));
     // IO: 3
     rule put_unblock;
         for (Int#(8) i = 0; i < 3; i = i + 1) begin
             for (Int#(8) p = 0; p < np; p = p + 1) begin
                 Int#(8) idx = 0 * np + i * np + p;
-                if (io_units[i].unblock_token_out[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
-                    unblk_arb.inputs_fifo[idx].enq(io_units[i].unblock_token_out[p].first);
-                    io_units[i].unblock_token_out[p].deq;
+                if (io_units[i].unblock_token_out_fifo[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
+                    let token = io_units[i].unblock_token_out_fifo[p].first;
+                    unblk_arb.inputs_fifo[idx].enq(token);
+                    io_units[i].unblock_token_out_fifo[p].deq();
                 end
             end
         end
         for (Int#(8) i = 0; i < 4; i = i + 1) begin
             for (Int#(8) p = 0; p < np; p = p + 1) begin
                 Int#(8) idx = 3 * np + i * np + p;
-                if (compute_units[i].unblock_token_out[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
-                    unblk_arb.inputs_fifo[idx].enq(compute_units[i].unblock_token_out[p].first);
-                    compute_units[i].unblock_token_out[p].deq;
+                if (compute_units[i].unblock_token_out_fifo[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
+                    let token = compute_units[i].unblock_token_out_fifo[p].first;
+                    unblk_arb.inputs_fifo[idx].enq(token);
+                    compute_units[i].unblock_token_out_fifo[p].deq();
                 end
             end
         end
         for (Int#(8) i = 0; i < 4; i = i + 1) begin
             for (Int#(8) p = 0; p < np; p = p + 1) begin
                 Int#(8) idx = 7 * np + i * np + p;
-                if (meta_units[i].unblock_token_out[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
-                    unblk_arb.inputs_fifo[idx].enq(meta_units[i].unblock_token_out[p].first);
-                    meta_units[i].unblock_token_out[p].deq;
+                if (meta_units[i].unblock_token_out_fifo[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
+                    let token = meta_units[i].unblock_token_out_fifo[p].first;
+                    unblk_arb.inputs_fifo[idx].enq(token);
+                    meta_units[i].unblock_token_out_fifo[p].deq();
                 end
             end
         end
         for (Int#(8) i = 0; i < 4; i = i + 1) begin
             for (Int#(8) p = 0; p < np; p = p + 1) begin
                 Int#(8) idx = 11 * np + i * np + p;
-                if (matmul_units[i].unblock_token_out[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
-                    unblk_arb.inputs_fifo[idx].enq(matmul_units[i].unblock_token_out[p].first);
-                    matmul_units[i].unblock_token_out[p].deq;
+                if (matmul_units[i].unblock_token_out_fifo[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
+                    let token = matmul_units[i].unblock_token_out_fifo[p].first;
+                    unblk_arb.inputs_fifo[idx].enq(token);
+                    matmul_units[i].unblock_token_out_fifo[p].deq();
                 end
             end
         end
         for (Int#(8) i = 0; i < 4; i = i + 1) begin
             for (Int#(8) p = 0; p < np; p = p + 1) begin
                 Int#(8) idx = 15 * np + i * np + p;
-                if (pmu_units[i].unblock_token_out[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
-                    unblk_arb.inputs_fifo[idx].enq(pmu_units[i].unblock_token_out[p].first);
-                    pmu_units[i].unblock_token_out[p].deq;
+                if (pmu_units[i].unblock_token_out_fifo[p].notEmpty &&& unblk_arb.inputs_fifo[idx].notFull) begin
+                    let token = pmu_units[i].unblock_token_out_fifo[p].first;
+                    unblk_arb.inputs_fifo[idx].enq(token);
+                    pmu_units[i].unblock_token_out_fifo[p].deq();
                 end
             end
         end
@@ -441,7 +525,7 @@ module mkModernHeteroSystemTest (Test);
     endrule
 
     // Merge invalidations from all schedulers/ports and broadcast to ALL output handshakes
-    Vector#(NUM_PORTS, FIFONto1_IFC#(5, GlobalPortID)) inv_arbs <- replicateM(mkInvalidationArbiter);
+    Vector#(NUM_PORTS, FIFO_Nto1_IFC#(5, GlobalPortID)) inv_arbs <- replicateM(mkInvalidationArbiter);
     rule pass_invalidation;
         for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
             if (inv_io[p].notEmpty &&& inv_arbs[p].inputs_fifo[0].notFull) begin

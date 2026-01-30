@@ -31,7 +31,7 @@ interface PreemptionTable_IFC#(
     );
 
     interface RecvCommit#(SchedulerToPreemption) preempt_request;
-    interface SendCommit#(DataWithTarget) from_preempt;
+    interface SendCommit#(Maybe#(DataWithTarget)) from_preempt;
     interface RecvCommit#(ChannelMessage) into_preempt;
     method Bool is_initialized();
 endinterface
@@ -325,7 +325,7 @@ module mkPreemptionTable#(
     endmethod
 
     interface RecvCommit preempt_request = preempt_request_recv.recv;
-    interface SendCommit from_preempt = from_preempt_send.send;
+    interface SendCommit from_preempt = from_preempt_send.send_maybe;
     interface RecvCommit into_preempt = into_preempt_recv.recv;
 endmodule
 
@@ -336,7 +336,7 @@ interface MultiPortPreemptionTable_IFC#(
     numeric type num_ports
 );
     interface Vector#(num_ports, RecvCommit#(SchedulerToPreemption)) preempt_request;
-    interface Vector#(num_ports, SendCommit#(DataWithTarget)) from_preempt;
+    interface Vector#(num_ports, SendCommit#(Maybe#(DataWithTarget))) from_preempt;
     interface Vector#(num_ports, RecvCommit#(ChannelMessage)) into_preempt;
     method Bool is_initialized();
 endinterface

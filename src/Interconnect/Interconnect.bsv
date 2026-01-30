@@ -179,7 +179,7 @@ module mkInputUnit#(
 ) (InputUnitIfc);
 
     Wire#(DataWithTarget) data_attached <- mkWire;
-    PulseWire accepted <- mkPulseWire;
+    Wire#(Bool) accepted <- mkDWire(False);
     FIFOF#(DataWithTarget) data_in <- mkPipelineFIFOF;
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
 
@@ -193,7 +193,7 @@ module mkInputUnit#(
             credit_reg[1] <= credit_reg[1] - 1;
         end
         data_in.enq(data_attached);
-        accepted.send();
+        accepted <= True;
     endrule
 
     rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0));
@@ -229,7 +229,7 @@ endmodule
 interface OutputUnitIfc;
     interface FIFOF#(DataFlit) put;
     method ActionValue#(CreditFlit) get_credit();
-    interface Get#(ChannelMessage) get;
+    interface SendCommit#(Maybe#(ChannelMessage)) send;
 endinterface
 
 module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id) (OutputUnitIfc);
@@ -263,23 +263,31 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
         return x;
     endmethod
 
-    interface Get get; 
-        method ActionValue#(ChannelMessage) get() if (data_out.notEmpty);
-            let data <- toGet(data_out).get;
-            let t <- get_time();
-            `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> CU [Port %d]: Flit: ", t, port_id, fshow(data)));
-            if (!data_is_cancel(data.data)) begin
-                credit_fifo.enq(CreditFlit {
-                    src_x: fromInteger(x),
-                    src_y: fromInteger(y),
-                    x: data.src_x,
-                    y: data.src_y
-                });
-            end 
-            return data.data;
+    interface SendCommit send; 
+        method Maybe#(ChannelMessage) dataout();
+            Maybe#(ChannelMessage) result = tagged Invalid;
+            if (data_out.notEmpty && credit_fifo.notFull) begin
+                result = tagged Valid data_out.first.data;
+            end
+            return result;
         endmethod
+
+        method Action ack();
+            if (data_out.notEmpty && credit_fifo.notFull) begin
+                let data <- toGet(data_out).get;
+                let t <- get_time();
+                `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> CU [Port %d]: Flit: ", t, port_id, fshow(data)));
+                if (!data_is_cancel(data.data)) begin
+                    credit_fifo.enq(CreditFlit {
+                        src_x: fromInteger(x),
+                        src_y: fromInteger(y),
+                        x: data.src_x,
+                        y: data.src_y
+                    });
+                end 
+            end
+        endmethod 
     endinterface
-    
 endmodule
 
 (* synthesize *)
@@ -300,7 +308,7 @@ endmodule
 
 interface InterconnectIfc#(numeric type width, numeric type height);
     interface Vector#(height, Vector#(width, RecvCommit#(DataWithTarget))) recv;
-    interface Vector#(height, Vector#(width, Get#(ChannelMessage))) get;
+    interface Vector#(height, Vector#(width, SendCommit#(Maybe#(ChannelMessage)))) get;
 endinterface
 
 module mkInterconnect#(
@@ -352,9 +360,9 @@ module mkInterconnect#(
     end
 
     function RecvCommit#(DataWithTarget) do_recv(InputUnitIfc x) = x.recv;
-    function Get#(ChannelMessage) do_get(OutputUnitIfc x) = x.get;
+    function SendCommit#(Maybe#(ChannelMessage)) do_send(OutputUnitIfc x) = x.send;
 
     interface recv = map(map(do_recv), input_units);
-    interface get = map(map(do_get), output_units);
+    interface get = map(map(do_send), output_units);
 
 endmodule

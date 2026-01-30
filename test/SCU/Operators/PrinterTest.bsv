@@ -17,6 +17,10 @@ import Printer::*;
 
 module mkPrinterSmokeTest (Test);
     let p <- mkPrinter(0);
+
+    rule fin;
+        test_success();
+    endrule 
 endmodule
 
 module mkPrinterTest (Test); 
@@ -59,6 +63,9 @@ module mkPrinterTest (Test);
             action 
                 let x <- p.set_new_config(initial_config);
                 `DEBUG_PRINTER_DISPLAY(("Configured Printer"));
+            endaction 
+            action 
+                p.set_default_config();
             endaction 
             action 
                 let cmsg_2 = ChannelMessage {

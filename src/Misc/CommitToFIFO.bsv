@@ -46,6 +46,7 @@ endmodule
 
 interface FIFOFToSendCommit#(type t);
     interface SendCommit#(t) send;
+    interface SendCommit#(Maybe#(t)) send_maybe;
     interface FIFOF#(t) fifof;
 endinterface 
 
@@ -67,6 +68,21 @@ module mkFIFOFToSendCommit (FIFOFToSendCommit#(t)) provisos (Bits#(t, a__));
             if (inner_fifo.notEmpty()) begin
                 deq_pulse.send();
             end 
+        endmethod
+    endinterface
+
+    interface SendCommit send_maybe;
+        method Action ack();
+            if (inner_fifo.notEmpty()) begin
+                deq_pulse.send();
+            end
+        endmethod
+        method Maybe#(t) dataout();
+            Maybe#(t) result = tagged Invalid;
+            if (inner_fifo.notEmpty()) begin
+                result = tagged Valid inner_fifo.first();
+            end
+            return result;
         endmethod
     endinterface
 

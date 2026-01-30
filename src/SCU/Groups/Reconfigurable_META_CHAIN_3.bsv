@@ -46,9 +46,9 @@ endinterface
 interface ReconfigurableMETA_CHAIN_3;
     method ActionValue#(Bit#(NUM_PORTS)) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config new_config, Bit#(NUM_PORTS) blocked);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
-    interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
+    interface Vector#(NUM_PORTS, SendCommit#(Maybe#(DataWithPTarget))) sends;
     method NodeState get_activity();
-    interface Vector#(NUM_PORTS, SendCommit#(StreamID)) unblock_token_out;
+    interface Vector#(NUM_PORTS, FIFOF#(StreamID)) unblock_token_out_fifo;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
 
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
@@ -81,7 +81,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
 
     // Unblock token output
-    Vector#(NUM_PORTS, FIFOFToSendCommit#(StreamID)) unblock_token_out_fifof <- replicateM(mkFIFOFToSendCommit);
+    Vector#(NUM_PORTS, FIFOF#(StreamID)) unblock_token_out_fifof <- replicateM(mkPipelineFIFOF);
     
     /****** Configuration State ******/
     // Configuration State
@@ -113,10 +113,10 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     // If an unblock token from a prior node arrives, enqueue it so the scheduler knows to unblock this node.
     rule enq_unblock_token;
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (input_handshakes[i].unblock_token_out.notEmpty &&& unblock_token_out_fifof[i].fifof.notFull) begin
+            if (input_handshakes[i].unblock_token_out.notEmpty &&& unblock_token_out_fifof[i].notFull) begin
                 let unblock_token = input_handshakes[i].unblock_token_out.first();
                 input_handshakes[i].unblock_token_out.deq;
-                unblock_token_out_fifof[i].fifof.enq(unblock_token);
+                unblock_token_out_fifof[i].enq(unblock_token);
             end
         end 
     endrule 
@@ -137,8 +137,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     endrule 
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
-    function SendCommit#(DataWithPTarget) get_send(OutputHandshake_IFC x) = x.snd;
-    function SendCommit#(StreamID) get_unblock_token_out(FIFOFToSendCommit#(StreamID) x) = x.send;
+    function SendCommit#(Maybe#(DataWithPTarget)) get_send(OutputHandshake_IFC x) = x.snd;
     function PublicOutputHandshake get_public_output_handshake(OutputHandshake_IFC x) = interface PublicOutputHandshake;
         method Action put_response(ResponseChannel response) = x.put_response(response);
         method ActionValue#(RequestChannel) get_next_request_to_scheduler() = x.get_next_request_to_scheduler();
@@ -326,7 +325,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
 
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, output_handshakes);
-    interface unblock_token_out = map(get_unblock_token_out, unblock_token_out_fifof);
+    interface unblock_token_out_fifo = unblock_token_out_fifof;
     interface get_port_responses = genWith(mkGetPortResponse);
     interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);
 

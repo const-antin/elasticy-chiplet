@@ -26,7 +26,7 @@ interface OutputHandshake_IFC;
     method ActionValue#(RequestChannel) get_next_request_to_scheduler();
     method Bool has_next_request_to_scheduler();
 
-    interface SendCommit#(DataWithPTarget) snd;
+    interface SendCommit#(Maybe#(DataWithPTarget)) snd;
     interface RecvCommit#(Tuple2#(DataWithVTarget, Bool)) rcv;
 endinterface
 
@@ -196,7 +196,6 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
 
     interface SendCommit snd;
         method Action ack();
-
             if (output_wire matches tagged Valid .data) begin
                 `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Acking output."));
                 if (may_deq_from_response_fifo) begin
@@ -213,8 +212,12 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
             end
         endmethod
 
-        method DataWithPTarget dataout() if (output_wire matches tagged Valid .data);
-            return data;
+        method Maybe#(DataWithPTarget) dataout();
+            Maybe#(DataWithPTarget) result = tagged Invalid;
+            if (output_wire matches tagged Valid .data) begin
+                result = tagged Valid data;
+            end
+            return result;
         endmethod
     endinterface
 
