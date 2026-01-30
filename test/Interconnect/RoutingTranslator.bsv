@@ -9,6 +9,8 @@ import Routing::*;
 import StmtFSM::*;
 import TestBase::*;
 
+`include "src/Interconnect/Routing.bsv"
+
 module mkSimpleRoutingTranslatorTest (Test);
     let request <- mkPipelineFIFOF();
     let response <- mkDReg(tagged Invalid);
