@@ -1,5 +1,3 @@
-package HwSimCounter;
-
 import Vector::*;
 import Types::*;
 import Parameters::*;
@@ -115,5 +113,3 @@ module mkCounter#(
         return activityWire;
     endmethod
 endmodule
-
-endpackage
