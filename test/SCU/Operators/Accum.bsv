@@ -8,7 +8,9 @@ import Configs::*;
 import CommitIfc::*;
 import StmtFSM::*;
 import TestBase::*;
-import Accum::*;
+
+`include "DebugFlags.bsv"
+`include "src/SCU/Operators/Accum.bsv"    
 
 module mkAccumSmokeTest (Test);
     let a <- mkAccum(addBF16, 0);
