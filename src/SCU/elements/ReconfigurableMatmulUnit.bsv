@@ -13,9 +13,6 @@ import Types::*;
 import BinaryMap::*;
 // import TileMMU_Pure::*;
 
-typedef 4 BINARYMAP_NUM_INPUTS;
-typedef 4 BINARYMAP_NUM_OUTPUTS;
-
 typedef enum {
     BinaryMap_Selected,
     None_Selected

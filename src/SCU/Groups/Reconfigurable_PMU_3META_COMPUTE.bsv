@@ -65,7 +65,8 @@ typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 interface ReconfigurablePMU_3META_COMPUTE;
     method ActionValue#(Bit#(NUM_PORTS)) reconfigure_me(ReconfigurablePMU_3META_COMPUTE_Config new_config, Bit#(NUM_PORTS) blocked);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
-    interface Vector#(NUM_PORTS, SendCommit#(Maybe#(DataWithPTarget))) sends;
+    interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
+    interface Vector#(NUM_PORTS, SendCommit#(Maybe#(DataWithPTarget))) sends_maybe;
     method NodeState get_activity();
     interface Vector#(NUM_PORTS, FIFOF#(StreamID)) unblock_token_out_fifo;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
@@ -160,7 +161,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
     endrule 
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
-    function SendCommit#(Maybe#(DataWithPTarget)) get_send(OutputHandshake_IFC x) = x.snd;
+    function SendCommit#(DataWithPTarget) get_send(OutputHandshake_IFC x) = x.snd;
+    function SendCommit#(Maybe#(DataWithPTarget)) get_send_maybe(OutputHandshake_IFC x) = x.snd_maybe;
     function PublicOutputHandshake get_public_output_handshake(OutputHandshake_IFC x) = interface PublicOutputHandshake;
         method Action put_response(ResponseChannel response) = x.put_response(response);
         method ActionValue#(RequestChannel) get_next_request_to_scheduler() = x.get_next_request_to_scheduler();
@@ -353,6 +355,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
 
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, output_handshakes);
+    interface sends_maybe = map(get_send_maybe, output_handshakes);
     interface unblock_token_out_fifo = unblock_token_out_fifof;
     interface get_port_responses = genWith(mkGetPortResponse);
     interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);

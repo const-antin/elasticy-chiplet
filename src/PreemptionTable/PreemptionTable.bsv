@@ -31,7 +31,8 @@ interface PreemptionTable_IFC#(
     );
 
     interface RecvCommit#(SchedulerToPreemption) preempt_request;
-    interface SendCommit#(Maybe#(DataWithTarget)) from_preempt;
+    interface SendCommit#(Maybe#(DataWithTarget)) from_preempt_maybe;
+    interface SendCommit#(DataWithTarget) from_preempt;
     interface RecvCommit#(ChannelMessage) into_preempt;
     method Bool is_initialized();
 endinterface
@@ -325,7 +326,8 @@ module mkPreemptionTable#(
     endmethod
 
     interface RecvCommit preempt_request = preempt_request_recv.recv;
-    interface SendCommit from_preempt = from_preempt_send.send_maybe;
+    interface SendCommit from_preempt_maybe = from_preempt_send.send_maybe;
+    interface SendCommit from_preempt = from_preempt_send.send;
     interface RecvCommit into_preempt = into_preempt_recv.recv;
 endmodule
 
@@ -336,7 +338,8 @@ interface MultiPortPreemptionTable_IFC#(
     numeric type num_ports
 );
     interface Vector#(num_ports, RecvCommit#(SchedulerToPreemption)) preempt_request;
-    interface Vector#(num_ports, SendCommit#(Maybe#(DataWithTarget))) from_preempt;
+    interface Vector#(num_ports, SendCommit#(Maybe#(DataWithTarget))) from_preempt_maybe;
+    interface Vector#(num_ports, SendCommit#(DataWithTarget)) from_preempt;
     interface Vector#(num_ports, RecvCommit#(ChannelMessage)) into_preempt;
     method Bool is_initialized();
 endinterface
@@ -360,6 +363,10 @@ module mkMultiPortPreemptionTable#(
         PreemptionTable_IFC#(num_entries, depth, num_resources) y = x;
         return y.preempt_request;
     endfunction
+    function get_from_preempt_maybe(x);
+        PreemptionTable_IFC#(num_entries, depth, num_resources) y = x;
+        return y.from_preempt_maybe;
+    endfunction
     function get_from_preempt(x);
         PreemptionTable_IFC#(num_entries, depth, num_resources) y = x;
         return y.from_preempt;
@@ -373,8 +380,8 @@ module mkMultiPortPreemptionTable#(
     endfunction
 
     interface preempt_request = map(get_preempt_request, preemption_tables);
+    interface from_preempt_maybe = map(get_from_preempt_maybe, preemption_tables);
     interface from_preempt = map(get_from_preempt, preemption_tables);
-    interface into_preempt = map(get_into_preempt, preemption_tables);
     method Bool is_initialized();
         Vector#(num_ports, Bool) not_initialized_vec = map(is_not_initialized, preemption_tables);
         function Bool is_false(Bool x) = !x;

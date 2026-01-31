@@ -315,35 +315,35 @@ module mkModernHeteroSystemTest (Test);
     for (Int#(8) i = 0; i < 3; i = i + 1) begin
         for (Int#(8) p = 0; p < np; p = p + 1) begin
             Int#(8) idx = 0 * np + i * np + p;
-            mkConnection(io_units[i].unblock_token_out[p], unblk_arb.inputs[idx]);
+            mkConnection(io_units[i].unblock_token_out_fifo[p], unblk_arb.inputs[idx]);
         end
     end
     // Compute: 4
     for (Int#(8) i = 0; i < 4; i = i + 1) begin
         for (Int#(8) p = 0; p < np; p = p + 1) begin
             Int#(8) idx = 3 * np + i * np + p;
-            mkConnection(compute_units[i].unblock_token_out[p], unblk_arb.inputs[idx]);
+            mkConnection(compute_units[i].unblock_token_out_fifo[p], unblk_arb.inputs[idx]);
         end
     end
     // Meta: 4
     for (Int#(8) i = 0; i < 4; i = i + 1) begin
         for (Int#(8) p = 0; p < np; p = p + 1) begin
             Int#(8) idx = 7 * np + i * np + p;
-            mkConnection(meta_units[i].unblock_token_out[p], unblk_arb.inputs[idx]);
+            mkConnection(meta_units[i].unblock_token_out_fifo[p], unblk_arb.inputs[idx]);
         end
     end
     // Matmul: 4
     for (Int#(8) i = 0; i < 4; i = i + 1) begin
         for (Int#(8) p = 0; p < np; p = p + 1) begin
             Int#(8) idx = 11 * np + i * np + p;
-            mkConnection(matmul_units[i].unblock_token_out[p], unblk_arb.inputs[idx]);
+            mkConnection(matmul_units[i].unblock_token_out_fifo[p], unblk_arb.inputs[idx]);
         end
     end
     // PMU: 4
     for (Int#(8) i = 0; i < 4; i = i + 1) begin
         for (Int#(8) p = 0; p < np; p = p + 1) begin
             Int#(8) idx = 15 * np + i * np + p;
-            mkConnection(pmu_units[i].unblock_token_out[p], unblk_arb.inputs[idx]);
+            mkConnection(pmu_units[i].unblock_token_out_fifo[p], unblk_arb.inputs[idx]);
         end
     end
 

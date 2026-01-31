@@ -229,7 +229,8 @@ endmodule
 interface OutputUnitIfc;
     interface FIFOF#(DataFlit) put;
     method ActionValue#(CreditFlit) get_credit();
-    interface SendCommit#(Maybe#(ChannelMessage)) send;
+    interface SendCommit#(ChannelMessage) send;
+    interface SendCommit#(Maybe#(ChannelMessage)) send_maybe;
 endinterface
 
 module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id) (OutputUnitIfc);
@@ -264,6 +265,28 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
     endmethod
 
     interface SendCommit send; 
+        method ChannelMessage dataout() if (data_out.notEmpty && credit_fifo.notFull);
+            return data_out.first.data;
+        endmethod
+
+        method Action ack();
+            if (data_out.notEmpty && credit_fifo.notFull) begin
+                let data <- toGet(data_out).get;
+                let t <- get_time();
+                `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> CU [Port %d]: Flit: ", t, port_id, fshow(data)));
+                if (!data_is_cancel(data.data)) begin
+                    credit_fifo.enq(CreditFlit {
+                        src_x: fromInteger(x),
+                        src_y: fromInteger(y),
+                        x: data.src_x,
+                        y: data.src_y
+                    });
+                end 
+            end
+        endmethod 
+    endinterface
+
+    interface SendCommit send_maybe; 
         method Maybe#(ChannelMessage) dataout();
             Maybe#(ChannelMessage) result = tagged Invalid;
             if (data_out.notEmpty && credit_fifo.notFull) begin
@@ -308,7 +331,8 @@ endmodule
 
 interface InterconnectIfc#(numeric type width, numeric type height);
     interface Vector#(height, Vector#(width, RecvCommit#(DataWithTarget))) recv;
-    interface Vector#(height, Vector#(width, SendCommit#(Maybe#(ChannelMessage)))) get;
+    interface Vector#(height, Vector#(width, SendCommit#(ChannelMessage))) get;
+    interface Vector#(height, Vector#(width, SendCommit#(Maybe#(ChannelMessage)))) get_maybe;
 endinterface
 
 module mkInterconnect#(
@@ -360,9 +384,11 @@ module mkInterconnect#(
     end
 
     function RecvCommit#(DataWithTarget) do_recv(InputUnitIfc x) = x.recv;
-    function SendCommit#(Maybe#(ChannelMessage)) do_send(OutputUnitIfc x) = x.send;
+    function SendCommit#(ChannelMessage) do_send(OutputUnitIfc x) = x.send;
+    function SendCommit#(Maybe#(ChannelMessage)) do_send_maybe(OutputUnitIfc x) = x.send_maybe;
 
     interface recv = map(map(do_recv), input_units);
     interface get = map(map(do_send), output_units);
+    interface get_maybe = map(map(do_send_maybe), output_units);
 
 endmodule
