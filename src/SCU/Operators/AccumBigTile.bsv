@@ -4,6 +4,14 @@ import Vector::*;
 import Parameters::*;
 import FIFOF::*;
 import Configs::*;
+import CommitIfc::*;
+
+`include "DebugFlags.bsv"
+`ifdef DEBUG_ACCUMBIGTILE
+`define DEBUG_ACCUMBIGTILE_DISPLAY(args) $display args
+`else
+`define DEBUG_ACCUMBIGTILE_DISPLAY(args) if (False) $display args
+`endif
 
 interface AccumBigTile_IFC;
     interface RecvCommit#(ChannelMessage) recv_from_ext;
@@ -16,12 +24,6 @@ interface AccumBigTile_IFC;
     method Action set_default_config();
     method Bool active();
 endinterface
-
-enum dequeue_from {
-    Dequeue_From_Ext,
-    Dequeue_From_Pmu,
-    Dequeue_From_Both,
-} dequeue_from deriving (Bits, FShow, Eq);
 
 module mkAccumBigTile#(
     // Interface to ALU
@@ -37,47 +39,53 @@ module mkAccumBigTile#(
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
 
     Reg#(AccumBigTileState) state <- mkReg(AccumBigTile_Fill);
-    
+    Wire#(AccumBigTileState) next_state <- mkWire;
+
+    PulseWire activity <- mkPulseWireOR;
     Wire#(Bool) activityWire <- mkDWire(False);
 
-    Wire#(ChannelMessage) input_from_ext <- mkWire;
-    Wire#(ChannelMessage) input_from_pmu <- mkWire;
+    Wire#(Maybe#(ChannelMessage)) input_from_ext <- mkDWire(tagged Invalid);
+    Wire#(Maybe#(ChannelMessage)) input_from_pmu <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) output_to_ext <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) output_to_pmu <- mkDWire(tagged Invalid);
 
-    Wire#(dequeue_from) dequeue_from <- mkWire;
+    PulseWire input_from_ext_used <- mkPulseWireOR;
+    PulseWire input_from_pmu_used <- mkPulseWireOR;
+    PulseWire any_input_used <- mkPulseWireOR;
 
-    rule compute if (configured == CONFIGURED &&& input_idx[0] != input_idx[1] &&& output_idx[0] != output_idx[1] && !reconfiguring);
-        if (input_from_ext.body matches tagged Tag_Data .cur &&& state == AccumBigTile_Fill) begin 
-            let st = tpl_2(cur.body.Tag_Data);
-            output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile tpl_1(cur.body.Tag_Data).Tag_Tile, st), id: cur.id};
-            input_from_ext_used.send();
+    rule compute if (configured == CONFIGURED && !reconfiguring);
+        if (input_from_ext matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .inner_tuple &&& state == AccumBigTile_Fill) begin 
+            let {inner_data, st, inner_count, end_token} = inner_tuple;
             if (st >= rank) begin
                 next_state <= AccumBigTile_Drain;
             end else if (st == 2) begin 
                 next_state <= AccumBigTile_Accum;
             end
-            activityWire <= True;
-        end // accumulate 
-        else if (input_fifos[input_idx[0]].notEmpty &&& input_fifos[input_idx[1]].notEmpty &&& output_fifos[output_idx[0]].notFull &&& state == AccumBigTile_Accum) begin 
-            let cur = input_from_ext.first;
-            let acc = input_from_pmu.first;
-            let out = compute_binary(tpl_1(cur.body.Tag_Data).Tag_Tile, tpl_1(acc.body.Tag_Data).Tag_Tile, opc);
+            activity.send();
 
-            let st = tpl_2(cur.body.Tag_Data);
+            `DEBUG_ACCUMBIGTILE_DISPLAY(("Forwarding to PMU: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token), id: cur.id})));
+            output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token), id: cur.id};
+        end // accumulate 
+        else if (
+            input_from_ext matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .cur_inner &&&
+            input_from_pmu matches tagged Valid .acc &&& acc.body matches tagged Tag_Inner .acc_inner &&& 
+            state == AccumBigTile_Accum) begin 
+            let out = compute_binary(tpl_1(cur_inner).Tag_Tile, tpl_1(acc_inner).Tag_Tile, opc);
+
+            let st = tpl_2(cur_inner);
             if (st >= rank) begin
-                state <= AccumBigTile_Drain;
+                next_state <= AccumBigTile_Drain;
             end
 
-            compute_outputs[0] <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile out, st), id: cur.id};
-            input_used[0] <= True;
-            input_used[1] <= True;
+            `DEBUG_ACCUMBIGTILE_DISPLAY(("Input 1: ", fshow(tpl_1(cur_inner))));
+            `DEBUG_ACCUMBIGTILE_DISPLAY(("Input 2: ", fshow(tpl_1(acc_inner))));
+            `DEBUG_ACCUMBIGTILE_DISPLAY(("Accumulating: %s", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, tpl_3(cur_inner) + 1, tpl_4(cur_inner)), id: cur.id})));
+            output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, tpl_3(cur_inner) + 1, tpl_4(cur_inner)), id: cur.id};
         end // drain
-        else if (input_fifos[input_idx[1]].notEmpty &&& output_fifos[output_idx[1]].notFull &&& state == AccumBigTile_Drain) begin 
-            let cur_in = input_fifos[input_idx[1]].first.body;
-
-            let data = cur_in.Tag_Data;
-            let st = tpl_2(data);
+        else if (
+            input_from_pmu matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .cur_inner &&&
+            state == AccumBigTile_Drain) begin 
+            let {inner_data, st, inner_count, end_token} = cur_inner;
 
             StopToken out_st;
             if (st >= rank) begin
@@ -87,21 +95,31 @@ module mkAccumBigTile#(
             end
 
             if (st >= rank) begin  
-                state <= AccumBigTile_Fill;
+                next_state <= AccumBigTile_Fill;
             end
 
-            compute_outputs[1] <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile tpl_1(data).Tag_Tile, out_st), id: input_fifos[input_idx[1]].first.id};
-            input_used[1] <= True;
+            `DEBUG_ACCUMBIGTILE_DISPLAY(("Draining: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, out_st, inner_count + 1, end_token), id: cur.id})));
+            output_to_ext <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, out_st, inner_count + 1, end_token), id: cur.id};
         end
+    endrule
+
+    rule set_activity if (activity);
+        activityWire <= True;
+    endrule
+
+    rule update_state if (any_input_used);
+        state <= next_state;
     endrule
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         let prev_configured = configured;
-        configured <= NOT_SELECTED;
+        
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .x) begin 
             rank <= x.rank; opc <= x.opc;
             configured <= SELECTED_BUT_NOT_CONFIGURED;
+        end else begin 
+            configured <= NOT_SELECTED;
         end
 
         Maybe#(ReconfigurableComputeUnitState) st = tagged Invalid;
@@ -131,7 +149,7 @@ module mkAccumBigTile#(
 
     interface RecvCommit recv_from_ext;
         method Action datain(ChannelMessage msg);
-            input_from_ext <= msg;
+            input_from_ext <= tagged Valid msg;
         endmethod
 
         method Bool accept();
@@ -141,8 +159,11 @@ module mkAccumBigTile#(
     
     interface SendCommit send_to_ext;
         method Action ack();
-            input_from_ext_used.send();
-            activityWire <= True;
+            if (output_to_ext matches tagged Valid .msg) begin
+                input_from_pmu_used.send();
+                any_input_used.send();
+                activity.send();
+            end 
         endmethod
 
         method Maybe#(ChannelMessage) dataout();
@@ -152,7 +173,7 @@ module mkAccumBigTile#(
     
     interface RecvCommit recv_from_pmu;
         method Action datain(ChannelMessage msg);
-            input_from_pmu <= msg;
+            input_from_pmu <= tagged Valid msg;
         endmethod
 
         method Bool accept();
@@ -161,13 +182,22 @@ module mkAccumBigTile#(
     endinterface
     
     interface SendCommit send_to_pmu;
-        method Action ack();
-            input_from_pmu_used.send();
-            activityWire <= True;
-        endmethod
-
         method Maybe#(ChannelMessage) dataout();
             return output_to_pmu;
+        endmethod
+
+        method Action ack();
+            if (output_to_pmu matches tagged Valid .msg) begin
+                if (state == AccumBigTile_Fill) begin 
+                    input_from_ext_used.send();
+                    any_input_used.send();
+                end else if (state == AccumBigTile_Accum) begin
+                    input_from_pmu_used.send();
+                    input_from_ext_used.send();
+                    any_input_used.send();
+                end
+                activity.send();
+            end 
         endmethod
     endinterface
 endmodule
