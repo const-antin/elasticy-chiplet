@@ -5,6 +5,7 @@ import Parameters::*;
 import GetPut::*;
 import CommitIfc::*;
 import Configs::*;
+import TestBase::*;
 
 `include "src/SCU/Operators/Scan.bsv"
 
