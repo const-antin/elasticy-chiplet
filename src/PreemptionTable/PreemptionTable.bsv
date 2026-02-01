@@ -382,6 +382,8 @@ module mkMultiPortPreemptionTable#(
     interface preempt_request = map(get_preempt_request, preemption_tables);
     interface from_preempt_maybe = map(get_from_preempt_maybe, preemption_tables);
     interface from_preempt = map(get_from_preempt, preemption_tables);
+    interface into_preempt = map(get_into_preempt, preemption_tables);
+    
     method Bool is_initialized();
         Vector#(num_ports, Bool) not_initialized_vec = map(is_not_initialized, preemption_tables);
         function Bool is_false(Bool x) = !x;
