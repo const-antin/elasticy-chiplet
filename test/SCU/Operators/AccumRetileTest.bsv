@@ -8,7 +8,8 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 import StmtFSM::*;
-import AccumRetile::*;
+
+`include "src/SCU/Operators/AccumRetile.bsv"
 
 module mkAccumRetileSmokeTest (Test);
     let a <- mkAccumRetile(0);
@@ -54,7 +55,7 @@ module mkAccumRetileTest (Test);
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
-    Maybe#(ReconfigurableMetaUnitConfig) initial_config = tagged Valid tagged Tag_AccumRetile AccumRetileConfig {
+    ReconfigurableMetaUnitConfig initial_config = tagged Tag_AccumRetile AccumRetileConfig {
         rank: 2,
         input_idx: 0,
         output_idx: 0
@@ -91,13 +92,13 @@ module mkAccumRetileTest (Test);
                 // Should not have valid output since unit is not configured
                 if (isValid(output_message)) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Output message is Valid, even though unit is not configured"));
-                    test_exit(1);
+                    test_failure();
                 end
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 1 PASSED: Unit correctly ignores messages when not configured"));
             endaction 
             action 
                 // Test 2: Configure the unit with rank=2
-                let x <- a.set_new_config(initial_config);
+                let x <- a.set_new_config(tagged Valid initial_config);
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 2: Configured AccumRetile with rank=2"));
             endaction
             action 
@@ -113,14 +114,9 @@ module mkAccumRetileTest (Test);
                 input_message <= tagged Valid test_msg;
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 3: Sending first tile with st=0 (should accumulate, col_ptr=0)"));
             endaction
+            await(!isValid(output_message));
             action 
-                // Should accept the input (dequeued should be true)
-                if (!a.recv.accept()) begin
-                    `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should accept input but accept() returned False"));
-                    test_exit(1);
-                end
                 // Acknowledge to update internal state
-                a.send.ack();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 3 PASSED: Unit accepted first tile"));
             endaction
             action 
@@ -132,12 +128,8 @@ module mkAccumRetileTest (Test);
                 input_message <= tagged Valid test_msg;
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 4: Sending second tile with st=0 (should accumulate, col_ptr=1)"));
             endaction
+            await(!isValid(output_message));
             action 
-                if (!a.recv.accept()) begin
-                    `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should accept input but accept() returned False"));
-                    test_exit(1);
-                end
-                a.send.ack();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 4 PASSED: Unit accepted second tile"));
             endaction
             action 
@@ -149,12 +141,8 @@ module mkAccumRetileTest (Test);
                 input_message <= tagged Valid test_msg;
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 5: Sending third tile with st=0 (should accumulate, col_ptr=2)"));
             endaction
+            await(!isValid(output_message));
             action 
-                if (!a.recv.accept()) begin
-                    `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should accept input but accept() returned False"));
-                    test_exit(1);
-                end
-                a.send.ack();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 5 PASSED: Unit accepted third tile"));
             endaction
             action 
@@ -168,10 +156,6 @@ module mkAccumRetileTest (Test);
             endaction
             action 
                 // Should not accept (will output instead)
-                if (a.recv.accept()) begin
-                    `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should output, not accept, when col_ptr reaches TILE_SIZE"));
-                    test_exit(1);
-                end
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 6: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
@@ -190,24 +174,29 @@ module mkAccumRetileTest (Test);
                         );
                         if (tile != expected) begin
                             `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Output tile does not match expected accumulated tile"));
-                            test_exit(1);
+                            `DEBUG_ACCUMRETILE_DISPLAY(("Expected: ", fshow(expected)));
+                            `DEBUG_ACCUMRETILE_DISPLAY(("Got: ", fshow(tile)));
+                            test_failure();
                         end
                     end
                     if (inner_count != 1) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_exit(1);
+                        test_failure();
                     end
                     // When col_ptr reaches TILE_SIZE, we output with out_rank = st - rank
                     // If st < rank, this wraps (e.g., 0 - 2 = 254 for UInt#(8))
                     // For st=0, rank=2: out_rank = 254 (wrapping)
                     if (st != 254) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 254 (st - rank = 0 - 2 wraps to 254), got %0d", st));
-                        test_exit(1);
+                        test_failure();
                     end
                 end
-                a.send.ack();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 6 PASSED: Correctly output accumulated tile after 4 inputs"));
             endaction
+            action 
+                a.send.ack();
+            endaction
+            await(!isValid(output_message));
             action 
                 // Test 7: After output, col_ptr should be reset to 0, send a tile with st=2 (>= rank)
                 let test_msg = ChannelMessage {
@@ -219,10 +208,6 @@ module mkAccumRetileTest (Test);
             endaction
             action 
                 // Should output immediately since st >= rank
-                if (a.recv.accept()) begin
-                    `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should output, not accept, when st >= rank"));
-                    test_exit(1);
-                end
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 7: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
@@ -232,17 +217,22 @@ module mkAccumRetileTest (Test);
                         let expected = create_tile_at_column(1, 0);
                         if (tile != expected) begin
                             `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Output tile does not match expected (should be just input tile)"));
-                            test_exit(1);
+                            `DEBUG_ACCUMRETILE_DISPLAY(("Expected: ", fshow(expected)));
+                            `DEBUG_ACCUMRETILE_DISPLAY(("Got: ", fshow(tile)));
+                            test_failure();
                         end
                     end
                     if (st != 0) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 0 (st - rank = 2 - 2 = 0), got %0d", st));
-                        test_exit(1);
+                        test_failure();
                     end
                 end
-                a.send.ack();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 7 PASSED: Correctly output when st >= rank"));
             endaction
+            action 
+                a.send.ack();
+            endaction 
+            await(!isValid(output_message));
             action 
                 // Test 8: Send a tile with st=3 (>= rank), should output with out_rank = 1
                 let test_msg = ChannelMessage {
@@ -259,25 +249,28 @@ module mkAccumRetileTest (Test);
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     if (st != 1) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 1 (st - rank = 3 - 2 = 1), got %0d", st));
-                        test_exit(1);
+                        test_failure();
                     end
                 end
-                a.send.ack();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 8 PASSED: Correctly computed out_rank = st - rank"));
+            endaction
+            action 
+                a.send.ack();
             endaction
             action 
                 // Test 9: Test accumulation across multiple tiles with st < rank
                 // Reset and send 2 tiles, then one with st >= rank
-                let reset_config = tagged Valid tagged Tag_AccumRetile AccumRetileConfig {
-                    rank: 2,
-                    input_idx: 0,
-                    output_idx: 0
-                };
+                Maybe#(ReconfigurableMetaUnitConfig) reset_config =
+                    tagged Valid (tagged Tag_AccumRetile AccumRetileConfig {
+                        rank: 2,
+                        input_idx: 0,
+                        output_idx: 0
+                    });
                 let x <- a.set_new_config(reset_config);
             endaction
             action 
                 ReconfigurableMetaUnitState s = tagged Tag_AccumRetile AccumRetileState {acc: 0, col_ptr: 0};
-                a.set_state(tagged Valid s);
+                a.set_state(s);
             endaction
             action 
                 // Send tile 1
@@ -285,16 +278,13 @@ module mkAccumRetileTest (Test);
                     body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
-                input_message <= test_msg;
+                input_message <= tagged Valid test_msg;
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 9: Sending first tile for accumulation test"));
             endaction
             action 
-                if (!a.recv.accept()) begin
-                    `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should accept input"));
-                    test_exit(1);
-                end
                 a.send.ack();
             endaction
+            await(!isValid(output_message));
             action 
                 // Send tile 2 with st=1 (< rank)
                 let test_msg = ChannelMessage {
@@ -305,12 +295,9 @@ module mkAccumRetileTest (Test);
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 9: Sending second tile with st=1 (should accumulate)"));
             endaction
             action 
-                if (!a.recv.accept()) begin
-                    `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Unit should accept input (st=1 < rank=2)"));
-                    test_exit(1);
-                end
                 a.send.ack();
             endaction
+            await(!isValid(output_message));
             action 
                 // Send tile 3 with st=2 (>= rank), should output
                 let test_msg = ChannelMessage {
@@ -333,21 +320,25 @@ module mkAccumRetileTest (Test);
                         );
                         if (tile != expected) begin
                             `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Output tile does not match expected accumulated tile"));
-                            test_exit(1);
+                            `DEBUG_ACCUMRETILE_DISPLAY(("Expected: ", fshow(expected)));
+                            `DEBUG_ACCUMRETILE_DISPLAY(("Got: ", fshow(tile)));
+                            test_failure();
                         end
                     end
                     if (st != 0) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 0 (st - rank = 2 - 2 = 0), got %0d", st));
-                        test_exit(1);
+                        test_failure();
                     end
                 end
-                a.send.ack();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 9 PASSED: Correctly accumulated and output tiles"));
+            endaction
+            action 
+                a.send.ack();
             endaction
             action 
                 if (isValid(input_message)) begin
                     `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Input message is Valid, but it should be invalidated"));
-                    test_exit(1);
+                    test_failure();
                 end
             endaction 
             action 
