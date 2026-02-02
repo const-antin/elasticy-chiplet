@@ -24,6 +24,13 @@ import Unwrap::*;
 import Operation::*;
 import HelperFunctions::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_SMU_PMU
+`define DEBUG_SMU_PMU_DISPLAY(args) $display args
+`else
+`define DEBUG_SMU_PMU_DISPLAY(args) if (False) $display args
+`endif
+
 // Interface that just exposes the modules existence
 interface PMU_IFC;
     interface Operation_IFC operation;
@@ -115,7 +122,8 @@ module mkPMU#(
     Wire#(Maybe#(Tuple2#(Dir, RequestStorageAddr))) continue_load_tile_request_data <- mkDWire(tagged Invalid);
     Wire#(Maybe#(Dir)) store_direction <- mkDWire(tagged Invalid);
     Vector#(4, Wire#(Maybe#(StorageAddr))) dealloc_wire <- replicateM(mkDWire(tagged Invalid));
-    Wire#(Maybe#(Tuple2#(Data, StopToken))) receive_send_data_output <- mkDWire(tagged Invalid);
+    // `ChannelMessageBody.Tag_Data` is (Data, StopToken, EndToken)
+    Wire#(Maybe#(Tuple3#(Data, StopToken, EndToken))) receive_send_data_output <- mkDWire(tagged Invalid);
     Wire#(Maybe#(Tuple2#(RequestStorageAddr, Dir))) receive_request_data_dequeued_wire <- mkDWire(tagged Invalid);
     ConfigReg#(Maybe#(Tuple2#(RequestStorageAddr, Dir))) receive_request_data_reg <- mkConfigReg(tagged Invalid);
 
@@ -210,7 +218,7 @@ module mkPMU#(
                 next_free_set <= tagged Valid StorageAddr { set: s, frame: 0, coords: coords };
             end
             default: begin
-                $display("***** Out of memory at PMU %d, %d *****", coords.x, coords.y);
+                `DEBUG_SMU_PMU_DISPLAY(("***** Out of memory at PMU %d, %d *****", coords.x, coords.y));
                 next_free_set <= tagged Invalid;
                 // next_free_set_becomes_invalid_wire <= True;
                 Int#(32) num_requests_sent = 0;
@@ -221,7 +229,7 @@ module mkPMU#(
                     end
                 end
                 if (num_requests_sent == 0) begin 
-                    $display("Cannot send space request to any direction at PMU %d, %d", coords.x, coords.y);
+                    `DEBUG_SMU_PMU_DISPLAY(("Cannot send space request to any direction at PMU %d, %d", coords.x, coords.y));
                 end else begin
                     space_request_in_flight <= True;
                     num_space_requests_in_flight <= num_requests_sent;
@@ -266,7 +274,8 @@ module mkPMU#(
                 data_request_in_flight <= False; // if we need to send the next request, or no next exists, then the data is no longer in flight
             end
             load_token <= !send_next_request ? tagged Invalid : tagged Valid LoadState { loc: next.Valid, deallocate: load_token.Valid.deallocate, st: load_token.Valid.st, orig_token: load_token.Valid.orig_token };
-            receive_send_data_output <= tagged Valid tuple2(tagged Tag_Tile data.t, out_rank);
+            // EndToken is handled separately; default to 0 here.
+            receive_send_data_output <= tagged Valid tuple3(tagged Tag_Tile data.t, out_rank, 0);
             receive_send_data_round_robin_counter_load <= idx + 1;
         end
     endrule
@@ -302,7 +311,7 @@ module mkPMU#(
         let idx = tpl_2(req_tuple);
         let loc = req.loc;
         let next = loc.frame == fromInteger(valueOf(FRAMES_PER_SET) - 1) ? next_table[loc.set] : tagged Valid StorageAddr {set: loc.set, frame: loc.frame + 1, coords: loc.coords};
-        $display("Issued load for neighbor from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
+        `DEBUG_SMU_PMU_DISPLAY(("Issued load for neighbor from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count));
         mem.readReq(loc.set, loc.frame);
         mem_rsp_src.enq(FromReq);
         pending_q.enq(PendingReq { idx: idx, loc: loc, next: next, deallocate: req.deallocate });
@@ -341,7 +350,8 @@ module mkPMU#(
                     end
                 end
 
-                receive_send_data_output <= tagged Valid tuple2(tagged Tag_Tile m.t, out_rank);
+                // EndToken is handled separately; default to 0 here.
+                receive_send_data_output <= tagged Valid tuple3(tagged Tag_Tile m.t, out_rank, 0);
 
                 if (meta.deallocate && coords == meta.loc.coords && (!isValid(meta.next) || meta.loc.set != meta.next.Valid.set)) begin
                     free_list.freeSet(meta.loc.set);
@@ -362,8 +372,12 @@ module mkPMU#(
         end
     endrule
 
-    rule store_tile (initialized && (isValid(next_free_set) || isValid(curr_loc)) &&& data_in.first.body matches tagged Tag_Data {.tt, .st});
+    rule store_tile (initialized && (isValid(next_free_set) || isValid(curr_loc)) &&& data_in.first.body matches tagged Tag_Data .din);
         // initialization
+        let tt = tpl_1(din);
+        let st = tpl_2(din);
+        // let end_tok = tpl_3(din);
+
         let tile = unwrapTile(tt);
         let {new_st, emit_token} = processStopToken(st, rank);
 
@@ -382,7 +396,7 @@ module mkPMU#(
             data_in.deq;
             if (emit_token) begin
                 token_complete.upd(token_counter, True);
-                token_out.enq(ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Ref tuple2(zeroExtend(token_counter), True), new_st) }); // token enq is unguarded
+                token_out.enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Ref tuple2(zeroExtend(token_counter), True), new_st, 0) }); // token enq is unguarded
                 token_counter <= token_counter + 1;
             end
 
@@ -395,13 +409,13 @@ module mkPMU#(
             if (curr_coords_local) begin
                 usage_tracker.setFrame(set, zeroExtend(frame) + 1);
                 mem.write(set, frame, TaggedTile { t: tile, st: st });
-                $display("Issued self store from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
+                `DEBUG_SMU_PMU_DISPLAY(("Issued self store from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count));
                 if (p.frame == fromInteger(valueOf(FRAMES_PER_SET) - 1)) begin
                     next_table[p.set] <= tagged Invalid;
                 end
             end else begin 
                 send_data[neighIdx(coords, new_coords)].enq(tagged Tag_Store DataWithNext {data: TaggedTile { t: tile, st: st }, loc: p, next: new_loc}); // this is unguarded
-                $display("Issued neighbor store from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
+                `DEBUG_SMU_PMU_DISPLAY(("Issued neighbor store from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count));
             end
 
             // update the storage location pointer chain
@@ -428,14 +442,18 @@ module mkPMU#(
         end
     endrule
 
-    rule start_load_tile (initialized &&& !isValid(load_token) &&& token_in.first.body matches tagged Tag_Data {.tt, .st});
+    rule start_load_tile (initialized &&& !isValid(load_token) &&& token_in.first.body matches tagged Tag_Data .tin);
         token_in.deq;
+        let tt = tpl_1(tin);
+        let st = tpl_2(tin);
+        // let end_tok = tpl_3(tin);
+
         let token_input = unwrapRef(tt);
         let maybe_packed_loc = first_entry.sub(truncate(token_input.fst));
         if (maybe_packed_loc matches tagged Valid .p) begin
             load_token <= tagged Valid LoadState { loc: p, deallocate: token_input.snd, st: st, orig_token: truncate(token_input.fst) };
         end else begin
-            $display("[ERROR]: Token %d not associated with any data", token_input.fst);
+            `DEBUG_SMU_PMU_DISPLAY(("[ERROR]: Token %d not associated with any data", token_input.fst));
             $finish(0);
         end
     endrule
@@ -453,11 +471,11 @@ module mkPMU#(
             let set = loc.set;
             let dir = neighIdx(coords, loc.coords);
             if (coords != loc.coords && request_data[dir].notFull) begin
-                $display("Issued neighbor load from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
+                `DEBUG_SMU_PMU_DISPLAY(("Issued neighbor load from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count));
                 data_request_in_flight <= True;
                 continue_load_tile_request_data <= tagged Valid tuple2(dir, RequestStorageAddr { loc: loc, deallocate: deallocate });
             end else if (coords == loc.coords && data_out.notFull) begin
-                $display("Issued self load from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count);
+                `DEBUG_SMU_PMU_DISPLAY(("Issued self load from pmu %d %d in cycle %d", coords.x, coords.y, cycle_count));
                 mem.readReq(loc.set, loc.frame);
                 mem_rsp_src.enq(FromLoad);
                 load_meta_q.enq(LoadMeta { loc: loc, next: has_next_piece, deallocate: deallocate, st: st, orig_token: orig_token });
@@ -483,35 +501,39 @@ module mkPMU#(
     // End Token and Error Rules
     // ============================================================================
 
+    /*
     rule store_end_token (initialized &&& data_in.first.body matches tagged Tag_EndToken &&& token_out.notFull);
-        $display("End token received in store at PMU %d, %d", coords.x, coords.y);
+        `DEBUG_SMU_PMU_DISPLAY(("End token received in store at PMU %d, %d", coords.x, coords.y));
         data_in.deq;
         token_out.enq(ChannelMessage { body: tagged Tag_EndToken });
     endrule
+    */
 
     rule store_error (initialized &&& data_in.first.body matches tagged Tag_Instruction .ip);
-        $display("[ERROR]: Instruction received in data input"); // TODO: Should be able to accept incoming config
+        `DEBUG_SMU_PMU_DISPLAY(("[ERROR]: Instruction received in data input")); // TODO: Should be able to accept incoming config
         $finish(0);
     endrule
 
     rule start_load_error (initialized &&& token_in.first.body matches tagged Tag_Instruction .ip);
-        $display("[ERROR]: Instruction received in token input");
+        `DEBUG_SMU_PMU_DISPLAY(("[ERROR]: Instruction received in token input"));
         $finish(0);
     endrule
 
+    /*
     rule start_load_end_token (initialized &&& !isValid(load_token) &&& !data_request_in_flight &&& !isValid(receive_send_data_output) &&& token_in.first.body matches tagged Tag_EndToken);
-        $display("End token received in start load at PMU %d, %d", coords.x, coords.y);
+        `DEBUG_SMU_PMU_DISPLAY(("End token received in start load at PMU %d, %d", coords.x, coords.y));
         token_in.deq;
         // Print state of memory at end of stream
         for (Integer i = 0; i < valueOf(SETS); i = i + 1) begin
             if (!free_list.isSetFree(fromInteger(i))) begin
-                $display("[MEMORY USAGE]: Set %d: %d frames used", i, usage_tracker.getCount(fromInteger(i)));
+                `DEBUG_SMU_PMU_DISPLAY(("[MEMORY USAGE]: Set %d: %d frames used", i, usage_tracker.getCount(fromInteger(i))));
             end else begin
-                $display("[MEMORY USAGE]: Set %d: No frames used", i);
+                `DEBUG_SMU_PMU_DISPLAY(("[MEMORY USAGE]: Set %d: No frames used", i));
             end
         end
         data_out.enq(ChannelMessage { body: tagged Tag_EndToken });
     endrule
+    */
 
     // ============================================================================
     // Initialization and Cycle Counting Rules

@@ -20,8 +20,8 @@ typedef 1 NUM_IO_Y;
 typedef 1 NUM_MMUS_X; 
 typedef 1 NUM_MMUS_Y; 
 
-typedef 1 NUM_PMUS_X; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
-typedef 4 NUM_PMUS_Y;
+typedef 5 NUM_PMUS_X; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
+typedef 5 NUM_PMUS_Y;
 
 typedef 1 NUM_META_X;
 typedef 1 NUM_META_Y;
@@ -116,5 +116,17 @@ typedef struct {
     FRAME_INDEX frame;
     Coords coords;
 } StorageAddr deriving(Bits, Eq, FShow);
+
+// Interconnect Parameters
+typedef 20 IC_MAX_WIDTH;
+typedef 5 IC_MAX_HEIGHT;
+
+typedef UInt#(TLog#(IC_MAX_WIDTH)) XLoc;
+typedef UInt#(TLog#(IC_MAX_HEIGHT)) YLoc;
+
+typedef struct {
+    XLoc x;
+    YLoc y;
+} Location deriving (Bits, Eq, FShow);
 
 endpackage

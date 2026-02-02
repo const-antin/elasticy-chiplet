@@ -9,6 +9,13 @@ import Vector::*;
 import RamulatorInterface::*;
 import Parameters::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RAMULATORFIFO
+`define DEBUG_RAMULATORFIFO_DISPLAY(args) $display args
+`else
+`define DEBUG_RAMULATORFIFO_DISPLAY(args) if (False) $display args
+`endif
+
 interface RamulatorFIFO_IFC;
     method Action send_request(Bit#(64) addr, Bool is_write);
     method ActionValue#(Bit#(64)) get_response();
@@ -94,10 +101,10 @@ module mkRamulatorFIFO(RamulatorFIFO_IFC);
         end
         if (full == fromInteger(valueOf(REORDER_WINDOW_SIZE))) begin
             let elements = map(get_value, requests);
-            $display("Reorder buffer is full at cycle %d", cycle);
-            $display("The output buffer is blocking? ", !out.notFull);
-            $display("in out, we currently have: ", fshow(out.first));
-            $display("The reorder buffer is: ", fshow(elements));
+            `DEBUG_RAMULATORFIFO_DISPLAY(("Reorder buffer is full at cycle %d", cycle));
+            `DEBUG_RAMULATORFIFO_DISPLAY(("The output buffer is blocking? ", !out.notFull));
+            `DEBUG_RAMULATORFIFO_DISPLAY(("in out, we currently have: ", fshow(out.first)));
+            `DEBUG_RAMULATORFIFO_DISPLAY(("The reorder buffer is: ", fshow(elements)));
             $finish(0);
         end
     endrule
@@ -145,7 +152,7 @@ module mkRamulatorFIFOTest(Empty);
     endrule
 
     rule finish if (sent == num_elements && received == num_elements);
-        $display("SUCCESS");
+        `DEBUG_RAMULATORFIFO_DISPLAY(("SUCCESS"));
         $finish(0);
     endrule
 

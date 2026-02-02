@@ -1,6 +1,13 @@
 import FIFO::*;
 import Parameters::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RAMULATORINTERFACE
+    `define DEBUG_RAMULATORINTERFACE_DISPLAY(args) $display args
+`else
+    `define DEBUG_RAMULATORINTERFACE_DISPLAY(args) if (False) $display args
+`endif
+
 // General ramulator functions
 import "BDPI" function Action init_ramulator();
 import "BDPI" function Action free_ramulator();
@@ -107,7 +114,7 @@ module mkRamulatorTest(Empty);
     endrule
 
     rule finish if (received == 1024);
-        $display("Read all data at cycle %d", cycle_count);
+        `DEBUG_RAMULATORINTERFACE_DISPLAY(("Read all data at cycle %d", cycle_count));
         $finish;
     endrule
 endmodule

@@ -22,6 +22,12 @@ typedef 8 STOPTOKEN_W;    // bits in StopToken
 
 typedef Bit#(2) Dir;
 
+typedef enum {
+    NOT_SELECTED,
+    SELECTED_BUT_NOT_CONFIGURED,
+    CONFIGURED
+} ConfiguredState deriving (Bits, Eq, FShow);
+
 function Tile scalar_to_tile(Scalar s);
   Integer w = valueOf(SCALAR_W);
   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
@@ -185,6 +191,23 @@ typedef union tagged {
     void Tag_Divider;
     Tuple3#(Data, StopToken, UInt#(8)) Tag_Inner;
     AnyGroupState Tag_State;
+typedef Bit#(1) EndToken;
+typedef Bit#(8) InnerPosition;
+
+typedef struct {
+  Location location;
+  UInt#(8) ctr;
+} ChannelMessageRequestType deriving (Bits, Eq, FShow);
+
+typedef union tagged {
+  Tuple3#(Data, StopToken, EndToken)                Tag_Data;
+  Instruction_Ptr                                   Tag_Instruction;
+  StreamID                                          Tag_Unblock;
+  Tuple4#(Data, StopToken, InnerPosition, EndToken) Tag_Inner;
+  AnyGroupState                                     Tag_State;
+  ChannelMessageRequestType                         Tag_Request;  // This is to start a new connection.
+  ChannelMessageRequestType                         Tag_Cancel;   // This is to cancel a connection.
+  void                                              Tag_Divider;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 
 typedef struct {

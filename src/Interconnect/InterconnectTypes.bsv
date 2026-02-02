@@ -1,11 +1,9 @@
 import Types::*;
+import Parameters::*;
 
-typedef 20 IC_MAX_WIDTH;
-typedef 5 IC_MAX_HEIGHT;
+typedef 14 INTERCONNECT_CREDIT_SLOTS;
+
 typedef UInt#(4) CreditCount;
-
-typedef UInt#(TLog#(IC_MAX_WIDTH)) XLoc;
-typedef UInt#(TLog#(IC_MAX_HEIGHT)) YLoc;
 
 typedef struct {
     XLoc x;

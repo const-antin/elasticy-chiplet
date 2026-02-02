@@ -36,7 +36,17 @@ Grid* grid_create(void) {
 
 void grid_destroy(Grid* grid) { free(grid); }
 
-PMU* grid_get(Grid* grid, int x, int y) { return &grid->g[x][y]; }
+static inline void grid_check_xy(int x, int y, const char* what) {
+  PMU_BOUNDS_CHECK(x >= 0 && x < NUM_PMUS,
+                  "%s: x out of bounds: x=%d (valid 0..%d)", what, x, (int)(NUM_PMUS - 1));
+  PMU_BOUNDS_CHECK(y >= 0 && y < NUM_PMUS,
+                  "%s: y out of bounds: y=%d (valid 0..%d)", what, y, (int)(NUM_PMUS - 1));
+}
+
+PMU* grid_get(Grid* grid, int x, int y) {
+  grid_check_xy(x, y, "grid_get");
+  return &grid->g[x][y];
+}
 
 void grid_tick_compute(Grid* grid) {
   for (int x = 0; x < NUM_PMUS; ++x)
@@ -88,10 +98,12 @@ static inline PMU* at(int x,int y){
         fflush(stdout);
         // return NULL;  // This will cause issues, but at least you'll see the error
     }
+    grid_check_xy(x, y, "at");
     return grid_get(G_singleton, x, y); 
 }
 
 int c_grid_can_put(int x,int y,int port) {
+  grid_check_xy(x, y, "c_grid_can_put");
   PMU* p = at(x,y);
   return (port==0) ? !fifo_full(&p->ports.data_in)
                    : !fifo_full(&p->ports.token_in);
@@ -102,12 +114,14 @@ void c_grid_put(int x,int y,int port, const unsigned int* bits) {
     printf("c_grid_put to (%d,%d) port %d\n", x, y, port); fflush(stdout);
     fflush(stdout);
   Message m; memcpy(&m, bits, sizeof(Message));
+  grid_check_xy(x, y, "c_grid_put");
   PMU* p = at(x,y);
   if (port==0) fifo_enq(&p->ports.data_in,  m);
   else         fifo_enq(&p->ports.token_in, m);
 }
 
 int c_grid_can_get(int x,int y,int port) {
+  grid_check_xy(x, y, "c_grid_can_get");
   PMU* p = at(x,y);
   return (port==0) ? !fifo_empty(&p->ports.token_out)
                    : !fifo_empty(&p->ports.data_out);
@@ -115,6 +129,7 @@ int c_grid_can_get(int x,int y,int port) {
 
 unsigned int* c_grid_get(int x,int y,int port) {
   static Message m;                 // BDPI copies result immediately
+  grid_check_xy(x, y, "c_grid_get");
   PMU* p = at(x,y);
   if (port==0) fifo_deq(&p->ports.token_out,&m);
   else         fifo_deq(&p->ports.data_out,&m);
@@ -136,6 +151,7 @@ void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st
         .dealloc = dealloc,
         .tile = *tile
     };
+  grid_check_xy(x, y, "c_grid_put_bits");
   PMU* p = at(x,y);
   Message m; memset(&m, 0, sizeof(m));
   printf("C: PMU[%d,%d] c_grid_put_bits fields are: tag=%u st=%d id=%u dealloc=%u\n", x, y, pm.tag, pm.st, pm.id, pm.dealloc); fflush(stdout);
@@ -171,6 +187,7 @@ void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st
 
 // GET: Message -> bits
 void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
+    grid_check_xy(x, y, "c_grid_get_bits");
     PMU* p = at(x,y);
     Message m;
     if (port==0) fifo_deq(&p->ports.token_out,&m);
@@ -234,6 +251,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
         return;
     }
     
+    grid_check_xy(x, y, "c_grid_set_pmu_rank");
     PMU* p = at(x, y);
     if (p) {
         p->rank.st = rank;  // Assuming your PMU struct has a rank field
@@ -277,6 +295,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
   void c_grid_pause_bits(unsigned int* resultptr, int y, int x) {
     printf("C: c_grid_pause_bits called for PMU(%d,%d)\n", x, y);
     fflush(stdout);
+    grid_check_xy(x, y, "c_grid_pause_bits");
     PMU* p = at(x, y);
     if (!p) {
       printf("ERROR: c_grid_pause_bits: at(%d,%d) returned NULL\n", x, y);
@@ -360,6 +379,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     printf("C: c_grid_resume_bits: stored=%08x%08x, loaded=%08x%08x\n", stored_hi, stored_lo, loaded_hi, loaded_lo);
     fflush(stdout);
     
+    grid_check_xy(x, y, "c_grid_resume_bits");
     PMU* p = at(x, y);
     if (!p) {
       printf("ERROR: c_grid_resume_bits: at(%d,%d) returned NULL\n", x, y);

@@ -88,7 +88,11 @@ BSC_VERILOG_FLAGS = -aggressive-conditions -no-warn-action-shadowing \
 	-show-range-conflict -steps-max-intervals 100000000000 +RTS -K3G -RTS
 
 # BSC_PATHS = -p src:src/SCU/Groups:src/SCU/elements:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
-BSC_PATHS = -p $(shell find src -type d | tr '\n' ':')$(RESOURCES_DIR):+
+#
+# NOTE: some tests keep helper packages under `test/` (e.g. `MultipleMetaNodes_Imports.bsv`),
+# so include `test/` in the package search path as well.
+# We include all `test/**` directories so tests can live in a tree mirroring `src/`.
+BSC_PATHS = -p $(shell find src test -type d | tr '\n' ':'):$(RESOURCES_DIR):+
 V_SIM ?= verilator
 
 # ================================================================
@@ -123,14 +127,18 @@ default: dev
 # Extract base name from source file (without path and extension)
 TOPFILE_BASE = $(basename $(notdir $(TOPFILE)))
 
+# All build artifacts live under this directory.
+BUILD_ROOT ?= build
+
 # Build directory names based on source file and module
-B_SIM_BUILD_DIR ?= build_b_sim_$(TOPFILE_BASE)_$(TOPMODULE)
-V_BUILD_DIR ?= build_v_$(TOPFILE_BASE)_$(TOPMODULE)
-BIN_DIR ?= bin
+B_SIM_BUILD_DIR ?= $(BUILD_ROOT)/bluesim/$(TOPFILE_BASE)_$(TOPMODULE)
+V_BUILD_DIR ?= $(BUILD_ROOT)/verilog/$(TOPFILE_BASE)_$(TOPMODULE)
+V_RTL_DIR ?= $(V_BUILD_DIR)/rtl
+BIN_DIR ?= $(BUILD_ROOT)/bin
 BUILD_DIR ?= $(B_SIM_BUILD_DIR)
 
 B_SIM_DIRS = -simdir $(B_SIM_BUILD_DIR) -bdir $(B_SIM_BUILD_DIR) -info-dir $(B_SIM_BUILD_DIR)
-B_SIM_EXE = $(TOPMODULE)_b_sim
+B_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_b_sim
 
 # BDPI objects and flags (must be after build directories are defined)
 BDPI_OBJS := $(patsubst %.c,$(B_SIM_BUILD_DIR)/%.o,$(BDPI_SRCS))
@@ -160,12 +168,18 @@ b_link: $(BDPI_OBJS)
 	@echo Linking for Bluesim ...
 	bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) \
 	    $(BSC_LINK_FLAGS) $(BSC_DEFS) $(BSC_PATHS) $(BSC_LD_OBJS)
+	@# On some setups bsc writes the launcher to -o, but the .so to CWD.
+	@# Ensure the runtime-shared object sits next to the launcher in $(BIN_DIR).
+	@if [ -f "$(notdir $(B_SIM_EXE)).so" ] && [ ! -f "$(B_SIM_EXE).so" ]; then \
+	  echo "Moving $(notdir $(B_SIM_EXE)).so -> $(B_SIM_EXE).so"; \
+	  mv "$(notdir $(B_SIM_EXE)).so" "$(B_SIM_EXE).so"; \
+	fi
 	@echo Linking for Bluesim finished
 
 .PHONY: b_sim
 b_sim:
 	@echo Bluesim simulation ...
-	LD_LIBRARY_PATH=. ./$(B_SIM_EXE)
+	LD_LIBRARY_PATH=. $(B_SIM_EXE)
 	@echo Bluesim simulation finished
 
 .PHONY: b_sim_vcd
@@ -190,7 +204,7 @@ test: lightning
 .PHONY: go
 go: lightning
 	@echo "Running simulation..."
-	LD_LIBRARY_PATH=. ./$(B_SIM_EXE)
+	LD_LIBRARY_PATH=. $(B_SIM_EXE)
 
 # Time the build to measure improvements
 .PHONY: time-build
@@ -201,23 +215,45 @@ time-build:
 # ================================================================
 # Verilog
 # ================================================================
-V_DIRS = -vdir verilog_RTL_$(TOPFILE_BASE)_$(TOPMODULE) -bdir $(V_BUILD_DIR) -info-dir $(V_BUILD_DIR)
-V_SIM_EXE = $(TOPMODULE)_v_sim
+V_DIRS = -vdir $(V_RTL_DIR) -bdir $(V_BUILD_DIR) -info-dir $(V_BUILD_DIR)
+V_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_v_sim
+
+# Verilog sim also needs the BDPI/DPI C objects linked (e.g. for `import "BDPI" ...`),
+# otherwise the external simulator link step fails with undefined symbols.
+V_DPI_OBJS := $(patsubst %.c,$(V_BUILD_DIR)/%.o,$(BDPI_SRCS))
+V_DPI_CFLAGS ?= -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Idpi
+
+ifeq ($(BDPI),1)
+$(V_BUILD_DIR)/%.o : %.c
+	@mkdir -p $(dir $@)
+	$(CC) -c $(V_DPI_CFLAGS) $< -o $@
+endif
+
+# When using Verilator as the Verilog simulator, `bsc -verilog -e` drives Verilator,
+# and the right way to inject extra objects is via Verilator's `-LDFLAGS` option.
+# (`-Xl` is for the C/C++ linker used by Bluesim/SystemC flows and is not forwarded.)
+V_VERILATOR_LDFLAGS := -Xv -LDFLAGS -Xv "$(abspath $(V_DPI_OBJS))"
+
+# Keep Verilator build artifacts under $(V_BUILD_DIR) as well (avoid top-level obj_dir_*).
+V_VERILATOR_ARGS :=
+ifeq ($(V_SIM),verilator)
+V_VERILATOR_ARGS += -Xv --Mdir -Xv "$(abspath $(V_BUILD_DIR))/obj_dir"
+endif
 
 .PHONY: v_all
 v_all: v_compile v_link v_sim
 
 .PHONY: v_compile
 v_compile:
-	mkdir -p $(V_BUILD_DIR) $(V_BUILD_DIR)/rtl verilog_RTL_$(TOPFILE_BASE)_$(TOPMODULE) $(BIN_DIR)
+	mkdir -p $(V_BUILD_DIR) $(V_RTL_DIR) $(BIN_DIR)
 	@echo Compiling for Verilog ...
 	bsc -u -verilog $(V_DIRS) $(BSC_VERILOG_FLAGS) -use-dpi $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)
 	@echo Compiling for Verilog finished
 
 .PHONY: v_link
-v_link:
+v_link: $(V_DPI_OBJS)
 	@echo Linking for Verilog sim ...
-	bsc -e $(TOPMODULE) -verilog -use-dpi -o $(V_SIM_EXE) $(V_DIRS) -vsim $(V_SIM) $(V_BUILD_DIR)/rtl/$(TOPMODULE).v
+	bsc -e $(TOPMODULE) -verilog -use-dpi -o $(V_SIM_EXE) $(V_DIRS) -vsim $(V_SIM) $(V_VERILATOR_ARGS) $(V_VERILATOR_LDFLAGS) $(V_RTL_DIR)/$(TOPMODULE).v
 	@echo Linking for Verilog sim finished
 
 .PHONY: v_sim
@@ -229,7 +265,7 @@ v_sim:
 .PHONY: v_sim_vcd
 v_sim_vcd:
 	@echo Verilog simulation and dumping VCD in dump.vcd ...
-	./$(V_SIM_EXE) +bscvcd
+	$(V_SIM_EXE) +bscvcd
 	@echo Verilog simulation and dumping VCD in dump.vcd finished
 
 # ================================================================
@@ -247,12 +283,12 @@ endif
 # ================================================================
 .PHONY: clean
 clean:
-	rm -rf build_b_sim* build_v* verilog_RTL* *~ src/*~ $(BDPI_OBJ)
+	rm -rf $(BUILD_ROOT) build_b_sim* build_v* verilog_RTL* *~ src/*~ $(BDPI_OBJ)
 
 .PHONY: full_clean
 full_clean:
-	rm -rf build_b_sim* build_v* verilog_RTL* *~ src/*~ $(BDPI_OBJ)
-	rm -f *$(TOPMODULE)* *.vcd
+	rm -rf $(BUILD_ROOT) build_b_sim* build_v* verilog_RTL* *~ src/*~ $(BDPI_OBJ)
+	rm -f *.vcd
 
 .PHONY: clean_current
 clean_current:
@@ -265,7 +301,10 @@ clean_current:
 .PHONY: help
 help:
 	@echo "Bluespec Build System"
-	@echo "Build directories: build_b_sim_<source>_<module> and build_v_<source>_<module>"
+	@echo "Build directory root: $(BUILD_ROOT)/"
+	@echo "Bluesim build dir:    $(BUILD_ROOT)/bluesim/<source>_<module>/"
+	@echo "Verilog build dir:    $(BUILD_ROOT)/verilog/<source>_<module>/"
+	@echo "Executables:          $(BUILD_ROOT)/bin/"
 	@echo ""
 	@echo "Build Targets (fastest to slowest):"
 	@echo ""

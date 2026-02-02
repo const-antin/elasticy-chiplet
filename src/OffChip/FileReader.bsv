@@ -9,6 +9,13 @@ import RamulatorArbiter::*;
 import Parameters::*;
 import Assert::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_FILEREADER
+    `define DEBUG_FILEREADER_DISPLAY(args) $display args
+`else
+    `define DEBUG_FILEREADER_DISPLAY(args) if (False) $display args
+`endif
+
 interface FileReader_IFC#(type entry_type);
     method ActionValue#(entry_type) readNext();
     method Bool isDone();
@@ -34,7 +41,7 @@ module mkFileReader#(
     rule send_read_request if (read_ptr + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) / 8 < fromInteger(num_entries) * fromInteger(valueOf(TaggedTileSize)) / 8);
         arbiter.send_request(index, truncate(read_ptr), False);
         read_ptr <= read_ptr + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) / 8;
-        $display("Request!");
+        `DEBUG_FILEREADER_DISPLAY(("Request!"));
     endrule
 
     rule ramulator_output_to_fifo;
@@ -80,7 +87,7 @@ module mkFileReaderTest(Empty);
 
     rule read_tile;
         let tile <- reader.readNext;
-        $display("Read tile at cycle %d:", cycle_count, fshow(tile));
+        `DEBUG_FILEREADER_DISPLAY(("Read tile at cycle %d:", cycle_count, fshow(tile)));
         // $finish(0);
     endrule
 

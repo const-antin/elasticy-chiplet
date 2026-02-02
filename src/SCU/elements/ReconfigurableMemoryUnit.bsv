@@ -14,6 +14,13 @@ import CPMUGrid::*;
 import Configs::*;
 import SpecialFIFOs::*;
 
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RECONFIGURABLEMEMORYUNIT
+`define DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(args) $display args
+`else
+`define DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(args) if (False) $display args
+`endif
+
 // -----------------------------------------------------------------------------
 // Defaults (may be overridden by enclosing package)
 typedef 4 NUM_INPUTS;
@@ -30,15 +37,18 @@ endinterface
 module mkMemoryUnit#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) input_fifos,
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  output_fifos, 
+    Reg#(Maybe#(GlobalPortID)) my_id,
     Int#(32) x, 
     Int#(32) y,
-    Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) stage_position
 ) (MemoryUnit);
+
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
     // State
     Reg#(Maybe#(StorageAddr)) stored_loc_paused <- mkReg(tagged Invalid);
     Reg#(Maybe#(StorageAddr)) loaded_loc_paused <- mkReg(tagged Invalid);
+    Reg#(UInt#(32)) token_counter_paused <- mkReg(0);
 
     // avoid shadowing
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_in_idx     <- mkReg(0);
@@ -48,7 +58,6 @@ module mkMemoryUnit#(
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_out_idx    <- mkReg(1);
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_neighbor_out_idx <- mkReg(2);
     Reg#(Maybe#(StorageAddr)) rg_prev_location  <- mkReg(tagged Invalid);
-    Reg#(Maybe#(ReconfigurableMemoryUnitConfig)) last_cfg <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Wire#(Bool) activityWire <- mkDWire(False);
 
@@ -76,7 +85,7 @@ module mkMemoryUnit#(
     // actually use the FIFOs, select via case/mux on the indices.
 
     // ================== PMU HANDLING (wires only) ==================
-    rule pmu_handle if (!reconfiguring);
+    rule pmu_handle if (!reconfiguring &&& configured == CONFIGURED);
         Bool any_pmu_activity = False;
         
         // Handle DATA input -> C grid
@@ -86,7 +95,7 @@ module mkMemoryUnit#(
             case (m.body) matches
                 tagged Tag_Inner .inner_tuple: begin
                     if (isValid(my_id) &&& m.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                        let {inner_data, st, inner_count} = inner_tuple;
+                        let {inner_data, st, inner_count, end_tok} = inner_tuple;
                         case (inner_data) matches
                             tagged Tag_Tile .t: begin
                                 c_grid_put_bits(pack(x), pack(y), 0, 0, st, 0, 0, t);
@@ -98,16 +107,18 @@ module mkMemoryUnit#(
                         endcase
                     end
                 end
-                tagged Tag_EndToken: begin
-                    c_grid_put_bits(pack(x), pack(y), 0, 2, 0, 0, 0, 0);
-                    should_process = True;
+                tagged Tag_Data .triple: begin
+                    if (tpl_3(triple) == 1) begin
+                        c_grid_put_bits(pack(x), pack(y), 0, 2, 0, 0, 0, 0);
+                        should_process = True;
+                    end
                 end
                 default: noAction; // ignore tokens on data_in
             endcase
             if (should_process) begin
                 data_in_used <= True;
                 any_pmu_activity = True;
-                $display("data_in_used: ", fshow(m));
+                `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("data_in_used: ", fshow(m)));
             end
         end
 
@@ -118,7 +129,7 @@ module mkMemoryUnit#(
             case (m.body) matches
                 tagged Tag_Inner .inner_tuple: begin
                     if (isValid(my_id) &&& m.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                        let {inner_data, st, inner_count} = inner_tuple;
+                        let {inner_data, st, inner_count, end_tok} = inner_tuple;
                         case (inner_data) matches
                             tagged Tag_Ref .r: begin
                                 c_grid_put_bits(pack(x), pack(y), 1, 1, st, tpl_1(r), (tpl_2(r) ? 1 : 0), 0);
@@ -130,16 +141,18 @@ module mkMemoryUnit#(
                         endcase
                     end
                 end
-                tagged Tag_EndToken: begin
-                    c_grid_put_bits(pack(x), pack(y), 1, 2, 0, 0, 0, 0);
-                    should_process = True;
+                tagged Tag_Data .triple: begin
+                    if (tpl_3(triple) == 1) begin
+                        c_grid_put_bits(pack(x), pack(y), 1, 2, 0, 0, 0, 0);
+                        should_process = True;
+                    end
                 end
                 default: noAction; // ignore data on token_in
             endcase
             if (should_process) begin
                 token_in_used <= True;
                 any_pmu_activity = True;
-                $display("token_in_used: ", fshow(m));
+                `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_used: ", fshow(m)));
             end
         end
 
@@ -162,11 +175,11 @@ module mkMemoryUnit#(
                 m.id = my_id.Valid;
             end
             // Wrap in Tag_Inner if it's Tag_Data and matches our stream ID
-            if (isValid(my_id) &&& m.body matches tagged Tag_Data .pair) begin
-                m.body = tagged Tag_Inner tuple3(tpl_1(pair), tpl_2(pair), unpack(zeroExtend(stage_position)) + 1);
+            if (isValid(my_id) &&& m.body matches tagged Tag_Data .triple) begin
+                m.body = tagged Tag_Inner tuple4(tpl_1(triple), tpl_2(triple), unpack(zeroExtend(stage_position)) + 1, tpl_3(triple));
             end
             token_out_msg <= tagged Valid m;
-            $display("token_out_msg: ", fshow(m));
+            `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_out_msg: ", fshow(m)));
             any_pmu_activity = True;
         end
 
@@ -179,11 +192,11 @@ module mkMemoryUnit#(
                 m.id = my_id.Valid;
             end
             // Wrap in Tag_Inner if it's Tag_Data and matches our stream ID
-            if (isValid(my_id) &&& m.body matches tagged Tag_Data .pair) begin
-                m.body = tagged Tag_Inner tuple3(tpl_1(pair), tpl_2(pair), unpack(zeroExtend(stage_position)) + 1);
+            if (isValid(my_id) &&& m.body matches tagged Tag_Data .triple) begin
+                m.body = tagged Tag_Inner tuple4(tpl_1(triple), tpl_2(triple), unpack(zeroExtend(stage_position)) + 1, tpl_3(triple));
             end
             data_out_msg <= tagged Valid m;
-            $display("data_out_msg: ", fshow(m));
+            `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("data_out_msg: ", fshow(m)));
             any_pmu_activity = True;
         end
         
@@ -219,9 +232,9 @@ module mkMemoryUnit#(
             Bool cond6_val = False;   // NEW: neighbor in
             
             // Check if this port should output PMU token
-            if (truncate(i) == rg_token_out_idx &&& isValid(token_out_msg)) cond1_val = True;
+            if (truncate(i) == rg_token_out_idx &&& isValid(token_out_msg) &&& configured == CONFIGURED) cond1_val = True;
             // Check if this port should output PMU data
-            if (truncate(i) == rg_data_out_idx &&& isValid(data_out_msg)) cond2_val = True;
+            if (truncate(i) == rg_data_out_idx &&& isValid(data_out_msg) &&& configured == CONFIGURED) cond2_val = True;
             // Check if this port should dequeue data input
             if (truncate(i) == rg_data_in_idx &&& data_in_used) cond3_val = True;
             // Check if this port should dequeue token input
@@ -258,10 +271,11 @@ module mkMemoryUnit#(
                         truncate(i) != rg_token_in_idx &&& 
                         truncate(i) != rg_neighbor_in_idx &&&
                         truncate(i) != rg_neighbor_out_idx) begin
-                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1);
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
                         let outmsg = ChannelMessage {
                             body: tagged Tag_Inner next_tuple,
-                            id: inmsg.id
+                            id: inmsg.id,
+                            ctr: inmsg.ctr
                         };
                         output_fifos[i].enq(outmsg);
                         input_fifos[i].deq;
@@ -285,11 +299,11 @@ module mkMemoryUnit#(
 
     method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg);
         reconfiguring.send();
-        $display("set_new_config called for PMU at (%d, %d)", x, y);
-        last_cfg <= new_cfg;
+        let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("set_new_config called for PMU at (%d, %d)", x, y));
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
         // If a valid config is provided, configure the PMU
+        let next_configured = NOT_SELECTED;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
@@ -305,33 +319,27 @@ module mkMemoryUnit#(
                     rank <= buff.rank;
                     
                     // Capture current state after config
-                    if (allocated) begin
-                        let paused_bits <- c_grid_pause_bits(y, x);
-                        Bit#(64) stored_bits = truncate(paused_bits);
-                        Bit#(64) loaded_bits = truncateLSB(paused_bits);
-                        let stored_loc = unpackStorageAddrMaybe(stored_bits);
-                        let loaded_loc = unpackStorageAddrMaybe(loaded_bits);
-                        stored_loc_paused <= stored_loc;
-                        loaded_loc_paused <= loaded_loc;
-                        state = tagged Valid (tagged Tag_Bufferize BufferizeState {
-                            stored_loc_paused: stored_loc,
-                            loaded_loc_paused: loaded_loc, 
-                            token_counter_paused: pack(truncateMSB(paused_bits)),
-                            rank_count: rank_count
-                        });
-                    end
-                    allocated <= True;
+                    BufferizeState paused_st <- c_grid_pause(y, x);
+                    paused_state.rank_count <= rank_count;
+                    stored_loc_paused <= paused_st.stored_loc_paused;
+                    loaded_loc_paused <= paused_st.loaded_loc_paused;
+                    token_counter_paused <= paused_st.token_counter_paused;
+                    state = tagged Valid (tagged Tag_Bufferize paused_st);
+                    next_configured = SELECTED_BUT_NOT_CONFIGURED;
                 end
             endcase
-        end
+        end 
 
+        configured <= next_configured;
         return state;
     endmethod
 
     method Action set_state(Maybe#(ReconfigurableMemoryUnitState) st);
-        if (st matches tagged Valid .state) begin
+        reconfiguring.send();
+        if (st matches tagged Valid .state &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             case (state) matches
                 tagged Tag_Bufferize .buff_state: begin
+                    configured <= CONFIGURED;
                     // Resume with the provided state
                     Bit#(64) stored_bits = packStorageAddrMaybe(buff_state.stored_loc_paused);
                     Bit#(64) loaded_bits = packStorageAddrMaybe(buff_state.loaded_loc_paused);
@@ -341,28 +349,34 @@ module mkMemoryUnit#(
                                      pack(buff_state.token_counter_paused));
                     stored_loc_paused <= buff_state.stored_loc_paused;
                     loaded_loc_paused <= buff_state.loaded_loc_paused;
+                    token_counter_paused <= buff_state.token_counter_paused;
                     rank_count <= buff_state.rank_count;
-                    $display("PMU[%0d,%0d] Restored state via set_state: stored=", x, y, 
-                             fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
-                             " token_counter=", buff_state.token_counter_paused);
+                    let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY((
+                        "PMU[%0d,%0d] Restored state via set_state: stored=", x, y,
+                        fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
+                        " token_counter=", buff_state.token_counter_paused
+                    ));
                 end
             endcase
         end
     endmethod
 
     method Action set_default_config();
-        stored_loc_paused <= tagged Invalid;
-        loaded_loc_paused <= tagged Invalid;
-        rank_count <= 0;
-        storage_limit <= 0;
-        // Memory unit has no default config to set; state is managed by C grid
+        reconfiguring.send();
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            // Resume PMU using the paused snapshot captured in set_new_config.
+            // (Leaving the C PMU "paused" can block internal progress and corrupt subsequent behavior.)
+            c_grid_resume(y, x, stored_loc_paused, loaded_loc_paused, token_counter_paused);
+            rank_count <= 0;
+            storage_limit <= 0;
+            configured <= CONFIGURED;
+        end
     endmethod
 
     method Bool active();
         return activityWire;
     endmethod
 endmodule
-
 
 endpackage
 

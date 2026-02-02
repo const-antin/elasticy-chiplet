@@ -4,17 +4,26 @@ import Types::*; import ActivityTypes::*; import Parameters::*; import Operation
 import Vector::*; import List::*;
 import ReconfigurableMetaUnit::*; import ReconfigurableScalarUnit::*;
 import ReconfigurableIOUnit::*; import ReconfigurableMatmulUnit::*; import ReconfigurableMemoryUnit::*;
-import ReconfigurationFIFO::*; import Configs::*; import OutputUnit::*;
+import Configs::*; import OutputUnit::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
 import Reconfigurable_Any::*;
+import InterconnectTypes::*;
+import HandshakeTypes::*;
+import HandshakeInput::*;
+import HandshakeOutput::*;
+import ConfigReg::*;
+import Connectable::*;
 // State typedef moved to Reconfigurable_Any.bsv
 
-instance HasStreamID#(ReconfigurablePMU_3META_COMPUTE_Config);
-    function StreamID getStreamID(ReconfigurablePMU_3META_COMPUTE_Config x) = x.id;
-endinstance
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE
+`define DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(args) $display args
+`else
+`define DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(args) if (False) $display args
+`endif
 
 function ReconfigurablePMU_3META_COMPUTE_Config createEmptyReconfigurablePMU_3META_COMPUTE_Config(StreamID id);
     return ReconfigurablePMU_3META_COMPUTE_Config {
@@ -39,108 +48,179 @@ function ReconfigurablePMU_3META_COMPUTE_State createEmptyReconfigurablePMU_3MET
     };
 endfunction 
 
+interface GetPortResponse;
+    method ActionValue#(ResponseChannel) get_port_response();
+    method Bool has_port_response();
+endinterface
+
+interface PublicOutputHandshake;
+    method Action put_response(ResponseChannel response);
+    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
+    method Bool has_next_request_to_scheduler();
+endinterface 
 
 typedef 5 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurablePMU_3META_COMPUTE;
-    method ActionValue#(Bool) reconfigure_me(ReconfigurablePMU_3META_COMPUTE_Config new_config);
+    method ActionValue#(Bit#(NUM_PORTS)) reconfigure_me(ReconfigurablePMU_3META_COMPUTE_Config new_config, Bit#(NUM_PORTS) blocked);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
-    interface Vector#(NUM_PORTS, SendCommit#(Tuple2#(ChannelMessage, Bool))) sends;
+    interface Vector#(NUM_PORTS, SendCommit#(Maybe#(DataWithPTarget))) sends;
     method NodeState get_activity();
-    interface Vector#(NUM_PORTS, SendCommit#(StreamID)) unblock_token_out;
-    interface Vector#(NUM_PORTS, GetConfiguration) get_configurations;
+    interface Vector#(NUM_PORTS, FIFOF#(StreamID)) unblock_token_out_fifo;
+    interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
+
+    interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
 endinterface 
 
-interface GetConfiguration;
-    method ActionValue#(GlobalPortID) get_configuration();
-endinterface
 (* synthesize *)
-module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(ReconfigurablePMU_3META_COMPUTE);
+module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_3META_COMPUTE);
 
-    Reg#(NodeState) activity <- mkReg(Idle);
+    /****** Internal Pipeline ******/
+    // Data in internal pipeline
+    Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
 
+
+    /****** IO Interfaces ******/
+    // Data from interconnect: frominterconnect_fifof -> input_fifos -> input_adapter -> internal_fifos
     Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
-    Vector#(NUM_PORTS, FIFOFToSendCommit#(StreamID)) unblock_token_out_fifof <- replicateM(mkFIFOFToSendCommit);
-
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) configuration_send_fifos <- replicateM(mkPipelineFIFOF);
-
+    // This data is then put into the input_fifos
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkPipelineFIFOF);
-    Vector#(NUM_STAGES, Vector#(NUM_PORTS, FIFOF#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
 
+    // Input adaptation for opening and closing channels:
+    function mkHandshakeTest(Integer i) = actionvalue
+        let x <- mkInputHandshake(frominterconnect_fifof[i].fifof, input_fifos[i], location);
+        return x;
+    endactionvalue;
+    Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
+
+    // Data into output: output_fifo -> output_units -> output_handshakes
+    let output_fifo = internal_fifos[5];
+    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- replicateM(mkOutputUnit);
+    Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
+
+    // Unblock token output
+    Vector#(NUM_PORTS, FIFOF#(StreamID)) unblock_token_out_fifof <- replicateM(mkPipelineFIFOF);
+    
+    /****** Configuration State ******/
+    // Configuration State
     Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
-    Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);
-
-    Vector#(NUM_PORTS, OutputUnit_IFC) output_units <- replicateM(mkOutputUnit);
-
-    Vector#(NUM_PORTS, Wire#(Bool)) deq <- replicateM(mkDWire(False));
-
-    // Stages (always instantiated)
-    let pmu1 <- mkMemoryUnit(input_fifos, internal_fifos[0], x, y, id, 0);
-    let mu1 <- mkReconfigurableMetaUnit(internal_fifos[0], internal_fifos[1], id, 1);
-    let mu2 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 2);
-    let mu3 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 3);
-    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[3], internal_fifos[4], id, 4);
-
+    Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);    
+    Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
+    Reg#(Bool) configured <- mkConfigReg(False);
+
+    /****** Activity State ******/
+    Reg#(NodeState) activity <- mkReg(tagged Tag_Idle);
+    Wire#(Bit#(NUM_PORTS)) blocked_wire <- mkDWire(0);
+
+    // Convenience: convert `Location` coords to BDPI-friendly ints
+    Int#(32) x = unpack(zeroExtend(pack(location.x)));
+    Int#(32) y = unpack(zeroExtend(pack(location.y)));
+
+    /****** Internal Units ******/
+    // Stages (always instantiated)
+    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0);
+    let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
+    let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
+    let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[4], internal_fifos[5], id, 4);
+    PulseWire dequeueing_any <- mkPulseWireOR;
+    
 
     function isFull(OutputUnit_IFC c) = c.blocked();
+    Bit#(NUM_PORTS) blocked_units = pack(map(isFull, output_units));
+    
+    /****** Unblock Token Output Management ******/
+    // If an unblock token from a prior node arrives, enqueue it so the scheduler knows to unblock this node.
+    rule enq_unblock_token;
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if (input_handshakes[i].unblock_token_out.notEmpty &&& unblock_token_out_fifof[i].notFull) begin
+                let unblock_token = input_handshakes[i].unblock_token_out.first();
+                input_handshakes[i].unblock_token_out.deq;
+                unblock_token_out_fifof[i].enq(unblock_token);
+            end
+        end 
+    endrule 
 
-    let active = pmu1.active || mu1.active || mu2.active || mu3.active || cu1.active;
-    Vector#(NUM_PORTS, Bool) full_units = map(isFull, output_units);
-    Bool blocked = pack(full_units) > 0;
-    Wire#(Bool) blocked_wire <- mkDWire(False);
-
-    Reg#(Bool) configured <- mkReg(False);
-
+    /****** Activity State Management ******/
     (* no_implicit_conditions *)
     rule get_blocked;
-        blocked_wire <= blocked;
+        blocked_wire <= blocked_units;
     endrule     
 
     (* no_implicit_conditions *)
     rule set_activity;
-        activity <= blocked_wire ? Blocked : active ? Active : Idle;
+        let loading_configuration = isValid(id) && !configured;
+        let active = mu1.active || mu2.active || mu3.active || dequeueing_any || loading_configuration;
+        NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
+        `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Setting activity to ", r));
+        activity <= r;
     endrule 
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
-    function SendCommit#(Tuple2#(ChannelMessage, Bool)) get_send(OutputUnit_IFC x) = x.send;
-    function SendCommit#(StreamID) get_unblock_token_out(FIFOFToSendCommit#(StreamID) x) = x.send;
+    function SendCommit#(Maybe#(DataWithPTarget)) get_send(OutputHandshake_IFC x) = x.snd;
+    function PublicOutputHandshake get_public_output_handshake(OutputHandshake_IFC x) = interface PublicOutputHandshake;
+        method Action put_response(ResponseChannel response) = x.put_response(response);
+        method ActionValue#(RequestChannel) get_next_request_to_scheduler() = x.get_next_request_to_scheduler();
+        method Bool has_next_request_to_scheduler() = x.has_next_request_to_scheduler();
+    endinterface;
 
-    function GetConfiguration mkGetConfiguration(Integer i);
-        return interface GetConfiguration;
-            method ActionValue#(GlobalPortID) get_configuration();
-                FIFOF#(GlobalPortID) f = configuration_send_fifos[i];
-                let v = f.first;
-                f.deq;
-                v.pid = fromInteger(i);
-                return v;
-            endmethod
+    function GetPortResponse mkGetPortResponse(Integer i);
+        return interface GetPortResponse;
+            method ActionValue#(ResponseChannel) get_port_response();
+                let f <- input_handshakes[i].get_response();
+                return f;
+            endmethod 
+            
+            method Bool has_port_response() = input_handshakes[i].has_response();
         endinterface;
     endfunction
 
-    // Handle configuration/state messages (port 0 only), separate from data forwarding
-    (* preempts = "use_tag_state, forward" *)
-    rule use_tag_state if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_State .st); 
-        frominterconnect_fifof[0].fifof.deq;
-        if (st matches tagged Tag_PMU_3META_COMPUTE .pm_cfg) begin
+    // rule disp_configuration_fifo_first;
+    //     $display("First in configuration fifo: ", fshow(configuration_send_fifos[0].first));
+    // endrule 
+
+    function Bool do_and(Bool a, Bool b);
+        return a && b;
+    endfunction
+
+    // The unit is ready for new data if either (a) all previous data that has been sent into the preemption buffer has arrived (indicated by tag_divider)
+    // at the input buffer, or when Tag_Data for the unit from the preemption buffer has arrived (then all internal state has also arrived already).
+    function Bool is_ready_for_new_data(Tuple2#(InputHandshake_IFC, RecvCommitToFIFOF#(ChannelMessage)) x); 
+        let input_hs = tpl_1(x);
+        let from_ic = tpl_2(x);
+        let a = input_hs.ready_for_new_data();
+        let b = False;
+
+        // If data for this unit is already there, this means that all Tag_Inner has been sent already and a divider is still incoming.
+        // In this case, we can also apply the state change.
+        if (from_ic.fifof.notEmpty &&& 
+            from_ic.fifof.first.body matches tagged Tag_Data .data &&& 
+            isValid(id) &&& 
+            from_ic.fifof.first.id.sid == id.Valid.sid) begin 
+            b = True;
+        end 
+        return a || b;
+    endfunction 
+
+    let all_ready_for_new_data = configured || fold(do_and, map(is_ready_for_new_data, zip(input_handshakes, frominterconnect_fifof)));
+
+    // Input adaptation (non-state messages)
+    (* preempts = "apply_state, forward" *)
+    rule apply_state if (!reconfiguring &&& all_ready_for_new_data && !configured);
+        if (isValid(upcoming_configuration) &&& upcoming_configuration.Valid.body matches tagged Tag_State .st &&& st matches tagged Tag_PMU_3META_COMPUTE .pm_cfg) begin
+            `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Setting state from prior configuration"));
             pmu1.set_state(pm_cfg.pmu1);
             mu1.set_state(pm_cfg.mu1);
             mu2.set_state(pm_cfg.mu2);
             mu3.set_state(pm_cfg.mu3);
             cu1.set_state(pm_cfg.cu1);
+            upcoming_configuration <= tagged Invalid;
             configured <= True;
-        end
-    endrule
-
-    (*preempts = "use_divider, forward"*)
-    rule use_divider if (!reconfiguring &&& frominterconnect_fifof[0].fifof.first.body matches tagged Tag_Divider);
-        frominterconnect_fifof[0].fifof.deq;
-        if (isValid(id)) begin
-            configuration_send_fifos[0].enq(id.Valid);
-        end
-        if (!configured) begin
+        end else if (!isValid(upcoming_configuration)) begin
+            `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Setting default config"));
             pmu1.set_default_config();
             mu1.set_default_config();
             mu2.set_default_config();
@@ -150,37 +230,36 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
         end
     endrule
 
-    // Input adaptation (non-state messages)
     rule forward if (!reconfiguring);
-        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            if (frominterconnect_fifof[i].fifof.notEmpty) begin 
-                if (frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Divider) begin 
-                    if (configuration_send_fifos[i].notFull) begin 
-                        frominterconnect_fifof[i].fifof.deq;
-                        if (isValid(id)) begin
-                            configuration_send_fifos[i].enq(id.Valid);
-                        end 
-                    end else begin 
-                        $display("Got divider but configuration send fifo is full");
-                    end 
-
-                end else if (unblock_token_out_fifof[i].fifof.notFull &&& frominterconnect_fifof[i].fifof.first.body matches tagged Tag_Unblock .sid) begin 
-                    unblock_token_out_fifof[i].fifof.enq(sid);
-                    frominterconnect_fifof[i].fifof.deq;
-                end else if (input_fifos[i].notFull) begin 
-                    let msg = frominterconnect_fifof[i].fifof.first;
-                    frominterconnect_fifof[i].fifof.deq;
+        if (configured) begin 
+            for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+                if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
+                    let msg = input_fifos[i].first;
                     if (msg.body matches tagged Tag_Data .d &&& isValid(id) &&& msg.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
-                        msg.body = tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), 0);
+                        msg.body = tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d));
                     end
-                    input_fifos[i].enq(msg);
+                    internal_fifos[0][i].enq(msg);
+                    input_fifos[i].deq;
                 end 
             end
-        end
-    endrule 
-
-    // Output adaptation
-    let output_fifo = internal_fifos[4];
+        end else begin 
+            for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+                if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
+                    if (i == 0 &&& input_fifos[0].first.body matches tagged Tag_State .st) begin 
+                        `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Using Tag_State message to configure"));
+                        input_fifos[0].deq;
+                        upcoming_configuration <= tagged Valid input_fifos[0].first;
+                    end else if (input_fifos[i].first.body matches tagged Tag_Data .d &&& isValid(id) &&& input_fifos[i].first.id.sid == id.Valid.sid) begin 
+                        `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Waiting with forwarding data because dividers have not all arrived yet"));
+                    end else begin
+                        `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Forwarding data from interconnect into input_fifo: ", fshow(input_fifos[i].first)));
+                        internal_fifos[0][i].enq(input_fifos[i].first);
+                        input_fifos[i].deq;
+                    end 
+                end 
+            end
+        end 
+    endrule
     
     // Ensure block tokens have priority over regular data messages
     rule attach_out if (!reconfiguring && isValid(id)); 
@@ -195,7 +274,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
                 end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
                     element = tuple2(output_fifo[i].first, True);
                 end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = tuple2(ChannelMessage { body: tagged Tag_Data tuple2(tpl_1(data), tpl_2(data)), id: targets[i].Valid }, False);
+                    element = tuple2(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid }, False);
                 end else begin 
                     element = tuple2(output_fifo[i].first, True);
                 end 
@@ -204,59 +283,81 @@ module mkReconfigurablePMU_3META_COMPUTE#(Int#(32) x, Int#(32) y)(Reconfigurable
         end
     endrule 
 
+    // Drop messages once the output unit has acknowledged them (its recv.accept
+    // goes high in the same cycle that send.ack is called downstream).
     rule accept_deq;
-        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            if (deq[i]) begin 
-                if (i == 0 && isValid(pending_config_msg)) begin 
+        Bool dequeued_any = False;
+        for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+            if (output_units[i].recv.accept()) begin
+                dequeued_any = True;
+                if (i == 0 && isValid(pending_config_msg)) begin
                     pending_config_msg <= tagged Invalid;
-                end else begin 
-                    output_fifo[i].deq;
+                end else begin
+                    if (output_fifo[i].notEmpty) begin
+                        output_fifo[i].deq;
+                    end else begin
+                        `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("FATAL: Output fifo is empty, but it should not be"));
+                        // $fatal(-1);
+                    end
                 end
             end
         end
+        if (dequeued_any) begin
+            dequeueing_any.send();
+        end
     endrule
 
-    method ActionValue#(Bool) reconfigure_me(ReconfigurablePMU_3META_COMPUTE_Config new_config) if (!isValid(pending_config_msg));
-        $display("Reconfiguring PMU_3META_COMPUTE to ", fshow(new_config));
-        targets <= new_config.targets;
-        let new_id = GlobalPortID { sid: new_config.id, pid: 0 };
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+        mkConnection(output_units[i].send, output_handshakes[i].rcv);
+    end
+
+    // rule display_can_reconfigure;
+    //     $display("Can reconfigure: ", !isValid(pending_config_msg) &&& !isValid(upcoming_configuration));
+    //     $display("Pending config msg: ", fshow(pending_config_msg));
+    //     $display("Upcoming configuration: ", fshow(upcoming_configuration));
+    // endrule
+
+    method ActionValue#(Bit#(NUM_PORTS)) reconfigure_me(ReconfigurablePMU_3META_COMPUTE_Config incoming_config, Bit#(NUM_PORTS) blocked) if (!isValid(pending_config_msg) &&& !isValid(upcoming_configuration));
+        // $display("Reconfiguring PMU_3META_COMPUTE to ", fshow(incoming_config));
+        targets <= incoming_config.targets;
+        let new_id = GlobalPortID { sid: incoming_config.id, pid: 0 };
         id <= tagged Valid new_id;
-        let s_pmu <- pmu1.set_new_config(new_config.pmu1);
-        let s_mu1 <- mu1.set_new_config(new_config.mu1);
-        let s_mu2 <- mu2.set_new_config(new_config.mu2);
-        let s_mu3 <- mu3.set_new_config(new_config.mu3);
-        let s_cu <- cu1.set_new_config(new_config.cu1);
+        let s_pmu1 <- pmu1.set_new_config(incoming_config.pmu1);
+        let s_mu1 <- mu1.set_new_config(incoming_config.mu1);
+        let s_mu2 <- mu2.set_new_config(incoming_config.mu2);
+        let s_mu3 <- mu3.set_new_config(incoming_config.mu3);
+        let s_cu1 <- cu1.set_new_config(incoming_config.cu1);
         let st = ReconfigurablePMU_3META_COMPUTE_State {
-            pmu1: s_pmu, mu1: s_mu1, mu2: s_mu2, mu3: s_mu3, cu1: s_cu
+            pmu1: s_pmu1, mu1: s_mu1, mu2: s_mu2, mu3: s_mu3, cu1: s_cu1
         };
         if (id matches tagged Valid .id) begin 
             let cfg_msg = ChannelMessage { body: tagged Tag_State tagged Tag_PMU_3META_COMPUTE st, id: id, ctr: 0 };
             pending_config_msg <= tagged Valid tuple2(cfg_msg, True);
-        end 
+        end
 
         Vector#(NUM_PORTS, Bool) blocked_units = replicate(False);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            let not_blocked <- output_units[i].reconfigure(new_id.sid, new_config.targets[i]);
+            let not_blocked <- output_units[i].reconfigure(new_id.sid, incoming_config.targets[i], blocked[i]);
             blocked_units[i] = !not_blocked;
+            output_handshakes[i].reconfigure(incoming_config.targets[i]);
+        end
+
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+            input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
         end
 
         reconfiguring.send();
         configured <= False;
-        return pack(blocked_units) > 0;
+        return pack(blocked_units);
     endmethod 
-    
+
     interface recvs = map(get_recv, frominterconnect_fifof);
-    interface sends = map(get_send, output_units);
-    interface unblock_token_out = map(get_unblock_token_out, unblock_token_out_fifof);
-    interface get_configurations = genWith(mkGetConfiguration);
+    interface sends = map(get_send, output_handshakes);
+    interface unblock_token_out_fifo = unblock_token_out_fifof;
+    interface get_port_responses = genWith(mkGetPortResponse);
+    interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);
 
     method NodeState get_activity() = activity;
+
 endmodule
-
-
-module mkEmptyPMU_3META_COMPUTE(ReconfigurablePMU_3META_COMPUTE);
-    let g <- mkReconfigurablePMU_3META_COMPUTE(0, 0);
-    return g;
-endmodule
-
 endpackage
