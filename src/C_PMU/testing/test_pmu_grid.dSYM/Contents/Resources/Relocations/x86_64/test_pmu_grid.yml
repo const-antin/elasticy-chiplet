@@ -1,5 +1,0 @@
----
-triple:          'x86_64-apple-darwin'
-binary-path:     'testing/test_pmu_grid'
-relocations:     []
-...

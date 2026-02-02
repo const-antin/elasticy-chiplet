@@ -45,7 +45,8 @@ typedef struct {
   Fifo in_req_space[DIRS],  out_req_space[DIRS];
   Fifo in_rsp_space[DIRS],  out_rsp_space[DIRS];
   Fifo in_req_data[DIRS],   out_req_data[DIRS];
-  Fifo in_data[DIRS],       out_data[DIRS];
+  Fifo noc_data_in;
+  Fifo noc_data_out;
   Fifo in_dealloc[DIRS],    out_dealloc[DIRS];
   Fifo in_upd[DIRS],        out_upd[DIRS];
   Fifo in_mem_read,         out_mem_read;
@@ -224,6 +225,24 @@ static inline Message msg_load(Coords origin, DataWithNext dw, Coords target) {
 }
 static inline Message msg_end() {
     return (Message){.tag=MSG_END};
+}
+static inline Message msg_dealloc_walk_req(Coords origin, StorageAddr loc, Coords target) {
+    Message m = {0};
+    m.tag    = MSG_DEALLOC_WALK_REQ;
+    m.origin = origin;
+    m.target = target;
+    m.loc    = loc;
+    return m;
+}
+
+static inline Message msg_dealloc_walk_ret(Coords origin, StorageAddr loc, Coords target, bool has_next) {
+    Message m = {0};
+    m.tag    = MSG_DEALLOC_WALK_RET;
+    m.origin = origin;
+    m.target = target;
+    m.loc    = loc;  // set = (uint16_t)-1 means “done”
+    m.has_next = has_next;
+    return m;
 }
 
 void pmu_init(PMU *p, Coords c, StopToken rank, ArbitrationPolicy a, SpacePolicy s);

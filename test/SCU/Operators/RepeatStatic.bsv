@@ -5,12 +5,17 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 import StmtFSM::*;
+import TestBase::*;
 
 `include "src/SCU/Operators/RepeatStatic.bsv"
 
 
 module mkRepeatStaticSmokeTest (Test);
     let r <- mkRepeatStatic(0);
+
+    rule fin;
+        test_success();
+    endrule 
 endmodule
 
 module mkRepeatStaticTest (Test);

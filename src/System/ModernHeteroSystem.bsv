@@ -299,7 +299,7 @@ module mkModernHeteroSystemTest (Test);
     end
 
     // Merge scheduler->preemption traffic across compute types, per port
-    Vector#(NUM_PORTS, FIFONto1_IFC#(5, SchedulerToPreemption)) stp_arbs <- replicateM(mkFIFONto1);
+    Vector#(NUM_PORTS, Commit_Nto1_IFC#(5, SchedulerToPreemption)) stp_arbs <- replicateM(mkCommit_Nto1_CommitToFIFOF);
     for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
         mkConnection(stp_io[p], stp_arbs[p].inputs[0]);
         mkConnection(stp_cu[p], stp_arbs[p].inputs[1]);
@@ -309,7 +309,7 @@ module mkModernHeteroSystemTest (Test);
         mkConnection(preemption_table.preempt_request[p], toGet(stp_arbs[p].out));
     end
 
-    FIFONto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblk_arb <- mkUnblockArbiter;
+    Commit_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblk_arb <- mkUnblockArbiter;
     Int#(8) np = fromInteger(valueOf(NUM_PORTS));
     // IO: 3
     for (Int#(8) i = 0; i < 3; i = i + 1) begin
@@ -409,7 +409,7 @@ module mkModernHeteroSystemTest (Test);
     endrule
 
     // Merge invalidations from all schedulers/ports and broadcast to ALL output handshakes
-    Vector#(NUM_PORTS, FIFONto1_IFC#(5, GlobalPortID)) inv_arbs <- replicateM(mkFIFONto1);
+    Vector#(NUM_PORTS, Commit_Nto1_IFC#(5, GlobalPortID)) inv_arbs <- replicateM(mkCommit_Nto1_CommitToFIFOF);
     for (Int#(8) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
         mkConnection(inv_io[p],  inv_arbs[p].inputs[0]);
         mkConnection(inv_cu[p],  inv_arbs[p].inputs[1]);

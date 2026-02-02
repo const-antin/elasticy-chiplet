@@ -6,11 +6,16 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 import StmtFSM::*;
+import TestBase::*;
 
 `include "src/SCU/Operators/Promote.bsv"
 
 module mkPromoteSmokeTest (Test);
     let p <- mkPromote(0);
+
+    rule fin;
+        test_success();
+    endrule
 endmodule
 
 module mkPromoteTest (Test); 

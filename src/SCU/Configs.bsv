@@ -7,6 +7,8 @@ typeclass HasStreamID#(type t);
     function StreamID getStreamID(t x);
 endtypeclass
 
+// Optional destination coordinate override for routing
+
 // Definition of Meta-Node Configs
 typedef struct {
     StopToken rank;
@@ -441,6 +443,8 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS))  token_output_idx;
     UInt#(TLog#(NUM_PORTS))  token_input_idx;
     UInt#(TLog#(NUM_PORTS))  data_output_idx;
+    UInt#(TLog#(NUM_PORTS))  neighbor_input_idx;
+    UInt#(TLog#(NUM_PORTS))  neighbor_output_idx;
     GlobalPortID id;
     Maybe#(StorageAddr) prevLocation;
 } BufferizeConfig deriving (Bits, FShow, Eq);

@@ -640,8 +640,8 @@ module mkAR_Random#(
     Reg#(UInt#(32)) sr_u        <- mkReg(0);  // scale_row (u32)
     Reg#(UInt#(32)) sc_u        <- mkReg(0);  // scale_col (u32)
     Reg#(UInt#(32)) blkTiles    <- mkReg(0);  // sr*sc
-    Reg#(UInt#(32)) r[2]           <- mkCReg(2, 0);  // row in current block
-    Reg#(UInt#(32)) c[2]           <- mkCReg(2, 0);  // col in current block
+    Reg#(UInt#(32)) r[3]           <- mkCReg(3, 0);  // row in current block
+    Reg#(UInt#(32)) c[3]           <- mkCReg(3, 0);  // col in current block
     Reg#(GlobalPortID) id <- mkRegU;
 
     function UInt#(32) toU32(Int#(32) x); return unpack(pack(x)); endfunction
@@ -719,14 +719,14 @@ module mkAR_Random#(
         end
     endrule
 
-    rule accept_ack;
+    rule accept_ack if (send_ack && !reconfiguring);
         // advance (row-major over the block)
-        if (c[0] + 1 < sc_u) begin
-            c[0] <= c[0] + 1;
+        if (c[1] + 1 < sc_u) begin
+            c[1] <= c[1] + 1;
         end else begin
-            c[0] <= 0;
-            if (r[0] + 1 < sr_u) begin
-                r[0] <= r[0] + 1;
+            c[1] <= 0;
+            if (r[1] + 1 < sr_u) begin
+                r[1] <= r[1] + 1;
             end else begin
                 haveReq[1] <= False;
             end
@@ -744,7 +744,9 @@ module mkAR_Random#(
 
     interface SendCommit send_data;
         method Action ack();
-            send_ack.send();
+            if (isValid(data_out)) begin
+                send_ack.send();
+            end
         endmethod 
         method Maybe#(ChannelMessage) dataout();
             return data_out;
@@ -764,22 +766,22 @@ module mkAR_Random#(
             file_path_id <= x.file_path_id;
             scale_row    <= x.scale_row;
             scale_col    <= x.scale_col;
-            r[1] <= 0;
-            c[1] <= 0;
+            r[2] <= 0;
+            c[2] <= 0;
             haveReq[2] <= False;
             id <= x.id;
             configured <= SELECTED_BUT_NOT_CONFIGURED;
         end else begin
             // Reset state when config doesn't match (deallocated)
-            r[1] <= 0;
-            c[1] <= 0;
+            r[2] <= 0;
+            c[2] <= 0;
             haveReq[2] <= False;
             configured <= NOT_SELECTED;
         end
 
         Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
         if (configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_AR_Random AR_RandState { r: r[1], c: c[1] };
+            state = tagged Valid tagged Tag_AR_Random AR_RandState { r: r[2], c: c[2] };
         end
         return state;
     endmethod
@@ -787,8 +789,8 @@ module mkAR_Random#(
     method Action set_state(ReconfigurableIOUnitState state);
         reconfiguring.send();
         if (state matches tagged Tag_AR_Random .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            r[1] <= s.r;
-            c[1] <= s.c;
+            r[2] <= s.r;
+            c[2] <= s.c;
             haveReq[2] <= True;
             configured <= CONFIGURED;
         end

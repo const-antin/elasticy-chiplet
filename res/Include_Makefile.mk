@@ -1,3 +1,7 @@
+# Force a consistent C locale to avoid "illegal byte sequence" on macOS
+export LC_ALL=C
+export LANG=C
+
 # ================================================================
 # BSV/Verilog build environment with optional BDPI support
 # FAST BUILD VERSION

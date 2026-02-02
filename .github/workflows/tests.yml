@@ -18,6 +18,45 @@ jobs:
     timeout-minutes: 960
 
     steps:
+      - name: Pre-clean workspace (avoid NFS .nfs* locks)
+        shell: bash
+        run: |
+          set -euo pipefail
+          WS="${GITHUB_WORKSPACE}"
+          TARGET="${WS}/build/test_results"
+
+          # If a previous job left processes running, NFS can create ".nfs*" files
+          # that make the next "actions/checkout (clean: true)" fail with EBUSY.
+          if command -v lsof >/dev/null 2>&1; then
+            LS_CMD=(lsof)
+            if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+              LS_CMD=(sudo lsof)
+            fi
+
+            if [ -d "${TARGET}" ]; then
+              PIDS="$("${LS_CMD[@]}" -t +D "${TARGET}" 2>/dev/null | sort -u || true)"
+              if [ -n "${PIDS}" ]; then
+                echo "Killing processes holding files under ${TARGET}: ${PIDS}"
+                if [ "${LS_CMD[0]}" = "sudo" ]; then
+                  sudo kill -TERM ${PIDS} || true
+                  sleep 2
+                  sudo kill -KILL ${PIDS} || true
+                else
+                  kill -TERM ${PIDS} || true
+                  sleep 2
+                  kill -KILL ${PIDS} || true
+                fi
+              fi
+            fi
+          else
+            echo "lsof not found; skipping PID-based cleanup."
+          fi
+
+          # Best-effort: remove lingering NFS temp files left behind by prior jobs.
+          if [ -d "${TARGET}" ]; then
+            find "${TARGET}" -maxdepth 3 -name '.nfs*' -print -delete 2>/dev/null || true
+          fi
+
       - name: Checkout
         uses: actions/checkout@v4
         with:

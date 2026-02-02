@@ -53,8 +53,10 @@ module mkMemoryUnit#(
     // avoid shadowing
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_in_idx     <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_token_in_idx    <- mkReg(1);
+    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_neighbor_in_idx <- mkReg(2);
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_token_out_idx   <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_out_idx    <- mkReg(1);
+    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_neighbor_out_idx <- mkReg(2);
     Reg#(Maybe#(StorageAddr)) rg_prev_location  <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Wire#(Bool) activityWire <- mkDWire(False);
@@ -62,8 +64,10 @@ module mkMemoryUnit#(
     // Wires for PMU handling (no FIFO operations)
     Wire#(Bool) data_in_used <- mkDWire(False);
     Wire#(Bool) token_in_used <- mkDWire(False);
+    Wire#(Bool) neighbor_in_used <- mkDWire(False);
     Wire#(Maybe#(ChannelMessage)) token_out_msg <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) data_out_msg <- mkDWire(tagged Invalid);
+    Wire#(Maybe#(ChannelMessage)) neighbor_out_msg <- mkDWire(tagged Invalid);
     
     // Separate activity wires for each operation type
     Wire#(Bool) pmu_activity <- mkDWire(False);
@@ -152,6 +156,16 @@ module mkMemoryUnit#(
             end
         end
 
+        // handle Neighbor input -> C grid NoC
+        if (input_fifos[rg_neighbor_in_idx].notEmpty &&& c_grid_noc_can_put_ch(x, y)) begin
+            ChannelMessage m = input_fifos[rg_neighbor_in_idx].first;
+            // Just forward the channel message to the C PMU NoC
+            c_grid_noc_put_ch(x, y, m);
+            neighbor_in_used <= True;
+            any_pmu_activity = True;
+            $display("neighbor_in_used: ", fshow(m));
+        end
+
         // Handle TOKEN output <- C grid
         if (c_grid_can_get(x, y, 0) &&& output_fifos[rg_token_out_idx].notFull) begin
             let w <- c_grid_get_bits(x, y, 0);
@@ -186,6 +200,21 @@ module mkMemoryUnit#(
             any_pmu_activity = True;
         end
         
+        // Handle NEIGHBOR output <- C grid NoC
+        if (c_grid_noc_can_get_ch(x, y) &&& output_fifos[rg_neighbor_out_idx].notFull) begin
+            NocChBits bits <- c_grid_noc_get_ch(x, y);
+            NoCPayload p = decodeNoCPayload(bits);
+
+            // Build fully-initialized ChannelMessage for NoC routing
+            GlobalPortID gid = isValid(my_id)
+                ? my_id.Valid
+                : GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
+            let outmsg = ChannelMessage { body: tagged Tag_NoC p, id: gid, ctr: 0 };
+            neighbor_out_msg <= tagged Valid outmsg;
+            any_pmu_activity = True;
+            $display("neighbor_out_msg: ", fshow(outmsg));
+        end
+        
         pmu_activity <= any_pmu_activity;
     endrule
 
@@ -199,6 +228,8 @@ module mkMemoryUnit#(
             Bool cond2_val = False;
             Bool cond3_val = False;
             Bool cond4_val = False;
+            Bool cond5_val = False;   // NEW: neighbor out
+            Bool cond6_val = False;   // NEW: neighbor in
             
             // Check if this port should output PMU token
             if (truncate(i) == rg_token_out_idx &&& isValid(token_out_msg) &&& configured == CONFIGURED) cond1_val = True;
@@ -208,8 +239,12 @@ module mkMemoryUnit#(
             if (truncate(i) == rg_data_in_idx &&& data_in_used) cond3_val = True;
             // Check if this port should dequeue token input
             if (truncate(i) == rg_token_in_idx &&& token_in_used) cond4_val = True;
+            // NEW: Check if this port should output PMU neighbor message
+            if (truncate(i) == rg_neighbor_out_idx &&& isValid(neighbor_out_msg)) cond5_val = True;
+            // NEW: neighbor input
+            if (truncate(i) == rg_neighbor_in_idx  &&& neighbor_in_used)          cond6_val = True;
             
-            let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val;
+            let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val || cond5_val || cond6_val;
             
             if (combined_cond) begin
                 // Handle PMU outputs
@@ -219,16 +254,24 @@ module mkMemoryUnit#(
                 else if (cond2_val &&& data_out_msg matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
                     output_fifos[i].enq(outmsg);
                 end
+                else if (cond5_val &&& neighbor_out_msg matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
+                    output_fifos[i].enq(outmsg);
+                end
                 // Handle PMU input dequeues
-                if ((cond3_val || cond4_val) &&& input_fifos[i].notEmpty) begin
+                if ((cond3_val || cond4_val || cond6_val) &&& input_fifos[i].notEmpty) begin
                     input_fifos[i].deq;
                 end
             end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
                 let inmsg = input_fifos[i].first;
                     // Handle Tag_Inner messages: increment inner_count if they match our stream ID
                 if (inmsg.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inmsg.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                    if (configured == NOT_SELECTED || (truncate(i) != rg_token_out_idx &&& truncate(i) != rg_data_out_idx &&& truncate(i) != rg_data_in_idx &&& truncate(i) != rg_token_in_idx)) begin
-                        let next_tuple = tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
+                    if (truncate(i) != rg_token_out_idx &&& 
+                        truncate(i) != rg_data_out_idx &&& 
+                        truncate(i) != rg_data_in_idx &&& 
+                        truncate(i) != rg_token_in_idx &&& 
+                        truncate(i) != rg_neighbor_in_idx &&&
+                        truncate(i) != rg_neighbor_out_idx) begin
+                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
                         let outmsg = ChannelMessage {
                             body: tagged Tag_Inner next_tuple,
                             id: inmsg.id,
@@ -267,6 +310,8 @@ module mkMemoryUnit#(
                     c_grid_set_pmu_rank(y, x, unpack(extend(pack(buff.rank))));
                     rg_data_in_idx  <= buff.data_input_idx;
                     rg_token_in_idx <= buff.token_input_idx;
+                    rg_neighbor_in_idx <= buff.neighbor_input_idx;
+                    rg_neighbor_out_idx <= buff.neighbor_output_idx;
                     rg_token_out_idx<= buff.token_output_idx;
                     rg_data_out_idx <= buff.data_output_idx;
                     rg_prev_location  <= buff.prevLocation;
@@ -274,22 +319,13 @@ module mkMemoryUnit#(
                     rank <= buff.rank;
                     
                     // Capture current state after config
-                    if (allocated) begin
-                        let paused_bits <- c_grid_pause_bits(y, x);
-                        Bit#(64) stored_bits = truncate(paused_bits);
-                        Bit#(64) loaded_bits = truncateLSB(paused_bits);
-                        let stored_loc = unpackStorageAddrMaybe(stored_bits);
-                        let loaded_loc = unpackStorageAddrMaybe(loaded_bits);
-                        stored_loc_paused <= stored_loc;
-                        loaded_loc_paused <= loaded_loc;
-                        state = tagged Valid (tagged Tag_Bufferize BufferizeState {
-                            stored_loc_paused: stored_loc,
-                            loaded_loc_paused: loaded_loc, 
-                            token_counter_paused: pack(truncateMSB(paused_bits)),
-                            rank_count: rank_count
-                        });
-                    end
-                    allocated <= True;
+                    BufferizeState paused_st <- c_grid_pause(y, x);
+                    paused_state.rank_count <= rank_count;
+                    stored_loc_paused <= paused_st.stored_loc_paused;
+                    loaded_loc_paused <= paused_st.loaded_loc_paused;
+                    token_counter_paused <= paused_st.token_counter_paused;
+                    state = tagged Valid (tagged Tag_Bufferize paused_st);
+                    next_configured = SELECTED_BUT_NOT_CONFIGURED;
                 end
             endcase
         end 
@@ -313,21 +349,28 @@ module mkMemoryUnit#(
                                      pack(buff_state.token_counter_paused));
                     stored_loc_paused <= buff_state.stored_loc_paused;
                     loaded_loc_paused <= buff_state.loaded_loc_paused;
+                    token_counter_paused <= buff_state.token_counter_paused;
                     rank_count <= buff_state.rank_count;
-                    $display("PMU[%0d,%0d] Restored state via set_state: stored=", x, y, 
-                             fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
-                             " token_counter=", buff_state.token_counter_paused);
+                    let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY((
+                        "PMU[%0d,%0d] Restored state via set_state: stored=", x, y,
+                        fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
+                        " token_counter=", buff_state.token_counter_paused
+                    ));
                 end
             endcase
         end
     endmethod
 
     method Action set_default_config();
-        stored_loc_paused <= tagged Invalid;
-        loaded_loc_paused <= tagged Invalid;
-        rank_count <= 0;
-        storage_limit <= 0;
-        // Memory unit has no default config to set; state is managed by C grid
+        reconfiguring.send();
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            // Resume PMU using the paused snapshot captured in set_new_config.
+            // (Leaving the C PMU "paused" can block internal progress and corrupt subsequent behavior.)
+            c_grid_resume(y, x, stored_loc_paused, loaded_loc_paused, token_counter_paused);
+            rank_count <= 0;
+            storage_limit <= 0;
+            configured <= CONFIGURED;
+        end
     endmethod
 
     method Bool active();

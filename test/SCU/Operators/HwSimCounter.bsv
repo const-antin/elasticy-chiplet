@@ -5,6 +5,7 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 import StmtFSM::*;
+import TestBase::*;
 
 `include "src/SCU/Operators/HwSimCounter.bsv"
 
