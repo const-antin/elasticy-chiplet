@@ -41,7 +41,9 @@ module mkAccumBigTile#(
     Reg#(AccumBigTileState) state <- mkReg(AccumBigTile_Fill);
     Wire#(AccumBigTileState) next_state <- mkWire;
 
-    PulseWire activity <- mkPulseWireOR;
+    PulseWire activity_internal <- mkPulseWireOR;
+    PulseWire activity_to_pmu <- mkPulseWireOR;
+    PulseWire activity_to_ext <- mkPulseWireOR;
     Wire#(Bool) activityWire <- mkDWire(False);
 
     Wire#(Maybe#(ChannelMessage)) input_from_ext <- mkDWire(tagged Invalid);
@@ -50,8 +52,8 @@ module mkAccumBigTile#(
     Wire#(Maybe#(ChannelMessage)) output_to_pmu <- mkDWire(tagged Invalid);
 
     PulseWire input_from_ext_used <- mkPulseWireOR;
-    PulseWire input_from_pmu_used <- mkPulseWireOR;
-    PulseWire any_input_used <- mkPulseWireOR;
+    PulseWire input_from_pmu_used_a <- mkPulseWireOR;
+    PulseWire input_from_pmu_used_b <- mkPulseWireOR;
 
     rule compute if (configured == CONFIGURED && !reconfiguring);
         if (input_from_ext matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .inner_tuple &&& state == AccumBigTile_Fill) begin 
@@ -61,7 +63,7 @@ module mkAccumBigTile#(
             end else if (st == 2) begin 
                 next_state <= AccumBigTile_Accum;
             end
-            activity.send();
+            activity_internal.send();
 
             `DEBUG_ACCUMBIGTILE_DISPLAY(("Forwarding to PMU: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token), id: cur.id})));
             output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token), id: cur.id};
@@ -103,11 +105,11 @@ module mkAccumBigTile#(
         end
     endrule
 
-    rule set_activity if (activity);
+    rule set_activity if (activity_internal || activity_to_pmu || activity_to_ext);
         activityWire <= True;
     endrule
 
-    rule update_state if (any_input_used);
+    rule update_state if (input_from_ext_used || input_from_pmu_used_a || input_from_pmu_used_b);
         state <= next_state;
     endrule
     
@@ -160,9 +162,8 @@ module mkAccumBigTile#(
     interface SendCommit send_to_ext;
         method Action ack();
             if (output_to_ext matches tagged Valid .msg) begin
-                input_from_pmu_used.send();
-                any_input_used.send();
-                activity.send();
+                input_from_pmu_used_a.send();
+                activity_to_ext.send();
             end 
         endmethod
 
@@ -177,7 +178,7 @@ module mkAccumBigTile#(
         endmethod
 
         method Bool accept();
-            return input_from_pmu_used;
+            return input_from_pmu_used_a || input_from_pmu_used_b;
         endmethod
     endinterface
     
@@ -190,13 +191,11 @@ module mkAccumBigTile#(
             if (output_to_pmu matches tagged Valid .msg) begin
                 if (state == AccumBigTile_Fill) begin 
                     input_from_ext_used.send();
-                    any_input_used.send();
                 end else if (state == AccumBigTile_Accum) begin
-                    input_from_pmu_used.send();
+                    input_from_pmu_used_b.send();
                     input_from_ext_used.send();
-                    any_input_used.send();
                 end
-                activity.send();
+                activity_to_pmu.send();
             end 
         endmethod
     endinterface

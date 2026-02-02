@@ -20,6 +20,7 @@ import AccumRetile::*;
 import Flatten::*;
 import Partition::*;
 import TiledRetileStreamify::*;
+// import TiledReshape::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
@@ -55,6 +56,7 @@ module mkReconfigurableMetaUnit#(
     let repeat_static <- mkRepeatStatic(id);
     let retile <- mkAccumRetile(id);
     let tiledretilestreamify <- mkTiledRetileStreamify(id);
+    // let tiledreshape <- mkTiledReshape(id);
 
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
@@ -83,6 +85,7 @@ module mkReconfigurableMetaUnit#(
             repeat_static.recv.datain(v);
             retile.recv.datain(v);
             tiledretilestreamify.recv.datain(v);
+            // tiledreshape.recv.datain(v);
         end else if (demuxed_inputs[1] matches tagged Valid .v) begin
             partition.recv_inputs.datain(v);
             reassemble.recv_inputs[0].datain(v);
@@ -97,9 +100,9 @@ module mkReconfigurableMetaUnit#(
     function findOutput(Integer i);
         Maybe#(Tuple2#(ChannelMessage, Action)) r = tagged Invalid;
         // Extended: Add all relevant multi-output units where appropriate per output i.
-        // i==0: promote, reassemble, repeat_static, printer, counter, flatten, broadcast[0]
+        // i==0: promote, reassemble, repeat_static, printer, counter, flatten, broadcast[0], tiledretilestreamify, tiledreshape
         // i==1: partition[1], broadcast[1]
-        // i==2: tiledretilestreamify, partition[2], broadcast[2]
+        // i==2: partition[2], broadcast[2]
         // i==3: partition[3], broadcast[3]
         if (i == 0) begin 
             if (broadcast.send()[0].dataout() matches tagged Valid .v) begin
@@ -119,6 +122,9 @@ module mkReconfigurableMetaUnit#(
             end else if (tiledretilestreamify.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, tiledretilestreamify.send.ack);
             end
+            // else if (tiledreshape.send.dataout() matches tagged Valid .v) begin
+            //     r = tagged Valid tuple2(v, tiledreshape.send.ack);
+            // end
         end else if (i == 1) begin
             if (broadcast.send()[1].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, broadcast.send()[1].ack);
@@ -214,7 +220,8 @@ module mkReconfigurableMetaUnit#(
             flatten.recv.accept ||
             partition.recv_selector.accept ||
             retile.recv.accept ||
-            tiledretilestreamify.recv.accept;
+            tiledretilestreamify.recv.accept ;
+            // || tiledreshape.recv.accept;
 
         deq_from[1] =
             reassemble.recv_inputs[0].accept ||
@@ -261,7 +268,7 @@ module mkReconfigurableMetaUnit#(
             output_selector <= replicate(tagged Invalid);
         end
         
-        Vector#(10, Maybe#(ReconfigurableMetaUnitState)) c_old = replicate(tagged Invalid);
+        Vector#(11, Maybe#(ReconfigurableMetaUnitState)) c_old = replicate(tagged Invalid);
 
         c_old[0] <- retile.set_new_config(new_config);
         c_old[1] <- broadcast.set_new_config(new_config);
@@ -273,9 +280,10 @@ module mkReconfigurableMetaUnit#(
         c_old[7] <- tiledretilestreamify.set_new_config(new_config);
         c_old[8] <- printer.set_new_config(new_config);
         c_old[9] <- counter.set_new_config(new_config);
+        // c_old[10] <- tiledreshape.set_new_config(new_config);
 
         Maybe#(ReconfigurableMetaUnitState) c_to_store = tagged Invalid;
-        for (UInt#(32) i = 0; i < 10; i = i + 1) begin 
+        for (UInt#(32) i = 0; i < 11; i = i + 1) begin 
             if (c_old[i] matches tagged Valid .c) begin 
                 c_to_store = c_old[i];
             end 
@@ -294,6 +302,7 @@ module mkReconfigurableMetaUnit#(
             promote.set_state(v);
             repeat_static.set_state(v);
             tiledretilestreamify.set_state(v);
+            // tiledreshape.set_state(v);
             printer.set_state(v);
             counter.set_state(v);
         end
@@ -308,6 +317,7 @@ module mkReconfigurableMetaUnit#(
         promote.set_default_config();
         repeat_static.set_default_config();
         tiledretilestreamify.set_default_config();
+        // tiledreshape.set_default_config();
         printer.set_default_config();
         counter.set_default_config();
     endmethod
@@ -322,6 +332,7 @@ module mkReconfigurableMetaUnit#(
         reassemble.active() || 
         repeat_static.active() || 
         tiledretilestreamify.active() || 
+        // tiledreshape.active() || 
         printer.active() || 
         counter.active();
     endmethod

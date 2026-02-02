@@ -5,7 +5,6 @@ import FIFOF::*;
 import CommitIfc::*;
 import Configs::*;
 import FShow::*;
-import ReconfigurableMetaUnit::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_TILEDRESHAPE
@@ -53,7 +52,9 @@ module mkTiledReshape#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
     rule compute if (configured == CONFIGURED && !reconfiguring);
-        if (input_message.body matches tagged Tag_Data .current) begin
+        if (input_message.body matches tagged Tag_Inner .current) begin
+            let {inner_data, st, inner_count, end_token} = current;
+
             `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: input: %s", fshow(current)));
             `DEBUG_TILEDRESHAPE_DISPLAY(("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank));
 
@@ -83,7 +84,7 @@ module mkTiledReshape#(
             end 
             
             if (st < 2) begin 
-                compute_output <= tagged Valid ChannelMessage {body: input_fifo.first.body, id: input_fifo.first.id};
+                output_message <= tagged Valid ChannelMessage {body: input_message.body, id: input_message.id};
                 input_used <= True;
                 activityWire <= True;
             end else if (st == 2) begin 
@@ -101,11 +102,11 @@ module mkTiledReshape#(
                 end else begin 
                     count_this_rank <= count_this_rank + 1;
                 end 
-                compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(current), st_), id: input_fifo.first.id};
+                output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(tpl_1(current), st_), id: input_message.id};
                 input_used <= True;
                 activityWire <= True;
             end else begin
-                let el = input_fifo.first.body.Tag_Data;
+                let el = current;
                 if (started_padding) begin 
                     if (pad_value matches tagged Valid .v) begin 
                         let bv_packed = pack(replicate(pad_value.Valid));
@@ -119,27 +120,27 @@ module mkTiledReshape#(
                     col_this_rank <= 0;
                     row_this_rank <= 0;
                     if (count + 1 == chunk_size) begin 
-                        compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), tpl_2(current) + 1), id: input_fifo.first.id};
+                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), tpl_2(current) + 1), id: input_fifo.first.id};
                         count_this_rank <= 0;
                         started_padding <= False;
                         input_used <= True;
                         activityWire <= True;
                     end else begin 
-                        compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id};
+                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id};
                         count_this_rank <= count + 1;
                         started_padding <= True;
                         input_used <= True;
                         activityWire <= True;
                     end 
                 end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
-                    compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1), id: input_fifo.first.id};
+                    output_message <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1), id: input_fifo.first.id};
                     col_this_rank <= col_this_rank + 1;
                     row_this_rank <= row_this_rank + 1;
                     started_padding <= True;
                     input_used <= True;
                     activityWire <= True;
                 end else if (col_this_rank + 1 < num_cols) begin 
-                    compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id};
+                    output_message <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id};
                     col_this_rank <= col_this_rank + 1;
                     started_padding <= True;
                     input_used <= True;
@@ -192,14 +193,17 @@ module mkTiledReshape#(
         end
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
         let prev_configured = configured;
-        configured <= NOT_SELECTED;
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_TiledReshape .x) begin 
+
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_TiledReshape .x) begin 
             chunk_size <= x.chunk_size; num_cols <= x.num_cols; num_rows <= x.num_rows; pad_value <= x.pad_value;
             configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end
+        end else begin 
+            configured <= NOT_SELECTED;
+        end 
+
 
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (prev_configured == CONFIGURED) begin 
@@ -213,7 +217,7 @@ module mkTiledReshape#(
         return state;
     endmethod
     
-    method Action set_state(ReconfigurableComputeUnitState state);
+    method Action set_state(ReconfigurableMetaUnitState state);
         if (state matches tagged Tag_TiledReshape .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
             col_this_rank <= s.col_this_rank;
             count_this_rank <= s.count_this_rank;
@@ -221,6 +225,7 @@ module mkTiledReshape#(
             started_padding <= s.started_padding;
             configured <= CONFIGURED;
         end
+        reconfiguring.send();
     endmethod
 
     method Action set_default_config();
@@ -231,6 +236,7 @@ module mkTiledReshape#(
             started_padding <= False;
             configured <= CONFIGURED;
         end
+        reconfiguring.send();
     endmethod
 
     method Bool active();
