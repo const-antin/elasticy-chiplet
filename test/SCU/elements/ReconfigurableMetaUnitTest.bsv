@@ -35,7 +35,7 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
                 outputs[0].deq;
             endaction 
             action 
-                let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Promote PromoteConfig { input_idx: 0, output_idx: 0 });
+                let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Promote PromoteConfig { input_idx: 0, output_idx: 0 }, StreamID{ id: 0, compute_type: ComputeType_MU });
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0};
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
@@ -74,7 +74,7 @@ module mkReconfigurableMetaUnitCounterTest (Test);
     mkAutoFSM(
         seq 
             action 
-                let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Counter CounterConfig { output_idx: 3, max: 10 });
+                let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Counter CounterConfig { output_idx: 3, max: 10 }, StreamID{ id: 0, compute_type: ComputeType_MU });
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
@@ -91,7 +91,7 @@ module mkReconfigurableMetaUnitCounterTest (Test);
                     outputs[3].deq;
                 endaction 
             action 
-                let x <- meta_unit.set_new_config(tagged Invalid);
+                let x <- meta_unit.set_new_config(tagged Invalid, StreamID{ id: 0, compute_type: ComputeType_MU });
                 old_state <= x;
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set invalid config: ", fshow(x)));
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Got old state: ", fshow(x)));
@@ -105,7 +105,7 @@ module mkReconfigurableMetaUnitCounterTest (Test);
                 end
             endaction 
             action 
-                let _ <- meta_unit.set_new_config(tagged Valid tagged Tag_Counter CounterConfig { output_idx: 3, max: 10 });
+                let _ <- meta_unit.set_new_config(tagged Valid tagged Tag_Counter CounterConfig { output_idx: 3, max: 10 }, StreamID{ id: 0, compute_type: ComputeType_MU });
             endaction 
             action
                 let x <- meta_unit.set_state(old_state);
@@ -151,7 +151,7 @@ module mkReconfigurableMetaUnitPassthroughTest (Test);
     mkAutoFSM(
         seq 
             action 
-                let x <- meta_unit.set_new_config(tagged Invalid);
+                let x <- meta_unit.set_new_config(tagged Invalid, StreamID{ id: 0, compute_type: ComputeType_MU });
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
@@ -225,7 +225,7 @@ module mkReconfigurableMetaUnitBroadcastTest (Test);
                         cons(tagged Valid 1,
                         cons(tagged Invalid,
                         cons(tagged Invalid, nil))))
-                });
+                }, StreamID{ id: 0, compute_type: ComputeType_MU });
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config (old config is): ", fshow(x)));
             endaction 

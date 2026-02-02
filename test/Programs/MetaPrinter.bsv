@@ -37,7 +37,7 @@ endfunction
 (* synthesize *)
 module mkPackedConfigsSmoke(Test);
   ReconfigurableMETA_CHAIN_3_Config config_0 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 4, my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0) }),
+    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 4}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0) }),
     mu2: tagged Invalid, //Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
     mu3: tagged Invalid,
     id: StreamID{ id:0, compute_type: ComputeType_MU },

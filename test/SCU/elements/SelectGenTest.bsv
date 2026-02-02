@@ -41,7 +41,7 @@ module mkSelectGenTest(Test);
     
     // Configure the module
     rule do_config (!configured);
-        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg));
+        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
         configured <= True;
         $display("[%0t] SelectGenTest: Configured with file_path_id=0", $time);
     endrule

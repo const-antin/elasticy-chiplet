@@ -71,7 +71,7 @@ module mkIOUnitPauseResumeTest(Test);
     
     // Phase 1: Pause by reconfiguring to Invalid (nothing)
     rule do_pause (phase == 1);
-        let old_state <- dut.set_new_config(tagged Invalid);
+        let old_state <- dut.set_new_config(tagged Invalid, StreamID{ id: 0, compute_type: ComputeType_IO });
         saved_state <= old_state;
         $display("[%0t] Phase 1: Paused SelectGen, saved state = ", $time, fshow(old_state));
         phase <= 2;
@@ -89,7 +89,7 @@ module mkIOUnitPauseResumeTest(Test);
     
     // Phase 3: Resume by reconfiguring back to SelectGen with saved state
     rule do_resume (phase == 3);
-        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg));
+        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg), StreamID { id: 0, compute_type: ComputeType_IO });
         $display("[%0t] Phase 3: Reconfigured SelectGen", $time);
         phase <= 4;
     endrule
@@ -154,7 +154,7 @@ module mkIOUnitPauseResumeTest(Test);
     
     // Initial configuration (runs before phase 0 starts receiving)
     rule initial_config (init_phase == -1);
-        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg));
+        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
         $display("[%0t] Initial configuration started", $time);
         init_phase <= 0;
     endrule

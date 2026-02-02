@@ -39,8 +39,7 @@ module mkIOTerminatesTest(Test);
         out_shape: out_shape,
         stride: stride,
         transposed: False, 
-        file_path_id: fromInteger(0),
-        id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0 }
+        file_path_id: fromInteger(0)
     };
     
     Bit#(4) stage_position = 0;
@@ -65,7 +64,7 @@ module mkIOTerminatesTest(Test);
     let fsm <- mkAutoFSM(
         seq
             action 
-                let _ <- ar_linear.set_new_config(io_cfg);
+                let _ <- ar_linear.set_new_config(io_cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
             endaction 
             action 
                 ar_linear.set_default_config();

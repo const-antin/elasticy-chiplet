@@ -133,7 +133,7 @@ module mkARLinearTest(Test);
     // --- Drive allocate once (cfg=Valid, state=Invalid) ---
     Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.set_new_config(tagged Valid (tagged Tag_AR_Linear cfg));
+        let _ <- dut.set_new_config(tagged Valid (tagged Tag_AR_Linear cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
         didAlloc <= True;
     endrule
 
@@ -260,7 +260,7 @@ module mkARDynamicTest(Test);
 
     // --- Allocate once ---
     rule do_alloc (!didAlloc);
-        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Dynamic cfg);
+        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Dynamic cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
         didAlloc <= True;
     endrule
 
@@ -400,7 +400,7 @@ module mkARRandomTest(Test);
     // --- Allocate once (cfg=Valid, state=Invalid) ---
     Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Random cfg);
+        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Random cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
         didAlloc <= True;
     endrule
 
@@ -575,7 +575,7 @@ module mkLinearWriterTest(Test);
     // Allocate once
     Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.set_new_config(tagged Valid tagged Tag_AW_Linear cfg);
+        let _ <- dut.set_new_config(tagged Valid tagged Tag_AW_Linear cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
         didAlloc <= True;
     endrule
 
@@ -638,7 +638,7 @@ module mkAWRandomAddrTest(Test);
 
   Reg#(Bool) didAlloc <- mkReg(False);
   rule do_alloc (!didAlloc);
-    let _ <- dut.set_new_config(tagged Valid tagged Tag_AW_Random cfg);
+    let _ <- dut.set_new_config(tagged Valid tagged Tag_AW_Random cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
     didAlloc <= True;
   endrule
 
@@ -853,7 +853,7 @@ module mkSelectGenTest(Test);
   rule alloc (cc == 1);
     $display("called allocate");
     Vector#(8, UInt#(32)) tshape = replicate(0);
-    let _ <- sg.set_new_config(tagged Valid mkSGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))));
+    let _ <- sg.set_new_config(tagged Valid mkSGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))), StreamID{ id: 0, compute_type: ComputeType_IO });
   endrule
 
   rule do_config (cc == 2);

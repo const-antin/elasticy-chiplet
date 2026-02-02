@@ -35,13 +35,9 @@ module mkCounterTest(Test);
     rule configure_counter if (!configured);
         Maybe#(ReconfigurableMetaUnitConfig) cfg = tagged Valid tagged Tag_Counter CounterConfig {
             output_idx: 0,
-            max: 4,
-            my_id: GlobalPortID {
-                sid: StreamID {id: 0, compute_type: ComputeType_MU},
-                pid: 0
-            }
+            max: 4
         };
-        let state <- counter.set_new_config(cfg);
+        let state <- counter.set_new_config(cfg, StreamID{ id: 0, compute_type: ComputeType_MU });
         configured <= True;
         $display("Counter configured: max=4, output_idx=0");
     endrule

@@ -83,7 +83,7 @@ module mkIOUnitNoPauseTest(Test);
     
     // Initial configuration
     rule initial_config (init_phase == -1);
-        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg));
+        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
         $display("[%0t] Initial configuration started", $time);
         init_phase <= 0;
     endrule

@@ -325,9 +325,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
         let new_id = GlobalPortID { sid: incoming_config.id, pid: 0 };
         id <= tagged Valid new_id;
         let s_pmu1 <- pmu1.set_new_config(incoming_config.pmu1);
-        let s_mu1 <- mu1.set_new_config(incoming_config.mu1);
-        let s_mu2 <- mu2.set_new_config(incoming_config.mu2);
-        let s_mu3 <- mu3.set_new_config(incoming_config.mu3);
+        let s_mu1 <- mu1.set_new_config(incoming_config.mu1, new_id.sid);
+        let s_mu2 <- mu2.set_new_config(incoming_config.mu2, new_id.sid);
+        let s_mu3 <- mu3.set_new_config(incoming_config.mu3, new_id.sid);
         let s_cu1 <- cu1.set_new_config(incoming_config.cu1);
         let st = ReconfigurablePMU_3META_COMPUTE_State {
             pmu1: s_pmu1, mu1: s_mu1, mu2: s_mu2, mu3: s_mu3, cu1: s_cu1

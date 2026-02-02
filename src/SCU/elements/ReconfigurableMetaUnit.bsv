@@ -30,7 +30,7 @@ interface ReconfigurableMetaUnit_IFC;
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recv_inputs;
     interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) send_outputs;
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
     method Action set_state(Maybe#(ReconfigurableMetaUnitState) st);
     method Action set_default_config();
     (* always_ready *)
@@ -254,7 +254,7 @@ module mkReconfigurableMetaUnit#(
         // $display("Dequeued inputs rule ran");
     endrule 
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
         reconfiguring.send();  // Prevent pass_none and other rules from firing
         
         // Decode input and output indices from config
@@ -279,7 +279,7 @@ module mkReconfigurableMetaUnit#(
         c_old[6] <- repeat_static.set_new_config(new_config);
         c_old[7] <- tiledretilestreamify.set_new_config(new_config);
         c_old[8] <- printer.set_new_config(new_config);
-        c_old[9] <- counter.set_new_config(new_config);
+        c_old[9] <- counter.set_new_config(new_config, sid);
         // c_old[10] <- tiledreshape.set_new_config(new_config);
 
         Maybe#(ReconfigurableMetaUnitState) c_to_store = tagged Invalid;
