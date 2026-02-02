@@ -182,15 +182,6 @@ typedef struct {
   StorageAddr  next;
 } NoCPayload deriving (Bits, FShow, Eq);
 
-typedef union tagged {
-    Tuple2#(Data, StopToken) Tag_Data;
-    NoCPayload Tag_NoC;
-    Instruction_Ptr Tag_Instruction;
-    void Tag_EndToken;
-    StreamID Tag_Unblock;
-    void Tag_Divider;
-    Tuple3#(Data, StopToken, UInt#(8)) Tag_Inner;
-    AnyGroupState Tag_State;
 typedef Bit#(1) EndToken;
 typedef Bit#(8) InnerPosition;
 
