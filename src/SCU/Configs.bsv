@@ -7,6 +7,8 @@ typeclass HasStreamID#(type t);
     function StreamID getStreamID(t x);
 endtypeclass
 
+// Optional destination coordinate override for routing
+
 // Definition of Meta-Node Configs
 typedef struct {
     StopToken rank;

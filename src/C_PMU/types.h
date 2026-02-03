@@ -4,8 +4,8 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-#define SETS 32
-#define FRPS 16 // frames per set
+#define SETS 2
+#define FRPS 8 // frames per set
 #define MAX_ENTRIES (SETS*FRPS)
 #define NUM_PMUS 5
 #define TILE_SIZE 4
@@ -27,6 +27,7 @@ typedef enum {
   MSG_REQ_SPACE, MSG_RSP_SPACE_YES, MSG_RSP_SPACE_NO, MSG_DEALLOC,
   MSG_STORE, MSG_LOAD, MSG_REQ_LOAD, MSG_UPD_NEXT, MSG_MEM_READ,
   MSG_REQ_SPACE_BFS, MSG_RSP_SPACE_BFS_YES, MSG_RSP_SPACE_BFS_NO,
+  MSG_DEALLOC_WALK_REQ, MSG_DEALLOC_WALK_RET,
 } MsgTag;
 
 typedef struct { int8_t st; /* stop token bits */ } StopToken;
@@ -56,19 +57,20 @@ typedef struct {
 } MemReadPort;
 
 typedef struct {
-  MsgTag tag;
-  Coords origin;
-  Coords target;
-  union {
-    struct { Tile t; StopToken st; } data;                 // MSG_DATA
-    struct { TokID id; bool deallocate; StopToken st; } tk;// MSG_TOKEN
-    RequestStorageAddr req;                                // MSG_REQ_LOAD / MSG_REQ_SPACE
-    StorageAddr loc;                                       // MSG_RSP_SPACE_YES / MSG_DEALLOC
-    DataWithNext dw;                                       // MSG_STORE / MSG_LOAD (payload)
-    struct { StorageAddr prev, next; } upd;                // MSG_UPD_NEXT
-    MemReadPort mem_read;                                  // MSG_MEM_READ
-};
-int current_depth;                                     // MSG_REQ_SPACE
+    MsgTag tag;
+    Coords origin;
+    Coords target;
+    union {
+        struct { Tile t; StopToken st; } data;                 // MSG_DATA
+        struct { TokID id; bool deallocate; StopToken st; } tk;// MSG_TOKEN
+        RequestStorageAddr req;                                // MSG_REQ_LOAD / MSG_REQ_SPACE
+        StorageAddr loc;                                       // MSG_RSP_SPACE_YES / MSG_DEALLOC
+        DataWithNext dw;                                       // MSG_STORE / MSG_LOAD (payload)
+        struct { StorageAddr prev, next; } upd;                // MSG_UPD_NEXT
+        MemReadPort mem_read;                                  // MSG_MEM_READ
+    };
+    int current_depth;                                     // MSG_REQ_SPACE
+    bool has_next;                                        // MSG_DEALLOC_WALK_RET
 } Message;
 
 // StopToken equality

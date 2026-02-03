@@ -172,6 +172,16 @@ typedef union tagged {
 
 // typedef Bit#(0) EndToken;
 
+typedef struct {
+  UInt#(32)       tag;
+  Coords       origin;
+  Coords       target;
+  TaggedTile   data;
+  StorageAddr  loc;
+  Bool         has_next;
+  StorageAddr  next;
+} NoCPayload deriving (Bits, FShow, Eq);
+
 typedef Bit#(1) EndToken;
 typedef Bit#(8) InnerPosition;
 
@@ -189,6 +199,7 @@ typedef union tagged {
   ChannelMessageRequestType                         Tag_Request;  // This is to start a new connection.
   ChannelMessageRequestType                         Tag_Cancel;   // This is to cancel a connection.
   void                                              Tag_Divider;
+  NoCPayload                                        Tag_NoC;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 
 typedef struct {

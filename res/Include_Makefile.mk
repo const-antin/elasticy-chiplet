@@ -1,3 +1,7 @@
+# Force a consistent C locale to avoid "illegal byte sequence" on macOS
+export LC_ALL=C
+export LANG=C
+
 # ================================================================
 # BSV/Verilog build environment with optional BDPI support
 # FAST BUILD VERSION
@@ -14,6 +18,14 @@ SRC_EXT=TOPLANG_NOT_DEFINED
 endif
 
 CC ?= clang
+
+# Detect OS for linker selection (lld not available on macOS/Xcode clang)
+OS := $(shell uname -s)
+ifeq ($(OS),Darwin)
+	LLD_FLAG :=
+else
+	LLD_FLAG := -fuse-ld=lld
+endif
 
 # Ensure GHC RTS stack is large for all bsc invocations (including children)
 export GHCRTS ?= -K3G
@@ -58,14 +70,14 @@ BSC_COMP_FLAGS_FASTEST = -aggressive-conditions -no-warn-action-shadowing -show-
 	-parallel-sim-link $(NPROC) -cpp +RTS -K3G -RTS -Xc "-lm" \
 	-steps-max-intervals 10000000000 -sched-dot -show-schedule
 
-BSC_LINK_FLAGS_FASTEST = -parallel-sim-link $(NPROC) -Xc "-lm" -Xl "-fuse-ld=lld" +RTS -K3G -RTS -cpp +RTS -K3G -RTS
+BSC_LINK_FLAGS_FASTEST = -parallel-sim-link $(NPROC) -Xc "-lm" -Xl "$(LLD_FLAG)" +RTS -K3G -RTS -cpp +RTS -K3G -RTS
 
 # FAST MODE (recommended for development)
 BSC_COMP_FLAGS_FAST = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
 	-parallel-sim-link $(NPROC) -cpp +RTS -K3G -RTS -Xc "-lm" \
 	-steps-max-intervals 10000000000 -sched-dot -show-schedule
 
-BSC_LINK_FLAGS_FAST = -keep-fires -parallel-sim-link $(NPROC) -Xc "-lm" -Xl "-fuse-ld=lld" -cpp +RTS -K3G -RTS
+BSC_LINK_FLAGS_FAST = -keep-fires -parallel-sim-link $(NPROC) -Xc "-lm" -Xl "$(LLD_FLAG)" -cpp +RTS -K3G -RTS
 
 # DEBUG MODE (your original flags - slow but full featured)
 BSC_COMP_FLAGS_DEBUG = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
@@ -73,7 +85,7 @@ BSC_COMP_FLAGS_DEBUG = -keep-fires -aggressive-conditions -no-warn-action-shadow
 	-show-range-conflict -show-schedule -Xc "-lm" -steps-max-intervals 10000000000 \
 	-v -show-stats -sched-dot
 
-BSC_LINK_FLAGS_DEBUG = -keep-fires -parallel-sim-link $(NPROC) -Xc "-lm" -show-stats -Xl "-fuse-ld=lld" -cpp +RTS -K3G -RTS
+BSC_LINK_FLAGS_DEBUG = -keep-fires -parallel-sim-link $(NPROC) -Xc "-lm" -show-stats -Xl "$(LLD_FLAG)" -cpp +RTS -K3G -RTS
 
 # DEFAULT TO FAST MODE
 BSC_COMP_FLAGS ?= $(BSC_COMP_FLAGS_FAST)

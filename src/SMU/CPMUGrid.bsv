@@ -6,6 +6,88 @@ import Parameters::*;
 import Configs::*;
 import Operation::*;
 
+import "BDPI" function Bool c_grid_noc_can_put_ch (int x, int y);
+import "BDPI" function Action c_grid_noc_put_ch (int x, int y, ChannelMessage m);
+import "BDPI" function Bool c_grid_noc_can_get_ch (int x, int y);
+import "BDPI" function ActionValue#(NocChBits) c_grid_noc_get_ch (int x, int y);
+
+// Number of 32-bit header words (tag, origin, target, loc, next, etc.)
+typedef 15 NOC_CH_HEADER_WORDS;
+
+// Number of 32-bit words needed for the Tile payload (256 bits / 32 = 8)
+typedef TDiv#(TILE_SIZE_PMU, 32) NOC_CH_TILE_WORDS;
+
+// Total number of 32-bit words in the NoC channel payload
+typedef TAdd#(NOC_CH_HEADER_WORDS, NOC_CH_TILE_WORDS) NOC_CH_WORDS;
+
+// Total number of bits in the payload
+typedef TMul#(NOC_CH_WORDS, 32) NOC_CH_BITS_WIDTH;
+
+// Bit-vector type for the serialized NoC payload
+typedef Bit#(NOC_CH_BITS_WIDTH) NocChBits;
+
+typedef Bit#(32) Word32;
+
+// convenience views into the bitvector as 32-bit words
+function Word32 getWord(NocChBits bits, Integer idx);
+  return bits[32*idx + 31 : 32*idx];
+endfunction
+
+function NoCPayload decodeNoCPayload(NocChBits bits);
+  NoCPayload p;
+
+  let w0  = getWord(bits, 0);
+  let w1  = getWord(bits, 1);
+  let w2  = getWord(bits, 2);
+  let w3  = getWord(bits, 3);
+  let w4  = getWord(bits, 4);
+  let w5  = getWord(bits, 5);
+  let w6  = getWord(bits, 6);
+  let w7  = getWord(bits, 7);
+  let w8  = getWord(bits, 8);
+  let w9  = getWord(bits, 9);
+  let w10 = getWord(bits,10);
+  let w11 = getWord(bits,11);
+  let w12 = getWord(bits,12);
+  let w13 = getWord(bits,13);
+  let w14 = getWord(bits,14);
+
+  // Tag
+  p.tag = unpack(truncate(w0));  // MsgTag
+
+  // origin
+  p.origin = Coords{ x: unpack(truncate(w1)), y: unpack(truncate(w2)) };
+
+  // target
+  p.target = Coords{ x: unpack(truncate(w3)), y: unpack(truncate(w4)) };
+
+  // StopToken
+  StopToken st = unpack(truncate(w5));
+
+  // loc
+  p.loc.set       = unpack(truncate(w6));
+  p.loc.frame     = unpack(truncate(w7));
+  p.loc.coords.x  = unpack(truncate(w8));
+  p.loc.coords.y  = unpack(truncate(w9));
+
+  // has_next
+  p.has_next = (w10 != 0);
+
+  // next
+  p.next.set       = unpack(truncate(w11));
+  p.next.frame     = unpack(truncate(w12));
+  p.next.coords.x  = unpack(truncate(w13));
+  p.next.coords.y  = unpack(truncate(w14));
+
+  // Tile: the rest of bits
+  Bit#(TILE_SIZE_PMU) tileBits = bits[ (valueOf(NOC_CH_HEADER_WORDS)*32) + valueOf(TILE_SIZE_PMU) - 1
+                                      : (valueOf(NOC_CH_HEADER_WORDS)*32) ];
+  Tile t = unpack(tileBits);
+
+  p.data = TaggedTile{ t: t, st: st };
+
+  return p;
+endfunction
 `include "DebugFlags.bsv"
 `ifdef DEBUG_CPMUGRID
 `define DEBUG_CPMUGRID_DISPLAY(args) $display args
