@@ -9,7 +9,7 @@ import DebugFlags::*;
 import ConfigReg::*;
 import TestBase::*;
 
-`include "src/SCU/Operators/MyPartition.bsv"
+`include "src/SCU/Operators/Partition.bsv"
 
 module mkPartitionSmokeTest (Test);
     Bit#(4) stage_position = 0;

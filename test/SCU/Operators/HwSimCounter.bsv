@@ -5,6 +5,7 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 import StmtFSM::*;
+import TestBase::*;
 
 `include "src/SCU/Operators/HwSimCounter.bsv"
 
@@ -82,7 +83,7 @@ module mkCounterTest (Test);
     mkAutoFSM(
         seq 
             action 
-                let x <- c.set_new_config(c_config);
+                let x <- c.set_new_config(c_config, StreamID{ id: 0, compute_type: ComputeType_MU });
                 `DEBUG_HWSIMCOUNTER_DISPLAY(("Configured Counter to count up to 10"));
             endaction 
             action 
@@ -101,7 +102,7 @@ module mkCounterTest (Test);
                 while (!done_dequeue) noAction;
             endseq
             action 
-                let x <- c.set_new_config(c_config_invalid);
+                let x <- c.set_new_config(c_config_invalid, StreamID{ id: 0, compute_type: ComputeType_MU });
                 `DEBUG_HWSIMCOUNTER_DISPLAY(("Reconfigured Counter to invalid config. Got state: ", fshow(x)));
                 c_state <= x;
                 check_stopped <= True;
@@ -111,7 +112,7 @@ module mkCounterTest (Test);
             // Wait a bit to ensure it stops counting
             while (check_stopped) noAction;
             action 
-                let x <- c.set_new_config(c_config);
+                let x <- c.set_new_config(c_config, StreamID{ id: 0, compute_type: ComputeType_MU });
                 `DEBUG_HWSIMCOUNTER_DISPLAY(("Reconfigured Counter back to original config"));
             endaction 
             action 

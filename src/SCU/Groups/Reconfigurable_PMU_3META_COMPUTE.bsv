@@ -65,7 +65,8 @@ typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 interface ReconfigurablePMU_3META_COMPUTE;
     method ActionValue#(Bit#(NUM_PORTS)) reconfigure_me(ReconfigurablePMU_3META_COMPUTE_Config new_config, Bit#(NUM_PORTS) blocked);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
-    interface Vector#(NUM_PORTS, SendCommit#(Maybe#(DataWithPTarget))) sends;
+    interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
+    interface Vector#(NUM_PORTS, SendCommit#(Maybe#(DataWithPTarget))) sends_maybe;
     method NodeState get_activity();
     interface Vector#(NUM_PORTS, FIFOF#(StreamID)) unblock_token_out_fifo;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
@@ -160,7 +161,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
     endrule 
 
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
-    function SendCommit#(Maybe#(DataWithPTarget)) get_send(OutputHandshake_IFC x) = x.snd;
+    function SendCommit#(DataWithPTarget) get_send(OutputHandshake_IFC x) = x.snd;
+    function SendCommit#(Maybe#(DataWithPTarget)) get_send_maybe(OutputHandshake_IFC x) = x.snd_maybe;
     function PublicOutputHandshake get_public_output_handshake(OutputHandshake_IFC x) = interface PublicOutputHandshake;
         method Action put_response(ResponseChannel response) = x.put_response(response);
         method ActionValue#(RequestChannel) get_next_request_to_scheduler() = x.get_next_request_to_scheduler();
@@ -323,9 +325,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
         let new_id = GlobalPortID { sid: incoming_config.id, pid: 0 };
         id <= tagged Valid new_id;
         let s_pmu1 <- pmu1.set_new_config(incoming_config.pmu1);
-        let s_mu1 <- mu1.set_new_config(incoming_config.mu1);
-        let s_mu2 <- mu2.set_new_config(incoming_config.mu2);
-        let s_mu3 <- mu3.set_new_config(incoming_config.mu3);
+        let s_mu1 <- mu1.set_new_config(incoming_config.mu1, new_id.sid);
+        let s_mu2 <- mu2.set_new_config(incoming_config.mu2, new_id.sid);
+        let s_mu3 <- mu3.set_new_config(incoming_config.mu3, new_id.sid);
         let s_cu1 <- cu1.set_new_config(incoming_config.cu1);
         let st = ReconfigurablePMU_3META_COMPUTE_State {
             pmu1: s_pmu1, mu1: s_mu1, mu2: s_mu2, mu3: s_mu3, cu1: s_cu1
@@ -353,6 +355,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
 
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, output_handshakes);
+    interface sends_maybe = map(get_send_maybe, output_handshakes);
     interface unblock_token_out_fifo = unblock_token_out_fifof;
     interface get_port_responses = genWith(mkGetPortResponse);
     interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);

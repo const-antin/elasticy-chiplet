@@ -1,6 +1,7 @@
-import Stack::*;
 import StmtFSM::*;
 import TestBase::*;
+
+`include "src/Scheduler/Stack.bsv"
 
 module mkStackTest(Test);
     Stack#(10, Int#(32)) stack <- mkStack(10);

@@ -59,5 +59,6 @@ endfunction
 `define DEBUG_STACK 1
 `define DEBUG_SCHEDULER 1
 `define DEBUG_META_CHAIN_3 1
+`define DEBUG_ACCUMBIGTILE 1
 
 `endif // __HWSIM_BLUESPEC_DEBUGFLAGS_BSV__

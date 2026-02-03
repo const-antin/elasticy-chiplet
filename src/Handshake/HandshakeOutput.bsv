@@ -26,7 +26,8 @@ interface OutputHandshake_IFC;
     method ActionValue#(RequestChannel) get_next_request_to_scheduler();
     method Bool has_next_request_to_scheduler();
 
-    interface SendCommit#(Maybe#(DataWithPTarget)) snd;
+    interface SendCommit#(DataWithPTarget) snd;
+    interface SendCommit#(Maybe#(DataWithPTarget)) snd_maybe;
     interface RecvCommit#(Tuple2#(DataWithVTarget, Bool)) rcv;
 endinterface
 
@@ -194,7 +195,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         endmethod
     endinterface
 
-    interface SendCommit snd;
+    interface SendCommit snd_maybe;
         method Action ack();
             if (output_wire matches tagged Valid .data) begin
                 `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Acking output."));
@@ -218,6 +219,29 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                 result = tagged Valid data;
             end
             return result;
+        endmethod
+    endinterface 
+
+    interface SendCommit snd;
+        method Action ack();
+            if (output_wire matches tagged Valid .data) begin
+                `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Acking output."));
+                if (may_deq_from_response_fifo) begin
+                    `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("De-queuing from response FIFO."));
+                    `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Configured -> Idle"));
+                    `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Current data on output wire: ", fshow(data)));
+                    state[1] <= Idle;
+                    deq_from_response_fifo.send();
+                end else if (may_deq_from_reconfigure) begin
+                    pending_reconfigure[1] <= tagged Invalid; // TODO: I recently changed this one, hoping that it's correct.
+                end else begin
+                    accept_wire <= True;
+                end
+            end
+        endmethod
+
+        method DataWithPTarget dataout() if (output_wire matches tagged Valid .data);
+            return data;
         endmethod
     endinterface
 

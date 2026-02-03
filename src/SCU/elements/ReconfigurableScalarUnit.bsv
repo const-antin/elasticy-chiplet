@@ -10,6 +10,7 @@ import Configs::*;
 import SpecialFIFOs::*;
 import CommitIfc::*;
 import ALU::*;
+import AccumBigTile::*;
 
 import Accum::*;
 import UnaryMap::*;
@@ -98,10 +99,12 @@ module mkReconfigurableComputeUnit#(
     ALU alu_accum <- mkALU();
     ALU alu_unary <- mkALU();
     ALU alu_binary <- mkALU();
+    ALU alu_accumbigtile <- mkALU();
     PulseWire reconfiguring <- mkPulseWire;
 
     // Operators (always instantiated; config selects which one is active)
     let accum <- mkAccum(alu_accum.compute_binary, id);
+    let accumbigtile <- mkAccumBigTile(alu_accumbigtile.compute_binary, id);
     let unarymap <- mkUnaryMap(alu_unary.compute_unary, id);
     let binarymap <- mkBinaryMap(alu_binary.compute_binary, id);
 
@@ -123,6 +126,7 @@ module mkReconfigurableComputeUnit#(
         // Logical input 0: primary stream
         if (demuxed_inputs[0] matches tagged Valid .m) begin
             accum.recv.datain(m);
+            accumbigtile.recv_from_ext.datain(m);
             unarymap.recv.datain(m);
             binarymap.recv[0].datain(m);
         end
@@ -130,6 +134,7 @@ module mkReconfigurableComputeUnit#(
         // Logical input 1: secondary stream (BinaryMap second operand)
         if (demuxed_inputs[1] matches tagged Valid .m) begin
             binarymap.recv[1].datain(m);
+            accumbigtile.recv_from_pmu.datain(m);
         end
     endrule
 
@@ -138,10 +143,16 @@ module mkReconfigurableComputeUnit#(
         if (i == 0) begin
             if (accum.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, accum.send.ack);
+            end else if (accumbigtile.send_to_ext.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, accumbigtile.send_to_ext.ack);
             end else if (unarymap.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, unarymap.send.ack);
             end else if (binarymap.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, binarymap.send.ack);
+            end
+        end else if (i == 1) begin
+            if (accumbigtile.send_to_pmu.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, accumbigtile.send_to_pmu.ack);
             end
         end
         return r;
@@ -210,14 +221,16 @@ module mkReconfigurableComputeUnit#(
     rule dequeue_inputs if (!reconfiguring);
         Vector#(NUM_PORTS, Bool) deq_from = replicate(False);
 
-        // Logical input 0 can be consumed by Accum/UnaryMap/BinaryMap(op0)
+        // Logical input 0 can be consumed by Accum/AccumBigTile/UnaryMap/BinaryMap(op0)
         deq_from[0] =
             accum.recv.accept
+            || accumbigtile.recv_from_ext.accept
             || unarymap.recv.accept
             || binarymap.recv[0].accept;
 
         // Logical input 1 is consumed by BinaryMap(op1)
         deq_from[1] =
+            accumbigtile.recv_from_pmu.accept || 
             binarymap.recv[1].accept;
 
         Vector#(NUM_PORTS, Bool) to_deq = replicate(False);
@@ -247,13 +260,14 @@ module mkReconfigurableComputeUnit#(
             output_selector <= replicate(tagged Invalid);
         end
 
-        Vector#(3, Maybe#(ReconfigurableComputeUnitState)) c_old = replicate(tagged Invalid);
+        Vector#(4, Maybe#(ReconfigurableComputeUnitState)) c_old = replicate(tagged Invalid);
         c_old[0] <- accum.set_new_config(new_config);
-        c_old[1] <- unarymap.set_new_config(new_config);
-        c_old[2] <- binarymap.set_new_config(new_config);
+        c_old[1] <- accumbigtile.set_new_config(new_config);
+        c_old[2] <- unarymap.set_new_config(new_config);
+        c_old[3] <- binarymap.set_new_config(new_config);
 
         Maybe#(ReconfigurableComputeUnitState) c_to_store = tagged Invalid;
-        for (UInt#(32) i = 0; i < 3; i = i + 1) begin
+        for (UInt#(32) i = 0; i < 4; i = i + 1) begin
             if (c_old[i] matches tagged Valid .c) begin
                 c_to_store = c_old[i];
             end
@@ -266,6 +280,7 @@ module mkReconfigurableComputeUnit#(
         reconfiguring.send();
         if (state matches tagged Valid .v) begin
             accum.set_state(v);
+            accumbigtile.set_state(v);
             unarymap.set_state(v);
             binarymap.set_state(v);
         end
@@ -274,12 +289,13 @@ module mkReconfigurableComputeUnit#(
     method Action set_default_config();
         reconfiguring.send();
         accum.set_default_config();
+        accumbigtile.set_default_config();
         unarymap.set_default_config();
         binarymap.set_default_config();
     endmethod
 
     method Bool active();
-        return accum.active() || unarymap.active() || binarymap.active();
+        return accum.active() || accumbigtile.active() || unarymap.active() || binarymap.active();
     endmethod
 endmodule
 // 

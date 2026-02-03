@@ -72,7 +72,7 @@ module mkReconfigurableIOUnitPauseResumeTest(Test);
     
     // Phase 1: Pause by reconfiguring to Invalid (nothing)
     rule do_pause (phase == 1);
-        let old_state <- dut.set_new_config(tagged Invalid);
+        let old_state <- dut.set_new_config(tagged Invalid, StreamID{ id: 0, compute_type: ComputeType_IO });
         saved_state <= old_state;
         $display("[%0t] Phase 1: Paused ReconfigurableIOUnit, saved state = ", $time, fshow(old_state));
         phase <= 2;
@@ -90,7 +90,7 @@ module mkReconfigurableIOUnitPauseResumeTest(Test);
     
     // Phase 3: Resume by reconfiguring back to SelectGen
     rule do_resume (phase == 3);
-        let _ <- dut.set_new_config(tagged Valid iou_cfg);
+        let _ <- dut.set_new_config(tagged Valid iou_cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
         $display("[%0t] Phase 3: Reconfigured ReconfigurableIOUnit to SelectGen", $time);
         phase <= 4;
     endrule
@@ -155,7 +155,7 @@ module mkReconfigurableIOUnitPauseResumeTest(Test);
     
     // Initial configuration sequence
     rule do_initial_config (phase == 0 && init_step == 0);
-        let _ <- dut.set_new_config(tagged Valid iou_cfg);
+        let _ <- dut.set_new_config(tagged Valid iou_cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
         $display("[%0t] Initial configuration: set_new_config", $time);
         init_step <= 1;
     endrule

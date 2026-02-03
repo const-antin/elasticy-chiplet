@@ -2,6 +2,8 @@ import OutputUnit::*;
 import StmtFSM::*;
 import TestBase::*;
 
+`include "src/SCU/OutputUnit.bsv"
+
 module mkOutputUnitTest (Test);
     OutputUnit_IFC unit <- mkOutputUnit;
 

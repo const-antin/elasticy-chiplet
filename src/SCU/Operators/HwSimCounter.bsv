@@ -1,5 +1,3 @@
-package HwSimCounter;
-
 import Vector::*;
 import Types::*;
 import Parameters::*;
@@ -16,7 +14,7 @@ import StmtFSM::*;
 `endif
 
 interface Counter_IFC; 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableMetaUnitState state);
     method Action set_default_config();
     method Bool active();
@@ -73,14 +71,14 @@ module mkCounter#(
         endmethod 
     endinterface 
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
             output_idx <= x.output_idx; max_idx <= tagged Valid x.max;
             next_configured = SELECTED_BUT_NOT_CONFIGURED;
-            my_id <= tagged Valid x.my_id;
+            my_id <= tagged Valid GlobalPortID { sid: sid, pid: x.output_idx };
         end else begin 
             max_idx <= tagged Invalid;
         end 
@@ -115,5 +113,3 @@ module mkCounter#(
         return activityWire;
     endmethod
 endmodule
-
-endpackage

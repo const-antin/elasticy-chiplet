@@ -128,19 +128,19 @@ module mkInterconnect_ModernHeteroSystem#(Bit#(4) port_id) (InterconnectIfc#(5, 
 endmodule
 
 (* synthesize *)
-module mkUnblockArbiter(FIFO_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID));
-    let m <- mkFIFO_Nto1;
+module mkUnblockArbiter(Commit_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID));
+    let m <- mkCommit_Nto1_CommitToFIFOF;
     return m;
 endmodule
 
 (* synthesize *)
-module mkSchedulerToPreemptionArbiter(FIFO_Nto1_IFC#(5, SchedulerToPreemption));
-    let m <- mkFIFO_Nto1;
+module mkSchedulerToPreemptionArbiter(Commit_Nto1_IFC#(5, SchedulerToPreemption));
+    let m <- mkCommit_Nto1_CommitToFIFOF;
     return m;
 endmodule
 
 (* synthesize *)
-module mkInvalidationArbiter(FIFO_Nto1_IFC#(5, GlobalPortID));
-    let m <- mkFIFO_Nto1;
+module mkInvalidationArbiter(Commit_Nto1_IFC#(5, GlobalPortID));
+    let m <- mkCommit_Nto1_CommitToFIFOF;
     return m;
 endmodule

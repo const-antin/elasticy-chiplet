@@ -1,5 +1,3 @@
-package Routing;
-
 import FIFO::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
@@ -148,5 +146,3 @@ module mkRoutingTranslator#(
     endinterface
 
 endmodule
-
-endpackage

@@ -96,7 +96,7 @@ typedef Tuple2#(Maybe#(ReconfigurableIOUnitConfig), Maybe#(ReconfigurableIOUnitS
 interface AR_Linear;
     interface SendCommit#(Maybe#(ChannelMessage)) send_data;
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableIOUnitState state);
     method Action set_default_config();
     method Bool active();
@@ -276,7 +276,7 @@ module mkAR_Linear#(
         endmethod
     endinterface
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         if (configured == CONFIGURED && opened) begin
             // r.close();
@@ -290,7 +290,7 @@ module mkAR_Linear#(
             transposed <= x.transposed;
             file_path_id <= x.file_path_id;
             metaReady <= False;
-            id <= x.id;
+            id <= GlobalPortID { sid: sid, pid: x.output_idx };
             configured <= SELECTED_BUT_NOT_CONFIGURED;
         end else begin
             // Reset state when config doesn't match (deallocated)
@@ -338,7 +338,7 @@ interface AR_Dynamic;
     interface RecvCommit#(ChannelMessage) recv_pulse;
     interface SendCommit#(Maybe#(ChannelMessage)) send_data;
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableIOUnitState state);
     method Action set_default_config();
     method Bool active();
@@ -528,7 +528,7 @@ module mkAR_Dynamic#(
     endinterface
 
     // ---------- Methods ----------
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         doneReading <= False;
         metaReady   <= False;
@@ -540,7 +540,7 @@ module mkAR_Dynamic#(
             transposed   <= x.transposed;
             file_path_id <= x.file_path_id;
             configured <= SELECTED_BUT_NOT_CONFIGURED;
-            id <= x.id;
+            id <= GlobalPortID { sid: sid, pid: x.output_idx };
         end else begin 
             configured <= NOT_SELECTED;
         end 
@@ -601,7 +601,7 @@ interface AR_Random;
     interface RecvCommit#(ChannelMessage) recv_addr;
     interface SendCommit#(Maybe#(ChannelMessage)) send_data;
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableIOUnitState state);
     method Action set_default_config();
     method Bool active();
@@ -640,8 +640,8 @@ module mkAR_Random#(
     Reg#(UInt#(32)) sr_u        <- mkReg(0);  // scale_row (u32)
     Reg#(UInt#(32)) sc_u        <- mkReg(0);  // scale_col (u32)
     Reg#(UInt#(32)) blkTiles    <- mkReg(0);  // sr*sc
-    Reg#(UInt#(32)) r[2]           <- mkCReg(2, 0);  // row in current block
-    Reg#(UInt#(32)) c[2]           <- mkCReg(2, 0);  // col in current block
+    Reg#(UInt#(32)) r[3]           <- mkCReg(3, 0);  // row in current block
+    Reg#(UInt#(32)) c[3]           <- mkCReg(3, 0);  // col in current block
     Reg#(GlobalPortID) id <- mkRegU;
 
     function UInt#(32) toU32(Int#(32) x); return unpack(pack(x)); endfunction
@@ -719,14 +719,14 @@ module mkAR_Random#(
         end
     endrule
 
-    rule accept_ack;
+    rule accept_ack if (send_ack && !reconfiguring);
         // advance (row-major over the block)
-        if (c[0] + 1 < sc_u) begin
-            c[0] <= c[0] + 1;
+        if (c[1] + 1 < sc_u) begin
+            c[1] <= c[1] + 1;
         end else begin
-            c[0] <= 0;
-            if (r[0] + 1 < sr_u) begin
-                r[0] <= r[0] + 1;
+            c[1] <= 0;
+            if (r[1] + 1 < sr_u) begin
+                r[1] <= r[1] + 1;
             end else begin
                 haveReq[1] <= False;
             end
@@ -744,14 +744,16 @@ module mkAR_Random#(
 
     interface SendCommit send_data;
         method Action ack();
-            send_ack.send();
+            if (isValid(data_out)) begin
+                send_ack.send();
+            end
         endmethod 
         method Maybe#(ChannelMessage) dataout();
             return data_out;
         endmethod
     endinterface
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         if (configured == CONFIGURED && opened) begin
             // r.close();
@@ -764,22 +766,22 @@ module mkAR_Random#(
             file_path_id <= x.file_path_id;
             scale_row    <= x.scale_row;
             scale_col    <= x.scale_col;
-            r[1] <= 0;
-            c[1] <= 0;
+            r[2] <= 0;
+            c[2] <= 0;
             haveReq[2] <= False;
-            id <= x.id;
+            id <= GlobalPortID { sid: sid, pid: x.output_idx };
             configured <= SELECTED_BUT_NOT_CONFIGURED;
         end else begin
             // Reset state when config doesn't match (deallocated)
-            r[1] <= 0;
-            c[1] <= 0;
+            r[2] <= 0;
+            c[2] <= 0;
             haveReq[2] <= False;
             configured <= NOT_SELECTED;
         end
 
         Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
         if (configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_AR_Random AR_RandState { r: r[1], c: c[1] };
+            state = tagged Valid tagged Tag_AR_Random AR_RandState { r: r[2], c: c[2] };
         end
         return state;
     endmethod
@@ -787,8 +789,8 @@ module mkAR_Random#(
     method Action set_state(ReconfigurableIOUnitState state);
         reconfiguring.send();
         if (state matches tagged Tag_AR_Random .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            r[1] <= s.r;
-            c[1] <= s.c;
+            r[2] <= s.r;
+            c[2] <= s.c;
             haveReq[2] <= True;
             configured <= CONFIGURED;
         end
@@ -1198,7 +1200,7 @@ endmodule
 
 interface SelectGen;
     interface SendCommit#(Maybe#(ChannelMessage)) send;
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableIOUnitState state);
     method Action set_default_config();
     method Bool active();
@@ -1252,7 +1254,7 @@ module mkSelectGen#(
         opened <= False;
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         if (opened && configured == CONFIGURED) begin
             r.close();
@@ -1265,7 +1267,7 @@ module mkSelectGen#(
             file_path_id <= x.file_path_id;
             // Initialize nextIdx to 0 for new configuration (will be overwritten by set_state if restoring)
             nextIdx <= 0;
-            id <= x.id;
+            id <= GlobalPortID { sid: sid, pid: x.output_idx };
             new_state = SELECTED_BUT_NOT_CONFIGURED;
         end
         configured <= new_state;
@@ -1307,7 +1309,7 @@ module mkSelectGen#(
     endmethod
 
     method Bool active();
-        return activityWire;
+        return activityWire || r.active();
     endmethod
 endmodule
 
@@ -1317,7 +1319,7 @@ endmodule
 interface MetaDataGen;
     interface SendCommit#(Maybe#(ChannelMessage)) send;
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableIOUnitState state);
     method Action set_default_config();
     method Bool active();
@@ -1384,7 +1386,7 @@ module mkMetaDataGen#(
         endmethod
     endinterface 
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         if (configured == CONFIGURED && opened) begin
             r.close();
@@ -1396,7 +1398,7 @@ module mkMetaDataGen#(
             file_path_id <= x.file_path_id;
             nextIdx <= 0;
             configured <= SELECTED_BUT_NOT_CONFIGURED;
-            id <= x.id;
+            id <= GlobalPortID { sid: sid, pid: x.output_idx };
         end else begin
             // Reset state when config doesn't match (deallocated)
             nextIdx <= 0;
@@ -1427,7 +1429,7 @@ module mkMetaDataGen#(
     endmethod
 
     method Bool active();
-        return activityWire;
+        return activityWire || r.active();
     endmethod
 endmodule
 
@@ -1449,7 +1451,7 @@ endfunction
 
 // ================== Top-level wrapper ==================
 interface ReconfigurableIOUnit_IFC;
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
     method Action set_state(Maybe#(ReconfigurableIOUnitState) st);
     method Action set_default_config();
     method Bool active();
@@ -1630,7 +1632,7 @@ Bit#(4) id
     endrule 
 
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg);
+    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
         reconfiguring.send();
         
         if (cfg matches tagged Valid .v) begin 
@@ -1643,13 +1645,13 @@ Bit#(4) id
         end 
 
         Vector#(7, Maybe#(ReconfigurableIOUnitState)) c_old;
-        c_old[0] <- ar_linear.set_new_config(cfg);
-        c_old[1] <- ar_dynamic.set_new_config(cfg);
-        c_old[2] <- ar_random.set_new_config(cfg);
+        c_old[0] <- ar_linear.set_new_config(cfg, sid);
+        c_old[1] <- ar_dynamic.set_new_config(cfg, sid);
+        c_old[2] <- ar_random.set_new_config(cfg, sid);
         c_old[3] <- aw_linear.set_new_config(cfg);
         c_old[4] <- aw_random.set_new_config(cfg);
-        c_old[5] <- select_gen.set_new_config(cfg);
-        c_old[6] <- meta_data_gen.set_new_config(cfg);
+        c_old[5] <- select_gen.set_new_config(cfg, sid);
+        c_old[6] <- meta_data_gen.set_new_config(cfg, sid);
 
         Maybe#(ReconfigurableIOUnitState) c_to_store = tagged Invalid;
         for (UInt#(32) i = 0; i < 7; i = i + 1) begin

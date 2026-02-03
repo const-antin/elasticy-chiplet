@@ -9,6 +9,8 @@ import StmtFSM::*;
 import Configs::*;
 import GetPut::*;
 import TestBase::*;
+import Connectable::*;
+import CommitIfc::*;
 
 // Test: Configure SelectGen, pause after a few tiles, wait 10 cycles, then resume
 // and verify it continues reading from the correct position.
@@ -16,15 +18,13 @@ import TestBase::*;
 (* synthesize *)
 module mkIOUnitPauseResumeTest(Test);
     // --- Setup ---
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-    Reg#(SelectedIOUnit) selected <- mkReg(None_Selected);
-    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { 
-        sid: StreamID { id: 0, compute_type: ComputeType_IO }, 
-        pid: 0 
-    });
+    let outQ <- mkFIFOF;
     
-    let dut <- mkSelectGen(outs, selected, my_id, 0);
-    let outQ = outs[0];  // output port
+    let dut <- mkSelectGen(0);
+    rule recv if (dut.send.dataout() matches tagged Valid .msg);
+        outQ.enq(msg);
+        dut.send.ack();
+    endrule
     
     // --- Configure SelectGen ---
     Vector#(8, UInt#(32)) tsh = replicate(0);
@@ -71,9 +71,8 @@ module mkIOUnitPauseResumeTest(Test);
     
     // Phase 1: Pause by reconfiguring to Invalid (nothing)
     rule do_pause (phase == 1);
-        let old_state <- dut.set_new_config(tagged Invalid);
+        let old_state <- dut.set_new_config(tagged Invalid, StreamID{ id: 0, compute_type: ComputeType_IO });
         saved_state <= old_state;
-        selected <= None_Selected;
         $display("[%0t] Phase 1: Paused SelectGen, saved state = ", $time, fshow(old_state));
         phase <= 2;
         wait_cycles <= 0;
@@ -90,7 +89,7 @@ module mkIOUnitPauseResumeTest(Test);
     
     // Phase 3: Resume by reconfiguring back to SelectGen with saved state
     rule do_resume (phase == 3);
-        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg));
+        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg), StreamID { id: 0, compute_type: ComputeType_IO });
         $display("[%0t] Phase 3: Reconfigured SelectGen", $time);
         phase <= 4;
     endrule
@@ -98,7 +97,6 @@ module mkIOUnitPauseResumeTest(Test);
     // Phase 4: Restore the saved state
     rule restore_state (phase == 4);
         dut.set_state(saved_state.Valid);
-        selected <= SelectGen_Selected;
         $display("[%0t] Phase 4: Restored state, resuming from tile #%0d", $time, rcvd);
         phase <= 5;
     endrule
@@ -156,14 +154,13 @@ module mkIOUnitPauseResumeTest(Test);
     
     // Initial configuration (runs before phase 0 starts receiving)
     rule initial_config (init_phase == -1);
-        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg));
+        let _ <- dut.set_new_config(tagged Valid (tagged Tag_SelectGen cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
         $display("[%0t] Initial configuration started", $time);
         init_phase <= 0;
     endrule
     
     rule activate_selectgen (init_phase == 0);
         dut.set_state(tagged Tag_SelectGen SelectGenState{ nextIdx: 0 });
-        selected <= SelectGen_Selected;
         did_initial_config <= True;
         init_phase <= 1;
         $display("[%0t] Initial configuration complete, SelectGen activated", $time);

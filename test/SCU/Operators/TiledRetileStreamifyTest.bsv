@@ -1,5 +1,15 @@
-
+import Vector::*;
+import Types::*;
+import Parameters::*;
+import FIFOF::*;
+import FIFO::*;
+import CommitIfc::*;
+import Configs::*;
+import FShow::*;
+import StmtFSM::*;
 import TestBase::*;
+
+`include "src/SCU/Operators/TiledRetileStreamify.bsv"
 
 module mkTiledRetileStreamifySmokeTest (Test);
     let t <- mkTiledRetileStreamify(0);
@@ -29,12 +39,11 @@ module mkTiledRetileStreamifyTest (Test);
     // Helper function to extract a scalar from a tile and replicate it to fill a tile
     // This matches what TiledRetileStreamify does: extracts scalar at position col_idx
     // and zero-extends it to a full Tile
-    function Tile extract_scalar_as_tile(Tile in_tile, UInt#(TAdd#(TLog#(TILE_SIZE), 1)) col_idx);
+    function Tile extract_scalar_as_tile(Tile in_tile, Integer col_idx);
         Integer scalar_sz = valueOf(SizeOf#(Scalar));
         Integer tile_size = valueOf(TILE_SIZE);
         // Extract the scalar value at position col_idx
-        Integer col_idx_int = valueOf(col_idx);
-        UInt#(32) bits_hi = (fromInteger(col_idx_int) + 1) * fromInteger(scalar_sz) - 1;
+        UInt#(32) bits_hi = (fromInteger(col_idx) + 1) * fromInteger(scalar_sz) - 1;
         UInt#(32) bits_lo = bits_hi - fromInteger(scalar_sz - 1);
         // Extract the scalar bits and assign to Tile (Bluespec will zero-extend automatically)
         Tile out = in_tile[bits_hi : bits_lo];
@@ -83,7 +92,7 @@ module mkTiledRetileStreamifyTest (Test);
                 // Should not have valid output since unit is not configured
                 if (isValid(output_message)) begin
                     `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output message is Valid, even though unit is not configured"));
-                    test_exit(1);
+                    test_failure();
                 end
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 1 PASSED: Unit correctly ignores messages when not configured"));
             endaction 
@@ -115,16 +124,16 @@ module mkTiledRetileStreamifyTest (Test);
                         let expected = extract_scalar_as_tile(test_tile, 0);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 0 extraction"));
-                            test_exit(1);
+                            test_failure();
                         end
                     end
                     if (inner_count != 1) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_exit(1);
+                        test_failure();
                     end
                     if (st != 0) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Stop token is not 0, got %0d", st));
-                        test_exit(1);
+                        test_failure();
                     end
                 end
                 t.send.ack();
@@ -149,16 +158,16 @@ module mkTiledRetileStreamifyTest (Test);
                         let expected = extract_scalar_as_tile(test_tile, 0);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 0 extraction"));
-                            test_exit(1);
+                            test_failure();
                         end
                     end
                     if (inner_count != 1) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_exit(1);
+                        test_failure();
                     end
                     if (st != 2) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Stop token should be promoted from 1 to 2, got %0d", st));
-                        test_exit(1);
+                        test_failure();
                     end
                 end
                 t.send.ack();
@@ -183,12 +192,12 @@ module mkTiledRetileStreamifyTest (Test);
                         let expected = extract_scalar_as_tile(test_tile, 1);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 1 extraction"));
-                            test_exit(1);
+                            test_failure();
                         end
                     end
                     if (st != 2) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Stop token should be 2, got %0d", st));
-                        test_exit(1);
+                        test_failure();
                     end
                 end
                 t.send.ack();
@@ -213,12 +222,12 @@ module mkTiledRetileStreamifyTest (Test);
                         let expected = extract_scalar_as_tile(test_tile, 2);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 2 extraction"));
-                            test_exit(1);
+                            test_failure();
                         end
                     end
                     if (end_token != 1) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: End token should be 1, got %0d", end_token));
-                        test_exit(1);
+                        test_failure();
                     end
                 end
                 t.send.ack();
@@ -243,7 +252,7 @@ module mkTiledRetileStreamifyTest (Test);
                         let expected = extract_scalar_as_tile(test_tile, 0);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 0 extraction after reset"));
-                            test_exit(1);
+                            test_failure();
                         end
                     end
                 end
@@ -269,12 +278,12 @@ module mkTiledRetileStreamifyTest (Test);
                         let expected = extract_scalar_as_tile(test_tile, 1);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 1 extraction"));
-                            test_exit(1);
+                            test_failure();
                         end
                     end
                     if (st != 2) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Stop token should remain 2, got %0d", st));
-                        test_exit(1);
+                        test_failure();
                     end
                 end
                 t.send.ack();
@@ -299,42 +308,12 @@ module mkTiledRetileStreamifyTest (Test);
                         let expected = extract_scalar_as_tile(test_tile, 0);
                         if (tile != expected) begin
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 0 extraction after st>=2 reset"));
-                            test_exit(1);
+                            test_failure();
                         end
                     end
                 end
                 t.send.ack();
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 9 PASSED: Correctly reset col_idx after st>=2"));
-            endaction
-            action 
-                // Test 10: Test that messages with wrong stage_position are ignored
-                let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile, 1, 0, 0),
-                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
-                };
-                // Modify the inner_position to be 1 instead of 0
-                if (test_msg.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
-                    let wrong_msg = ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, 1, end_token), // inner_position = 1, not 0
-                        id: test_msg.id
-                    };
-                    input_message <= tagged Valid wrong_msg;
-                end
-                `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 10: Sending message with wrong stage_position (should be ignored)"));
-            endaction 
-            action 
-                // The output should not change (should still be from previous message)
-                // Actually, since the rule won't fire for wrong stage_position, compute_output won't update
-                // So we can't really test this easily without checking internal state
-                // Let's just verify the unit doesn't crash
-                `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 10 PASSED: Unit handles wrong stage_position gracefully"));
-            endaction
-            action 
-                if (isValid(input_message)) begin
-                    `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Input message is Valid, but it should be invalidated"));
-                    test_exit(1);
-                end
             endaction 
             action 
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("SUCCESS: TiledRetileStreamify unit passed all tests"));

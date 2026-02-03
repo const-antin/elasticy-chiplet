@@ -17,7 +17,7 @@ module mkALU(ALU);
     endmethod
 
     method Tile compute_binary(Tile x, Tile y, Opcode opc);
-        return x;
+        return x + y;
     endmethod
 endmodule
 

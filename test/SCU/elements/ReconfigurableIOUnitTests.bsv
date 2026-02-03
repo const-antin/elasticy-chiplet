@@ -15,6 +15,9 @@ import SelectGenHelper::*;
 import MetaDataGenHelper::*;
 import Transpose_tile::*;
 import TestBase::*;
+import SpecialFIFOs::*;
+import Connectable::*;
+import CommitIfc::*;
 
 module mkReconfigurableIOUnitSmokeTest (Test);
     let inputs <- replicateM(mkPipelineFIFOF());
@@ -45,11 +48,12 @@ endmodule
 module mkARLinearTest(Test);
 
     // --- Wiring ---
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-    Reg#(SelectedIOUnit) selected <- mkReg(AR_Linear_Selected);
-    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
-    let dut <- mkAR_Linear(outs, selected, my_id, 0);
-    let outQ = outs[0];
+    let outQ <- mkFIFOF;
+    let dut <- mkAR_Linear(0);
+    rule recv if (dut.send_data.dataout() matches tagged Valid .msg);
+      outQ.enq(msg);
+      dut.send_data.ack();
+    endrule 
 
     // --- Build a config: active dims = {0,1,2}
     // PyTorch order: dim 0 = outermost, dim 2 = innermost
@@ -129,8 +133,14 @@ module mkARLinearTest(Test);
     // --- Drive allocate once (cfg=Valid, state=Invalid) ---
     Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.set_new_config(tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: fromInteger(0), tensor_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(3), Cons(fromInteger(8), Cons(fromInteger(2), Nil)))), fromInteger(0)), out_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(3), Cons(fromInteger(1), Cons(fromInteger(2), Cons(fromInteger(8), Nil))))), fromInteger(0)), stride: vecFromListPad(Cons(fromInteger(0), Cons(fromInteger(16), Cons(fromInteger(48), Cons(fromInteger(1), Cons(fromInteger(16), Nil))))), fromInteger(0)), transposed: True, file_path_id: fromInteger(3)}));
+        let _ <- dut.set_new_config(tagged Valid (tagged Tag_AR_Linear cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
         didAlloc <= True;
+    endrule
+
+    Reg#(Bool) didConfig <- mkReg(False);
+    rule do_config (!didConfig && didAlloc);
+        dut.set_default_config();
+        didConfig <= True;
     endrule
 
     // --- Drain & check ---
@@ -145,7 +155,7 @@ module mkARLinearTest(Test);
         StopToken st = 0;
         if (m.body matches tagged Tag_Inner .d) st = tpl_2(d);
         else begin
-            $display("ERROR: Unexpected message kind");
+            $display("ERROR: Unexpected message kind ", fshow(m.body));
             test_failure();
         end
 
@@ -175,7 +185,7 @@ module mkARLinearTest(Test);
         end else begin
             // Before final, stop token should be less than the final marker (not all dims complete yet)
             if (st == unpack(zeroExtend(pack(expect_last)))) begin
-                $display("ERROR: Early final StopToken at seen=%0d", seen_next);
+                $display("ERROR: Early final StopToken at seen=%0d, while expected count is %0d", seen_next, expect_count);
                 test_failure_with_code(1);
             end
         end
@@ -191,14 +201,18 @@ endmodule
 module mkARDynamicTest(Test);
 
     // --- Wiring ---
-    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-    Reg#(SelectedIOUnit) selected <- mkReg(AR_Dynamic_Selected);
-    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(
-        tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 }
-    );
-    let dut  <- mkAR_Dynamic(ins, outs, selected, my_id, 0);
-    let outQ = outs[0];
+    let inQ <- mkFIFOF;
+    let outQ <- mkFIFOF;
+    let dut  <- mkAR_Dynamic(0);
+
+    mkConnection(inQ, dut.recv_pulse);
+    Reg#(Bool) didAlloc <- mkReg(False);
+    Reg#(Bool) didConfig <- mkReg(False);
+
+    rule recv if (didAlloc &&& didConfig &&& dut.send_data.dataout() matches tagged Valid .msg);
+      outQ.enq(msg);
+      dut.send_data.ack();
+    endrule 
 
     // --- Config: active dims = {0,1,2}, extents 4x2x3 ---
     Vector#(8, UInt#(32)) tsh = replicate(0);
@@ -245,10 +259,14 @@ module mkARDynamicTest(Test);
     UInt#(4)  expect_last  = lastActiveDim(tsh, osh); // 3 active dims
 
     // --- Allocate once ---
-    Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Dynamic cfg);
+        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Dynamic cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
         didAlloc <= True;
+    endrule
+
+    rule do_config (!didConfig && didAlloc);
+        dut.set_default_config();
+        didConfig <= True;
     endrule
 
     // --- Pulse generator: handshake with outputs ---
@@ -261,7 +279,7 @@ module mkARDynamicTest(Test);
             pid: 0
         };
         return ChannelMessage {
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0),
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0),
             id: gen_id
         };
     endfunction
@@ -269,10 +287,11 @@ module mkARDynamicTest(Test);
     // Only send a new pulse when we've consumed its corresponding output:
     // invariant: pulses_sent == seen OR pulses_sent == seen + 1 (one in flight)
     rule send_pulse (didAlloc
+                     && didConfig
                      && pulses_sent < expect_count
                      && pulses_sent == seen        // at most one in flight
-                     && ins[0].notFull);
-        ins[0].enq(mkPulse());
+                     && inQ.notFull);
+        inQ.enq(mkPulse());
         pulses_sent <= pulses_sent + 1;
         $display("Sent pulse %0d", pulses_sent);
     endrule
@@ -289,7 +308,7 @@ module mkARDynamicTest(Test);
             st = tpl_2(inner_tuple);
         end
         else begin
-            $display("ERROR: Unexpected message kind");
+            $display("ERROR: Unexpected message kind", fshow(m.body));
             test_failure_with_code(1);
         end
 
@@ -297,14 +316,14 @@ module mkARDynamicTest(Test);
         $display("Received tile %0d with ST=%0d", seen, st);
 
         // Before final tile, must not see "all-dims" token
-        if (seen < expect_count &&
+        if ((seen+1) < expect_count &&
             st == unpack(zeroExtend(pack(expect_last)))) begin
             $display("ERROR: Early final StopToken at seen=%0d", seen);
             test_failure_with_code(1);
         end
 
         // Final tile: check ST and pulse/output matching
-        if (seen == expect_count) begin
+        if ((seen+1) == expect_count) begin
             if (st != unpack(zeroExtend(pack(expect_last))))
                 begin
                     $display(
@@ -349,12 +368,15 @@ endmodule
 module mkARRandomTest(Test);
 
     // --- Wiring ---
-    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-    Reg#(SelectedIOUnit) selected <- mkReg(AR_Random_Selected);
-    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
-    let dut  <- mkAR_Random(ins, outs, selected, my_id, 0);
-    let outQ = outs[0];
+    let inQ <- mkFIFOF;
+    let outQ <- mkFIFOF;
+    let dut  <- mkAR_Random(0);
+    mkConnection(inQ, dut.recv_addr);
+    
+    rule enq_output if (dut.send_data.dataout() matches tagged Valid .msg);
+      outQ.enq(msg);
+      dut.send_data.ack();
+    endrule 
 
     // ---------------- Test Config ----------------
     // We send L logical addresses; each expands to sr*sc physical tiles.
@@ -378,22 +400,28 @@ module mkARRandomTest(Test);
     // --- Allocate once (cfg=Valid, state=Invalid) ---
     Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Random cfg);
+        let _ <- dut.set_new_config(tagged Valid tagged Tag_AR_Random cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
         didAlloc <= True;
+    endrule
+
+    Reg#(Bool) didConfig <- mkReg(False);
+    rule do_config (!didConfig && didAlloc);
+        dut.set_default_config();
+        didConfig <= True;
     endrule
 
     // ---------------- Drivers ----------------
     // Build an "address" message (logical tile index in Tag_Scalar)
     function ChannelMessage mkAddrMsg(UInt#(32) idx);
         ChannelMessage m = unpack(0);
-        m.body = tagged Tag_Data tuple2(tagged Tag_Scalar unpack(truncate(pack(idx))), 0);
+        m.body = tagged Tag_Inner tuple4(tagged Tag_Scalar unpack(truncate(pack(idx))), 0, 0, 0);
         return m;
     endfunction
 
     // Feed logical addresses 0..l-1
     Reg#(UInt#(32)) addr_sent <- mkReg(0);
-    rule send_addrs (didAlloc && addr_sent < l && ins[0].notFull);
-        ins[0].enq(mkAddrMsg(addr_sent));
+    rule send_addrs (didAlloc && didConfig && addr_sent < l && inQ.notFull);
+        inQ.enq(mkAddrMsg(addr_sent));
         $display("[ADDR] sent logical=%0d", addr_sent);
         addr_sent <= addr_sent + 1;
     endrule
@@ -432,9 +460,9 @@ module mkARRandomTest(Test);
         let m = outQ.first; outQ.deq;
 
         StopToken st_recv = 0;
-        if (m.body matches tagged Tag_Data .d) st_recv = tpl_2(d);
+        if (m.body matches tagged Tag_Inner .d) st_recv = tpl_2(d);
         else begin
-            $display("ERROR: Unexpected message kind");
+            $display("ERROR: Unexpected message kind", fshow(m.body));
             test_failure_with_code(1);
         end
 
@@ -509,12 +537,17 @@ endmodule
 module mkLinearWriterTest(Test);
 
     // Fabric
-    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage))  ins  <- replicateM(mkFIFOF);
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  outs <- replicateM(mkFIFOF);
+    let inQ <- mkFIFOF;
 
-    Reg#(SelectedIOUnit) selected <- mkReg(AW_Linear_Selected);
-    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
-    let dut <- mkAW_Linear(ins, selected, my_id, 0);
+    let dut <- mkAW_Linear(0);
+
+    rule enq_input;
+      dut.recv_data.datain(inQ.first);
+    endrule 
+
+    rule accept_ack if (dut.recv_data.accept());
+      inQ.deq();
+    endrule 
 
     // cfg: active dims {0,1,2} => 4*2*3 = 24 tiles
     Vector#(8, UInt#(32)) tsh = replicate(0);
@@ -528,7 +561,7 @@ module mkLinearWriterTest(Test);
     };
 
     function ChannelMessage mkMsg(Bit#(256) t);
-        return ChannelMessage{ body: tagged Tag_Data tuple2(tagged Tag_Tile t, 0) };
+        return ChannelMessage{ body: tagged Tag_Inner tuple4(tagged Tag_Tile t, 0, 0, 0) };
     endfunction
 
     function UInt#(32) prod(Vector#(8, UInt#(32)) v);
@@ -542,15 +575,21 @@ module mkLinearWriterTest(Test);
     // Allocate once
     Reg#(Bool) didAlloc <- mkReg(False);
     rule do_alloc (!didAlloc);
-        let _ <- dut.set_new_config(tagged Valid tagged Tag_AW_Linear cfg);
+        let _ <- dut.set_new_config(tagged Valid tagged Tag_AW_Linear cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
         didAlloc <= True;
+    endrule
+
+    Reg#(Bool) didConfig <- mkReg(False);
+    rule do_config (!didConfig && didAlloc);
+        dut.set_default_config();
+        didConfig <= True;
     endrule
 
     // Drive expect tiles into ins[0]
     Reg#(UInt#(32)) sent <- mkReg(0);
-    rule drive (didAlloc && sent < expects && ins[0].notFull);
+    rule drive (didAlloc && didConfig && sent < expects && inQ.notFull);
         Bit#(256) pat = zeroExtend(pack(sent)) << 128;   // simple pattern
-        ins[0].enq(mkMsg(pat));
+        inQ.enq(mkMsg(pat));
         sent <= sent + 1;
     endrule
 
@@ -575,13 +614,12 @@ endmodule
 // ================== AW_Random Address Computation Test ==================
 module mkAWRandomAddrTest(Test);
 
-  Vector#(NUM_INPUTS, FIFOF#(ChannelMessage)) ins <- replicateM(mkFIFOF);
-  Reg#(SelectedIOUnit) selected <- mkReg(AW_Random_Selected);
-  Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
-  let dut <- mkAW_Random(ins, selected, my_id, 0);
-
-  let dataQ = ins[0];
-  let addrQ = ins[1];
+  Vector#(2, FIFOF#(ChannelMessage)) ins <- replicateM(mkFIFOF);
+  let dataQ <- mkFIFOF;
+  let addrQ <- mkFIFOF;
+  let dut <- mkAW_Random(0);
+  mkConnection(dataQ, dut.recv_data);
+  mkConnection(addrQ, dut.recv_addr);
 
   UInt#(32) sr = 2, sc = 3;
   UInt#(32) perBlk = sr * sc;    // 6
@@ -600,18 +638,24 @@ module mkAWRandomAddrTest(Test);
 
   Reg#(Bool) didAlloc <- mkReg(False);
   rule do_alloc (!didAlloc);
-    let _ <- dut.set_new_config(tagged Valid tagged Tag_AW_Random cfg);
+    let _ <- dut.set_new_config(tagged Valid tagged Tag_AW_Random cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
     didAlloc <= True;
+  endrule
+
+  Reg#(Bool) didConfig <- mkReg(False);
+  rule do_config (!didConfig && didAlloc);
+    dut.set_default_config();
+    didConfig <= True;
   endrule
 
   function ChannelMessage mkTileMsg(UInt#(32) id);
     ChannelMessage m = unpack(0);
-    m.body = tagged Tag_Data tuple2(tagged Tag_Tile zeroExtend(pack(id)), 0);
+    m.body = tagged Tag_Inner tuple4(tagged Tag_Tile zeroExtend(pack(id)), 0, 0, 0);
     return m;
   endfunction
   function ChannelMessage mkAddrMsg(UInt#(32) idx);
     ChannelMessage m = unpack(0);
-    m.body = tagged Tag_Data tuple2(tagged Tag_Scalar unpack(truncate(pack(idx))), 0);
+    m.body = tagged Tag_Inner tuple4(tagged Tag_Scalar unpack(truncate(pack(idx))), 0, 0, 0);
     return m;
   endfunction
   function UInt#(32) expectedLine(UInt#(32) addr, UInt#(32) k);
@@ -631,7 +675,7 @@ module mkAWRandomAddrTest(Test);
 
   // --- Phase 0: prefill up to FIFO capacity (2), then verify stability for 50 cycles
   UInt#(32) prefillN = 2;
-  rule prefill_tiles (didAlloc && phase == 0 && (tilesEnq < prefillN) && dataQ.notFull);
+  rule prefill_tiles (didAlloc && didConfig && phase == 0 && (tilesEnq < prefillN) && dataQ.notFull);
     let id = expectedLine(0, tilesEnq);
     dataQ.enq(mkTileMsg(id));
     tilesEnq <= tilesEnq + 1;
@@ -641,7 +685,7 @@ module mkAWRandomAddrTest(Test);
     let newHead = headValid;
     if (dataQ.notEmpty) begin
       let curBits = 0;
-      if (dataQ.first.body matches tagged Tag_Data .d) curBits = pack(tpl_1(d));
+      if (dataQ.first.body matches tagged Tag_Inner .d) curBits = pack(tpl_1(d));
       let curID = unpack(truncate(curBits));
       if (headValid && curID != headPrevID) begin
         $display("ERROR: Consumed before any address");
@@ -678,7 +722,7 @@ module mkAWRandomAddrTest(Test);
   // Case A: FIFO non-empty — track head and detect head change
   if (nowNE) begin
     let curBits = 0;
-    if (dataQ.first.body matches tagged Tag_Data .d) curBits = pack(tpl_1(d));
+    if (dataQ.first.body matches tagged Tag_Inner .d) curBits = pack(tpl_1(d));
     let curID = unpack(truncate(curBits));
 
     // head changed => previous head was dequeued
@@ -774,12 +818,12 @@ module mkSelectGenTest(Test);
   endfunction
 
   // ----------------- DUT plumbing -----------------
-  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
-
-  Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
-  Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
-  let sg <- mkSelectGen(outs, selected_io_unit, my_id, 0);
+  let outQ <- mkFIFOF;
+  let sg <- mkSelectGen(0);
+  rule enq_output if (sg.send.dataout() matches tagged Valid .msg);
+    outQ.enq(msg);
+    sg.send.ack();
+  endrule 
 
   // Config
   Int#(32)    sel_file = 6;
@@ -809,15 +853,19 @@ module mkSelectGenTest(Test);
   rule alloc (cc == 1);
     $display("called allocate");
     Vector#(8, UInt#(32)) tshape = replicate(0);
-    let _ <- sg.set_new_config(tagged Valid mkSGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))));
-    selected_io_unit <= SelectGen_Selected;
+    let _ <- sg.set_new_config(tagged Valid mkSGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))), StreamID{ id: 0, compute_type: ComputeType_IO });
   endrule
 
-  // 3) Drain 64 outputs from outs[0]
-  rule drain (!done && outs[0].notEmpty);
-    let m = outs[0].first; outs[0].deq;
+  rule do_config (cc == 2);
+    $display("Set default config");
+    sg.set_default_config();
+  endrule
 
-    if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
+  // 3) Drain 64 outputs from outQ
+  rule drain (!done && outQ.notEmpty);
+    let m = outQ.first; outQ.deq;
+
+    if (m.body matches tagged Tag_Inner .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
       Bit#(256) t  = tile;
       StopToken st = tpl_2(d);
 
@@ -849,7 +897,7 @@ module mkSelectGenTest(Test);
       if (seen == 63) done <= True;
     end
     else begin
-      $display("ERROR: unexpected message kind");
+      $display("ERROR: unexpected message kind", fshow(m.body));
       test_failure_with_code(1);
     end
   endrule
@@ -884,12 +932,15 @@ module mkMetaDataGenTest(Test);
   endfunction
 
   // ----------------- DUT plumbing -----------------
-  Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) ins  <- replicateM(mkFIFOF);
-  Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outs <- replicateM(mkFIFOF);
+  let outQ <- mkFIFOF;
 
-  Reg#(SelectedIOUnit) selected_io_unit <- mkReg(None_Selected);
-  Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 });
-  let mdg <- mkMetaDataGen(outs, selected_io_unit, my_id, 0);
+  let mdg <- mkMetaDataGen(0);
+
+  rule recv if (mdg.send.dataout() matches tagged Valid .msg);
+    outQ.enq(msg);
+    mdg.send.ack();
+  endrule 
+  
 
   // Config
   Int#(32)  sel_file = 5;
@@ -920,14 +971,18 @@ module mkMetaDataGenTest(Test);
     $display("called allocate");
     Vector#(8, UInt#(32)) tshape = replicate(0);
     let _ <- mdg.set_new_config(tagged Valid mkMDGCfg(0, tshape, unpack(zeroExtend(pack(sel_file)))));
-    selected_io_unit <= MetaDataGen_Selected;
   endrule
 
-  // 3) Drain 64 outputs from outs[0]
-  rule drain (!done && outs[0].notEmpty);
-    let m = outs[0].first; outs[0].deq;
+  rule do_config (cc == 2);
+    $display("Set default config");
+    mdg.set_default_config();
+  endrule
 
-    if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
+  // 3) Drain 64 outputs from out
+  rule drain (!done && outQ.notEmpty);
+    let m = outQ.first; outQ.deq;
+
+    if (m.body matches tagged Tag_Inner .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
       Bit#(256) t  = tile;
       StopToken st = tpl_2(d);
 
@@ -959,7 +1014,7 @@ module mkMetaDataGenTest(Test);
       if (seen == 63) done <= True;
     end
     else begin
-      $display("ERROR: unexpected message kind");
+      $display("ERROR: unexpected message kind", fshow(m.body));
       test_failure_with_code(1);
     end
   endrule
