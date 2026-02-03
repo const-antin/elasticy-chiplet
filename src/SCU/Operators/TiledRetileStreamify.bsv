@@ -61,7 +61,9 @@ module mkTiledRetileStreamify#(
                 end else if (st == 1) begin
                     next_col_idx <= tagged Valid ((col_idx[1] + 1) % fromInteger(valueOf(TILE_SIZE)));
                     out_st = st + 1; // promote a row to a tile
-                end
+                end else begin 
+                    next_col_idx <= tagged Valid col_idx[1];
+                end 
 
                 let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
                 UInt#(32) bits_hi = (extend(col_idx[1]) + 1) * scalar_sz - 1;
