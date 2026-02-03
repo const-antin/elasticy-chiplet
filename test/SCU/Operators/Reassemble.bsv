@@ -34,28 +34,28 @@ module mkReassembleTest (Test);
 
     // Create selector messages with one-hot bits
     // Selector bit 3 (within range 3-5)
-    function Bit#(128) make_onehot(UInt#(8) pos);
+    function Tile make_onehot(UInt#(8) pos);
         Bit#(128) mask = 0;
         if (pos < 128) begin
             mask = 1 << pos;
         end
-        return mask;
+        return zeroExtend(mask);
     endfunction
 
     let selector_msg_3 = ChannelMessage {
-        body: tagged Tag_Data tuple3(tagged Tag_Selector(make_onehot(3)), 0, 0),
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile(make_onehot(3)), 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
         ctr: 0
     };
 
     let selector_msg_4 = ChannelMessage {
-        body: tagged Tag_Data tuple3(tagged Tag_Selector(make_onehot(4)), 0, 0),
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile(make_onehot(4)), 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
         ctr: 0
     };
 
     let selector_msg_5 = ChannelMessage {
-        body: tagged Tag_Data tuple3(tagged Tag_Selector(make_onehot(5)), 0, 0),
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile(make_onehot(5)), 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
         ctr: 0
     };

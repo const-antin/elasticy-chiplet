@@ -14,6 +14,7 @@ import Connectable::*;
 
 typedef 4 PARTITION_NUM_INPUTS;
 typedef 4 PARTITION_NUM_OUTPUTS;
+typedef 128 PARTITION_SEL_WIDTH;
 
 // Partition
 interface Partition_IFC;
@@ -61,11 +62,11 @@ module mkPartition#(
     endrule 
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& input_message.body matches tagged Tag_Inner .inner_tuple &&& 
-                    selector_message.body matches tagged Tag_Inner .selector_tuple &&& tpl_1(selector_tuple) matches tagged Tag_Selector .selector); 
+                    selector_message.body matches tagged Tag_Inner .selector_tuple &&& tpl_1(selector_tuple) matches tagged Tag_Tile .selector); 
 
         $display("Running compute rule");
 
-        let sel_mask = selector;             // Selector is Bit#(SELW)
+        Bit#(PARTITION_SEL_WIDTH) sel_mask = truncate(selector);             // Selector is Bit#(SELW)
         Bit#(PARTITION_NUM_OUTPUTS) local_mask = truncate(sel_mask >> min_sel_idx);
         active_local_outputs <= unpack(local_mask);
         `DEBUG_PARTITION_DISPLAY(("Selector bits: %0b", sel_mask));

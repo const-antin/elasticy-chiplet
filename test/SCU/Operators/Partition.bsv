@@ -30,8 +30,8 @@ module mkPartitionTest (Test);
 
     let inmsg_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
     let inmsg_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 4, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
-    let sel_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Selector 5, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
-    let sel_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Selector 1, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
+    let sel_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 5, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
+    let sel_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
 
     let exp_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 1, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
     let exp_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 4, 0, 1, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
