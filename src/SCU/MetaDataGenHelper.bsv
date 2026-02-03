@@ -3,6 +3,7 @@ import StmtFSM::*;
 import RegFile::*;
 import Vector::*;
 import Types::*;
+import ConfigReg::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_METADATA_GEN_HELPER
@@ -24,6 +25,7 @@ interface MetaDataGenReader;
   method ActionValue#(Int#(32)) read(Int#(32) i);    // read table[i] after open completes
   method Action close();                             // invalidate table
   method Bool ready();                               // true once fully loaded
+  method Bool active();                              // true while loading
 endinterface
 
 // ========================= Encoder ============================
@@ -81,7 +83,7 @@ module mkMetaDataGenReader (MetaDataGenReader);
 
   // Loader state
   Reg#(Bool)        isOpen  <- mkReg(False);
-  Reg#(Bool)        loading <- mkReg(False);
+  Reg#(Bool)        loading <- mkConfigReg(False);
   Reg#(UInt#(7))    li      <- mkReg(0);
   Reg#(File)        f       <- mkRegU();
 
@@ -172,6 +174,10 @@ module mkMetaDataGenReader (MetaDataGenReader);
 
   method Bool ready();
     return (isOpen && !loading);
+  endmethod
+
+  method Bool active();
+    return loading;
   endmethod
 endmodule
 
