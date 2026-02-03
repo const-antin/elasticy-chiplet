@@ -857,6 +857,7 @@ module mkSelectGenTest(Test);
   endrule
 
   rule do_config (cc == 2);
+    $display("Set default config");
     sg.set_default_config();
   endrule
 
@@ -973,6 +974,7 @@ module mkMetaDataGenTest(Test);
   endrule
 
   rule do_config (cc == 2);
+    $display("Set default config");
     mdg.set_default_config();
   endrule
 

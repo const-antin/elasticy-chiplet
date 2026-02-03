@@ -1309,7 +1309,7 @@ module mkSelectGen#(
     endmethod
 
     method Bool active();
-        return activityWire;
+        return activityWire || r.active();
     endmethod
 endmodule
 
@@ -1429,7 +1429,7 @@ module mkMetaDataGen#(
     endmethod
 
     method Bool active();
-        return activityWire;
+        return activityWire || r.active();
     endmethod
 endmodule
 

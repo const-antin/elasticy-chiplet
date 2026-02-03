@@ -1,5 +1,3 @@
-package Reconfigurable_IO_3META;
-
 import Types::*; import ActivityTypes::*; import Parameters::*; import Operation::*;
 import Vector::*; import List::*;
 import ReconfigurableMetaUnit::*;
@@ -332,6 +330,3 @@ module mkReconfigurableIO_3META#(Location location) (ReconfigurableIO_3META);
 
     method NodeState get_activity() = activity;
 endmodule
-
-
-endpackage
