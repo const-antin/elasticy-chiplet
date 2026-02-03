@@ -138,13 +138,13 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     bool upd_neighbor_cond = !coords_eq(&PMU_GET(p, prev).coords, &p->coords) && PMU_GET(p, prev).frame == FRPS - 1;
     int prev_neigh_idx = routing_direction(&p->coords, &PMU_GET(p, prev).coords);
     if (upd_neighbor_cond) pmu_check_dir(prev_neigh_idx, "prev_neigh_idx(store-self)");
-    if (NOW_FLAG(p, have_next_free) && (!upd_neighbor_cond || fifo_empty(&p->ports.out_data[prev_neigh_idx])) && fifo_take_tag(&p->ports.data_in, MSG_DATA, &m)) {
+    if (NOW_FLAG(p, have_next_free) && (!upd_neighbor_cond || fifo_empty(&p->ports.noc_data_out)) && fifo_take_tag(&p->ports.data_in, MSG_DATA, &m)) {
         printf(PMU_PREFIX "handling STORE from self (st=%d) at cycle %d\n", PMU_COORDS(p), m.data.st.st, p->cycle);
         StorageAddr loc = NOW_FLAG(p, next_free);
         // actually do the store (to self or neighbor)
         int curr_neigh_idx = routing_direction(&p->coords, &loc.coords);
         if (!coords_eq(&loc.coords, &p->coords)) pmu_check_dir(curr_neigh_idx, "curr_neigh_idx(store-self)");
-        if (!coords_eq(&loc.coords, &p->coords) && fifo_full(&p->ports.out_data[curr_neigh_idx])) {printf("didn't actually store"); return;} // cannot send to neighbor if their fifo is full
+        if (!coords_eq(&loc.coords, &p->coords) && fifo_full(&p->ports.noc_data_out)) {printf("didn't actually store"); return;} // cannot send to neighbor if their fifo is full
         if (!coords_eq(&loc.coords, &p->coords)) {
             printf(PMU_PREFIX "SENT STORE DATA TO NEIGHBOR %d, %d for loc %d, %d, with upd_neighbor_cond: %d at cycle %d\n", PMU_COORDS(p), loc.coords.x, loc.coords.y, loc.set, loc.frame, upd_neighbor_cond, p->cycle);
             fifo_enq(&p->ports.noc_data_out, msg_store(p->coords, loc, (TaggedTile) { .t=m.data.t, .st=m.data.st }, loc.coords));

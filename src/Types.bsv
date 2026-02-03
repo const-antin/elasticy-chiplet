@@ -199,6 +199,7 @@ typedef union tagged {
   ChannelMessageRequestType                         Tag_Request;  // This is to start a new connection.
   ChannelMessageRequestType                         Tag_Cancel;   // This is to cancel a connection.
   void                                              Tag_Divider;
+  NoCPayload                                        Tag_NoC;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 
 typedef struct {

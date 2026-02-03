@@ -87,6 +87,7 @@ module mkMemoryUnit#(
     // ================== PMU HANDLING (wires only) ==================
     rule pmu_handle if (!reconfiguring &&& configured == CONFIGURED);
         Bool any_pmu_activity = False;
+        UInt#(32) rank_update = 0;
         
         // Handle DATA input -> C grid
         if (c_grid_can_put(x, y, 0) &&& input_fifos[rg_data_in_idx].notEmpty &&& (rank_count < storage_limit)) begin
@@ -101,7 +102,7 @@ module mkMemoryUnit#(
                                 c_grid_put_bits(pack(x), pack(y), 0, 0, st, 0, 0, t);
                                 should_process = True;
                                 if (st == rank) begin
-                                    rank_count <= rank_count + 1;
+                                    rank_update = rank_update + 1;
                                 end
                             end
                         endcase
@@ -124,18 +125,22 @@ module mkMemoryUnit#(
 
         // Handle TOKEN input -> C grid
         if (c_grid_can_put(x, y, 1) &&& input_fifos[rg_token_in_idx].notEmpty) begin
+            `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_seen: "));
             ChannelMessage m = input_fifos[rg_token_in_idx].first;
             Bool should_process = False;
             case (m.body) matches
                 tagged Tag_Inner .inner_tuple: begin
+                    `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_seen 1.5: "));
                     if (isValid(my_id) &&& m.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
+                        `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_seen 2: ", fshow(m)));
                         let {inner_data, st, inner_count, end_tok} = inner_tuple;
                         case (inner_data) matches
                             tagged Tag_Ref .r: begin
+                                `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_seen 3: ", fshow(m)));
                                 c_grid_put_bits(pack(x), pack(y), 1, 1, st, tpl_1(r), (tpl_2(r) ? 1 : 0), 0);
                                 should_process = True;
                                 if (tpl_2(r)) begin
-                                    rank_count <= rank_count - 1;
+                                    rank_update = rank_update - 1;
                                 end
                             end
                         endcase
@@ -155,6 +160,7 @@ module mkMemoryUnit#(
                 `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_used: ", fshow(m)));
             end
         end
+        rank_count <= rank_count + rank_update;
 
         // handle Neighbor input -> C grid NoC
         if (input_fifos[rg_neighbor_in_idx].notEmpty &&& c_grid_noc_can_put_ch(x, y)) begin
@@ -271,7 +277,7 @@ module mkMemoryUnit#(
                         truncate(i) != rg_token_in_idx &&& 
                         truncate(i) != rg_neighbor_in_idx &&&
                         truncate(i) != rg_neighbor_out_idx) begin
-                        let next_tuple = tuple3(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
+                        let next_tuple = tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
                         let outmsg = ChannelMessage {
                             body: tagged Tag_Inner next_tuple,
                             id: inmsg.id,
@@ -320,7 +326,7 @@ module mkMemoryUnit#(
                     
                     // Capture current state after config
                     BufferizeState paused_st <- c_grid_pause(y, x);
-                    paused_state.rank_count <= rank_count;
+                    rank_count <= paused_st.rank_count;
                     stored_loc_paused <= paused_st.stored_loc_paused;
                     loaded_loc_paused <= paused_st.loaded_loc_paused;
                     token_counter_paused <= paused_st.token_counter_paused;
@@ -368,7 +374,6 @@ module mkMemoryUnit#(
             // (Leaving the C PMU "paused" can block internal progress and corrupt subsequent behavior.)
             c_grid_resume(y, x, stored_loc_paused, loaded_loc_paused, token_counter_paused);
             rank_count <= 0;
-            storage_limit <= 0;
             configured <= CONFIGURED;
         end
     endmethod
