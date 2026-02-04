@@ -4,6 +4,8 @@ import FIFOF::*;
 import SpecialFIFOs::*;
 import InterconnectTypes::*;
 import Parameters::*;
+import Types::*;
+import HandshakeTypes::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_COMMITTOFIFO

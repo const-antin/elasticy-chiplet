@@ -16,6 +16,7 @@ import HandshakeInput::*;
 import HandshakeOutput::*;
 import ConfigReg::*;
 import Connectable::*;
+import CommitToFIFO_DataPTarget::*;
 // State typedef moved to Reconfigurable_Any.bsv
 
 `include "DebugFlags.bsv"

@@ -275,12 +275,12 @@ module mkReconfigurableMetaUnit#(
         c_old[2] <- flatten.set_new_config(new_config);
         c_old[3] <- partition.set_new_config(new_config);
         c_old[4] <- promote.set_new_config(new_config);
-        c_old[5] <- reassemble.allocate(tuple2(new_config, tagged Invalid));
+        c_old[5] <- reassemble.set_new_config(new_config);
         c_old[6] <- repeat_static.set_new_config(new_config);
         c_old[7] <- tiledretilestreamify.set_new_config(new_config);
         c_old[8] <- tiledreshape.set_new_config(new_config);
         c_old[9] <- printer.set_new_config(new_config);
-        c_old[10] <- counter.set_new_config(new_config);
+        c_old[10] <- counter.set_new_config(new_config, sid);
 
         Maybe#(ReconfigurableMetaUnitState) c_to_store = tagged Invalid;
         for (UInt#(32) i = 0; i < 11; i = i + 1) begin 

@@ -1,6 +1,5 @@
 import Interconnect::*;
 import NeighborInterconnect::*;
-import MemoryInterconnect::*;
 import Scheduler::*;
 import Types::*;
 import InterconnectTypes::*;

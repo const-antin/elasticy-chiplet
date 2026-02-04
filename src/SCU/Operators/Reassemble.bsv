@@ -20,7 +20,7 @@ interface Reassemble_IFC;
     interface Vector#(REASSEMBLE_MAX_NUM_INPUTS, RecvCommit#(ChannelMessage)) recv_inputs;
     interface SendCommit#(Maybe#(ChannelMessage)) send;
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
     method Action set_default_config();
     method Bool active();
@@ -172,12 +172,12 @@ module mkReassemble#(
         endmethod
     endinterface
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) allocate(ReconfigurableMetaUnitSnapshot snapshot);
+    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
         let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         // Load configuration values from the provided snapshot when it's a Reassemble config
-        if (tpl_1(snapshot) matches tagged Valid .v &&& v matches tagged Tag_Reassemble .x) begin
+        if (new_config matches tagged Valid .cfg &&& cfg matches tagged Tag_Reassemble .x) begin
             // Directly write whole vectors once to avoid multiple writes in one rule
             partition_indices <= x.partition_indices;
             num_inputs <= x.num_inputs;
