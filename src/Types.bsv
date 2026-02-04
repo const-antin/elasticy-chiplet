@@ -161,7 +161,6 @@ typedef union tagged {
     Tile Tag_Tile;
     Ref Tag_Ref;
     Scalar Tag_Scalar;
-    Selector Tag_Selector;
 } Data deriving (Bits, FShow, Eq);
 
 // typedef enum {

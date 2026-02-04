@@ -45,8 +45,9 @@ module mkReassemble#(
     Wire#(Maybe#(UInt#(TLog#(NUM_PORTS)))) m_sel_pos_w <- mkWire;
     Wire#(Bool) select_used <- mkDWire(False);
     
+    Vector#(NUM_PORTS, Wire#(Maybe#(ChannelMessage))) input_messages <- replicateM(mkDWire(tagged Invalid));
+
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
-    Wire#(Maybe#(ChannelMessage)) input_message <- mkDWire(tagged Invalid);
     Wire#(ChannelMessage) select_message <- mkWire;
 
     // Priority-encode the first '1' bit position in a 128-bit selector.
@@ -117,31 +118,33 @@ module mkReassemble#(
         return rv;
     endfunction
 
-    // rule compute_next_port if (configured == CONFIGURED &&& !reconfiguring);
-    //     if (select_message.body matches tagged Tag_Data {.selected_pack, .st}) begin
-    //         let sel_mask = selected_pack.Tag_Selector;
-    //         let m_sel_pos = firstOne128(sel_mask);
-    //         if (m_sel_pos matches tagged Valid .sel_pos) begin
-    //             next_port <= tagged Valid findLocalInputPort(sel_pos, idx_lo, idx_hi, num_inputs, partition_indices);
-    //         end else begin
-    //             select_used <= True;
-    //         end
-    //     end
-    // endrule
+    rule compute_next_port if (!reconfiguring &&& configured == CONFIGURED &&& 
+                                select_message.body matches tagged Tag_Inner .selector_tuple &&& 
+                                tpl_1(selector_tuple) matches tagged Tag_Tile .selector);
+        let sel_mask = truncate(selector);
+        let m_sel_pos = firstOne128(sel_mask);
+        if (m_sel_pos matches tagged Valid .sel_pos) begin
+            let np = findLocalInputPort(truncate(sel_pos), idx_lo, idx_hi, num_inputs, partition_indices);
+            next_port <= tagged Valid np;
+            if (input_messages[np] matches tagged Valid .msg &&& msg.body matches tagged Tag_Inner .inner_tuple) begin
+                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                output_message <= tagged Valid ChannelMessage {
+                    body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
+                    id: msg.id
+                };
+            end 
+        end
+    endrule
 
     function RecvCommit#(ChannelMessage) mkRecvInput(Integer i);
         return (interface RecvCommit;
             method Action datain(ChannelMessage msg);
-                if (next_port matches tagged Valid .p &&& fromInteger(i) == p) begin
-                    input_message <= tagged Valid msg;
-                end
+                input_messages[i] <= tagged Valid msg;
             endmethod
             method Bool accept();
                 Bool rv = False;
                 if (input_used &&& next_port matches tagged Valid .p &&& fromInteger(i) == p) begin
                     rv = True;
-                end else begin
-                    rv = False;
                 end
                 return rv;
             endmethod
@@ -160,12 +163,12 @@ module mkReassemble#(
 
     interface SendCommit send ;
         method Action ack();
-            // select_used <= True;
-            // input_used <= True;
-            // activityWire <= True;
+            select_used <= True;
+            input_used <= True;
+            activityWire <= True;
         endmethod
         method Maybe#(ChannelMessage) dataout();
-            return input_message;
+            return output_message;
         endmethod
     endinterface
 

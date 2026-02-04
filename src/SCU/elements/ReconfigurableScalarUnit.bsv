@@ -78,8 +78,8 @@ function Tuple2#(
             // We still decode indices so future wiring is drop-in.
             input_indices[0] = tagged Valid x.input_idx;
             input_indices[1] = tagged Valid x.partial_input_idx;
-            output_indices[0] = tagged Valid x.partial_output_idx;
-            output_indices[1] = tagged Valid x.output_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+            output_indices[1] = tagged Valid x.partial_output_idx;
         end
     endcase
 

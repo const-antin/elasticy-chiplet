@@ -44,6 +44,12 @@ module mkTiledReshape#(
     Reg#(UInt#(8)) row_this_rank <- mkRegU;
     Reg#(UInt#(8)) col_this_rank <- mkRegU;
     Reg#(Bool) started_padding <- mkRegU;
+
+    RWire#(UInt#(8)) next_count_this_rank <- mkRWire();
+    RWire#(UInt#(8)) next_row_this_rank <- mkRWire();
+    RWire#(UInt#(8)) next_col_this_rank <- mkRWire();
+    RWire#(Bool) next_dequeue_input <- mkRWire();
+    RWire#(Bool) next_started_padding <- mkRWire();
     
     Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Bool) input_used <- mkDWire(False);
@@ -51,146 +57,84 @@ module mkTiledReshape#(
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
-    rule compute if (configured == CONFIGURED && !reconfiguring);
-        if (input_message.body matches tagged Tag_Inner .current) begin
-            let {inner_data, st, inner_count, end_token} = current;
+    rule compute if (configured == CONFIGURED &&& !reconfiguring &&& input_message.body matches tagged Tag_Inner {.inner_data, .st, .inner_count, .et});
+        if (st == 0 || st == 1) begin 
+            next_dequeue_input.wset(True);
+            output_message <= tagged Valid ChannelMessage {body: input_message.body, id: input_message.id};
+            next_col_this_rank.wset(col_this_rank + 1 == num_cols ? 0 : col_this_rank + 1);
+            next_row_this_rank.wset(st == 1 ? row_this_rank + 1 : row_this_rank);
+        
+        end else if (st == 2 &&& et == 0) begin 
+            next_dequeue_input.wset(True);
 
-            `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: input: %s", fshow(current)));
-            `DEBUG_TILEDRESHAPE_DISPLAY(("Col this rank: %d, Row this rank: %d, count: %d", col_this_rank, row_this_rank, count_this_rank));
-
-            let col = col_this_rank;
-            let row = row_this_rank;
-            let count = count_this_rank;
+            next_row_this_rank.wset(0);
+            next_col_this_rank.wset(0);
             
-            let st = tpl_2(current);
-
-            if (st == 0) begin 
-                col_this_rank <= col_this_rank + 1;
-                if (col + 1 >= num_cols) begin 
-                    `DEBUG_TILEDRESHAPE_DISPLAY(("Col overflow"));
-                    $finish(-1);
-                end 
-            end else if (st == 1) begin
-                col_this_rank <= col_this_rank + 1;
-                row_this_rank <= row_this_rank + 1;
-                if (col != num_cols) begin 
-                    `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: Error: Tokens until rank 1 did not shape a tile."));
-                    $finish(-1);
-                end
-                if ((row + 1) >= num_rows) begin 
-                    `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: Row overflow"));
-                    $finish(-1);
-                end 
+            let st_;
+            if (count_this_rank + 1 == chunk_size) begin
+                st_ = st + 1;
+                next_count_this_rank.wset(0);
+            end else begin 
+                st_ = st;
+                next_count_this_rank.wset(count_this_rank + 1);
             end 
-            
-            if (st < 2) begin 
-                output_message <= tagged Valid ChannelMessage {body: input_message.body, id: input_message.id};
-                input_used <= True;
-                activityWire <= True;
-            end else if (st == 2) begin 
-                if (col + 1 != num_cols || row + 1 != num_rows) begin 
-                    `DEBUG_TILEDRESHAPE_DISPLAY(("invalid st2"));
-                    $finish(-1);
-                end
-                row_this_rank <= 0;
-                col_this_rank <= 0;
-
-                let st_ = tpl_2(current);
-                if (count_this_rank + 1 == chunk_size) begin
-                    st_ = st_ + 1;
-                    count_this_rank <= 0;
+            output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st_, inner_count + 1, et), id: input_message.id};
+        end else if (st > 2 || et > 0) begin 
+            if (!started_padding) begin 
+                if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows && count_this_rank + 1 == chunk_size) begin 
+                    next_dequeue_input.wset(True);
+                    next_col_this_rank.wset(0);
+                    next_row_this_rank.wset(0);
+                    next_count_this_rank.wset(0);
+                    output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, et), id: input_message.id};
                 end else begin 
-                    count_this_rank <= count_this_rank + 1;
+                    next_started_padding.wset(True);
+                    if (col_this_rank + 1 < num_cols) begin 
+                        next_col_this_rank.wset(col_this_rank + 1);
+                    end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
+                        next_col_this_rank.wset(0);
+                        next_row_this_rank.wset(row_this_rank + 1);
+                    end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
+                        next_col_this_rank.wset(0);
+                        next_row_this_rank.wset(0);
+                        next_count_this_rank.wset(count_this_rank + 1);
+                    end
+                    output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, 2, inner_count + 1, 0), id: input_message.id};
                 end 
-                output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(tpl_1(current), st_), id: input_message.id};
-                input_used <= True;
-                activityWire <= True;
-            end else begin
-                let el = current;
-                if (started_padding) begin 
-                    if (pad_value matches tagged Valid .v) begin 
-                        let bv_packed = pack(replicate(pad_value.Valid));
-                        el = tuple2(tagged Tag_Tile bv_packed, 0);
+            end else begin 
+                if (started_padding &&& pad_value matches tagged Valid .v) begin 
+                    let bv_packed = pack(replicate(pad_value.Valid));
+                    let pad = tagged Tag_Tile bv_packed;
+                    if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows && count_this_rank + 1 == chunk_size) begin 
+                        next_dequeue_input.wset(True);
+                        next_started_padding.wset(False);
+                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, st + 1, inner_count + 1, et), id: input_message.id};
+                        next_col_this_rank.wset(0);
+                        next_row_this_rank.wset(0);
+                        next_count_this_rank.wset(0);
+                    end else if (col_this_rank + 1 < num_cols) begin 
+                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, 0, inner_count + 1, 0), id: input_message.id};
+                        next_col_this_rank.wset(col_this_rank + 1);
+                    end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
+                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, 1, inner_count + 1, 0), id: input_message.id};
+                        next_col_this_rank.wset(0);
+                        next_row_this_rank.wset(row_this_rank + 1);
+                    end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
+                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, 2, inner_count + 1, 0), id: input_message.id};
+                        next_col_this_rank.wset(0);
+                        next_row_this_rank.wset(0);
+                        next_count_this_rank.wset(count_this_rank + 1);
                     end else begin 
-                        `DEBUG_TILEDRESHAPE_DISPLAY(("Would have to pad, but don't have pad value"));
+                        $display("FATAL: Reshape: Invalid case");
+                        $display("col_this_rank: %d, row_this_rank: %d, count_this_rank: %d", col_this_rank, row_this_rank, count_this_rank);
                         $finish(-1);
                     end 
-                end
-                if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
-                    col_this_rank <= 0;
-                    row_this_rank <= 0;
-                    if (count + 1 == chunk_size) begin 
-                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), tpl_2(current) + 1), id: input_fifo.first.id};
-                        count_this_rank <= 0;
-                        started_padding <= False;
-                        input_used <= True;
-                        activityWire <= True;
-                    end else begin 
-                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id};
-                        count_this_rank <= count + 1;
-                        started_padding <= True;
-                        input_used <= True;
-                        activityWire <= True;
-                    end 
-                end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
-                    output_message <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1), id: input_fifo.first.id};
-                    col_this_rank <= col_this_rank + 1;
-                    row_this_rank <= row_this_rank + 1;
-                    started_padding <= True;
-                    input_used <= True;
-                    activityWire <= True;
-                end else if (col_this_rank + 1 < num_cols) begin 
-                    output_message <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id};
-                    col_this_rank <= col_this_rank + 1;
-                    started_padding <= True;
-                    input_used <= True;
-                    activityWire <= True;
-                end else begin 
-                    `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: Invalid case"));
-                    $finish(-1);
                 end 
             end 
-        end
-        else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken &&& count_this_rank >= 0) begin 
-            let count = count_this_rank;
-            let bv_packed = pack(replicate(pad_value.Valid));
-            let el = tuple2(tagged Tag_Tile bv_packed, 0);
-
-            if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
-                col_this_rank <= 0;
-                row_this_rank <= 0;
-                if (count + 1 == chunk_size) begin 
-                    compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 3), id: input_fifo.first.id};
-                    count_this_rank <= 0;
-                    input_used <= True;
-                    activityWire <= True;
-                end else begin 
-                    compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 2), id: input_fifo.first.id};
-                    count_this_rank <= count + 1;
-                    input_used <= True;
-                    activityWire <= True;
-                end 
-            end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
-                compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 1), id: input_fifo.first.id};
-                col_this_rank <= col_this_rank + 1;
-                row_this_rank <= row_this_rank + 1;
-                input_used <= True;
-                activityWire <= True;
-            end else if (col_this_rank + 1 < num_cols) begin 
-                compute_output <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple2(tpl_1(el), 0), id: input_fifo.first.id};
-                col_this_rank <= col_this_rank + 1;
-                input_used <= True;
-                activityWire <= True;
-            end else begin 
-                `DEBUG_TILEDRESHAPE_DISPLAY(("Reshape: Invalid case"));
-                $finish(-1);
-            end 
+        end else begin 
+            `DEBUG_TILEDRESHAPE_DISPLAY(("FATAL: Reshape: Invalid case"));
+            $finish(-1);
         end 
-        else if (input_fifo.notEmpty &&& output_fifo.notFull &&& input_fifo.first.body matches tagged Tag_EndToken &&& count_this_rank == 0) begin 
-            compute_output <= tagged Valid ChannelMessage {body: tagged Tag_EndToken, id: input_fifo.first.id};
-            input_used <= True;
-            activityWire <= True;
-        end
     endrule
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
@@ -255,8 +199,27 @@ module mkTiledReshape#(
 
     interface SendCommit send;
         method Action ack();
-            
             activityWire <= True;
+
+            if (next_dequeue_input.wget() matches tagged Valid .v) begin
+                input_used <= v;
+            end
+            if (next_count_this_rank.wget() matches tagged Valid .v) begin
+                $display("Setting count_this_rank to %d", v);
+                count_this_rank <= v;
+            end
+            if (next_row_this_rank.wget() matches tagged Valid .v) begin
+                $display("Setting row_this_rank to %d", v);
+                row_this_rank <= v;
+            end
+            if (next_col_this_rank.wget() matches tagged Valid .v) begin
+                $display("Setting col_this_rank to %d", v);
+                col_this_rank <= v;
+            end
+            if (next_started_padding.wget() matches tagged Valid .v) begin
+                $display("Setting started_padding to %d", v);
+                started_padding <= v;
+            end
         endmethod
 
         method Maybe#(ChannelMessage) dataout();
