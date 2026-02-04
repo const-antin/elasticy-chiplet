@@ -55,8 +55,8 @@ module mkReconfigurableMetaUnit#(
     let reassemble <- mkReassemble(id);
     let repeat_static <- mkRepeatStatic(id);
     let retile <- mkAccumRetile(id);
-    let tiledretilestreamify <- mkTiledRetileStreamify(id);
     let tiledreshape <- mkTiledReshape(id);
+    let tiledretilestreamify <- mkTiledRetileStreamify(id);
 
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
@@ -86,12 +86,15 @@ module mkReconfigurableMetaUnit#(
             retile.recv.datain(v);
             tiledretilestreamify.recv.datain(v);
             tiledreshape.recv.datain(v);
-        end else if (demuxed_inputs[1] matches tagged Valid .v) begin
+        end 
+        if (demuxed_inputs[1] matches tagged Valid .v) begin
             partition.recv_inputs.datain(v);
             reassemble.recv_inputs[0].datain(v);
-        end else if (demuxed_inputs[2] matches tagged Valid .v) begin
+        end 
+        if (demuxed_inputs[2] matches tagged Valid .v) begin
             reassemble.recv_inputs[1].datain(v);
-        end else if (demuxed_inputs[3] matches tagged Valid .v) begin
+        end 
+        if (demuxed_inputs[3] matches tagged Valid .v) begin
             reassemble.recv_inputs[2].datain(v);
         end
         // $display("Attached inputs");
@@ -212,20 +215,20 @@ module mkReconfigurableMetaUnit#(
 
         // 1. Collect all dequeue signals
         deq_from[0] = 
-            promote.recv.accept || 
-            reassemble.recv_selector.accept || // TODO: Reassemble is not connected correctly yet. The selector is missing. Solution: Put the selector on port 0, the rest on the remaining ports.
-            repeat_static.recv.accept || 
-            printer.recv.accept || 
             broadcast.recv.accept ||
             flatten.recv.accept ||
             partition.recv_selector.accept ||
+            printer.recv.accept ||
+            promote.recv.accept ||
+            reassemble.recv_selector.accept || // TODO: Reassemble is not connected correctly yet. The selector is missing. Solution: Put the selector on port 0, the rest on the remaining ports.
+            repeat_static.recv.accept ||
             retile.recv.accept ||
             tiledretilestreamify.recv.accept ||
             tiledreshape.recv.accept;
 
         deq_from[1] =
-            reassemble.recv_inputs[0].accept ||
-            partition.recv_inputs.accept;
+            partition.recv_inputs.accept ||
+            reassemble.recv_inputs[0].accept;
 
         deq_from[2] =
             reassemble.recv_inputs[1].accept;
@@ -270,17 +273,17 @@ module mkReconfigurableMetaUnit#(
         
         Vector#(11, Maybe#(ReconfigurableMetaUnitState)) c_old = replicate(tagged Invalid);
 
-        c_old[0] <- retile.set_new_config(new_config);
-        c_old[1] <- broadcast.set_new_config(new_config);
+        c_old[0] <- broadcast.set_new_config(new_config);
+        c_old[1] <- counter.set_new_config(new_config, sid);
         c_old[2] <- flatten.set_new_config(new_config);
         c_old[3] <- partition.set_new_config(new_config);
-        c_old[4] <- promote.set_new_config(new_config);
-        c_old[5] <- reassemble.set_new_config(new_config);
-        c_old[6] <- repeat_static.set_new_config(new_config);
-        c_old[7] <- tiledretilestreamify.set_new_config(new_config);
-        c_old[8] <- tiledreshape.set_new_config(new_config);
-        c_old[9] <- printer.set_new_config(new_config);
-        c_old[10] <- counter.set_new_config(new_config, sid);
+        c_old[4] <- printer.set_new_config(new_config);
+        c_old[5] <- promote.set_new_config(new_config);
+        c_old[6] <- reassemble.set_new_config(new_config);
+        c_old[7] <- repeat_static.set_new_config(new_config);
+        c_old[8] <- retile.set_new_config(new_config);
+        c_old[9] <- tiledretilestreamify.set_new_config(new_config);
+        c_old[10] <- tiledreshape.set_new_config(new_config);
 
         Maybe#(ReconfigurableMetaUnitState) c_to_store = tagged Invalid;
         for (UInt#(32) i = 0; i < 11; i = i + 1) begin 
@@ -296,44 +299,48 @@ module mkReconfigurableMetaUnit#(
         // Block datapath rules while restoring state.
         reconfiguring.send();
         if (state matches tagged Valid .v) begin
-            retile.set_state(v);
             broadcast.set_state(v);
-            flatten.set_state(v);
-            promote.set_state(v);
-            repeat_static.set_state(v);
-            tiledretilestreamify.set_state(v);
-            tiledreshape.set_state(v);
-            printer.set_state(v);
             counter.set_state(v);
+            flatten.set_state(v);
+            partition.set_state(v);
+            printer.set_state(v);
+            promote.set_state(v);
+            reassemble.set_state(v);
+            repeat_static.set_state(v);
+            retile.set_state(v);
+            tiledreshape.set_state(v);
+            tiledretilestreamify.set_state(v);
         end
     endmethod 
 
     method Action set_default_config();
         // Block datapath rules while applying defaults.
         reconfiguring.send();
-        retile.set_default_config();
         broadcast.set_default_config();
-        flatten.set_default_config();
-        promote.set_default_config();
-        repeat_static.set_default_config();
-        tiledretilestreamify.set_default_config();
-        tiledreshape.set_default_config();
-        printer.set_default_config();
         counter.set_default_config();
+        flatten.set_default_config();
+        partition.set_default_config();
+        printer.set_default_config();
+        promote.set_default_config();
+        reassemble.set_default_config();
+        repeat_static.set_default_config();
+        retile.set_default_config();
+        tiledreshape.set_default_config();
+        tiledretilestreamify.set_default_config();
     endmethod
     
     method Bool active();
         return 
-        retile.active() || 
-        broadcast.active() || 
-        flatten.active() || 
-        partition.active() || 
-        promote.active() || 
-        reassemble.active() || 
-        repeat_static.active() || 
-        tiledretilestreamify.active() || 
-        tiledreshape.active() || 
-        printer.active() || 
-        counter.active();
+        broadcast.active() ||
+        counter.active() ||
+        flatten.active() ||
+        partition.active() ||
+        printer.active() ||
+        promote.active() ||
+        reassemble.active() ||
+        repeat_static.active() ||
+        retile.active() ||
+        tiledreshape.active() ||
+        tiledretilestreamify.active();
     endmethod
 endmodule 

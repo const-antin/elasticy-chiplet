@@ -88,6 +88,17 @@ module mkPartitionTest (Test);
                 test_failure();
             end
         endaction 
+        action 
+            if (input_fifo.notEmpty) begin
+                $display("ERROR: Input FIFO is not empty");
+                test_failure();
+            end 
+            if (selector_fifo.notEmpty) begin
+                $display("ERROR: Selector FIFO is not empty");
+                test_failure();
+            end
+
+        endaction 
         
         test_success();
 

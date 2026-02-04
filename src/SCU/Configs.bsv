@@ -179,8 +179,8 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_Partition .x: begin
-            input_indices[0] = tagged Valid x.input_idx;
-            // Note: Partition also has sel_idx, but we only extract input_idx here
+            input_indices[0] = tagged Valid x.sel_idx;
+            input_indices[1] = tagged Valid x.input_idx;
             output_indices = x.output_idx;
         end
         tagged Tag_Promote .x: begin
