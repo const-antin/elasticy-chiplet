@@ -19,7 +19,10 @@ module mkPMUGridSmoke(Test);
     let output_fifos <- replicateM(mkFIFOF);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 });
 
-    let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 3, 1, 0);
+    let neighbor_in <- mkFIFOF;
+    let neighbor_out <- mkFIFOF;
+
+    let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 3, 1, 0, neighbor_in, neighbor_out);
 
     rule disp_output_fifos;
         $display("output_fifos: ", fshow(output_fifos[1].first));

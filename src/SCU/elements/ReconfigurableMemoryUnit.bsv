@@ -40,7 +40,9 @@ module mkMemoryUnit#(
     Reg#(Maybe#(GlobalPortID)) my_id,
     Int#(32) x, 
     Int#(32) y,
-    Bit#(4) stage_position
+    Bit#(4) stage_position, 
+    FIFOF#(ChannelMessage) neighbor_in,
+    FIFOF#(ChannelMessage) neighbor_out
 ) (MemoryUnit);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
@@ -53,10 +55,8 @@ module mkMemoryUnit#(
     // avoid shadowing
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_in_idx     <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_token_in_idx    <- mkReg(1);
-    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_neighbor_in_idx <- mkReg(2);
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_token_out_idx   <- mkReg(0);
     Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_out_idx    <- mkReg(1);
-    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_neighbor_out_idx <- mkReg(2);
     Reg#(Maybe#(StorageAddr)) rg_prev_location  <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Wire#(Bool) activityWire <- mkDWire(False);
@@ -163,8 +163,8 @@ module mkMemoryUnit#(
         rank_count <= rank_count + rank_update;
 
         // handle Neighbor input -> C grid NoC
-        if (input_fifos[rg_neighbor_in_idx].notEmpty &&& c_grid_noc_can_put_ch(x, y)) begin
-            ChannelMessage m = input_fifos[rg_neighbor_in_idx].first;
+        if (neighbor_in.notEmpty &&& c_grid_noc_can_put_ch(x, y)) begin
+            ChannelMessage m = neighbor_in.first;
             // Just forward the channel message to the C PMU NoC
             c_grid_noc_put_ch(x, y, m);
             neighbor_in_used <= True;
@@ -207,7 +207,7 @@ module mkMemoryUnit#(
         end
         
         // Handle NEIGHBOR output <- C grid NoC
-        if (c_grid_noc_can_get_ch(x, y) &&& output_fifos[rg_neighbor_out_idx].notFull) begin
+        if (c_grid_noc_can_get_ch(x, y) &&& neighbor_out.notFull) begin
             NocChBits bits <- c_grid_noc_get_ch(x, y);
             NoCPayload p = decodeNoCPayload(bits);
 
@@ -215,10 +215,11 @@ module mkMemoryUnit#(
             GlobalPortID gid = isValid(my_id)
                 ? my_id.Valid
                 : GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
-            let outmsg = ChannelMessage { body: tagged Tag_NoC p, id: gid, ctr: 0 };
-            neighbor_out_msg <= tagged Valid outmsg;
+            let neighbor_outmsg = ChannelMessage { body: tagged Tag_NoC p, id: gid, ctr: 0 };
+            neighbor_out_msg <= tagged Valid neighbor_outmsg;
             any_pmu_activity = True;
-            $display("neighbor_out_msg: ", fshow(outmsg));
+            $display("neighbor_out_msg: ", fshow(neighbor_outmsg));
+            neighbor_out.enq(neighbor_outmsg);
         end
         
         pmu_activity <= any_pmu_activity;
@@ -234,8 +235,6 @@ module mkMemoryUnit#(
             Bool cond2_val = False;
             Bool cond3_val = False;
             Bool cond4_val = False;
-            Bool cond5_val = False;   // NEW: neighbor out
-            Bool cond6_val = False;   // NEW: neighbor in
             
             // Check if this port should output PMU token
             if (truncate(i) == rg_token_out_idx &&& isValid(token_out_msg) &&& configured == CONFIGURED) cond1_val = True;
@@ -245,12 +244,8 @@ module mkMemoryUnit#(
             if (truncate(i) == rg_data_in_idx &&& data_in_used) cond3_val = True;
             // Check if this port should dequeue token input
             if (truncate(i) == rg_token_in_idx &&& token_in_used) cond4_val = True;
-            // NEW: Check if this port should output PMU neighbor message
-            if (truncate(i) == rg_neighbor_out_idx &&& isValid(neighbor_out_msg)) cond5_val = True;
-            // NEW: neighbor input
-            if (truncate(i) == rg_neighbor_in_idx  &&& neighbor_in_used)          cond6_val = True;
             
-            let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val || cond5_val || cond6_val;
+            let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val;
             
             if (combined_cond) begin
                 // Handle PMU outputs
@@ -260,11 +255,8 @@ module mkMemoryUnit#(
                 else if (cond2_val &&& data_out_msg matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
                     output_fifos[i].enq(outmsg);
                 end
-                else if (cond5_val &&& neighbor_out_msg matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
-                    output_fifos[i].enq(outmsg);
-                end
                 // Handle PMU input dequeues
-                if ((cond3_val || cond4_val || cond6_val) &&& input_fifos[i].notEmpty) begin
+                if ((cond3_val || cond4_val) &&& input_fifos[i].notEmpty) begin
                     input_fifos[i].deq;
                 end
             end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
@@ -274,9 +266,7 @@ module mkMemoryUnit#(
                     if (truncate(i) != rg_token_out_idx &&& 
                         truncate(i) != rg_data_out_idx &&& 
                         truncate(i) != rg_data_in_idx &&& 
-                        truncate(i) != rg_token_in_idx &&& 
-                        truncate(i) != rg_neighbor_in_idx &&&
-                        truncate(i) != rg_neighbor_out_idx) begin
+                        truncate(i) != rg_token_in_idx) begin
                         let next_tuple = tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
                         let outmsg = ChannelMessage {
                             body: tagged Tag_Inner next_tuple,
@@ -316,8 +306,6 @@ module mkMemoryUnit#(
                     c_grid_set_pmu_rank(y, x, unpack(extend(pack(buff.rank))));
                     rg_data_in_idx  <= buff.data_input_idx;
                     rg_token_in_idx <= buff.token_input_idx;
-                    rg_neighbor_in_idx <= buff.neighbor_input_idx;
-                    rg_neighbor_out_idx <= buff.neighbor_output_idx;
                     rg_token_out_idx<= buff.token_output_idx;
                     rg_data_out_idx <= buff.data_output_idx;
                     rg_prev_location  <= buff.prevLocation;

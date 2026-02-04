@@ -70,6 +70,8 @@ interface ReconfigurablePMU_3META_COMPUTE;
     method NodeState get_activity();
     interface Vector#(NUM_PORTS, FIFOF#(StreamID)) unblock_token_out_fifo;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
+    interface RecvCommit#(ChannelMessage) neighbor_in;
+    interface SendCommit#(DataWithPTarget) neighbor_out;
 
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
 endinterface 
@@ -121,8 +123,14 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
     Int#(32) y = unpack(zeroExtend(pack(location.y)));
 
     /****** Internal Units ******/
+    // Neighbor adapters bridge RecvCommit/SendCommit (external interconnect) to local FIFOFs (used by mkMemoryUnit).
+    // These adapters simply wrap a FIFO with commit-style methods (recv/send) so the fabric can apply
+    // backpressure/ack semantics without changing mkMemoryUnit’s FIFO-based implementation.
+    RecvCommitToFIFOF#(ChannelMessage) neighborInAdapter <- mkFIFOFToRecvCommitChannelMessage;
+    SendCommitToFIFOF#(DataWithPTarget) neighborOutAdapter <- mkFIFOFToSendCommitDataWithPTarget;
+
     // Stages (always instantiated)
-    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0);
+    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0, neighborInAdapter.fifof, neighborOutAdapter.fifof);
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
@@ -359,6 +367,10 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
     interface unblock_token_out_fifo = unblock_token_out_fifof;
     interface get_port_responses = genWith(mkGetPortResponse);
     interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);
+    // Expose neighbor ports for interconnect wiring (commit-style interfaces)
+    // The interconnect connects to these; internally we feed mkMemoryUnit with the adapters’ FIFOs.
+    interface neighbor_in = neighborInAdapter.recv;
+    interface neighbor_out = neighborOutAdapter.send;
 
     method NodeState get_activity() = activity;
 

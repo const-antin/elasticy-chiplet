@@ -1,4 +1,6 @@
 import Interconnect::*;
+import NeighborInterconnect::*;
+import MemoryInterconnect::*;
 import Scheduler::*;
 import Types::*;
 import InterconnectTypes::*;
@@ -51,6 +53,9 @@ module mkModernHeteroSystemTest (Test);
     for (Bit#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
         interconnects[p] <- mkInterconnect_ModernHeteroSystem(p);
     end
+
+    // Minimal XY-only neighbor interconnect (no credits), sized to PMU grid (NUM_PMUS_X x NUM_PMUS_Y)
+    NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
 
     // Instantiate compute units with correct physical Location
     Vector#(3, ReconfigurableIO_3META) io_units = newVector;
@@ -290,6 +295,12 @@ module mkModernHeteroSystemTest (Test);
             mkConnection(pmu_units[i].sends[p], interconnects[p].recv[i][4]);
             mkConnection(pmu_units[i].recvs[p], interconnects[p].get[i][4]);
         end
+    end
+
+    // Wire PMU neighbor ports into the neighbor interconnect at their physical locations (x=4, y=0..3)
+    for (Int#(4) i = 0; i < 4; i = i + 1) begin
+        mkConnection(pmu_units[i].neighbor_out, neighbor_interconnect.recv[i][4]);
+        mkConnection(pmu_units[i].neighbor_in, neighbor_interconnect.get[i][4]);
     end
 
     // Preemption table at (0,0)

@@ -1,4 +1,5 @@
 import Interconnect::*;
+import NeighborInterconnect::*;
 import Scheduler::*;
 import Types::*;
 import InterconnectTypes::*;
@@ -18,6 +19,7 @@ import DReg::*;
 import ConfigReg::*;
 import Parameters::*;
 import CommitToFIFO::*;
+import CommitIfc::*;
 import HandshakeTypes::*;
 import HandshakeOutput::*;
 import SchedulerToPreemptionTypes::*;
@@ -26,6 +28,59 @@ import Reconfigurable_PMU_3META_COMPUTE::*;
 import CPMUGrid::*;
 import PMU::*;
 import TestBase::*;
+
+// Interface for bridging PMU neighbor mesh to/from the C NoC
+interface PMUNocBridgeIfc;
+    interface SendCommit#(DataWithPTarget) out_to_mesh;
+    interface RecvCommit#(ChannelMessage) in_from_mesh;
+endinterface
+
+(* synthesize *)
+module mkPMUNocBridge#(Integer xi, Integer yi) (PMUNocBridgeIfc);
+    // Source side: decode from C grid, expose as SendCommit(DataWithPTarget)
+    FIFOF#(ChannelMessage) out_fifo <- mkPipelineFIFOF;
+    PulseWire deq_pulse <- mkPulseWireOR;
+
+    // Pull from C NoC and enqueue
+    rule pull_from_c_noc;
+        if (c_grid_noc_can_get_ch(xi, yi)) begin
+            NocChBits bits <- c_grid_noc_get_ch(xi, yi);
+            NoCPayload p = decodeNoCPayload(bits);
+            ChannelMessage msg = ChannelMessage { body: tagged Tag_NoC p,
+                                                  id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
+                                                  ctr: 0 };
+            out_fifo.enq(msg);
+            $display("PMUNocBridge (%0d,%0d) sourced from C NoC: ", xi, yi, fshow(msg));
+        end
+    endrule
+
+    interface SendCommit out_to_mesh;
+        method DataWithPTarget dataout() if (out_fifo.notEmpty);
+            // Convert ChannelMessage -> DataWithPTarget using NoC target
+            DataWithPTarget r = DataWithPTarget { data: out_fifo.first,
+                                                  x: unpack(resize(pack(out_fifo.first.body.Tag_NoC.target.x))),
+                                                  y: unpack(resize(pack(out_fifo.first.body.Tag_NoC.target.y))) };
+            return r;
+        endmethod
+        method Action ack();
+            if (out_fifo.notEmpty) begin
+                let _ <- toGet(out_fifo).get;
+                deq_pulse.send();
+            end
+        endmethod
+    endinterface
+
+    // Sink side: consume SendCommit(ChannelMessage) from mesh and push to C NoC
+    interface RecvCommit in_from_mesh;
+        method Action datain(ChannelMessage d);
+            c_grid_noc_put_ch(xi, yi, d);
+            $display("PMUNocBridge (%0d,%0d) forwarded to C NoC: ", xi, yi, fshow(d));
+        endmethod
+        method Bool accept();
+            return True;
+        endmethod
+    endinterface
+endmodule
 
 typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= MAX_STREAM_IDS_PER_TYPE)
 typedef 30 NUM_DEPTH;
@@ -107,6 +162,8 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
     for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
         interconnect[i] <- mkInterconnect_1x4_5(truncate(pack(i)));
     end
+
+    NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
     
     // Instantiate PMU_3META_COMPUTE units
     Vector#(3, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
@@ -200,6 +257,32 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
         end
     end
 
+    // Wire PMU neighbor ports into the neighbor interconnect at their physical locations (x=0, y=1..3)
+    for (UInt#(32) i = 0; i < 3; i = i + 1) begin
+        XLoc x = 0;
+        YLoc y = truncate(i) + 1;
+        mkConnection(pmu_units[i].neighbor_out, neighbor_interconnect.recv[y][x]);
+        mkConnection(neighbor_interconnect.get[y][x], pmu_units[i].neighbor_in);
+    end
+
+    // Bridge every PMU-grid coordinate to the neighbor mesh so the full grid is wired,
+    // even where no Bluespec PMU unit is instantiated. Skip positions with PMU_3META_COMPUTE units.
+
+    // mkPMUNocBridge moved to top-level; instantiate below
+
+    for (Integer yy = 0; yy < valueOf(NUM_PMUS_Y); yy = yy + 1) begin
+        for (Integer xx = 0; xx < valueOf(NUM_PMUS_X); xx = xx + 1) begin
+            Bool is_wired_pmu = (xx == 0) && (yy == 1 || yy == 2 || yy == 3);
+            if (!is_wired_pmu) begin
+                let bridge <- mkPMUNocBridge(xx, yy);
+                // Mesh -> C NoC
+                mkConnection(neighbor_interconnect.get[yy][xx], bridge.in_from_mesh);
+                // C NoC -> Mesh
+                mkConnection(bridge.out_to_mesh, neighbor_interconnect.recv[yy][xx]);
+            end
+        end
+    end
+
     // Preemption Table connects to Interconnect at (0, 0) - all NUM_PORTS
     for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
         mkConnection(preemption_table.from_preempt[i], interconnect[i].recv[0][0]);
@@ -235,6 +318,50 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
             while (!preemption_table.is_initialized()) noAction;
             scheduler_pmu.start();
             $display("Started execution.");
+            action
+                // Inject a single neighbor message from (0,1) to (0,2)
+                let origin = Coords { x: 0, y: 1 };
+                let target = Coords { x: 0, y: 2 };
+                let loc    = StorageAddr { set: 0, frame: 0, coords: target };
+                let payload = NoCPayload {
+                    tag: 0,
+                    origin: origin,
+                    target: target,
+                    data: TaggedTile { t: 0, st: 0 },
+                    loc: loc,
+                    has_next: False,
+                    next: loc
+                };
+                let msg = ChannelMessage {
+                    body: tagged Tag_NoC payload,
+                    id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: 0 },
+                    ctr: 0
+                };
+                let dwt = DataWithTarget { data: msg, x: 0, y: 2 };
+                neighbor_interconnect.recv[1][0].datain(dwt);
+                $display("Injected neighbor message from (0,1) to (0,2): ", fshow(dwt));
+
+                // Inject another neighbor message to a non-fabric coordinate (e.g., (3,3)) to demonstrate full-grid routing
+                let target2 = Coords { x: 3, y: 3 };
+                let loc2    = StorageAddr { set: 0, frame: 0, coords: target2 };
+                let payload2 = NoCPayload {
+                    tag: 0,
+                    origin: origin,
+                    target: target2,
+                    data: TaggedTile { t: 0, st: 0 },
+                    loc: loc2,
+                    has_next: False,
+                    next: loc2
+                };
+                let msg2 = ChannelMessage {
+                    body: tagged Tag_NoC payload2,
+                    id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_PMU }, pid: 0 },
+                    ctr: 0
+                };
+                let dwt2 = DataWithTarget { data: msg2, x: 3, y: 3 };
+                neighbor_interconnect.recv[1][0].datain(dwt2);
+                $display("Injected neighbor message from (0,1) to (3,3): ", fshow(dwt2));
+            endaction
             while (True) noAction;
         endseq 
     );
