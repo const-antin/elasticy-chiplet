@@ -1,0 +1,282 @@
+#pragma once
+#include "types.h"
+#include "pmu_reg_fields.h"
+#include <string.h>
+#include <assert.h>
+#include "fifo.h"
+#include "policy.h"
+#include <stdlib.h>
+#include "bounds.h"
+
+#ifndef PMU_LOG_LEVEL
+#define PMU_LOG_LEVEL 1
+#endif
+#define PMU_ASSERT(expr) do{ if(!(expr)) { assert(expr); } } while(0)
+#define PMU_LOG(level,p,fmt,...) do{ if((level)<=PMU_LOG_LEVEL) \
+  printf("[C %u, %u][%s][cyc=%u] " fmt "\n", (p)->coords.x,(p)->coords.y,__func__,(p)->cycle, ##__VA_ARGS__); }while(0)
+
+typedef struct { // true registers (persistent)
+  #define X(T,F) T F;
+  PMU_REG_FIELDS(X)
+  #undef X
+} PMURegs;
+
+typedef struct { // proposed values this tick
+  #define X(T,F) T F;
+  PMU_REG_FIELDS(X)
+  #undef X
+} PMUNext;
+
+typedef struct { // which regs are being written this tick
+  #define X(T,F) bool F##_set;
+  PMU_REG_FIELDS(X)
+  #undef X
+} PMUMask;
+
+// Optional: stage per-tick metadata link writes, applied in commit.
+#ifndef PMU_MAX_META_WRITES
+#define PMU_MAX_META_WRITES 64
+#endif
+typedef struct { StorageAddr prev, next; } LinkUpd;
+typedef struct { LinkUpd buf[PMU_MAX_META_WRITES]; int n; } MetaWriteBuf;
+
+typedef struct {
+  // Ports (unchanged from your code)
+  Fifo in_req_space[DIRS],  out_req_space[DIRS];
+  Fifo in_rsp_space[DIRS],  out_rsp_space[DIRS];
+  Fifo in_req_data[DIRS],   out_req_data[DIRS];
+  Fifo noc_data_in;
+  Fifo noc_data_out;
+  Fifo in_dealloc[DIRS],    out_dealloc[DIRS];
+  Fifo in_upd[DIRS],        out_upd[DIRS];
+  Fifo in_mem_read,         out_mem_read;
+  Fifo data_in, data_out, token_in, token_out;
+} PMUPorts;
+
+typedef struct {
+  // Persistent arrays (memories)
+  bool        first_valid[MAX_ENTRIES]; // by construction no duplicate writes (vector)
+  StorageAddr first_entry[MAX_ENTRIES]; // by construction no duplicate writes (vector)
+  TaggedTile  mem[SETS][FRPS]; // write once guaranteed because either store from self or store from neighbor, not both
+  bool        next_valid[SETS][FRPS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
+  StorageAddr next_ptr  [SETS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
+  bool        set_free[SETS]; // only set at init, used in space
+  bool        has_nb[DIRS]; // only set at init
+} PMUMem;
+
+typedef struct { // ephemeral scratch per tick (combinational temps)
+  StorageAddr next_free;
+  bool have_next_free;
+  bool space_req_in_flight;
+  int num_space_reqs;
+  bool input_from_neighbor_used;
+  bool data_req_in_flight;
+  int off_chip_latency_counter;
+} PMUWires;
+
+typedef struct {
+    bool next_free;
+    bool have_next_free;
+    bool space_req_in_flight;
+    bool num_space_reqs;
+    bool input_from_neighbor_used;
+    bool data_req_in_flight;
+    bool off_chip_latency_counter;
+} PMU_WiresValid;
+
+#define NUM_OFF_CHIP_PIPELINED 10
+typedef struct {
+    TaggedTile out[NUM_OFF_CHIP_PIPELINED];
+    bool next_valid[NUM_OFF_CHIP_PIPELINED];
+    StorageAddr next_ptr[NUM_OFF_CHIP_PIPELINED];
+} PipelineReadResult;
+
+#define OFFCHIP_LATENCY 1
+#define BUFFER_SIZE 8192
+
+typedef struct {
+    TaggedTile data[BUFFER_SIZE]; // Can be bigger, just a fixed size for compilation
+    bool        next_valid[BUFFER_SIZE]; 
+    StorageAddr next_ptr  [BUFFER_SIZE];
+    int next_unread;
+    int next_free;
+    int count; // number of elements in the buffer
+} OffChipBuffer;
+
+typedef struct {
+  // IDs / policies
+  Coords        coords;
+  StopToken     rank;
+  ArbitrationPolicy arb;
+  SpacePolicy   space; // Justify this: did this in Bluespec, but also frees happen before allocs -> frees cannot have conflict (vector), and if allocating freed set, then wire could handle this
+
+  // Clock & state
+  uint32_t cycle;
+  PMURegs  cur;
+  PMUNext  next;
+  PMUMask  set;
+  PMUPorts ports;
+  PMUMem   mems;
+  PMUWires wires;
+  PMU_WiresValid wires_valid;
+
+  // Resources (once-per-cycle)
+  MemReadPort mp;
+  MetaWriteBuf upd;   // staged next_valid/next_ptr writes
+
+  PipelineReadResult offchip_read_result;
+  OffChipBuffer buf;
+} PMU;
+
+// ---- Write-once to regs ----
+#define PMU_SET(p, field, value) do{                   \
+  PMU_ASSERT(!(p)->set.field##_set && "double write"); \
+  (p)->next.field = (value);                           \
+  (p)->set.field##_set = true;                         \
+} while(0)
+
+#define WIRE_SET(p, field, value) do{                   \
+  (p)->wires.field = (value);                           \
+  (p)->wires_valid.field = true;                        \
+} while(0)
+
+#define PMU_GET(p, field) ((p)->cur.field)
+
+#define NOW_FLAG(p, fld)   ((p)->wires_valid.fld ? (p)->wires.fld : PMU_GET(p, fld))
+#define NOW_VAL(p, fld)    ((p)->wires_valid.fld ? (p)->wires.fld : PMU_GET(p, fld))
+
+// ---- Single mem-read token ----
+static inline bool pmu_try_mem_read(PMU* p, MRKind k, StorageAddr loc, bool dealloc, StopToken st, Coords requestor){
+  if (p->mp.taken) return false;
+  p->mp = (MemReadPort){ .taken=true, .kind=k, .loc=loc, .deallocate=dealloc, .st=st, .requestor=requestor };
+  return true;
+}
+
+// ---- Bounds helpers (fail-fast) ----
+static inline void pmu_check_dir(int dir, const char* what) {
+  PMU_BOUNDS_CHECK_I(dir, DIRS, what);
+}
+
+static inline void pmu_check_token_id(TokID id, const char* what) {
+  // TokID is uint32_t; only upper bound matters.
+  PMU_BOUNDS_CHECK_U(id, (TokID)MAX_ENTRIES, what);
+}
+
+static inline bool pmu_is_offchip_addr(StorageAddr a) {
+  return a.set == -1;
+}
+
+static inline void pmu_check_onchip_addr(PMU* p, StorageAddr a, const char* what) {
+  (void)p;
+  PMU_BOUNDS_CHECK(a.set >= 0 && a.set < SETS,
+                  "%s: set out of bounds: set=%d (valid 0..%d) coords=(%d,%d) frame=%d",
+                  what, (int)a.set, (int)(SETS - 1), a.coords.x, a.coords.y, (int)a.frame);
+  PMU_BOUNDS_CHECK(a.frame >= 0 && a.frame < FRPS,
+                  "%s: frame out of bounds: frame=%d (valid 0..%d) coords=(%d,%d) set=%d",
+                  what, (int)a.frame, (int)(FRPS - 1), a.coords.x, a.coords.y, (int)a.set);
+}
+
+// Stage a metadata link write (applied in commit)
+static inline void pmu_stage_link(PMU* p, StorageAddr prev, StorageAddr next){
+  PMU_ASSERT(p->upd.n < PMU_MAX_META_WRITES);
+  p->upd.buf[p->upd.n++] = (LinkUpd){prev,next};
+}
+
+// Convenience
+static inline bool pmu_is_tail(PMU* p, StorageAddr a){
+  if (pmu_is_offchip_addr(a)) return true;
+  pmu_check_onchip_addr(p, a, "pmu_is_tail");
+  return a.frame==FRPS-1 || !p->mems.next_valid[a.set][a.frame];
+}
+
+
+static inline Message msg_req_space(Coords origin) {
+    return (Message){.tag=MSG_REQ_SPACE, .origin=origin, .current_depth=1};
+}
+static inline Message msg_rsp_yes(Coords origin, StorageAddr l) {
+    return (Message){.tag=MSG_RSP_SPACE_YES, .origin=origin, .loc=l};
+}
+static inline Message msg_rsp_no(Coords origin) {
+    return (Message){.tag=MSG_RSP_SPACE_NO, .origin=origin};
+}
+static inline Message msg_dealloc(Coords origin, StorageAddr l, Coords target) {
+    return (Message){.tag=MSG_DEALLOC, .origin=origin, .loc=l, .target=target};
+}
+static inline Message msg_store(Coords origin, StorageAddr l, TaggedTile t, Coords target) {
+    return (Message){.tag=MSG_STORE, .origin=origin, .dw={.data=t, .loc=l, .has_next=false}, .target=target};
+}
+static inline Message msg_load_req(Coords origin, StorageAddr l, bool dealloc, Coords target) {
+    return (Message){.tag=MSG_REQ_LOAD, .origin=origin, .req={.loc=l, .deallocate=dealloc}, .target=target};
+}
+static inline Message msg_upd_next(Coords origin, StorageAddr prev, StorageAddr next, Coords target) {
+    return (Message){.tag=MSG_UPD_NEXT, .origin=origin, .upd={.prev=prev, .next=next}, .target=target};
+}
+static inline Message msg_token(Coords origin, uint32_t id, bool deallocate, StopToken st) {
+    return (Message){.tag=MSG_TOKEN, .origin=origin, .tk={.id=id, .deallocate=deallocate, .st=st}};
+}
+static inline Message msg_mem_read(Coords origin, MRKind kind, StorageAddr l, bool deallocate, StopToken st, Coords requestor) {
+    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=kind, .loc=l, .deallocate=deallocate, .st=st, .requestor=requestor}};
+}
+static inline Message msg_data(Coords origin, Tile t, StopToken st) {
+    return (Message){.tag=MSG_DATA, .origin=origin, .data={.t=t, .st=st}};
+}
+static inline Message msg_load(Coords origin, DataWithNext dw, Coords target) {
+    return (Message){.tag=MSG_LOAD, .origin=origin, .dw=dw, .target=target};
+}
+static inline Message msg_end() {
+    return (Message){.tag=MSG_END};
+}
+static inline Message msg_dealloc_walk_req(Coords origin, StorageAddr loc, Coords target) {
+    Message m = {0};
+    m.tag    = MSG_DEALLOC_WALK_REQ;
+    m.origin = origin;
+    m.target = target;
+    m.loc    = loc;
+    return m;
+}
+
+static inline Message msg_dealloc_walk_ret(Coords origin, StorageAddr loc, Coords target, bool has_next) {
+    Message m = {0};
+    m.tag    = MSG_DEALLOC_WALK_RET;
+    m.origin = origin;
+    m.target = target;
+    m.loc    = loc;  // set = (uint16_t)-1 means “done”
+    m.has_next = has_next;
+    return m;
+}
+
+void pmu_init(PMU *p, Coords c, StopToken rank, ArbitrationPolicy a, SpacePolicy s);
+void pmu_begin_tick(PMU *p);
+void pmu_tick_compute(PMU *p);               // your phases (read cur+FIFOs; write via PMU_SET / enqueue; use pmu_try_mem_read)
+void pmu_tick_commit(PMU *p, PMU *nb[DIRS]); // pump, apply staged writes, emit mem_read, apply reg writes
+
+typedef struct Grid {
+  PMU g[NUM_PMUS][NUM_PMUS];  // index as g[x][y] to match pmus[x][y]
+} Grid;
+
+// Returns N, S, W, E, or DIR_NONE if not adjacent
+static inline int routing_direction(const Coords* from, const Coords* to) {
+    if (to->x < from->x) return W;
+    if (to->x > from->x) return E;
+    if (to->y < from->y) return N;
+    if (to->y > from->y) return S;
+    return DIR_NONE; // Already at destination
+}
+
+static inline bool can_forward_message(PMU* p, Fifo* src_fifo, Fifo* outboxes) {
+    Message m;
+    if (fifo_peek(src_fifo, &m)) {
+      // printf("Peeked message from %d, %d\n", m.origin.x, m.origin.y);
+        if (!coords_eq(&m.target, &p->coords)) {
+            // printf("Cannot forward message to %d, %d because target is not the same as the current coordinates\n", m.target.x, m.target.y);
+            int dir = routing_direction(&p->coords, &m.target);
+            pmu_check_dir(dir, "routing_direction(outboxes)");
+            if (fifo_full(&outboxes[dir])) {
+                printf(PMU_PREFIX "Cannot forward: outbox[%d] full\n", PMU_COORDS(p), dir);
+                return false;
+            }
+        }
+    }
+    // printf("Can forward message to %d, %d\n", m.target.x, m.target.y);
+    return true;
+}

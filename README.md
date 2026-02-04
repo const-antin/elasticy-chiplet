@@ -1,4 +1,4 @@
-# Bluespec Counter Project
+# HWSIM Bluespec
 
 This is a classic Bluespec SystemVerilog (BSV) project that demonstrates:
 - Module design with interfaces
@@ -8,86 +8,90 @@ This is a classic Bluespec SystemVerilog (BSV) project that demonstrates:
   
 ## Prerequisites
 
-You need to have Bluespec SystemVerilog (BSV) compiler installed. You can download it from:
-- [Bluespec Inc.](https://www.bluespec.com/) (commercial)
-- [Bluespec SystemVerilog](https://github.com/B-Lang-org/bsc) (open source)
+1. **Build Ramulator2** (required for memory simulation):
+   ```bash
+   cd ramulator2
+   mkdir build && cd build
+   cmake ..
+   make -j$(nproc)
+   cd ../..
+   ```
+## Running Tests
 
-## Building and Running
+### Run All Tests
 
-### Bluesim Simulation (Recommended)
+To run all available tests:
+
 ```bash
-make b_all
-```
-This will compile, link, and run the simulation using Bluesim.
-
-### Generate Verilog
-```bash
-make v_compile
-```
-This will generate Verilog files in the `verilog_RTL/` directory.
-
-### Run Verilog Simulation
-```bash
-make v_all
-```
-This will compile, link, and run the simulation using a Verilog simulator.
-
-### Clean Build Artifacts
-```bash
-make clean
+make auto_tests
 ```
 
-### Show Help
+This will:
+- Automatically discover all test modules in the codebase (`module mk*(Test);`)
+- Run each test via `LC_ALL=C LANG=C make lightning TOPFILE=... TOPMODULE=...`
+- Apply a per-test timeout (default 4 minutes; can be overridden in BSV)
+- Generate per-test output files in `build/test_results/`
+- Report pass/fail status for each test
+
+### Run Specific Tests
+
+To run only tests from a given file and/or module substring:
+
 ```bash
-make help
+./run_tests.sh ReconfigurabilityTest.bsv
+./run_tests.sh "" mkReconfigurabilityTest
 ```
 
-## Available Make Targets
+To list discovered tests without running:
 
-- `b_compile` - Compile for Bluesim
-- `b_link` - Link a Bluesim executable
-- `b_sim` - Run the Bluesim simulation
-- `b_all` - Complete Bluesim workflow (compile + link + simulate)
-- `v_compile` - Compile for Verilog generation
-- `v_link` - Link a Verilog simulation executable
-- `v_sim` - Run the Verilog simulation
-- `v_all` - Complete Verilog workflow (compile + link + simulate)
-- `clean` - Remove build artifacts
-- `help` - Show this help information
+```bash
+python3 ./run_tests.py --list
+```
 
-## Module Description
+### Per-test annotations (in BSV)
 
-### Top Module (`src/Top.bsv`)
-Contains:
-1. **Counter Interface**: Defines the API for the counter module
-2. **Counter Implementation**: A simple 8-bit counter with increment, reset, and getValue methods
-3. **Test Sequence**: Comprehensive testbench that verifies:
-   - Initial value is 0
-   - Increment functionality
-   - Reset functionality
-   - Overflow behavior (255 + 1 = 0)
+Near the test module declaration you can add:
 
-## Generated Files
+- `[expect_failure]`: the test is considered **PASS** iff it exits with a non-zero code
+- `[timeout_minutes=<minutes>]`: override the timeout for that specific test (floats allowed)
 
-After running `make v_compile`, you'll find:
-- `verilog_RTL/mkTop.v` - Verilog for the top module
-- `build_v/` - Build artifacts
-- `build_b_sim/` - Bluesim build artifacts
+Example:
 
-## Bluespec Features Demonstrated
+```bsv
+// [expect_failure]
+// [timeout_minutes=6]
+module mkMyTest(Test);
+  ...
+endmodule
+```
 
-1. **Interfaces**: The `Counter_IFC` interface defines the module's API
-2. **Registers**: Using `mkReg` for state storage
-3. **Methods**: Action methods for side effects, value methods for reading
-4. **FSM**: Using `StmtFSM` for test sequence control
-5. **Packages**: Proper package organization
+### Test Output / Logs
 
-## Extending the Project
+Test results are stored in the `build/test_results/` directory:
+- `{ModuleName}__{file}.out`: Standard output from the test
+- `{ModuleName}__{file}.err`: Standard error from the test
+- `results.json` (when run with `--write-json`)
 
-To add new modules:
-1. Create new modules in `src/Top.bsv` or create separate `.bsv` files
-2. Update the `TOPMODULE` variable in the Makefile if needed
-3. Add new test sequences as needed
+## CI (GitHub Actions)
+
+The workflow in `.github/workflows/tests.yml` runs the full test suite on a self-hosted runner
+with the label `hwsim-bluespec`. When tests fail, the job summary lists the failing tests and
+`build/test_results/` is uploaded as an artifact for inspection.
+
+## Configuration
+
+The system can be configured through various parameters defined in `src/Parameters.bsv`:
+- Number of PCUs
+- Input/output port counts
+- Memory system parameters
+- Interconnect configuration
+
+## Memory System Integration
+
+The project integrates with Ramulator2 for realistic memory system simulation:
+- Supports various DRAM standards (DDR4, DDR5, HBM, etc.)
+- Configurable memory controllers and schedulers
+- Performance analysis and trace recording
 
 ## Troubleshooting
 

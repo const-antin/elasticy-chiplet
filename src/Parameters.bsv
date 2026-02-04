@@ -1,21 +1,132 @@
 package Parameters;
 
-typedef 8 NUM_PCUS;
-typedef 8 NUM_PMUS;
+typedef UInt#(8) StopToken;
+typedef Int#(16) Scalar;
 
-typedef 4 NUM_INPUTS_PER_PCU;
-typedef 4 NUM_OUTPUTS_PER_PCU;
+typedef 4 TILE_SIZE;
+typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
+typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
+typedef Bit#(128) Selector;
+
+typedef 128 NUM_PCU_INSTRUCTIONS;
+typedef 128 NUM_PMU_INSTRUCTIONS;
+
+typedef 1 NUM_SCALAR_PCUS_X;
+typedef 1 NUM_SCALAR_PCUS_Y; 
+
+typedef 1 NUM_IO_X; 
+typedef 1 NUM_IO_Y; 
+
+typedef 1 NUM_MMUS_X; 
+typedef 1 NUM_MMUS_Y; 
+
+typedef 5 NUM_PMUS_X; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
+typedef 5 NUM_PMUS_Y;
+
+typedef 1 NUM_META_X;
+typedef 1 NUM_META_Y;
+
 typedef 4 NUM_INPUTS_PER_STAGE;
 typedef 4 NUM_OUTPUTS_PER_STAGE;
 typedef 4 NUM_INPUTS_PER_PMU;
 typedef 4 NUM_OUTPUTS_PER_PMU;
 
+typedef 4 NUM_SYSTEM_OUTPUTS;
+typedef 4 NUM_SYSTEM_INPUTS;
+
+/// PCU Configuration
+typedef 4 NUM_INPUTS_PER_PCU;
+typedef 4 NUM_OUTPUTS_PER_PCU;
+
+typedef TMax#(NUM_INPUTS_PER_PCU, TMax#(NUM_OUTPUTS_PER_PCU, TMax#(NUM_INPUTS_PER_PMU, NUM_OUTPUTS_PER_PMU))) NUM_PORTS;
+
 typedef 4 NUM_STAGES;
 
-typedef 8 FRAMES_PER_SET;
-typedef Bit#(TLog#(FRAMES_PER_SET)) FRAMES_PER_SET_LOG;
-typedef 128 SETS;
-typedef Bit#(TLog#(SETS)) SETS_LOG;
+typedef 2 FRAMES_PER_SET;
+typedef TMax#(1, TLog#(FRAMES_PER_SET)) FRAMES_PER_SET_LOG;
+typedef UInt#(FRAMES_PER_SET_LOG) FRAME_INDEX;
+typedef 4 SETS;
+typedef TLog#(SETS) SETS_LOG;
+typedef UInt#(SETS_LOG) SET_INDEX;
 typedef TMul#(FRAMES_PER_SET, SETS) MAX_ENTRIES;
+typedef Bit#(TLog#(MAX_ENTRIES)) TokID;
+
+// The ramulator context does not return requests in order. Therefore, we need a reorder buffer
+// 
+
+typedef 4096 RAMULATOR_BITS_PER_REQUEST; // Assuming 8 stacks, HBM2, DDR and Burst-Size 2
+typedef 64 RAMULATOR_REORDER_WINDOW_SIZE;
+typedef 0 RAMULATOR_PRINT_BUBBLES; // 0: no printing, 1: print bubbles
+
+typedef 1 PRINT_DEBUG_OPERATION; // 0: no printing, 1: print debug operation
+typedef 1 PRINT_ENQUEUE; // 0: dont print every enqueue, 1: print every enqueue of each operation
+
+typedef 1 USE_RAMULATOR;
+
+// PORTID 
+typedef UInt#(
+    TLog#(
+        TMax#(
+            TMax#(
+                TMax#(NUM_INPUTS_PER_PCU, NUM_OUTPUTS_PER_PCU), 
+                TMax#(NUM_INPUTS_PER_PMU, NUM_OUTPUTS_PER_PMU)
+            ),
+            TMax#(
+                NUM_SYSTEM_OUTPUTS, 
+                NUM_SYSTEM_INPUTS)
+        )
+    )
+) PortID;
+
+typedef enum {
+    ComputeType_IO, 
+    ComputeType_PMU, 
+    ComputeType_MMU, 
+    ComputeType_CU,
+    ComputeType_MU
+} ComputeType deriving (Bits, Eq, FShow);
+
+// StreamID 
+typedef struct {
+    UInt#(16) id;
+    ComputeType compute_type;
+} StreamID deriving (Bits, FShow, Eq);
+
+
+typedef struct {
+    StreamID instruction_idx;
+    PortID port_idx;
+} Instruction_Ptr deriving (Bits, FShow, Eq);
+
+typedef struct {
+    StreamID sid;
+    PortID pid;
+} GlobalPortID deriving (Bits, Eq, FShow);
+
+typedef UInt#(TLog#(TMax#(NUM_PMUS_X, NUM_PMUS_Y))) CoordType;
+
+typedef struct {
+    CoordType x;
+    CoordType y;
+} Coords deriving(Bits, Eq, FShow);
+
+// IO
+typedef struct {
+    UInt#(TLog#(SETS)) set;
+    FRAME_INDEX frame;
+    Coords coords;
+} StorageAddr deriving(Bits, Eq, FShow);
+
+// Interconnect Parameters
+typedef 20 IC_MAX_WIDTH;
+typedef 5 IC_MAX_HEIGHT;
+
+typedef UInt#(TLog#(IC_MAX_WIDTH)) XLoc;
+typedef UInt#(TLog#(IC_MAX_HEIGHT)) YLoc;
+
+typedef struct {
+    XLoc x;
+    YLoc y;
+} Location deriving (Bits, Eq, FShow);
 
 endpackage
