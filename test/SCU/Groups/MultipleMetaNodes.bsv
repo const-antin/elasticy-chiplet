@@ -298,7 +298,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Test);
             action 
                 let _mn3 <- setup.meta_node2.reconfigure_me(meta_node3_config);
                 // TODO: This here should come from the scheduler into the invalidate bus.
-                setup.meta_node1.public_output_handshakes[0].put_response(tagged Tag_Invalidate GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 });
+                setup.meta_node1.public_output_handshakes[0].put_response(tagged Tag_Reject GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_MU }, pid: 0 });
             endaction 
 
             repeat(50) noAction();

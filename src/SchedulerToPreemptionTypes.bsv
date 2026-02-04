@@ -12,7 +12,7 @@ typedef struct {
 typedef union tagged {
     StartReading Tag_StartReading; // Start reading from the target.
     RequestType Tag_Request;      // Request for a new connection (will be forwarded to unit)
-    RequestType Tag_Cancel;       // Request to cancel a connection (will be forwarded to unit)
+    RequestType Tag_Terminate;       // Request to cancel a connection (will be forwarded to unit)
 } SchedulerToPreemption deriving (Bits, Eq, FShow);
 
 function GlobalPortID get_scheduler_to_preemption_global_port_id(SchedulerToPreemption stp);
@@ -20,7 +20,7 @@ function GlobalPortID get_scheduler_to_preemption_global_port_id(SchedulerToPree
     case (stp) matches 
         tagged Tag_StartReading .sr: p = sr.request_id;
         tagged Tag_Request .rq: p = rq.request_id;
-        tagged Tag_Cancel .rq: p = rq.request_id;
+        tagged Tag_Terminate .rq: p = rq.request_id;
     endcase 
     return p;
 endfunction 

@@ -196,7 +196,7 @@ typedef union tagged {
   Tuple4#(Data, StopToken, InnerPosition, EndToken) Tag_Inner;
   AnyGroupState                                     Tag_State;
   ChannelMessageRequestType                         Tag_Request;  // This is to start a new connection.
-  ChannelMessageRequestType                         Tag_Cancel;   // This is to cancel a connection.
+  ChannelMessageRequestType                         Tag_Terminate;   // This is to cancel a connection.
   void                                              Tag_Divider;
   NoCPayload                                        Tag_NoC;
 } ChannelMessageBody deriving (Bits, FShow, Eq);

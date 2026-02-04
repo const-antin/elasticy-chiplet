@@ -112,7 +112,7 @@ module mkModernHeteroSystemTest (Test);
         GlobalPortID p = ?;
         case (rc) matches
             tagged Tag_Request .rq: p = rq.request_id;
-            tagged Tag_Cancel .rq: p = rq.request_id;
+            tagged Tag_Terminate .rq: p = rq.request_id;
         endcase
         return p;
     endfunction
@@ -121,7 +121,7 @@ module mkModernHeteroSystemTest (Test);
         Location l = ?;
         case (rc) matches
             tagged Tag_Request .rq: l = rq.location;
-            tagged Tag_Cancel .rq: l = rq.location;
+            tagged Tag_Terminate .rq: l = rq.location;
         endcase
         return l;
     endfunction
@@ -435,15 +435,15 @@ module mkModernHeteroSystemTest (Test);
         // Broadcast to ALL output handshakes (they will drop if not relevant)
         for (Int#(4) i = 0; i < 3; i = i + 1) begin
             for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-                io_units[i].public_output_handshakes[p].put_response(tagged Tag_Invalidate inv_arbs[p].out.first);
+                io_units[i].public_output_handshakes[p].put_response(tagged Tag_Reject inv_arbs[p].out.first);
             end
         end
         for (Int#(4) i = 0; i < 4; i = i + 1) begin
             for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-                compute_units[i].public_output_handshakes[p].put_response(tagged Tag_Invalidate inv_arbs[p].out.first);
-                meta_units[i].public_output_handshakes[p].put_response(tagged Tag_Invalidate inv_arbs[p].out.first);
-                matmul_units[i].public_output_handshakes[p].put_response(tagged Tag_Invalidate inv_arbs[p].out.first);
-                pmu_units[i].public_output_handshakes[p].put_response(tagged Tag_Invalidate inv_arbs[p].out.first);
+                compute_units[i].public_output_handshakes[p].put_response(tagged Tag_Reject inv_arbs[p].out.first);
+                meta_units[i].public_output_handshakes[p].put_response(tagged Tag_Reject inv_arbs[p].out.first);
+                matmul_units[i].public_output_handshakes[p].put_response(tagged Tag_Reject inv_arbs[p].out.first);
+                pmu_units[i].public_output_handshakes[p].put_response(tagged Tag_Reject inv_arbs[p].out.first);
             end
         end
         for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin

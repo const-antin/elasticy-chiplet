@@ -401,7 +401,7 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
             Maybe#(ResponseChannel) response = tagged Invalid;
 
             if (invalidate_target[j].notEmpty) begin
-                response = tagged Valid tagged Tag_Invalidate invalidate_target[j].first;
+                response = tagged Valid tagged Tag_Reject invalidate_target[j].first;
                 $display("Passing invalidate target: ", fshow(invalidate_target[j].first));
                 invalidate_target[j].deq;
             end else if (lookup_response[j].notEmpty) begin

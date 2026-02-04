@@ -31,7 +31,7 @@ function DataWithPTarget ch_to_ptarget(ChannelMessage m);
             tx = unpack(resize(pack(p.target.x)));
             ty = unpack(resize(pack(p.target.y)));
         end
-        tagged Tag_Cancel .rc: begin
+        tagged Tag_Terminate .rc: begin
             tx = rc.location.x; ty = rc.location.y;
         end
         default: begin

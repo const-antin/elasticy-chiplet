@@ -165,8 +165,8 @@ module mkPreemptionTable#(
                         $fatal(-1);
                     end 
                 end
-                tagged Tag_Cancel .rq: begin 
-                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL: Preemption Table got Tag_Cancel on its main bus. This should not happen."));
+                tagged Tag_Terminate .rq: begin 
+                    `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL: Preemption Table got Tag_Terminate on its main bus. This should not happen."));
                     if (states[loc] == Draining) begin 
                         storage.enq(loc, tagged Tag_ChannelMessage in);
                         let t <- get_time();
@@ -233,10 +233,10 @@ module mkPreemptionTable#(
                 id: rq.request_id,
                 ctr: 0
             });
-        end else if (req matches tagged Tag_Cancel .rq &&& states[storage_loc] == Draining) begin
+        end else if (req matches tagged Tag_Terminate .rq &&& states[storage_loc] == Draining) begin
             preempt_request_recv.fifof.deq();
             storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
-                body: tagged Tag_Cancel ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
+                body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                 id: rq.request_id,
                 ctr: 0
             });

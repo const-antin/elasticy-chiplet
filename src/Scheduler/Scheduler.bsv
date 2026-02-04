@@ -257,7 +257,7 @@ module mkScheduler#(
         Bool p = ?;
         case (rq) matches 
             tagged Tag_Request .rq: p = rq.request_id.sid.compute_type == my_compute_type;
-            tagged Tag_Cancel .rq: p = rq.request_id.sid.compute_type == my_compute_type;
+            tagged Tag_Terminate .rq: p = rq.request_id.sid.compute_type == my_compute_type;
             default: p = False;
         endcase 
         return p;
@@ -267,7 +267,7 @@ module mkScheduler#(
         GlobalPortID p = ?;
         case (rq) matches 
             tagged Tag_Request .rq: p = rq.request_id;
-            tagged Tag_Cancel .rq: p = rq.request_id;
+            tagged Tag_Terminate .rq: p = rq.request_id;
             default: p = ?;
         endcase 
         return p;
@@ -277,13 +277,13 @@ module mkScheduler#(
         SchedulerToPreemption p = ?;
         case (rq) matches 
             tagged Tag_Request .rq: p = tagged Tag_Request rq;
-            tagged Tag_Cancel .rq: p = tagged Tag_Cancel rq;
+            tagged Tag_Terminate .rq: p = tagged Tag_Terminate rq;
         endcase 
         return p;
     endfunction 
 
 
-    /* This function takes a request and enqueues the correcsponding Tag_Request or Tag_Cancel into the preemption table.
+    /* This function takes a request and enqueues the correcsponding Tag_Request or Tag_Terminate into the preemption table.
      * It also marks the node as ready if it is not already.
      * It does NOT schedule the node yet.
     */

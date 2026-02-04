@@ -138,7 +138,7 @@ module mkOutputHandshakeTest (Test);
             while (sending) noAction();
             $display("All data enqueued and used");
 
-            dut.put_response(tagged Tag_Invalidate t1);
+            dut.put_response(tagged Tag_Reject t1);
             $display("Put invalidate for target 1");
 
             // consume invalidate divider (old test printed it)

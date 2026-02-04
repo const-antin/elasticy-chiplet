@@ -65,7 +65,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     
         if (pending_reconfigure[0] matches tagged Valid {.cfg, .target}) begin
             may_deq_from_reconfigure.send();
-            let new_output_wire = tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Cancel ChannelMessageRequestType {location: target, ctr: request_ctr - 1}, id: cfg}, x: target.x, y: target.y };
+            let new_output_wire = tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Terminate ChannelMessageRequestType {location: target, ctr: request_ctr - 1}, id: cfg}, x: target.x, y: target.y };
             output_wire <= new_output_wire;
             `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Attached from pending reconfigure: ", fshow(new_output_wire)));
         end else if (input_wire matches tagged Valid .in &&& tpl_2(in)) begin
@@ -76,7 +76,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
             case (state[0]) matches
                 tagged Idle: begin
                     if (response_fifo.notEmpty &&&
-                        response_fifo.first matches tagged Tag_Invalidate .invalidate) begin
+                        response_fifo.first matches tagged Tag_Reject .invalidate) begin
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Dropping a response for invalidate since we are idle"));
                         should_deq_from_response_fifo = True;
                     end
@@ -104,21 +104,21 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                         should_deq_from_response_fifo = True;
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("New state is Configured"));
                     end else if (response_fifo.notEmpty &&&
-                        response_fifo.first matches tagged Tag_Invalidate .invalidate &&&
+                        response_fifo.first matches tagged Tag_Reject .invalidate &&&
                         invalidate == current_config.Valid) begin
                         state[0] <= Idle;
                         should_deq_from_response_fifo = True;
-                        request_to_scheduler.enq(tagged Tag_Cancel RequestType {request_id: current_config.Valid, location: location, ctr: ctr});
+                        request_to_scheduler.enq(tagged Tag_Terminate RequestType {request_id: current_config.Valid, location: location, ctr: ctr});
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Request was invalidated before connection was established. Trying again."));
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: WaitingForResponse -> Idle"));
                     end
                 end
                 tagged Configured {.ctr, .location}: begin
                     if (response_fifo.notEmpty &&&
-                        response_fifo.first matches tagged Tag_Invalidate .invalidate &&&
+                        response_fifo.first matches tagged Tag_Reject .invalidate &&&
                         current_config matches tagged Valid .cfg &&&
                         invalidate == cfg) begin
-                        output_wire <= tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Cancel ChannelMessageRequestType {location: location, ctr: ctr}, id: current_config.Valid}, x: location.x, y: location.y };
+                        output_wire <= tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Terminate ChannelMessageRequestType {location: location, ctr: ctr}, id: current_config.Valid}, x: location.x, y: location.y };
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Received invalidate, setting output wire to Cancel for target", fshow(current_config.Valid)));
                         // TODO: If the output is blocked here, we cannot enqueue the Divider. This might be a problem!
                         may_deq_from_response_fifo.send();
@@ -131,7 +131,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
             endcase
             if (response_fifo.notEmpty) begin
                 if (response_fifo.first matches tagged Tag_Response .resp &&& resp.request.request_id == current_config.Valid &&& resp.request.ctr == request_ctr - 1) begin
-                    end else if (response_fifo.first matches tagged Tag_Invalidate .invalidate &&& current_config matches tagged Valid .cfg) begin end else
+                    end else if (response_fifo.first matches tagged Tag_Reject .invalidate &&& current_config matches tagged Valid .cfg) begin end else
                     begin
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Element in response FIFO that is not for this unit. This should not happen. The element is: ", fshow(response_fifo.first)));
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Current config: ", fshow(current_config)));
@@ -168,7 +168,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         state[0] <= Idle;
         case (state[0]) matches
             tagged WaitingForResponse .ctr: begin
-                request_to_scheduler.enq(tagged Tag_Cancel RequestType {request_id: current_config.Valid, location: location, ctr: ctr});
+                request_to_scheduler.enq(tagged Tag_Terminate RequestType {request_id: current_config.Valid, location: location, ctr: ctr});
             end
             tagged Configured {.ctr, .location}: begin
                 pending_reconfigure[0] <= tagged Valid tuple2(current_config.Valid, location);
@@ -179,7 +179,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     method Action put_response(ResponseChannel response);
         if (state[0] matches tagged WaitingForResponse .ctr &&& response matches tagged Tag_Response .resp &&& current_config matches tagged Valid .cfg &&& resp.request.request_id == cfg &&& resp.request.ctr == ctr) begin
             response_fifo.enq(response);
-        end else if (response matches tagged Tag_Invalidate .invalidate &&& current_config matches tagged Valid .cfg &&& invalidate == cfg) begin
+        end else if (response matches tagged Tag_Reject .invalidate &&& current_config matches tagged Valid .cfg &&& invalidate == cfg) begin
             response_fifo.enq(response);
         end else begin
             `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Dropping response: ", fshow(response)));

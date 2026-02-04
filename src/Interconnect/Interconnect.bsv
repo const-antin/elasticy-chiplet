@@ -20,7 +20,7 @@ import Parameters::*;
 /* Utility functions */
 function Bool data_is_cancel(ChannelMessage data); 
     Bool is_cancel = False;
-    if (data.body matches tagged Tag_Cancel .canc) begin
+    if (data.body matches tagged Tag_Terminate .canc) begin
         is_cancel = True;
     end
     return is_cancel;

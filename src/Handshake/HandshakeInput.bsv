@@ -105,7 +105,7 @@ module mkInputHandshake#(
                 input_data.deq();
                 unblock_token_queue.enq(unb);
             end
-            tagged Tag_Cancel .canc: begin
+            tagged Tag_Terminate .canc: begin
                 if (state == Active) begin
                     state <= Paused;
                     input_data.deq();

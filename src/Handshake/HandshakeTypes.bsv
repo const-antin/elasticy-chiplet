@@ -17,7 +17,7 @@ typedef struct {
 
 typedef union tagged {
     RequestType Tag_Request;      // Request the location of the target.
-    RequestType Tag_Cancel;       // Cancel the connection.
+    RequestType Tag_Terminate;       // Cancel the connection.
 } RequestChannel deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -27,7 +27,7 @@ typedef struct {
 
 typedef union tagged {
     Response Tag_Response;     // Response for a request. This comes from the target node.
-    RequestID Tag_Invalidate;  // Invalidates an open channel. This comes from the scheduler.
+    RequestID Tag_Reject;  // Invalidates an open channel. This comes from the scheduler.
 } ResponseChannel deriving (Bits, Eq, FShow);
 
 typedef ChannelMessageBody Data;

@@ -107,7 +107,7 @@ module mkModernHeteroSystemTest (Test);
         GlobalPortID p = ?;
         case (rc) matches
             tagged Tag_Request .rq: p = rq.request_id;
-            tagged Tag_Cancel .rq: p = rq.request_id;
+            tagged Tag_Terminate .rq: p = rq.request_id;
         endcase
         return p;
     endfunction
@@ -116,7 +116,7 @@ module mkModernHeteroSystemTest (Test);
         Location l = ?;
         case (rc) matches
             tagged Tag_Request .rq: l = rq.location;
-            tagged Tag_Cancel .rq: l = rq.location;
+            tagged Tag_Terminate .rq: l = rq.location;
         endcase
         return l;
     endfunction
@@ -420,7 +420,7 @@ module mkModernHeteroSystemTest (Test);
     rule broadcast_invalidate if (inv_arb.out.notEmpty);
         let id = inv_arb.out.first;
         inv_arb.out.deq;
-        ResponseChannel resp = tagged Tag_Invalidate id;
+        ResponseChannel resp = tagged Tag_Reject id;
         // Broadcast to ALL output handshakes (they will drop if not relevant)
         for (Int#(4) i = 0; i < 3; i = i + 1) begin
             for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
