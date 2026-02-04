@@ -41,9 +41,9 @@ module mkAccumBigTile#(
     Reg#(AccumBigTileState) state <- mkReg(AccumBigTile_Fill);
     Wire#(AccumBigTileState) next_state <- mkWire;
 
-    PulseWire activity_internal <- mkPulseWireOR;
-    PulseWire activity_to_pmu <- mkPulseWireOR;
-    PulseWire activity_to_ext <- mkPulseWireOR;
+    Wire#(Bool) activity_internal <- mkDWire(False);
+    Wire#(Bool) activity_to_pmu <- mkDWire(False);
+    Wire#(Bool) activity_to_ext <- mkDWire(False);
     Wire#(Bool) activityWire <- mkDWire(False);
 
     Wire#(Maybe#(ChannelMessage)) input_from_ext <- mkDWire(tagged Invalid);
@@ -51,9 +51,9 @@ module mkAccumBigTile#(
     Wire#(Maybe#(ChannelMessage)) output_to_ext <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) output_to_pmu <- mkDWire(tagged Invalid);
 
-    PulseWire input_from_ext_used <- mkPulseWireOR;
-    PulseWire input_from_pmu_used_a <- mkPulseWireOR;
-    PulseWire input_from_pmu_used_b <- mkPulseWireOR;
+    Wire#(Bool) input_from_ext_used <- mkDWire(False);
+    Wire#(Bool) input_from_pmu_used_a <- mkDWire(False);
+    Wire#(Bool) input_from_pmu_used_b <- mkDWire(False);
 
     rule compute if (configured == CONFIGURED && !reconfiguring);
         if (input_from_ext matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .inner_tuple &&& state == AccumBigTile_Fill) begin 
@@ -63,7 +63,7 @@ module mkAccumBigTile#(
             end else if (st == 2) begin 
                 next_state <= AccumBigTile_Accum;
             end
-            activity_internal.send();
+            activity_internal <= True;
 
             `DEBUG_ACCUMBIGTILE_DISPLAY(("Forwarding to PMU: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token), id: cur.id})));
             output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token), id: cur.id};
@@ -132,6 +132,7 @@ module mkAccumBigTile#(
     endmethod
     
     method Action set_state(ReconfigurableComputeUnitState st);
+        reconfiguring.send();
         if (st matches tagged Tag_AccumBigTile .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
             state <= s;
             configured <= CONFIGURED;
@@ -139,6 +140,7 @@ module mkAccumBigTile#(
     endmethod
 
     method Action set_default_config();
+        reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             state <= AccumBigTile_Fill;
             configured <= CONFIGURED;
@@ -162,8 +164,8 @@ module mkAccumBigTile#(
     interface SendCommit send_to_ext;
         method Action ack();
             if (output_to_ext matches tagged Valid .msg) begin
-                input_from_pmu_used_a.send();
-                activity_to_ext.send();
+                input_from_pmu_used_a <= True;
+                activity_to_ext <= True;
             end 
         endmethod
 
@@ -190,12 +192,12 @@ module mkAccumBigTile#(
         method Action ack();
             if (output_to_pmu matches tagged Valid .msg) begin
                 if (state == AccumBigTile_Fill) begin 
-                    input_from_ext_used.send();
+                    input_from_ext_used <= True;
                 end else if (state == AccumBigTile_Accum) begin
-                    input_from_pmu_used_b.send();
-                    input_from_ext_used.send();
+                    input_from_pmu_used_b <= True;
+                    input_from_ext_used <= True;
                 end
-                activity_to_pmu.send();
+                activity_to_pmu <= True;
             end 
         endmethod
     endinterface

@@ -117,6 +117,7 @@ module mkAccumBigTileTest(Test);
         if (tpl_1(k.body.Tag_Inner).Tag_Tile != 4 || tpl_2(k.body.Tag_Inner) != state_to_output_st(drained)) begin
             $display("FAIL: %s", fshow(k));
             $display("Expected st: %d", state_to_output_st(drained));
+            $display("Expected tile 4, got %d", tpl_1(k.body.Tag_Inner).Tag_Tile);
             test_failure_with_code(1);
         end
         $display("drained: %d (Tile ", drained, fshow(k), ")");
