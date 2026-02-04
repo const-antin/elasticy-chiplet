@@ -1,10 +1,5 @@
-# HWSIM Bluespec
-
-This is a classic Bluespec SystemVerilog (BSV) project that demonstrates:
-- Module design with interfaces
-- Testbench creation
-- Verilog generation
-- Simulation and testing
+# Elasticy
+This repository contains the source code of the Elasticy architecture. 
   
 ## Prerequisites
 
