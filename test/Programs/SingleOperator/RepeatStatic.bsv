@@ -42,7 +42,7 @@ module mkPackedConfigsSmoke(Empty);
  targets[2] = tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 2 };
 
  ReconfigurableMETA_CHAIN_3_Config config_0 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(3), my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }} /* no meta node in group */,
+    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(3)} /* no meta node in group */,
     mu2: tagged Valid tagged Tag_RepeatStatic RepeatStaticConfig {input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(2)} /* no meta node in group */,
     mu3: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)} /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_MU },

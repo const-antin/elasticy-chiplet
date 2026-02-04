@@ -43,7 +43,7 @@ targets[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:Comput
 targets[2] = tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 2 };
 
  ReconfigurableMETA_CHAIN_3_Config config_0 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(16), my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }} /* no meta node in group */,
+    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(16)} /* no meta node in group */,
     mu2: tagged Valid tagged Tag_Broadcast BroadcastConfig {input_idx: fromInteger(0), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Cons(tagged Valid fromInteger(2), Cons(tagged Valid fromInteger(3), Nil)))), tagged Invalid)} /* no meta node in group */,
     mu3: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(3)},
     id: StreamID{ id:0, compute_type: ComputeType_MU },

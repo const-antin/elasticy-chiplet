@@ -36,14 +36,27 @@ endfunction
 (* synthesize *)
 module mkPackedConfigsSmoke(Empty);
 
+Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets = replicate(tagged Invalid);
+targets[0] = tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 0 };
+targets[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 1 };
  ReconfigurableMETA_CHAIN_3_Config config_0 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(2), my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }} /* no meta node in group */,
-    mu2: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(2), my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }} /* no meta node in group */,
-    mu3: tagged Valid tagged Tag_Broadcast BroadcastConfig {input_idx: fromInteger(0), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Nil)), tagged Invalid)} /* no meta node in group */,
+    mu1: tagged Invalid, //tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(4)} /* no meta node in group */,
+    mu2: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(1), max: fromInteger(4)} /* no meta node in group */,
+    mu3: tagged Valid tagged Tag_Partition PartitionConfig {input_idx: fromInteger(0), sel_idx: fromInteger(1), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Nil)), tagged Invalid), min_sel_idx: fromInteger(0)} /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_MU },
+    targets: targets,
+    ready: True
+ };
+
+ReconfigurableMETA_CHAIN_3_Config config_1 = ReconfigurableMETA_CHAIN_3_Config {
+    mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)} /* no meta node in group */,
+    mu2: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(1)} /* no meta node in group */,
+    mu3: tagged Invalid, 
+    id: StreamID{ id:1, compute_type: ComputeType_MU },
     targets: replicate(tagged Invalid),
     ready: True
  };
+
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);
   function UInt#(32) divB(UInt#(32) x); return x / fromInteger(16); endfunction
@@ -56,6 +69,7 @@ module mkPackedConfigsSmoke(Empty);
         case (b)
   0: case (j)
   0: encoder.writeInstruction(tagged Tag_META_CHAIN_3 config_0);
+  1: encoder.writeInstruction(tagged Tag_META_CHAIN_3 config_1);
   default: noAction;
   endcase
         default: noAction;

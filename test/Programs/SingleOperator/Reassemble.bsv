@@ -37,22 +37,36 @@ endfunction
 module mkPackedConfigsSmoke(Empty);
 
  Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets = replicate(tagged Invalid);
- targets[0] = tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 0 };
+ targets[0] = tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_CU }, pid: 0 };
  targets[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 1 };
  targets[2] = tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 2 };
 
  ReconfigurableMETA_CHAIN_3_Config config_0 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(3), my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }} /* no meta node in group */,
-    mu2: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(1), max: fromInteger(1), my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 1 }} /* no meta node in group */,
-    mu3: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(2), max: fromInteger(1), my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 2 }} /* no meta node in group */,
+    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(2)} /* no meta node in group */,
+    mu2: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(1), max: fromInteger(1)} /* no meta node in group */,
+    mu3: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(2), max: fromInteger(1)} /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_MU },
     targets: targets,
     ready: True
  };
 
+ ReconfigurableCOMPUTE_DIRECT_Config config_2 = ReconfigurableCOMPUTE_DIRECT_Config {
+    cu1: tagged Valid tagged Tag_Accum AccumulateConfig {opc: ADD_BF16, rank: fromInteger(1), init: fromInteger(0), input_idx: fromInteger(0), output_idx: fromInteger(0)},
+    cu2: tagged Invalid,
+    id: StreamID{ id:1, compute_type: ComputeType_CU },
+    targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 0 }),
+    ready: True
+ };
 
  ReconfigurableMETA_CHAIN_3_Config config_1 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Reassemble ReassembleConfig {input_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Cons(tagged Invalid, Nil))), tagged Invalid), output_idx: fromInteger(0), num_inputs: fromInteger(3), sel_fifo_idx: fromInteger(0), idx_lo: fromInteger(0), idx_hi: fromInteger(2), partition_indices: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(2), Nil)), 0)} /* no meta node in group */,
+    mu1: tagged Valid tagged Tag_Reassemble ReassembleConfig {
+      input_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Cons(tagged Invalid, Nil))), tagged Invalid), 
+      sel_fifo_idx: fromInteger(2), 
+      output_idx: fromInteger(0), 
+      num_inputs: fromInteger(3), 
+      idx_lo: fromInteger(0), 
+      idx_hi: fromInteger(2), 
+      partition_indices: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(2), Nil)), 0)} /* no meta node in group */,
     mu2: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
     mu3: tagged Invalid,
     id: StreamID{ id:1, compute_type: ComputeType_MU },
@@ -72,6 +86,8 @@ module mkPackedConfigsSmoke(Empty);
         case (b)
   0: case (j)
   0: encoder.writeInstruction(tagged Tag_META_CHAIN_3 config_0);
+  1: encoder.writeInstruction(tagged Tag_META_CHAIN_3 config_1);
+  2: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_2);
   default: noAction;
   endcase
         default: noAction;

@@ -50,8 +50,8 @@ targets[2] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:Comput
 
  ReconfigurableMETA_CHAIN_3_Config config_1 = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
-    mu2: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(1), max: fromInteger(16), my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }} /* no meta node in group */,
-    mu3: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(2), max: fromInteger(16), my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }} /* no meta node in group */,
+    mu2: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(1), max: fromInteger(16)},
+    mu3: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(2), max: fromInteger(16)},
     id: StreamID{ id:0, compute_type: ComputeType_MU },
     targets: targets,
     ready: True

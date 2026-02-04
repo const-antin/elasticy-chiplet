@@ -37,7 +37,7 @@ endfunction
 module mkPackedConfigsSmoke(Empty);
 
  ReconfigurableMETA_CHAIN_3_Config config_0 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(1), my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }} /* no meta node in group */,
+    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(1)},
     mu2: tagged Valid tagged Tag_Flatten FlattenConfig {input_idx: fromInteger(0), output_idx: 0, rank: fromInteger(0)} /* no meta node in group */,
     mu3: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
     id: StreamID{ id:0, compute_type: ComputeType_MU },

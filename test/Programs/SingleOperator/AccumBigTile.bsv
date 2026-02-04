@@ -1,4 +1,6 @@
 // Expected output: Printer sends 1 element of ST 0
+// The current version skips the PMU and just bufferizes the intermediate result
+// within the interconnect itself. Thats not always possible without deadlock.
 
 package PackedConfigs;
 import Reconfigurable_Any::*;
@@ -40,12 +42,11 @@ module mkPackedConfigsSmoke(Empty);
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ 
         output_idx: fromInteger(0), 
-        tensor_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(2), Cons(fromInteger(5), Cons(fromInteger(5), Nil)))), fromInteger(0)), 
-        out_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(2), Cons(fromInteger(5), Cons(fromInteger(5), Nil)))), fromInteger(0)), 
+        tensor_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(2), Cons(fromInteger(2), Cons(fromInteger(2), Nil)))), fromInteger(0)), 
+        out_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(2), Cons(fromInteger(2), Cons(fromInteger(2), Nil)))), fromInteger(0)), 
         stride: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
         transposed: False, 
-        file_path_id: fromInteger(0), 
-        id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0 } }
+        file_path_id: fromInteger(0) }
         ),
     mu1: tagged Invalid, 
     mu2: tagged Invalid /* no meta node in group */,
@@ -57,11 +58,11 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
 
 Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets_cu = replicate(tagged Invalid);
 targets_cu[0] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 };
-targets_cu[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 };
+targets_cu[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 1 };
   ReconfigurableCOMPUTE_DIRECT_Config config_1 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid tagged Tag_AccumBigTile AccumulateBigTileConfig { 
         opc: ADD_BF16, 
-        rank: fromInteger(2), 
+        rank: fromInteger(3), 
         input_idx: fromInteger(0), 
         partial_input_idx: fromInteger(1),
         partial_output_idx: fromInteger(1),
