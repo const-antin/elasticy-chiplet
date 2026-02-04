@@ -1,15 +1,12 @@
 # HWSIM Bluespec
 
-## Test Status
-[![bluespec-tests](https://github.com/const-antin/hwsim-bluespec/actions/workflows/tests.yml/badge.svg?branch=feature/preempt-with-handshake-system-test)](https://github.com/const-antin/hwsim-bluespec/actions/workflows/tests.yml)
-
+This is a classic Bluespec SystemVerilog (BSV) project that demonstrates:
+- Module design with interfaces
+- Testbench creation
+- Verilog generation
+- Simulation and testing
+  
 ## Prerequisites
-
-- Bluespec SystemVerilog (BSV) compiler
-- C++ compiler (for DPI components)
-- CMake (for Ramulator2 build)
-
-## Building
 
 1. **Build Ramulator2** (required for memory simulation):
    ```bash
@@ -98,15 +95,7 @@ The project integrates with Ramulator2 for realistic memory system simulation:
 
 ## Troubleshooting
 
-### Common Issues
-
-1. **Build failures**: Ensure Ramulator2 is built first
-2. **Test timeouts**: Increase the default `--timeout` in `.github/workflows/tests.yml` (CI),
-   or add a per-test `[timeout_minutes=...]` annotation in the BSV test module.
-
-## Contributing
-
-When adding new tests:
-1. Create a new BSV file in the `test/` directory
-2. Define a test module with the `Test` interface (e.g. `module mkMyTest(Test); ... endmodule`)
-3. The test will be automatically discovered by `run_tests.py` / `run_tests.sh`
+- If `bsc` command is not found, ensure Bluespec is properly installed and in your PATH
+- If compilation fails, check that all imports are correct
+- For simulation issues, ensure all dependencies are satisfied
+- For Verilog simulation, ensure you have a Verilog simulator installed (iverilog, vcs, etc.) 
