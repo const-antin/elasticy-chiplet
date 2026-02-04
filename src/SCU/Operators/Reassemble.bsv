@@ -42,7 +42,6 @@ module mkReassemble#(
     Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Bool) input_used <- mkDWire(False);
     Wire#(Maybe#(UInt#(TLog#(NUM_PORTS)))) next_port <- mkDWire(tagged Invalid);
-    Wire#(Maybe#(UInt#(TLog#(NUM_PORTS)))) m_sel_pos_w <- mkWire;
     Wire#(Bool) select_used <- mkDWire(False);
     
     Vector#(NUM_PORTS, Wire#(Maybe#(ChannelMessage))) input_messages <- replicateM(mkDWire(tagged Invalid));
@@ -123,8 +122,10 @@ module mkReassemble#(
                                 tpl_1(selector_tuple) matches tagged Tag_Tile .selector);
         let sel_mask = truncate(selector);
         let m_sel_pos = firstOne128(sel_mask);
+        `DEBUG_REASSEMBLE_DISPLAY(("m_sel_pos: ", fshow(m_sel_pos)));
         if (m_sel_pos matches tagged Valid .sel_pos) begin
             let np = findLocalInputPort(truncate(sel_pos), idx_lo, idx_hi, num_inputs, partition_indices);
+            `DEBUG_REASSEMBLE_DISPLAY(("np: ", fshow(np)));
             next_port <= tagged Valid np;
             if (input_messages[np] matches tagged Valid .msg &&& msg.body matches tagged Tag_Inner .inner_tuple) begin
                 let {inner_data, st, inner_count, end_token} = inner_tuple;

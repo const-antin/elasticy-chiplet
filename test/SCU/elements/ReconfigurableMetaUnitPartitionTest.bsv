@@ -22,20 +22,20 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
         0
     );
 
-    Reg#(Bool) received_output <- mkReg(False);
+    Reg#(UInt#(32)) received_output <- mkReg(0);
 
     rule display_output;
-        Bool received_any_output = False;
+        UInt#(32) received_any_output = 0;
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             
             if (outputs[i].notEmpty) begin
                 $display("Output %d: %s", i, fshow(outputs[i].first));
                 outputs[i].deq;
-                received_any_output = True;
+                received_any_output = received_any_output + 1;
             end
         end
-        if (received_any_output) begin
-            received_output <= True;
+        if (received_any_output > 0) begin
+            received_output <= received_any_output + received_output;
         end
     endrule 
 
@@ -64,21 +64,26 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
             action 
                 inputs[0].enq(
                     ChannelMessage {
-                        body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), 
+                        body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 0, 0), 
                         id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0},
                         ctr: 0
                     }
                 );
                 inputs[1].enq(
                     ChannelMessage {
-                        body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), 
+                        body: tagged Tag_Inner tuple4(tagged Tag_Tile 55555, 0, 0, 0), 
                         id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1},
                         ctr: 0
                     }
                 );
                 $display("Enqueued input 1");
             endaction 
-            await(received_output);
+            action 
+                inputs[0].enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 1, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0}, ctr: 0 });
+                inputs[1].enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 66666, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1}, ctr: 0 });
+                $display("Enqueued data to input 0 and 1");
+            endaction 
+            await(received_output == 2);
             test_success();
         endseq 
     );
