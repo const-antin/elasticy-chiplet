@@ -134,7 +134,11 @@ module mkPartition#(
                 endmethod
 
                 method Maybe#(ChannelMessage) dataout();
-                    return output_messages[i];
+                    Maybe#(ChannelMessage) r = tagged Invalid;
+                    if (!dequeued[i]) begin
+                        r = output_messages[i];
+                    end
+                    return r;
                 endmethod
             endinterface);
         endfunction
