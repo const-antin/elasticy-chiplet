@@ -54,7 +54,7 @@ interface NeighborOutputIfc;
 endinterface
 
 module mkNeighborOutput#(Integer x, Integer y) (NeighborOutputIfc);
-    FIFOF#(DataFlit) data_out <- mkPipelineFIFOF;
+    FIFOF#(DataFlit) data_out <- mkBypassFIFOF;
 
     interface FIFOF put;
         method Action enq(DataFlit data);
