@@ -449,8 +449,12 @@ int c_grid_noc_can_put_ch(int x, int y) {
 // Enqueue a "ChannelMessage" (as bits) into PMU[x,y]'s noc_data_in.
 // bits is treated exactly like CMsgBits: [tag,id,st,dealloc,tile...]
 void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
+    printf("C: c_grid_noc_put_ch called for PMU(%d,%d)\n", x, y);
     PMU* p = at(x, y);
     if (fifo_full(&p->ports.noc_data_in)) {
+        printf("C: c_grid_noc_put_ch: FIFO full, cannot enqueue message to PMU(%d,%d)\n", x, y);
+        printf("C: THIS SHOULDNT HAPPEN IF CAN_PUT CHECKED BEFORE\n");
+        fflush(stdout);
         return;
     }
 
@@ -458,7 +462,7 @@ void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
     memset(&m, 0, sizeof(m));
 
     // Tag
-    m.tag = (MsgTag)bits[0];
+    m.tag = (int)bits[0];
 
     // origin
     m.origin.x = (int)bits[1];
@@ -469,11 +473,11 @@ void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
     m.target.y = (int)bits[4];
 
     // dw.data.st
-    m.dw.data.st.st = (int8_t)bits[5];
+    m.dw.data.st.st = (int)bits[5];
 
     // dw.loc
-    m.dw.loc.set        = (int16_t)bits[6];
-    m.dw.loc.frame      = (int16_t)bits[7];
+    m.dw.loc.set        = (int)bits[6];
+    m.dw.loc.frame      = (int)bits[7];
     m.dw.loc.coords.x   = (int)bits[8];
     m.dw.loc.coords.y   = (int)bits[9];
 
@@ -481,8 +485,8 @@ void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
     m.dw.has_next = (bits[10] != 0);
 
     // dw.next
-    m.dw.next.set        = (int16_t)bits[11];
-    m.dw.next.frame      = (int16_t)bits[12];
+    m.dw.next.set        = (int)bits[11];
+    m.dw.next.frame      = (int)bits[12];
     m.dw.next.coords.x   = (int)bits[13];
     m.dw.next.coords.y   = (int)bits[14];
 
@@ -491,12 +495,14 @@ void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
 
     // Only store/load are expected on NoC
     if (m.tag != MSG_STORE && m.tag != MSG_LOAD) {
+        printf("C: c_grid_noc_put_ch: Unexpected tag %d on NoC for PMU(%d,%d)\n", m.tag, x, y);
         // You can assert here if you want
         // fprintf(stderr, "Unexpected tag %d on NoC\n", m.tag);
         return;
     }
 
     fifo_enq(&p->ports.noc_data_in, m);
+    printf("C: c_grid_noc_put_ch: Enqueued message to PMU(%d,%d) noc_data_in\n", x, y);
 }
 
 // Does PMU[x,y] have a NoC message ready on noc_data_out?

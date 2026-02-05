@@ -206,9 +206,16 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
 handle_neighbor_store:
     {
         // 2) neighbor STORE
-        printf("Reached handle_neighbor_store in pmu.c\n");
+        printf(PMU_PREFIX "Reached handle_neighbor_store in pmu.c\n", PMU_COORDS(p));
         Message n;
-        if (!fifo_take_tag(&p->ports.noc_data_in, MSG_STORE, &n)) return;
+        if (!fifo_take_tag(&p->ports.noc_data_in, MSG_STORE, &n)) {
+            if (!fifo_empty(&p->ports.noc_data_in)) {
+                Message peeked;
+                fifo_peek(&p->ports.noc_data_in, &peeked);
+                printf(PMU_PREFIX "Next message in noc_data_in is not STORE, it's tag %d at cycle %d\n", PMU_COORDS(p), peeked.tag, p->cycle);
+            }
+            return;
+        }
 
         printf(PMU_PREFIX "handling STORE from neighbor %d (st=%d) at cycle %d\n", PMU_COORDS(p), n.dw.data.st.st, p->cycle);
 
@@ -218,6 +225,7 @@ handle_neighbor_store:
         // Link update (local) - not necessary because we don't store next pointers within a set
         if (loc.frame>0) {
             StorageAddr prev=(StorageAddr){loc.set,(uint16_t)(loc.frame-1),loc.coords};
+            // StorageAddr loc=(StorageAddr){loc.set,(uint16_t)(loc.frame), prev.coords};
             pmu_stage_link(p, prev, loc);
             printf("Staging link neighbors between (%d, %d), %d, %d -> (%d, %d), %d, %d at cycle %d\n", PMU_COORDS(p), prev.coords.x, prev.coords.y, prev.set, prev.frame, loc.coords.x, loc.coords.y, loc.set, loc.frame, p->cycle);
         } 

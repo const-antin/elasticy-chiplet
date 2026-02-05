@@ -87,10 +87,14 @@ module mkMemoryUnit#(
         // handle Neighbor input -> C grid NoC
         if (neighbor_in.notEmpty &&& c_grid_noc_can_put_ch(x, y)) begin
             ChannelMessage m = neighbor_in.first;
+            if (m.body matches tagged Tag_NoC .p) begin
+                c_grid_noc_put_ch(x, y, encodeNoCPayload(p));
+                $display("neighbor_in_used at (%d, %d): ", x, y, fshow(m));
+                neighbor_in.deq;
+            end else begin
+                let t = $finish(-1); // ERROR this shouldn't happen
+            end
             // Just forward the channel message to the C PMU NoC
-            c_grid_noc_put_ch(x, y, m);
-            $display("neighbor_in_used: ", fshow(m));
-            neighbor_in.deq;
         end
 
         // Handle NEIGHBOR output <- C grid NoC
@@ -104,7 +108,7 @@ module mkMemoryUnit#(
                 : GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
             let neighbor_outmsg = ChannelMessage { body: tagged Tag_NoC p, id: gid, ctr: 0 };
             neighbor_out_msg <= tagged Valid neighbor_outmsg;
-            $display("neighbor_out_msg: ", fshow(neighbor_outmsg));
+            $display("neighbor_out_msg at (%d, %d): ", x, y, fshow(neighbor_outmsg));
             neighbor_out.enq(neighbor_outmsg);
         end
     endrule 

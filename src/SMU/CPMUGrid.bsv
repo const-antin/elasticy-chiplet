@@ -7,7 +7,7 @@ import Configs::*;
 import Operation::*;
 
 import "BDPI" function Bool c_grid_noc_can_put_ch (int x, int y);
-import "BDPI" function Action c_grid_noc_put_ch (int x, int y, ChannelMessage m);
+import "BDPI" function Action c_grid_noc_put_ch (int x, int y, NocChBits m);
 import "BDPI" function Bool c_grid_noc_can_get_ch (int x, int y);
 import "BDPI" function ActionValue#(NocChBits) c_grid_noc_get_ch (int x, int y);
 
@@ -31,6 +31,46 @@ typedef Bit#(32) Word32;
 // convenience views into the bitvector as 32-bit words
 function Word32 getWord(NocChBits bits, Integer idx);
   return bits[32*idx + 31 : 32*idx];
+endfunction
+
+function NocChBits encodeNoCPayload(NoCPayload p);
+  Bit#(32) w0  = pack(p.tag);
+  Bit#(32) w1  = zeroExtend(pack(p.origin.x));
+  Bit#(32) w2  = zeroExtend(pack(p.origin.y));
+  Bit#(32) w3  = zeroExtend(pack(p.target.x));
+  Bit#(32) w4  = zeroExtend(pack(p.target.y));
+  Bit#(32) w5  = zeroExtend(pack(p.data.st));       // StopToken -> 32b
+  Bit#(32) w6  = zeroExtend(pack(p.loc.set));       // int16 -> 32
+  Bit#(32) w7  = zeroExtend(pack(p.loc.frame));     // int16 -> 32
+  Bit#(32) w8  = zeroExtend(pack(p.loc.coords.x));
+  Bit#(32) w9  = zeroExtend(pack(p.loc.coords.y));
+  Bit#(32) w10 = p.has_next ? 32'h1 : 32'h0;
+  Bit#(32) w11 = zeroExtend(pack(p.next.set));
+  Bit#(32) w12 = zeroExtend(pack(p.next.frame));
+  Bit#(32) w13 = zeroExtend(pack(p.next.coords.x));
+  Bit#(32) w14 = zeroExtend(pack(p.next.coords.y));
+  Bit#(TILE_SIZE_PMU) tileBits = pack(p.data.t);
+
+  NocChBits bits = 0;
+  bits[31:0]               = w0;
+  bits[63:32]              = w1;
+  bits[95:64]              = w2;
+  bits[127:96]             = w3;
+  bits[159:128]            = w4;
+  bits[191:160]            = w5;
+  bits[223:192]            = w6;
+  bits[255:224]            = w7;
+  bits[287:256]            = w8;
+  bits[319:288]            = w9;
+  bits[351:320]            = w10;
+  bits[383:352]            = w11;
+  bits[415:384]            = w12;
+  bits[447:416]            = w13;
+  bits[479:448]            = w14;
+
+  Integer hdrBits = valueOf(NOC_CH_HEADER_WORDS) * 32;
+  bits[hdrBits + valueOf(TILE_SIZE_PMU) - 1 : hdrBits] = tileBits;
+  return bits;
 endfunction
 
 function NoCPayload decodeNoCPayload(NocChBits bits);

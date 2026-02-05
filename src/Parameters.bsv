@@ -42,10 +42,10 @@ typedef TMax#(NUM_INPUTS_PER_PCU, TMax#(NUM_OUTPUTS_PER_PCU, TMax#(NUM_INPUTS_PE
 
 typedef 4 NUM_STAGES;
 
-typedef 2 FRAMES_PER_SET;
+typedef 8 FRAMES_PER_SET;
 typedef TMax#(1, TLog#(FRAMES_PER_SET)) FRAMES_PER_SET_LOG;
 typedef UInt#(FRAMES_PER_SET_LOG) FRAME_INDEX;
-typedef 4 SETS;
+typedef 2 SETS;
 typedef TLog#(SETS) SETS_LOG;
 typedef UInt#(SETS_LOG) SET_INDEX;
 typedef TMul#(FRAMES_PER_SET, SETS) MAX_ENTRIES;
