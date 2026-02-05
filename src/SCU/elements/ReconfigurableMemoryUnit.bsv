@@ -64,7 +64,6 @@ module mkMemoryUnit#(
     // Wires for PMU handling (no FIFO operations)
     Wire#(Bool) data_in_used <- mkDWire(False);
     Wire#(Bool) token_in_used <- mkDWire(False);
-    Wire#(Bool) neighbor_in_used <- mkDWire(False);
     Wire#(Maybe#(ChannelMessage)) token_out_msg <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) data_out_msg <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) neighbor_out_msg <- mkDWire(tagged Invalid);
@@ -84,8 +83,35 @@ module mkMemoryUnit#(
     // NOTE: Do not index vectors with runtime Int#(32) here (illegal). When you
     // actually use the FIFOs, select via case/mux on the indices.
 
+    rule handle_neighbor;
+        // handle Neighbor input -> C grid NoC
+        if (neighbor_in.notEmpty &&& c_grid_noc_can_put_ch(x, y)) begin
+            ChannelMessage m = neighbor_in.first;
+            // Just forward the channel message to the C PMU NoC
+            c_grid_noc_put_ch(x, y, m);
+            $display("neighbor_in_used: ", fshow(m));
+            neighbor_in.deq;
+        end
+
+        // Handle NEIGHBOR output <- C grid NoC
+        if (c_grid_noc_can_get_ch(x, y) &&& neighbor_out.notFull) begin
+            NocChBits bits <- c_grid_noc_get_ch(x, y);
+            NoCPayload p = decodeNoCPayload(bits);
+
+            // Build fully-initialized ChannelMessage for NoC routing
+            GlobalPortID gid = isValid(my_id)
+                ? my_id.Valid
+                : GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
+            let neighbor_outmsg = ChannelMessage { body: tagged Tag_NoC p, id: gid, ctr: 0 };
+            neighbor_out_msg <= tagged Valid neighbor_outmsg;
+            $display("neighbor_out_msg: ", fshow(neighbor_outmsg));
+            neighbor_out.enq(neighbor_outmsg);
+        end
+    endrule 
+
     // ================== PMU HANDLING (wires only) ==================
     rule pmu_handle if (!reconfiguring &&& configured == CONFIGURED);
+        $display("Running PMU_Handle for PMU at (%d, %d)", x, y);
         Bool any_pmu_activity = False;
         UInt#(32) rank_update = 0;
         
@@ -162,16 +188,6 @@ module mkMemoryUnit#(
         end
         rank_count <= rank_count + rank_update;
 
-        // handle Neighbor input -> C grid NoC
-        if (neighbor_in.notEmpty &&& c_grid_noc_can_put_ch(x, y)) begin
-            ChannelMessage m = neighbor_in.first;
-            // Just forward the channel message to the C PMU NoC
-            c_grid_noc_put_ch(x, y, m);
-            neighbor_in_used <= True;
-            any_pmu_activity = True;
-            $display("neighbor_in_used: ", fshow(m));
-        end
-
         // Handle TOKEN output <- C grid
         if (c_grid_can_get(x, y, 0) &&& output_fifos[rg_token_out_idx].notFull) begin
             let w <- c_grid_get_bits(x, y, 0);
@@ -204,22 +220,6 @@ module mkMemoryUnit#(
             data_out_msg <= tagged Valid m;
             `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("data_out_msg: ", fshow(m)));
             any_pmu_activity = True;
-        end
-        
-        // Handle NEIGHBOR output <- C grid NoC
-        if (c_grid_noc_can_get_ch(x, y) &&& neighbor_out.notFull) begin
-            NocChBits bits <- c_grid_noc_get_ch(x, y);
-            NoCPayload p = decodeNoCPayload(bits);
-
-            // Build fully-initialized ChannelMessage for NoC routing
-            GlobalPortID gid = isValid(my_id)
-                ? my_id.Valid
-                : GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
-            let neighbor_outmsg = ChannelMessage { body: tagged Tag_NoC p, id: gid, ctr: 0 };
-            neighbor_out_msg <= tagged Valid neighbor_outmsg;
-            any_pmu_activity = True;
-            $display("neighbor_out_msg: ", fshow(neighbor_outmsg));
-            neighbor_out.enq(neighbor_outmsg);
         end
         
         pmu_activity <= any_pmu_activity;

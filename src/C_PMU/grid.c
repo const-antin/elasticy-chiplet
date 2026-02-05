@@ -437,8 +437,13 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
 
 // Can PMU[x,y] accept another NoC message on noc_data_in?
 int c_grid_noc_can_put_ch(int x, int y) {
+    printf("C: c_grid_noc_can_put_ch called for PMU(%d,%d)\n", x, y);
+    fflush(stdout);
     PMU* p = at(x, y);
-    return !fifo_full(&p->ports.noc_data_in);
+    int r = !fifo_full(&p->ports.noc_data_in);
+    printf("C: c_grid_noc_can_put_ch returned %d\n", r);
+    fflush(stdout);
+    return r;
 }
 
 // Enqueue a "ChannelMessage" (as bits) into PMU[x,y]'s noc_data_in.

@@ -206,6 +206,7 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
 handle_neighbor_store:
     {
         // 2) neighbor STORE
+        printf("Reached handle_neighbor_store in pmu.c\n");
         Message n;
         if (!fifo_take_tag(&p->ports.noc_data_in, MSG_STORE, &n)) return;
 
