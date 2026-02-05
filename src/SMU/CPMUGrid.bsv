@@ -11,10 +11,8 @@ import "BDPI" function Action c_grid_noc_put_ch (int x, int y, NocChBits m);
 import "BDPI" function Bool c_grid_noc_can_get_ch (int x, int y);
 import "BDPI" function ActionValue#(NocChBits) c_grid_noc_get_ch (int x, int y);
 
-// Number of 32-bit header words (tag, origin, target, loc, next, etc.)
-typedef 15 NOC_CH_HEADER_WORDS;
-
 // Number of 32-bit words needed for the Tile payload (256 bits / 32 = 8)
+typedef 256 TILE_SIZE_PMU;
 typedef TDiv#(TILE_SIZE_PMU, 32) NOC_CH_TILE_WORDS;
 
 // Total number of 32-bit words in the NoC channel payload
@@ -40,12 +38,16 @@ function NocChBits encodeNoCPayload(NoCPayload p);
   Bit#(32) w3  = zeroExtend(pack(p.target.x));
   Bit#(32) w4  = zeroExtend(pack(p.target.y));
   Bit#(32) w5  = zeroExtend(pack(p.data.st));       // StopToken -> 32b
-  Bit#(32) w6  = zeroExtend(pack(p.loc.set));       // int16 -> 32
+  Bit#(32) w6  = signExtend(pack(p.loc.set));       // int16 -> 32
   Bit#(32) w7  = zeroExtend(pack(p.loc.frame));     // int16 -> 32
   Bit#(32) w8  = zeroExtend(pack(p.loc.coords.x));
   Bit#(32) w9  = zeroExtend(pack(p.loc.coords.y));
   Bit#(32) w10 = p.has_next ? 32'h1 : 32'h0;
-  Bit#(32) w11 = zeroExtend(pack(p.next.set));
+  Bit#(32) w11 = signExtend(pack(p.next.set));
+//   if (p.next.set == -1) begin 
+//     // $display("Encoding next set, next is -1");
+//     w11 = 32'hFFFF_FFFF;
+//   end
   Bit#(32) w12 = zeroExtend(pack(p.next.frame));
   Bit#(32) w13 = zeroExtend(pack(p.next.coords.x));
   Bit#(32) w14 = zeroExtend(pack(p.next.coords.y));
@@ -105,7 +107,7 @@ function NoCPayload decodeNoCPayload(NocChBits bits);
   StopToken st = unpack(truncate(w5));
 
   // loc
-  p.loc.set       = unpack(truncate(w6));
+  p.loc.set       = truncate(unpack(w6));
   p.loc.frame     = unpack(truncate(w7));
   p.loc.coords.x  = unpack(truncate(w8));
   p.loc.coords.y  = unpack(truncate(w9));
@@ -114,7 +116,7 @@ function NoCPayload decodeNoCPayload(NocChBits bits);
   p.has_next = (w10 != 0);
 
   // next
-  p.next.set       = unpack(truncate(w11));
+  p.next.set       = truncate(unpack(w11));
   p.next.frame     = unpack(truncate(w12));
   p.next.coords.x  = unpack(truncate(w13));
   p.next.coords.y  = unpack(truncate(w14));
@@ -146,10 +148,6 @@ typedef struct {
     Tile       tile;       // used when tag==C_DATA
     // CTag       tag;        // few bits
 } CPortMsg deriving (Bits, Eq);
-
-// typedef 352 CmsgBitsWidth;// TODO: Change this to be dynamically sized = 32 + 32 + 32 + 8 + 16 + TileBits
-// Seems to be some sort of error with using SizeOf#(Tile) directly here but its an error in BlueSpecs compiler
-// typedef Bit#(CmsgBitsWidth) CMsgBits; 
 
 // --------- pack/unpack ----------
 function CPortMsg ch2c(ChannelMessage m);

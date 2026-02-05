@@ -1,9 +1,15 @@
-package Parameters;
+#include "C_PMU/common_types.h"
+typedef TILE_SIZE_C TILE_SIZE;
+typedef FRPS_C FRAMES_PER_SET;
+typedef SETS_C SETS;
+typedef NUM_PMUS_C NUM_PMUS_X;
+typedef NUM_PMUS_C NUM_PMUS_Y;
+typedef CMsgBitsWidth_C CmsgBitsWidth;
+typedef NOC_CH_HEADER_WORDS_C NOC_CH_HEADER_WORDS;
 
-typedef UInt#(8) StopToken;
-typedef Int#(16) Scalar;
+typedef Int#(SCALAR_C) Scalar;
+typedef UInt#(STOP_TOKEN_C) StopToken;
 
-typedef 4 TILE_SIZE;
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
 typedef Bit#(128) Selector;
@@ -19,9 +25,6 @@ typedef 1 NUM_IO_Y;
 
 typedef 1 NUM_MMUS_X; 
 typedef 1 NUM_MMUS_Y; 
-
-typedef 2 NUM_PMUS_X; // This is side of a square -> really NUM_PMUS^2 = NUM_PMUS
-typedef 2 NUM_PMUS_Y;
 
 typedef 1 NUM_META_X;
 typedef 1 NUM_META_Y;
@@ -42,10 +45,9 @@ typedef TMax#(NUM_INPUTS_PER_PCU, TMax#(NUM_OUTPUTS_PER_PCU, TMax#(NUM_INPUTS_PE
 
 typedef 4 NUM_STAGES;
 
-typedef 8 FRAMES_PER_SET;
+
 typedef TMax#(1, TLog#(FRAMES_PER_SET)) FRAMES_PER_SET_LOG;
 typedef UInt#(FRAMES_PER_SET_LOG) FRAME_INDEX;
-typedef 2 SETS;
 typedef TLog#(SETS) SETS_LOG;
 typedef UInt#(SETS_LOG) SET_INDEX;
 typedef TMul#(FRAMES_PER_SET, SETS) MAX_ENTRIES;
@@ -112,7 +114,8 @@ typedef struct {
 
 // IO
 typedef struct {
-    UInt#(TLog#(SETS)) set;
+    Int#(TAdd#(TLog#(SETS), 1)) set;
+    // Bool is_off_chip;
     FRAME_INDEX frame;
     Coords coords;
 } StorageAddr deriving(Bits, Eq, FShow);
@@ -129,4 +132,3 @@ typedef struct {
     YLoc y;
 } Location deriving (Bits, Eq, FShow);
 
-endpackage

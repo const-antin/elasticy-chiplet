@@ -3,12 +3,20 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include "common_types.h"
 
-#define SETS 2
-#define FRPS 8 // frames per set
+// Shared definitions
+#define TILE_SIZE TILE_SIZE_C
+#define SETS SETS_C
+#define FRPS FRPS_C
+#define NUM_PMUS NUM_PMUS_C
+#define CMsgBitsWidth CMsgBitsWidth_C
+#define NOC_CH_HEADER_WORDS NOC_CH_HEADER_WORDS_C
+// #define SCALAR SCALAR_C
+// #define STOP_TOKEN STOP_TOKEN_C
+
+// Only defined in C
 #define MAX_ENTRIES (SETS*FRPS)
-#define NUM_PMUS 2
-#define TILE_SIZE 4
 #define BFS_DEPTH 1
 #define ST_VAL(stop) ((stop).st)
 

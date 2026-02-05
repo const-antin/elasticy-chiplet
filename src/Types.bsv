@@ -1,14 +1,11 @@
-package Types;
-
 import Parameters::*;
 import Vector::*;
 import FloatingPoint::*;
 import Reconfigurable_Any::*;
+// #include "src/C_PMU/types.h";
 
 // THIS MUST BE CHANGED IN SYNC WITH CPMUGrid.bsv AND grid.c AND types.h
-typedef 256 TILE_SIZE_PMU;  
-typedef Bit#(384) CMsgBits; // TILE_SIZE_PMU + 128
-typedef 384 CmsgBitsWidth;
+typedef Bit#(CmsgBitsWidth) CMsgBits; 
 
 typedef Vector#(TILE_SIZE, Vector#(TILE_SIZE, FloatingPoint#(8, 7))) BF16Tile;
 
@@ -279,5 +276,3 @@ typedef struct {
     FRAME_INDEX frame;
     Bool valid;
 } StorageLocation deriving(Bits, Eq);
-
-endpackage

@@ -5,7 +5,7 @@ LDFLAGS=
 LIBS=
 
 # Common source files (in current directory)
-COMMON_SRCS=pmu.c grid.c policy_rr_firstfree.c
+COMMON_SRCS=pmu.c grid.c policy_rr_firstfree.c off_chip.c
 COMMON_OBJS=$(COMMON_SRCS:.c=.o)
 COMMON_HDRS=pmu.h types.h fifo.h policy.h policy_rr_firstfree.h off_chip.h
 

@@ -15,7 +15,7 @@ typedef struct {
 } CPortMsg;
 #pragma pack(pop)
 
-typedef uint8_t CMsgBits[384]; // 128 + Tile size
+typedef uint8_t CMsgBits[CMsgBitsWidth]; // 128 + Tile size
 
 // Opaque API (use these from the test)
 Grid* grid_create(void) {
@@ -430,7 +430,6 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
 
 
 // ===================== NoC BDPI for ChannelMessage =====================
-#define NOC_CH_HEADER_WORDS  15
 #define NOC_CH_TILE_WORDS    (sizeof(Tile) / 4)
 #define NOC_CH_WORDS         (NOC_CH_HEADER_WORDS + NOC_CH_TILE_WORDS)
 #define NOC_CH_BYTES         (NOC_CH_WORDS * 4)
@@ -502,7 +501,7 @@ void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
     }
 
     fifo_enq(&p->ports.noc_data_in, m);
-    printf("C: c_grid_noc_put_ch: Enqueued message to PMU(%d,%d) noc_data_in\n", x, y);
+    printf("C: c_grid_noc_put_ch: Enqueued message to PMU(%d,%d) with next_set %d noc_data_in\n", x, y, m.dw.next.set);
 }
 
 // Does PMU[x,y] have a NoC message ready on noc_data_out?

@@ -320,7 +320,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
     if (!fifo_empty(&p->ports.out_mem_read)) {printf(PMU_PREFIX "out mem read is full at cycle %d\n", PMU_COORDS(p), p->cycle); return;} // don't respond if there's no way to issue a memory read
     // handle ongoing load requests first
     if (PMU_GET(p, load_in_progress) && !PMU_GET(p, data_req_in_flight)) {
-        printf(PMU_PREFIX "Load in progress was true, continuing load at cycle %d\n", PMU_COORDS(p), p->cycle);
+        printf(PMU_PREFIX "Load in progress was true, continuing load with next set %d at cycle %d\n", PMU_COORDS(p), PMU_GET(p, next_load_addr.addr.set), p->cycle);
         StorageAddr loc = PMU_GET(p, next_load_addr).addr;
         bool deallocate = PMU_GET(p, next_load_addr).deallocate;
         StopToken st = PMU_GET(p, next_load_addr).st;
@@ -347,6 +347,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                         PMU_SET(p, off_chip_ready, false);
                         printf(PMU_PREFIX "Off-chip load complete at cycle %d\n", PMU_COORDS(p), p->cycle);
                     }
+                    printf(PMU_PREFIX "LOADING DATA off-chip read result for load %d at cycle %d\n", PMU_COORDS(p), PMU_GET(p, off_chip_load_num_read), p->cycle);
                     PMU_BOUNDS_CHECK_I((int)PMU_GET(p, off_chip_load_num_read), NUM_OFF_CHIP_PIPELINED, "offchip_read_result index");
                     fifo_enq(&p->ports.data_out, msg_data(p->coords, p->offchip_read_result.out[PMU_GET(p, off_chip_load_num_read)].t, p->offchip_read_result.out[PMU_GET(p, off_chip_load_num_read)].st));
                     if (p->offchip_read_result.next_valid[PMU_GET(p, off_chip_load_num_read)]) {
@@ -550,6 +551,7 @@ static void ph_mem_read_response(PMU* p) {
                 DataWithNext dw = {.data = tt, .loc = m.mem_read.loc, .has_next = has_next, .next = next};
                 printf(PMU_PREFIX "Mem read response for req load at cycle %d, has next=%d. Loc was (%d, %d), %d, %d\n", PMU_COORDS(p), p->cycle, has_next, m.mem_read.loc.coords.x, m.mem_read.loc.coords.y, m.mem_read.loc.set, m.mem_read.loc.frame);
                 fifo_enq(&p->ports.noc_data_out, msg_load(p->coords, dw, m.mem_read.requestor));
+                printf(PMU_PREFIX "Sent LOAD response with next set of %d at cycle %d\n", PMU_COORDS(p), dw.next.set, p->cycle);
                 break;
             }
         }
@@ -561,6 +563,7 @@ static void ph_recv_data_from_neighbor(PMU* p) {
     Message m;
     if (!fifo_peek(&p->ports.noc_data_in, &m)) return;
     if (m.tag != MSG_LOAD) return; // only proceed if it's a load response
+    printf(PMU_PREFIX "Received load from noc data in\n", PMU_COORDS(p));
     if (fifo_full(&p->ports.data_out)) return;
     fifo_deq(&p->ports.noc_data_in, &m);
     
@@ -608,6 +611,7 @@ static void ph_receive_update_pointer(PMU* p) {
                 fifo_enq(&p->ports.out_upd[dir], m);
             } else {
                 pmu_stage_link(p, m.upd.prev, m.upd.next);
+                printf(PMU_PREFIX "Received update pointer for next set %d at cycle %d\n", PMU_COORDS(p), m.upd.next.set, p->cycle);
                 printf(PMU_PREFIX "Staging link between (%d, %d), %d, %d -> (%d, %d), %d, %d at cycle %d\n", PMU_COORDS(p), m.upd.prev.coords.x, m.upd.prev.coords.y, m.upd.prev.set, m.upd.prev.frame, m.upd.next.coords.x, m.upd.next.coords.y, m.upd.next.set, m.upd.next.frame, p->cycle);
             }
         }
