@@ -78,8 +78,10 @@ module mkModernHeteroSystemTest (Test);
     end
 
     Vector#(4, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
-    for (YLoc i = 0; i < 4; i = i + 1) begin
-        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 4, y: i });
+    for (UInt#(32) i = 0; i < 4; i = i + 1) begin
+        XLoc neighbor_x = truncate(i % 2);
+        YLoc neighbor_y = truncate(i / 2);
+        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 4, y: truncate(i) }, Location { x: neighbor_x, y: neighbor_y });
     end
     
     // Multi-port preemption table
@@ -297,9 +299,21 @@ module mkModernHeteroSystemTest (Test);
     end
 
     // Wire PMU neighbor ports into the neighbor interconnect at their physical locations (x=4, y=0..3)
-    for (Int#(4) i = 0; i < 4; i = i + 1) begin
-        mkConnection(pmu_units[i].neighbor_out, neighbor_interconnect.recv[i][4]);
-        mkConnection(pmu_units[i].neighbor_in, neighbor_interconnect.get[i][4]);
+    // PMUs form a 2x2 grid at (x=4, y=0..1) and (x=4, y=2..3)
+    // pmu_units are indexed as:
+    //   0: (x=4, y=0)
+    //   1: (x=4, y=1)
+    //   2: (x=4, y=2)
+    //   3: (x=4, y=3)
+    // For the neighbor interconnect, we need to connect based on (y, x).
+
+    // Outer y loops 0..1, inner x loops 0..1: PMUs at (4,0), (4,1), (4,2), (4,3)
+    for (Int#(4) grid_y = 0; grid_y < 2; grid_y = grid_y + 1) begin
+        for (Int#(4) grid_x = 0; grid_x < 2; grid_x = grid_x + 1) begin
+            Int#(4) idx = grid_y * 2 + grid_x; // Map 2x2 grid to flat pmu_units vector
+            mkConnection(pmu_units[idx].neighbor_out, neighbor_interconnect.recv[grid_y][grid_x]);
+            mkConnection(pmu_units[idx].neighbor_in,  neighbor_interconnect.get[grid_y][grid_x]);
+        end
     end
 
     // Preemption table at (0,0)

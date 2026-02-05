@@ -78,7 +78,7 @@ interface ReconfigurablePMU_3META_COMPUTE;
 endinterface 
 
 (* synthesize *)
-module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_3META_COMPUTE);
+module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_location) (ReconfigurablePMU_3META_COMPUTE);
 
     /****** Internal Pipeline ******/
     // Data in internal pipeline
@@ -120,8 +120,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location) (ReconfigurablePMU_
     Wire#(Bit#(NUM_PORTS)) blocked_wire <- mkDWire(0);
 
     // Convenience: convert `Location` coords to BDPI-friendly ints
-    Int#(32) x = unpack(zeroExtend(pack(location.x)));
-    Int#(32) y = unpack(zeroExtend(pack(location.y)));
+    Int#(32) x = unpack(zeroExtend(pack(neighbor_location.x)));
+    Int#(32) y = unpack(zeroExtend(pack(neighbor_location.y)));
 
     /****** Internal Units ******/
     // Neighbor adapters bridge RecvCommit/SendCommit (external interconnect) to local FIFOFs (used by mkMemoryUnit).
