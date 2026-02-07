@@ -68,7 +68,7 @@ endif
 # FASTEST MODE (for rapid iteration)
 BSC_COMP_FLAGS_FASTEST = -aggressive-conditions -no-warn-action-shadowing -show-range-conflict \
 	-parallel-sim-link $(NPROC) -cpp +RTS -K3G -RTS -Xc "-lm" \
-	-steps-max-intervals 10000000000 -sched-dot -show-schedule
+	-steps-max-intervals 10000000000 -sched-dot -show-schedule -cpp
 
 BSC_LINK_FLAGS_FASTEST = -parallel-sim-link $(NPROC) -Xc "-lm" -Xl "$(LLD_FLAG)" +RTS -K3G -RTS -cpp +RTS -K3G -RTS
 
