@@ -14,6 +14,12 @@ use crate::hwsim::passes::{
 
 use dam::channel::ChannelID;
 
+/// A graph of hardware simulation nodes.
+pub type NodeVec = Vec<Box<dyn crate::hwsim::graph::nodes::Node>>;
+
+/// Packing result: each group is (name, node indices, node types).
+pub type PackedGroups = Vec<(String, Vec<usize>, Vec<crate::hwsim::passes::nodetype::NodeType>)>;
+
 pub fn parse_to_nodes_graph(
     program_graph: &ProgramGraph,
 ) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
@@ -511,10 +517,13 @@ pub fn parse_to_nodes_graph(
                         match func {
                             step_perf_ir_proto::init_func::InitFn::Zero(_zero) => {
                                 reshape_node.elem = Some(Scalar::I32(0));
-                            }
+                            }, 
                             step_perf_ir_proto::init_func::InitFn::Empty(_empty) => {
                                 reshape_node.elem = None;
-                            }
+                            },
+                            step_perf_ir_proto::init_func::InitFn::DynEmpty(_dyn_empty) => {
+                                panic!("Dynamic empty not supported yet!");
+                            },
                         }
                     }
                 }
@@ -1296,8 +1305,9 @@ pub fn parse_to_nodes_graph(
     nodes
 }
 
-#[allow(dead_code)]
-fn prepare_graph_for_packing(file_name: &str) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
+/// Load a protobuf file, parse it, downtile, and run cleanup passes
+/// to produce a graph ready for packing.
+pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
     use prost::Message;
     use std::fs;
 
@@ -1313,10 +1323,11 @@ fn prepare_graph_for_packing(file_name: &str) -> Vec<Box<dyn crate::hwsim::graph
     let hardware_tile_size = 16;
     nodes = Downtiler::downtile(nodes, hardware_tile_size);
 
-    // All your cleanup passes:
+    // Cleanup passes: replace silu/exp with Taylor expansions
     nodes = SiluToExpPass::run(nodes);
     nodes = ExpToTaylorPass::run(nodes);
 
+    // Reduce high fan-out/fan-in to tree structures
     let max_fan = 3;
     nodes = PartitionToTreePass::run(nodes, max_fan);
     nodes = ReassembleToTreePass::run(nodes, max_fan);
@@ -1325,14 +1336,187 @@ fn prepare_graph_for_packing(file_name: &str) -> Vec<Box<dyn crate::hwsim::graph
     nodes
 }
 
+/// Run the packing pass on a prepared graph.
+/// Returns the (possibly modified) nodes and the packed groups.
+pub fn run_packing(nodes: NodeVec, csv_filename: &str) -> (NodeVec, PackedGroups) {
+    use crate::hwsim::passes::packed_packing::rescore_and_display;
+
+    println!("Running pack_graph...");
+    rescore_and_display(nodes, csv_filename)
+}
+
+/// Write a DOT graph with packed groups highlighted in unique colors.
+pub fn write_packing_dot(file_name: &str, nodes: &NodeVec, packed_groups: &PackedGroups) {
+    use crate::hwsim::dot::graph_dot::DotGenerator;
+    use std::collections::HashMap;
+
+    let mut dot_gen = DotGenerator::new(false);
+    dot_gen.generate_dot_graph(nodes, None);
+    let mut dot_content = dot_gen.to_string();
+
+    // Generate a unique color for each group using HSV color space
+    fn generate_color(index: usize, total: usize) -> String {
+        let passes = vec![
+            (0.9, 0.95),
+            (0.7, 0.95),
+            (0.5, 0.95),
+            (0.95, 0.85),
+            (0.7, 0.85),
+            (0.5, 0.85),
+            (0.9, 0.7),
+            (0.7, 0.7),
+            (0.85, 0.6),
+            (0.6, 0.75),
+        ];
+
+        let pass_idx = index / (total / passes.len().max(1) + 1);
+        let (saturation, value) = passes[pass_idx % passes.len()];
+
+        let hues_per_pass = (total as f32 / passes.len() as f32).ceil() as usize;
+        let hue_idx = index % hues_per_pass;
+        let hue = (hue_idx as f32 * 360.0 / hues_per_pass as f32) % 360.0;
+
+        let c = value * saturation;
+        let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+        let m = value - c;
+
+        let (r, g, b) = if hue < 60.0 {
+            (c, x, 0.0)
+        } else if hue < 120.0 {
+            (x, c, 0.0)
+        } else if hue < 180.0 {
+            (0.0, c, x)
+        } else if hue < 240.0 {
+            (0.0, x, c)
+        } else if hue < 300.0 {
+            (x, 0.0, c)
+        } else {
+            (c, 0.0, x)
+        };
+
+        let r = ((r + m) * 255.0) as u8;
+        let g = ((g + m) * 255.0) as u8;
+        let b = ((b + m) * 255.0) as u8;
+
+        format!("#{:02X}{:02X}{:02X}", r, g, b)
+    }
+
+    // Create a map of node_idx -> (group_idx, group_size)
+    let mut node_to_group: HashMap<usize, (usize, usize)> = HashMap::new();
+    for (group_idx, (_name, indices, _types)) in packed_groups.iter().enumerate() {
+        let group_size = indices.len();
+        for &idx in indices {
+            node_to_group.insert(idx, (group_idx, group_size));
+        }
+    }
+
+    println!(
+        "Highlighting {} packed nodes across {} groups...",
+        node_to_group.len(),
+        packed_groups.len()
+    );
+
+    // Count non-singleton groups for color generation
+    let non_singleton_groups: Vec<usize> = packed_groups
+        .iter()
+        .enumerate()
+        .filter(|(_, (_name, indices, _))| indices.len() > 1)
+        .map(|(idx, _)| idx)
+        .collect();
+
+    println!("Non-singleton groups: {}", non_singleton_groups.len());
+
+    // Modify the DOT content to highlight packed nodes
+    for (&node_idx, &(group_idx, group_size)) in &node_to_group {
+        let color = if group_size == 1 {
+            "lightgrey".to_string()
+        } else {
+            let position = non_singleton_groups
+                .iter()
+                .position(|&g| g == group_idx)
+                .unwrap();
+            generate_color(position, non_singleton_groups.len())
+        };
+
+        let search_pattern = format!("  {} [label=", node_idx);
+
+        if let Some(start_pos) = dot_content.find(&search_pattern) {
+            if let Some(relative_end) = dot_content[start_pos..].find("\"];") {
+                let end_pos = start_pos + relative_end;
+                let insertion_point = end_pos + 1;
+                let style_attrs =
+                    format!(", style=filled, fillcolor=\"{}\", penwidth=2", color);
+                dot_content.insert_str(insertion_point, &style_attrs);
+
+                if group_idx % 20 == 0 {
+                    println!(
+                        "  Highlighted node {} (group {}, size {})",
+                        node_idx, group_idx, group_size
+                    );
+                }
+            } else {
+                println!("  Could not find closing bracket for node {}", node_idx);
+            }
+        } else {
+            println!("  Could not find node {} in DOT content", node_idx);
+        }
+    }
+
+    println!("\nWriting highlighted DOT graph...");
+    let dot_path = format!("{}_packing.dot", file_name);
+    match std::fs::write(&dot_path, &dot_content) {
+        Ok(_) => println!("Successfully wrote {}", dot_path),
+        Err(e) => eprintln!("Failed to write {}: {}", dot_path, e),
+    }
+}
+
+/// Write a text summary of the packing groups to a file.
+pub fn write_packing_summary(file_name: &str, packed_groups: &PackedGroups) {
+    let packing_summary = packed_groups
+        .iter()
+        .enumerate()
+        .map(|(idx, (_name, indices, types))| {
+            format!("Group {}: {:?}\n  Nodes: {:?}", idx, types, indices)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let summary_path = format!("{}_packing.txt", file_name);
+    match std::fs::write(&summary_path, packing_summary) {
+        Ok(_) => println!("Successfully wrote {}", summary_path),
+        Err(e) => eprintln!("Failed to write {}: {}", summary_path, e),
+    }
+}
+
+/// Generate templates and emit Bluespec code from packed groups.
+pub fn run_bluespec_codegen(
+    file_name: &str,
+    hardware_tile_size: usize,
+    nodes: &NodeVec,
+    packed_groups: &PackedGroups,
+) {
+    use crate::hwsim::passes::{
+        packed_codegen::ConvertPackedToDynamicBluespecPass,
+        template_gen::GenerateTemplatesPass,
+    };
+
+    // Only regenerate templates when the packing changes
+    let tpl = GenerateTemplatesPass::new("");
+    tpl.run_if_changed_from_groups(packed_groups);
+
+    let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
+        hardware_tile_size,
+        file_name.replace(".pb", "").to_string() + "/",
+    );
+    packed_pass.convert_to_bluespec(nodes, packed_groups);
+}
+
 
 #[cfg(test)]
 mod test {
     use std::fs;
 
     use prost::Message;
-
-    use crate::hwsim::passes::{packed_codegen::ConvertPackedToDynamicBluespecPass, template_gen::GenerateTemplatesPass};
 
     use super::*;
 
@@ -1419,7 +1603,7 @@ mod test {
         ];
 
         // Prepare all graphs (your existing helper)
-        let graphs: Vec<Vec<Box<dyn crate::hwsim::graph::nodes::Node>>> =
+        let graphs: Vec<NodeVec> =
             files.iter().map(|f| prepare_graph_for_packing(f)).collect();
 
         use crate::hwsim::passes::packing_sweep::run_template_sweep_multi_with_threads;
@@ -1432,367 +1616,30 @@ mod test {
     }
 
     fn parse_and_compile(file_name: &str) {
+        let hardware_tile_size = 16;
         println!("Testing simple parser with {}...", file_name);
 
-        let write_dot_graph = false;
+        // 1. Load, parse, downtile, and run cleanup passes
+        let nodes = prepare_graph_for_packing(file_name);
 
-        // Read the protobuf file
-        let file_contents = match fs::read(file_name) {
-            Ok(contents) => {
-                println!(
-                    "✓ Successfully read {} ({} bytes)",
-                    file_name,
-                    contents.len()
-                );
-                contents
-            }
-            Err(e) => {
-                eprintln!("✗ Failed to read {}: {}", file_name, e);
-                return;
-            }
-        };
-
-        // Try to decode the protobuf
-        let program_graph = match ProgramGraph::decode(file_contents.as_slice()) {
-            Ok(graph) => {
-                println!("✓ Successfully decoded protobuf");
-                println!("  - Program name: '{}'", graph.name);
-                println!("  - Number of operators: {}", graph.operators.len());
-                graph
-            }
-            Err(e) => {
-                eprintln!("✗ Failed to decode protobuf: {}", e);
-                return;
-            }
-        };
-
-        // Parse to nodes graph
-        let mut nodes = parse_to_nodes_graph(&program_graph);
-        println!("✓ Successfully parsed to {} nodes", nodes.len());
-
-        if write_dot_graph {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
-            let mut dot_gen = DotGenerator::new(false);
-            dot_gen.generate_dot_graph(&nodes, None);
-            let dot_content = dot_gen.to_string();
-            match fs::write(format!("{}_original.dot", file_name), dot_content) {
-                Ok(_) => println!(
-                    "✓ Successfully wrote {}.dot (before shape annotation)",
-                    file_name
-                ),
-                Err(e) => eprintln!(
-                    "✗ Failed to write {}.dot (before shape annotation): {}",
-                    file_name, e
-                ),
-            }
-        }
-
-        // This pass will break if you have mixed matmulT and matmul
-        // This transposes every single matmuls
-        // For attention test cases, don't run this pass as all the matmuls are already transposed.
-        // nodes = PushTranspose::push_transpose(nodes);
-        // println!("✓ Successfully pushed the transposition up the graph");
-        // if write_dot_graph {
-        //     use crate::hwsim::dot::graph_dot::DotGenerator;
-        //     let mut dot_gen = DotGenerator::new(false);
-        //     dot_gen.generate_dot_graph(&nodes, None);
-        //     let dot_content = dot_gen.to_string();
-        //     match fs::write(format!("{}_with_propagated_transposes.dot", file_name), dot_content) {
-        //         Ok(_) => println!("✓ Successfully wrote {}_with_propagated_transposes.dot (after shape annotation)", file_name),
-        //         Err(e) => eprintln!("✗ Failed to write {}_with_propagated_transposes.dot (after shape annotation): {}", file_name, e),
-        //     }
-        // }
-
-        // let determine_tile_size = DetermineTileSize::determine_tile_size(&mut nodes);
-        // println!(
-        //     "✓ Successfully determined tile size: {:?}",
-        //     determine_tile_size
-        // );
-
-        // if write_dot_graph {
-        //     use crate::hwsim::dot::graph_dot::DotGenerator;
-        //     let mut dot_gen = DotGenerator::new(false);
-        //     dot_gen.generate_dot_graph(&nodes, None);
-        //     let dot_content = dot_gen.to_string();
-        //     match fs::write(format!("{}_after_tile_size.dot", file_name), dot_content) {
-        //         Ok(_) => println!(
-        //             "✓ Successfully wrote {}_after_tile_size.dot (after shape annotation)",
-        //             file_name
-        //         ),
-        //         Err(e) => eprintln!(
-        //             "✗ Failed to write {}_after_tile_size.dot (after shape annotation): {}",
-        //             file_name, e
-        //         ),
-        //     }
-        // }
-
-        // Transform into hardware tile size
-        let hardware_tile_size = 16;
-        nodes = Downtiler::downtile(nodes, hardware_tile_size);
-
-        // // Print some node details
-        // // for (i, node) in nodes.iter().enumerate().take(5) {
-        // //     println!("  Node {}: {:?}", i, node);
-        // // }
-
-        // // Generate dot graph
-
-        // if write_dot_graph {
-        //     use crate::hwsim::dot::graph_dot::DotGenerator;
-        //     let mut dot_gen = DotGenerator::new(false);
-        //     dot_gen.generate_dot_graph(&nodes, None);
-        //     let dot_content = dot_gen.to_string();
-
-        //     // Write dot file
-        //     match fs::write(format!("{}.dot", file_name), dot_content) {
-        //         Ok(_) => println!("✓ Successfully wrote {}.dot", file_name),
-        //         Err(e) => eprintln!("✗ Failed to write {}.dot: {}", file_name, e),
-        //     }
-        // }
-
-        // // Run the ContractExperts pass
-        // let nodes = ContractExperts::run(nodes);
-        // println!("✅ Successfully ran ContractExperts pass");
-        // println!("  - Number of nodes after contraction: {}", nodes.len());
-
-        // if write_dot_graph {
-        //     use crate::hwsim::dot::graph_dot::DotGenerator;
-        //     let mut dot_gen = DotGenerator::new(false);
-        //     dot_gen.generate_dot_graph(&nodes, None);
-        //     let dot_content = dot_gen.to_string();
-        //     match fs::write(
-        //         format!("{}_after_contract_experts.dot", file_name),
-        //         dot_content,
-        //     ) {
-        //         Ok(_) => println!(
-        //             "✓ Successfully wrote {}_after_contract_experts.dot",
-        //             file_name
-        //         ),
-        //         Err(e) => eprintln!(
-        //             "✗ Failed to write {}_after_contract_experts.dot: {}",
-        //             file_name, e
-        //         ),
-        //     }
-        // }
-
+        // 2. Write pre-packing DOT graph
         {
             use crate::hwsim::dot::graph_dot::DotGenerator;
-            let mut dot_gen = DotGenerator::new(false);
-            dot_gen.generate_dot_graph(&nodes, None);
-            let dot_content = dot_gen.to_string();
-            match fs::write(
-                format!("{}_after_contract_experts.dot", file_name),
-                dot_content,
-            ) {
-                Ok(_) => println!(
-                    "✓ Successfully wrote {}_after_contract_experts.dot",
-                    file_name
-                ),
-                Err(e) => eprintln!(
-                    "✗ Failed to write {}_after_contract_experts.dot: {}",
-                    file_name, e
-                ),
-            }
+            DotGenerator::write_dot_graph(&nodes, None, &format!("{}_after_contract_experts.dot", file_name), false);
         }
 
-        // Remove silu and exp
-        nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
-
-        // Remove high fan-out partitions
-        let max_fan = 3; // can't be this big if I want to only have 4 connections in and out of a packed group -> would need 5 (selector wire)
-        nodes = PartitionToTreePass::run(nodes, max_fan);
-        // Remove high fan-in reassembles
-        nodes = ReassembleToTreePass::run(nodes, max_fan);
-        // Remove high fan-out broadcasts
-        nodes = BroadcastToTreePass::run(nodes, max_fan);
-
-        // Run packing
-        println!("Running pack_graph...");
-
-        // Note that rescoring doesn't depend on input, only depends on the score function. So this doesn't generate different groups per input (this is correct behavior). 
-        use crate::hwsim::passes::packed_packing::rescore_and_display;
+        // 3. Run packing (intermediate result available here)
         let (nodes, packed_groups) =
-            rescore_and_display(nodes, "packing_sweep_results_multi_detailed.csv");
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
 
-        // use crate::hwsim::passes::packing::pack_graph;
-        // let (nodes, packed_groups) = pack_graph(nodes);
+        // 4. Write packing visualizations
+        write_packing_dot(file_name, &nodes, &packed_groups);
+        write_packing_summary(file_name, &packed_groups);
 
-        {
-            use crate::hwsim::dot::graph_dot::DotGenerator;
-            use std::collections::HashMap;
+        // 5. Generate templates + Bluespec codegen
+        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups);
 
-            let mut dot_gen = DotGenerator::new(false);
-            dot_gen.generate_dot_graph(&nodes, None);
-            let mut dot_content = dot_gen.to_string();
-
-            // Generate a unique color for each group using HSV color space
-            fn generate_color(index: usize, total: usize) -> String {
-                // Cycle through multiple passes with different saturation/value combos
-                let passes = vec![
-                    (0.9, 0.95),  // Very bright, very saturated
-                    (0.7, 0.95),  // Very bright, medium-high saturation
-                    (0.5, 0.95),  // Very bright, medium saturation (pastel)
-                    (0.95, 0.85), // Bright, very saturated
-                    (0.7, 0.85),  // Bright, medium saturation
-                    (0.5, 0.85),  // Bright, low saturation
-                    (0.9, 0.7),   // Medium brightness, very saturated
-                    (0.7, 0.7),   // Medium brightness, medium saturation
-                    (0.85, 0.6),  // Darker, high saturation
-                    (0.6, 0.75),  // Medium-dark, medium saturation
-                ];
-
-                let pass_idx = index / (total / passes.len().max(1) + 1);
-                let (saturation, value) = passes[pass_idx % passes.len()];
-
-                // Distribute hues evenly within each pass
-                let hues_per_pass = (total as f32 / passes.len() as f32).ceil() as usize;
-                let hue_idx = index % hues_per_pass;
-                let hue = (hue_idx as f32 * 360.0 / hues_per_pass as f32) % 360.0;
-
-                // Convert HSV to RGB
-                let c = value * saturation;
-                let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
-                let m = value - c;
-
-                let (r, g, b) = if hue < 60.0 {
-                    (c, x, 0.0)
-                } else if hue < 120.0 {
-                    (x, c, 0.0)
-                } else if hue < 180.0 {
-                    (0.0, c, x)
-                } else if hue < 240.0 {
-                    (0.0, x, c)
-                } else if hue < 300.0 {
-                    (x, 0.0, c)
-                } else {
-                    (c, 0.0, x)
-                };
-
-                let r = ((r + m) * 255.0) as u8;
-                let g = ((g + m) * 255.0) as u8;
-                let b = ((b + m) * 255.0) as u8;
-
-                format!("#{:02X}{:02X}{:02X}", r, g, b)
-            }
-
-            // Create a map of node_idx -> (group_idx, group_size, group_types)
-            let mut node_to_group: HashMap<usize, (usize, usize, String)> = HashMap::new();
-            for (group_idx, (_name, indices, types)) in packed_groups.iter().enumerate() {
-                let type_str = format!("{:?}", types);
-                let group_size = indices.len();
-                for &idx in indices {
-                    node_to_group.insert(idx, (group_idx, group_size, type_str.clone()));
-                }
-            }
-
-            println!(
-                "Highlighting {} packed nodes across {} groups...",
-                node_to_group.len(),
-                packed_groups.len()
-            );
-
-            // Count non-singleton groups for color generation
-            let non_singleton_groups: Vec<usize> = packed_groups
-                .iter()
-                .enumerate()
-                .filter(|(_, (_name, indices, _))| indices.len() > 1)
-                .map(|(idx, _)| idx)
-                .collect();
-
-            println!("Non-singleton groups: {}", non_singleton_groups.len());
-
-            // Modify the DOT content to highlight packed nodes
-            for (&node_idx, &(group_idx, group_size, ref _group_types)) in &node_to_group {
-                // Determine color based on group size
-                let color = if group_size == 1 {
-                    "lightgrey".to_string()
-                } else {
-                    // Find position of this group among non-singleton groups
-                    let position = non_singleton_groups
-                        .iter()
-                        .position(|&g| g == group_idx)
-                        .unwrap();
-                    generate_color(position, non_singleton_groups.len())
-                };
-
-                // Look for the pattern: "  <node_idx> [label="
-                let search_pattern = format!("  {} [label=", node_idx);
-
-                if let Some(start_pos) = dot_content.find(&search_pattern) {
-                    // Find the closing "]; for this node definition
-                    if let Some(relative_end) = dot_content[start_pos..].find("\"];") {
-                        let end_pos = start_pos + relative_end;
-
-                        // Insert style attributes before the closing ];
-                        let insertion_point = end_pos + 1; // After the closing quote "
-                        let style_attrs =
-                            format!(", style=filled, fillcolor=\"{}\", penwidth=2", color);
-
-                        dot_content.insert_str(insertion_point, &style_attrs);
-
-                        if group_idx % 20 == 0 {
-                            // Print occasionally to show progress
-                            println!(
-                                "  ✓ Highlighted node {} (group {}, size {})",
-                                node_idx, group_idx, group_size
-                            );
-                        }
-                    } else {
-                        println!("  ✗ Could not find closing bracket for node {}", node_idx);
-                    }
-                } else {
-                    println!("  ✗ Could not find node {} in DOT content", node_idx);
-                }
-            }
-
-            println!("\nWriting highlighted DOT graph...");
-            match fs::write(format!("{}_packing.dot", file_name), &dot_content) {
-                Ok(_) => println!("✓ Successfully wrote {}_packing.dot", file_name),
-                Err(e) => eprintln!("✗ Failed to write {}_packing.dot: {}", file_name, e),
-            }
-        }
-
-        // // Print packing results
-        // println!("\n=== Packing Results ===");
-        // println!("Total groups: {}", packed_groups.len());
-        // for (group_idx, (indices, types)) in packed_groups.iter().enumerate() {
-        //     println!("Group {}: {:?}", group_idx, types);
-        //     println!("  {} nodes: {:?}", indices.len(), indices);
-        // }
-
-        // Optionally write to a file
-        let packing_summary = packed_groups
-            .iter()
-            .enumerate()
-            .map(|(idx, (_name, indices, types))| {
-                format!("Group {}: {:?}\n  Nodes: {:?}", idx, types, indices)
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-
-        match fs::write(format!("{}_packing.txt", file_name), packing_summary) {
-            Ok(_) => println!("✓ Successfully wrote {}_packing.txt", file_name),
-            Err(e) => eprintln!("✗ Failed to write {}_packing.txt: {}", file_name, e),
-        }
-
-        // Only run when the packing changes
-        let tpl = GenerateTemplatesPass::new("");
-        tpl.run_if_changed_from_groups(&packed_groups);
-
-        // VALIDATION: Check packed_groups before codegen
-
-        let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
-            hardware_tile_size,
-            file_name.replace(".pb", "").to_string() + "/",
-        );
-        packed_pass.convert_to_bluespec(&nodes, &packed_groups);
-
-        // Emit for static bluespec
-        // let mut bluespec_pass = ConvertToDynamicBluespecPass::new(hardware_tile_size, file_name.replace(".pb", "").to_string() + "/");
-        // bluespec_pass.convert_to_bluespec(&nodes);
-
-        println!("✅ Parser test completed successfully!");
+        println!("Parser test completed successfully!");
     }
 
     #[allow(dead_code)]

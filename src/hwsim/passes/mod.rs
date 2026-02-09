@@ -25,6 +25,7 @@ pub mod throughput_ilses;
 pub mod template_gen;
 pub mod exp_taylor_pass;
 pub mod exp_silu_pass;
+pub mod insert_extra_bufferizes;
 
 use std::collections::HashMap;
 

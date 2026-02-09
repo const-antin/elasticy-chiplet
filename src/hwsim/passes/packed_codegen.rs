@@ -390,8 +390,6 @@ pub enum PMUCfg {
         data_output_idx: i32,
         token_input_idx: i32,
         token_output_idx:i32,
-        neighbor_input_idx: i32, 
-        neighbor_output_idx: i32,
         rank:            u32,
         storage_limit: u32,
     },
@@ -423,8 +421,6 @@ pub fn collect_pmu_cfg_for_group(
                 data_output_idx: do_,
                 token_input_idx: ti,
                 token_output_idx: to,
-                neighbor_input_idx: reserved_neighbor_port,
-                neighbor_output_idx: reserved_neighbor_port,
                 rank: rk,
                 storage_limit: 5, // random value for now, this can change or become dynamic later.
             });
@@ -627,18 +623,16 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, neighbor_input_idx, neighbor_output_idx, rank , storage_limit} =>
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit} =>
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
                 token_input_idx: {ti}, data_output_idx: {do_}, \
-                neighbor_input_idx: {ni}, neighbor_output_idx: {no}, storage_limit: {sl} }})",
+                storage_limit: {sl} }})",
                 rk  = bsv_u32(*rank),
                 di  = bsv_i32(*data_input_idx),
                 to  = bsv_i32(*token_output_idx),
                 ti  = bsv_i32(*token_input_idx),
                 do_ = bsv_i32(*data_output_idx),
-                ni  = bsv_i32(*neighbor_input_idx),
-                no  = bsv_i32(*neighbor_output_idx),
                 sl  = bsv_u32(*storage_limit)),
     }
 }
