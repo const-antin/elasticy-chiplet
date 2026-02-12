@@ -7,6 +7,7 @@
 #include "policy.h"
 #include <stdlib.h>
 #include "bounds.h"
+#include "token_counter.h"
 
 #ifndef PMU_LOG_LEVEL
 #define PMU_LOG_LEVEL 1
@@ -120,12 +121,41 @@ typedef struct {
   PMUWires wires;
   PMU_WiresValid wires_valid;
 
+  // Token counter (free-list managed, single write per cycle)
+  TokenCounter tc;
+
   // Resources (once-per-cycle)
   MemReadPort mp;
   MetaWriteBuf upd;   // staged next_valid/next_ptr writes
 
   PipelineReadResult offchip_read_result;
   OffChipBuffer buf;
+
+  // Pending dealloc walk queue: when a load completes and dealloc_walk_active
+  // is already set (or was already written this tick), we queue the new walk here.
+  #define PENDING_DEALLOC_CAP 16
+  StorageAddr pending_dealloc_walks[16];
+  int pending_dealloc_head;
+  int pending_dealloc_tail;
+  int pending_dealloc_count;
+
+  bool init_cycle;
+
+  // ---- Per-PMU heap-backed stream table (was global static) ----
+  struct {
+      void *head;   // HeapNode* — first node in the stream
+      void *tail;   // HeapNode* — last node (for O(1) append)
+      bool  valid;  // token is in use
+  } streams[MAX_ENTRIES];
+
+  // ---- Per-PMU load state (was global static) ----
+  struct {
+      void     *cursor;      // HeapNode*
+      TokID     token;
+      bool      deallocate;
+      StopToken st;
+      bool      active;
+  } sload;
 } PMU;
 
 // ---- Write-once to regs ----
@@ -144,6 +174,32 @@ typedef struct {
 
 #define NOW_FLAG(p, fld)   ((p)->wires_valid.fld ? (p)->wires.fld : PMU_GET(p, fld))
 #define NOW_VAL(p, fld)    ((p)->wires_valid.fld ? (p)->wires.fld : PMU_GET(p, fld))
+
+// ---- Dealloc walk start/queue ----
+static inline void pmu_start_dealloc_walk(PMU* p, StorageAddr addr) {
+    if (p->set.dealloc_walk_active_set) {
+        // Already written this tick -- queue it
+        PMU_ASSERT(p->pending_dealloc_count < 16 && "pending dealloc walk queue overflow");
+        p->pending_dealloc_walks[p->pending_dealloc_tail] = addr;
+        p->pending_dealloc_tail = (p->pending_dealloc_tail + 1) % 16;
+        p->pending_dealloc_count++;
+    } else {
+        PMU_SET(p, dealloc_walk_active, true);
+        PMU_SET(p, dealloc_walk_addr, addr);
+    }
+}
+
+static inline bool pmu_drain_pending_dealloc_walk(PMU* p) {
+    if (p->pending_dealloc_count > 0) {
+        StorageAddr addr = p->pending_dealloc_walks[p->pending_dealloc_head];
+        p->pending_dealloc_head = (p->pending_dealloc_head + 1) % 16;
+        p->pending_dealloc_count--;
+        p->cur.dealloc_walk_active = true;
+        p->cur.dealloc_walk_addr = addr;
+        return true;
+    }
+    return false;
+}
 
 // ---- Single mem-read token ----
 static inline bool pmu_try_mem_read(PMU* p, MRKind k, StorageAddr loc, bool dealloc, StopToken st, Coords requestor){

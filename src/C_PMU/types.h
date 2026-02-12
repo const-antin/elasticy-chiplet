@@ -9,6 +9,8 @@
 #define TILE_SIZE TILE_SIZE_C
 #define SETS SETS_C
 #define FRPS FRPS_C
+// #define SETS 256
+// #define FRPS 16
 #define NUM_PMUS NUM_PMUS_C
 #define CMsgBitsWidth CMsgBitsWidth_C
 #define NOC_CH_HEADER_WORDS NOC_CH_HEADER_WORDS_C
@@ -20,8 +22,8 @@
 #define BFS_DEPTH 1
 #define ST_VAL(stop) ((stop).st)
 
-#define PMU_PREFIX "[PMU %d, %d] "
-#define PMU_COORDS(p) (p)->coords.x, (p)->coords.y
+#define PMU_PREFIX "[PMU %d, %d] at cycle %d: "
+#define PMU_COORDS(p) (p)->coords.x, (p)->coords.y, (p)->cycle
 
 enum { N=0, S=1, W=2, E=3, DIRS=4, DIR_NONE=-1 };
 

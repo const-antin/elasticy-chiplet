@@ -2,6 +2,7 @@
 #include "off_chip.h"
 
 void offchip_store(PMU* p, TaggedTile t) {
+    printf(PMU_PREFIX "offchip_store(p=%p, buf=%p, count@%p, next_free@%p) BEFORE: next_free=%d, count=%d\n", PMU_COORDS(p), (void*)p, (void*)&p->buf, (void*)&p->buf.count, (void*)&p->buf.next_free, p->buf.next_free, p->buf.count);
     if (p->buf.count == BUFFER_SIZE) {
         fprintf(stderr, "OffChipBuffer: ERROR - Buffer full!\n");
         abort();
@@ -9,28 +10,18 @@ void offchip_store(PMU* p, TaggedTile t) {
     PMU_BOUNDS_CHECK_I(p->buf.next_free, BUFFER_SIZE, "offchip_store: next_free");
     p->buf.data[p->buf.next_free] = t;
     p->buf.count++;
-    printf(PMU_PREFIX "Storing to offchip buffer with count %d\n", PMU_COORDS(p), p->buf.count);
+    printf(PMU_PREFIX "Storing to offchip buffer with count %d (p=%p)\n", PMU_COORDS(p), p->buf.count, (void*)p);
     p->buf.next_free = (p->buf.next_free + 1) % BUFFER_SIZE;
+    printf(PMU_PREFIX "offchip_store AFTER: next_free=%d, count=%d\n", PMU_COORDS(p), p->buf.next_free, p->buf.count);
 }
 void offchip_upd_next(PMU* p, StorageAddr prev, StorageAddr next) {
-    (void)prev;
-    // "Previous" in the ring is the element stored two steps before next_free:
-    // - after storing element i, next_free points to i+1
-    // - when linking prev->next, we want to write metadata for element i (hence -2)
-    PMU_BOUNDS_CHECK_I(p->buf.next_free, BUFFER_SIZE, "offchip_upd_next: next_free");
-    int raw_idx = (p->buf.next_free - 2);
-    int idx = raw_idx;
-    idx %= BUFFER_SIZE;
-    if (idx < 0) {
-        int before = idx;
-        idx += BUFFER_SIZE;
-        printf(PMU_PREFIX "offchip_upd_next: modulo wrap (%d -> %d) (next_free=%d, raw_idx=%d)\n",
-               PMU_COORDS(p), before, idx, p->buf.next_free, raw_idx);
-    }
-    PMU_BOUNDS_CHECK_I(idx, BUFFER_SIZE, "offchip_upd_next: idx");
+    // Use the actual frame index encoded in 'prev' to update metadata
+    int idx = prev.frame;
+    PMU_BOUNDS_CHECK_I(idx, BUFFER_SIZE, "offchip_upd_next: prev.frame");
     p->buf.next_valid[idx] = true;
     p->buf.next_ptr[idx] = next;
-    printf(PMU_PREFIX "Updating offchip buffer next pointer at index %d (next_free=%d)\n", PMU_COORDS(p), idx, p->buf.next_free);
+    printf(PMU_PREFIX "Updating offchip buffer next pointer at index %d (prev.frame) -> next=(%d,%d) set=%d frame=%d\n",
+           PMU_COORDS(p), idx, next.coords.x, next.coords.y, next.set, next.frame);
 }
 
 void offchip_buffer_init(PMU* p) {

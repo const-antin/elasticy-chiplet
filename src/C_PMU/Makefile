@@ -5,9 +5,9 @@ LDFLAGS=
 LIBS=
 
 # Common source files (in current directory)
-COMMON_SRCS=pmu.c grid.c policy_rr_firstfree.c off_chip.c
+COMMON_SRCS=pmu.c grid.c policy_rr_firstfree.c off_chip.c token_counter.c
 COMMON_OBJS=$(COMMON_SRCS:.c=.o)
-COMMON_HDRS=pmu.h types.h fifo.h policy.h policy_rr_firstfree.h off_chip.h
+COMMON_HDRS=pmu.h types.h fifo.h policy.h policy_rr_firstfree.h off_chip.h token_counter.h
 
 # Test files (in testing subdirectory)
 TEST_SRC_DIR=testing
@@ -51,3 +51,4 @@ run: $(TEST)
 	./$(TEST)
 clean:
 	rm -r -f *.o $(TESTS) *.dSYM
+	find ../../build -name "*.o" -path "*/C_PMU/*" -delete 2>/dev/null || true

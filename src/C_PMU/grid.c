@@ -102,9 +102,11 @@ static inline PMU* at(int x,int y){
     return grid_get(G_singleton, x, y); 
 }
 
-int c_grid_can_put(int x,int y,int port) {
+bool c_grid_can_put(int x,int y,int port) {
+    // return true;
   grid_check_xy(x, y, "c_grid_can_put");
   PMU* p = at(x,y);
+  printf("C at x, y, port (%d, %d, %d): c_grid_can_put for port %d returned %d\n", x, y, port, port, (port==0) ? !fifo_full(&p->ports.data_in) : !fifo_full(&p->ports.token_in));
   return (port==0) ? !fifo_full(&p->ports.data_in)
                    : !fifo_full(&p->ports.token_in);
 }
@@ -120,7 +122,7 @@ void c_grid_put(int x,int y,int port, const unsigned int* bits) {
   else         fifo_enq(&p->ports.token_in, m);
 }
 
-int c_grid_can_get(int x,int y,int port) {
+bool c_grid_can_get(int x,int y,int port) {
   grid_check_xy(x, y, "c_grid_can_get");
   PMU* p = at(x,y);
   return (port==0) ? !fifo_empty(&p->ports.token_out)
@@ -181,6 +183,13 @@ void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st
       m.tag = 2;
       break;
   }
+//     if (port == 0 && !fifo_full(&p->ports.data_in)) {
+//     fifo_enq(&p->ports.data_in, m);
+//   } else if (port == 1 && !fifo_full(&p->ports.token_in)) {
+//     fifo_enq(&p->ports.token_in, m);
+//   } 
+//   printf("C grid put bits before return\n");
+//   return;
   if (port==0) fifo_enq(&p->ports.data_in,  m);
   else         fifo_enq(&p->ports.token_in, m);
 }
@@ -436,11 +445,11 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
 
 // Can PMU[x,y] accept another NoC message on noc_data_in?
 int c_grid_noc_can_put_ch(int x, int y) {
-    printf("C: c_grid_noc_can_put_ch called for PMU(%d,%d)\n", x, y);
+    // printf("C: c_grid_noc_can_put_ch called for PMU(%d,%d)\n", x, y);
     fflush(stdout);
     PMU* p = at(x, y);
     int r = !fifo_full(&p->ports.noc_data_in);
-    printf("C: c_grid_noc_can_put_ch returned %d\n", r);
+    // printf("C: c_grid_noc_can_put_ch returned %d\n", r);
     fflush(stdout);
     return r;
 }
