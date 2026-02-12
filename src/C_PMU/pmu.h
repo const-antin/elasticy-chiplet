@@ -141,6 +141,10 @@ typedef struct {
 
   bool init_cycle;
 
+  // Set when the current token_counter has been emitted; prevents re-storing
+  // into an already-completed stream while the token stays allocated for loads.
+  bool current_token_emitted;
+
   // ---- Per-PMU heap-backed stream table (was global static) ----
   struct {
       void *head;   // HeapNode* — first node in the stream

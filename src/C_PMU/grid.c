@@ -190,8 +190,12 @@ void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st
 //   } 
 //   printf("C grid put bits before return\n");
 //   return;
-  if (port==0) fifo_enq(&p->ports.data_in,  m);
-  else         fifo_enq(&p->ports.token_in, m);
+  if (port==0) {
+    fifo_enq(&p->ports.data_in,  m);
+  } else {
+    printf("C: Enqueuing TOKEN message to PMU(%d,%d) at cycle %d: id=%u dealloc=%u st=%d\n", x, y, p->cycle, pm.id, pm.dealloc, pm.st); fflush(stdout);
+    fifo_enq(&p->ports.token_in, m);
+  }
 }
 
 // GET: Message -> bits
