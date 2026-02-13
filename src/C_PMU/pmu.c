@@ -151,18 +151,29 @@ static void simple_store(PMU *p) {
         return;
     }
 
+    TokID tok = (TokID)PMU_GET(p, token_counter);
+
+    // Back-pressure: current token was already emitted and no new token is
+    // available.  Do NOT dequeue — leave data_in intact until a token frees up.
+    if (p->current_token_emitted) {
+        uint32_t new_tok;
+        if (token_counter_allocate(&p->tc, &new_tok)) {
+            printf(PMU_PREFIX "Late-allocated new token %d\n", PMU_COORDS(p), new_tok);
+            PMU_SET(p, token_counter, (uint32_t)new_tok);
+            tok = (TokID)new_tok;
+            p->current_token_emitted = false;
+            p->streams[tok].valid = false;
+            p->streams[tok].head = p->streams[tok].tail = NULL;
+        } else {
+            printf(PMU_PREFIX "Cannot store: no free token IDs, back-pressuring\n", PMU_COORDS(p));
+            return;
+        }
+    }
+
     // Consume
     fifo_deq(&p->ports.data_in, &m);
     se = processStopToken(m.data.st, p->rank);
     m.data.st = se.new_st;
-
-    TokID tok = (TokID)PMU_GET(p, token_counter);
-
-    // If the current token was freed and we can't allocate, skip.
-    if (token_counter_is_free(&p->tc, tok) && !token_counter_can_allocate(&p->tc)) {
-        printf(PMU_PREFIX "Cannot store: no valid token and cannot allocate\n", PMU_COORDS(p));
-        return;
-    }
 
     // First store in a new stream — mark stream valid
     if (!p->streams[tok].valid) {
@@ -183,14 +194,19 @@ static void simple_store(PMU *p) {
         fifo_enq(&p->ports.token_out,
                  msg_token(p->coords, tok, true, se.new_st));
 
+        // Mark current token as emitted so we don't re-store into it.
+        // Do NOT deallocate — the load side still needs it allocated.
+        p->current_token_emitted = true;
+
         uint32_t new_tok;
         if (token_counter_allocate(&p->tc, &new_tok)) {
             printf(PMU_PREFIX "Allocated new token %d\n", PMU_COORDS(p), new_tok);
             PMU_SET(p, token_counter, (uint32_t)new_tok);
+            p->current_token_emitted = false;
             p->streams[new_tok].valid = false;
             p->streams[new_tok].head = p->streams[new_tok].tail = NULL;
         } else {
-            printf(PMU_PREFIX "No free token IDs available\n", PMU_COORDS(p));
+            printf(PMU_PREFIX "No free token IDs available, will back-pressure next store\n", PMU_COORDS(p));
         }
     }
 }
@@ -258,27 +274,6 @@ static void simple_load(PMU *p) {
     p->sload.st         = tk.tk.st;
 }
 
-// ---- END token forwarding (identical semantics) ----
-static void simple_handle_end_data_in(PMU *p) {
-    Message m;
-    if (fifo_empty(&p->ports.token_out) &&
-        fifo_take_tag(&p->ports.data_in, MSG_END, &m)) {
-        fifo_enq(&p->ports.token_out, msg_end());
-    }
-}
-
-static void simple_handle_end_token_in(PMU *p) {
-    if (!PMU_GET(p, load_in_progress) && !p->sload.active) {
-        Message m;
-        if (fifo_empty(&p->ports.data_out) &&
-            fifo_take_tag(&p->ports.token_in, MSG_END, &m)) {
-            printf(PMU_PREFIX "Received END on token_in\n", PMU_COORDS(p));
-            fflush(stdout);
-            fifo_enq(&p->ports.data_out, msg_end());
-        }
-    }
-}
-
 // ================================================================
 // Tick compute
 // ================================================================
@@ -286,8 +281,6 @@ void pmu_tick_compute(PMU *p) {
     pmu_begin_tick(p);
     token_counter_begin_tick(&p->tc);
 
-    simple_handle_end_data_in(p);
-    simple_handle_end_token_in(p);
     simple_load(p);
     simple_store(p);
 }
