@@ -119,6 +119,8 @@ module mkMemoryUnit#(
         Bool any_pmu_activity = False;
         UInt#(32) rank_update = 0;
         
+        $display("PMU Data In currently is: ", fshow(input_fifos[rg_data_in_idx].notEmpty));
+        $display("Current rank_count is: ", rank_count);
         // Handle DATA input -> C grid
         if (c_grid_can_put(x, y, 0) &&& input_fifos[rg_data_in_idx].notEmpty &&& (rank_count < storage_limit)) begin
             ChannelMessage m = input_fifos[rg_data_in_idx].first;
@@ -131,7 +133,7 @@ module mkMemoryUnit#(
                             tagged Tag_Tile .t: begin
                                 c_grid_put_bits(pack(x), pack(y), 0, 0, st, 0, 0, t);
                                 should_process = True;
-                                if (st == rank) begin
+                                if (st >= rank) begin
                                     rank_update = rank_update + 1;
                                 end
                             end
