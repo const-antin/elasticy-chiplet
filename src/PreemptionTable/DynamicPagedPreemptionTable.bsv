@@ -71,13 +71,16 @@ module mkDynamicPagedPreemptionTable#(
 
     // CAM lookup: find the slot index for a given GlobalPortID.
     // Returns Invalid if the ID is not yet allocated.
+    function Bool camMatch(GlobalPortID id, Reg#(Maybe#(GlobalPortID)) entry);
+        Bool r = False;
+        if (entry matches tagged Valid .stored_id &&& stored_id == id)
+            r = True;
+        return r;
+    endfunction
+
     function Maybe#(UInt#(TLog#(max_active_entries))) camLookup(GlobalPortID id);
-        Maybe#(UInt#(TLog#(max_active_entries))) result = tagged Invalid;
-        for (Integer k = 0; k < valueOf(max_active_entries); k = k + 1) begin
-            if (cam[k] matches tagged Valid .stored_id &&& stored_id == id)
-                result = tagged Valid fromInteger(k);
-        end
-        return result;
+        let idx = findIndex(camMatch(id), cam);
+        return idx;
     endfunction
 
     // ----------------------------------------------------------------
