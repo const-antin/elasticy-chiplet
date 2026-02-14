@@ -5,6 +5,7 @@ import InterconnectTypes::*;
 import Vector::*;
 import PreemptionTable::*;
 import PagedPreemptionTable::*;
+import DynamicPagedPreemptionTable::*;
 import FIFOF::*;
 import ActivityTypes::*;
 import Configs::*;
@@ -119,7 +120,7 @@ endfunction
 
 (* synthesize *)
 module mkHeteroPreemptionTable(PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES, NUM_PORTS));
-    let p <- mkPagedMultiPortPreemptionTable(idToStorageLocation, storageLocationToId, locationToLinear);
+    let p <- mkDynamicPagedMultiPortPreemptionTable(locationToLinear);
     return p;
 endmodule
 
