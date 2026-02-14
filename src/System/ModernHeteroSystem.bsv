@@ -5,6 +5,7 @@ import Types::*;
 import InterconnectTypes::*;
 import Vector::*;
 import PreemptionTable::*;
+import PagedPreemptionTable::*;
 import FIFOF::*;
 import ActivityTypes::*;
 import Configs::*;
@@ -84,8 +85,8 @@ module mkModernHeteroSystemTest (Test);
         pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 4, y: truncate(i) }, Location { x: neighbor_x, y: neighbor_y });
     end
     
-    // Multi-port preemption table
-    MultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_DEPTH, NUM_RESOURCES, NUM_PORTS) preemption_table <- mkHeteroPreemptionTable;
+    // Multi-port preemption table (paged storage)
+    PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES, NUM_PORTS) preemption_table <- mkHeteroPreemptionTable;
 
     // Activity registers for each type
     Vector#(3, Reg#(NodeState)) activity_io <- replicateM(mkConfigRegU);

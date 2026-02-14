@@ -4,6 +4,7 @@ import Types::*;
 import InterconnectTypes::*;
 import Vector::*;
 import PreemptionTable::*;
+import PagedPreemptionTable::*;
 import FIFOF::*;
 import ActivityTypes::*;
 import Configs::*;
@@ -29,8 +30,9 @@ import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
 
 
-typedef 15 NUM_DEPTH;
 typedef 19 NUM_RESOURCES;  // 3 IO + 4 Compute + 4 Meta + 4 Matmul + 4 PMU
+typedef 4  NUM_PAGE_SIZE;          // elements per page
+typedef 800 NUM_TOTAL_PAGES;       // shared page pool (800 * 4 = 3200 total element slots)
 typedef 20 MAX_STREAM_IDS_PER_TYPE;  // Maximum stream IDs per compute type (IO, CU, MU, MMU, PMU)
 typedef 5 NUM_COMPUTE_TYPES; // IO, CU, MU, MMU, PMU
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_INSTRUCTIONS;  // Number of instructions that can be stored
@@ -116,8 +118,8 @@ function GlobalPortID storageLocationToId(UInt#(TLog#(NUM_ENTRIES)) x);
 endfunction
 
 (* synthesize *)
-module mkHeteroPreemptionTable(MultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_DEPTH, NUM_RESOURCES, NUM_PORTS));
-    let p <- mkMultiPortPreemptionTable(idToStorageLocation, storageLocationToId, locationToLinear);
+module mkHeteroPreemptionTable(PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES, NUM_PORTS));
+    let p <- mkPagedMultiPortPreemptionTable(idToStorageLocation, storageLocationToId, locationToLinear);
     return p;
 endmodule
 
