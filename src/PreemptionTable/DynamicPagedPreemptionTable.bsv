@@ -1,4 +1,5 @@
 import Vector::*;
+import RegFile::*;
 import FIFO::*;
 import FIFOF::*;
 import GetPut::*;
@@ -93,8 +94,8 @@ module mkDynamicPagedPreemptionTable#(
     // Paged FIFO storage
     PagedRegFileOfFIFOs#(max_active_entries, total_pages, page_size, StorageType) storage <- mkPagedRegFileOfFIFOs();
 
-    // Per-slot state
-    Reg#(Vector#(max_active_entries, PreemptionTableState)) states <- mkReg(replicate(Draining));
+    // Per-slot state (RegFile for O(1) read/write – no wide mux)
+    RegFile#(UInt#(TLog#(max_active_entries)), PreemptionTableState) states <- mkRegFileFull;
 
     // Active-read tracking.  Each entry caches the resolved slot index (4th
     // element) so that decode_location / handle_output avoid CAM lookups.
@@ -131,9 +132,7 @@ module mkDynamicPagedPreemptionTable#(
                 next_free_slot <= next_free_slot + 1;
 
                 // Set initial state
-                let s = states;
-                s[slot] = Draining;
-                states <= s;
+                states.upd(slot, Draining);
 
                 // Enqueue initial Tag_Divider
                 StorageType tag_div = tagged Tag_ChannelMessage ChannelMessage {
@@ -175,14 +174,14 @@ module mkDynamicPagedPreemptionTable#(
             if (storage.notFull(loc)) begin
                 case (in.body) matches
                     tagged Tag_Divider: begin
-                        if (states[loc] == Storing) begin
-                            let s = states; s[loc] = Draining; states <= s;
+                        if (states.sub(loc) == Storing) begin
+                            states.upd(loc, Draining);
                             let t <- get_time();
                             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Got divider, going to draining state", t, loc));
                             storage.enq(loc, tagged Tag_ChannelMessage in);
                             into_preempt_recv.fifof.deq();
                         end else begin
-                            let s = states; s[loc] = Storing; states <= s;
+                            states.upd(loc, Storing);
                             storage.enq(loc, tagged Tag_StopRead);
                             let t <- get_time();
                             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Got divider, enqueued Stop_Read, going to storing state", t, loc));
@@ -190,7 +189,7 @@ module mkDynamicPagedPreemptionTable#(
                     end
                     tagged Tag_Request .rq: begin
                         `DEBUG_DPT_DISPLAY(("FATAL: DynPT got Tag_Request on its main bus. This should not happen."));
-                        if (states[loc] == Draining) begin
+                        if (states.sub(loc) == Draining) begin
                             storage.enq(loc, tagged Tag_ChannelMessage in);
                             let t <- get_time();
                             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Got request, enqueued to storage", t, loc));
@@ -203,7 +202,7 @@ module mkDynamicPagedPreemptionTable#(
                     end
                     tagged Tag_Terminate .rq: begin
                         `DEBUG_DPT_DISPLAY(("FATAL: DynPT got Tag_Terminate on its main bus. This should not happen."));
-                        if (states[loc] == Draining) begin
+                        if (states.sub(loc) == Draining) begin
                             storage.enq(loc, tagged Tag_ChannelMessage in);
                             let t <- get_time();
                             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Got cancel, enqueued to storage", t, loc));
@@ -223,8 +222,8 @@ module mkDynamicPagedPreemptionTable#(
                     end
 
                     default: begin
-                        if (states[loc] == Draining) begin
-                            let s = states; s[loc] = Storing; states <= s;
+                        if (states.sub(loc) == Draining) begin
+                            states.upd(loc, Storing);
                             storage.enq(loc, tagged Tag_StopRead);
                             let t <- get_time();
                             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Got data, enqueued Stop_Read, going to storing state", t, loc));
@@ -261,7 +260,7 @@ module mkDynamicPagedPreemptionTable#(
             let storage_loc = maybe_loc.Valid;
             let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
 
-            if (req matches tagged Tag_StartReading .sr &&& states[storage_loc] == Draining &&& active_read[1][active_read_loc] matches tagged Invalid) begin
+            if (req matches tagged Tag_StartReading .sr &&& states.sub(storage_loc) == Draining &&& active_read[1][active_read_loc] matches tagged Invalid) begin
                 let t <- get_time();
                 `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Handling request from port %d for %s", t, active_read_loc, fshow(req)));
                 `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Request received while in draining state. It is now active", t, active_read_loc));
@@ -269,14 +268,14 @@ module mkDynamicPagedPreemptionTable#(
                 let new_active_read = active_read[1];
                 new_active_read[active_read_loc] = tagged Valid tuple4(sr.x, sr.y, sr.request_id, storage_loc);
                 active_read[1] <= new_active_read;
-            end else if (req matches tagged Tag_Request .rq &&& states[storage_loc] == Draining) begin
+            end else if (req matches tagged Tag_Request .rq &&& states.sub(storage_loc) == Draining) begin
                 preempt_request_recv.fifof.deq();
                 storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
                     body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                     id: rq.request_id,
                     ctr: 0
                 });
-            end else if (req matches tagged Tag_Terminate .rq &&& states[storage_loc] == Draining) begin
+            end else if (req matches tagged Tag_Terminate .rq &&& states.sub(storage_loc) == Draining) begin
                 preempt_request_recv.fifof.deq();
                 storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
                     body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
@@ -346,7 +345,7 @@ module mkDynamicPagedPreemptionTable#(
 
         `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Sending output", t, next_output_index));
         `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: The location is %0d", t, loc));
-        `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: The state is %s", t, fshow(states[loc])));
+        `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: The state is %s", t, fshow(states.sub(loc))));
 
         let next = storage.first(loc);
         storage.deq(loc);
