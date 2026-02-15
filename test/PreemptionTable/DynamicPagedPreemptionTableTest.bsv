@@ -494,3 +494,124 @@ module mkDynamicPTIndependentStreamsTest(Test);
         test_success();
     endseq);
 endmodule
+
+// ============================================================================
+// Test 5: pending_drain gate -- Tag_StartReading for a new stream on the same
+//         physical location must be blocked while the old stream's data drain
+//         is still in progress (state Storing).  Only after the old stream's
+//         Tag_Divider arrives (Storing -> Draining) should the new stream's
+//         Tag_Divider be delivered.
+//
+// This reproduces the "Got divider but state is not Resuming" crash:
+//   without the fix, the PT would immediately send stream B's Tag_Divider
+//   to the tile while the tile is still processing stream A's preemption.
+// ============================================================================
+module mkDynamicPTPendingDrainTest(Test);
+    PagedPreemptionTable_IFC#(DPT_MAX_ACTIVE_ENTRIES, DPT_TOTAL_PAGES, DPT_PAGE_SIZE, DPT_NUM_RESOURCES) pt <- mkDynamicPTDUT;
+
+    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
+    RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
+    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+
+    mkConnection(pt.preempt_request, preempt_request_send.send);
+    mkConnection(pt.from_preempt, from_preempt_recv.recv);
+    mkConnection(pt.into_preempt, into_preempt_send.send);
+
+    // Physical location (0,1) -> linearized index 0
+    XLoc phys_x = 0;
+    YLoc phys_y = 1;
+
+    GlobalPortID stream_a_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0};
+    GlobalPortID stream_b_id = GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0};
+
+    mkAutoFSM(seq
+        await(pt.is_initialized());
+
+        // ---------------------------------------------------------------
+        // Phase 1: Configure stream A on (0,1) and consume its Tag_Divider
+        // ---------------------------------------------------------------
+        $display("=== PendingDrain: Phase 1 - initial Tag_Divider for stream A ===");
+        preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading {
+            request_id: stream_a_id, x: phys_x, y: phys_y
+        });
+        action
+            let r = from_preempt_recv.fifof.first();
+            if (r.data.body matches tagged Tag_Divider)
+                $display("  Phase 1 OK: Got Tag_Divider for stream A");
+            else begin
+                $display("  Phase 1 FAIL: expected Tag_Divider, got: ", fshow(r.data.body));
+                test_failure_with_code(1);
+            end
+            from_preempt_recv.fifof.deq();
+        endaction
+
+        // ---------------------------------------------------------------
+        // Phase 2: Inject data for stream A via into_preempt.
+        //          This causes: state A -> Storing, StopRead enqueued,
+        //          then data stored.  handle_output will read StopRead and
+        //          invalidate active_read[(0,1)].
+        // ---------------------------------------------------------------
+        $display("=== PendingDrain: Phase 2 - inject data for stream A (triggers StopRead) ===");
+        into_preempt_send.fifof.enq(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile 99, 0, 0),
+            id: stream_a_id, ctr: 0
+        });
+
+        // Wait for StopRead to propagate through the FIFO and be read by
+        // handle_output, which invalidates active_read and sets pending_drain.
+        repeat (20) noAction();
+
+        // ---------------------------------------------------------------
+        // Phase 3: NOW request stream B on the SAME physical location.
+        //          Stream A's Tag_Divider has NOT arrived yet (state still
+        //          Storing), so pending_drain should block this.
+        // ---------------------------------------------------------------
+        $display("=== PendingDrain: Phase 3 - Tag_StartReading for stream B (should be blocked) ===");
+        preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading {
+            request_id: stream_b_id, x: phys_x, y: phys_y
+        });
+
+        // Give plenty of cycles - if pending_drain works, nothing should appear.
+        repeat (30) noAction();
+
+        action
+            if (from_preempt_recv.fifof.notEmpty()) begin
+                $display("  Phase 3 FAIL: PT sent data while pending_drain should be blocking!");
+                $display("  Got: ", fshow(from_preempt_recv.fifof.first()));
+                test_failure_with_code(2);
+            end else begin
+                $display("  Phase 3 OK: No output while drain is pending (blocked as expected)");
+            end
+        endaction
+
+        // ---------------------------------------------------------------
+        // Phase 4: Complete stream A's drain by sending its Tag_Divider
+        //          via into_preempt.  This transitions state A from
+        //          Storing -> Draining and clears pending_drain.
+        // ---------------------------------------------------------------
+        $display("=== PendingDrain: Phase 4 - complete stream A drain (send Tag_Divider for A) ===");
+        into_preempt_send.fifof.enq(ChannelMessage {
+            body: tagged Tag_Divider,
+            id: stream_a_id, ctr: 1
+        });
+
+        // ---------------------------------------------------------------
+        // Phase 5: Now stream B's Tag_StartReading should unblock.
+        //          The PT reads stream B's initial Tag_Divider and sends it.
+        // ---------------------------------------------------------------
+        $display("=== PendingDrain: Phase 5 - stream B Tag_Divider should now arrive ===");
+        action
+            let r = from_preempt_recv.fifof.first();
+            if (r.data.body matches tagged Tag_Divider) begin
+                $display("  Phase 5 OK: Got Tag_Divider for stream B after drain completed");
+            end else begin
+                $display("  Phase 5 FAIL: expected Tag_Divider, got: ", fshow(r.data.body));
+                test_failure_with_code(3);
+            end
+            from_preempt_recv.fifof.deq();
+        endaction
+
+        $display("=== PENDING DRAIN TEST PASSED ===");
+        test_success();
+    endseq);
+endmodule

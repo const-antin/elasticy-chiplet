@@ -103,6 +103,14 @@ module mkDynamicPagedPreemptionTable#(
     Reg#(Vector#(num_resources, Maybe#(Tuple4#(XLoc, YLoc, GlobalPortID, UInt#(TLog#(max_active_entries)))))) active_read[2] <- mkCReg(2, replicate(tagged Invalid));
     Reg#(UInt#(TLog#(num_resources))) next_output_index <- mkWire;
 
+    // Pending-drain tracking per physical location.
+    // When a StopRead invalidates an active_read AND the old stream's state is
+    // still Storing, we record the old FIFO slot here.  Tag_StartReading for
+    // that physical location is blocked until the old stream's Tag_Divider
+    // arrives via into_preempt (state Storing -> Draining), which clears it.
+    // Starts as Invalid so first-time configurations proceed immediately.
+    Reg#(Vector#(num_resources, Maybe#(UInt#(TLog#(max_active_entries))))) pending_drain <- mkReg(replicate(tagged Invalid));
+
     // Initialization – simply wait for PagedRegFileOfFIFOs to be ready.
     // No per-entry clear / Tag_Divider loop needed; slots are allocated on
     // demand and get their Tag_Divider at allocation time.
@@ -180,6 +188,16 @@ module mkDynamicPagedPreemptionTable#(
                             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Got divider, going to draining state", t, loc));
                             storage.enq(loc, tagged Tag_ChannelMessage in);
                             into_preempt_recv.fifof.deq();
+
+                            // Old data drain complete – clear pending_drain for
+                            // any physical location that was waiting on this slot.
+                            Vector#(num_resources, Maybe#(UInt#(TLog#(max_active_entries)))) pd = pending_drain;
+                            for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+                                if (pd[i] matches tagged Valid .s &&& s == loc)
+                                    pd[i] = tagged Invalid;
+                            end
+                            pending_drain <= pd;
+                            `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Clearing pending_drain for slot %0d", t, loc, loc));
                         end else begin
                             states.upd(loc, Storing);
                             storage.enq(loc, tagged Tag_StopRead);
@@ -260,7 +278,7 @@ module mkDynamicPagedPreemptionTable#(
             let storage_loc = maybe_loc.Valid;
             let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
 
-            if (req matches tagged Tag_StartReading .sr &&& states.sub(storage_loc) == Draining &&& active_read[1][active_read_loc] matches tagged Invalid) begin
+            if (req matches tagged Tag_StartReading .sr &&& states.sub(storage_loc) == Draining &&& active_read[1][active_read_loc] matches tagged Invalid &&& pending_drain[active_read_loc] matches tagged Invalid) begin
                 let t <- get_time();
                 `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Handling request from port %d for %s", t, active_read_loc, fshow(req)));
                 `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Request received while in draining state. It is now active", t, active_read_loc));
@@ -355,6 +373,17 @@ module mkDynamicPagedPreemptionTable#(
             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Sent message from FIFO %0d, Message: %s", t, next_output_index, loc, fshow(next)));
         end else begin
             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Next would be %s, so we invalidate the active read", t, next_output_index, fshow(next)));
+
+            // If the old stream's data drain is still in progress (state Storing),
+            // block new Tag_StartReading for this physical location until the
+            // old stream's Tag_Divider arrives (Storing -> Draining).
+            if (states.sub(loc) == Storing) begin
+                let new_pd = pending_drain;
+                new_pd[next_output_index] = tagged Valid loc;
+                pending_drain <= new_pd;
+                `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Old stream slot %0d still draining, setting pending_drain", t, next_output_index, loc));
+            end
+
             let new_active_read = active_read[0];
             new_active_read[next_output_index] = tagged Invalid;
             active_read[0] <= new_active_read;
