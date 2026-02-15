@@ -231,10 +231,14 @@ module mkScheduler#(
     (* descending_urgency = "handle_unblock, schedule_it" *)
     rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == True);
         `DEBUG_SCHEDULER_DISPLAY(("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type)));
-        `DEBUG_SCHEDULER_DISPLAY(("Moving node into ready"));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
-        if (!marked_as_ready.sub(truncate(x.sid.id))) begin 
+        let still_mapped = findIndex(already_allocated(x), presently_mapped);
+        if (still_mapped matches tagged Valid .v) begin
+            // Stream is still running at its CU -- just refresh activity, don't reschedule
+            `DEBUG_SCHEDULER_DISPLAY(("Node %d is still mapped at slot %d, refreshing activity only", x.sid.id, v));
+            next_activity[v].send();
+        end else if (!marked_as_ready.sub(truncate(x.sid.id))) begin 
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is marked as ready", x.sid.id));
             marked_as_ready.upd(truncate(x.sid.id), True);
             ready.push(tuple3(x, False, tagged Invalid));
@@ -243,7 +247,7 @@ module mkScheduler#(
         end 
         
         blocked.upd(truncate(x.sid.id), False);
-        `DEBUG_SCHEDULER_DISPLAY(("Node %d is now ready", x.sid.id));
+        `DEBUG_SCHEDULER_DISPLAY(("Node %d is now unblocked", x.sid.id));
     endrule 
 
     rule has_request if (started &&& request_from_ic.notEmpty &&&
