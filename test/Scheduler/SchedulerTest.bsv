@@ -60,6 +60,7 @@ module mkSchedulerTest (Test);
     // mkScheduler expects 12 parameters; adding dummies/defaults for unused ones
     // Note: You may want to replace the dummy integer and ComputeType values based on your actual test intent
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) dummy_requests_to_preemption_table <- replicateM(mkFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) dummy_startreading_to_preemption_table <- replicateM(mkFIFOF);
     Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) dummy_invalidate_target <- replicateM(mkFIFOF);
 
     Integer dummy_unit_base_offset = 0;
@@ -75,6 +76,7 @@ module mkSchedulerTest (Test);
         map(m_configure, allocate),          // Vector#(num_resources, (config_type, Bit#(NUM_PORTS)) -> ActionValue#(Bit#(NUM_PORTS)))
         request_from_ic,                     // FIFOF#(Tuple2#(Location, RequestChannel))
         dummy_requests_to_preemption_table,  // Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption))
+        dummy_startreading_to_preemption_table,  // Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption))
         dummy_invalidate_target,             // Vector#(NUM_PORTS, FIFOF#(GlobalPortID))
         dummy_unit_base_offset,              // Integer
         dummy_num_resource_types,            // Integer

@@ -31,6 +31,7 @@ interface MultipleMetaNodesSetupIfc;
     interface Vector#(NUM_PORTS, InterconnectIfc#(TAdd#(IC_WIDTH, 1), 1)) interconnect;
     interface TestMultiPortPreemptionTable_IFC preemption_table;
     interface Vector#(NUM_PORTS, FIFOFToSendCommit#(SchedulerToPreemption)) preempt_request_send;
+    interface Vector#(NUM_PORTS, FIFOFToSendCommit#(SchedulerToPreemption)) preempt_request_fwd_send;
 endinterface
 
 module mkMultipleMetaNodesSetup(MultipleMetaNodesSetupIfc);
@@ -66,10 +67,12 @@ module mkMultipleMetaNodesSetup(MultipleMetaNodesSetupIfc);
         mkConnection(interconnect_inst[i].get[0][2], meta_node2_inst.recvs[i]);
     end
 
-    // Preemption Table Input FIFO adapter
+    // Preemption Table Input FIFO adapters
     Vector#(NUM_PORTS, FIFOFToSendCommit#(SchedulerToPreemption)) preempt_request_send_inst <- replicateM(mkFIFOFToSendCommit);
+    Vector#(NUM_PORTS, FIFOFToSendCommit#(SchedulerToPreemption)) preempt_request_fwd_send_inst <- replicateM(mkFIFOFToSendCommit);
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         mkConnection(preempt_request_send_inst[i].send, preemption_table_inst.preempt_request[i]);
+        mkConnection(preempt_request_fwd_send_inst[i].send, preemption_table_inst.preempt_request_fwd[i]);
     end
 
     interface meta_node1 = meta_node1_inst;
@@ -77,6 +80,7 @@ module mkMultipleMetaNodesSetup(MultipleMetaNodesSetupIfc);
     interface interconnect = interconnect_inst;
     interface preemption_table = preemption_table_inst;
     interface preempt_request_send = preempt_request_send_inst;
+    interface preempt_request_fwd_send = preempt_request_fwd_send_inst;
 endmodule
 
 endpackage

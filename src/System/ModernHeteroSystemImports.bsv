@@ -133,6 +133,10 @@ module mkHeteroPreemptionTable(PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, N
         PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES) y = x;
         return y.preempt_request;
     endfunction
+    function get_preempt_request_fwd(x);
+        PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES) y = x;
+        return y.preempt_request_fwd;
+    endfunction
     function get_from_preempt_maybe(x);
         PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES) y = x;
         return y.from_preempt_maybe;
@@ -146,7 +150,8 @@ module mkHeteroPreemptionTable(PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, N
         return y.into_preempt;
     endfunction
 
-    interface preempt_request   = map(get_preempt_request, pts);
+    interface preempt_request    = map(get_preempt_request, pts);
+    interface preempt_request_fwd = map(get_preempt_request_fwd, pts);
     interface from_preempt_maybe = map(get_from_preempt_maybe, pts);
     interface from_preempt       = map(get_from_preempt, pts);
     interface into_preempt       = map(get_into_preempt, pts);

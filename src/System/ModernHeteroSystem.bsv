@@ -177,12 +177,19 @@ module mkModernHeteroSystemTest (Test);
         return y.reconfigure_me;
     endfunction
 
-    // Per-scheduler outputs (merged later)
+    // Per-scheduler outputs for Tag_Request/Tag_Terminate (merged later into preempt_request_fwd)
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_io <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_cu <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_mu <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_mmu <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_pmu <- replicateM(mkPipelineFIFOF);
+
+    // Per-scheduler outputs for Tag_StartReading (merged later into preempt_request)
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr_io <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr_cu <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr_mu <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr_mmu <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr_pmu <- replicateM(mkPipelineFIFOF);
 
     Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) inv_io <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) inv_cu <- replicateM(mkPipelineFIFOF);
@@ -197,6 +204,7 @@ module mkModernHeteroSystemTest (Test);
         map(get_reconfigure_io, io_units),
         requests_io,
         stp_io,
+        stp_sr_io,
         inv_io,
         0,  // unit_base_offset (column 0)
         5,  // num_resource_types (5 types: IO, Compute, Meta, Matmul, PMU)
@@ -213,6 +221,7 @@ module mkModernHeteroSystemTest (Test);
         map(get_reconfigure_compute, compute_units),
         requests_cu,
         stp_cu,
+        stp_sr_cu,
         inv_cu,
         1,  // unit_base_offset (column 1)
         5,  // num_resource_types
@@ -229,6 +238,7 @@ module mkModernHeteroSystemTest (Test);
         map(get_reconfigure_meta, meta_units),
         requests_mu,
         stp_mu,
+        stp_sr_mu,
         inv_mu,
         2,  // unit_base_offset (column 2)
         5,  // num_resource_types
@@ -245,6 +255,7 @@ module mkModernHeteroSystemTest (Test);
         map(get_reconfigure_matmul, matmul_units),
         requests_mmu,
         stp_mmu,
+        stp_sr_mmu,
         inv_mmu,
         3,  // unit_base_offset (column 3)
         5,  // num_resource_types
@@ -261,6 +272,7 @@ module mkModernHeteroSystemTest (Test);
         map(get_reconfigure_pmu, pmu_units),
         requests_pmu,
         stp_pmu,
+        stp_sr_pmu,
         inv_pmu,
         4,  // unit_base_offset (column 4)
         5,  // num_resource_types
@@ -323,15 +335,26 @@ module mkModernHeteroSystemTest (Test);
         mkConnection(preemption_table.into_preempt[p], interconnects[p].get[0][0]);
     end
 
-    // Merge scheduler->preemption traffic across compute types, per port
-    Vector#(NUM_PORTS, Commit_Nto1_IFC#(5, SchedulerToPreemption)) stp_arbs <- replicateM(mkCommit_Nto1_CommitToFIFOF);
+    // Merge scheduler->preemption Tag_StartReading traffic across compute types, per port
+    Vector#(NUM_PORTS, Commit_Nto1_IFC#(5, SchedulerToPreemption)) stp_sr_arbs <- replicateM(mkSchedulerToPreemptionArbiter);
     for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        mkConnection(stp_io[p], stp_arbs[p].inputs[0]);
-        mkConnection(stp_cu[p], stp_arbs[p].inputs[1]);
-        mkConnection(stp_mu[p], stp_arbs[p].inputs[2]);
-        mkConnection(stp_mmu[p], stp_arbs[p].inputs[3]);
-        mkConnection(stp_pmu[p], stp_arbs[p].inputs[4]);
-        mkConnection(preemption_table.preempt_request[p], toGet(stp_arbs[p].out));
+        mkConnection(stp_sr_io[p], stp_sr_arbs[p].inputs[0]);
+        mkConnection(stp_sr_cu[p], stp_sr_arbs[p].inputs[1]);
+        mkConnection(stp_sr_mu[p], stp_sr_arbs[p].inputs[2]);
+        mkConnection(stp_sr_mmu[p], stp_sr_arbs[p].inputs[3]);
+        mkConnection(stp_sr_pmu[p], stp_sr_arbs[p].inputs[4]);
+        mkConnection(preemption_table.preempt_request[p], toGet(stp_sr_arbs[p].out));
+    end
+
+    // Merge scheduler->preemption Tag_Request/Tag_Terminate traffic across compute types, per port
+    Vector#(NUM_PORTS, Commit_Nto1_IFC#(5, SchedulerToPreemption)) stp_fwd_arbs <- replicateM(mkSchedulerToPreemptionArbiter);
+    for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+        mkConnection(stp_io[p], stp_fwd_arbs[p].inputs[0]);
+        mkConnection(stp_cu[p], stp_fwd_arbs[p].inputs[1]);
+        mkConnection(stp_mu[p], stp_fwd_arbs[p].inputs[2]);
+        mkConnection(stp_mmu[p], stp_fwd_arbs[p].inputs[3]);
+        mkConnection(stp_pmu[p], stp_fwd_arbs[p].inputs[4]);
+        mkConnection(preemption_table.preempt_request_fwd[p], toGet(stp_fwd_arbs[p].out));
     end
 
     Commit_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblk_arb <- mkUnblockArbiter;

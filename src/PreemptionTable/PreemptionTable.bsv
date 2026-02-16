@@ -31,6 +31,7 @@ interface PreemptionTable_IFC#(
     );
 
     interface RecvCommit#(SchedulerToPreemption) preempt_request;
+    interface RecvCommit#(SchedulerToPreemption) preempt_request_fwd;
     interface SendCommit#(Maybe#(DataWithTarget)) from_preempt_maybe;
     interface SendCommit#(DataWithTarget) from_preempt;
     interface RecvCommit#(ChannelMessage) into_preempt;
@@ -63,6 +64,7 @@ module mkPreemptionTable#(
     );
 
     RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_recv <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_fwd_recv <- mkRecvCommitToFIFOF;
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
     RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
 
@@ -210,9 +212,10 @@ module mkPreemptionTable#(
         end 
     endrule
 
-    // (* preempts = "handle_input, handle_request" *)
-    // (* preempts = "handle_request, (handle_input, handle_output)" *)
-    rule handle_request if (initialized &&& cc % 3 == 1); 
+    // ----------------------------------------------------------------
+    // handle_startreading – Tag_StartReading from preempt_request channel
+    // ----------------------------------------------------------------
+    rule handle_startreading if (initialized &&& cc % 3 == 1); 
         let req = preempt_request_recv.fifof.first();
         let storage_loc = idToStorageLocation(get_scheduler_to_preemption_global_port_id(req));
         let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
@@ -226,15 +229,30 @@ module mkPreemptionTable#(
             let new_active_read = active_read[1];
             new_active_read[active_read_loc] = tagged Valid tuple3(sr.x, sr.y, sr.request_id);
             active_read[1] <= new_active_read;
-        end else if (req matches tagged Tag_Request .rq &&& states[storage_loc] == Draining) begin
-            preempt_request_recv.fifof.deq();
+        end else begin 
+            let t <- get_time();
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: StartReading received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", t, active_read_loc, fshow(active_read[1][active_read_loc])));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] StartReading is: ", t, fshow(req)));
+        end 
+    endrule 
+
+    // ----------------------------------------------------------------
+    // handle_request_fwd – Tag_Request/Tag_Terminate from preempt_request_fwd channel
+    // ----------------------------------------------------------------
+    (* descending_urgency = "handle_request_fwd, handle_startreading" *)
+    rule handle_request_fwd if (initialized &&& cc % 3 == 1); 
+        let req = preempt_request_fwd_recv.fifof.first();
+        let storage_loc = idToStorageLocation(get_scheduler_to_preemption_global_port_id(req));
+
+        if (req matches tagged Tag_Request .rq &&& states[storage_loc] == Draining) begin
+            preempt_request_fwd_recv.fifof.deq();
             storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
                 body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                 id: rq.request_id,
                 ctr: 0
             });
         end else if (req matches tagged Tag_Terminate .rq &&& states[storage_loc] == Draining) begin
-            preempt_request_recv.fifof.deq();
+            preempt_request_fwd_recv.fifof.deq();
             storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
                 body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                 id: rq.request_id,
@@ -242,14 +260,9 @@ module mkPreemptionTable#(
             });
         end else begin 
             let t <- get_time();
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Request received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", t, active_read_loc, fshow(active_read[1][active_read_loc])));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Request/Terminate received while NOT in draining state. It has to wait.", t, storage_loc));
             `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] Request is: ", t, fshow(req)));
         end 
-
-        // TODO: 1. The divider should not come from here anymore. It should come from the NewHandshake module.
-        // TODO: 2. The request should also be enqueued into the FIFO itself. 
-        // TODO: 3. We need a way to put canceled requests into the FIFO itself, too.
-        // TODO: 4. ... ?
     endrule 
 
     function entry_is_active(x) = isValid(x);
@@ -296,7 +309,7 @@ module mkPreemptionTable#(
         end
     endrule
 
-    (* preempts = "handle_output, handle_request" *)
+    (* preempts = "handle_output, handle_startreading" *)
     rule handle_output if (initialized &&& cc % 3 == 2 &&& from_preempt_send.fifof.notFull());
         let t <- get_time();
         `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sending output", t, next_output_index));
@@ -326,6 +339,7 @@ module mkPreemptionTable#(
     endmethod
 
     interface RecvCommit preempt_request = preempt_request_recv.recv;
+    interface RecvCommit preempt_request_fwd = preempt_request_fwd_recv.recv;
     interface SendCommit from_preempt_maybe = from_preempt_send.send_maybe;
     interface SendCommit from_preempt = from_preempt_send.send;
     interface RecvCommit into_preempt = into_preempt_recv.recv;
@@ -338,6 +352,7 @@ interface MultiPortPreemptionTable_IFC#(
     numeric type num_ports
 );
     interface Vector#(num_ports, RecvCommit#(SchedulerToPreemption)) preempt_request;
+    interface Vector#(num_ports, RecvCommit#(SchedulerToPreemption)) preempt_request_fwd;
     interface Vector#(num_ports, SendCommit#(Maybe#(DataWithTarget))) from_preempt_maybe;
     interface Vector#(num_ports, SendCommit#(DataWithTarget)) from_preempt;
     interface Vector#(num_ports, RecvCommit#(ChannelMessage)) into_preempt;
@@ -363,6 +378,10 @@ module mkMultiPortPreemptionTable#(
         PreemptionTable_IFC#(num_entries, depth, num_resources) y = x;
         return y.preempt_request;
     endfunction
+    function get_preempt_request_fwd(x);
+        PreemptionTable_IFC#(num_entries, depth, num_resources) y = x;
+        return y.preempt_request_fwd;
+    endfunction
     function get_from_preempt_maybe(x);
         PreemptionTable_IFC#(num_entries, depth, num_resources) y = x;
         return y.from_preempt_maybe;
@@ -380,6 +399,7 @@ module mkMultiPortPreemptionTable#(
     endfunction
 
     interface preempt_request = map(get_preempt_request, preemption_tables);
+    interface preempt_request_fwd = map(get_preempt_request_fwd, preemption_tables);
     interface from_preempt_maybe = map(get_from_preempt_maybe, preemption_tables);
     interface from_preempt = map(get_from_preempt, preemption_tables);
     interface into_preempt = map(get_into_preempt, preemption_tables);

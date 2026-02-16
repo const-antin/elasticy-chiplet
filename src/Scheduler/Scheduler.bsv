@@ -43,7 +43,8 @@ module mkScheduler#(
     Vector#(num_resources, function ActionValue#(Bit#(NUM_PORTS)) configure(config_type s, Bit#(NUM_PORTS) blocked)) allocate, // Methods to change allocation on the compute units
     
     FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic, // Interconnect enqueues lookup requests here
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) requests_to_preemption_table, // (X,Y of new node, address of instruction) for each port
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) requests_to_preemption_table, // Tag_Request/Tag_Terminate forwarding, per port
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table, // Tag_StartReading, per port
 
     // Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
     Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
@@ -171,7 +172,7 @@ module mkScheduler#(
             next_activity[v].send();
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is already allocated", next_node));
             `DEBUG_SCHEDULER_DISPLAY(("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase."));
-        end else if (requests_to_preemption_table[next_node.pid].notFull) begin 
+        end else if (startreading_to_preemption_table[0].notFull) begin 
             ready.pop;
             marked_as_ready.upd(truncate(next_node.sid.id), False);
 
@@ -205,11 +206,11 @@ module mkScheduler#(
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
                 let node = next_node;
                 node.pid = fromInteger(i);
-                requests_to_preemption_table[i].enq(tagged Tag_StartReading StartReading { request_id: node, x: coords.fst, y: coords.snd });
+                startreading_to_preemption_table[i].enq(tagged Tag_StartReading StartReading { request_id: node, x: coords.fst, y: coords.snd });
             end
             w_new <= tagged Valid idx;
         end else begin 
-            `DEBUG_SCHEDULER_DISPLAY(("Request to preemption table is full"));
+            `DEBUG_SCHEDULER_DISPLAY(("StartReading to preemption table is full"));
             `DEBUG_SCHEDULER_DISPLAY(("Cannot schedule node yet."));
         end 
     endrule
