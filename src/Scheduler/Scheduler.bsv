@@ -171,20 +171,6 @@ module mkScheduler#(
             next_activity[v].send();
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is already allocated", next_node));
             `DEBUG_SCHEDULER_DISPLAY(("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase."));
-
-            if (requests_to_preemption_table[next_node.pid].notFull) begin 
-
-                ready.pop;
-                `DEBUG_SCHEDULER_DISPLAY(("Enqueuing request for an already allocated node, as to issue the port response a second time"));
-                
-                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-                    let node = next_node;
-                    node.pid = fromInteger(i);
-                    requests_to_preemption_table[i].enq(tagged Tag_StartReading StartReading { request_id: node, x: coords.fst, y: coords.snd });
-                end
-            end else begin 
-                `DEBUG_SCHEDULER_DISPLAY(("I would like to enqueue a request for an already allocated node, but the request to preemption table FIFO is full"));
-            end 
         end else if (requests_to_preemption_table[next_node.pid].notFull) begin 
             ready.pop;
             marked_as_ready.upd(truncate(next_node.sid.id), False);
