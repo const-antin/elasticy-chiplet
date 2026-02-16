@@ -204,7 +204,7 @@ module mkInputHandshake#(
     endmethod
 
     method Bool ready_for_new_data();
-        return state == Paused &&& !isValid(pause_requested);
+        return state == Paused &&& !isValid(pause_requested) &&& !reconfigure_queue.notEmpty;
     endmethod
 
     interface FIFOF unblock_token_out = unblock_token_queue;
