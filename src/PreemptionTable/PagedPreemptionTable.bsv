@@ -15,6 +15,7 @@ import Connectable::*;
 import SchedulerToPreemptionTypes::*;
 import HandshakeTypes::*;
 import PreemptionTable::*;   // for StorageType, PreemptionTableState
+import DReg::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_PREEMPTIONTABLE
@@ -47,6 +48,8 @@ interface PagedPreemptionTable_IFC#(
     interface SendCommit#(DataWithTarget) from_preempt;
     interface RecvCommit#(ChannelMessage) into_preempt;
     method Bool is_initialized();
+    method Bool did_something();
+    method Bool request_queue_empty();
 endinterface
 
 // ============================================================================
@@ -65,6 +68,8 @@ interface PagedMultiPortPreemptionTable_IFC#(
     interface Vector#(num_ports, SendCommit#(DataWithTarget)) from_preempt;
     interface Vector#(num_ports, RecvCommit#(ChannelMessage)) into_preempt;
     method Bool is_initialized();
+    method Bool did_something();
+    method Bool all_request_queues_empty();
 endinterface
 
 // ============================================================================
@@ -107,6 +112,9 @@ module mkPagedPreemptionTable#(
     // Track which FIFO each port should read from
     Reg#(Vector#(num_resources, Maybe#(Tuple3#(XLoc, YLoc, GlobalPortID)))) active_read[2] <- mkCReg(2, replicate(tagged Invalid));
     Reg#(UInt#(TLog#(num_resources))) next_output_index <- mkWire;
+
+    // Activity tracking: True in any cycle where a handler rule fires
+    Reg#(Bool) did_something_dreg <- mkDReg(False);
 
     // Initialize storage in two phases (after paged storage is ready):
     // 1) clear each entry
@@ -151,6 +159,7 @@ module mkPagedPreemptionTable#(
     // handle_input
     // ----------------------------------------------------------------
     rule handle_input if (initialized &&& cc % 3 == 0);
+        did_something_dreg <= True;
         let in = into_preempt_recv.fifof.first();
         let loc = idToStorageLocation(in.id);
 
@@ -228,6 +237,7 @@ module mkPagedPreemptionTable#(
     // handle_startreading – Tag_StartReading from preempt_request channel
     // ----------------------------------------------------------------
     rule handle_startreading if (initialized &&& cc % 3 == 1);
+        did_something_dreg <= True;
         let req = preempt_request_recv.fifof.first();
         let storage_loc = idToStorageLocation(get_scheduler_to_preemption_global_port_id(req));
         let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
@@ -321,6 +331,7 @@ module mkPagedPreemptionTable#(
     // ----------------------------------------------------------------
     (* preempts = "handle_output, handle_startreading" *)
     rule handle_output if (initialized &&& cc % 3 == 2 &&& from_preempt_send.fifof.notFull());
+        did_something_dreg <= True;
         let t <- get_time();
         `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Sending output", t, next_output_index));
         let dbg_loc = idToStorageLocation(tpl_3(active_read[0][next_output_index].Valid));
@@ -346,6 +357,14 @@ module mkPagedPreemptionTable#(
 
     method Bool is_initialized();
         return initialized;
+    endmethod
+
+    method Bool did_something();
+        return did_something_dreg;
+    endmethod
+
+    method Bool request_queue_empty();
+        return !preempt_request_recv.fifof.notEmpty;
     endmethod
 
     interface RecvCommit preempt_request = preempt_request_recv.recv;
@@ -398,6 +417,12 @@ module mkPagedMultiPortPreemptionTable#(
     function Bool is_not_initialized(PagedPreemptionTable_IFC#(num_entries, total_pages, page_size, num_resources) x);
         return !x.is_initialized();
     endfunction
+    function Bool get_did_something(PagedPreemptionTable_IFC#(num_entries, total_pages, page_size, num_resources) x);
+        return x.did_something();
+    endfunction
+    function Bool get_request_queue_empty(PagedPreemptionTable_IFC#(num_entries, total_pages, page_size, num_resources) x);
+        return x.request_queue_empty();
+    endfunction
 
     interface preempt_request = map(get_preempt_request, preemption_tables);
     interface preempt_request_fwd = map(get_preempt_request_fwd, preemption_tables);
@@ -409,5 +434,13 @@ module mkPagedMultiPortPreemptionTable#(
         Vector#(num_ports, Bool) not_initialized_vec = map(is_not_initialized, preemption_tables);
         function Bool is_false(Bool x) = !x;
         return all(is_false, not_initialized_vec);
+    endmethod
+
+    method Bool did_something();
+        return any(get_did_something, preemption_tables);
+    endmethod
+
+    method Bool all_request_queues_empty();
+        return all(get_request_queue_empty, preemption_tables);
     endmethod
 endmodule

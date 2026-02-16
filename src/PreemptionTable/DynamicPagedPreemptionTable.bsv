@@ -17,6 +17,7 @@ import SchedulerToPreemptionTypes::*;
 import HandshakeTypes::*;
 import PreemptionTable::*;          // for StorageType, PreemptionTableState
 import PagedPreemptionTable::*;     // for PagedPreemptionTable_IFC, PagedMultiPortPreemptionTable_IFC
+import DReg::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_PREEMPTIONTABLE
@@ -112,6 +113,15 @@ module mkDynamicPagedPreemptionTable#(
     // Starts as Invalid so first-time configurations proceed immediately.
     Reg#(Vector#(num_resources, Maybe#(UInt#(TLog#(max_active_entries))))) pending_drain <- mkReg(replicate(tagged Invalid));
 
+    // Bypass register for fast-forwarding.
+    // Set by handle_request_fwd at cc%3==1 when the target's FIFO is empty
+    // and an active_read exists. Consumed by handle_bypass_output at cc%3==2
+    // with priority over normal storage drain.
+    Reg#(Maybe#(DataWithTarget)) bypass_reg <- mkReg(tagged Invalid);
+
+    // Activity tracking: True in any cycle where a handler rule fires
+    Reg#(Bool) did_something_dreg <- mkDReg(False);
+
     // Initialization – simply wait for PagedRegFileOfFIFOs to be ready.
     // No per-entry clear / Tag_Divider loop needed; slots are allocated on
     // demand and get their Tag_Divider at allocation time.
@@ -169,6 +179,7 @@ module mkDynamicPagedPreemptionTable#(
     // If the GlobalPortID is known, process the message normally.
     // ----------------------------------------------------------------
     rule handle_input if (initialized &&& cc % 3 == 0);
+        did_something_dreg <= True;
         let in = into_preempt_recv.fifof.first();
         let maybe_loc = camLookup(in.id);
 
@@ -268,6 +279,7 @@ module mkDynamicPagedPreemptionTable#(
     // If the GlobalPortID is known, activate the read.
     // ----------------------------------------------------------------
     rule handle_startreading if (initialized &&& cc % 3 == 1);
+        did_something_dreg <= True;
         let req = preempt_request_recv.fifof.first();
         let gpid = get_scheduler_to_preemption_global_port_id(req);
         let maybe_loc = camLookup(gpid);
@@ -298,8 +310,25 @@ module mkDynamicPagedPreemptionTable#(
     // handle_request_fwd – cc%3 == 1, Tag_Request/Tag_Terminate from preempt_request_fwd channel
     //
     // If the GlobalPortID is unknown, allocate a slot (stall the request).
-    // If the GlobalPortID is known, enqueue to storage.
+    // If the GlobalPortID is known, enqueue to storage — OR bypass
+    // directly to the output when the target's FIFO is empty and an
+    // active_read already exists for the slot (fast-forward path).
     // ----------------------------------------------------------------
+
+    // Helper: scan active_read for a resource that is reading `slot`.
+    // Returns the (x, y) coordinates if found, Invalid otherwise.
+    function Maybe#(Tuple2#(XLoc, YLoc)) findActiveReadForSlot(
+        UInt#(TLog#(max_active_entries)) slot
+    );
+        Maybe#(Tuple2#(XLoc, YLoc)) result = tagged Invalid;
+        Vector#(num_resources, Maybe#(Tuple4#(XLoc, YLoc, GlobalPortID, UInt#(TLog#(max_active_entries))))) ar = active_read[1];
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+            if (ar[i] matches tagged Valid .tup &&& tpl_4(tup) == slot)
+                result = tagged Valid tuple2(tpl_1(tup), tpl_2(tup));
+        end
+        return result;
+    endfunction
+
     (* descending_urgency = "handle_request_fwd, handle_startreading" *)
     rule handle_request_fwd if (initialized &&& cc % 3 == 1);
         let req = preempt_request_fwd_recv.fifof.first();
@@ -311,20 +340,54 @@ module mkDynamicPagedPreemptionTable#(
         end else begin
             let storage_loc = maybe_loc.Valid;
 
+            // Bypass condition: FIFO for this slot is empty, some resource
+            // already has an active_read for this slot, and no bypass is
+            // already pending.  The bypass_reg is consumed at cc%3==2 by
+            // handle_bypass_output with priority over normal storage drain.
+            Bool fifo_empty = !storage.notEmpty(storage_loc);
+            let bypass_target = findActiveReadForSlot(storage_loc);
+            Bool can_bypass = fifo_empty
+                              && isValid(bypass_target)
+                              && !isValid(bypass_reg);
+
             if (req matches tagged Tag_Request .rq &&& states.sub(storage_loc) == Draining) begin
                 preempt_request_fwd_recv.fifof.deq();
-                storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
+
+                let msg = ChannelMessage {
                     body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                     id: rq.request_id,
                     ctr: 0
-                });
+                };
+
+                if (can_bypass) begin
+                    let coords = bypass_target.Valid;
+                    bypass_reg <= tagged Valid DataWithTarget {
+                        data: msg, x: tpl_1(coords), y: tpl_2(coords)
+                    };
+                    let t <- get_time();
+                    `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: BYPASS: Staged request for slot %0d into bypass register", t, storage_loc));
+                end else begin
+                    storage.enq(storage_loc, tagged Tag_ChannelMessage msg);
+                end
             end else if (req matches tagged Tag_Terminate .rq &&& states.sub(storage_loc) == Draining) begin
                 preempt_request_fwd_recv.fifof.deq();
-                storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
+
+                let msg = ChannelMessage {
                     body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                     id: rq.request_id,
                     ctr: 0
-                });
+                };
+
+                if (can_bypass) begin
+                    let coords = bypass_target.Valid;
+                    bypass_reg <= tagged Valid DataWithTarget {
+                        data: msg, x: tpl_1(coords), y: tpl_2(coords)
+                    };
+                    let t <- get_time();
+                    `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: BYPASS: Staged terminate for slot %0d into bypass register", t, storage_loc));
+                end else begin
+                    storage.enq(storage_loc, tagged Tag_ChannelMessage msg);
+                end
             end else begin
                 let t <- get_time();
                 `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Request/Terminate received while NOT in draining state. It has to wait.", t, storage_loc));
@@ -373,12 +436,31 @@ module mkDynamicPagedPreemptionTable#(
     endrule
 
     // ----------------------------------------------------------------
+    // handle_bypass_output – cc%3 == 2, bypass register
+    //
+    // If handle_request_fwd staged a bypassed message in bypass_reg at
+    // cc%3==1, send it now with priority over normal storage drain.
+    // This costs one cc%3==2 slot from the normal output path.
+    // ----------------------------------------------------------------
+    (* descending_urgency = "handle_bypass_output, handle_output" *)
+    (* preempts = "handle_bypass_output, handle_startreading" *)
+    rule handle_bypass_output if (initialized &&& cc % 3 == 2
+                                  &&& bypass_reg matches tagged Valid .bdata
+                                  &&& from_preempt_send.fifof.notFull());
+        from_preempt_send.fifof.enq(bdata);
+        bypass_reg <= tagged Invalid;
+        let t <- get_time();
+        `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: BYPASS: Sent bypassed message to output", t));
+    endrule
+
+    // ----------------------------------------------------------------
     // handle_output – cc%3 == 2
     //
     // Uses cached slot index from active_read – no CAM lookup.
     // ----------------------------------------------------------------
     (* preempts = "handle_output, handle_startreading" *)
     rule handle_output if (initialized &&& cc % 3 == 2 &&& from_preempt_send.fifof.notFull());
+        did_something_dreg <= True;
         let t <- get_time();
         let tup = active_read[0][next_output_index].Valid;
         let x = tpl_1(tup);
@@ -417,6 +499,14 @@ module mkDynamicPagedPreemptionTable#(
 
     method Bool is_initialized();
         return initialized;
+    endmethod
+
+    method Bool did_something();
+        return did_something_dreg;
+    endmethod
+
+    method Bool request_queue_empty();
+        return !preempt_request_recv.fifof.notEmpty;
     endmethod
 
     interface RecvCommit preempt_request = preempt_request_recv.recv;
@@ -467,6 +557,12 @@ module mkDynamicPagedMultiPortPreemptionTable#(
     function Bool is_not_initialized(PagedPreemptionTable_IFC#(max_active_entries, total_pages, page_size, num_resources) x);
         return !x.is_initialized();
     endfunction
+    function Bool get_did_something(PagedPreemptionTable_IFC#(max_active_entries, total_pages, page_size, num_resources) x);
+        return x.did_something();
+    endfunction
+    function Bool get_request_queue_empty(PagedPreemptionTable_IFC#(max_active_entries, total_pages, page_size, num_resources) x);
+        return x.request_queue_empty();
+    endfunction
 
     interface preempt_request = map(get_preempt_request, preemption_tables);
     interface preempt_request_fwd = map(get_preempt_request_fwd, preemption_tables);
@@ -478,5 +574,13 @@ module mkDynamicPagedMultiPortPreemptionTable#(
         Vector#(num_ports, Bool) not_initialized_vec = map(is_not_initialized, preemption_tables);
         function Bool is_false(Bool x) = !x;
         return all(is_false, not_initialized_vec);
+    endmethod
+
+    method Bool did_something();
+        return any(get_did_something, preemption_tables);
+    endmethod
+
+    method Bool all_request_queues_empty();
+        return all(get_request_queue_empty, preemption_tables);
     endmethod
 endmodule

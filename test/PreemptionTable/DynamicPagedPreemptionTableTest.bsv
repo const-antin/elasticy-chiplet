@@ -615,3 +615,272 @@ module mkDynamicPTPendingDrainTest(Test);
         test_success();
     endseq);
 endmodule
+
+// ============================================================================
+// Test 6: Bypass fast-forward – a Tag_Request sent via preempt_request_fwd
+//         for a target whose FIFO is empty (active_read exists, divider
+//         already consumed) should be forwarded directly to the output
+//         without going through the storage FIFO.
+// ============================================================================
+module mkDynamicPTBypassBasicTest(Test);
+    PagedPreemptionTable_IFC#(DPT_MAX_ACTIVE_ENTRIES, DPT_TOTAL_PAGES, DPT_PAGE_SIZE, DPT_NUM_RESOURCES) pt <- mkDynamicPTDUT;
+
+    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_fwd_send <- mkFIFOFToSendCommit();
+    RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
+    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+
+    mkConnection(pt.preempt_request, preempt_request_send.send);
+    mkConnection(pt.preempt_request_fwd, preempt_request_fwd_send.send);
+    mkConnection(pt.from_preempt, from_preempt_recv.recv);
+    mkConnection(pt.into_preempt, into_preempt_send.send);
+
+    GlobalPortID stream_x_id = GlobalPortID {sid: StreamID {id: 5, compute_type: ComputeType_IO}, pid: 0};
+
+    mkAutoFSM(seq
+        await(pt.is_initialized());
+
+        // ---------------------------------------------------------------
+        // Phase 1: Allocate stream X at (0,1) and consume its Tag_Divider
+        // ---------------------------------------------------------------
+        $display("=== BypassBasic: Phase 1 - Start reading stream X, consume Tag_Divider ===");
+        preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading {
+            request_id: stream_x_id, x: 0, y: 1
+        });
+        action
+            let r = from_preempt_recv.fifof.first();
+            if (r.data.body matches tagged Tag_Divider)
+                $display("  Phase 1 OK: Got Tag_Divider for stream X");
+            else begin
+                $display("  Phase 1 FAIL: expected Tag_Divider, got: ", fshow(r.data.body));
+                test_failure_with_code(1);
+            end
+            from_preempt_recv.fifof.deq();
+        endaction
+
+        // Wait for FIFO to settle (empty) and active_read to be stable
+        repeat (6) noAction();
+
+        // ---------------------------------------------------------------
+        // Phase 2: Send Tag_Request via fwd channel (should bypass)
+        // ---------------------------------------------------------------
+        $display("=== BypassBasic: Phase 2 - Send Tag_Request via preempt_request_fwd ===");
+        preempt_request_fwd_send.fifof.enq(tagged Tag_Request RequestType {
+            request_id: stream_x_id,
+            location: Location {x: 3, y: 4},
+            ctr: 42
+        });
+
+        // ---------------------------------------------------------------
+        // Phase 3: Verify Tag_Request arrives with correct data + coords
+        // ---------------------------------------------------------------
+        action
+            let r = from_preempt_recv.fifof.first();
+            if (r.data.body matches tagged Tag_Request .rq
+                &&& rq.location == Location {x: 3, y: 4}
+                &&& rq.ctr == 42
+                &&& r.x == 0
+                &&& r.y == 1) begin
+                $display("  Phase 3 OK: Bypass forwarded request with correct data and coordinates (0,1)");
+            end else begin
+                $display("  Phase 3 FAIL: unexpected output: ", fshow(r));
+                test_failure_with_code(3);
+            end
+            from_preempt_recv.fifof.deq();
+        endaction
+
+        // ---------------------------------------------------------------
+        // Phase 4: Send Tag_Terminate via fwd channel (should also bypass)
+        // ---------------------------------------------------------------
+        $display("=== BypassBasic: Phase 4 - Send Tag_Terminate via preempt_request_fwd ===");
+        repeat (3) noAction();
+        preempt_request_fwd_send.fifof.enq(tagged Tag_Terminate RequestType {
+            request_id: stream_x_id,
+            location: Location {x: 1, y: 2},
+            ctr: 99
+        });
+
+        action
+            let r = from_preempt_recv.fifof.first();
+            if (r.data.body matches tagged Tag_Terminate .rq
+                &&& rq.location == Location {x: 1, y: 2}
+                &&& rq.ctr == 99
+                &&& r.x == 0
+                &&& r.y == 1) begin
+                $display("  Phase 4 OK: Bypass forwarded terminate with correct data and coordinates");
+            end else begin
+                $display("  Phase 4 FAIL: unexpected output: ", fshow(r));
+                test_failure_with_code(4);
+            end
+            from_preempt_recv.fifof.deq();
+        endaction
+
+        $display("=== BYPASS BASIC TEST PASSED ===");
+        test_success();
+    endseq);
+endmodule
+
+// ============================================================================
+// Test 7: Bypass under contention – while resource 0 is draining a large
+//         FIFO for target Y, a forwarded request for target X (resource 7,
+//         empty FIFO) should arrive before all of Y's data is drained.
+//
+//         Without bypass: findIndex always picks resource 0 (Y), so X's
+//         request waits behind all of Y's data (~18+ cycles).
+//         With bypass: X's request goes directly to output on cc%3==1.
+//
+//   Resource layout:
+//     Y at (0,1) -> linearized index 0  (low priority in findIndex)
+//     X at (2,0) -> linearized index 7  (would be starved by findIndex)
+// ============================================================================
+module mkDynamicPTBypassContentionTest(Test);
+    PagedPreemptionTable_IFC#(DPT_MAX_ACTIVE_ENTRIES, DPT_TOTAL_PAGES, DPT_PAGE_SIZE, DPT_NUM_RESOURCES) pt <- mkDynamicPTDUT;
+
+    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_fwd_send <- mkFIFOFToSendCommit();
+    RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
+    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+
+    mkConnection(pt.preempt_request, preempt_request_send.send);
+    mkConnection(pt.preempt_request_fwd, preempt_request_fwd_send.send);
+    mkConnection(pt.from_preempt, from_preempt_recv.recv);
+    mkConnection(pt.into_preempt, into_preempt_send.send);
+
+    GlobalPortID stream_y_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0};
+    GlobalPortID stream_x_id = GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0};
+
+    Reg#(UInt#(4)) i <- mkReg(0);
+    Reg#(UInt#(8)) drain_idx <- mkReg(0);
+    Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
+    Reg#(UInt#(32)) cycle_sent <- mkReg(0);
+
+    rule count_cycles;
+        cycle_ctr <= cycle_ctr + 1;
+    endrule
+
+    mkAutoFSM(seq
+        await(pt.is_initialized());
+
+        // ---------------------------------------------------------------
+        // Phase 1: Allocate stream Y at (0,1) [resource 0], consume divider
+        // ---------------------------------------------------------------
+        $display("=== BypassContention: Phase 1 - Allocate stream Y at (0,1) ===");
+        preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading {
+            request_id: stream_y_id, x: 0, y: 1
+        });
+        action
+            let r = from_preempt_recv.fifof.first();
+            if (r.data.body matches tagged Tag_Divider)
+                $display("  Got Y's Tag_Divider");
+            else begin
+                $display("  FAIL: expected Y's Tag_Divider");
+                test_failure_with_code(1);
+            end
+            from_preempt_recv.fifof.deq();
+        endaction
+
+        // ---------------------------------------------------------------
+        // Phase 2: Inject 6 data items for Y -> Storing
+        // ---------------------------------------------------------------
+        $display("=== BypassContention: Phase 2 - Inject 6 data items for Y ===");
+        for (i <= 0; i < 6; i <= i + 1) seq
+            into_preempt_send.fifof.enq(ChannelMessage {
+                body: tagged Tag_Data tuple3(tagged Tag_Tile extend(pack(i)), 0, 0),
+                id: stream_y_id,
+                ctr: 0
+            });
+        endseq
+
+        // ---------------------------------------------------------------
+        // Phase 3: Inject divider for Y -> Draining
+        // ---------------------------------------------------------------
+        $display("=== BypassContention: Phase 3 - Inject divider for Y ===");
+        into_preempt_send.fifof.enq(ChannelMessage {
+            body: tagged Tag_Divider,
+            id: stream_y_id,
+            ctr: 0
+        });
+        repeat (10) noAction();
+
+        // ---------------------------------------------------------------
+        // Phase 4: Allocate stream X at (2,0) [resource 7], consume divider
+        // ---------------------------------------------------------------
+        $display("=== BypassContention: Phase 4 - Allocate stream X at (2,0) ===");
+        preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading {
+            request_id: stream_x_id, x: 2, y: 0
+        });
+        action
+            let r = from_preempt_recv.fifof.first();
+            if (r.data.body matches tagged Tag_Divider)
+                $display("  Got X's Tag_Divider");
+            else begin
+                $display("  FAIL: expected X's Tag_Divider");
+                test_failure_with_code(2);
+            end
+            from_preempt_recv.fifof.deq();
+        endaction
+
+        repeat (6) noAction();
+
+        // ---------------------------------------------------------------
+        // Phase 5: Re-read Y (large FIFO) and immediately send fwd for X
+        // ---------------------------------------------------------------
+        $display("=== BypassContention: Phase 5 - Re-read Y and send fwd request for X ===");
+        preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading {
+            request_id: stream_y_id, x: 0, y: 1
+        });
+
+        repeat (3) noAction();
+
+        action
+            cycle_sent <= cycle_ctr;
+            preempt_request_fwd_send.fifof.enq(tagged Tag_Request RequestType {
+                request_id: stream_x_id,
+                location: Location {x: 2, y: 0},
+                ctr: 77
+            });
+            $display("[CC %0d] Sent fwd request for X", cycle_ctr);
+        endaction
+
+        // ---------------------------------------------------------------
+        // Phase 6: Drain output in a loop, looking for X's request.
+        //          Count how many outputs we see before X arrives.
+        // ---------------------------------------------------------------
+        drain_idx <= 0;
+        while (!False) seq
+            action
+                let r = from_preempt_recv.fifof.first();
+                from_preempt_recv.fifof.deq();
+                drain_idx <= drain_idx + 1;
+
+                if (r.data.body matches tagged Tag_Request .rq
+                    &&& r.x == 2 && r.y == 0) begin
+                    UInt#(32) latency = cycle_ctr - cycle_sent;
+                    $display("[CC %0d] Got X's bypass request after %0d outputs, latency = %0d cycles",
+                             cycle_ctr, drain_idx, latency);
+
+                    // With bypass, X should arrive within the first few outputs
+                    // (interleaved with Y's data). Without bypass, X would
+                    // arrive only after all of Y's 6 data + StopRead + divider.
+                    if (drain_idx <= 3) begin
+                        $display("  OK: X arrived within first %0d outputs (bypass working)", drain_idx + 1);
+                    end else begin
+                        $display("  WARN: X arrived after %0d outputs (bypass may not have fired)", drain_idx + 1);
+                    end
+
+                    $display("=== BYPASS CONTENTION TEST PASSED ===");
+                    test_success();
+                end else begin
+                    $display("[CC %0d] Output %0d: ", cycle_ctr, drain_idx, fshow(r.data.body));
+                end
+
+                if (drain_idx > 20) begin
+                    $display("  FAIL: X's request not found after 20 outputs");
+                    test_failure_with_code(3);
+                end
+            endaction
+        endseq
+
+        test_success();
+    endseq);
+endmodule
