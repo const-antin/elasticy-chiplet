@@ -601,9 +601,26 @@ module mkModernHeteroSystemTest (Test);
         end
     endrule
 
+    // Track how many consecutive cycles the preemption table has been idle
+    Reg#(UInt#(6)) ptable_idle_counter <- mkReg(0);
+
+    (* no_implicit_conditions *)
+    rule track_ptable_idle;
+        if (preemption_table.did_something())
+            ptable_idle_counter <= 0;
+        else if (ptable_idle_counter < 32)
+            ptable_idle_counter <= ptable_idle_counter + 1;
+    endrule
+
     rule fin;
-        if (scheduler_io.is_finished() &&& scheduler_compute.is_finished() &&& scheduler_meta.is_finished() &&& scheduler_matmul.is_finished() &&& scheduler_pmu.is_finished()) begin
-            $display("All schedulers and PMUs are finished");
+        if (scheduler_io.is_finished()
+            &&& scheduler_compute.is_finished()
+            &&& scheduler_meta.is_finished()
+            &&& scheduler_matmul.is_finished()
+            &&& scheduler_pmu.is_finished()
+            &&& ptable_idle_counter >= 32
+            &&& preemption_table.all_request_queues_empty()) begin
+            $display("All schedulers are finished and preemption table has been idle for 32 cycles with empty request queues");
             $finish;
         end
     endrule 
