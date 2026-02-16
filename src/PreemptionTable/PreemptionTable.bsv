@@ -7,6 +7,7 @@ import Parameters::*;
 import StmtFSM::*;
 import Types::*;
 import RegFileOfFIFOs::*;
+import ConcurrentRegFileOfFIFOs::*;
 import FIFONto1::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
@@ -71,8 +72,8 @@ module mkPreemptionTable#(
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
     RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
 
-    // Use RegFileOfFIFOs for storage
-    RegFileOfFIFOs#(num_entries, depth, StorageType) storage <- mkRegFileOfFIFOs();
+    // CReg-based storage enabling concurrent enq (port 1) + deq (port 0)
+    RegFileOfFIFOs#(num_entries, depth, StorageType) storage <- mkConcurrentRegFileOfFIFOs();
     
     // State is per storage *entry* (GlobalPortID slot), not per resource.
     Reg#(Vector#(num_entries, PreemptionTableState)) states <- mkReg(replicate(Draining));
@@ -129,7 +130,8 @@ module mkPreemptionTable#(
         end
     endrule
 
-    rule handle_input if (initialized &&& cc % 3 == 0); 
+    // handle_input: enqueue from into_preempt channel (storage.enq @ CReg port 1)
+    rule handle_input if (initialized); 
         did_something_dreg <= True;
         let in = into_preempt_recv.fifof.first();
         let loc = idToStorageLocation(in.id);
@@ -221,8 +223,9 @@ module mkPreemptionTable#(
 
     // ----------------------------------------------------------------
     // handle_startreading – Tag_StartReading from preempt_request channel
+    // No storage access — can fire concurrently with handle_input & handle_output
     // ----------------------------------------------------------------
-    rule handle_startreading if (initialized &&& cc % 3 == 1); 
+    rule handle_startreading if (initialized); 
         did_something_dreg <= True;
         let req = preempt_request_recv.fifof.first();
         let storage_loc = idToStorageLocation(get_scheduler_to_preemption_global_port_id(req));
@@ -247,8 +250,12 @@ module mkPreemptionTable#(
     // ----------------------------------------------------------------
     // handle_request_fwd – Tag_Request/Tag_Terminate from preempt_request_fwd channel
     // ----------------------------------------------------------------
+    // handle_request_fwd: enqueue from preempt_request_fwd channel (storage.enq @ CReg port 1)
+    // Mutually exclusive with handle_input (both call storage.enq).
+    // handle_input gets priority; handle_request_fwd fires when handle_input can't.
+    (* descending_urgency = "handle_input, handle_request_fwd" *)
     (* descending_urgency = "handle_request_fwd, handle_startreading" *)
-    rule handle_request_fwd if (initialized &&& cc % 3 == 1); 
+    rule handle_request_fwd if (initialized); 
         let req = preempt_request_fwd_recv.fifof.first();
         let storage_loc = idToStorageLocation(get_scheduler_to_preemption_global_port_id(req));
 
@@ -317,8 +324,10 @@ module mkPreemptionTable#(
         end
     endrule
 
-    (* preempts = "handle_output, handle_startreading" *)
-    rule handle_output if (initialized &&& cc % 3 == 2 &&& from_preempt_send.fifof.notFull());
+    // handle_output: dequeue from storage (storage.deq @ CReg port 0)
+    // Fires concurrently with handle_input/handle_request_fwd (different CReg ports).
+    (* descending_urgency = "handle_output, handle_startreading" *)
+    rule handle_output if (initialized &&& from_preempt_send.fifof.notFull());
         did_something_dreg <= True;
         let t <- get_time();
         `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sending output", t, next_output_index));

@@ -33,6 +33,7 @@ interface PagedRegFileOfFIFOs#(
     method Action deq(UInt#(TLog#(num_fifos)) fifo_sel);
     method fifo_type first(UInt#(TLog#(num_fifos)) fifo_sel);
     method Bool notEmpty(UInt#(TLog#(num_fifos)) fifo_sel);
+    method Bool notEmptyEnqView(UInt#(TLog#(num_fifos)) fifo_sel);
     method Bit#(num_fifos) notEmptyVector();
     method Bool notFull(UInt#(TLog#(num_fifos)) fifo_sel);
     method Action clear(UInt#(TLog#(num_fifos)) fifo_sel);
@@ -245,6 +246,10 @@ module mkPagedRegFileOfFIFOs(PagedRegFileOfFIFOs#(num_fifos, total_pages, page_s
     endmethod
 
     method Bool notEmpty(UInt#(TLog#(num_fifos)) fifo_sel);
+        return not_empty[fifo_sel];
+    endmethod
+
+    method Bool notEmptyEnqView(UInt#(TLog#(num_fifos)) fifo_sel);
         return not_empty[fifo_sel];
     endmethod
 

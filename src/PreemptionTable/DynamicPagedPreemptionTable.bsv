@@ -8,6 +8,7 @@ import Parameters::*;
 import StmtFSM::*;
 import Types::*;
 import PagedRegFileOfFIFOs::*;
+import ConcurrentPagedRegFileOfFIFOs::*;
 import FIFONto1::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
@@ -34,8 +35,15 @@ import DReg::*;
 //
 // On first encounter of a GlobalPortID (in handle_input or handle_request),
 // a free slot is allocated from an internal counter, and the initial
-// Tag_Divider is enqueued.  The triggering message stalls for one cc%3 round
-// (3 cycles) and is processed normally on its next firing.
+// Tag_Divider is enqueued.  The triggering message stalls for one cycle
+// and is processed normally on its next firing.
+//
+// Scheduling: uses ConcurrentPagedRegFileOfFIFOs (CReg-based metadata) so
+// handle_output (deq, CReg port 0) and handle_input (enq, CReg port 1) can
+// fire concurrently every cycle.  The old CC%3 time-division scheduling is
+// removed.  handle_startreading is split into _activate (no storage ops,
+// concurrent with everything) and _alloc (calls storage.enq, mutually
+// exclusive with the other enqueue rules).
 //
 // Parameters:
 //   max_active_entries – maximum number of distinct GlobalPortIDs active
@@ -93,8 +101,8 @@ module mkDynamicPagedPreemptionTable#(
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
     RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
 
-    // Paged FIFO storage
-    PagedRegFileOfFIFOs#(max_active_entries, total_pages, page_size, StorageType) storage <- mkPagedRegFileOfFIFOs();
+    // CReg-based paged storage enabling concurrent enq (port 1) + deq (port 0)
+    PagedRegFileOfFIFOs#(max_active_entries, total_pages, page_size, StorageType) storage <- mkConcurrentPagedRegFileOfFIFOs();
 
     // Per-slot state (RegFile for O(1) read/write – no wide mux)
     RegFile#(UInt#(TLog#(max_active_entries)), PreemptionTableState) states <- mkRegFileFull;
@@ -105,19 +113,16 @@ module mkDynamicPagedPreemptionTable#(
     Reg#(Vector#(num_resources, Maybe#(Tuple4#(XLoc, YLoc, GlobalPortID, UInt#(TLog#(max_active_entries)))))) active_read[2] <- mkCReg(2, replicate(tagged Invalid));
     Reg#(UInt#(TLog#(num_resources))) next_output_index <- mkWire;
 
-    // Pending-drain tracking per physical location.
-    // When a StopRead invalidates an active_read AND the old stream's state is
-    // still Storing, we record the old FIFO slot here.  Tag_StartReading for
-    // that physical location is blocked until the old stream's Tag_Divider
-    // arrives via into_preempt (state Storing -> Draining), which clears it.
+    // Pending-drain tracking per physical location (CReg for concurrent access).
+    //   Port 0 = handle_output (sets pending_drain when StopRead invalidates active_read)
+    //   Port 1 = handle_input  (clears pending_drain when Tag_Divider arrives)
     // Starts as Invalid so first-time configurations proceed immediately.
-    Reg#(Vector#(num_resources, Maybe#(UInt#(TLog#(max_active_entries))))) pending_drain <- mkReg(replicate(tagged Invalid));
+    Array#(Reg#(Vector#(num_resources, Maybe#(UInt#(TLog#(max_active_entries)))))) pending_drain <- mkCReg(2, replicate(tagged Invalid));
 
-    // Bypass register for fast-forwarding.
-    // Set by handle_request_fwd at cc%3==1 when the target's FIFO is empty
-    // and an active_read exists. Consumed by handle_bypass_output at cc%3==2
-    // with priority over normal storage drain.
-    Reg#(Maybe#(DataWithTarget)) bypass_reg <- mkReg(tagged Invalid);
+    // Bypass register for fast-forwarding (CReg for concurrent access).
+    //   Port 0 = handle_bypass_output (reads & clears)
+    //   Port 1 = handle_request_fwd   (writes new bypass data)
+    Array#(Reg#(Maybe#(DataWithTarget))) bypass_reg <- mkCReg(2, tagged Invalid);
 
     // Activity tracking: True in any cycle where a handler rule fires
     Reg#(Bool) did_something_dreg <- mkDReg(False);
@@ -173,20 +178,17 @@ module mkDynamicPagedPreemptionTable#(
     endfunction
 
     // ----------------------------------------------------------------
-    // handle_input – cc%3 == 0
+    // handle_input (storage.enq @ CReg port 1)
     //
     // If the GlobalPortID is unknown, allocate a slot (stall the message).
     // If the GlobalPortID is known, process the message normally.
     // ----------------------------------------------------------------
-    rule handle_input if (initialized &&& cc % 3 == 0);
+    rule handle_input if (initialized);
         did_something_dreg <= True;
         let in = into_preempt_recv.fifof.first();
         let maybe_loc = camLookup(in.id);
 
         if (maybe_loc matches tagged Invalid) begin
-            // First encounter – allocate slot + Tag_Divider.
-            // The actual message stays in the FIFO and will be processed
-            // next time this rule fires (3 cycles later).
             let _alloc <- allocateSlot(in.id);
         end else begin
             let loc = maybe_loc.Valid;
@@ -201,14 +203,13 @@ module mkDynamicPagedPreemptionTable#(
                             storage.enq(loc, tagged Tag_ChannelMessage in);
                             into_preempt_recv.fifof.deq();
 
-                            // Old data drain complete – clear pending_drain for
-                            // any physical location that was waiting on this slot.
-                            Vector#(num_resources, Maybe#(UInt#(TLog#(max_active_entries)))) pd = pending_drain;
+                            // Old data drain complete – clear pending_drain (CReg port 1)
+                            Vector#(num_resources, Maybe#(UInt#(TLog#(max_active_entries)))) pd = pending_drain[1];
                             for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
                                 if (pd[i] matches tagged Valid .s &&& s == loc)
                                     pd[i] = tagged Invalid;
                             end
-                            pending_drain <= pd;
+                            pending_drain[1] <= pd;
                             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Clearing pending_drain for slot %0d", t, loc, loc));
                         end else begin
                             states.upd(loc, Storing);
@@ -273,37 +274,45 @@ module mkDynamicPagedPreemptionTable#(
     endrule
 
     // ----------------------------------------------------------------
-    // handle_startreading – cc%3 == 1, Tag_StartReading from preempt_request channel
+    // handle_startreading_activate — common path (no storage ops)
     //
-    // If the GlobalPortID is unknown, allocate a slot (stall the request).
-    // If the GlobalPortID is known, activate the read.
+    // GlobalPortID already in CAM: just update active_read.
+    // Fires concurrently with handle_input and handle_output (no storage conflict).
     // ----------------------------------------------------------------
-    rule handle_startreading if (initialized &&& cc % 3 == 1);
+    rule handle_startreading_activate if (initialized
+            &&& camLookup(get_scheduler_to_preemption_global_port_id(preempt_request_recv.fifof.first())) matches tagged Valid .storage_loc);
+        did_something_dreg <= True;
+        let req = preempt_request_recv.fifof.first();
+        let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
+
+        if (req matches tagged Tag_StartReading .sr &&& states.sub(storage_loc) == Draining &&& active_read[1][active_read_loc] matches tagged Invalid &&& pending_drain[1][active_read_loc] matches tagged Invalid) begin
+            let t <- get_time();
+            `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Handling request from port %d for %s", t, active_read_loc, fshow(req)));
+            `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Request received while in draining state. It is now active", t, active_read_loc));
+            preempt_request_recv.fifof.deq();
+            let new_active_read = active_read[1];
+            new_active_read[active_read_loc] = tagged Valid tuple4(sr.x, sr.y, sr.request_id, storage_loc);
+            active_read[1] <= new_active_read;
+        end else begin
+            let t <- get_time();
+            `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: StartReading received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", t, active_read_loc, fshow(active_read[1][active_read_loc])));
+            `DEBUG_DPT_DISPLAY(("[CC: %d] StartReading is: ", t, fshow(req)));
+        end
+    endrule
+
+    // ----------------------------------------------------------------
+    // handle_startreading_alloc — rare path (calls allocateSlot → storage.enq)
+    //
+    // GlobalPortID NOT in CAM: allocate a new slot.
+    // Mutually exclusive with handle_input and handle_request_fwd (all enq).
+    // ----------------------------------------------------------------
+    (* descending_urgency = "handle_input, handle_startreading_alloc" *)
+    rule handle_startreading_alloc if (initialized
+            &&& camLookup(get_scheduler_to_preemption_global_port_id(preempt_request_recv.fifof.first())) matches tagged Invalid);
         did_something_dreg <= True;
         let req = preempt_request_recv.fifof.first();
         let gpid = get_scheduler_to_preemption_global_port_id(req);
-        let maybe_loc = camLookup(gpid);
-
-        if (maybe_loc matches tagged Invalid) begin
-            let _alloc <- allocateSlot(gpid);
-        end else begin
-            let storage_loc = maybe_loc.Valid;
-            let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
-
-            if (req matches tagged Tag_StartReading .sr &&& states.sub(storage_loc) == Draining &&& active_read[1][active_read_loc] matches tagged Invalid &&& pending_drain[active_read_loc] matches tagged Invalid) begin
-                let t <- get_time();
-                `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Handling request from port %d for %s", t, active_read_loc, fshow(req)));
-                `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Request received while in draining state. It is now active", t, active_read_loc));
-                preempt_request_recv.fifof.deq();
-                let new_active_read = active_read[1];
-                new_active_read[active_read_loc] = tagged Valid tuple4(sr.x, sr.y, sr.request_id, storage_loc);
-                active_read[1] <= new_active_read;
-            end else begin
-                let t <- get_time();
-                `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: StartReading received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", t, active_read_loc, fshow(active_read[1][active_read_loc])));
-                `DEBUG_DPT_DISPLAY(("[CC: %d] StartReading is: ", t, fshow(req)));
-            end
-        end
+        let _alloc <- allocateSlot(gpid);
     endrule
 
     // ----------------------------------------------------------------
@@ -329,8 +338,13 @@ module mkDynamicPagedPreemptionTable#(
         return result;
     endfunction
 
-    (* descending_urgency = "handle_request_fwd, handle_startreading" *)
-    rule handle_request_fwd if (initialized &&& cc % 3 == 1);
+    // handle_request_fwd (storage.enq @ CReg port 1 OR bypass_reg[1])
+    // Mutually exclusive with handle_input (both may call storage.enq).
+    // handle_input gets priority.
+    (* descending_urgency = "handle_input, handle_request_fwd" *)
+    (* descending_urgency = "handle_request_fwd, handle_startreading_alloc" *)
+    (* descending_urgency = "handle_request_fwd, handle_startreading_activate" *)
+    rule handle_request_fwd if (initialized);
         let req = preempt_request_fwd_recv.fifof.first();
         let gpid = get_scheduler_to_preemption_global_port_id(req);
         let maybe_loc = camLookup(gpid);
@@ -342,13 +356,12 @@ module mkDynamicPagedPreemptionTable#(
 
             // Bypass condition: FIFO for this slot is empty, some resource
             // already has an active_read for this slot, and no bypass is
-            // already pending.  The bypass_reg is consumed at cc%3==2 by
-            // handle_bypass_output with priority over normal storage drain.
-            Bool fifo_empty = !storage.notEmpty(storage_loc);
+            // already pending.  bypass_reg[1] = CReg port 1 (sees port 0 clear).
+            Bool fifo_empty = !storage.notEmptyEnqView(storage_loc);
             let bypass_target = findActiveReadForSlot(storage_loc);
             Bool can_bypass = fifo_empty
                               && isValid(bypass_target)
-                              && !isValid(bypass_reg);
+                              && !isValid(bypass_reg[1]);
 
             if (req matches tagged Tag_Request .rq &&& states.sub(storage_loc) == Draining) begin
                 preempt_request_fwd_recv.fifof.deq();
@@ -361,7 +374,7 @@ module mkDynamicPagedPreemptionTable#(
 
                 if (can_bypass) begin
                     let coords = bypass_target.Valid;
-                    bypass_reg <= tagged Valid DataWithTarget {
+                    bypass_reg[1] <= tagged Valid DataWithTarget {
                         data: msg, x: tpl_1(coords), y: tpl_2(coords)
                     };
                     let t <- get_time();
@@ -380,7 +393,7 @@ module mkDynamicPagedPreemptionTable#(
 
                 if (can_bypass) begin
                     let coords = bypass_target.Valid;
-                    bypass_reg <= tagged Valid DataWithTarget {
+                    bypass_reg[1] <= tagged Valid DataWithTarget {
                         data: msg, x: tpl_1(coords), y: tpl_2(coords)
                     };
                     let t <- get_time();
@@ -436,30 +449,30 @@ module mkDynamicPagedPreemptionTable#(
     endrule
 
     // ----------------------------------------------------------------
-    // handle_bypass_output – cc%3 == 2, bypass register
+    // handle_bypass_output — bypass register (CReg port 0)
     //
-    // If handle_request_fwd staged a bypassed message in bypass_reg at
-    // cc%3==1, send it now with priority over normal storage drain.
-    // This costs one cc%3==2 slot from the normal output path.
+    // Sends bypass data with priority over normal storage drain.
+    // Fires concurrently with handle_request_fwd (CReg port 1 writes new bypass).
     // ----------------------------------------------------------------
     (* descending_urgency = "handle_bypass_output, handle_output" *)
-    (* preempts = "handle_bypass_output, handle_startreading" *)
-    rule handle_bypass_output if (initialized &&& cc % 3 == 2
-                                  &&& bypass_reg matches tagged Valid .bdata
+    rule handle_bypass_output if (initialized
+                                  &&& bypass_reg[0] matches tagged Valid .bdata
                                   &&& from_preempt_send.fifof.notFull());
         from_preempt_send.fifof.enq(bdata);
-        bypass_reg <= tagged Invalid;
+        bypass_reg[0] <= tagged Invalid;
         let t <- get_time();
         `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: BYPASS: Sent bypassed message to output", t));
     endrule
 
     // ----------------------------------------------------------------
-    // handle_output – cc%3 == 2
+    // handle_output (storage.deq @ CReg port 0)
     //
     // Uses cached slot index from active_read – no CAM lookup.
+    // Fires concurrently with handle_input/handle_request_fwd (different CReg ports).
     // ----------------------------------------------------------------
-    (* preempts = "handle_output, handle_startreading" *)
-    rule handle_output if (initialized &&& cc % 3 == 2 &&& from_preempt_send.fifof.notFull());
+    (* descending_urgency = "handle_output, handle_startreading_activate" *)
+    (* descending_urgency = "handle_output, handle_startreading_alloc" *)
+    rule handle_output if (initialized &&& from_preempt_send.fifof.notFull());
         did_something_dreg <= True;
         let t <- get_time();
         let tup = active_read[0][next_output_index].Valid;
@@ -484,10 +497,11 @@ module mkDynamicPagedPreemptionTable#(
             // If the old stream's data drain is still in progress (state Storing),
             // block new Tag_StartReading for this physical location until the
             // old stream's Tag_Divider arrives (Storing -> Draining).
+            // pending_drain[0] = CReg port 0 (handle_output writes early)
             if (states.sub(loc) == Storing) begin
-                let new_pd = pending_drain;
+                let new_pd = pending_drain[0];
                 new_pd[next_output_index] = tagged Valid loc;
-                pending_drain <= new_pd;
+                pending_drain[0] <= new_pd;
                 `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Old stream slot %0d still draining, setting pending_drain", t, next_output_index, loc));
             end
 
