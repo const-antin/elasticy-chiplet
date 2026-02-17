@@ -183,20 +183,37 @@ module mkInputUnit#(
     FIFOF#(DataWithTarget) data_in <- mkPipelineFIFOF;
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
 
-    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || (data_attached.x == 0 && data_attached.y == 0) || data_is_cancel(data_attached.data));
+    Reg#(Maybe#(Tuple2#(XLoc, YLoc))) last_target <- mkReg(tagged Invalid);
+
+    Bool is_non_zero_dest = (data_attached.x != 0 || data_attached.y != 0);
+    Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !data_is_cancel(data_attached.data);
+
+    Bool is_new_target = False;
+    if (is_credit_relevant &&& last_target matches tagged Valid {.lx, .ly})
+        is_new_target = (lx != data_attached.x || ly != data_attached.y);
+
+    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || data_is_cancel(data_attached.data) || is_new_target);
         let t <- get_time();
         `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] CU -> Interconnect [Port %d]: Flit: ", t, port_id, fshow(data_attached)));
-        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1] - 1));
 
-        if ((x != 0 || y != 0) &&& (data_attached.x != 0 || data_attached.y != 0) &&& !data_is_cancel(data_attached.data)) begin // Only consume credit if we're not (0,0) and if it's not to (0,0)
-            `DEBUG_INTERCONNECT_DISPLAY(("Consuming credit"));
-            credit_reg[1] <= credit_reg[1] - 1;
+        if (is_credit_relevant) begin
+            if (is_new_target) begin
+                `DEBUG_INTERCONNECT_DISPLAY(("New target detected, resetting credits to %d", fromInteger(initial_credit) - 1));
+                credit_reg[1] <= fromInteger(initial_credit) - 1;
+                last_target <= tagged Valid tuple2(data_attached.x, data_attached.y);
+            end else begin
+                `DEBUG_INTERCONNECT_DISPLAY(("Consuming credit"));
+                credit_reg[1] <= credit_reg[1] - 1;
+                last_target <= tagged Valid tuple2(data_attached.x, data_attached.y);
+            end
         end
+
+        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1]));
         data_in.enq(data_attached);
         accepted <= True;
     endrule
 
-    rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0));
+    rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0) && !is_new_target);
         `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) cannot enqueue", fromInteger(x), fromInteger(y), port_id));
     endrule
 
@@ -206,11 +223,19 @@ module mkInputUnit#(
     endmethod
 
     method Action put_credit(CreditFlit credit);
-        if ((x != 0 || y != 0) &&& (credit.src_x != 0 || credit.src_y != 0)) begin // Only consume credit if we're not (0,0) or it's not from (0,0)
-            credit_reg[0] <= credit_reg[0] + 1;
+        if ((x != 0 || y != 0) &&& (credit.src_x != 0 || credit.src_y != 0)) begin
+            Bool accept_credit = True;
+            if (last_target matches tagged Valid {.lx, .ly}) begin
+                accept_credit = (credit.src_x == lx && credit.src_y == ly);
+            end
+            if (accept_credit) begin
+                credit_reg[0] <= credit_reg[0] + 1;
+                `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) received credit from (%d, %d)", fromInteger(x), fromInteger(y), port_id, credit.src_x, credit.src_y));
+                `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[0] + 1));
+            end else begin
+                `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) dropping phantom credit from (%d, %d), current target is (%d, %d)", fromInteger(x), fromInteger(y), port_id, credit.src_x, credit.src_y, tpl_1(last_target.Valid), tpl_2(last_target.Valid)));
+            end
         end
-        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) received credit", fromInteger(x), fromInteger(y), port_id));
-        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[0] + 1));
     endmethod
 
     interface RecvCommit recv; 
