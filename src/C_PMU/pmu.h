@@ -2,6 +2,7 @@
 #include "types.h"
 #include "pmu_reg_fields.h"
 #include <string.h>
+#include <stdint.h>
 #include <assert.h>
 #include "fifo.h"
 #include "policy.h"
@@ -33,6 +34,78 @@ typedef struct { // which regs are being written this tick
   PMU_REG_FIELDS(X)
   #undef X
 } PMUMask;
+
+// ------------------------------------------------------------
+// Internal token queues (NOT using fifo.h because fifo.h stores Message
+// and FIFO_CAP is global; we want small fixed-cap token buffers).
+// We still enforce "one enqueue per cycle" using fifo_epoch to match
+// your FIFO multiwrite discipline.
+// ------------------------------------------------------------
+#ifndef TOK_RESERVE_CAP
+#define TOK_RESERVE_CAP 4
+#endif
+#ifndef TOK_DEALLOC_CAP
+#define TOK_DEALLOC_CAP 8
+#endif
+
+typedef struct {
+  TokID buf[TOK_RESERVE_CAP];
+  int h, t, n;
+  uint32_t last_enq_epoch;
+} TokReserveQ;
+
+typedef struct {
+  TokID buf[TOK_DEALLOC_CAP];
+  int h, t, n;
+  uint32_t last_enq_epoch;
+  bool deallocate; 
+} TokDeallocQ;
+
+static inline void tokres_init(TokReserveQ* q) {
+  q->h=q->t=q->n=0;
+  q->last_enq_epoch = UINT32_MAX;
+}
+static inline bool tokres_empty(const TokReserveQ* q){ return q->n==0; }
+static inline bool tokres_full (const TokReserveQ* q){ return q->n==TOK_RESERVE_CAP; }
+static inline void tokres_enq(TokReserveQ* q, TokID id){
+  PMU_ASSERT(!tokres_full(q));
+  PMU_ASSERT(q->last_enq_epoch != fifo_epoch && "double enqueue to tok reserve in same cycle");
+  q->last_enq_epoch = fifo_epoch;
+  q->buf[q->t] = id;
+  q->t = (q->t+1) % TOK_RESERVE_CAP;
+  q->n++;
+}
+static inline TokID tokres_deq(TokReserveQ* q){
+  PMU_ASSERT(!tokres_empty(q));
+  TokID id = q->buf[q->h];
+  q->h = (q->h+1) % TOK_RESERVE_CAP;
+  q->n--;
+  return id;
+}
+
+static inline void tokd_init(TokDeallocQ* q) {
+  q->h=q->t=q->n=0;
+  q->last_enq_epoch = UINT32_MAX;
+}
+static inline bool tokd_empty(const TokDeallocQ* q){ return q->n==0; }
+static inline bool tokd_full (const TokDeallocQ* q){ return q->n==TOK_DEALLOC_CAP; }
+static inline void tokd_enq(TokDeallocQ* q, TokID id){
+  PMU_ASSERT(!tokd_full(q));
+  PMU_ASSERT(q->last_enq_epoch != fifo_epoch && "double enqueue to tok dealloc in same cycle");
+  q->last_enq_epoch = fifo_epoch;
+  q->buf[q->t] = id;
+  q->t = (q->t+1) % TOK_DEALLOC_CAP;
+  q->n++;
+}
+
+static inline TokID tokd_deq(TokDeallocQ* q){
+    PMU_ASSERT(!tokd_empty(q));
+    TokID id = q->buf[q->h];
+    q->h = (q->h+1) % TOK_DEALLOC_CAP;
+    q->n--;
+    return id;
+}
+
 
 // Optional: stage per-tick metadata link writes, applied in commit.
 #ifndef PMU_MAX_META_WRITES
@@ -73,6 +146,9 @@ typedef struct { // ephemeral scratch per tick (combinational temps)
   bool input_from_neighbor_used;
   bool data_req_in_flight;
   int off_chip_latency_counter;
+  bool off_chip_in_progress;
+  bool self_load_active;
+  TokID self_load_token;
 } PMUWires;
 
 typedef struct {
@@ -83,6 +159,9 @@ typedef struct {
     bool input_from_neighbor_used;
     bool data_req_in_flight;
     bool off_chip_latency_counter;
+    bool off_chip_in_progress;
+    bool self_load_active;
+    bool self_load_token;
 } PMU_WiresValid;
 
 #define NUM_OFF_CHIP_PIPELINED 10
@@ -124,6 +203,17 @@ typedef struct {
   // Token counter (free-list managed, single write per cycle)
   TokenCounter tc;
 
+  // ---- Token lifecycle helpers ----
+  TokReserveQ reserve_q;   // reserved token IDs for STORE stream-building
+  TokDeallocQ dealloc_q;   // dealloc requests, enqueued at final data_out beat
+
+  // ---- Store stream builder state ----
+  bool sb_active;
+  StorageAddr sb_first;
+  StorageAddr sb_prev;
+  bool store_tok_valid;
+  TokID store_tok;
+
   // Resources (once-per-cycle)
   MemReadPort mp;
   MetaWriteBuf upd;   // staged next_valid/next_ptr writes
@@ -144,13 +234,6 @@ typedef struct {
   // Set when the current token_counter has been emitted; prevents re-storing
   // into an already-completed stream while the token stays allocated for loads.
   bool current_token_emitted;
-
-  // ---- Per-PMU heap-backed stream table (was global static) ----
-  struct {
-      void *head;   // HeapNode* — first node in the stream
-      void *tail;   // HeapNode* — last node (for O(1) append)
-      bool  valid;  // token is in use
-  } streams[MAX_ENTRIES];
 
   // ---- Per-PMU load state (was global static) ----
   struct {
@@ -179,30 +262,20 @@ typedef struct {
 #define NOW_FLAG(p, fld)   ((p)->wires_valid.fld ? (p)->wires.fld : PMU_GET(p, fld))
 #define NOW_VAL(p, fld)    ((p)->wires_valid.fld ? (p)->wires.fld : PMU_GET(p, fld))
 
-// ---- Dealloc walk start/queue ----
-static inline void pmu_start_dealloc_walk(PMU* p, StorageAddr addr) {
-    if (p->set.dealloc_walk_active_set) {
-        // Already written this tick -- queue it
-        PMU_ASSERT(p->pending_dealloc_count < 16 && "pending dealloc walk queue overflow");
-        p->pending_dealloc_walks[p->pending_dealloc_tail] = addr;
-        p->pending_dealloc_tail = (p->pending_dealloc_tail + 1) % 16;
-        p->pending_dealloc_count++;
-    } else {
-        PMU_SET(p, dealloc_walk_active, true);
-        PMU_SET(p, dealloc_walk_addr, addr);
-    }
+// ---- Dealloc walk request queue (applied by ph_dealloc_walk) ----
+static inline void pmu_enqueue_dealloc_walk(PMU* p, StorageAddr addr) {
+    PMU_ASSERT(p->pending_dealloc_count < 16 && "pending dealloc walk queue overflow");
+    p->pending_dealloc_walks[p->pending_dealloc_tail] = addr;
+    p->pending_dealloc_tail = (p->pending_dealloc_tail + 1) % 16;
+    p->pending_dealloc_count++;
 }
 
-static inline bool pmu_drain_pending_dealloc_walk(PMU* p) {
-    if (p->pending_dealloc_count > 0) {
-        StorageAddr addr = p->pending_dealloc_walks[p->pending_dealloc_head];
-        p->pending_dealloc_head = (p->pending_dealloc_head + 1) % 16;
-        p->pending_dealloc_count--;
-        p->cur.dealloc_walk_active = true;
-        p->cur.dealloc_walk_addr = addr;
-        return true;
-    }
-    return false;
+static inline bool pmu_pop_dealloc_walk(PMU* p, StorageAddr* out_addr) {
+    if (p->pending_dealloc_count == 0) return false;
+    *out_addr = p->pending_dealloc_walks[p->pending_dealloc_head];
+    p->pending_dealloc_head = (p->pending_dealloc_head + 1) % 16;
+    p->pending_dealloc_count--;
+    return true;
 }
 
 // ---- Single mem-read token ----
@@ -265,8 +338,8 @@ static inline Message msg_dealloc(Coords origin, StorageAddr l, Coords target) {
 static inline Message msg_store(Coords origin, StorageAddr l, TaggedTile t, Coords target) {
     return (Message){.tag=MSG_STORE, .origin=origin, .dw={.data=t, .loc=l, .has_next=false}, .target=target};
 }
-static inline Message msg_load_req(Coords origin, StorageAddr l, bool dealloc, Coords target) {
-    return (Message){.tag=MSG_REQ_LOAD, .origin=origin, .req={.loc=l, .deallocate=dealloc}, .target=target};
+static inline Message msg_load_req(Coords origin, StorageAddr l, bool dealloc, Coords target, TokID token) {
+    return (Message){.tag=MSG_REQ_LOAD, .origin=origin, .req={.loc=l, .deallocate=dealloc, .token=token}, .target=target};
 }
 static inline Message msg_upd_next(Coords origin, StorageAddr prev, StorageAddr next, Coords target) {
     return (Message){.tag=MSG_UPD_NEXT, .origin=origin, .upd={.prev=prev, .next=next}, .target=target};
@@ -274,8 +347,8 @@ static inline Message msg_upd_next(Coords origin, StorageAddr prev, StorageAddr 
 static inline Message msg_token(Coords origin, uint32_t id, bool deallocate, StopToken st) {
     return (Message){.tag=MSG_TOKEN, .origin=origin, .tk={.id=id, .deallocate=deallocate, .st=st}};
 }
-static inline Message msg_mem_read(Coords origin, MRKind kind, StorageAddr l, bool deallocate, StopToken st, Coords requestor) {
-    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=kind, .loc=l, .deallocate=deallocate, .st=st, .requestor=requestor}};
+static inline Message msg_mem_read(Coords origin, MRKind kind, StorageAddr l, bool deallocate, StopToken st, Coords requestor, TokID token) {
+    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=kind, .loc=l, .deallocate=deallocate, .st=st, .requestor=requestor, .token=token}};
 }
 static inline Message msg_data(Coords origin, Tile t, StopToken st) {
     return (Message){.tag=MSG_DATA, .origin=origin, .data={.t=t, .st=st}};

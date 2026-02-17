@@ -191,11 +191,9 @@ void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st
 //   printf("C grid put bits before return\n");
 //   return;
   if (port==0) {
+    printf("C: Enqueuing DATA message to PMU(%d,%d) at cycle %d\n", x, y, p->cycle); fflush(stdout);
     fifo_enq(&p->ports.data_in,  m);
-  } else {
-    printf("C: Enqueuing TOKEN message to PMU(%d,%d) at cycle %d: id=%u dealloc=%u st=%d\n", x, y, p->cycle, pm.id, pm.dealloc, pm.st); fflush(stdout);
-    fifo_enq(&p->ports.token_in, m);
-  }
+  } else         fifo_enq(&p->ports.token_in, m);
 }
 
 // GET: Message -> bits
@@ -330,10 +328,10 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     // Next to load: prefer self-load context; else neighbor-load; else invalid
     bool loaded_valid = false;
     StorageAddr next = (StorageAddr){0};
-    printf("C: c_grid_pause_bits: About to check load_in_progress (value=%d)\n", p->cur.load_in_progress);
+    printf("C: c_grid_pause_bits: About to check self (value=%d)\n", p->cur.self_load_active);
     fflush(stdout);
-    if (p->cur.load_in_progress) {
-      printf("C: c_grid_pause_bits: load_in_progress is true\n");
+    if (p->cur.self_load_active) {
+      printf("C: c_grid_pause_bits: self_load_active is true\n");
       fflush(stdout);
       loaded_valid = true;
       next = p->cur.next_load_addr.addr;
@@ -379,7 +377,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     fflush(stdout);
 
     // Force PMU to pause any ongoing or future loads immediately
-    p->cur.load_in_progress = false;
+    p->cur.self_load_active = false;
     p->cur.loading_for_neighbor = false;
     p->cur.data_req_in_flight = false;
     p->mp.taken = true; // block issuing a mem_read in this tick if called mid-cycle
@@ -419,7 +417,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     }
 
     if (l_valid) {
-      p->cur.load_in_progress = true;
+      p->cur.self_load_active = true;
       p->cur.loading_for_neighbor = false;
       p->cur.data_req_in_flight = false;
       // Restore exact address - pause already captures next_load_addr which is the NEXT frame to load
@@ -431,7 +429,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
       printf("C: c_grid_resume_bits: Restored next_load to {set=%d, frame=%d}\n", laddr.set, laddr.frame);
       fflush(stdout);
     } else {
-      p->cur.load_in_progress = false;
+      p->cur.self_load_active = false;
       p->cur.loading_for_neighbor = false;
     }
     

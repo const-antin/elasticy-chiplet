@@ -56,5 +56,5 @@ void offchip_pipeline_read(PMU* p, PipelineReadResult* result, bool dealloc) {
     PMU_SET(p, off_chip_load_num_read, 0);
     PMU_SET(p, off_chip_load_num_total, num_read);
     printf(PMU_PREFIX "Offchip pipeline read %d entries, buffer count now %d\n", PMU_COORDS(p), num_read, p->buf.count);
-    PMU_SET(p, off_chip_latency_counter, OFFCHIP_LATENCY);
+    WIRE_SET(p, off_chip_latency_counter, OFFCHIP_LATENCY);
 }

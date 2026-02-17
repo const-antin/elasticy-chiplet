@@ -43,7 +43,7 @@ typedef enum {
 typedef struct { int8_t st; /* stop token bits */ } StopToken;
 typedef struct { /* opaque tile */ uint16_t word[TILE_SIZE * TILE_SIZE]; } Tile;
 
-typedef struct { StorageAddr loc; bool deallocate; } RequestStorageAddr;
+typedef struct { StorageAddr loc; bool deallocate; TokID token; } RequestStorageAddr;
 typedef struct { Tile t; StopToken st; } TaggedTile;
 typedef struct { TaggedTile data; StorageAddr loc; /* maybe */ bool has_next; StorageAddr next; } DataWithNext;
 
@@ -64,6 +64,7 @@ typedef struct {
     bool deallocate;          // for FromReq / FromLoad*
     StopToken st;             // only for FromLoadSelf (to compute out_rank on last)
     Coords requestor;         // only for FromReq (which neighbor requested)
+    TokID token;        // only for FromLoadServe (original st from mem, to forward to neighbor)
 } MemReadPort;
 
 typedef struct {

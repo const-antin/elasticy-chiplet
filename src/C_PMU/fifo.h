@@ -5,7 +5,7 @@
 #include <assert.h>
 #include "bounds.h"
 #ifndef FIFO_CAP
-#define FIFO_CAP 128
+#define FIFO_CAP 1
 #endif
 #ifndef PMU_ASSERT_FIFO
 #define PMU_ASSERT_FIFO(x) assert(x)

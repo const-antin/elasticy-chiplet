@@ -4,7 +4,6 @@
     X(bool, have_next_free)                  \
     X(bool, space_req_in_flight)             \
     X(bool, data_req_in_flight)              \
-    X(bool, load_in_progress)                \
     X(bool, loading_for_neighbor)            \
     X(bool, free_space_needs_resp)           \
     X(uint16_t, num_space_reqs)              \
@@ -15,6 +14,7 @@
     X(uint16_t, rr_dealloc)                  \
     X(uint16_t, rr_dealloc_walk)             \
     X(uint32_t, token_counter)               \
+    X(bool, next_token_valid)                \
     X(uint32_t, next_free_token)             \
     X(LoadState, next_load_addr)             \
     X(LoadState, next_load_for_neighbor)     \
@@ -28,3 +28,6 @@
     X(uint16_t, off_chip_latency_counter)    \
     X(bool, dealloc_walk_active)             \
     X(StorageAddr, dealloc_walk_addr)        \
+    X(bool, self_load_active)                \
+    X(TokID, self_load_token)                \
+    X(bool, self_load_dealloc_queued)        \

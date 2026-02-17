@@ -67,8 +67,7 @@ module mkSimpleMemorySystemTest(Test);
                     data_input_idx: 0,
                     token_input_idx: 1,
                     token_output_idx: 1,
-                    data_output_idx: 0,
-                    prevLocation: tagged Invalid,
+                    data_output_idx: 0
                     storage_limit: 2
                 });
                 my_id[0][0] <= tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };

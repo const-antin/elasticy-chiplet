@@ -34,12 +34,12 @@ bool token_counter_allocate(TokenCounter* tc, uint32_t* out_id) {
 
 bool token_counter_deallocate(TokenCounter* tc, uint32_t id) {
 	if (!tc) return false;
-	// if (tc->write_locked) return false; // single write per cycle doesn't apply to deallocate
+	if (tc->write_locked) return false; 
 	if (!in_range(id)) return false;
 	if (tc->free_list[id]) return false; // already free
 
 	tc->free_list[id] = 1; // mark free
-	// tc->write_locked = true;
+	tc->write_locked = true;
 	return true;
 }
 
