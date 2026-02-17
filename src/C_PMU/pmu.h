@@ -138,30 +138,27 @@ typedef struct {
   bool        has_nb[DIRS]; // only set at init
 } PMUMem;
 
-typedef struct { // ephemeral scratch per tick (combinational temps)
-  StorageAddr next_free;
-  bool have_next_free;
-  bool space_req_in_flight;
-  int num_space_reqs;
-  bool input_from_neighbor_used;
-  bool data_req_in_flight;
-  int off_chip_latency_counter;
-  bool off_chip_in_progress;
-  bool self_load_active;
-  TokID self_load_token;
+#define PMU_WIRE_FIELDS(X) \
+    X(StorageAddr, next_free) \
+    X(bool,        have_next_free) \
+    X(bool,        space_req_in_flight) \
+    X(int,         num_space_reqs) \
+    X(bool,        data_req_in_flight) \
+    X(int,         off_chip_latency_counter) \
+    X(bool,        off_chip_in_progress) \
+    X(bool,        self_load_active) \
+    X(TokID,       self_load_token) 
+
+typedef struct {
+    #define X(T,F) T F;
+    PMU_WIRE_FIELDS(X)
+    #undef X
 } PMUWires;
 
 typedef struct {
-    bool next_free;
-    bool have_next_free;
-    bool space_req_in_flight;
-    bool num_space_reqs;
-    bool input_from_neighbor_used;
-    bool data_req_in_flight;
-    bool off_chip_latency_counter;
-    bool off_chip_in_progress;
-    bool self_load_active;
-    bool self_load_token;
+    #define X(T,F) bool F;
+    PMU_WIRE_FIELDS(X)
+    #undef X
 } PMU_WiresValid;
 
 #define NUM_OFF_CHIP_PIPELINED 10
@@ -208,9 +205,7 @@ typedef struct {
   TokDeallocQ dealloc_q;   // dealloc requests, enqueued at final data_out beat
 
   // ---- Store stream builder state ----
-  bool sb_active;
   StorageAddr sb_first;
-  StorageAddr sb_prev;
   bool store_tok_valid;
   TokID store_tok;
 
