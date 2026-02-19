@@ -18,11 +18,19 @@ jobs:
     timeout-minutes: 960
 
     steps:
+      - name: Compute branch workspace
+        id: ws
+        shell: bash
+        run: |
+          SAFE_REF="$(echo '${{ github.ref_name }}' | tr '/' '-' | tr -cd 'a-zA-Z0-9_.-')"
+          echo "safe_ref=${SAFE_REF}" >> "$GITHUB_OUTPUT"
+          echo "BRANCH_DIR=${GITHUB_WORKSPACE}/branches/${SAFE_REF}" >> "$GITHUB_ENV"
+
       - name: Pre-clean workspace (avoid NFS .nfs* locks)
         shell: bash
         run: |
           set -euo pipefail
-          WS="${GITHUB_WORKSPACE}"
+          WS="${BRANCH_DIR}"
           TARGET="${WS}/build/test_results"
 
           # If a previous job left processes running, NFS can create ".nfs*" files
@@ -61,9 +69,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          path: branches/${{ steps.ws.outputs.safe_ref }}
 
       - name: Environment info
         shell: bash
+        working-directory: ${{ env.BRANCH_DIR }}
         run: |
           set -euo pipefail
           uname -a
@@ -72,6 +82,7 @@ jobs:
 
       - name: Run Bluespec tests
         shell: bash
+        working-directory: ${{ env.BRANCH_DIR }}
         run: |
           set -euo pipefail
           CPUS="$( (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2) | tr -d '\n' )"
@@ -86,6 +97,7 @@ jobs:
       - name: Build mkModernHeteroSystemTest (Bluesim compile+link)
         if: always()
         shell: bash
+        working-directory: ${{ env.BRANCH_DIR }}
         run: |
           set -euo pipefail
           mkdir -p build/test_results
@@ -109,8 +121,8 @@ jobs:
         with:
           name: mkModernHeteroSystemTest-bluesim-${{ github.run_id }}
           path: |
-            build/bluesim/ModernHeteroSystem_mkModernHeteroSystemTest/**
-            build/bin/mkModernHeteroSystemTest_b_sim*
+            ${{ env.BRANCH_DIR }}/build/bluesim/ModernHeteroSystem_mkModernHeteroSystemTest/**
+            ${{ env.BRANCH_DIR }}/build/bin/mkModernHeteroSystemTest_b_sim*
           if-no-files-found: warn
 
       - name: Upload per-test logs
@@ -119,8 +131,15 @@ jobs:
         with:
           name: test_results-${{ github.run_id }}
           path: |
-            build/test_results/**/*.out
-            build/test_results/**/*.err
-            build/test_results/results.json
+            ${{ env.BRANCH_DIR }}/build/test_results/**/*.out
+            ${{ env.BRANCH_DIR }}/build/test_results/**/*.err
+            ${{ env.BRANCH_DIR }}/build/test_results/results.json
           if-no-files-found: warn
+
+      - name: Cleanup stale branch workspaces
+        if: always()
+        shell: bash
+        run: |
+          find "${GITHUB_WORKSPACE}/branches" -maxdepth 1 -mindepth 1 -type d -mtime +14 \
+            -exec rm -rf {} + 2>/dev/null || true
 
