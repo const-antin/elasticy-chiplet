@@ -83,7 +83,7 @@ module mkDynamicPagedPreemptionTable#(
     // Returns Invalid if the ID is not yet allocated.
     function Bool camMatch(GlobalPortID id, Reg#(Maybe#(GlobalPortID)) entry);
         Bool r = False;
-        if (entry matches tagged Valid .stored_id &&& stored_id == id)
+        if (entry matches tagged Valid .stored_id &&& stored_id.sid == id.sid)
             r = True;
         return r;
     endfunction
