@@ -49,6 +49,10 @@ module mkInputHandshake#(
 
     Reg#(Maybe#(GlobalPortID)) pause_requested <- mkReg(tagged Invalid);
 
+    // Buffered request: holds a Tag_Request that arrived before the Divider
+    Reg#(Maybe#(ChannelMessage)) buffered_request <- mkReg(tagged Invalid);
+    Reg#(Bool) buffered_request_killed <- mkReg(False);
+
     rule handle_pause if (pause_requested matches tagged Valid .cfg);
         if (output_data.notFull) begin
             // $display("Handling pause: Enqueuing divider");
@@ -76,6 +80,34 @@ module mkInputHandshake#(
         return result;
     endfunction
 
+    // Process a buffered request once we reach Paused state
+    rule process_buffered_request if (state == Paused &&& buffered_request matches tagged Valid .data
+                                     &&& !buffered_request_killed
+                                     &&& current_config matches tagged Valid .cfg
+                                     &&& data.id == cfg
+                                     &&& pause_requested matches tagged Invalid
+                                     &&& !reconfigure_pulse);
+        let rq_body = data.body;
+        case (rq_body) matches
+            tagged Tag_Request .rq: begin
+                `DEBUG_HANDSHAKEINPUT_DISPLAY(("Processing buffered request, moving from Paused to Active. Request details: %s", fshow(rq)));
+                response_fifo.enq(tagged Tag_Response Response {request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr}, location: location});
+                state <= Active;
+                buffered_request <= tagged Invalid;
+            end
+            default: begin
+                buffered_request <= tagged Invalid;
+            end
+        endcase
+    endrule
+
+    // Clear killed buffered requests
+    rule clear_killed_request if (buffered_request_killed);
+        buffered_request <= tagged Invalid;
+        buffered_request_killed <= False;
+    endrule
+
+    (* descending_urgency = "process_buffered_request, handle_request" *)
     rule handle_request if (input_data.notEmpty &&& !reconfigure_pulse &&& pause_requested matches tagged Invalid);
         let data = input_data.first;
         `DEBUG_HANDSHAKEINPUT_DISPLAY(("Handling data: ", fshow(data)));
@@ -86,9 +118,14 @@ module mkInputHandshake#(
                     response_fifo.enq(tagged Tag_Response Response {request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr}, location: location});
                     state <= Active;
                     input_data.deq();
+                end else if (state == Resuming) begin
+                    // Request arrived before Divider; buffer it for processing after Divider
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request before divider, buffering. Request details: %s", fshow(rq)));
+                    buffered_request <= tagged Valid data;
+                    buffered_request_killed <= False;
+                    input_data.deq();
                 end else begin
-                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request for %d but state is ", fshow(rq), fshow(state)));
-                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("I assume this is a stale request and we can just dequeue it. I assume it was invalidated by the scheduler and the output port is already closed."));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request for %s but state is %s, dropping as stale", fshow(rq), fshow(state)));
                     input_data.deq();
                 end
             end
@@ -119,14 +156,18 @@ module mkInputHandshake#(
                     end else begin 
                         `DEBUG_HANDSHAKEINPUT_DISPLAY(("Cannot move from preempting to resuming, output data is full right now."));
                     end 
+                end else if (buffered_request matches tagged Valid .brq &&& brq.id == data.id) begin
+                    // Kill the buffered request that matches this Terminate
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got terminate for buffered request, killing it"));
+                    buffered_request_killed <= True;
+                    input_data.deq();
                 end else begin
-                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got cancel for %d but state is not active or preempting", fshow(state)));
-                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("I assume this belongs to a stale request and we can just dequeue it. I assume it was invalidated by the scheduler and the output port is already closed."));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got cancel for %s but state is %s, dropping as stale", fshow(data.id), fshow(state)));
                     input_data.deq();
                 end 
             end 
             default: begin
-                if (state == Active || state == Preempting || state == Resuming) begin // TODO: I think we can even allow tag_data during resuming, but it should not be a problem.
+                if (state == Active || state == Preempting || state == Resuming) begin
                     if (output_data.notFull) begin
                         output_data.enq(data);
                         input_data.deq();

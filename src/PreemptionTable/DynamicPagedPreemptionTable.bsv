@@ -97,7 +97,7 @@ module mkDynamicPagedPreemptionTable#(
     // Core state
     // ----------------------------------------------------------------
     RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_recv <- mkRecvCommitToFIFOF;
-    RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_fwd_recv <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(SchedulerToPreemptionWithDest) preempt_request_fwd_recv <- mkRecvCommitToFIFOF;
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
     RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
 
@@ -316,97 +316,44 @@ module mkDynamicPagedPreemptionTable#(
     endrule
 
     // ----------------------------------------------------------------
-    // handle_request_fwd – cc%3 == 1, Tag_Request/Tag_Terminate from preempt_request_fwd channel
+    // handle_request_fwd – Tag_Request/Tag_Terminate from preempt_request_fwd channel
     //
-    // If the GlobalPortID is unknown, allocate a slot (stall the request).
-    // If the GlobalPortID is known, enqueue to storage — OR bypass
-    // directly to the output when the target's FIFO is empty and an
-    // active_read already exists for the slot (fast-forward path).
+    // Always bypasses directly to output using explicit (dest_x, dest_y)
+    // from SchedulerToPreemptionWithDest.  Never stores in per-SID FIFO.
     // ----------------------------------------------------------------
-
-    // Helper: scan active_read for a resource that is reading `slot`.
-    // Returns the (x, y) coordinates if found, Invalid otherwise.
-    function Maybe#(Tuple2#(XLoc, YLoc)) findActiveReadForSlot(
-        UInt#(TLog#(max_active_entries)) slot
-    );
-        Maybe#(Tuple2#(XLoc, YLoc)) result = tagged Invalid;
-        Vector#(num_resources, Maybe#(Tuple4#(XLoc, YLoc, GlobalPortID, UInt#(TLog#(max_active_entries))))) ar = active_read[1];
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            if (ar[i] matches tagged Valid .tup &&& tpl_4(tup) == slot)
-                result = tagged Valid tuple2(tpl_1(tup), tpl_2(tup));
-        end
-        return result;
-    endfunction
-
-    // handle_request_fwd (storage.enq @ CReg port 1 OR bypass_reg[1])
-    // Mutually exclusive with handle_input (both may call storage.enq).
-    // handle_input gets priority.
-    (* descending_urgency = "handle_input, handle_request_fwd" *)
-    (* descending_urgency = "handle_request_fwd, handle_startreading_alloc" *)
-    (* descending_urgency = "handle_request_fwd, handle_startreading_activate" *)
-    rule handle_request_fwd if (initialized);
+    rule handle_request_fwd if (initialized &&& bypass_reg[1] matches tagged Invalid);
         let req = preempt_request_fwd_recv.fifof.first();
-        let gpid = get_scheduler_to_preemption_global_port_id(req);
-        let maybe_loc = camLookup(gpid);
+        let stp = req.stp;
+        let dest_x = req.dest_x;
+        let dest_y = req.dest_y;
 
-        if (maybe_loc matches tagged Invalid) begin
-            let _alloc <- allocateSlot(gpid);
-        end else begin
-            let storage_loc = maybe_loc.Valid;
-
-            // Bypass condition: FIFO for this slot is empty, some resource
-            // already has an active_read for this slot, and no bypass is
-            // already pending.  bypass_reg[1] = CReg port 1 (sees port 0 clear).
-            Bool fifo_empty = !storage.notEmptyEnqView(storage_loc);
-            let bypass_target = findActiveReadForSlot(storage_loc);
-            Bool can_bypass = fifo_empty
-                              && isValid(bypass_target)
-                              && !isValid(bypass_reg[1]);
-
-            if (req matches tagged Tag_Request .rq &&& states.sub(storage_loc) == Draining) begin
+        case (stp) matches
+            tagged Tag_Request .rq: begin
                 preempt_request_fwd_recv.fifof.deq();
-
-                let msg = ChannelMessage {
-                    body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
-                    id: rq.request_id,
-                    ctr: 0
+                bypass_reg[1] <= tagged Valid DataWithTarget {
+                    data: ChannelMessage {
+                        body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
+                        id: rq.request_id,
+                        ctr: 0
+                    },
+                    x: dest_x, y: dest_y
                 };
-
-                if (can_bypass) begin
-                    let coords = bypass_target.Valid;
-                    bypass_reg[1] <= tagged Valid DataWithTarget {
-                        data: msg, x: tpl_1(coords), y: tpl_2(coords)
-                    };
-                    let t <- get_time();
-                    `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: BYPASS: Staged request for slot %0d into bypass register", t, storage_loc));
-                end else begin
-                    storage.enq(storage_loc, tagged Tag_ChannelMessage msg);
-                end
-            end else if (req matches tagged Tag_Terminate .rq &&& states.sub(storage_loc) == Draining) begin
-                preempt_request_fwd_recv.fifof.deq();
-
-                let msg = ChannelMessage {
-                    body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
-                    id: rq.request_id,
-                    ctr: 0
-                };
-
-                if (can_bypass) begin
-                    let coords = bypass_target.Valid;
-                    bypass_reg[1] <= tagged Valid DataWithTarget {
-                        data: msg, x: tpl_1(coords), y: tpl_2(coords)
-                    };
-                    let t <- get_time();
-                    `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: BYPASS: Staged terminate for slot %0d into bypass register", t, storage_loc));
-                end else begin
-                    storage.enq(storage_loc, tagged Tag_ChannelMessage msg);
-                end
-            end else begin
-                let t <- get_time();
-                `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Request/Terminate received while NOT in draining state. It has to wait.", t, storage_loc));
-                `DEBUG_DPT_DISPLAY(("[CC: %d] Request is: ", t, fshow(req)));
             end
-        end
+            tagged Tag_Terminate .rq: begin
+                preempt_request_fwd_recv.fifof.deq();
+                bypass_reg[1] <= tagged Valid DataWithTarget {
+                    data: ChannelMessage {
+                        body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
+                        id: rq.request_id,
+                        ctr: 0
+                    },
+                    x: dest_x, y: dest_y
+                };
+            end
+            default: begin
+                preempt_request_fwd_recv.fifof.deq();
+            end
+        endcase
     endrule
 
     // ----------------------------------------------------------------

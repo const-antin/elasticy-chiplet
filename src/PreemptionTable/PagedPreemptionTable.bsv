@@ -44,7 +44,7 @@ interface PagedPreemptionTable_IFC#(
     numeric type num_resources
 );
     interface RecvCommit#(SchedulerToPreemption) preempt_request;
-    interface RecvCommit#(SchedulerToPreemption) preempt_request_fwd;
+    interface RecvCommit#(SchedulerToPreemptionWithDest) preempt_request_fwd;
     interface SendCommit#(Maybe#(DataWithTarget)) from_preempt_maybe;
     interface SendCommit#(DataWithTarget) from_preempt;
     interface RecvCommit#(ChannelMessage) into_preempt;
@@ -64,7 +64,7 @@ interface PagedMultiPortPreemptionTable_IFC#(
     numeric type num_ports
 );
     interface Vector#(num_ports, RecvCommit#(SchedulerToPreemption)) preempt_request;
-    interface Vector#(num_ports, RecvCommit#(SchedulerToPreemption)) preempt_request_fwd;
+    interface Vector#(num_ports, RecvCommit#(SchedulerToPreemptionWithDest)) preempt_request_fwd;
     interface Vector#(num_ports, SendCommit#(Maybe#(DataWithTarget))) from_preempt_maybe;
     interface Vector#(num_ports, SendCommit#(DataWithTarget)) from_preempt;
     interface Vector#(num_ports, RecvCommit#(ChannelMessage)) into_preempt;
@@ -100,7 +100,7 @@ module mkPagedPreemptionTable#(
     );
 
     RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_recv <- mkRecvCommitToFIFOF;
-    RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_fwd_recv <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(SchedulerToPreemptionWithDest) preempt_request_fwd_recv <- mkRecvCommitToFIFOF;
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
     RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
 
@@ -116,6 +116,8 @@ module mkPagedPreemptionTable#(
 
     // Activity tracking: True in any cycle where a handler rule fires
     Reg#(Bool) did_something_dreg <- mkDReg(False);
+
+    Array#(Reg#(Maybe#(DataWithTarget))) fwd_bypass <- mkCReg(2, tagged Invalid);
 
     // Initialize storage in two phases (after paged storage is ready):
     // 1) clear each entry
@@ -260,35 +262,50 @@ module mkPagedPreemptionTable#(
     endrule
 
     // ----------------------------------------------------------------
+    // handle_fwd_bypass – drain the bypass CReg into from_preempt_send
+    // ----------------------------------------------------------------
+    (* descending_urgency = "handle_fwd_bypass, handle_output" *)
+    rule handle_fwd_bypass if (initialized &&& fwd_bypass[0] matches tagged Valid .data &&& from_preempt_send.fifof.notFull());
+        from_preempt_send.fifof.enq(data);
+        fwd_bypass[0] <= tagged Invalid;
+    endrule
+
+    // ----------------------------------------------------------------
     // handle_request_fwd – Tag_Request/Tag_Terminate from preempt_request_fwd channel
     // ----------------------------------------------------------------
-    // handle_request_fwd (storage.enq @ CReg port 1)
-    // Mutually exclusive with handle_input (both call storage.enq).
-    (* descending_urgency = "handle_input, handle_request_fwd" *)
-    (* descending_urgency = "handle_request_fwd, handle_startreading" *)
-    rule handle_request_fwd if (initialized);
+    rule handle_request_fwd if (initialized &&& fwd_bypass[1] matches tagged Invalid);
         let req = preempt_request_fwd_recv.fifof.first();
-        let storage_loc = idToStorageLocation(get_scheduler_to_preemption_global_port_id(req));
+        let stp = req.stp;
+        let dest_x = req.dest_x;
+        let dest_y = req.dest_y;
 
-        if (req matches tagged Tag_Request .rq &&& states[storage_loc] == Draining) begin
-            preempt_request_fwd_recv.fifof.deq();
-            storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
-                body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
-                id: rq.request_id,
-                ctr: 0
-            });
-        end else if (req matches tagged Tag_Terminate .rq &&& states[storage_loc] == Draining) begin
-            preempt_request_fwd_recv.fifof.deq();
-            storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
-                body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
-                id: rq.request_id,
-                ctr: 0
-            });
-        end else begin
-            let t <- get_time();
-            `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Request/Terminate received while NOT in draining state. It has to wait.", t, storage_loc));
-            `DEBUG_PT_DISPLAY(("[CC: %d] Request is: ", t, fshow(req)));
-        end
+        case (stp) matches
+            tagged Tag_Request .rq: begin
+                preempt_request_fwd_recv.fifof.deq();
+                fwd_bypass[1] <= tagged Valid DataWithTarget {
+                    data: ChannelMessage {
+                        body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
+                        id: rq.request_id,
+                        ctr: 0
+                    },
+                    x: dest_x, y: dest_y
+                };
+            end
+            tagged Tag_Terminate .rq: begin
+                preempt_request_fwd_recv.fifof.deq();
+                fwd_bypass[1] <= tagged Valid DataWithTarget {
+                    data: ChannelMessage {
+                        body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
+                        id: rq.request_id,
+                        ctr: 0
+                    },
+                    x: dest_x, y: dest_y
+                };
+            end
+            default: begin
+                preempt_request_fwd_recv.fifof.deq();
+            end
+        endcase
     endrule
 
     // ----------------------------------------------------------------

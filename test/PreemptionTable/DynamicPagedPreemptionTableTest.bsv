@@ -626,7 +626,7 @@ module mkDynamicPTBypassBasicTest(Test);
     PagedPreemptionTable_IFC#(DPT_MAX_ACTIVE_ENTRIES, DPT_TOTAL_PAGES, DPT_PAGE_SIZE, DPT_NUM_RESOURCES) pt <- mkDynamicPTDUT;
 
     FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
-    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_fwd_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(SchedulerToPreemptionWithDest) preempt_request_fwd_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
     FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
 
@@ -665,10 +665,13 @@ module mkDynamicPTBypassBasicTest(Test);
         // Phase 2: Send Tag_Request via fwd channel (should bypass)
         // ---------------------------------------------------------------
         $display("=== BypassBasic: Phase 2 - Send Tag_Request via preempt_request_fwd ===");
-        preempt_request_fwd_send.fifof.enq(tagged Tag_Request RequestType {
-            request_id: stream_x_id,
-            location: Location {x: 3, y: 4},
-            ctr: 42
+        preempt_request_fwd_send.fifof.enq(SchedulerToPreemptionWithDest {
+            stp: tagged Tag_Request RequestType {
+                request_id: stream_x_id,
+                location: Location {x: 3, y: 4},
+                ctr: 42
+            },
+            dest_x: 0, dest_y: 1
         });
 
         // ---------------------------------------------------------------
@@ -694,10 +697,13 @@ module mkDynamicPTBypassBasicTest(Test);
         // ---------------------------------------------------------------
         $display("=== BypassBasic: Phase 4 - Send Tag_Terminate via preempt_request_fwd ===");
         repeat (3) noAction();
-        preempt_request_fwd_send.fifof.enq(tagged Tag_Terminate RequestType {
-            request_id: stream_x_id,
-            location: Location {x: 1, y: 2},
-            ctr: 99
+        preempt_request_fwd_send.fifof.enq(SchedulerToPreemptionWithDest {
+            stp: tagged Tag_Terminate RequestType {
+                request_id: stream_x_id,
+                location: Location {x: 1, y: 2},
+                ctr: 99
+            },
+            dest_x: 0, dest_y: 1
         });
 
         action
@@ -737,7 +743,7 @@ module mkDynamicPTBypassContentionTest(Test);
     PagedPreemptionTable_IFC#(DPT_MAX_ACTIVE_ENTRIES, DPT_TOTAL_PAGES, DPT_PAGE_SIZE, DPT_NUM_RESOURCES) pt <- mkDynamicPTDUT;
 
     FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
-    FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_fwd_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(SchedulerToPreemptionWithDest) preempt_request_fwd_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
     FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
 
@@ -834,10 +840,13 @@ module mkDynamicPTBypassContentionTest(Test);
 
         action
             cycle_sent <= cycle_ctr;
-            preempt_request_fwd_send.fifof.enq(tagged Tag_Request RequestType {
-                request_id: stream_x_id,
-                location: Location {x: 2, y: 0},
-                ctr: 77
+            preempt_request_fwd_send.fifof.enq(SchedulerToPreemptionWithDest {
+                stp: tagged Tag_Request RequestType {
+                    request_id: stream_x_id,
+                    location: Location {x: 2, y: 0},
+                    ctr: 77
+                },
+                dest_x: 2, dest_y: 0
             });
             $display("[CC %0d] Sent fwd request for X", cycle_ctr);
         endaction

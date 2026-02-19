@@ -145,7 +145,7 @@ module mkSimpleMetaSystemTest (Test);
     end
 
     // Combined request to preemption table
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table <- replicateM(mkPipelineFIFOF());
     
     Reg#(Maybe#(GlobalPortID)) request_broadcast_to_nodes <- mkReg(tagged Invalid);
@@ -200,7 +200,7 @@ module mkSimpleMetaSystemTest (Test);
         mkConnection(preemption_table.from_preempt[i], interconnect[i].recv[0][0]);
         mkConnection(interconnect[i].get[0][0], preemption_table.into_preempt[i]);
         mkConnection(preemption_table.preempt_request[i], startreading_to_preemption_table[i]);
-        mkConnection(preemption_table.preempt_request_fwd[i], requests_to_preemption_table[i]);
+        mkConnection(preemption_table.preempt_request_fwd[i], toGet(requests_to_preemption_table[i]));
     end
 
     // Connect unblock_token_out from each meta unit to unblock_tokens FIFOs

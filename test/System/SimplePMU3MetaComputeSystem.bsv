@@ -209,7 +209,7 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
     end
 
     // Combined request to preemption table
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table <- replicateM(mkPipelineFIFOF());
     
     Vector#(NUM_PORTS, FIFOF#(ResponseChannel)) lookup_response <- replicateM(mkBypassFIFOF());
@@ -290,7 +290,7 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
         mkConnection(preemption_table.from_preempt[i], interconnect[i].recv[0][0]);
         mkConnection(interconnect[i].get[0][0], preemption_table.into_preempt[i]);
         mkConnection(preemption_table.preempt_request[i], startreading_to_preemption_table[i]);
-        mkConnection(preemption_table.preempt_request_fwd[i], requests_to_preemption_table[i]);
+        mkConnection(preemption_table.preempt_request_fwd[i], toGet(requests_to_preemption_table[i]));
     end
 
     // Connect unblock_token_out from each unit to unblock_tokens FIFOs
