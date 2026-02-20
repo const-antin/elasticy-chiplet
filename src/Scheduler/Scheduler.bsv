@@ -266,6 +266,19 @@ module mkScheduler#(
         `DEBUG_SCHEDULER_DISPLAY(("Node %d is now unblocked", x.sid.id));
     endrule 
 
+    (* descending_urgency = "handle_unblock, drain_stale_unblock" *)
+    (* descending_urgency = "drain_stale_unblock, schedule_it" *)
+    rule drain_stale_unblock if (started &&& unblock_token_in.notEmpty &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == False);
+        `DEBUG_SCHEDULER_DISPLAY(("Draining stale unblock token %s for unit of type %s (stream not marked as blocked)", fshow(unblock_token_in.first), fshow(my_compute_type)));
+        let x = unblock_token_in.first;
+        unblock_token_in.deq;
+        let still_mapped = findIndex(already_allocated(x), presently_mapped);
+        if (still_mapped matches tagged Valid .v) begin
+            next_activity[v].send();
+            `DEBUG_SCHEDULER_DISPLAY(("Stale unblock: node %d still mapped at slot %d, refreshing activity", x.sid.id, v));
+        end
+    endrule
+
     rule has_request if (started &&& request_from_ic.notEmpty &&&
         tpl_2(request_from_ic.first) matches tagged Tag_Request .rq &&&
         rq.request_id.sid.compute_type == my_compute_type
@@ -304,6 +317,7 @@ module mkScheduler#(
 
 
     (* descending_urgency = "handle_unblock, handle_request" *)
+    (* descending_urgency = "drain_stale_unblock, handle_request" *)
     (* descending_urgency = "schedule_it, handle_request" *)
     rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
         `DEBUG_SCHEDULER_DISPLAY( ("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type)) );
