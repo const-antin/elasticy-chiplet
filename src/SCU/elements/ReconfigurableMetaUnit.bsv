@@ -176,12 +176,6 @@ module mkReconfigurableMetaUnit#(
         // $display("Running enqueue_outputs");
         Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
 
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (output_selector[i] matches tagged Valid .s &&& outputs[s].notFull &&& unit_outputs_standard_order[i] matches tagged Valid {.out, .ack}) begin
-                ack();
-            end
-        end
-
         Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) sel_inverse = replicate(tagged Invalid);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             if (output_selector[i] matches tagged Valid .v) begin
@@ -190,20 +184,22 @@ module mkReconfigurableMetaUnit#(
         end
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
+            Bool not_for_unit_i = notForUnit(i);
+            if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull &&&
+                inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
+                let to_enq = ChannelMessage {
+                    body: tagged Tag_Inner next_tuple,
+                    id: inputs[i].first.id
+                };
+                outputs[i].enq(to_enq);
+                passed_through[i] <= True;
+            end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
+                ack();
                 outputs[i].enq(out);
-            end else if (inputs[i].notEmpty &&& notForUnit(i) &&& outputs[i].notFull) begin
-                if (inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
-                    let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                    let to_enq = ChannelMessage {
-                        body: tagged Tag_Inner next_tuple,
-                        id: inputs[i].first.id
-                    };
-                    outputs[i].enq(to_enq);
-                end else begin
-                    outputs[i].enq(inputs[i].first);
-                end
+            end else if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull) begin
+                outputs[i].enq(inputs[i].first);
                 passed_through[i] <= True;
             end
         end 
