@@ -349,6 +349,7 @@ module mkScheduler#(
                     `DEBUG_SCHEDULER_DISPLAY(("Request: target %s not allocated, buffering", fshow(id)));
                     request_from_ic.deq;
                     pending_request[id.pid].upd(sid_slot, tagged Valid rq_type);
+                    request_dest[id.pid].upd(sid_slot, tagged Invalid);
                     if (!is_ready &&& ready.notFull) begin
                         marked_as_ready.upd(truncate(id.sid.id), True);
                         ready.push(tuple3(id, True, tagged Valid requestor_loc));
