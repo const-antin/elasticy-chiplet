@@ -43,10 +43,10 @@ void offchip_pipeline_read(PMU* p, PipelineReadResult* result, bool dealloc) {
             break;
         }
         if (dealloc) {
-            p->buf.next_valid[p->buf.next_unread] = false; // Mark as read
+            p->buf.next_valid[p->buf.next_unread] = false;
+            p->buf.count--;
         }
         p->buf.next_unread = (p->buf.next_unread + 1) % BUFFER_SIZE;
-        p->buf.count--;
     }
     PMU_SET(p, off_chip_load_num_read, 0);
     PMU_SET(p, off_chip_load_num_total, num_read);

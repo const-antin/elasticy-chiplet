@@ -161,12 +161,19 @@ typedef struct {
     #undef X
 } PMU_WiresValid;
 
-#define NUM_OFF_CHIP_PIPELINED 10
+#define NUM_OFF_CHIP_PIPELINED FRPS
 typedef struct {
     TaggedTile out[NUM_OFF_CHIP_PIPELINED];
     bool next_valid[NUM_OFF_CHIP_PIPELINED];
     StorageAddr next_ptr[NUM_OFF_CHIP_PIPELINED];
 } PipelineReadResult;
+
+typedef struct {
+    DataWithNext frames[FRPS];
+    int count;
+    int drain_idx;
+    bool complete;
+} NeighborLoadBuffer;
 
 #define OFFCHIP_LATENCY 1
 #define BUFFER_SIZE 8192
@@ -215,6 +222,7 @@ typedef struct {
 
   PipelineReadResult offchip_read_result;
   OffChipBuffer buf;
+  NeighborLoadBuffer nb_load_buf;
 
   // Pending dealloc walk queue: when a load completes and dealloc_walk_active
   // is already set (or was already written this tick), we queue the new walk here.

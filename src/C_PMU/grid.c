@@ -381,6 +381,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     p->cur.loading_for_neighbor = false;
     p->cur.data_req_in_flight = false;
     p->mp.taken = true; // block issuing a mem_read in this tick if called mid-cycle
+    memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
   }
 
   // Action c_grid_resume_bits (int y, int x, Bit#(64) stored_bits, Bit#(64) loaded_bits)
