@@ -1,6 +1,4 @@
-// Expected output: Printer sends 1 element of ST 0
-// The current version skips the PMU and just bufferizes the intermediate result
-// within the interconnect itself. Thats not always possible without deadlock.
+// Expected output: 128 elements, all of ST=3, and the last one of ST=4
 
 package PackedConfigs;
 import Reconfigurable_Any::*;

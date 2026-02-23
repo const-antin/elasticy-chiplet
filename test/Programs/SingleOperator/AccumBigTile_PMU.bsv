@@ -1,7 +1,3 @@
-// Expected output: Printer sends 1 element of ST 0
-// The current version skips the PMU and just bufferizes the intermediate result
-// within the interconnect itself. Thats not always possible without deadlock.
-
 package PackedConfigs;
 import Reconfigurable_Any::*;
 import SerDesInstruction::*;

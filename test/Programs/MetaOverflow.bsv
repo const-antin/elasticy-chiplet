@@ -52,7 +52,7 @@ module mkPackedConfigsSmoke(Test);
     mu3: tagged Invalid,
     id: StreamID{ id:1, compute_type: ComputeType_MU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MU }, pid: 0 }),
-    ready: True
+    ready: False
  };
  ReconfigurableMETA_CHAIN_3_Config promote_2 = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid tagged Tag_Promote PromoteConfig {input_idx: 0, output_idx: 0, rank: 0}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0) }),
@@ -60,7 +60,7 @@ module mkPackedConfigsSmoke(Test);
     mu3: tagged Invalid,
     id: StreamID{ id:2, compute_type: ComputeType_MU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_MU }, pid: 0 }),
-    ready: True
+    ready: False
  };
  ReconfigurableMETA_CHAIN_3_Config promote_3 = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid tagged Tag_Promote PromoteConfig {input_idx: 0, output_idx: 0, rank: 0}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0) }),
@@ -68,7 +68,7 @@ module mkPackedConfigsSmoke(Test);
     mu3: tagged Invalid,
     id: StreamID{ id:3, compute_type: ComputeType_MU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_MU }, pid: 0 }),
-    ready: True
+    ready: False
  };
  ReconfigurableMETA_CHAIN_3_Config meta_sink = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
@@ -76,7 +76,7 @@ module mkPackedConfigsSmoke(Test);
     mu3: tagged Invalid,
     id: StreamID{ id:4, compute_type: ComputeType_MU },
     targets: replicate(tagged Invalid),
-    ready: True
+    ready: False
  };
 
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;

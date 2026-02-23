@@ -1,4 +1,6 @@
-// Expected output: Printer receives 1 element having ST = 0
+// Expected output: Elements 1, 3 at output 0
+//                  Elements 2, 3 at output 1
+// Element 3 has stop token 1
 
 package PackedConfigs;
 import Reconfigurable_Any::*;
