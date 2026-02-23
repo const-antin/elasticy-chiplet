@@ -90,6 +90,8 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(Bool) configured <- mkConfigReg(False);
+    Reg#(Bool) draining <- mkConfigReg(False);
+    Reg#(UInt#(TLog#(TAdd#(NUM_STAGES, 1)))) drain_counter <- mkConfigReg(0);
 
     /****** Activity State ******/
     Reg#(NodeState) activity <- mkReg(tagged Tag_Idle);
@@ -127,7 +129,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
 
     (* no_implicit_conditions *)
     rule set_activity;
-        let loading_configuration = isValid(id) && !configured;
+        let loading_configuration = isValid(id) && !configured || draining;
         let active = cu1.active || cu2.active || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
         `DEBUG_RECONFIGURABLE_COMPUTE_DIRECT_DISPLAY(("Setting activity to ", r));
@@ -185,18 +187,30 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
 
     // Input adaptation (non-state messages)
     (* preempts = "apply_state, forward" *)
-    rule apply_state if (!reconfiguring &&& all_ready_for_new_data && !configured);
+    rule apply_state if (!reconfiguring &&& all_ready_for_new_data && !configured && !draining);
         if (isValid(upcoming_configuration) &&& upcoming_configuration.Valid.body matches tagged Tag_State .st &&& st matches tagged Tag_COMPUTE_DIRECT .mc_cfg) begin
             `DEBUG_RECONFIGURABLE_COMPUTE_DIRECT_DISPLAY(("Setting state from prior configuration"));
             cu1.set_state(mc_cfg.cu1);
             cu2.set_state(mc_cfg.cu2);
             upcoming_configuration <= tagged Invalid;
-            configured <= True;
+            draining <= True;
+            drain_counter <= fromInteger(valueOf(NUM_STAGES));
         end else if (!isValid(upcoming_configuration)) begin
             `DEBUG_RECONFIGURABLE_COMPUTE_DIRECT_DISPLAY(("Setting default config"));
             cu1.set_default_config();
             cu2.set_default_config();
+            draining <= True;
+            drain_counter <= fromInteger(valueOf(NUM_STAGES));
+        end
+    endrule
+
+    (* no_implicit_conditions *)
+    rule drain_pipeline if (draining && !configured && !reconfiguring);
+        if (drain_counter > 0)
+            drain_counter <= drain_counter - 1;
+        else begin
             configured <= True;
+            draining <= False;
         end
     endrule
 
@@ -315,6 +329,8 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
 
         reconfiguring.send();
         configured <= False;
+        draining <= False;
+        drain_counter <= 0;
         return pack(blocked_units);
     endmethod 
 

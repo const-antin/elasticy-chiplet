@@ -100,6 +100,8 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(Bool) configured <- mkConfigReg(False);
+    Reg#(Bool) draining <- mkConfigReg(False);
+    Reg#(UInt#(TLog#(TAdd#(NUM_STAGES, 1)))) drain_counter <- mkConfigReg(0);
 
     /****** Activity State ******/
     Reg#(NodeState) activity <- mkReg(tagged Tag_Idle);
@@ -135,7 +137,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
 
     (* no_implicit_conditions *)
     rule set_activity;
-        let loading_configuration = !configured &&& isValid(id);
+        let loading_configuration = !configured &&& isValid(id) || draining;
         let active = mmu1.active() || cu1.active() || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
         `DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(("Setting activity to ", r));
@@ -193,18 +195,30 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
 
     // Input adaptation (non-state messages)
     (* preempts = "apply_state, forward" *)
-    rule apply_state if (!reconfiguring &&& all_ready_for_new_data && !configured);
+    rule apply_state if (!reconfiguring &&& all_ready_for_new_data && !configured && !draining);
         if (isValid(upcoming_configuration) &&& upcoming_configuration.Valid.body matches tagged Tag_State .st &&& st matches tagged Tag_MATMUL_0PRE_0POST .mm_cfg) begin
             `DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(("Setting state from prior configuration"));
             mmu1.set_state(mm_cfg.mmu1);
             cu1.set_state(mm_cfg.cu1);
             upcoming_configuration <= tagged Invalid;
-            configured <= True;
+            draining <= True;
+            drain_counter <= fromInteger(valueOf(NUM_STAGES));
         end else if (!isValid(upcoming_configuration)) begin
             `DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(("Setting default config"));
             mmu1.set_default_config();
             cu1.set_default_config();
+            draining <= True;
+            drain_counter <= fromInteger(valueOf(NUM_STAGES));
+        end
+    endrule
+
+    (* no_implicit_conditions *)
+    rule drain_pipeline if (draining && !configured && !reconfiguring);
+        if (drain_counter > 0)
+            drain_counter <= drain_counter - 1;
+        else begin
             configured <= True;
+            draining <= False;
         end
     endrule
 
@@ -322,6 +336,8 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
 
         reconfiguring.send();
         configured <= False;
+        draining <= False;
+        drain_counter <= 0;
         return pack(blocked_units);
     endmethod 
 

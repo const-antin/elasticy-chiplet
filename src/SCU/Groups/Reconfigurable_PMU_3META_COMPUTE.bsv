@@ -114,6 +114,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(Bool) configured <- mkConfigReg(False);
+    Reg#(Bool) draining <- mkConfigReg(False);
+    Reg#(UInt#(TLog#(TAdd#(NUM_STAGES, 1)))) drain_counter <- mkConfigReg(0);
 
     /****** Activity State ******/
     Reg#(NodeState) activity <- mkReg(tagged Tag_Idle);
@@ -162,7 +164,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
 
     (* no_implicit_conditions *)
     rule set_activity;
-        let loading_configuration = isValid(id) && !configured;
+        let loading_configuration = isValid(id) && !configured || draining;
         let active = mu1.active || mu2.active || mu3.active || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
         `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Setting activity to ", r));
@@ -220,7 +222,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
 
     // Input adaptation (non-state messages)
     (* preempts = "apply_state, forward" *)
-    rule apply_state if (!reconfiguring &&& all_ready_for_new_data && !configured);
+    rule apply_state if (!reconfiguring &&& all_ready_for_new_data && !configured && !draining);
         if (isValid(upcoming_configuration) &&& upcoming_configuration.Valid.body matches tagged Tag_State .st &&& st matches tagged Tag_PMU_3META_COMPUTE .pm_cfg) begin
             `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Setting state from prior configuration"));
             pmu1.set_state(pm_cfg.pmu1);
@@ -229,7 +231,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
             mu3.set_state(pm_cfg.mu3);
             cu1.set_state(pm_cfg.cu1);
             upcoming_configuration <= tagged Invalid;
-            configured <= True;
+            draining <= True;
+            drain_counter <= fromInteger(valueOf(NUM_STAGES));
         end else if (!isValid(upcoming_configuration)) begin
             `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Setting default config"));
             pmu1.set_default_config();
@@ -237,7 +240,18 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
             mu2.set_default_config();
             mu3.set_default_config();
             cu1.set_default_config();
+            draining <= True;
+            drain_counter <= fromInteger(valueOf(NUM_STAGES));
+        end
+    endrule
+
+    (* no_implicit_conditions *)
+    rule drain_pipeline if (draining && !configured && !reconfiguring);
+        if (drain_counter > 0)
+            drain_counter <= drain_counter - 1;
+        else begin
             configured <= True;
+            draining <= False;
         end
     endrule
 
@@ -359,6 +373,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
 
         reconfiguring.send();
         configured <= False;
+        draining <= False;
+        drain_counter <= 0;
         return pack(blocked_units);
     endmethod 
 
