@@ -15,7 +15,7 @@
 #endif
 #define PMU_ASSERT(expr) do{ if(!(expr)) { assert(expr); } } while(0)
 #define PMU_LOG(level,p,fmt,...) do{ if((level)<=PMU_LOG_LEVEL) \
-  printf("[C %u, %u][%s][cyc=%u] " fmt "\n", (p)->coords.x,(p)->coords.y,__func__,(p)->cycle, ##__VA_ARGS__); }while(0)
+  PMU_PRINTF("[C %u, %u][%s][cyc=%u] " fmt "\n", (p)->coords.x,(p)->coords.y,__func__,(p)->cycle, ##__VA_ARGS__); }while(0)
 
 typedef struct { // true registers (persistent)
   #define X(T,F) T F;
@@ -188,6 +188,24 @@ typedef struct {
 } OffChipBuffer;
 
 typedef struct {
+    uint32_t ctr_stores_onchip;
+    uint32_t ctr_stores_offchip;
+    uint32_t ctr_stores_neighbor;
+    uint32_t ctr_stores_for_neighbor;
+    uint32_t ctr_loads_onchip;
+    uint32_t ctr_loads_offchip;
+    uint32_t ctr_loads_neighbor;
+    uint32_t ctr_loads_served_neighbor;
+    uint32_t ctr_tokens_emitted;
+    uint32_t ctr_sets_freed;
+    uint32_t ctr_total_cycles;
+    uint32_t ctr_busy_cycles;
+    uint32_t ctr_offchip_reads;
+    uint32_t ctr_offchip_tiles_read;
+    uint32_t ctr_offchip_tiles_written;
+} PMUStats;
+
+typedef struct {
   // IDs / policies
   Coords        coords;
   StopToken     rank;
@@ -246,6 +264,10 @@ typedef struct {
       StopToken st;
       bool      active;
   } sload;
+
+  // Performance counters
+  PMUStats stats;
+  bool busy_this_cycle;
 } PMU;
 
 // ---- Write-once to regs ----
@@ -398,6 +420,7 @@ typedef struct Grid {
 } Grid;
 
 void pmu_tick_commit(PMU *p, TransitLink transit_out[DIRS]);
+void pmu_display_stats(PMU *p);
 
 // Returns N, S, W, E, or DIR_NONE if not adjacent
 static inline int routing_direction(const Coords* from, const Coords* to) {
@@ -417,7 +440,7 @@ static inline bool can_forward_message(PMU* p, Fifo* src_fifo, Fifo* outboxes) {
             int dir = routing_direction(&p->coords, &m.target);
             pmu_check_dir(dir, "routing_direction(outboxes)");
             if (fifo_full(&outboxes[dir])) {
-                printf(PMU_PREFIX "Cannot forward: outbox[%d] full\n", PMU_COORDS(p), dir);
+                PMU_PRINTF(PMU_PREFIX "Cannot forward: outbox[%d] full\n", PMU_COORDS(p), dir);
                 return false;
             }
         }

@@ -5,6 +5,21 @@
 #include <stdio.h>
 #include "common_types.h"
 
+// Global print gate: set to 1 to enable debug/trace printing, 0 to silence.
+#ifndef PMU_PRINT_ENABLED
+#define PMU_PRINT_ENABLED 1
+#endif
+
+#if PMU_PRINT_ENABLED
+#define PMU_PRINTF(...) printf(__VA_ARGS__)
+#define PMU_FPRINTF(stream, ...) fprintf(stream, __VA_ARGS__)
+#define PMU_FFLUSH(stream) fflush(stream)
+#else
+#define PMU_PRINTF(...) ((void)0)
+#define PMU_FPRINTF(stream, ...) ((void)0)
+#define PMU_FFLUSH(stream) ((void)0)
+#endif
+
 // Shared definitions
 #define TILE_SIZE TILE_SIZE_C
 #define SETS SETS_C
