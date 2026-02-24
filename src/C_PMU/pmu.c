@@ -980,18 +980,16 @@ static inline void pmu_apply_meta(PMU* p){
     }
 }
 
-void pmu_tick_commit(PMU* p, PMU* nb[DIRS]) {
+void pmu_tick_commit(PMU* p, TransitLink transit_out[DIRS]) {
     for (int d=0; d<DIRS; ++d){
-        PMU* q = nb[d]; if (!q) continue;
-        int od = opposite_dir(d); if (od<0 || od>=DIRS) continue;
-        pump(p, &p->ports.out_req_space[d], &q->ports.in_req_space[od], "space request");
-        pump(p, &p->ports.out_req_data[d],  &q->ports.in_req_data[od], "data request");
-        pump(p, &p->ports.out_rsp_space[d], &q->ports.in_rsp_space[od], "space response");
-        pump(p, &p->ports.out_dealloc[d],   &q->ports.in_dealloc[od], "deallocation");
-        pump(p, &p->ports.out_upd[d],       &q->ports.in_upd[od], "update");
+        if (!p->mems.has_nb[d]) continue;
+        pump(p, &p->ports.out_req_space[d], &transit_out[d].req_space, "space request");
+        pump(p, &p->ports.out_req_data[d],  &transit_out[d].req_data,  "data request");
+        pump(p, &p->ports.out_rsp_space[d], &transit_out[d].rsp_space, "space response");
+        pump(p, &p->ports.out_dealloc[d],   &transit_out[d].dealloc,   "deallocation");
+        pump(p, &p->ports.out_upd[d],       &transit_out[d].upd,       "update");
     }
     pump(p, &p->ports.out_mem_read, &p->ports.in_mem_read, "mem read");
-    // Apply all persistent writes *once*
     pmu_apply_meta(p);
     pmu_apply_regs(p);
     p->cycle++;

@@ -17,6 +17,32 @@ typedef struct {
 
 typedef uint8_t CMsgBits[CMsgBitsWidth]; // 128 + Tile size
 
+static inline void transit_link_init(TransitLink* tl) {
+    fifo_init(&tl->req_space);
+    fifo_init(&tl->rsp_space);
+    fifo_init(&tl->req_data);
+    fifo_init(&tl->dealloc);
+    fifo_init(&tl->upd);
+}
+
+static inline void pump_simple(Fifo* src, Fifo* dst) {
+    Message m;
+    while (!fifo_empty(src) && !fifo_full(dst)) {
+        fifo_deq_impl(src, &m);
+        fifo_enq_impl(dst, m);
+    }
+}
+
+static inline PMU* get_neighbor(Grid* grid, int x, int y, int d) {
+    switch (d) {
+        case N: return (y > 0)            ? &grid->g[x][y-1] : NULL;
+        case S: return (y < NUM_PMUS - 1) ? &grid->g[x][y+1] : NULL;
+        case W: return (x > 0)            ? &grid->g[x-1][y] : NULL;
+        case E: return (x < NUM_PMUS - 1) ? &grid->g[x+1][y] : NULL;
+        default: return NULL;
+    }
+}
+
 // Opaque API (use these from the test)
 Grid* grid_create(void) {
   Grid* grid = (Grid*)malloc(sizeof(Grid));
@@ -29,6 +55,8 @@ Grid* grid_create(void) {
         p->mems.has_nb[S] = (y + 1 < NUM_PMUS);
         p->mems.has_nb[W] = (x > 0);
         p->mems.has_nb[E] = (x + 1 < NUM_PMUS);
+        for (int d = 0; d < DIRS; ++d)
+            transit_link_init(&grid->transit[x][y][d]);
     }
   }
   return grid;
@@ -54,15 +82,28 @@ void grid_tick_compute(Grid* grid) {
       pmu_tick_compute(&grid->g[x][y]);
 }
 
+void grid_tick_deliver(Grid* grid) {
+  for (int x = 0; x < NUM_PMUS; ++x) {
+    for (int y = 0; y < NUM_PMUS; ++y) {
+      for (int d = 0; d < DIRS; ++d) {
+        PMU* nb = get_neighbor(grid, x, y, d);
+        if (!nb) continue;
+        int od = opposite_dir(d);
+        TransitLink* tl = &grid->transit[x][y][d];
+        pump_simple(&tl->req_space, &nb->ports.in_req_space[od]);
+        pump_simple(&tl->rsp_space, &nb->ports.in_rsp_space[od]);
+        pump_simple(&tl->req_data,  &nb->ports.in_req_data[od]);
+        pump_simple(&tl->dealloc,   &nb->ports.in_dealloc[od]);
+        pump_simple(&tl->upd,       &nb->ports.in_upd[od]);
+      }
+    }
+  }
+}
+
 void grid_tick_commit(Grid* grid) {
   for (int x = 0; x < NUM_PMUS; ++x) {
     for (int y = 0; y < NUM_PMUS; ++y) {
-      PMU* north = (y > 0)              ? &grid->g[x][y-1] : NULL;
-      PMU* south = (y < NUM_PMUS - 1)   ? &grid->g[x][y+1] : NULL;
-      PMU* west  = (x > 0)              ? &grid->g[x-1][y] : NULL;
-      PMU* east  = (x < NUM_PMUS - 1)   ? &grid->g[x+1][y] : NULL;
-      PMU* nb[DIRS] = { north, south, west, east }; // {N,S,W,E}
-      pmu_tick_commit(&grid->g[x][y], nb);
+      pmu_tick_commit(&grid->g[x][y], grid->transit[x][y]);
     }
   }
 }
@@ -138,7 +179,10 @@ unsigned int* c_grid_get(int x,int y,int port) {
   return (unsigned int*)&m;
 }
 
-void c_grid_tick_compute(void){ grid_tick_compute(G_singleton); }
+void c_grid_tick_compute(void){
+    grid_tick_deliver(G_singleton);
+    grid_tick_compute(G_singleton);
+}
 void c_grid_tick_commit (void){ grid_tick_commit (G_singleton); }
 void c_grid_tick(void) {
     fifo_epoch++; 
