@@ -1031,11 +1031,11 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // After tiling data stream: [Dn, ..., D0, LR // PR, LC // PC] (tile size: [PR, PC])
 
         let old_tile_size = node.get_tile_size().unwrap(); // [LR, LC]
-        let scaled = self.scale_shape(&old_tile_size);
-        let new_tile_size = Downtiler::crop_shape(&scaled); // [LR // PR, LC // PC, PR, PC]
-        let scale_y = &new_tile_size[0]; // LR // PR
-        let scale_x = &new_tile_size[1]; // LC // PC
-        let num_added_dims = new_tile_size.len() - old_tile_size.len();
+        let scaled = self.scale_shape(&old_tile_size); // [LR // PR, LC // PC, PR, PC]
+        let new_tile_size = Downtiler::crop_shape(&scaled); // [PR, PC]
+        let scale_y = &scaled[0]; // LR // PR
+        let scale_x = &scaled[1]; // LC // PC
+        let num_added_dims = scaled.len() - old_tile_size.len();
 
         // Input (sel) stream shape & tile size: [Dn, ..., D0] (tile size: [1, E])
         // After applying the first repeat: [Dn, ..., D0, LR // PR] (tile size: [1, E])

@@ -10,30 +10,7 @@ pub struct InsertExtraBufferizesPass {
 
 impl InsertExtraBufferizesPass {
     pub fn run(graph: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
-        let mut new_graph: Vec<Box<dyn Node>> = Vec::with_capacity(graph.len());
-
-        for node in graph {
-
-
-            // Simple example of how to insert a bufferize node before a flatten node.
-            
-            if let Some(flatten_node) = node.as_any().downcast_ref::<Flatten>() {
-                let input = node.get_inputs().get(0).cloned().unwrap_or_else(|| panic!("Flatten should have input!"));
-                let output = node.get_outputs().get(0).cloned().unwrap_or_else(|| panic!("Flatten should have output!"));
-
-                let intermediate = ChannelID::new();
-                let backloop = ChannelID::new();
-                let bufferize_node = Box::new(Bufferize::new_inlined_streamify(vec![input], vec![intermediate], vec![backloop], vec![backloop], 1, vec![], false, None, next_id()));
-                new_graph.push(bufferize_node);
-                // Always push the original node as well, to keep the graph structure.
-                new_graph.push(Box::new(Flatten::new(intermediate, output, flatten_node.ranks.clone())));
-            } else {
-                // Not a Flatten node, just append as is.
-                new_graph.push(node);
-            }
-        }
-
-        new_graph
+        graph
     }
 }
 
