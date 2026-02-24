@@ -1410,10 +1410,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
         let old_tile_size = node.get_tile_size().unwrap();
         let scaled = self.scale_shape(&old_tile_size);
-        let new_tile_size = Downtiler::crop_shape(&scaled);
-        let scale_y = &new_tile_size[0]; // LR // PR
-        let scale_x = &new_tile_size[1]; // LC // PC
-        let num_added_dims = new_tile_size.len() - old_tile_size.len();
+        let new_tile_size = Downtiler::crop_shape(&scaled); // [PR, PC]
+        let scale_y = &scaled[0]; // LR // PR
+        let scale_x = &scaled[1]; // LC // PC
+        let num_added_dims = scaled.len() - old_tile_size.len();
 
         let mut formatting_nodes: Vec<Box<dyn Node>> = vec![];
 
