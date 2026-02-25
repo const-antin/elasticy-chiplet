@@ -5,6 +5,7 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 import StmtFSM::*;
+import ConfigReg::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_PROMOTE_OUTER
@@ -34,16 +35,16 @@ interface PromoteOuter_IFC;
     interface SendCommit#(Maybe#(ChannelMessage)) send;
 endinterface
 
-typedef enum { 
-    INPUT_1,
-    INPUT_2
+typedef enum {
+    DelayedIn1,
+    DelayedIn2
 } DelayedInput deriving (Bits, FShow, Eq);
 
 function DelayedInput flip_delayed_input(DelayedInput di);
-    case (di) is
-        INPUT_1: return INPUT_2;
-        INPUT_2: return INPUT_1;
-    endcase
+    DelayedInput result;
+    if (di == DelayedIn1) result = DelayedIn2;
+    else result = DelayedIn1;
+    return result;
 endfunction
 
 (* synthesize *)
@@ -55,7 +56,7 @@ module mkPromoteOuter#(
         
     Wire#(Bool) activityWire <- mkDWire(False);
 
-    Reg#(DelayedInput) delayed_input <- mkReg(INPUT_1);
+    Reg#(DelayedInput) delayed_input <- mkConfigReg(DelayedIn1);
 
     Wire#(ChannelMessage) input_1 <- mkWire;
     Wire#(ChannelMessage) input_2 <- mkWire;
@@ -65,24 +66,25 @@ module mkPromoteOuter#(
     PulseWire dequeued <- mkPulseWireOR;
     PulseWire deq_both <- mkPulseWireOR;
 
-    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         // Handle input for selected slot
-        if (delayed_input == INPUT_1) begin
+        if (delayed_input == DelayedIn1) begin
             if (input_1.body matches tagged Tag_Inner .inner_tuple) begin
                 let {inner_data, st, inner_count, end_token} = inner_tuple;
                 if (input_2.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input} 
-                &&& data matches tagged Tag_End) begin
+                &&& end_token_input == 1) begin
 
-
+                    $display("Case a");
                     deq_both.send();
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token),
+                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token_input),
                         id: input_1.id,
                         ctr: input_1.ctr
                     };
                 end else begin 
+                    $display("Case b");
                     output_message <= tagged Valid ChannelMessage {
                         body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
                         id: input_1.id,
@@ -94,17 +96,19 @@ module mkPromoteOuter#(
             if (input_2.body matches tagged Tag_Inner .inner_tuple) begin
                 let {inner_data, st, inner_count, end_token} = inner_tuple;
                 if (input_1.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input}
-                &&& data matches tagged Tag_End) begin
+                &&& end_token_input == 1) begin
                     
+                    $display("Case c");
                     deq_both.send();
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token),
+                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token_input),
                         id: input_2.id,
                         ctr: input_2.ctr
                     };
-                end else begin 
+                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input}) begin
+                    $display("Case d");
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(data, st, inner_count + 1, end_token),
+                        body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
                         id: input_2.id,
                         ctr: input_2.ctr
                     };
@@ -116,6 +120,7 @@ module mkPromoteOuter#(
     interface SendCommit send; 
         method Action ack();
             dequeued.send();
+            delayed_input <= flip_delayed_input(delayed_input);
             activityWire <= True;
         endmethod 
 
@@ -130,7 +135,7 @@ module mkPromoteOuter#(
         endmethod
 
         method Bool accept();
-            return dequeued &&& (delayed_input == INPUT_1 || deq_both);
+            return dequeued &&& (delayed_input == DelayedIn1 || deq_both);
         endmethod
     endinterface 
 
@@ -140,7 +145,7 @@ module mkPromoteOuter#(
         endmethod
 
         method Bool accept();
-            return dequeued &&& (delayed_input == INPUT_2 || deq_both);
+            return dequeued &&& (delayed_input == DelayedIn2 || deq_both);
         endmethod
     endinterface 
 
@@ -154,7 +159,7 @@ module mkPromoteOuter#(
         end 
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_PromoteOuter PromoteOuterState {delayed_input: delayed_input};
+            state = tagged Valid tagged Tag_PromoteOuter PromoteOuterState {dequeued: False, delayed_input_1: (delayed_input == DelayedIn1)};
         end
         return state;
     endmethod
@@ -164,7 +169,7 @@ module mkPromoteOuter#(
         // Promote currently has no internal state to restore
         if (state matches tagged Tag_PromoteOuter .promote_outer_state &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
-            delayed_input <= promote_outer_state.delayed_input;
+            delayed_input <= promote_outer_state.delayed_input_1 ? DelayedIn1 : DelayedIn2;
         end
     endmethod
 
@@ -173,7 +178,7 @@ module mkPromoteOuter#(
         // PromoteOuter has no internal state to reset
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
-            delayed_input <= INPUT_1;
+            delayed_input <= DelayedIn1;
         end
     endmethod
     
