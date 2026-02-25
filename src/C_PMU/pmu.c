@@ -566,12 +566,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
         bool deallocate = PMU_GET(p, next_load_addr).deallocate;
         StopToken st = PMU_GET(p, next_load_addr).st;
         if (!coords_eq(&loc.coords, &p->coords) && !PMU_GET(p, off_chip_in_progress) && !PMU_GET(p, off_chip_ready)) {
-            PMU_PRINTF(PMU_PREFIX "Load going to neighbor (%d, %d) set=%d frame=%d\n", PMU_COORDS(p), loc.coords.x, loc.coords.y, loc.set, loc.frame);
-            if (loc.set < -1) {
-                fprintf(stderr, PMU_PREFIX "FATAL: about to send MSG_REQ_LOAD with bogus set=%d to (%d,%d)\n",
-                        PMU_COORDS(p), (int)loc.set, loc.coords.x, loc.coords.y);
-                abort();
-            }
+            PMU_PRINTF(PMU_PREFIX "Load going to neighbor (%d, %d)\n", PMU_COORDS(p), loc.coords.x, loc.coords.y);
             if (!fifo_empty(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)])) goto end_of_ongoing_loads; // can't enqueue yet
             fifo_enq(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)], msg_load_req(p->coords, loc, deallocate, loc.coords, PMU_GET(p, next_load_addr).orig_token));
             WIRE_SET(p, data_req_in_flight, true);
@@ -620,11 +615,11 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
         }
         pmu_check_onchip_addr(p, loc, "load(self):next_valid");
         fifo_enq(&p->ports.out_mem_read, msg_mem_read(p->coords, MR_FromLoadSelf, loc, deallocate, st, p->coords, PMU_GET(p, next_load_addr).orig_token));
-        StorageAddr n = loc.frame == FRPS-1 ? (pmu_check_onchip_addr(p, loc, "load(self):next_ptr"), p->mems.next_ptr[loc.set])
-                                            : (StorageAddr){.coords = loc.coords, .set = loc.set, .frame = loc.frame + 1};
-                                            PMU_SET(p, next_load_addr, ((LoadState){.addr = n, .deallocate = deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .requestor = p->coords}));
+        pmu_check_onchip_addr(p, loc, "load(self):next_ptr");
+        StorageAddr n = next_addr_in_chain(p, loc);
+        PMU_SET(p, next_load_addr, ((LoadState){.addr = n, .deallocate = deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .requestor = p->coords}));
         pmu_check_onchip_addr(p, loc, "load(self)->mem_read");
-        if (!p->mems.next_valid[loc.set][loc.frame]) {
+        if (is_chain_tail(p, loc)) {
             // Tail reached: do not issue another mem_read for a non-existent next frame
             PMU_PRINTF(PMU_PREFIX "Load complete\n", PMU_COORDS(p));
             pmu_end_self_load_once(p);
@@ -676,25 +671,22 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
         }
     }
     if (hasLoadForNeighbor && !fifo_full(&p->ports.out_mem_read)) {
-        if (loc.set < -1) {
-            fprintf(stderr, PMU_PREFIX "FATAL: neighbor request has invalid set=%d frame=%d coords=(%d,%d) from origin=(%d,%d) token=%d (bogus sentinel leaked into load path)\n",
-                    PMU_COORDS(p), (int)loc.set, (int)loc.frame, loc.coords.x, loc.coords.y,
-                    original_requestor.x, original_requestor.y, (int)original_requestor_token);
-            abort();
-        }
         if (!pmu_is_offchip_addr(loc) && coords_eq(&loc.coords, &p->coords)) pmu_check_onchip_addr(p, loc, "load(neighbor)->mem_read");
         PMU_PRINTF(PMU_PREFIX "TRACE load_fn: serving neighbor request set=%d frame=%d for requestor (%d,%d)\n", PMU_COORDS(p), loc.set, loc.frame, original_requestor.x, original_requestor.y);
         fifo_enq(&p->ports.out_mem_read, msg_mem_read(p->coords, MR_FromReq, loc, deallocate, (StopToken) {0}, original_requestor, original_requestor_token));
-        StorageAddr next = loc.frame == FRPS-1 ? (pmu_check_onchip_addr(p, loc, "load(neighbor):next_ptr"), p->mems.next_ptr[loc.set])
-        : (StorageAddr){.coords = loc.coords, .set = loc.set, .frame = loc.frame + 1};
-        if (!pmu_is_offchip_addr(loc)) pmu_check_onchip_addr(p, loc, "load(neighbor):next_valid");
-        if (loc.frame < FRPS - 1 && p->mems.next_valid[loc.set][loc.frame] && coords_eq(&next.coords, &p->coords)) {
+        StorageAddr next = loc;
+        if (!pmu_is_offchip_addr(loc)) {
+            pmu_check_onchip_addr(p, loc, "load(neighbor):next_ptr");
+            next = next_addr_in_chain(p, loc);
+            pmu_check_onchip_addr(p, loc, "load(neighbor):next_valid");
+        }
+        if (!pmu_is_offchip_addr(loc) && loc.frame < FRPS - 1 && !is_chain_tail(p, loc) && coords_eq(&next.coords, &p->coords)) {
             PMU_SET(p, loading_for_neighbor, true);
             PMU_PRINTF(PMU_PREFIX "TRACE load_fn: more neighbor frames to serve, next=(%d,%d) set=%d frame=%d\n", PMU_COORDS(p), next.coords.x, next.coords.y, next.set, next.frame);
             PMU_SET(p, next_load_for_neighbor, ((LoadState) { .addr = next, .deallocate = deallocate, .st = {0}, .orig_token = original_requestor_token, .requestor = original_requestor }));
         } else {
             PMU_SET(p, loading_for_neighbor, false);
-            PMU_PRINTF(PMU_PREFIX "TRACE load_fn: done serving neighbor set (frame=%d, has_next=%d)\n", PMU_COORDS(p), loc.frame, p->mems.next_valid[loc.set][loc.frame]);
+            PMU_PRINTF(PMU_PREFIX "TRACE load_fn: done serving neighbor set (frame=%d, has_next=%d)\n", PMU_COORDS(p), loc.frame, !pmu_is_offchip_addr(loc) && !is_chain_tail(p, loc));
         }
         return;
     }
@@ -760,10 +752,10 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
         pmu_check_onchip_addr(p, loc, "load(self)->mem_read(serve)");
         fifo_enq(&p->ports.out_mem_read, msg_mem_read(p->coords, MR_FromLoadServe, loc, tk.tk.deallocate, tk.tk.st, p->coords, id));
         PMU_PRINTF(PMU_PREFIX "Issued enqueue for self load for set %d, frame %d\n", PMU_COORDS(p), loc.set, loc.frame);
-        if (p->mems.next_valid[loc.set][loc.frame]) {
+        if (!is_chain_tail(p, loc)) {
             PMU_PRINTF(PMU_PREFIX "Initializing next load with orig_token %d\n", PMU_COORDS(p), id);
-            StorageAddr n = loc.frame == FRPS-1 ? (pmu_check_onchip_addr(p, loc, "load(self):next_ptr(serve)"), p->mems.next_ptr[loc.set])
-                                                : (StorageAddr){.coords = loc.coords, .set = loc.set, .frame = loc.frame + 1};
+            pmu_check_onchip_addr(p, loc, "load(self):next_ptr(serve)");
+            StorageAddr n = next_addr_in_chain(p, loc);
             PMU_SET(p, next_load_addr, ((LoadState) { .addr = n, .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .requestor = p->coords }));
         } else {
             PMU_PRINTF(PMU_PREFIX "Load complete\n", PMU_COORDS(p));
@@ -790,7 +782,7 @@ static void ph_mem_read_response(PMU* p) {
             case MR_FromLoadServe: case MR_FromLoadSelf: {
                 pmu_check_onchip_addr(p, m.mem_read.loc, "mem_read_response(load)->mem");
                 TaggedTile tt = p->mems.mem[m.mem_read.loc.set][m.mem_read.loc.frame];
-                if (!p->mems.next_valid[m.mem_read.loc.set][m.mem_read.loc.frame]) {
+                if (is_chain_tail(p, m.mem_read.loc)) {
                     int out_rank = p->rank.st + m.mem_read.st.st;
                     tt.st = (StopToken) { out_rank };
                 } 
@@ -801,7 +793,7 @@ static void ph_mem_read_response(PMU* p) {
                 // If this is the tail of a self-served load and deallocate is requested,
                 // enqueue exactly-one dealloc request here (after last beat hits data_out).
                 // Tail completion for self-load: enqueue dealloc request exactly once AFTER last beat hits data_out.
-                if (!p->mems.next_valid[m.mem_read.loc.set][m.mem_read.loc.frame]) {
+                if (is_chain_tail(p, m.mem_read.loc)) {
                     if (m.mem_read.deallocate) {
                         TokID tid = PMU_GET(p, next_load_addr).orig_token;
                         pmu_request_self_dealloc(p, m.mem_read.token);
@@ -812,18 +804,9 @@ static void ph_mem_read_response(PMU* p) {
             case MR_FromReq: {
                 pmu_check_onchip_addr(p, m.mem_read.loc, "mem_read_response(req)->mem");
                 TaggedTile tt = p->mems.mem[m.mem_read.loc.set][m.mem_read.loc.frame];
-                bool has_next = p->mems.next_valid[m.mem_read.loc.set][m.mem_read.loc.frame];
+                bool has_next = !is_chain_tail(p, m.mem_read.loc);
                 PMU_PRINTF(PMU_PREFIX "LOADING DATA from mem[set=%d][frame=%d] with has_next=%d\n", PMU_COORDS(p), m.mem_read.loc.set, m.mem_read.loc.frame, has_next);                
-                StorageAddr next = m.mem_read.loc.frame == FRPS-1 ? p->mems.next_ptr[m.mem_read.loc.set] : (StorageAddr){.coords = m.mem_read.loc.coords, .set = m.mem_read.loc.set, .frame = m.mem_read.loc.frame + 1};
-                if (m.mem_read.loc.frame == FRPS-1) {
-                    PMU_PRINTF(PMU_PREFIX "MR_FromReq: read next_ptr[%d] = (%d,%d) set=%d frame=%d, has_next=%d\n",
-                            PMU_COORDS(p), m.mem_read.loc.set, next.coords.x, next.coords.y, (int)next.set, (int)next.frame, has_next);
-                }
-                if (has_next && next.set < -1) {
-                    fprintf(stderr, PMU_PREFIX "FATAL: next_ptr[%d] is bogus (set=%d) but next_valid is true at frame %d\n",
-                            PMU_COORDS(p), m.mem_read.loc.set, (int)next.set, m.mem_read.loc.frame);
-                    abort();
-                }
+                StorageAddr next = next_addr_in_chain(p, m.mem_read.loc);
                 DataWithNext dw = {.data = tt, .loc = m.mem_read.loc, .has_next = has_next, .next = next};
                 // PMU_PRINTF(PMU_PREFIX "Mem read response for req load with has next=%d. Loc was (%d, %d), %d, %d\n", PMU_COORDS(p), has_next, m.mem_read.loc.coords.x, m.mem_read.loc.coords.y, m.mem_read.loc.set, m.mem_read.loc.frame);
                 fifo_enq(&p->ports.noc_data_out, msg_load(p->coords, dw, m.mem_read.requestor));
@@ -1019,17 +1002,8 @@ static inline void pmu_apply_meta(PMU* p){
         } else {
             pmu_check_onchip_addr(p, prev, "apply_meta(prev)");
             if (prev.frame == FRPS - 1) {
-                PMU_PRINTF(PMU_PREFIX "apply_meta: WRITING next_ptr[%d] = (%d,%d) set=%d frame=%d (prev was frame %d)\n",
-                        PMU_COORDS(p), (int)prev.set, next.coords.x, next.coords.y, (int)next.set, (int)next.frame, (int)prev.frame);
-                if (next.set < -1) {
-                    fprintf(stderr, PMU_PREFIX "FATAL: apply_meta writing bogus next set=%d into next_ptr[%d]\n",
-                            PMU_COORDS(p), (int)next.set, (int)prev.set);
-                    abort();
-                }
                 p->mems.next_ptr[prev.set] = next;
             }
-            PMU_PRINTF(PMU_PREFIX "apply_meta: next_valid[%d][%d] = true (next=(%d,%d) set=%d frame=%d)\n",
-                    PMU_COORDS(p), (int)prev.set, (int)prev.frame, next.coords.x, next.coords.y, (int)next.set, (int)next.frame);
             p->mems.next_valid[prev.set][prev.frame] = true;
         }
     }

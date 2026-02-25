@@ -564,9 +564,7 @@ void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
     }
 
     fifo_enq(&p->ports.noc_data_in, m);
-    PMU_PRINTF("C: c_grid_noc_put_ch: Enqueued tag=%d to PMU(%d,%d) loc=(%d,%d) set=%d fr=%d has_next=%d next=(%d,%d) set=%d fr=%d\n",
-               m.tag, x, y, m.dw.loc.coords.x, m.dw.loc.coords.y, m.dw.loc.set, m.dw.loc.frame,
-               m.dw.has_next, m.dw.next.coords.x, m.dw.next.coords.y, m.dw.next.set, m.dw.next.frame);
+    PMU_PRINTF("C: c_grid_noc_put_ch: Enqueued message to PMU(%d,%d) noc_data_in\n", x, y);
 }
 
 // Does PMU[x,y] have a NoC message ready on noc_data_out?
@@ -623,10 +621,6 @@ void c_grid_noc_get_ch(unsigned int* result, int x, int y) {
     result[12] = (uint32_t)(int32_t)m.dw.next.frame;
     result[13] = (uint32_t)m.dw.next.coords.x;
     result[14] = (uint32_t)m.dw.next.coords.y;
-
-    PMU_PRINTF("C: c_grid_noc_get_ch: Dequeued tag=%d from PMU(%d,%d) loc=(%d,%d) set=%d fr=%d has_next=%d next=(%d,%d) set=%d fr=%d\n",
-               m.tag, x, y, m.dw.loc.coords.x, m.dw.loc.coords.y, m.dw.loc.set, m.dw.loc.frame,
-               m.dw.has_next, m.dw.next.coords.x, m.dw.next.coords.y, m.dw.next.set, m.dw.next.frame);
 
     // Tile at the end
     memcpy(&result[NOC_CH_HEADER_WORDS], &m.dw.data.t, sizeof(Tile));

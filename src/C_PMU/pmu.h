@@ -10,12 +10,7 @@
 #include "bounds.h"
 #include "token_counter.h"
 
-#ifndef PMU_LOG_LEVEL
-#define PMU_LOG_LEVEL 1
-#endif
 #define PMU_ASSERT(expr) do{ if(!(expr)) { assert(expr); } } while(0)
-#define PMU_LOG(level,p,fmt,...) do{ if((level)<=PMU_LOG_LEVEL) \
-  PMU_PRINTF("[C %u, %u][%s][cyc=%u] " fmt "\n", (p)->coords.x,(p)->coords.y,__func__,(p)->cycle, ##__VA_ARGS__); }while(0)
 
 typedef struct { // true registers (persistent)
   #define X(T,F) T F;
@@ -340,11 +335,14 @@ static inline void pmu_stage_link(PMU* p, StorageAddr prev, StorageAddr next){
   p->upd.buf[p->upd.n++] = (LinkUpd){prev,next};
 }
 
-// Convenience
-static inline bool pmu_is_tail(PMU* p, StorageAddr a){
-  if (pmu_is_offchip_addr(a)) return true;
-  pmu_check_onchip_addr(p, a, "pmu_is_tail");
-  return a.frame==FRPS-1 || !p->mems.next_valid[a.set][a.frame];
+// Chain helpers (on-chip: next_ptr/next_valid). Use only when loc is on-chip.
+static inline StorageAddr next_addr_in_chain(PMU* p, StorageAddr loc) {
+  if (loc.frame == FRPS - 1)
+    return p->mems.next_ptr[loc.set];
+  return (StorageAddr){ .coords = loc.coords, .set = loc.set, .frame = (int16_t)(loc.frame + 1) };
+}
+static inline bool is_chain_tail(PMU* p, StorageAddr loc) {
+  return !p->mems.next_valid[loc.set][loc.frame];
 }
 
 
