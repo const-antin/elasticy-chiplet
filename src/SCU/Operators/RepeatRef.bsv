@@ -50,27 +50,27 @@ module mkRepeatRef#(
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& count matches tagged Valid .c);
         // Handle input for selected slot
-        if (input_data_message.body matches tagged Tag_Inner .data &&&
-            input_ref_message.body matches tagged Tag_Inner .ref) begin
-            let {data, st, inner_count, end_token} = data_tuple;
-            let {ref, ref_st, ref_inner_count, ref_end_token} = ref_tuple;
-            
-            if (ref_st == 0) begin 
+        if (input_data_message.body matches tagged Tag_Inner .data_tuple &&&
+            input_ref_message.body matches tagged Tag_Inner .ref_tuple) begin
+            let {inner_data, st, inner_count, end_token} = data_tuple;
+            let {ref_data, ref_st, ref_inner_count, ref_end_token} = ref_tuple;
+
+            if (ref_st == 0) begin
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(data, 0, inner_count + 1, end_token),
+                    body: tagged Tag_Inner tuple4(inner_data, 0, inner_count + 1, end_token),
                     id: input_data_message.id
                 };
-            end else begin 
-                if (ref_st != st + 1) begin 
+            end else begin
+                if (ref_st != st + 1) begin
                     $display("FATAL: RepeatRef: mismatch between input stop count %d and reference stop count %d", st + 1, ref_st);
                     $fatal(-1);
-                end else begin 
+                end else begin
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(data, ref_st, inner_count + 1, end_token),
+                        body: tagged Tag_Inner tuple4(inner_data, ref_st, inner_count + 1, end_token),
                         id: input_data_message.id
                     };
                     may_dequeue_data <= True;
-                end 
+                end
             end
             
         end

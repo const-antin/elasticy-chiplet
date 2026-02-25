@@ -162,7 +162,7 @@ typedef struct {
 typedef struct {} PromoteState deriving (Bits, FShow, Eq);
 
 typedef struct {
-    Bool dequeued;
+    Bool delayed_input_1;  // True = first input delayed, False = second
 } PromoteOuterState deriving (Bits, FShow, Eq);
 
 typedef struct {} PrinterState deriving (Bits, FShow, Eq);

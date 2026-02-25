@@ -69,7 +69,7 @@ module mkPromoteOuterTest (Test);
             };
         end else begin 
             cmsg = ChannelMessage {
-                body: tagged Tag_Inner tuple4(unpack(0), 0, 0, 1),
+                body: tagged Tag_Inner tuple4(tagged Tag_EndToken, 0, 0, 1),
                 id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
                 ctr: 0
             };

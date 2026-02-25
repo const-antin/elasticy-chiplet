@@ -158,6 +158,7 @@ typedef union tagged {
     Tile Tag_Tile;
     Ref Tag_Ref;
     Scalar Tag_Scalar;
+    void Tag_EndToken;
 } Data deriving (Bits, FShow, Eq);
 
 // typedef enum {

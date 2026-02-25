@@ -99,7 +99,7 @@ module mkPartition#(
                 };
             end else if (tpl_4(inner_tuple) == 1 && active_local_outputs[i]) begin
                 output_messages[i] <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tpl_1(inner_tuple), 0, tpl_3(inner_tuple) + 1, 1),
+                    body: tagged Tag_Inner tuple4(tagged Tag_EndToken, 0, tpl_3(inner_tuple) + 1, 1),
                     id: input_message.id
                 };
             end
@@ -115,7 +115,7 @@ module mkPartition#(
                 all_dequeued = all_dequeued && (new_dequeued[i] || dequeued[i]);
             end
         end
-        $display("Setting accept_wire to %d", all_dequeued);
+        // $display("Setting accept_wire to %d", all_dequeued);
         accept_wire <= all_dequeued;
 
         if (all_dequeued) begin
