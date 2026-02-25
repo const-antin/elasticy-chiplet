@@ -43,8 +43,8 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
  };
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_SelectGen SelectGenCfg { output_idx: fromInteger(0), tensor_shape: vecFromListPad(Cons(fromInteger(64), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), file_path_id: fromInteger(0) }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(16) }),
-    mu2: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(16) }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(1) }),
+    mu2: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(32) }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: fromInteger(0), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(2), Cons(tagged Valid fromInteger(1), Cons(tagged Valid fromInteger(3), Nil))), tagged Invalid) }),
     id: StreamID{ id:1, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MU }, pid: 3 }, Nil)))), tagged Invalid),
@@ -52,24 +52,24 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
  };
 ReconfigurableMETA_CHAIN_3_Config config_2 = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid (tagged Tag_Partition PartitionConfig { input_idx: fromInteger(1), sel_idx: fromInteger(2), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Cons(tagged Valid fromInteger(2), Nil))), tagged Invalid), min_sel_idx: fromInteger(0) }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
+    mu2: tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: fromInteger(0), output_idx: fromInteger(0) }),
+    mu3: tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: fromInteger(1), output_idx: fromInteger(3) }),
     id: StreamID{ id:0, compute_type: ComputeType_MU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_IO }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_MU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_IO }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False
  };
 ReconfigurableMETA_CHAIN_3_Config config_3 = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid (tagged Tag_Partition PartitionConfig { input_idx: fromInteger(0), sel_idx: fromInteger(1), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Cons(tagged Valid fromInteger(3), Nil))), tagged Invalid), min_sel_idx: fromInteger(3) }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
+    mu2: tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: fromInteger(0), output_idx: fromInteger(1) }),
+    mu3: tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: fromInteger(1), output_idx: fromInteger(0) }),
     id: StreamID{ id:1, compute_type: ComputeType_MU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_IO }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_IO }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_MU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False
  };
 ReconfigurableMETA_CHAIN_3_Config config_4 = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid (tagged Tag_Partition PartitionConfig { input_idx: fromInteger(2), sel_idx: fromInteger(3), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Nil)), tagged Invalid), min_sel_idx: fromInteger(6) }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
+    mu2: tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: fromInteger(0), output_idx: fromInteger(1) }),
+    mu3: tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: fromInteger(1), output_idx: fromInteger(2) }),
     id: StreamID{ id:2, compute_type: ComputeType_MU },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:8, compute_type:ComputeType_IO }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_IO }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False
@@ -93,7 +93,7 @@ ReconfigurableIO_3META_Config config_6 = ReconfigurableIO_3META_Config {
     ready: False
  };
 ReconfigurableMETA_CHAIN_3_Config config_7 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Invalid /* no meta node in group */,
+    mu1: tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: fromInteger(2), output_idx: fromInteger(0) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:3, compute_type: ComputeType_MU },
@@ -128,7 +128,7 @@ ReconfigurableIO_3META_Config config_10 = ReconfigurableIO_3META_Config {
     ready: False
  };
 ReconfigurableMETA_CHAIN_3_Config config_11 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Invalid /* no meta node in group */,
+    mu1: tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: fromInteger(3), output_idx: fromInteger(0) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:4, compute_type: ComputeType_MU },

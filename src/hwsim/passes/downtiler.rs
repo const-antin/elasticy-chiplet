@@ -916,12 +916,32 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(vec![Box::new(my_promote) as Box<dyn Node>])
     }
 
+    // TODO: We also transform the promote into the bluespec form here. This should ideally be its own pass for clarity.
+    // Promote in bluespec takes two inputs, and outputs one.
+    // One input is delayed by one cycle, so we can check the "future".
     fn visit_promote_outer(&mut self, node: &nodes::PromoteOuter) -> Box<dyn std::any::Any> {
+        assert!(node.inputs.len() == 1, "PromoteOuter should have exactly one input at this point");
+
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let mut my_promote = node.clone();
         my_promote.tile_size = Some(Downtiler::crop_shape(&new_dim));
 
-        Box::new(vec![Box::new(my_promote) as Box<dyn Node>])
+        let i1 = ChannelID::new();
+        let i2 = ChannelID::new();
+
+        let rotate = nodes::Rotate::new_with_tile_size(
+            node.inputs[0],
+            vec![i1, i2],
+            None,
+            Downtiler::crop_shape(&new_dim),
+        );
+
+        let promote = nodes::PromoteOuter::new_with_tile_size(
+            vec![i1, i2],
+            node.output,
+            Downtiler::crop_shape(&new_dim),
+        );
+        Box::new(vec![Box::new(rotate) as Box<dyn Node>, Box::new(promote) as Box<dyn Node>])
     }
 
     fn visit_address_writer(&mut self, node: &nodes::AddressWriter) -> Box<dyn std::any::Any> {

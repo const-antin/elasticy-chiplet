@@ -1832,24 +1832,24 @@ impl Node for Promote {
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
 pub struct PromoteOuter {
-    pub input: EdgeID,
+    pub inputs: Vec<EdgeID>,
     pub output: EdgeID,
     pub id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl PromoteOuter {
-    pub fn new(input: EdgeID, output: EdgeID) -> Self {
+    pub fn new(inputs: Vec<EdgeID>, output: EdgeID) -> Self {
         Self {
-            input,
+            inputs,
             output,
             id: next_id(),
             tile_size: None,
         }
     }
-    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, tile_size: [SymTileDim; 2]) -> Self {
+    pub fn new_with_tile_size(inputs: Vec<EdgeID>, output: EdgeID, tile_size: [SymTileDim; 2]) -> Self {
         Self {
-            input,
+            inputs,
             output,
             id: next_id(),
             tile_size: Some(tile_size),
@@ -1860,13 +1860,13 @@ impl PromoteOuter {
 impl Node for PromoteOuter {
     impl_default_functions!(visit_promote_outer);
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
+        self.inputs.clone()
     }
     fn get_outputs(&self) -> Vec<EdgeID> {
         vec![self.output]
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
+        rewrite_vec!(self.inputs, old_source, new_sources)
     }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
@@ -2373,13 +2373,13 @@ impl Node for TiledRetileStreamify {
 pub struct Rotate {
     pub input: EdgeID,
     pub outputs: Vec<EdgeID>,
-    pub reset_rank: usize,
+    pub reset_rank: Option<usize>,
     pub id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl Rotate {
-    pub fn new(input: EdgeID, outputs: Vec<EdgeID>, reset_rank: usize) -> Self {
+    pub fn new(input: EdgeID, outputs: Vec<EdgeID>, reset_rank: Option<usize>) -> Self {
         Self {
             input,
             outputs,
@@ -2391,7 +2391,7 @@ impl Rotate {
     pub fn new_with_tile_size(
         input: EdgeID,
         outputs: Vec<EdgeID>,
-        reset_rank: usize,
+        reset_rank: Option<usize>,
         tile_size: [SymTileDim; 2],
     ) -> Self {
         Self {

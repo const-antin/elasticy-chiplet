@@ -31,6 +31,18 @@ pub enum MetaCfg {
     TiledReshape{ chunk_size: i32, num_cols: i32, num_rows: i32, pad_value: Option<i64>, input_idx: i32, output_idx: i32 },
     RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
     FlatMapCounter{ input_idx: i32, output_idx: i32 },
+    Concatenate { input_idx: Vec<Option<u32>>, output_idx: i32, rank: u32 },
+    Enumerate   { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
+    ExpandRefMeta { input_idx: i32, ref_idx: i32, output_idx: i32, expand_rank: u32 },
+    FlatMapMeta { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
+    FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32 },
+    RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: u32 },
+    StreamifyMeta { input_idx: i32, output_idx: i32 },
+    ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32 },
+    PromoteOuterMeta { input_idx: i32, delayed_input_idx: i32, output_idx: i32 },
+    ReshapeMeta { input_idx: i32, output_idx: i32 },
+    RepeatDynamic { input_idx: i32, count_idx: i32, output_idx: i32 },
+    RepeatRefMeta { input_idx: i32, count_idx: i32, output_idx: i32, rank: u32 },
     // These are for debugging in hardware, don't exist in STEP
     Counter{}, 
     Printer{},
@@ -126,6 +138,82 @@ pub fn collect_meta_cfg_for_group(
             let ii = *ch_k.get(&ar.get_inputs()[0]).expect("port missing") as u32;
             let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
             m.insert(id, MetaCfg::AccumRetile{ rank: ar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
+            continue;
+        }
+        if let Some(cc) = n.as_any().downcast_ref::<nodes::Concatenate>() {
+            let ins = cc.get_inputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let oo = *ch_k.get(&cc.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::Concatenate{ input_idx: ins, output_idx: oo, rank: cc.rank as u32 });
+            continue;
+        }
+        if let Some(en) = n.as_any().downcast_ref::<nodes::Enumerate>() {
+            let ins = en.get_inputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let outs = en.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            m.insert(id, MetaCfg::Enumerate{ input_idx: ins, output_idx: outs, rank: en.rank as u32 });
+            continue;
+        }
+        if let Some(er) = n.as_any().downcast_ref::<nodes::ExpandRef>() {
+            let ii = *ch_k.get(&er.get_inputs()[0]).expect("port missing") as i32;
+            let ri = *ch_k.get(&er.get_inputs()[1]).expect("port missing") as i32;
+            let oo = *ch_k.get(&er.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::ExpandRefMeta{ input_idx: ii, ref_idx: ri, output_idx: oo, expand_rank: er.expand_rank as u32 });
+            continue;
+        }
+        if let Some(fm) = n.as_any().downcast_ref::<nodes::FlatMap>() {
+            let ins = fm.get_inputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let outs = fm.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            m.insert(id, MetaCfg::FlatMapMeta{ input_idx: ins, output_idx: outs, rank: fm.rank as u32 });
+            continue;
+        }
+        if let Some(fi) = n.as_any().downcast_ref::<nodes::Filter>() {
+            let ins = fi.get_inputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let oo = *ch_k.get(&fi.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::FilterMeta{ input_idx: ins, output_idx: oo });
+            continue;
+        }
+        if let Some(ro) = n.as_any().downcast_ref::<nodes::Rotate>() {
+            let ii = *ch_k.get(&ro.get_inputs()[0]).expect("port missing") as i32;
+            let outs = ro.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            m.insert(id, MetaCfg::RotateMeta{ input_idx: ii, output_idx: outs, reset_rank: ro.reset_rank.map(|v| v as u32).unwrap() });
+            continue;
+        }
+        if let Some(st) = n.as_any().downcast_ref::<nodes::Streamify>() {
+            let ii = *ch_k.get(&st.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&st.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::StreamifyMeta{ input_idx: ii, output_idx: oo });
+            continue;
+        }
+        if let Some(pa) = n.as_any().downcast_ref::<nodes::Parallelize>() {
+            let ii = *ch_k.get(&pa.get_inputs()[0]).expect("port missing") as i32;
+            let outs = pa.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            m.insert(id, MetaCfg::ParallelizeMeta{ input_idx: ii, output_idx: outs, par_factor: pa.par_factor as u32 });
+            continue;
+        }
+        if let Some(po) = n.as_any().downcast_ref::<nodes::PromoteOuter>() {
+            let ii = *ch_k.get(&po.get_inputs()[0]).expect("port missing") as i32;
+            let di = *ch_k.get(&po.get_inputs()[1]).expect("port missing") as i32;
+            let oo = *ch_k.get(&po.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::PromoteOuterMeta{ input_idx: ii, delayed_input_idx: di, output_idx: oo });
+            continue;
+        }
+        if let Some(rs) = n.as_any().downcast_ref::<nodes::Reshape>() {
+            let ii = *ch_k.get(&rs.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::ReshapeMeta{ input_idx: ii, output_idx: oo });
+            continue;
+        }
+        if let Some(rp) = n.as_any().downcast_ref::<nodes::Repeat>() {
+            let ii = *ch_k.get(&rp.get_inputs()[0]).expect("port missing") as i32;
+            let ci = *ch_k.get(&rp.get_inputs()[1]).expect("port missing") as i32;
+            let oo = *ch_k.get(&rp.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::RepeatDynamic{ input_idx: ii, count_idx: ci, output_idx: oo });
+            continue;
+        }
+        if let Some(rr) = n.as_any().downcast_ref::<nodes::RepeatRef>() {
+            let ii = *ch_k.get(&rr.get_inputs()[0]).expect("port missing") as i32;
+            let ci = *ch_k.get(&rr.get_inputs()[1]).expect("port missing") as i32;
+            let oo = *ch_k.get(&rr.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::RepeatRefMeta{ input_idx: ii, count_idx: ci, output_idx: oo, rank: rr.rank as u32 });
             continue;
         }
     }
@@ -562,6 +650,56 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_FlatMapCounter FlatMapCounterConfig {{ input_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx))
         }
+        MetaCfg::Concatenate{input_idx, output_idx, rank} => {
+            let in_lst = bsv_list(&input_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+            format!("tagged Valid (tagged Tag_Concatenate ConcatenateConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {}, rank: {} }})",
+                in_lst, bsv_i32(*output_idx), bsv_u32(*rank))
+        }
+        MetaCfg::Enumerate{input_idx, output_idx, rank} => {
+            let in_lst = bsv_list(&input_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+            let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+            format!("tagged Valid (tagged Tag_Enumerate EnumerateConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: vecFromListPad({}, tagged Invalid), rank: {} }})",
+                in_lst, out_lst, bsv_u32(*rank))
+        }
+        MetaCfg::ExpandRefMeta{input_idx, ref_idx, output_idx, expand_rank} =>
+            format!("tagged Valid (tagged Tag_ExpandRef ExpandRefConfig {{ input_idx: {}, ref_idx: {}, output_idx: {}, expand_rank: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*ref_idx), bsv_i32(*output_idx), bsv_u32(*expand_rank)),
+        MetaCfg::FlatMapMeta{input_idx, output_idx, rank} => {
+            let in_lst = bsv_list(&input_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+            let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+            format!("tagged Valid (tagged Tag_FlatMap FlatMapConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: vecFromListPad({}, tagged Invalid), rank: {} }})",
+                in_lst, out_lst, bsv_u32(*rank))
+        }
+        MetaCfg::FilterMeta{input_idx, output_idx} => {
+            let in_lst = bsv_list(&input_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+            format!("tagged Valid (tagged Tag_Filter FilterConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {} }})",
+                in_lst, bsv_i32(*output_idx))
+        }
+        MetaCfg::RotateMeta{input_idx, output_idx, reset_rank} => {
+            let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+            format!("tagged Valid (tagged Tag_Rotate RotateConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), reset_rank: {} }})",
+                bsv_i32(*input_idx), out_lst, bsv_u32(*reset_rank))
+        }
+        MetaCfg::StreamifyMeta{input_idx, output_idx} =>
+            format!("tagged Valid (tagged Tag_Streamify StreamifyConfig {{ input_idx: {}, output_idx: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        MetaCfg::ParallelizeMeta{input_idx, output_idx, par_factor} => {
+            let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+            format!("tagged Valid (tagged Tag_Parallelize ParallelizeConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), par_factor: {} }})",
+                bsv_i32(*input_idx), out_lst, bsv_u32(*par_factor))
+        }
+        MetaCfg::PromoteOuterMeta{input_idx, delayed_input_idx, output_idx} =>
+            format!("tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig {{ input_idx: {}, delayed_input_idx: {}, output_idx: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*delayed_input_idx), bsv_i32(*output_idx)),
+        MetaCfg::ReshapeMeta{input_idx, output_idx} =>
+            format!("tagged Valid (tagged Tag_Reshape ReshapeConfig {{ input_idx: {}, output_idx: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        MetaCfg::RepeatDynamic{input_idx, count_idx, output_idx} =>
+            format!("tagged Valid (tagged Tag_RepeatDynamic RepeatDynamicConfig {{ input_idx: {}, count_idx: {}, output_idx: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx)),
+        MetaCfg::RepeatRefMeta{input_idx, count_idx, output_idx, rank} =>
+            format!("tagged Valid (tagged Tag_RepeatRef RepeatRefConfig {{ input_idx: {}, count_idx: {}, output_idx: {}, rank: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx), bsv_u32(*rank)),
         MetaCfg::Counter {  }=>
             "ERROR: COUNTER DOESNT EXIST IN STEP".to_string(),
         MetaCfg::Printer {  }=>
@@ -685,6 +823,19 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::TiledReshape>().is_some()
         || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some()
         || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some()
+        || n.as_any().downcast_ref::<nodes::FlatmapCounter>().is_some()
+        || n.as_any().downcast_ref::<nodes::Concatenate>().is_some()
+        || n.as_any().downcast_ref::<nodes::Enumerate>().is_some()
+        || n.as_any().downcast_ref::<nodes::ExpandRef>().is_some()
+        || n.as_any().downcast_ref::<nodes::FlatMap>().is_some()
+        || n.as_any().downcast_ref::<nodes::Filter>().is_some()
+        || n.as_any().downcast_ref::<nodes::Rotate>().is_some()
+        || n.as_any().downcast_ref::<nodes::Streamify>().is_some()
+        || n.as_any().downcast_ref::<nodes::Parallelize>().is_some()
+        || n.as_any().downcast_ref::<nodes::PromoteOuter>().is_some()
+        || n.as_any().downcast_ref::<nodes::Reshape>().is_some()
+        || n.as_any().downcast_ref::<nodes::Repeat>().is_some()
+        || n.as_any().downcast_ref::<nodes::RepeatRef>().is_some()
     }
     fn is_compute(n:&Box<dyn Node>)->bool{
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() {

@@ -926,7 +926,7 @@ impl NodeVisitor for Lowered {
             stage_configs: vec![StageRtConfig(StageRtOp::ROTATE {
                 input: 0,
                 outputs: (0..node.outputs.len()).collect::<Vec<_>>(),
-                reset_rank: node.reset_rank,
+                reset_rank: node.reset_rank.unwrap_or(0),
                 id: node.get_id(),
             })],
             dequeue_from_inputs: HashSet::from([0]),
