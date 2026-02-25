@@ -7,6 +7,11 @@ import StmtFSM::*;
 import TestBase::*;
 import Configs::*;
 import GetPut::*;
+import SpecialFIFOs::*;
+import ConfigReg::*;
+
+`include "DebugFlags.bsv"
+`ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
 
 module mkReconfigurableMetaUnitSmokeTest (Test);
     let inputs <- replicateM(mkPipelineFIFOF());
@@ -35,10 +40,11 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
                 outputs[0].deq;
             endaction 
             action 
-                let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Promote PromoteConfig { input_idx: 0, output_idx: 0 }, StreamID{ id: 0, compute_type: ComputeType_MU });
+                let x <- meta_unit.set_new_config(tagged Valid tagged Tag_Promote PromoteConfig { input_idx: 0, output_idx: 0, rank: 0 }, StreamID{ id: 0, compute_type: ComputeType_MU });
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0};
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
+            meta_unit.set_default_config();
             action 
                 inputs[0].enq(
                     ChannelMessage {
