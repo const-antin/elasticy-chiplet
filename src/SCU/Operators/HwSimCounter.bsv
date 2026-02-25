@@ -30,6 +30,8 @@ module mkCounter#(
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Reg#(Bool) triggered <- mkReg(False);
+    Reg#(UInt#(8)) st <- mkReg(0);
+    PulseWire deq_input <- mkPulseWireOR;
 
     PulseWire reconfiguring <- mkPulseWireOR;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
@@ -41,7 +43,8 @@ module mkCounter#(
     
     Reg#(Maybe#(UInt#(16))) max_idx <- mkReg(tagged Invalid);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
-    
+    Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
+
     Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
@@ -56,15 +59,16 @@ module mkCounter#(
 
         if (!isValid(cur_idx_to_use) &&& triggered &&& input_message.body matches tagged Tag_Inner {.inner_data, .st_input, .inner_count, .end_token}) begin 
             may_dequeue_input <= True;
-            cur_idx_to_use = 0;
+            cur_idx_to_use = tagged Valid 0;
             st_to_use = st_input + 1;
             next_st <= st_to_use;
         end 
 
         if (isValid(cur_idx_to_use) &&& cur_idx_to_use.Valid < max_idx.Valid) begin
             StopToken st_out = 0;
+            Maybe#(UInt#(16)) inv = tagged Invalid;
             if (cur_idx_to_use.Valid + 1 == max_idx.Valid) begin
-                next_idx <= tagged Invalid;
+                next_idx <= inv;
             end else begin 
                 st_out = 0;
                 next_idx <= tagged Valid (cur_idx[0].Valid + 1);
@@ -72,8 +76,9 @@ module mkCounter#(
             // Counter generates data, so we need a valid GlobalPortID - use my_id if available
             GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(cur_idx[0].Valid)), st, unpack(zeroExtend(stage_position)) + 1, truncate(pack(st))),
-                id: gen_id
+                body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(cur_idx_to_use.Valid)), st, unpack(zeroExtend(stage_position)) + 1, 0),
+                id: gen_id,
+                ctr: 0
             };
             
             `DEBUG_HWSIMCOUNTER_DISPLAY(("Counter computed output. Cur_idx is ", fshow(cur_idx[0].Valid), " and max_idx is ", fshow(max_idx.Valid)));
@@ -126,7 +131,7 @@ module mkCounter#(
         configured <= next_configured;
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (prev_configured == CONFIGURED &&& isValid(cur_idx[0])) begin
-            state = tagged Valid tagged Tag_Counter CounterState {cur: cur_idx[0].Valid};
+            state = tagged Valid tagged Tag_Counter CounterState {cur: cur_idx[0].Valid, st: st};
         end
         cur_idx[0] <= tagged Invalid;
         return state;
