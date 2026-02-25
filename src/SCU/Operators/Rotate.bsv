@@ -34,16 +34,16 @@ interface Rotate_IFC;
     interface SendCommit#(Maybe#(ChannelMessage)) send_2;
 endinterface
 
-typedef enum { 
-    INPUT_1,
-    INPUT_2
+typedef enum {
+    Output1,
+    Output2
 } CurrentOutput deriving (Bits, FShow, Eq);
 
 function CurrentOutput flip_current_output(CurrentOutput co);
-    case (di) is
-        OUTPUT_1: return OUTPUT_2;
-        OUTPUT_2: return OUTPUT_1;
-    endcase
+    CurrentOutput next_co;
+    if (co == Output1) next_co = Output2;
+    else next_co = Output1;
+    return next_co;
 endfunction
 
 (* synthesize *)
@@ -55,52 +55,61 @@ module mkRotate#(
         
     Wire#(Bool) activityWire <- mkDWire(False);
 
-    Reg#(CurrentOutput) current_output <- mkReg(OUTPUT_1);
+    Reg#(CurrentOutput) current_output <- mkReg(Output1);
 
-    Wire#(ChannelMessage) input <- mkWire;
+    Wire#(ChannelMessage) input_1 <- mkWire;
 
     Wire#(Maybe#(ChannelMessage)) output_message_1 <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) output_message_2 <- mkDWire(tagged Invalid);
     
-    PulseWire dequeued <- mkPulseWireOR;
+    PulseWire dequeued_1 <- mkPulseWireOR;
+    PulseWire dequeued_2 <- mkPulseWireOR;
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         // Handle input for selected slot
-        if (input.body matches tagged Tag_Inner .inner_tuple) begin
+        if (input_1.body matches tagged Tag_Inner .inner_tuple) begin
             let {inner_data, st, inner_count, end_token} = inner_tuple;
-            if (current_output == OUTPUT_1) begin
+            if (current_output == Output1) begin
+                $display("Sending message to output 1");
                 output_message_1 <= tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                    id: input.id,
-                    ctr: input.ctr
+                    id: input_1.id,
+                    ctr: input_1.ctr
                 };
             end else begin 
+                $display("Sending message to output 2");
                 output_message_2 <= tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                    id: input.id,
-                    ctr: input.ctr
+                    id: input_1.id,
+                    ctr: input_1.ctr
                 };
             end 
         end 
     endrule
 
+    rule activity_and_flip if ((dequeued_1 || dequeued_2) && !reconfiguring &&& input_1.body matches tagged Tag_Inner .inner_tuple);
+        $display("Activity and flip");
+        activityWire <= True;
+        current_output <= flip_current_output(current_output);
+    endrule 
+
     interface SendCommit send_1; 
         method Action ack();
-            dequeued.send();
-            activityWire <= True;
+            $display("Acking send 1");
+            dequeued_1.send();
         endmethod 
 
         method Maybe#(ChannelMessage) dataout();
-            return output_message;
+            return output_message_1;
         endmethod 
     endinterface 
 
     interface SendCommit send_2; 
         method Action ack();
-            dequeued.send();
-            activityWire <= True;
+            $display("Acking send 2");
+            dequeued_2.send();
         endmethod 
 
         method Maybe#(ChannelMessage) dataout();
@@ -110,11 +119,11 @@ module mkRotate#(
 
     interface RecvCommit recv;
         method Action datain(ChannelMessage msg);
-            input <= msg;
+            input_1 <= msg;
         endmethod
 
         method Bool accept();
-            return dequeued;
+            return dequeued_1 || dequeued_2;
         endmethod
     endinterface 
 
@@ -128,7 +137,8 @@ module mkRotate#(
         end 
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_Rotate RotateState {current_output: current_output};
+            Bool current_output_1 = (current_output == Output1);
+            state = tagged Valid tagged Tag_Rotate RotateState {current_output: current_output_1};
         end
         return state;
     endmethod
@@ -138,7 +148,7 @@ module mkRotate#(
         // Promote currently has no internal state to restore
         if (state matches tagged Tag_Rotate .rotate_state &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
-            current_output <= rotate_state.current_output;
+            current_output <= (rotate_state.current_output ? Output1 : Output2);
         end
     endmethod
 
@@ -147,7 +157,7 @@ module mkRotate#(
         // Rotate has no internal state to reset
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             configured <= CONFIGURED;
-            current_output <= OUTPUT_1;
+            current_output <= Output1;
         end
     endmethod
     
