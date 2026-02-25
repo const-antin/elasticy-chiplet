@@ -34,8 +34,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_SelectGen SelectGenCfg { 
         output_idx: fromInteger(0), 
         tensor_shape: vecFromListPad(Cons(fromInteger(8), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), 
-        file_path_id: fromInteger(7),
-        id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0 }
+        file_path_id: fromInteger(5)
     }),
     mu1: tagged Invalid,
     mu2: tagged Invalid,
@@ -47,8 +46,8 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
 
 ReconfigurableMETA_CHAIN_3_Config config_1 = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: fromInteger(0) }),
-    mu2: tagged Valid (tagged Tag_Counter CounterConfig { output_idx: fromInteger(0), max: fromInteger(512), my_id: GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 1 } }),
-    mu3: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: fromInteger(0) }),
+    mu2: tagged Invalid,
+    mu3: tagged Invalid,
     id: StreamID{ id:1, compute_type: ComputeType_MU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MU }, pid: 3 }, Nil))), tagged Invalid),
     ready: True
