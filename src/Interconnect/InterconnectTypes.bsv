@@ -23,3 +23,18 @@ typedef void Credit;
 
 typedef Flit#(ChannelMessage) DataFlit;
 typedef Flit#(Credit) CreditFlit;
+
+// Virtual channel types
+typedef Bit#(TLog#(NUM_PORTS)) VCID;
+
+typedef struct {
+    VCID vc;
+    XLoc src_x;
+    YLoc src_y;
+    XLoc x;
+    YLoc y;
+    data_t data;
+} VCFlit#(type data_t) deriving (Bits, FShow);
+
+typedef VCFlit#(ChannelMessage) VCDataFlit;
+typedef VCFlit#(Credit) VCCreditFlit;

@@ -1,4 +1,5 @@
 import Interconnect::*;
+import VCInterconnect::*;
 import Scheduler::*;
 import Types::*;
 import InterconnectTypes::*;
@@ -169,6 +170,12 @@ endmodule
 (* synthesize *)
 module mkInterconnect_ModernHeteroSystem#(Bit#(4) port_id) (InterconnectIfc#(5, 4));
     let i <- mkInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS), port_id);
+    return i;
+endmodule
+
+(* synthesize *)
+module mkVCInterconnect_ModernHeteroSystem(VCInterconnectIfc#(5, 4, NUM_PORTS));
+    let i <- mkVCInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS));
     return i;
 endmodule
 

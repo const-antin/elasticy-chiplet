@@ -1,4 +1,5 @@
 import Interconnect::*;
+import VCInterconnect::*;
 import NeighborInterconnect::*;
 import Scheduler::*;
 import Types::*;
@@ -48,11 +49,8 @@ module mkModernHeteroSystemTest (Test);
     // This is necessary for the C-side PMU processing to work
     Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
 
-    // Create one interconnect instance per port (port_id = port index)
-    Vector#(NUM_PORTS, InterconnectIfc#(5, 4)) interconnects = newVector;
-    for (Bit#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        interconnects[p] <- mkInterconnect_ModernHeteroSystem(p);
-    end
+    // Single VC interconnect with NUM_PORTS virtual channels per physical link
+    VCInterconnectIfc#(5, 4, NUM_PORTS) interconnect <- mkVCInterconnect_ModernHeteroSystem;
 
     // Minimal XY-only neighbor interconnect (no credits), sized to PMU grid (NUM_PMUS_X x NUM_PMUS_Y)
     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
@@ -282,32 +280,32 @@ module mkModernHeteroSystemTest (Test);
         ComputeType_PMU
     );
 
-    // Wire units into the interconnects
+    // Wire units into the VC interconnect
     for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
         // IO at (0,1..3)
         for (Int#(4) i = 0; i < 3; i = i + 1) begin
-            mkConnection(io_units[i].sends[p], interconnects[p].recv[i + 1][0]);
-            mkConnection(io_units[i].recvs[p], interconnects[p].get[i + 1][0]);
+            mkConnection(io_units[i].sends[p], interconnect.recv[i + 1][0][p]);
+            mkConnection(io_units[i].recvs[p], interconnect.get[i + 1][0][p]);
         end
         // Compute at (1,0..3)
         for (Int#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(compute_units[i].sends[p], interconnects[p].recv[i][1]);
-            mkConnection(compute_units[i].recvs[p], interconnects[p].get[i][1]);
+            mkConnection(compute_units[i].sends[p], interconnect.recv[i][1][p]);
+            mkConnection(compute_units[i].recvs[p], interconnect.get[i][1][p]);
         end
         // Meta at (2,0..3)
         for (Int#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(meta_units[i].sends[p], interconnects[p].recv[i][2]);
-            mkConnection(meta_units[i].recvs[p], interconnects[p].get[i][2]);
+            mkConnection(meta_units[i].sends[p], interconnect.recv[i][2][p]);
+            mkConnection(meta_units[i].recvs[p], interconnect.get[i][2][p]);
         end
         // Matmul at (3,0..3)
         for (Int#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(matmul_units[i].sends[p], interconnects[p].recv[i][3]);
-            mkConnection(matmul_units[i].recvs[p], interconnects[p].get[i][3]);
+            mkConnection(matmul_units[i].sends[p], interconnect.recv[i][3][p]);
+            mkConnection(matmul_units[i].recvs[p], interconnect.get[i][3][p]);
         end
         // PMU at (4,0..3)
         for (Int#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(pmu_units[i].sends[p], interconnects[p].recv[i][4]);
-            mkConnection(pmu_units[i].recvs[p], interconnects[p].get[i][4]);
+            mkConnection(pmu_units[i].sends[p], interconnect.recv[i][4][p]);
+            mkConnection(pmu_units[i].recvs[p], interconnect.get[i][4][p]);
         end
     end
 
@@ -331,8 +329,8 @@ module mkModernHeteroSystemTest (Test);
 
     // Preemption table at (0,0)
     for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        mkConnection(preemption_table.from_preempt[p], interconnects[p].recv[0][0]);
-        mkConnection(preemption_table.into_preempt[p], interconnects[p].get[0][0]);
+        mkConnection(preemption_table.from_preempt[p], interconnect.recv[0][0][p]);
+        mkConnection(preemption_table.into_preempt[p], interconnect.get[0][0][p]);
     end
 
     // Merge scheduler->preemption Tag_StartReading traffic across compute types, per port
