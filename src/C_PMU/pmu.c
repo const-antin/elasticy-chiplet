@@ -110,50 +110,59 @@ static void ph_allocate_or_request_space(PMU* p) {
 }
 
 static void ph_receive_space_responses(PMU* p) {
-    // Drain any in_rsp_space[*]; pick first YES as next_free; defer others as deallocs
+    bool forwarding = PMU_GET(p, free_space_needs_resp);
+    bool fwd_got_yes = PMU_GET(p, fwd_result_valid);
+    StorageAddr fwd_addr = PMU_GET(p, fwd_result_addr);
+
     int num_resps = 0;
     for (int d=0; d<DIRS; ++d) {
         Message m;
         if (!fifo_empty(&p->ports.out_dealloc[d]) || (!fifo_take_tag(&p->ports.in_rsp_space[d], MSG_RSP_SPACE_YES, &m) &&
         !fifo_take_tag(&p->ports.in_rsp_space[d], MSG_RSP_SPACE_NO,  &m))) continue;
         num_resps++;
-        if (m.tag==MSG_RSP_SPACE_YES && (!NOW_FLAG(p, have_next_free))) {
-            WIRE_SET(p, have_next_free, true);
-            WIRE_SET(p, next_free, ((StorageAddr){m.loc.set, 0, m.loc.coords}));
-        } else if (m.tag==MSG_RSP_SPACE_YES) {
-            // extra YES → return dealloc to sender
-            fifo_enq(&p->ports.out_dealloc[d], msg_dealloc(p->coords, m.loc, m.origin));
+        if (m.tag == MSG_RSP_SPACE_YES) {
+            if (forwarding && !fwd_got_yes) {
+                fwd_got_yes = true;
+                fwd_addr = (StorageAddr){m.loc.set, 0, m.loc.coords};
+            } else if (!forwarding && !NOW_FLAG(p, have_next_free)) {
+                WIRE_SET(p, have_next_free, true);
+                WIRE_SET(p, next_free, ((StorageAddr){m.loc.set, 0, m.loc.coords}));
+            } else {
+                fifo_enq(&p->ports.out_dealloc[d], msg_dealloc(p->coords, m.loc, m.loc.coords));
+            }
         }
     }
     if (num_resps > 0) {
-        PMU_PRINTF(PMU_PREFIX "TRACE space_resp: got %d responses this tick (accumulated=%d, needed=%d, needs_fwd=%d)\n", PMU_COORDS(p), num_resps, PMU_GET(p, num_space_rsps), NOW_FLAG(p, num_space_reqs), PMU_GET(p, free_space_needs_resp));
+        PMU_PRINTF(PMU_PREFIX "TRACE space_resp: got %d responses this tick (accumulated=%d, needed=%d, needs_fwd=%d)\n", PMU_COORDS(p), num_resps, PMU_GET(p, num_space_rsps), NOW_FLAG(p, num_space_reqs), forwarding);
     }
     if (PMU_GET(p, num_space_rsps) && PMU_GET(p, num_space_rsps) + num_resps >= NOW_FLAG(p, num_space_reqs)){
-        PMU_PRINTF(PMU_PREFIX "TRACE space_resp: all responses in, have_next_free=%d, needs_fwd=%d\n", PMU_COORDS(p), NOW_FLAG(p, have_next_free), PMU_GET(p, free_space_needs_resp));
+        PMU_PRINTF(PMU_PREFIX "TRACE space_resp: all responses in, have_next_free=%d, needs_fwd=%d\n", PMU_COORDS(p), NOW_FLAG(p, have_next_free), forwarding);
         WIRE_SET(p, space_req_in_flight, false);
         num_resps = 0;
         WIRE_SET(p, num_space_reqs, 0);
-        if (PMU_GET(p, free_space_needs_resp)) { // needs to forward response
-            PMU_PRINTF(PMU_PREFIX "TRACE space_resp: forwarding response (have_free=%d)\n", PMU_COORDS(p), NOW_FLAG(p, have_next_free));
+        if (forwarding) {
             PMU_SET(p, free_space_needs_resp, false);
-            if (NOW_FLAG(p, have_next_free)) {
-                fifo_enq(&p->ports.out_rsp_space[PMU_GET(p, free_space_response_dir)], msg_rsp_yes(p->coords, PMU_GET(p, next_free)));
+            if (fwd_got_yes) {
+                PMU_PRINTF(PMU_PREFIX "TRACE space_resp: forwarding YES (set=%d coords=(%d,%d))\n", PMU_COORDS(p), fwd_addr.set, fwd_addr.coords.x, fwd_addr.coords.y);
+                fifo_enq(&p->ports.out_rsp_space[PMU_GET(p, free_space_response_dir)], msg_rsp_yes(p->coords, fwd_addr));
             } else {
                 fifo_enq(&p->ports.out_rsp_space[PMU_GET(p, free_space_response_dir)], msg_rsp_no(p->coords));
             }
             PMU_SET(p, free_space_response_dir, DIR_NONE);
-            WIRE_SET(p, have_next_free, false);
+            fwd_got_yes = false;
         } else {
-            // Nothing needs to be done here UNLESS we want to do OFF CHIP STUFF
             if (!NOW_FLAG(p, have_next_free)) {
                 PMU_PRINTF(PMU_PREFIX "OUT OF ON-CHIP SPACE, SETTING TO OFF CHIP (start_idx=%d)\n", PMU_COORDS(p), p->buf.next_free); PMU_FFLUSH(stdout);
                 WIRE_SET(p, have_next_free, true);
-                // Use off-chip buffer index in the frame field when set == -1
                 WIRE_SET(p, next_free, ((StorageAddr){-1, (int16_t)p->buf.next_free, p->coords}));
             } 
         }
     } else {
         num_resps += PMU_GET(p, num_space_rsps);
+    }
+    if (forwarding) {
+        PMU_SET(p, fwd_result_valid, fwd_got_yes);
+        PMU_SET(p, fwd_result_addr, fwd_addr);
     }
     PMU_SET(p, num_space_rsps, num_resps);
 }

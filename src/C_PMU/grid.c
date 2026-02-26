@@ -105,6 +105,16 @@ void grid_tick_deliver(Grid* grid) {
         pump_simple(&tl->dealloc,   &nb->ports.in_dealloc[od]);
         pump_simple(&tl->upd,       &nb->ports.in_upd[od]);
       }
+    //   // NOC data: route noc_data_out to target PMU's noc_data_in
+    //   Message m;
+    //   PMU* src = &grid->g[x][y];
+    //   while (fifo_peek(&src->ports.noc_data_out, &m)) {
+    //     grid_check_xy(m.target.x, m.target.y, "noc_deliver");
+    //     PMU* dst = &grid->g[m.target.x][m.target.y];
+    //     if (fifo_full(&dst->ports.noc_data_in)) break;
+    //     fifo_deq_impl(&src->ports.noc_data_out, &m);
+    //     fifo_enq_impl(&dst->ports.noc_data_in, m);
+    //   }
     }
   }
 }

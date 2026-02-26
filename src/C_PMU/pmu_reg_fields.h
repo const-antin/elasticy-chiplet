@@ -6,6 +6,8 @@
     X(bool, data_req_in_flight)              \
     X(bool, loading_for_neighbor)            \
     X(bool, free_space_needs_resp)           \
+    X(bool, fwd_result_valid)                \
+    X(StorageAddr, fwd_result_addr)          \
     X(uint16_t, num_space_reqs)              \
     X(uint16_t, num_space_rsps)              \
     X(uint16_t, free_space_response_dir)     \
