@@ -1,5 +1,6 @@
 import Interconnect::*;
 import VCInterconnect::*;
+import VCInterconnectTiled::*;
 import Scheduler::*;
 import Types::*;
 import InterconnectTypes::*;
@@ -175,7 +176,7 @@ endmodule
 
 (* synthesize *)
 module mkVCInterconnect_ModernHeteroSystem(VCInterconnectIfc#(5, 4, NUM_PORTS));
-    let i <- mkVCInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS));
+    let i <- mkTiledVCInterconnect5x4(valueOf(INTERCONNECT_CREDIT_SLOTS));
     return i;
 endmodule
 
