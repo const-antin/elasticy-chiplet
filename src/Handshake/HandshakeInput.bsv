@@ -55,11 +55,6 @@ module mkInputHandshake#(
 
     rule handle_pause if (pause_requested matches tagged Valid .cfg);
         if (output_data.notFull) begin
-            // $display("Handling pause: Enqueuing divider");
-            // $display("Current config: ", fshow(current_config));
-            // $display("State: ", fshow(state));
-            // $display("Pause requested: ", fshow(pause_requested));
-            // $display("Incoming global port id: ", fshow(cfg));
             state <= Resuming;
             pause_requested <= tagged Invalid;
             output_data.enq(ChannelMessage { body: tagged Tag_Divider, id: cfg, ctr: 0 });
@@ -67,10 +62,6 @@ module mkInputHandshake#(
             `DEBUG_HANDSHAKEINPUT_DISPLAY(("Cannot handle pause, output data is full right now."));
         end
     endrule
-
-    // rule display_output_data if (output_data.notEmpty);
-    //     $display("Output data is filled with: ", fshow(output_data.first));
-    // endrule
 
     function Bool is_tag_inner(ChannelMessage data);
         Bool result = False;

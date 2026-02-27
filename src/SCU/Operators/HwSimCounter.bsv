@@ -30,7 +30,8 @@ module mkCounter#(
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Reg#(Bool) triggered <- mkReg(False);
-    Reg#(UInt#(8)) st <- mkReg(0);
+    Reg#(StopToken) last_st <- mkReg(0);
+    Reg#(EndToken) last_end <- mkReg(0);
     PulseWire deq_input <- mkPulseWireOR;
 
     PulseWire reconfiguring <- mkPulseWireOR;
@@ -39,49 +40,55 @@ module mkCounter#(
     Reg#(Maybe#(UInt#(16))) cur_idx[2] <- mkCReg(2, tagged Invalid);
     Wire#(Maybe#(UInt#(16))) next_idx <- mkDWire(tagged Invalid);
 
-    Wire#(UInt#(8)) next_st <- mkDWire(0);
+    Wire#(StopToken) next_last_st <- mkDWire(0);
+    Wire#(EndToken) next_last_end <- mkDWire(0);
+    PulseWire trigger_fired <- mkPulseWire;
     
     Reg#(Maybe#(UInt#(16))) max_idx <- mkReg(tagged Invalid);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
 
     Wire#(Bool) activityWire <- mkDWire(False);
-    Wire#(Maybe#(ChannelMessage)) compute_output <- mkDWire(tagged Invalid);
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
     Wire#(Bool) may_dequeue_input <- mkDWire(False);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& isValid(max_idx));
-        // Generate counter output
         Maybe#(UInt#(16)) cur_idx_to_use = cur_idx[0];
-        UInt#(8) st_to_use = st;
+        StopToken st_to_use = last_st;
+        EndToken end_to_use = last_end;
 
         if (!isValid(cur_idx_to_use) &&& triggered &&& input_message.body matches tagged Tag_Inner {.inner_data, .st_input, .inner_count, .end_token}) begin 
             may_dequeue_input <= True;
             cur_idx_to_use = tagged Valid 0;
             st_to_use = st_input + 1;
-            next_st <= st_to_use;
+            end_to_use = end_token;
+            next_last_st <= st_to_use;
+            next_last_end <= end_to_use;
+            trigger_fired.send();
         end 
 
         if (isValid(cur_idx_to_use) &&& cur_idx_to_use.Valid < max_idx.Valid) begin
-            StopToken st_out = 0;
-            Maybe#(UInt#(16)) inv = tagged Invalid;
-            if (cur_idx_to_use.Valid + 1 == max_idx.Valid) begin
-                next_idx <= inv;
+            Bool is_last = (cur_idx_to_use.Valid + 1 == max_idx.Valid);
+
+            if (is_last) begin
+                next_idx <= tagged Invalid;
             end else begin 
-                st_out = 0;
-                next_idx <= tagged Valid (cur_idx[0].Valid + 1);
+                next_idx <= tagged Valid (cur_idx_to_use.Valid + 1);
             end
-            // Counter generates data, so we need a valid GlobalPortID - use my_id if available
+
+            StopToken out_st = is_last ? st_to_use : 0;
+            EndToken out_end = is_last ? end_to_use : 0;
+
             GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(cur_idx_to_use.Valid)), st, unpack(zeroExtend(stage_position)) + 1, 0),
+                body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(cur_idx_to_use.Valid)), out_st, unpack(zeroExtend(stage_position)) + 1, out_end),
                 id: gen_id,
                 ctr: 0
             };
             
-            `DEBUG_HWSIMCOUNTER_DISPLAY(("Counter computed output. Cur_idx is ", fshow(cur_idx[0].Valid), " and max_idx is ", fshow(max_idx.Valid)));
+            `DEBUG_HWSIMCOUNTER_DISPLAY(("Counter computed output. Cur_idx is ", fshow(cur_idx_to_use.Valid), " and max_idx is ", fshow(max_idx.Valid)));
         end
     endrule
 
@@ -99,7 +106,12 @@ module mkCounter#(
             `DEBUG_HWSIMCOUNTER_DISPLAY(("Ack called. Next_idx is ", fshow(next_idx)));
             if (next_idx matches tagged Valid .v) begin
                 cur_idx[1] <= next_idx;
-                st <= next_st;
+            end else begin
+                cur_idx[1] <= tagged Invalid;
+            end
+            if (trigger_fired) begin
+                last_st <= next_last_st;
+                last_end <= next_last_end;
             end
             if (may_dequeue_input) begin 
                 deq_input.send();
@@ -131,7 +143,7 @@ module mkCounter#(
         configured <= next_configured;
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (prev_configured == CONFIGURED &&& isValid(cur_idx[0])) begin
-            state = tagged Valid tagged Tag_Counter CounterState {cur: cur_idx[0].Valid, st: st};
+            state = tagged Valid tagged Tag_Counter CounterState {cur: cur_idx[0].Valid, st: last_st};
         end
         cur_idx[0] <= tagged Invalid;
         return state;
@@ -142,7 +154,7 @@ module mkCounter#(
         if (state matches tagged Tag_Counter .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
             cur_idx[0] <= tagged Valid s.cur;
             configured <= CONFIGURED;
-            st <= s.st;
+            last_st <= s.st;
         end 
         `DEBUG_HWSIMCOUNTER_DISPLAY(("Set state. Cur_idx is ", fshow(cur_idx[0])));
     endmethod
@@ -154,7 +166,8 @@ module mkCounter#(
                 cur_idx[0] <= tagged Invalid;
             end else begin 
                 cur_idx[0] <= tagged Valid 0;
-                st <= 1;
+                last_st <= 1;
+                last_end <= 1;
             end 
             configured <= CONFIGURED;
             `DEBUG_HWSIMCOUNTER_DISPLAY(("Set default config. Cur_idx is ", fshow(cur_idx[0])));

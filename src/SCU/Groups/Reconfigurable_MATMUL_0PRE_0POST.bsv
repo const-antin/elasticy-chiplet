@@ -1,6 +1,6 @@
 package Reconfigurable_MATMUL_0PRE_0POST;
 
-import Types::*; import ActivityTypes::*; import Parameters::*; import Operation::*;
+import Types::*; import ActivityTypes::*; import Parameters::*;
 import Vector::*; import List::*;
 import ReconfigurableScalarUnit::*;
 import ReconfigurableMatmulUnit::*;

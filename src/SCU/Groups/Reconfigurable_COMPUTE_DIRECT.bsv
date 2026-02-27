@@ -3,7 +3,6 @@ package Reconfigurable_COMPUTE_DIRECT;
 import Types::*; 
 import ActivityTypes::*; 
 import Parameters::*; 
-import Operation::*;
 import Vector::*; 
 import List::*;
 import ReconfigurableScalarUnit::*;

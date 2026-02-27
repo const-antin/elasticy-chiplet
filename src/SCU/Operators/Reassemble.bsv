@@ -11,7 +11,7 @@ import StmtFSM::*;
 `ifdef DEBUG_REASSEMBLE
     `define DEBUG_REASSEMBLE_DISPLAY(args) $display args
 `else
-    `define DEBUG_REASSEMBLE_DISPLAY(args) if (False) $display args
+    `define DEBUG_REASSEMBLE_DISPLAY(args) ;
 `endif
 
 // Reassemble

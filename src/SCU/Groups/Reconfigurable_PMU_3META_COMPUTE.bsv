@@ -1,6 +1,6 @@
 package Reconfigurable_PMU_3META_COMPUTE;
 
-import Types::*; import ActivityTypes::*; import Parameters::*; import Operation::*;
+import Types::*; import ActivityTypes::*; import Parameters::*;
 import Vector::*; import List::*;
 import ReconfigurableMetaUnit::*; import ReconfigurableScalarUnit::*;
 import ReconfigurableIOUnit::*; import ReconfigurableMatmulUnit::*; import ReconfigurableMemoryUnit::*;

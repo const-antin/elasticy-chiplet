@@ -1,4 +1,4 @@
-import Types::*; import ActivityTypes::*; import Parameters::*; import Operation::*;
+import Types::*; import ActivityTypes::*; import Parameters::*;
 import Vector::*; import List::*;
 import ReconfigurableMetaUnit::*;
 import ReconfigurableIOUnit::*;

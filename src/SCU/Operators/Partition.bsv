@@ -59,14 +59,14 @@ module mkPartition#(
     Wire#(Bool) activityWire <- mkDWire(False);
     
     rule display_compute_condition;
-    $display("compute rule conditions: %s", 
-        fshow(tuple4(
-            !reconfiguring,
-            (configured == CONFIGURED),
-            input_message.body, 
-            selector_message.body
-        ))
-    );
+    // $display("compute rule conditions: %s", 
+    //     // fshow(tuple4(
+    //     //     !reconfiguring,
+    //     //     (configured == CONFIGURED),
+    //     //     input_message.body, 
+    //     //     selector_message.body
+    //     // ))
+    // );
     endrule 
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& input_message.body matches tagged Tag_Inner .inner_tuple &&& 
@@ -84,7 +84,7 @@ module mkPartition#(
         compute_ran.send();
         `DEBUG_PARTITION_DISPLAY(("Selector bits: %0b", sel_mask));
         `DEBUG_PARTITION_DISPLAY(("local_mask   : %0b", local_mask));
-        `DEBUG_PARTITION_DISPLAY(("Enqueue input to: %s", fshow(local_mask)));
+        // `DEBUG_PARTITION_DISPLAY(("Enqueue input to: %s", fshow(local_mask)));
 
         if (tpl_4(inner_tuple) == 1) begin
             is_end <= True;

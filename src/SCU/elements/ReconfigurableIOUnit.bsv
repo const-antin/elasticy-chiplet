@@ -6,7 +6,6 @@ import Types::*;
 import Parameters::*;
 import StmtFSM::*;
 import PreemptionTable::*;
-import Operation::*;
 import ConfigReg::*;
 import IOHelper::*;
 import SelectGenHelper::*;
