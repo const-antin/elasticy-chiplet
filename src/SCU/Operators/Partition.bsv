@@ -116,7 +116,8 @@ module mkPartition#(
             end
         end
         // $display("Setting accept_wire to %d", all_dequeued);
-        accept_wire <= all_dequeued;
+        Bool has_work = compute_ran || (pack(who) != 0);
+        accept_wire <= all_dequeued && has_work;
 
         if (all_dequeued) begin
             `DEBUG_PARTITION_DISPLAY(("All dequeued"));
