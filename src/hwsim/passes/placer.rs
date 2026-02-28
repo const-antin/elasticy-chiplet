@@ -678,6 +678,279 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
 }
 
 // ============================================================================
+// CO-OPTIMIZATION: JOINTLY OPTIMIZE FABRIC LAYOUT + PLACEMENT
+// ============================================================================
+
+/// Result of co-optimization: includes the optimized fabric.
+#[derive(Clone, Debug)]
+pub struct CoOptResult {
+    pub initial_fabric: CgraFabric,
+    pub final_fabric: CgraFabric,
+    pub placement: PlacementResult,
+}
+
+/// Which tile positions are allowed to have their types swapped during co-optimization.
+/// Typically IO columns are pinned.
+pub fn default_mutable_mask(fabric: &CgraFabric) -> Vec<Vec<bool>> {
+    fabric.grid.iter().map(|row| {
+        row.iter().map(|&ty| ty != TileType::IO).collect()
+    }).collect()
+}
+
+/// Co-optimize fabric layout and placement jointly.
+/// `mutable_mask[r][c]` = true means the tile type at (r,c) can be changed.
+pub fn anneal_co_optimize(
+    problem: &PlacementProblem,
+    config: &AnnealConfig,
+    mutable_mask: &[Vec<bool>],
+) -> CoOptResult {
+    let start_time = std::time::Instant::now();
+    let mut rng = rand::thread_rng();
+
+    let initial_fabric = problem.fabric.clone();
+    let mut fabric = problem.fabric.clone();
+
+    // Build a mutable problem that we update as the fabric changes
+    let mut problem = problem.clone();
+
+    let mut state = initial_placement(&problem);
+    let (mut current_cost, breakdown) = compute_cost(&problem, &state);
+
+    let initial_state = state.clone();
+    let initial_cost = current_cost;
+    let mut best_state = state.clone();
+    let mut best_fabric = fabric.clone();
+    let mut best_cost = current_cost;
+
+    // Collect mutable positions (non-IO)
+    let mutable_positions: Vec<(usize, usize)> = (0..fabric.rows())
+        .flat_map(|r| (0..fabric.cols()).map(move |c| (r, c)))
+        .filter(|&(r, c)| mutable_mask[r][c])
+        .collect();
+
+    // SA parameters
+    let n_groups = problem.groups.len();
+    let t_init = (current_cost * 0.1).max(10.0);
+    let inner_iters = (n_groups * 4).max(50);
+
+    let mut temperature = t_init;
+    let mut cost_history: Vec<(usize, f64)> = Vec::new();
+    cost_history.push((0, current_cost));
+
+    let mut total_iters: usize = 0;
+    let mut accepted: usize = 0;
+    let mut rejected: usize = 0;
+    let mut fabric_swaps: usize = 0;
+
+    println!("=== Co-Optimization: Fabric + Placement ===");
+    println!("Groups: {}, Connections: {}", n_groups, problem.connections.len());
+    println!("Fabric: {}x{}, mutable positions: {}",
+        fabric.rows(), fabric.cols(), mutable_positions.len());
+    println!("Initial cost: {:.1} (WL={}, Cong={}, MaxCong={})",
+        current_cost, breakdown.total_wirelength, breakdown.total_congestion, breakdown.max_congestion);
+
+    // Build per-type group lists
+    let groups_by_type: HashMap<TileType, Vec<usize>> = {
+        let mut m: HashMap<TileType, Vec<usize>> = HashMap::new();
+        for g in &problem.groups { m.entry(g.tile_type).or_default().push(g.id); }
+        m
+    };
+
+    for outer in 0..config.max_outer {
+        if temperature < config.t_min { break; }
+        if start_time.elapsed().as_secs_f64() > config.max_seconds {
+            println!("  Time limit at outer {} ({:.1}s)", outer, start_time.elapsed().as_secs_f64());
+            break;
+        }
+
+        let mut outer_accepted = 0;
+        for _ in 0..inner_iters {
+            total_iters += 1;
+            let move_kind = rng.gen_range(0..100);
+
+            if move_kind < 20 && mutable_positions.len() >= 2 {
+                // FABRIC MOVE: swap tile types at two mutable positions
+                let idx_a = rng.gen_range(0..mutable_positions.len());
+                let idx_b = rng.gen_range(0..mutable_positions.len());
+                if idx_a == idx_b { continue; }
+                let (ra, ca) = mutable_positions[idx_a];
+                let (rb, cb) = mutable_positions[idx_b];
+                let ty_a = fabric.grid[ra][ca];
+                let ty_b = fabric.grid[rb][cb];
+                if ty_a == ty_b { continue; }
+
+                // Swap tile types in fabric
+                fabric.grid[ra][ca] = ty_b;
+                fabric.grid[rb][cb] = ty_a;
+                problem.fabric = fabric.clone();
+
+                // Also swap the groups sitting on those tiles (if any)
+                let g_a = state.group_at(ra, ca);
+                let g_b = state.group_at(rb, cb);
+
+                // Check legality: group type must match new tile type
+                let legal = match (g_a, g_b) {
+                    (Some(ga), Some(gb)) => {
+                        let gta = groups_by_type.iter().find(|(_, gs)| gs.contains(&ga)).map(|(&t, _)| t);
+                        let gtb = groups_by_type.iter().find(|(_, gs)| gs.contains(&gb)).map(|(&t, _)| t);
+                        gta == Some(ty_b) && gtb == Some(ty_a)
+                    }
+                    (Some(ga), None) => {
+                        groups_by_type.iter().find(|(_, gs)| gs.contains(&ga)).map(|(&t, _)| t) == Some(ty_b)
+                    }
+                    (None, Some(gb)) => {
+                        groups_by_type.iter().find(|(_, gs)| gs.contains(&gb)).map(|(&t, _)| t) == Some(ty_a)
+                    }
+                    (None, None) => true,
+                };
+
+                if !legal {
+                    // Undo fabric swap
+                    fabric.grid[ra][ca] = ty_a;
+                    fabric.grid[rb][cb] = ty_b;
+                    problem.fabric = fabric.clone();
+                    continue;
+                }
+
+                let (new_cost, _) = compute_cost(&problem, &state);
+                let delta = new_cost - current_cost;
+
+                if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                    current_cost = new_cost;
+                    accepted += 1;
+                    outer_accepted += 1;
+                    fabric_swaps += 1;
+                } else {
+                    fabric.grid[ra][ca] = ty_a;
+                    fabric.grid[rb][cb] = ty_b;
+                    problem.fabric = fabric.clone();
+                    rejected += 1;
+                }
+            } else if move_kind < 70 {
+                // PLACEMENT MOVE: swap two groups of the same type
+                let types_with_multiple: Vec<TileType> = groups_by_type.iter()
+                    .filter(|(_, gs)| gs.len() >= 2)
+                    .map(|(&ty, _)| ty)
+                    .collect();
+                if types_with_multiple.is_empty() { continue; }
+
+                let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
+                let gs = &groups_by_type[&ty];
+                let i = rng.gen_range(0..gs.len());
+                let j = rng.gen_range(0..gs.len());
+                if i == j { continue; }
+
+                state.swap(gs[i], gs[j]);
+                let (new_cost, _) = compute_cost(&problem, &state);
+                let delta = new_cost - current_cost;
+
+                if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                    current_cost = new_cost;
+                    accepted += 1;
+                    outer_accepted += 1;
+                } else {
+                    state.swap(gs[i], gs[j]);
+                    rejected += 1;
+                }
+            } else {
+                // PLACEMENT MOVE: move group to empty tile of same type
+                let mut emp: HashMap<TileType, Vec<(usize, usize)>> = HashMap::new();
+                for (r, row) in fabric.grid.iter().enumerate() {
+                    for (c, &ty) in row.iter().enumerate() {
+                        if !state.is_occupied(r, c) {
+                            emp.entry(ty).or_default().push((r, c));
+                        }
+                    }
+                }
+                let types_with_empties: Vec<TileType> = groups_by_type.iter()
+                    .filter(|(&ty, _)| emp.get(&ty).map_or(false, |e| !e.is_empty()))
+                    .map(|(&ty, _)| ty)
+                    .collect();
+                if types_with_empties.is_empty() { continue; }
+
+                let ty = types_with_empties[rng.gen_range(0..types_with_empties.len())];
+                let gs = &groups_by_type[&ty];
+                let g = gs[rng.gen_range(0..gs.len())];
+                let empty_list = &emp[&ty];
+                let new_pos = empty_list[rng.gen_range(0..empty_list.len())];
+                let old_pos = state.pos[&g];
+
+                state.occupied.remove(&old_pos);
+                state.place(g, new_pos.0, new_pos.1);
+                let (new_cost, _) = compute_cost(&problem, &state);
+                let delta = new_cost - current_cost;
+
+                if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                    current_cost = new_cost;
+                    accepted += 1;
+                    outer_accepted += 1;
+                } else {
+                    state.occupied.remove(&new_pos);
+                    state.place(g, old_pos.0, old_pos.1);
+                    rejected += 1;
+                }
+            }
+
+            if current_cost < best_cost {
+                best_state = state.clone();
+                best_fabric = fabric.clone();
+                best_cost = current_cost;
+            }
+        }
+
+        temperature *= config.cooling;
+        cost_history.push((total_iters, current_cost));
+
+        if outer % 100 == 0 {
+            let rate = if accepted + rejected > 0 {
+                accepted as f64 / (accepted + rejected) as f64
+            } else { 0.0 };
+            println!("  Outer {}: T={:.4}, cost={:.1}, best={:.1}, accept={:.3}, fabric_swaps={}",
+                outer, temperature, current_cost, best_cost, rate, fabric_swaps);
+        }
+
+        if outer > 200 && outer_accepted == 0 {
+            println!("  Frozen at outer {}", outer);
+            break;
+        }
+    }
+
+    // Final breakdown
+    problem.fabric = best_fabric.clone();
+    let (_, final_breakdown) = compute_cost(&problem, &best_state);
+
+    let elapsed = start_time.elapsed().as_secs_f64();
+    println!("\n=== Co-Optimization Result ({:.2}s) ===", elapsed);
+    println!("Total iterations: {}, fabric swaps accepted: {}", total_iters, fabric_swaps);
+    println!("Final cost: {:.1}", best_cost);
+    println!("  Wirelength:      {}", final_breakdown.total_wirelength);
+    println!("  Total congestion: {}", final_breakdown.total_congestion);
+    println!("  Max congestion:   {}", final_breakdown.max_congestion);
+    println!("  Congested links:  {}", final_breakdown.congested_links);
+
+    println!("\nInitial fabric:");
+    print!("{}", initial_fabric);
+    println!("Optimized fabric:");
+    print!("{}", best_fabric);
+
+    CoOptResult {
+        initial_fabric,
+        final_fabric: best_fabric.clone(),
+        placement: PlacementResult {
+            initial_state,
+            initial_cost,
+            state: best_state,
+            cost: best_cost,
+            total_wirelength: final_breakdown.total_wirelength,
+            total_congestion: final_breakdown.total_congestion,
+            max_congestion: final_breakdown.max_congestion,
+            congested_links: final_breakdown.congested_links,
+            cost_history,
+        },
+    }
+}
+
+// ============================================================================
 // VISUALIZATION
 // ============================================================================
 
@@ -1215,5 +1488,89 @@ mod tests {
 
         assert!(result.cost < f64::INFINITY);
         assert!(result.max_congestion < 20, "Max congestion should be bounded");
+    }
+
+    /// Co-optimize fabric layout + placement for the mixtral workload.
+    #[test]
+    fn test_co_optimize_mixtral() {
+        use TileType::*;
+
+        // Same workload as test_realistic_mixtral_placement
+        let fabric = CgraFabric::uniform(10, &[IO, PMU, MU, CU, MMU, PMU, MU, CU, MMU, IO]);
+
+        let mut groups = Vec::new();
+        let mut id = 0usize;
+        let io_start = id; for _ in 0..16 { groups.push(GroupInfo { id, tile_type: IO }); id += 1; }
+        let pmu_start = id; for _ in 0..16 { groups.push(GroupInfo { id, tile_type: PMU }); id += 1; }
+        let mu_start = id; for _ in 0..10 { groups.push(GroupInfo { id, tile_type: MU }); id += 1; }
+        let cu_start = id; for _ in 0..12 { groups.push(GroupInfo { id, tile_type: CU }); id += 1; }
+        let mmu_start = id; for _ in 0..8 { groups.push(GroupInfo { id, tile_type: MMU }); id += 1; }
+
+        let mut connections = Vec::new();
+        for expert in 0..8 {
+            let io_r = io_start + expert * 2;
+            let io_w = io_start + expert * 2 + 1;
+            let pmu0 = pmu_start + expert * 2;
+            let pmu1 = pmu_start + expert * 2 + 1;
+            let mu0 = mu_start + expert.min(9);
+            let mu1 = mu_start + (expert + 1).min(9);
+            let cu0 = cu_start + expert.min(11);
+            let cu1 = cu_start + (expert + 4).min(11);
+            let mmu = mmu_start + expert;
+            connections.push(Connection { src: io_r, dst: pmu0, weight: 2 });
+            connections.push(Connection { src: pmu0, dst: mu0, weight: 2 });
+            connections.push(Connection { src: mu0, dst: mmu, weight: 3 });
+            connections.push(Connection { src: mmu, dst: cu0, weight: 3 });
+            connections.push(Connection { src: cu0, dst: cu1, weight: 1 });
+            connections.push(Connection { src: cu1, dst: mu1, weight: 2 });
+            connections.push(Connection { src: mu1, dst: pmu1, weight: 2 });
+            connections.push(Connection { src: pmu1, dst: io_w, weight: 2 });
+        }
+        connections.push(Connection { src: mu_start, dst: mu_start + 2, weight: 1 });
+        connections.push(Connection { src: mu_start + 2, dst: mu_start + 4, weight: 1 });
+        connections.push(Connection { src: mu_start + 4, dst: mu_start + 6, weight: 1 });
+        connections.push(Connection { src: mu_start + 1, dst: mu_start + 3, weight: 1 });
+        connections.push(Connection { src: mu_start + 3, dst: mu_start + 5, weight: 1 });
+        connections.push(Connection { src: cu_start, dst: cu_start + 4, weight: 1 });
+        connections.push(Connection { src: cu_start + 1, dst: cu_start + 5, weight: 1 });
+        connections.push(Connection { src: cu_start + 2, dst: cu_start + 6, weight: 1 });
+        connections.push(Connection { src: cu_start + 3, dst: cu_start + 7, weight: 1 });
+
+        let cluster_membership = single_cluster(&groups);
+        let problem = PlacementProblem {
+            fabric: fabric.clone(),
+            groups: groups.clone(),
+            connections,
+            cluster_membership,
+        };
+
+        // IO columns stay fixed, everything else is mutable
+        let mutable_mask = default_mutable_mask(&fabric);
+
+        let config = AnnealConfig {
+            max_seconds: 30.0,
+            max_outer: 500,
+            ..Default::default()
+        };
+
+        let co_result = anneal_co_optimize(&problem, &config, &mutable_mask);
+
+        // Write DOTs for initial and final using the co-optimized fabric
+        let mut final_problem = problem.clone();
+        final_problem.fabric = co_result.final_fabric.clone();
+        co_result.placement.write_dot_files("test_coopt_mixtral", &final_problem);
+
+        // Also write the initial placement on initial fabric for comparison
+        let initial_dot = PlacementResult::generate_dot(
+            &co_result.placement.initial_state, &problem, co_result.placement.initial_cost);
+        std::fs::write("test_coopt_mixtral_initial.dot", &initial_dot).unwrap();
+
+        co_result.placement.print_cost_history();
+
+        println!("\n=== CO-OPT SUMMARY ===");
+        println!("Initial cost: {:.0}", co_result.placement.initial_cost);
+        println!("Final cost:   {:.0}", co_result.placement.cost);
+        println!("Improvement:  {:.1}%",
+            (1.0 - co_result.placement.cost / co_result.placement.initial_cost) * 100.0);
     }
 }
