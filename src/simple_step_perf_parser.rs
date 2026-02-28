@@ -653,7 +653,7 @@ pub fn parse_to_nodes_graph(
                 println!("dtype: {:?}", promote.dtype);
                 // Create a Promote node
                 nodes.push(Box::new(PromoteOuter::new_with_tile_size(
-                    input_channel,
+                    vec![input_channel],
                     output_channel,
                     to_symbolic(&promote.dtype),
                 )))
@@ -1321,7 +1321,8 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
 
     // Transform into hardware tile size
     let hardware_tile_size = 16;
-    nodes = Downtiler::downtile(nodes, hardware_tile_size);
+    let par_factor = 1;
+    nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
 
     // Cleanup passes: replace silu/exp with Taylor expansions
     nodes = SiluToExpPass::run(nodes);
@@ -1739,7 +1740,7 @@ mod test {
         println!("✓ Successfully parsed to {} nodes", nodes.len());
 
         // Transform into hardware tile size
-        nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        nodes = Downtiler::downtile(nodes, hardware_tile_size, 1);
 
         if write_dot_graph {
             use crate::hwsim::dot::graph_dot::DotGenerator;
