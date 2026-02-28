@@ -653,7 +653,7 @@ pub fn parse_to_nodes_graph(
                 println!("dtype: {:?}", promote.dtype);
                 // Create a Promote node
                 nodes.push(Box::new(PromoteOuter::new_with_tile_size(
-                    input_channel,
+                    vec![input_channel],
                     output_channel,
                     to_symbolic(&promote.dtype),
                 )))
@@ -1321,7 +1321,8 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
 
     // Transform into hardware tile size
     let hardware_tile_size = 16;
-    nodes = Downtiler::downtile(nodes, hardware_tile_size);
+    let par_factor = 1;
+    nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
 
     // Cleanup passes: replace silu/exp with Taylor expansions
     nodes = SiluToExpPass::run(nodes);
@@ -1488,6 +1489,61 @@ pub fn write_packing_summary(file_name: &str, packed_groups: &PackedGroups) {
     }
 }
 
+/// Run CGRA placement on packed groups and print results.
+pub fn run_placement(
+    file_name: &str,
+    nodes: &NodeVec,
+    packed_groups: &PackedGroups,
+) -> crate::hwsim::passes::placer::PlacementResult {
+    use crate::hwsim::passes::placer::{
+        self, CgraFabric, PlacementProblem, TileType,
+    };
+    use TileType::*;
+
+    let fabric = CgraFabric::uniform(10, &[IO, PMU, MU, CU, MMU, PMU, MU, CU, MMU, IO]);
+
+    let (groups, connections) = placer::extract_problem(nodes, packed_groups);
+    let cluster_membership = placer::single_cluster(&groups);
+
+    // Validate: enough tiles for each type
+    let type_counts = fabric.type_counts();
+    let mut demand: std::collections::HashMap<TileType, usize> = std::collections::HashMap::new();
+    for g in &groups {
+        *demand.entry(g.tile_type).or_insert(0) += 1;
+    }
+    for (&ty, &need) in &demand {
+        let have = type_counts.get(&ty).copied().unwrap_or(0);
+        assert!(
+            have >= need,
+            "Fabric has {} {:?} tiles but {} groups need it",
+            have, ty, need
+        );
+    }
+
+    println!("\n========================================");
+    println!("CGRA Placement for {}", file_name);
+    println!("========================================");
+    println!("Type demand: {:?}", demand);
+
+    let problem = PlacementProblem {
+        fabric: fabric.clone(),
+        groups: groups.clone(),
+        connections,
+        cluster_membership,
+    };
+
+    let result = placer::anneal(&problem);
+    result.print_ascii(&fabric, &groups);
+    result.print_congestion_heatmap(&problem);
+    result.print_cost_history();
+
+    let base = file_name.replace(".pb", "");
+    result.write_cost_csv(&format!("{}_placement_cost.csv", base));
+    result.write_dot_files(&format!("{}_placement", base), &problem);
+
+    result
+}
+
 /// Generate templates and emit Bluespec code from packed groups.
 pub fn run_bluespec_codegen(
     file_name: &str,
@@ -1636,7 +1692,10 @@ mod test {
         write_packing_dot(file_name, &nodes, &packed_groups);
         write_packing_summary(file_name, &packed_groups);
 
-        // 5. Generate templates + Bluespec codegen
+        // 5. Run CGRA placement
+        let _placement = run_placement(file_name, &nodes, &packed_groups);
+
+        // 6. Generate templates + Bluespec codegen
         run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups);
 
         println!("Parser test completed successfully!");
@@ -1739,7 +1798,7 @@ mod test {
         println!("✓ Successfully parsed to {} nodes", nodes.len());
 
         // Transform into hardware tile size
-        nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        nodes = Downtiler::downtile(nodes, hardware_tile_size, 1);
 
         if write_dot_graph {
             use crate::hwsim::dot::graph_dot::DotGenerator;
