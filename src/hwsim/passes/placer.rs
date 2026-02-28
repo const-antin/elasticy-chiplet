@@ -689,28 +689,39 @@ pub struct CoOptResult {
     pub placement: PlacementResult,
 }
 
-/// Which tile positions are allowed to have their types swapped during co-optimization.
-/// Typically IO columns are pinned.
-pub fn default_mutable_mask(fabric: &CgraFabric) -> Vec<Vec<bool>> {
-    fabric.grid.iter().map(|row| {
-        row.iter().map(|&ty| ty != TileType::IO).collect()
-    }).collect()
+/// Returns the set of non-IO column indices that can be reordered.
+pub fn mutable_columns(fabric: &CgraFabric) -> Vec<usize> {
+    (0..fabric.cols())
+        .filter(|&c| fabric.grid[0][c] != TileType::IO)
+        .collect()
 }
 
-/// Co-optimize fabric layout and placement jointly.
-/// `mutable_mask[r][c]` = true means the tile type at (r,c) can be changed.
+/// Verify every placed group sits on a tile of matching type.
+fn assert_placement_legal(fabric: &CgraFabric, state: &PlacementState, groups: &[GroupInfo]) {
+    for g in groups {
+        if let Some(&(r, c)) = state.pos.get(&g.id) {
+            let tile_ty = fabric.tile_type_at(r, c);
+            assert_eq!(
+                g.tile_type, tile_ty,
+                "Group {} (type {:?}) placed on tile ({},{}) of type {:?}",
+                g.id, g.tile_type, r, c, tile_ty
+            );
+        }
+    }
+}
+
+/// Co-optimize fabric column layout and placement jointly.
+/// Fabric moves swap entire columns (all rows get the new type, all groups move).
+/// IO columns are pinned.
 pub fn anneal_co_optimize(
     problem: &PlacementProblem,
     config: &AnnealConfig,
-    mutable_mask: &[Vec<bool>],
 ) -> CoOptResult {
     let start_time = std::time::Instant::now();
     let mut rng = rand::thread_rng();
 
     let initial_fabric = problem.fabric.clone();
     let mut fabric = problem.fabric.clone();
-
-    // Build a mutable problem that we update as the fabric changes
     let mut problem = problem.clone();
 
     let mut state = initial_placement(&problem);
@@ -722,13 +733,8 @@ pub fn anneal_co_optimize(
     let mut best_fabric = fabric.clone();
     let mut best_cost = current_cost;
 
-    // Collect mutable positions (non-IO)
-    let mutable_positions: Vec<(usize, usize)> = (0..fabric.rows())
-        .flat_map(|r| (0..fabric.cols()).map(move |c| (r, c)))
-        .filter(|&(r, c)| mutable_mask[r][c])
-        .collect();
+    let mut_cols = mutable_columns(&fabric);
 
-    // SA parameters
     let n_groups = problem.groups.len();
     let t_init = (current_cost * 0.1).max(10.0);
     let inner_iters = (n_groups * 4).max(50);
@@ -740,21 +746,22 @@ pub fn anneal_co_optimize(
     let mut total_iters: usize = 0;
     let mut accepted: usize = 0;
     let mut rejected: usize = 0;
-    let mut fabric_swaps: usize = 0;
+    let mut col_swaps_accepted: usize = 0;
 
-    println!("=== Co-Optimization: Fabric + Placement ===");
+    println!("=== Co-Optimization: Column Layout + Placement ===");
     println!("Groups: {}, Connections: {}", n_groups, problem.connections.len());
-    println!("Fabric: {}x{}, mutable positions: {}",
-        fabric.rows(), fabric.cols(), mutable_positions.len());
+    println!("Fabric: {}x{}, mutable columns: {:?}",
+        fabric.rows(), fabric.cols(), mut_cols);
     println!("Initial cost: {:.1} (WL={}, Cong={}, MaxCong={})",
         current_cost, breakdown.total_wirelength, breakdown.total_congestion, breakdown.max_congestion);
 
-    // Build per-type group lists
     let groups_by_type: HashMap<TileType, Vec<usize>> = {
         let mut m: HashMap<TileType, Vec<usize>> = HashMap::new();
         for g in &problem.groups { m.entry(g.tile_type).or_default().push(g.id); }
         m
     };
+
+    assert_placement_legal(&fabric, &state, &problem.groups);
 
     for outer in 0..config.max_outer {
         if temperature < config.t_min { break; }
@@ -768,48 +775,51 @@ pub fn anneal_co_optimize(
             total_iters += 1;
             let move_kind = rng.gen_range(0..100);
 
-            if move_kind < 20 && mutable_positions.len() >= 2 {
-                // FABRIC MOVE: swap tile types at two mutable positions
-                let idx_a = rng.gen_range(0..mutable_positions.len());
-                let idx_b = rng.gen_range(0..mutable_positions.len());
-                if idx_a == idx_b { continue; }
-                let (ra, ca) = mutable_positions[idx_a];
-                let (rb, cb) = mutable_positions[idx_b];
-                let ty_a = fabric.grid[ra][ca];
-                let ty_b = fabric.grid[rb][cb];
+            if move_kind < 20 && mut_cols.len() >= 2 {
+                // COLUMN SWAP: swap tile types of two entire columns + move all groups
+                let ia = rng.gen_range(0..mut_cols.len());
+                let ib = rng.gen_range(0..mut_cols.len());
+                if ia == ib { continue; }
+                let col_a = mut_cols[ia];
+                let col_b = mut_cols[ib];
+                let ty_a = fabric.grid[0][col_a];
+                let ty_b = fabric.grid[0][col_b];
                 if ty_a == ty_b { continue; }
 
-                // Swap tile types in fabric
-                fabric.grid[ra][ca] = ty_b;
-                fabric.grid[rb][cb] = ty_a;
+                // Swap column types in fabric
+                for r in 0..fabric.rows() {
+                    fabric.grid[r][col_a] = ty_b;
+                    fabric.grid[r][col_b] = ty_a;
+                }
                 problem.fabric = fabric.clone();
 
-                // Also swap the groups sitting on those tiles (if any)
-                let g_a = state.group_at(ra, ca);
-                let g_b = state.group_at(rb, cb);
+                // Swap all groups between the two columns
+                let mut groups_in_a: Vec<(usize, usize)> = Vec::new(); // (group_id, row)
+                let mut groups_in_b: Vec<(usize, usize)> = Vec::new();
+                for r in 0..fabric.rows() {
+                    if let Some(gid) = state.group_at(r, col_a) {
+                        groups_in_a.push((gid, r));
+                    }
+                    if let Some(gid) = state.group_at(r, col_b) {
+                        groups_in_b.push((gid, r));
+                    }
+                }
 
-                // Check legality: group type must match new tile type
-                let legal = match (g_a, g_b) {
-                    (Some(ga), Some(gb)) => {
-                        let gta = groups_by_type.iter().find(|(_, gs)| gs.contains(&ga)).map(|(&t, _)| t);
-                        let gtb = groups_by_type.iter().find(|(_, gs)| gs.contains(&gb)).map(|(&t, _)| t);
-                        gta == Some(ty_b) && gtb == Some(ty_a)
-                    }
-                    (Some(ga), None) => {
-                        groups_by_type.iter().find(|(_, gs)| gs.contains(&ga)).map(|(&t, _)| t) == Some(ty_b)
-                    }
-                    (None, Some(gb)) => {
-                        groups_by_type.iter().find(|(_, gs)| gs.contains(&gb)).map(|(&t, _)| t) == Some(ty_a)
-                    }
-                    (None, None) => true,
-                };
-
-                if !legal {
-                    // Undo fabric swap
-                    fabric.grid[ra][ca] = ty_a;
-                    fabric.grid[rb][cb] = ty_b;
-                    problem.fabric = fabric.clone();
-                    continue;
+                // Remove all from both columns
+                for &(gid, r) in &groups_in_a {
+                    state.occupied.remove(&(r, col_a));
+                    state.pos.remove(&gid);
+                }
+                for &(gid, r) in &groups_in_b {
+                    state.occupied.remove(&(r, col_b));
+                    state.pos.remove(&gid);
+                }
+                // Place column A groups into column B, column B groups into column A
+                for &(gid, r) in &groups_in_a {
+                    state.place(gid, r, col_b);
+                }
+                for &(gid, r) in &groups_in_b {
+                    state.place(gid, r, col_a);
                 }
 
                 let (new_cost, _) = compute_cost(&problem, &state);
@@ -819,11 +829,34 @@ pub fn anneal_co_optimize(
                     current_cost = new_cost;
                     accepted += 1;
                     outer_accepted += 1;
-                    fabric_swaps += 1;
+                    col_swaps_accepted += 1;
                 } else {
-                    fabric.grid[ra][ca] = ty_a;
-                    fabric.grid[rb][cb] = ty_b;
+                    // Undo: swap columns back
+                    for r in 0..fabric.rows() {
+                        fabric.grid[r][col_a] = ty_a;
+                        fabric.grid[r][col_b] = ty_b;
+                    }
                     problem.fabric = fabric.clone();
+
+                    // Move groups back
+                    for &(gid, _) in &groups_in_a {
+                        if let Some(&pos) = state.pos.get(&gid) {
+                            state.occupied.remove(&pos);
+                        }
+                        state.pos.remove(&gid);
+                    }
+                    for &(gid, _) in &groups_in_b {
+                        if let Some(&pos) = state.pos.get(&gid) {
+                            state.occupied.remove(&pos);
+                        }
+                        state.pos.remove(&gid);
+                    }
+                    for &(gid, r) in &groups_in_a {
+                        state.place(gid, r, col_a);
+                    }
+                    for &(gid, r) in &groups_in_b {
+                        state.place(gid, r, col_b);
+                    }
                     rejected += 1;
                 }
             } else if move_kind < 70 {
@@ -905,8 +938,8 @@ pub fn anneal_co_optimize(
             let rate = if accepted + rejected > 0 {
                 accepted as f64 / (accepted + rejected) as f64
             } else { 0.0 };
-            println!("  Outer {}: T={:.4}, cost={:.1}, best={:.1}, accept={:.3}, fabric_swaps={}",
-                outer, temperature, current_cost, best_cost, rate, fabric_swaps);
+            println!("  Outer {}: T={:.4}, cost={:.1}, best={:.1}, accept={:.3}, col_swaps={}",
+                outer, temperature, current_cost, best_cost, rate, col_swaps_accepted);
         }
 
         if outer > 200 && outer_accepted == 0 {
@@ -915,13 +948,15 @@ pub fn anneal_co_optimize(
         }
     }
 
-    // Final breakdown
+    // Verify legality of best solution
     problem.fabric = best_fabric.clone();
+    assert_placement_legal(&best_fabric, &best_state, &problem.groups);
+
     let (_, final_breakdown) = compute_cost(&problem, &best_state);
 
     let elapsed = start_time.elapsed().as_secs_f64();
     println!("\n=== Co-Optimization Result ({:.2}s) ===", elapsed);
-    println!("Total iterations: {}, fabric swaps accepted: {}", total_iters, fabric_swaps);
+    println!("Total iterations: {}, column swaps accepted: {}", total_iters, col_swaps_accepted);
     println!("Final cost: {:.1}", best_cost);
     println!("  Wirelength:      {}", final_breakdown.total_wirelength);
     println!("  Total congestion: {}", final_breakdown.total_congestion);
@@ -1096,6 +1131,28 @@ impl PlacementResult {
             Ok(_) => println!("Final placement DOT written to {}", p2),
             Err(e) => eprintln!("Failed to write {}: {}", p2, e),
         }
+
+        Self::render_dot_to_pdf(&p1);
+        Self::render_dot_to_pdf(&p2);
+    }
+
+    fn render_dot_to_pdf(dot_path: &str) {
+        let pdf_path = dot_path.replace(".dot", ".pdf");
+        match std::process::Command::new("neato")
+            .args(["-n", "-Tpdf", dot_path, "-o", &pdf_path])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                println!("Rendered {} -> {}", dot_path, pdf_path);
+            }
+            Ok(out) => {
+                eprintln!("neato failed for {}: {}", dot_path,
+                    String::from_utf8_lossy(&out.stderr));
+            }
+            Err(e) => {
+                eprintln!("Could not run neato (is graphviz installed?): {}", e);
+            }
+        }
     }
 
     fn tile_type_color(ty: TileType) -> &'static str {
@@ -1143,8 +1200,8 @@ impl PlacementResult {
                 } else {
                     (format!("[{}]", ty.short_name()), "0.5")
                 };
-                let x = c as f64 * 1.2;
-                let y = -1.0 * r as f64 * 1.0;
+                let x = c as f64 * 100.0;
+                let y = r as f64 * -85.0;
                 dot.push_str(&format!(
                     "  {} [label=\"{}\", fillcolor=\"{}\", penwidth={}, pos=\"{:.1},{:.1}!\"];\n",
                     node_id, label, color, penwidth, x, y
@@ -1544,33 +1601,47 @@ mod tests {
             cluster_membership,
         };
 
-        // IO columns stay fixed, everything else is mutable
-        let mutable_mask = default_mutable_mask(&fabric);
-
         let config = AnnealConfig {
             max_seconds: 30.0,
             max_outer: 500,
             ..Default::default()
         };
 
-        let co_result = anneal_co_optimize(&problem, &config, &mutable_mask);
+        let co_result = anneal_co_optimize(&problem, &config);
 
-        // Write DOTs for initial and final using the co-optimized fabric
-        let mut final_problem = problem.clone();
-        final_problem.fabric = co_result.final_fabric.clone();
-        co_result.placement.write_dot_files("test_coopt_mixtral", &final_problem);
+        // Write DOTs: initial placement on initial fabric, final on final fabric
+        let initial_problem = problem.clone();
+        co_result.placement.write_dot_files("test_coopt_mixtral", &{
+            let mut p = problem.clone();
+            p.fabric = co_result.final_fabric.clone();
+            p
+        });
 
-        // Also write the initial placement on initial fabric for comparison
+        // Overwrite the initial DOT with the actual initial fabric
         let initial_dot = PlacementResult::generate_dot(
-            &co_result.placement.initial_state, &problem, co_result.placement.initial_cost);
+            &co_result.placement.initial_state, &initial_problem, co_result.placement.initial_cost);
         std::fs::write("test_coopt_mixtral_initial.dot", &initial_dot).unwrap();
+        PlacementResult::render_dot_to_pdf("test_coopt_mixtral_initial.dot");
 
         co_result.placement.print_cost_history();
+
+        // Verify fabric is still column-uniform
+        for c in 0..co_result.final_fabric.cols() {
+            let col_ty = co_result.final_fabric.grid[0][c];
+            for r in 1..co_result.final_fabric.rows() {
+                assert_eq!(co_result.final_fabric.grid[r][c], col_ty,
+                    "Column {} not uniform: row 0 is {:?}, row {} is {:?}",
+                    c, col_ty, r, co_result.final_fabric.grid[r][c]);
+            }
+        }
 
         println!("\n=== CO-OPT SUMMARY ===");
         println!("Initial cost: {:.0}", co_result.placement.initial_cost);
         println!("Final cost:   {:.0}", co_result.placement.cost);
         println!("Improvement:  {:.1}%",
             (1.0 - co_result.placement.cost / co_result.placement.initial_cost) * 100.0);
+
+        assert!(co_result.placement.cost <= co_result.placement.initial_cost,
+            "Co-optimization should not make things worse");
     }
 }
