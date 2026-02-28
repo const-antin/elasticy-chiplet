@@ -54,6 +54,17 @@ impl std::ops::Mul<usize> for SymTileDim {
     }
 }
 
+impl std::ops::Div<usize> for SymTileDim {
+    type Output = SymTileDim;
+
+    fn div(self, rhs: usize) -> Self::Output {
+        match self {
+            SymTileDim::Static(val) => SymTileDim::Static(val / rhs),
+            SymTileDim::Dynamic(atom) => SymTileDim::Dynamic(atom / rhs),
+        }
+    }
+}
+
 impl From<SymTileDim> for i32 {
     fn from(dim: SymTileDim) -> Self {
         match dim {

@@ -1,4 +1,5 @@
 use core::panic;
+use std::collections::HashMap;
 
 use dam::channel::ChannelID;
 
@@ -14,31 +15,83 @@ use crate::hwsim::{
 
 pub struct Downtiler<'a> {
     hardware_tile_size: usize,
+    par_factor: usize,
+    /// Which parallel copy is currently being generated (0..par_factor)
+    current_par_idx: usize,
     nodes: &'a Vec<Box<dyn Node>>,
+    /// Maps original channel ID -> vec of par_factor replicated channel IDs.
+    /// Populated as nodes are processed in topological order.
+    channel_map: HashMap<ChannelID, Vec<ChannelID>>,
 }
 
 impl<'a> Downtiler<'a> {
-    pub fn new(hardware_tile_size: usize, nodes: &'a Vec<Box<dyn Node>>) -> Self {
+    pub fn new(
+        hardware_tile_size: usize,
+        par_factor: usize,
+        nodes: &'a Vec<Box<dyn Node>>,
+    ) -> Self {
         Self {
             hardware_tile_size,
+            par_factor,
+            current_par_idx: 0,
             nodes,
+            channel_map: HashMap::new(),
         }
     }
 
-    pub fn downtile(graph: Vec<Box<dyn Node>>, hardware_tile_size: usize) -> Vec<Box<dyn Node>> {
-        let mut downtiler = Downtiler::new(hardware_tile_size, &graph);
+    pub fn downtile(
+        graph: Vec<Box<dyn Node>>,
+        hardware_tile_size: usize,
+        par_factor: usize,
+    ) -> Vec<Box<dyn Node>> {
+        let mut downtiler = Downtiler::new(hardware_tile_size, par_factor, &graph);
 
         let retiled_graph: Vec<Box<dyn Node>> = graph
             .iter()
             .flat_map(|n| {
-                let result = n.accept(&mut downtiler);
+                let original_inputs = n.get_inputs();
+                let original_outputs = n.get_outputs();
 
-                result
-                    .downcast::<Vec<Box<dyn Node>>>()
-                    .unwrap_or_else(|e| {
-                        panic!("Retiler did not return a Vec<Box<dyn Node>>: {e:?}");
-                    })
-                    .into_iter()
+                let mut all_copies: Vec<Box<dyn Node>> = vec![];
+
+                for par_idx in 0..par_factor {
+                    downtiler.current_par_idx = par_idx;
+                    let result = n.accept(&mut downtiler);
+
+                    let mut nodes_vec = *result
+                        .downcast::<Vec<Box<dyn Node>>>()
+                        .unwrap_or_else(|e| {
+                            panic!("Retiler did not return a Vec<Box<dyn Node>>: {e:?}");
+                        });
+
+                    // Remap input channels to the correct parallel copy
+                    for node in &mut nodes_vec {
+                        for input in &original_inputs {
+                            if let Some(copies) = downtiler.channel_map.get(input) {
+                                node.rewrite_source(*input, vec![copies[par_idx]]);
+                            }
+                        }
+                    }
+
+                    // Remap output channels: create a fresh channel for this copy
+                    for output in &original_outputs {
+                        let entry = downtiler
+                            .channel_map
+                            .entry(*output)
+                            .or_insert_with(Vec::new);
+                        if entry.len() <= par_idx {
+                            entry.push(ChannelID::new());
+                        }
+                        let new_ch = downtiler.channel_map[output][par_idx];
+                        for node in &mut nodes_vec {
+                            node.rewrite_target(*output, vec![new_ch]);
+                        }
+                    }
+
+                    all_copies.extend(nodes_vec);
+                }
+
+                all_copies.into_iter()
             })
             .collect::<Vec<_>>();
 
@@ -236,18 +289,8 @@ impl<'a> Downtiler<'a> {
 
 impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_address_reader(&mut self, node: &nodes::AddressReader) -> Box<dyn std::any::Any> {
-        // println!(
-        //     "Address reader before: {:?} with tile size: {:?}",
-        //     node.tensor_shape_tiled,
-        //     node.get_tile_size()
-        // );
-
         let mut my_reader = node.clone();
 
-        // ----- Option 1 ------
-        // Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
-
-        // ----- Option 2 ------
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let logical_physical_scale = new_dim[0].clone() * new_dim[1].clone();
 
@@ -268,8 +311,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             SymTileDim::Static(1),
         ]);
 
-        // Handle the permutation between physical tiles within each logical tiles
-        // per-physical tile permutation will be done in the hardware
         if my_reader.transposed_read {
             let len = my_reader.stride_tiled.len();
             if len >= 2 {
@@ -281,13 +322,20 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             }
         }
 
-        // my_reader.data = my_reader.data.map(|d| {
-        //     reshape_tensor(d.view(), self.hardware_tile_size)
-        //         .into_dyn()
-        //         .to_owned()
-        // });
+        // Parallelization: interleave tiles across par_factor copies.
+        // Copy i reads tiles i, i+par, i+2*par, ... along the outermost physical dimension.
+        if self.par_factor > 1 {
+            let par_dim = my_reader.out_shape_tiled.len() - 2;
+            my_reader.out_shape_tiled[par_dim] =
+                my_reader.out_shape_tiled[par_dim].clone() / self.par_factor;
+            my_reader.stride_tiled[par_dim] =
+                my_reader.stride_tiled[par_dim].clone() * self.par_factor;
+            my_reader.par_offset = self.current_par_idx;
+            if self.current_par_idx > 0 {
+                my_reader.input = ChannelID::new();
+            }
+        }
 
-        // println!("Address reader after: {:?}", my_reader.tensor_shape_tiled);
         Box::new(vec![Box::new(my_reader) as Box<dyn Node>])
     }
 
@@ -631,10 +679,153 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     - Streamify:      [LM // PM, LN // PN, LK // PK] (tile size: [PN, PK])
                  */
 
+                // With par_factor > 1, MatmulT becomes a par*par systolic array.
+                // All par_factor copies of inputs and outputs are handled in a single invocation (par_idx=0).
+                if self.par_factor > 1 {
+                    if self.current_par_idx > 0 {
+                        return Box::new(Vec::<Box<dyn Node>>::new());
+                    }
+
+                    // Collect all parallel input channels from channel_map
+                    let a_all: Vec<ChannelID> = self
+                        .channel_map
+                        .get(&node.inputs[0])
+                        .cloned()
+                        .unwrap_or_else(|| vec![node.inputs[0]]);
+                    let b_all: Vec<ChannelID> = self
+                        .channel_map
+                        .get(&node.inputs[1])
+                        .cloned()
+                        .unwrap_or_else(|| vec![node.inputs[1]]);
+
+                    // Pre-register par_factor output channels so downstream nodes can find them
+                    let out_all: Vec<ChannelID> = (0..self.par_factor)
+                        .map(|_| ChannelID::new())
+                        .collect();
+                    self.channel_map.insert(node.output, out_all.clone());
+
+                    let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+                    let a_shape = self.get_scaled_shape_of_input(node.inputs[0]).unwrap();
+                    let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
+                    let repeat_n = &b_shape[b_shape.len() - 4];
+                    let repeat_m = &a_shape[a_shape.len() - 4];
+
+                    let mut all_nodes: Vec<Box<dyn Node>> = vec![];
+
+                    // Per-lane formatting nodes for A streams
+                    let mut a_formatted: Vec<ChannelID> = vec![];
+                    for lane in 0..self.par_factor {
+                        let a_buf_tok_out = ChannelID::new();
+                        let a_buf_tok_rcv = ChannelID::new();
+                        let a_rpt_out = ChannelID::new();
+                        let a_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                            vec![a_all[lane]],
+                            vec![a_buf_tok_out],
+                            vec![a_buf_tok_rcv],
+                            vec![a_rpt_out],
+                            1,
+                            vec![],
+                            false,
+                            None,
+                            next_id(),
+                            Downtiler::crop_shape(&a_shape),
+                        );
+                        all_nodes.push(Box::new(a_buf) as Box<dyn Node>);
+
+                        match repeat_n {
+                            SymTileDim::Static(n) => {
+                                let a_rpt = nodes::RepeatStatic::new_with_tile_size(
+                                    a_buf_tok_out,
+                                    *n,
+                                    a_buf_tok_rcv,
+                                    Downtiler::crop_shape(&a_shape),
+                                );
+                                all_nodes.push(Box::new(a_rpt) as Box<dyn Node>);
+                            }
+                            SymTileDim::Dynamic(_) => {
+                                panic!("Dynamic weight dims not supported in parallel MatmulT");
+                            }
+                        }
+                        a_formatted.push(a_rpt_out);
+                    }
+
+                    // Per-lane formatting nodes for B streams
+                    let mut b_formatted: Vec<ChannelID> = vec![];
+                    for lane in 0..self.par_factor {
+                        let b_tkn_out = ChannelID::new();
+                        let b_tkn_in = ChannelID::new();
+                        let b_rpt_out = ChannelID::new();
+                        let b_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                            vec![b_all[lane]],
+                            vec![b_tkn_out],
+                            vec![b_tkn_in],
+                            vec![b_rpt_out],
+                            2,
+                            vec![],
+                            false,
+                            None,
+                            next_id(),
+                            Downtiler::crop_shape(&b_shape),
+                        );
+                        all_nodes.push(Box::new(b_buf) as Box<dyn Node>);
+
+                        match repeat_m {
+                            SymTileDim::Static(m) => {
+                                let b_buf_rpt = nodes::RepeatStatic::new_with_tile_size(
+                                    b_tkn_out,
+                                    *m,
+                                    b_tkn_in,
+                                    Downtiler::crop_shape(&b_shape),
+                                );
+                                all_nodes.push(Box::new(b_buf_rpt) as Box<dyn Node>);
+                            }
+                            SymTileDim::Dynamic(_) => {
+                                panic!("Dynamic M dim not supported in parallel MatmulT");
+                            }
+                        }
+                        b_formatted.push(b_rpt_out);
+                    }
+
+                    // SystolicMatmulT: all formatted A & B → par_factor outputs
+                    let systolic_outs: Vec<ChannelID> =
+                        (0..self.par_factor).map(|_| ChannelID::new()).collect();
+                    let systolic = nodes::SystolicMatmulT::new_with_tile_size(
+                        a_formatted,
+                        b_formatted,
+                        systolic_outs.clone(),
+                        self.par_factor,
+                        Downtiler::crop_shape(&new_dim),
+                    );
+                    all_nodes.push(Box::new(systolic) as Box<dyn Node>);
+
+                    // Per-output Accum
+                    for lane in 0..self.par_factor {
+                        let acc = nodes::Accum::new_with_tile_size(
+                            vec![systolic_outs[lane]],
+                            out_all[lane],
+                            TypelessFunction {
+                                operations: vec![(
+                                    Operation::Add(
+                                        BaseOp::Variable(0, ValueType::Float),
+                                        BaseOp::Variable(1, ValueType::Float),
+                                    ),
+                                    vec![0],
+                                )],
+                                n_inputs: 2,
+                                n_outputs: 1,
+                            },
+                            1,
+                            Scalar::FP32(0.0),
+                            Downtiler::crop_shape(&new_dim),
+                        );
+                        all_nodes.push(Box::new(acc) as Box<dyn Node>);
+                    }
+
+                    return Box::new(all_nodes);
+                }
+
                 // ---- Tile the input & output streams ----
-                // println!("Old dim: {:?}", node.get_tile_size().unwrap());
                 let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-                // println!("New dim: {new_dim:?}");
 
                 println!("node.inputs[0]: {:?}", node.inputs[0]);
                 println!("node.inputs[1]: {:?}", node.inputs[1]);
@@ -956,6 +1147,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         my_writer
             .tensor_shape_tiled
             .extend(new_dim[0..new_dim.len() - 2].to_vec());
+
+        // Parallelization: interleave writes across par_factor copies.
+        if self.par_factor > 1 {
+            let par_dim = my_writer.tensor_shape_tiled.len() - 2;
+            my_writer.tensor_shape_tiled[par_dim] =
+                my_writer.tensor_shape_tiled[par_dim].clone() / self.par_factor;
+            my_writer.par_offset = self.current_par_idx;
+        }
 
         Box::new(vec![Box::new(my_writer) as Box<dyn Node>])
     }
@@ -1294,7 +1493,19 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // });
         my_address_reader_ref.trigger_rank += 2; // TODO: Always increment by 2 or just sometimes?
 
-        // println!("Shape after downtiling: {:?}", my_address_reader_ref.shape);
+        // Parallelization: interleave tiles across par_factor copies.
+        if self.par_factor > 1 {
+            let par_dim = my_address_reader_ref.out_shape_tiled.len() - 2;
+            my_address_reader_ref.out_shape_tiled[par_dim] =
+                my_address_reader_ref.out_shape_tiled[par_dim].clone() / self.par_factor;
+            my_address_reader_ref.stride_tiled[par_dim] =
+                my_address_reader_ref.stride_tiled[par_dim].clone() * self.par_factor;
+            my_address_reader_ref.par_offset = self.current_par_idx;
+            if self.current_par_idx > 0 {
+                my_address_reader_ref.input = ChannelID::new();
+            }
+        }
+
         Box::new(vec![Box::new(my_address_reader_ref) as Box<dyn Node>])
     }
 
@@ -1363,6 +1574,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
         my_random_address_reader.scale_row = Some(scale_row);
         my_random_address_reader.scale_col = Some(scale_col);
+
+        if self.par_factor > 1 && self.current_par_idx > 0 {
+            my_random_address_reader.input = ChannelID::new();
+        }
 
         // Expand each raddr into a sequence of physical tile addresses
 
@@ -1607,7 +1822,7 @@ mod tests {
             Box::new(output) as Box<dyn Node>,
         ];
 
-        let graph = Downtiler::downtile(nodes, tile_size);
+        let graph = Downtiler::downtile(nodes, tile_size, 1);
 
         let mut dot_gen_after = DotGenerator::new(false);
         dot_gen_after.generate_dot_graph(&graph, None);
@@ -1690,7 +1905,7 @@ mod tests {
             Box::new(output) as Box<dyn Node>,
         ];
 
-        let graph = Downtiler::downtile(nodes, tile_size);
+        let graph = Downtiler::downtile(nodes, tile_size, 1);
 
         let mut dot_gen_after = DotGenerator::new(false);
         dot_gen_after.generate_dot_graph(&graph, None);
@@ -1777,3 +1992,110 @@ mod tests {
     }
 }
 */
+
+#[cfg(test)]
+mod par_tests {
+    use dam::channel::ChannelID;
+
+    use crate::hwsim::{
+        dot::graph_dot::DotGenerator,
+        graph::{
+            function::{BaseOp, Operation, TypelessFunction, ValueType},
+            nodes::{AddressReader, AddressWriter, Map, Node},
+            tile::SymTileDim,
+        },
+        passes::downtiler::Downtiler,
+        scalar::Scalar,
+    };
+
+    #[test]
+    fn test_matmul_t_par2() {
+        let tile_size = 16;
+        let par_factor = 2;
+
+        // A: [2, 32, 16] logical tile = [32, 16] (M=32, K=16)
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        let a = AddressReader::new_with_tile_size(
+            in_a,
+            out_a,
+            0,
+            [SymTileDim::Static(32), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(2)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(2)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // B: [2, 64, 16] logical tile = [64, 16] (N=64, K=16)
+        let in_b = ChannelID::new();
+        let out_b = ChannelID::new();
+        let b = AddressReader::new_with_tile_size(
+            in_b,
+            out_b,
+            1,
+            [SymTileDim::Static(64), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(2)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(2)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // MatmulT: A x B^T => C with logical tile [32, 64]
+        let out_c = ChannelID::new();
+        let matmul = Map::new_with_tile_size(
+            vec![out_a, out_b],
+            out_c,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            [SymTileDim::Static(32), SymTileDim::Static(64)],
+        );
+
+        // Writer for C
+        let out_final = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            out_c,
+            out_final,
+            2,
+            [SymTileDim::Static(32), SymTileDim::Static(64)],
+            vec![SymTileDim::Static(2)],
+            Scalar::FP32(0.0),
+        );
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(a),
+            Box::new(b),
+            Box::new(matmul),
+            Box::new(writer),
+        ];
+
+        // Generate DOT for the original graph
+        let mut dot_before = DotGenerator::new(false);
+        dot_before.generate_dot_graph(&nodes, None);
+        std::fs::write("matmul_before_par_downtile.dot", dot_before.to_string()).unwrap();
+
+        // Downtile with par_factor=2
+        let graph = Downtiler::downtile(nodes, tile_size, par_factor);
+
+        // Generate DOT for the downtiled graph
+        let mut dot_after = DotGenerator::new(false);
+        dot_after.generate_dot_graph(&graph, None);
+        std::fs::write("matmul_after_par2_downtile.dot", dot_after.to_string()).unwrap();
+
+        println!("Downtiled graph has {} nodes (par_factor={})", graph.len(), par_factor);
+        for (i, node) in graph.iter().enumerate() {
+            println!("  [{}] {:?}", i, node);
+        }
+    }
+}

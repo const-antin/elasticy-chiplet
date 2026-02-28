@@ -33,6 +33,7 @@ pub trait NodeVisitor {
         visit_fnblock     => FnBlock,
         visit_map         => Map,
         visit_matmul_t    => MatmulT,
+        visit_systolic_matmul_t => SystolicMatmulT,
         visit_filter      => Filter,
         visit_partition   => Partition,
         visit_promote     => Promote,

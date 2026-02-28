@@ -123,6 +123,9 @@ pub struct AddressReader {
     pub out_shape_tiled: Vec<SymTileDim>,
     pub stride_tiled: Vec<SymTileDim>,
     pub dtype: Scalar,
+    /// Tile offset along the parallelized dimension for interleaved parallel access.
+    /// Copy i starts at tile `par_offset` and strides by `par_factor` in the parallelized dim.
+    pub par_offset: usize,
 }
 
 impl AddressReader {
@@ -140,6 +143,7 @@ impl AddressReader {
             out_shape_tiled: Vec::new(),
             stride_tiled: Vec::new(),
             dtype,
+            par_offset: 0,
         }
     }
 
@@ -186,6 +190,7 @@ impl AddressReader {
             stride_tiled: stride_tiled,
             out_shape_tiled: out_shape_tiled,
             dtype,
+            par_offset: 0,
         }
     }
 
@@ -399,6 +404,8 @@ pub struct AddressWriter {
     pub tile_size: Option<[SymTileDim; 2]>,
     pub tensor_shape_tiled: Vec<SymTileDim>,
     pub dtype: Scalar,
+    /// Tile offset along the parallelized dimension for interleaved parallel access.
+    pub par_offset: usize,
 }
 
 impl AddressWriter {
@@ -417,6 +424,7 @@ impl AddressWriter {
             tile_size: None,
             tensor_shape_tiled,
             dtype,
+            par_offset: 0,
         }
     }
 
@@ -452,6 +460,7 @@ impl AddressWriter {
             tile_size: Some(tile_size),
             tensor_shape_tiled,
             dtype,
+            par_offset: 0,
         }
     }
 }
@@ -465,6 +474,14 @@ impl Node for AddressWriter {
 
     fn get_outputs(&self) -> Vec<EdgeID> {
         vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
     }
 
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
@@ -545,6 +562,14 @@ impl Node for RandomAddressWriter {
 
     fn get_outputs(&self) -> Vec<EdgeID> {
         vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
     }
 
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
@@ -989,6 +1014,8 @@ pub struct AddressReaderRef {
     pub stride_tiled: Vec<SymTileDim>,
     pub dtype: Scalar,
     pub trigger_rank: usize,
+    /// Tile offset along the parallelized dimension for interleaved parallel access.
+    pub par_offset: usize,
 }
 
 impl AddressReaderRef {
@@ -1012,6 +1039,7 @@ impl AddressReaderRef {
             out_shape_tiled: Vec::new(),
             trigger_rank,
             dtype,
+            par_offset: 0,
         }
     }
 
@@ -1040,6 +1068,7 @@ impl AddressReaderRef {
             out_shape_tiled,
             trigger_rank,
             dtype,
+            par_offset: 0,
         }
     }
 
@@ -1630,6 +1659,82 @@ impl Node for MatmulT {
         rewrite_optional_port!(self.a_out, old_target, new_targets)
             || rewrite_optional_port!(self.b_out, old_target, new_targets)
             || rewrite_port!(self.psum_out, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// A par_factor x par_factor systolic matrix multiply (transposed).
+/// Takes par_factor A streams and par_factor B streams and produces par_factor outputs.
+#[derive(Debug, Clone)]
+pub struct SystolicMatmulT {
+    pub a_inputs: Vec<EdgeID>,
+    pub b_inputs: Vec<EdgeID>,
+    pub outputs: Vec<EdgeID>,
+    pub par_factor: usize,
+    pub id: usize,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl SystolicMatmulT {
+    pub fn new(
+        a_inputs: Vec<EdgeID>,
+        b_inputs: Vec<EdgeID>,
+        outputs: Vec<EdgeID>,
+        par_factor: usize,
+    ) -> Self {
+        Self {
+            a_inputs,
+            b_inputs,
+            outputs,
+            par_factor,
+            id: next_id(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        a_inputs: Vec<EdgeID>,
+        b_inputs: Vec<EdgeID>,
+        outputs: Vec<EdgeID>,
+        par_factor: usize,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            a_inputs,
+            b_inputs,
+            outputs,
+            par_factor,
+            id: next_id(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for SystolicMatmulT {
+    impl_default_functions!(visit_systolic_matmul_t);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.a_inputs
+            .iter()
+            .chain(self.b_inputs.iter())
+            .copied()
+            .collect()
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        self.outputs.clone()
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.a_inputs, old_source, new_sources)
+            || rewrite_vec!(self.b_inputs, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.outputs, old_target, new_targets)
     }
 
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
@@ -2414,6 +2519,9 @@ impl Node for Rotate {
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
         rewrite_port!(self.input, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.outputs, old_target, new_targets)
     }
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
         self.tile_size.clone()
