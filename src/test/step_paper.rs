@@ -243,7 +243,7 @@ mod step_paper {
         let mut dot_gen_before = DotGenerator::new(false);
         dot_gen_before.generate_dot_graph(&nodes, None);
         std::fs::write("step_before_downtiling.dot", dot_gen_before.to_string()).unwrap();
-        let downtiled = Downtiler::downtile(nodes, hardware_tile_size);
+        let downtiled = Downtiler::downtile(nodes, hardware_tile_size, 1);
         let mut dot_gen_after = DotGenerator::new(false);
         dot_gen_after.generate_dot_graph(&downtiled, None);
         std::fs::write("step_after_downtiling.dot", dot_gen_after.to_string()).unwrap();
