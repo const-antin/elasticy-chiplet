@@ -1496,11 +1496,16 @@ pub fn run_placement(
     packed_groups: &PackedGroups,
 ) -> crate::hwsim::passes::placer::PlacementResult {
     use crate::hwsim::passes::placer::{
-        self, CgraFabric, PlacementProblem, TileType,
+        self, AnnealConfig, CgraFabric, PlacementProblem, TileType,
     };
     use TileType::*;
 
-    let fabric = CgraFabric::uniform(10, &[IO, PMU, MU, CU, MMU, PMU, MU, CU, MMU, IO]);
+    let fabric = CgraFabric::uniform(30, &[
+        IO, PMU, MU, CU, MMU, PMU, MU, CU, MMU,
+        PMU, MU, CU, MMU, PMU, MU, CU, MMU,
+        PMU, MU, CU, MMU, PMU, MU, CU, MMU,
+        PMU, MU, CU, MMU, IO,
+    ]);
 
     let (groups, connections) = placer::extract_problem(nodes, packed_groups);
     let cluster_membership = placer::single_cluster(&groups);
@@ -1532,14 +1537,22 @@ pub fn run_placement(
         cluster_membership,
     };
 
-    let result = placer::anneal(&problem);
-    result.print_ascii(&fabric, &groups);
-    result.print_congestion_heatmap(&problem);
+    let config = AnnealConfig {
+        max_seconds: 300.0,
+        ..Default::default()
+    };
+    let result = placer::anneal_with_config(&problem, &config);
+
+    let final_fabric = result.final_fabric.as_ref().unwrap_or(&fabric);
+    result.print_ascii(final_fabric, &groups);
+    let mut viz_problem = problem.clone();
+    viz_problem.fabric = final_fabric.clone();
+    result.print_congestion_heatmap(&viz_problem);
     result.print_cost_history();
 
     let base = file_name.replace(".pb", "");
     result.write_cost_csv(&format!("{}_placement_cost.csv", base));
-    result.write_dot_files(&format!("{}_placement", base), &problem);
+    result.write_dot_files(&format!("{}_placement", base), &viz_problem);
 
     result
 }
@@ -1550,6 +1563,7 @@ pub fn run_bluespec_codegen(
     hardware_tile_size: usize,
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
+    placement: &std::collections::HashMap<usize, (usize, usize)>,
 ) {
     use crate::hwsim::passes::{
         packed_codegen::ConvertPackedToDynamicBluespecPass,
@@ -1564,7 +1578,7 @@ pub fn run_bluespec_codegen(
         hardware_tile_size,
         file_name.replace(".pb", "").to_string() + "/",
     );
-    packed_pass.convert_to_bluespec(nodes, packed_groups);
+    packed_pass.convert_to_bluespec(nodes, packed_groups, placement);
 }
 
 
@@ -1693,10 +1707,10 @@ mod test {
         write_packing_summary(file_name, &packed_groups);
 
         // 5. Run CGRA placement
-        let _placement = run_placement(file_name, &nodes, &packed_groups);
+        let placement = run_placement(file_name, &nodes, &packed_groups);
 
         // 6. Generate templates + Bluespec codegen
-        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups);
+        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups, &placement.state.pos);
 
         println!("Parser test completed successfully!");
     }

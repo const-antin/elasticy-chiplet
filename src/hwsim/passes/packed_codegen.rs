@@ -36,7 +36,7 @@ pub enum MetaCfg {
     ExpandRefMeta { input_idx: i32, ref_idx: i32, output_idx: i32, expand_rank: u32 },
     FlatMapMeta { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
     FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32 },
-    RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: u32 },
+    RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32 },
     PromoteOuterMeta { input_idx: i32, delayed_input_idx: i32, output_idx: i32 },
@@ -174,7 +174,7 @@ pub fn collect_meta_cfg_for_group(
         if let Some(ro) = n.as_any().downcast_ref::<nodes::Rotate>() {
             let ii = *ch_k.get(&ro.get_inputs()[0]).expect("port missing") as i32;
             let outs = ro.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
-            m.insert(id, MetaCfg::RotateMeta{ input_idx: ii, output_idx: outs, reset_rank: ro.reset_rank.map(|v| v as u32).unwrap() });
+            m.insert(id, MetaCfg::RotateMeta{ input_idx: ii, output_idx: outs, reset_rank: ro.reset_rank.map(|v| v as u32) });
             continue;
         }
         if let Some(st) = n.as_any().downcast_ref::<nodes::Streamify>() {
@@ -678,7 +678,7 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::RotateMeta{input_idx, output_idx, reset_rank} => {
             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
             format!("tagged Valid (tagged Tag_Rotate RotateConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), reset_rank: {} }})",
-                bsv_i32(*input_idx), out_lst, bsv_u32(*reset_rank))
+                bsv_i32(*input_idx), out_lst, bsv_maybe_u32(*reset_rank))
         }
         MetaCfg::StreamifyMeta{input_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_Streamify StreamifyConfig {{ input_idx: {}, output_idx: {} }})",
@@ -860,7 +860,7 @@ impl ConvertPackedToDynamicBluespecPass {
         false
     }
 
-    pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>, groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>) {
+    pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>, groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>, placement: &HashMap<usize, (usize, usize)>) {
         // Collect template idents & ensure they exist
         let mut seen = HashSet::new();
         let mut to_import: Vec<String> = Vec::new();
@@ -1117,7 +1117,10 @@ impl ConvertPackedToDynamicBluespecPass {
             let typed_sid = global_to_typed_sid[&sid];
             fields.push(format!("    id: StreamID{{ id:{}, compute_type: {} }},", typed_sid, group_ctoks[sid]));
             fields.push(format!("    targets: vecFromListPad({}, tagged Invalid),", targets_list));
-            fields.push(format!("    ready: {}", bsv_bool(ready_signal)));
+            fields.push(format!("    ready: {},", bsv_bool(ready_signal)));
+            let (lx, ly) = placement.get(&sid).copied().unwrap_or((0, 0));
+            fields.push(format!("    loc_x: fromInteger({}),", lx));
+            fields.push(format!("    loc_y: fromInteger({})", ly));
 
             pkg.push_str(&format!(
                 "Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n",

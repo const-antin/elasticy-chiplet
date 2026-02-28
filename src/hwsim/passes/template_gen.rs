@@ -242,6 +242,7 @@ fn emit_typedef_for_template(template_name: &str, node_types: &[NodeType]) -> St
     }
     config_fields.push("    StreamID id;\n    Bool ready;".into());
     config_fields.push("    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;".into());
+    config_fields.push("    UInt#(8) loc_x;\n    UInt#(8) loc_y;".into());
     state_fields.push("    Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;".into());
     state_fields.push("    Vector#(NUM_PORTS, MessageCtr) input_counters;".into());
     state_fields.push("    Vector#(NUM_PORTS, MessageCtr) output_counters;".into());
@@ -303,7 +304,9 @@ function Reconfigurable{T}_Config createEmptyReconfigurable{T}_Config(StreamID i
 {empty_config_fields}
         id: id,
         ready: False,
-        targets: replicate(tagged Invalid)
+        targets: replicate(tagged Invalid),
+        loc_x: 0,
+        loc_y: 0
     }};
 endfunction 
 
