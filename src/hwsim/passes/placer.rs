@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use dam::channel::ChannelID;
@@ -254,6 +254,7 @@ struct Link {
 }
 
 /// Congestion tracker: counts usage per link.
+#[derive(Clone)]
 struct CongestionMap {
     usage: HashMap<Link, u32>,
 }
@@ -269,18 +270,42 @@ impl CongestionMap {
             return;
         }
         let (mut r, mut c) = (r1, c1);
-        // Horizontal first
         while c != c2 {
             let nc = if c2 > c { c + 1 } else { c - 1 };
             let link = Link { r1: r, c1: c, r2: r, c2: nc };
             *self.usage.entry(link).or_insert(0) += weight;
             c = nc;
         }
-        // Then vertical
         while r != r2 {
             let nr = if r2 > r { r + 1 } else { r - 1 };
             let link = Link { r1: r, c1: c, r2: nr, c2: c };
             *self.usage.entry(link).or_insert(0) += weight;
+            r = nr;
+        }
+    }
+
+    /// Reverse of route: subtract weight from links along the same Manhattan path.
+    fn unroute(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32) {
+        if r1 == r2 && c1 == c2 {
+            return;
+        }
+        let (mut r, mut c) = (r1, c1);
+        while c != c2 {
+            let nc = if c2 > c { c + 1 } else { c - 1 };
+            let link = Link { r1: r, c1: c, r2: r, c2: nc };
+            if let Some(u) = self.usage.get_mut(&link) {
+                *u = u.saturating_sub(weight);
+                if *u == 0 { self.usage.remove(&link); }
+            }
+            c = nc;
+        }
+        while r != r2 {
+            let nr = if r2 > r { r + 1 } else { r - 1 };
+            let link = Link { r1: r, c1: c, r2: nr, c2: c };
+            if let Some(u) = self.usage.get_mut(&link) {
+                *u = u.saturating_sub(weight);
+                if *u == 0 { self.usage.remove(&link); }
+            }
             r = nr;
         }
     }
@@ -388,7 +413,7 @@ fn compute_cost(problem: &PlacementProblem, state: &PlacementState) -> (f64, Cos
     // Weighted combo: max_congestion dominates, total_congestion + wirelength as tiebreakers
     let cost = 1000.0 * global_max_congestion as f64
         + 10.0 * total_congestion as f64
-        + total_wirelength as f64;
+        + 5.0 * total_wirelength as f64;
 
     let breakdown = CostBreakdown {
         total_wirelength,
@@ -425,6 +450,7 @@ pub struct PlacementResult {
     pub max_congestion: u32,
     pub congested_links: usize,
     pub cost_history: Vec<(usize, f64)>,
+    pub final_fabric: Option<CgraFabric>,
 }
 
 impl PlacementResult {
@@ -486,28 +512,144 @@ pub fn anneal(problem: &PlacementProblem) -> PlacementResult {
     anneal_with_config(problem, &AnnealConfig::default())
 }
 
+/// Compute cost from a congestion map and wirelength.
+fn cost_from_cmap(cmap: &CongestionMap, total_wl: u32) -> f64 {
+    1000.0 * cmap.max_congestion() as f64
+        + 10.0 * cmap.total_congestion() as f64
+        + 5.0 * total_wl as f64
+}
+
+/// Manhattan distance between two grid positions.
+fn manhattan(r1: usize, c1: usize, r2: usize, c2: usize) -> u32 {
+    (r1 as i32 - r2 as i32).unsigned_abs() + (c1 as i32 - c2 as i32).unsigned_abs()
+}
+
+/// Collect the set of connection indices affected by moving a set of groups.
+fn affected_conns(moved: &[usize], conns_for_group: &HashMap<usize, Vec<usize>>) -> Vec<usize> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for &g in moved {
+        if let Some(idxs) = conns_for_group.get(&g) {
+            for &ci in idxs {
+                if seen.insert(ci) {
+                    out.push(ci);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Un-route a set of connections from the congestion map, returning their wirelength contribution.
+fn unroute_conns(
+    cmap: &mut CongestionMap,
+    conn_indices: &[usize],
+    connections: &[Connection],
+    state: &PlacementState,
+) -> u32 {
+    let mut wl = 0u32;
+    for &ci in conn_indices {
+        let conn = &connections[ci];
+        if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+            cmap.unroute(r1, c1, r2, c2, conn.weight);
+            wl += manhattan(r1, c1, r2, c2) * conn.weight;
+        }
+    }
+    wl
+}
+
+/// Route a set of connections into the congestion map, returning their wirelength contribution.
+fn route_conns(
+    cmap: &mut CongestionMap,
+    conn_indices: &[usize],
+    connections: &[Connection],
+    state: &PlacementState,
+) -> u32 {
+    let mut wl = 0u32;
+    for &ci in conn_indices {
+        let conn = &connections[ci];
+        if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+            cmap.route(r1, c1, r2, c2, conn.weight);
+            wl += manhattan(r1, c1, r2, c2) * conn.weight;
+        }
+    }
+    wl
+}
+
+/// Pick a group biased towards high-cost groups.
+/// With 50% probability pick from the top 25% by cost, otherwise uniform.
+fn biased_pick_group(
+    group_wl: &HashMap<usize, u32>,
+    group_ids: &[usize],
+    rng: &mut impl rand::Rng,
+) -> usize {
+    if group_ids.len() <= 1 {
+        return group_ids[0];
+    }
+    if rng.gen::<f64>() < 0.5 {
+        let top_n = (group_ids.len() / 4).max(1);
+        let mut sorted: Vec<usize> = group_ids.to_vec();
+        sorted.sort_by(|a, b| {
+            group_wl.get(b).unwrap_or(&0).cmp(&group_wl.get(a).unwrap_or(&0))
+        });
+        sorted[rng.gen_range(0..top_n)]
+    } else {
+        group_ids[rng.gen_range(0..group_ids.len())]
+    }
+}
+
 /// Run simulated annealing with custom configuration.
+/// Uses incremental cost evaluation and biased move selection.
+/// Includes cross-type "full swap" moves that co-optimize fabric layout.
 pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> PlacementResult {
     let start_time = std::time::Instant::now();
     let mut rng = rand::thread_rng();
-    let mut state = initial_placement(problem);
-    let (mut current_cost, breakdown) = compute_cost(problem, &state);
+    let mut fabric = problem.fabric.clone();
+    let mut local_problem = problem.clone();
+    let mut state = initial_placement(&local_problem);
 
     let initial_state = state.clone();
+
+    // --- Pre-build adjacency index: group_id -> connection indices ---
+    let mut conns_for_group: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (ci, conn) in problem.connections.iter().enumerate() {
+        conns_for_group.entry(conn.src).or_default().push(ci);
+        conns_for_group.entry(conn.dst).or_default().push(ci);
+    }
+
+    // --- Build initial congestion map + wirelength ---
+    let mut cmap = CongestionMap::new();
+    let mut total_wl: u32 = 0;
+    for conn in &problem.connections {
+        if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+            cmap.route(r1, c1, r2, c2, conn.weight);
+            total_wl += manhattan(r1, c1, r2, c2) * conn.weight;
+        }
+    }
+    let mut current_cost = cost_from_cmap(&cmap, total_wl);
     let initial_cost = current_cost;
+
     let mut best_state = state.clone();
     let mut best_cost = current_cost;
-    let best_wl = breakdown.total_wirelength;
-    let best_cong = breakdown.total_congestion;
-    let best_max_cong = breakdown.max_congestion;
-    let best_cong_links = breakdown.congested_links;
+    let mut best_fabric = fabric.clone();
+    let mut best_cmap = cmap.clone();
+    let mut best_wl = total_wl;
 
-    // Build per-type group lists for swap move generation
+    // --- Per-group wirelength for biased selection ---
+    let mut group_wl: HashMap<usize, u32> = HashMap::new();
+    for conn in &problem.connections {
+        if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+            let d = manhattan(r1, c1, r2, c2) * conn.weight;
+            *group_wl.entry(conn.src).or_insert(0) += d;
+            *group_wl.entry(conn.dst).or_insert(0) += d;
+        }
+    }
+
+    // --- Build per-type group lists ---
     let mut groups_by_type: HashMap<TileType, Vec<usize>> = HashMap::new();
     for g in &problem.groups {
         groups_by_type.entry(g.tile_type).or_default().push(g.id);
     }
-    // Collect empty tiles per type for move-to-empty
     let empty_tiles_by_type = |state: &PlacementState, fabric: &CgraFabric| -> HashMap<TileType, Vec<(usize, usize)>> {
         let mut emp: HashMap<TileType, Vec<(usize, usize)>> = HashMap::new();
         for (r, row) in fabric.grid.iter().enumerate() {
@@ -520,6 +662,7 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         emp
     };
 
+    let mut_pos = mutable_positions(&fabric);
     // SA parameters
     let n_groups = problem.groups.len();
     let t_init = (current_cost * 0.1).max(10.0);
@@ -533,66 +676,164 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     let mut accepted: usize = 0;
     let mut rejected: usize = 0;
 
-    println!("=== Simulated Annealing Placer ===");
+    println!("=== Simulated Annealing Placer (incremental + biased) ===");
     println!("Groups: {}, Connections: {}, Clusters: {}",
         n_groups, problem.connections.len(), problem.num_clusters());
-    println!("Fabric: {}x{}", problem.fabric.rows(), problem.fabric.cols());
-    println!("Initial cost: {:.1} (WL={}, Cong={}, MaxCong={}, CongLinks={})",
-        current_cost, best_wl, best_cong, best_max_cong, best_cong_links);
-    println!("T_init={:.2}, cooling={}, inner_iters={}, max_sec={:.0}",
-        t_init, config.cooling, inner_iters, config.max_seconds);
+    println!("Fabric: {}x{}, mutable positions: {}",
+        problem.fabric.rows(), problem.fabric.cols(), mut_pos.len());
+    println!("Initial cost: {:.1} (WL={}, MaxCong={}, TotalCong={}, CongLinks={})",
+        current_cost, total_wl, cmap.max_congestion(), cmap.total_congestion(), cmap.congested_link_count());
+    println!("T_init={:.2}, T_min={:.4}, inner_iters={}, max_sec={:.0}",
+        t_init, config.t_min, inner_iters, config.max_seconds);
 
-    for outer in 0..config.max_outer {
-        if temperature < config.t_min {
+    let mut outer = 0;
+    loop {
+        let elapsed = start_time.elapsed().as_secs_f64();
+        if elapsed > config.max_seconds {
+            println!("  Time limit reached at outer iteration {} ({:.1}s), {:.0} iter/s",
+                outer, elapsed, total_iters as f64 / elapsed);
             break;
         }
-        if start_time.elapsed().as_secs_f64() > config.max_seconds {
-            println!("  Time limit reached at outer iteration {} ({:.1}s)",
-                outer, start_time.elapsed().as_secs_f64());
-            break;
-        }
+        let frac = (elapsed / config.max_seconds).min(1.0);
+        temperature = t_init * (config.t_min / t_init).powf(frac);
 
         let mut outer_accepted = 0;
         for _ in 0..inner_iters {
             total_iters += 1;
 
-            // Generate a move: pick a random type that has >=2 groups, and swap two
-            let types_with_multiple: Vec<TileType> = groups_by_type.iter()
-                .filter(|(_, gs)| gs.len() >= 2)
-                .map(|(&ty, _)| ty)
-                .collect();
-
-            if types_with_multiple.is_empty() {
-                break;
-            }
-
             let move_kind = rng.gen_range(0..100);
 
-            if move_kind < 70 && !types_with_multiple.is_empty() {
-                // Swap two groups of the same type
-                let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
-                let gs = &groups_by_type[&ty];
-                let i = rng.gen_range(0..gs.len());
-                let j = rng.gen_range(0..gs.len());
-                if i == j { continue; }
-                let g1 = gs[i];
-                let g2 = gs[j];
+            if move_kind < 20 && !mut_pos.is_empty() {
+                // FULL SWAP: swap tile types + occupants at two non-IO positions
+                let ia = rng.gen_range(0..mut_pos.len());
+                let ib = rng.gen_range(0..mut_pos.len());
+                if ia == ib { continue; }
+                let (ra, ca) = mut_pos[ia];
+                let (rb, cb) = mut_pos[ib];
 
-                state.swap(g1, g2);
-                let (new_cost, _) = compute_cost(problem, &state);
+                let ty_a = fabric.grid[ra][ca];
+                let ty_b = fabric.grid[rb][cb];
+                if ty_a == ty_b { continue; }
+
+                let g_a = state.group_at(ra, ca);
+                let g_b = state.group_at(rb, cb);
+
+                // Collect affected groups
+                let mut moved: Vec<usize> = Vec::new();
+                if let Some(ga) = g_a { moved.push(ga); }
+                if let Some(gb) = g_b { moved.push(gb); }
+                let aff = affected_conns(&moved, &conns_for_group);
+
+                // Unroute affected connections
+                let old_aff_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
+                total_wl -= old_aff_wl;
+
+                // Apply move
+                fabric.grid[ra][ca] = ty_b;
+                fabric.grid[rb][cb] = ty_a;
+                if let Some(ga) = g_a { state.pos.remove(&ga); }
+                if let Some(gb) = g_b { state.pos.remove(&gb); }
+                state.occupied.remove(&(ra, ca));
+                state.occupied.remove(&(rb, cb));
+                if let Some(ga) = g_a { state.place(ga, rb, cb); }
+                if let Some(gb) = g_b { state.place(gb, ra, ca); }
+
+                // Re-route affected connections
+                let new_aff_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
+                total_wl += new_aff_wl;
+
+                let new_cost = cost_from_cmap(&cmap, total_wl);
                 let delta = new_cost - current_cost;
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
                     current_cost = new_cost;
+                    // Update per-group wirelength for affected groups
+                    for &g in &moved {
+                        group_wl.insert(g, 0);
+                    }
+                    for &ci in &aff {
+                        let conn = &problem.connections[ci];
+                        if let (Some(&(r1,c1)), Some(&(r2,c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+                            let d = manhattan(r1,c1,r2,c2) * conn.weight;
+                            *group_wl.entry(conn.src).or_insert(0) += d;
+                            *group_wl.entry(conn.dst).or_insert(0) += d;
+                        }
+                    }
                     accepted += 1;
                     outer_accepted += 1;
                 } else {
-                    state.swap(g1, g2); // undo
+                    // Undo: unroute new, undo move, re-route old
+                    let _new_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
+                    total_wl -= new_aff_wl;
+
+                    fabric.grid[ra][ca] = ty_a;
+                    fabric.grid[rb][cb] = ty_b;
+                    if let Some(ga) = g_a { state.pos.remove(&ga); }
+                    if let Some(gb) = g_b { state.pos.remove(&gb); }
+                    state.occupied.remove(&(ra, ca));
+                    state.occupied.remove(&(rb, cb));
+                    if let Some(ga) = g_a { state.place(ga, ra, ca); }
+                    if let Some(gb) = g_b { state.place(gb, rb, cb); }
+
+                    let _old_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
+                    total_wl += old_aff_wl;
+
+                    rejected += 1;
+                }
+            } else if move_kind < 70 {
+                // PLACEMENT SWAP: biased selection of two groups of the same type
+                let types_with_multiple: Vec<TileType> = groups_by_type.iter()
+                    .filter(|(_, gs)| gs.len() >= 2)
+                    .map(|(&ty, _)| ty)
+                    .collect();
+                if types_with_multiple.is_empty() { continue; }
+
+                let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
+                let gs = &groups_by_type[&ty];
+                let g1 = biased_pick_group(&group_wl, gs, &mut rng);
+                let g2 = gs[rng.gen_range(0..gs.len())];
+                if g1 == g2 { continue; }
+
+                let moved = [g1, g2];
+                let aff = affected_conns(&moved, &conns_for_group);
+
+                let old_aff_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
+                total_wl -= old_aff_wl;
+
+                state.swap(g1, g2);
+
+                let new_aff_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
+                total_wl += new_aff_wl;
+
+                let new_cost = cost_from_cmap(&cmap, total_wl);
+                let delta = new_cost - current_cost;
+
+                if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                    current_cost = new_cost;
+                    for &g in &moved {
+                        group_wl.insert(g, 0);
+                    }
+                    for &ci in &aff {
+                        let conn = &problem.connections[ci];
+                        if let (Some(&(r1,c1)), Some(&(r2,c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+                            let d = manhattan(r1,c1,r2,c2) * conn.weight;
+                            *group_wl.entry(conn.src).or_insert(0) += d;
+                            *group_wl.entry(conn.dst).or_insert(0) += d;
+                        }
+                    }
+                    accepted += 1;
+                    outer_accepted += 1;
+                } else {
+                    let _new_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
+                    total_wl -= new_aff_wl;
+                    state.swap(g1, g2);
+                    let _old_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
+                    total_wl += old_aff_wl;
                     rejected += 1;
                 }
             } else {
-                // Move a group to an empty tile of same type
-                let empties = empty_tiles_by_type(&state, &problem.fabric);
+                // MOVE TO EMPTY: biased group selection, move to empty tile of same type
+                let empties = empty_tiles_by_type(&state, &fabric);
                 let types_with_empties: Vec<TileType> = groups_by_type.iter()
                     .filter(|(&ty, _)| empties.get(&ty).map_or(false, |e| !e.is_empty()))
                     .map(|(&ty, _)| ty)
@@ -602,24 +843,48 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
 
                 let ty = types_with_empties[rng.gen_range(0..types_with_empties.len())];
                 let gs = &groups_by_type[&ty];
-                let g = gs[rng.gen_range(0..gs.len())];
+                let g = biased_pick_group(&group_wl, gs, &mut rng);
                 let empty_list = &empties[&ty];
                 let new_pos = empty_list[rng.gen_range(0..empty_list.len())];
                 let old_pos = state.pos[&g];
 
+                let moved = [g];
+                let aff = affected_conns(&moved, &conns_for_group);
+
+                let old_aff_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
+                total_wl -= old_aff_wl;
+
                 state.occupied.remove(&old_pos);
                 state.place(g, new_pos.0, new_pos.1);
-                let (new_cost, _) = compute_cost(problem, &state);
+
+                let new_aff_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
+                total_wl += new_aff_wl;
+
+                let new_cost = cost_from_cmap(&cmap, total_wl);
                 let delta = new_cost - current_cost;
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
                     current_cost = new_cost;
+                    for &g in &moved {
+                        group_wl.insert(g, 0);
+                    }
+                    for &ci in &aff {
+                        let conn = &problem.connections[ci];
+                        if let (Some(&(r1,c1)), Some(&(r2,c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+                            let d = manhattan(r1,c1,r2,c2) * conn.weight;
+                            *group_wl.entry(conn.src).or_insert(0) += d;
+                            *group_wl.entry(conn.dst).or_insert(0) += d;
+                        }
+                    }
                     accepted += 1;
                     outer_accepted += 1;
                 } else {
-                    // undo
+                    let _new_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
+                    total_wl -= new_aff_wl;
                     state.occupied.remove(&new_pos);
                     state.place(g, old_pos.0, old_pos.1);
+                    let _old_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
+                    total_wl += old_aff_wl;
                     rejected += 1;
                 }
             }
@@ -628,10 +893,24 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
             if current_cost < best_cost {
                 best_state = state.clone();
                 best_cost = current_cost;
+                best_fabric = fabric.clone();
+                best_cmap = cmap.clone();
+                best_wl = total_wl;
+            }
+
+            // Periodic verification in debug builds
+            #[cfg(debug_assertions)]
+            if total_iters % 5000 == 0 {
+                local_problem.fabric = fabric.clone();
+                let (verify_cost, _) = compute_cost(&local_problem, &state);
+                assert!(
+                    (verify_cost - current_cost).abs() < 1.0,
+                    "Incremental cost drift: incremental={:.1}, full={:.1}, iter={}",
+                    current_cost, verify_cost, total_iters
+                );
             }
         }
 
-        temperature *= config.cooling;
         cost_history.push((total_iters, current_cost));
 
         if outer % 100 == 0 {
@@ -643,22 +922,23 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
             println!("  Outer {}: T={:.4}, cost={:.1}, best={:.1}, accept_rate={:.3}",
                 outer, temperature, current_cost, best_cost, rate);
         }
+        outer += 1;
 
-        // Early termination if acceptance rate is very low
         if outer > 200 && outer_accepted == 0 {
             println!("  Frozen at outer iteration {} (no accepts in inner loop)", outer);
             break;
         }
     }
 
-    // Final cost breakdown from best state
-    let (_, final_breakdown) = compute_cost(problem, &best_state);
+    // Final verification with full cost computation
+    local_problem.fabric = best_fabric.clone();
+    let (verify_cost, final_breakdown) = compute_cost(&local_problem, &best_state);
 
     let elapsed = start_time.elapsed().as_secs_f64();
-    println!("\n=== Placement Result ({:.2}s) ===", elapsed);
+    println!("\n=== Placement Result ({:.2}s, {:.0} iter/s) ===", elapsed, total_iters as f64 / elapsed);
     println!("Total iterations: {}", total_iters);
     println!("Accepted: {}, Rejected: {}", accepted, rejected);
-    println!("Final cost: {:.1}", best_cost);
+    println!("Final cost: {:.1} (verified: {:.1})", best_cost, verify_cost);
     println!("  Wirelength:      {}", final_breakdown.total_wirelength);
     println!("  Total congestion: {}", final_breakdown.total_congestion);
     println!("  Max congestion:   {}", final_breakdown.max_congestion);
@@ -674,6 +954,7 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         max_congestion: final_breakdown.max_congestion,
         congested_links: final_breakdown.congested_links,
         cost_history,
+        final_fabric: Some(best_fabric),
     }
 }
 
@@ -953,6 +1234,7 @@ pub fn anneal_co_optimize(
             max_congestion: final_breakdown.max_congestion,
             congested_links: final_breakdown.congested_links,
             cost_history,
+            final_fabric: Some(best_fabric),
         },
     }
 }
@@ -1617,5 +1899,48 @@ mod tests {
 
         assert!(co_result.placement.cost <= co_result.placement.initial_cost,
             "Co-optimization should not make things worse");
+    }
+
+    #[test]
+    fn test_4x4_linear_chain() {
+        use TileType::*;
+
+        let fabric = CgraFabric::uniform(4, &[CU, CU, CU, CU]);
+
+        let groups: Vec<GroupInfo> = (0..16)
+            .map(|i| GroupInfo { id: i, tile_type: CU })
+            .collect();
+
+        let connections: Vec<Connection> = (0..15)
+            .map(|i| Connection { src: i, dst: i + 1, weight: 1 })
+            .collect();
+
+        let cluster_membership = single_cluster(&groups);
+
+        let problem = PlacementProblem {
+            fabric: fabric.clone(),
+            groups: groups.clone(),
+            connections,
+            cluster_membership,
+        };
+
+        let config = AnnealConfig {
+            max_seconds: 10.0,
+            ..Default::default()
+        };
+        let result = anneal_with_config(&problem, &config);
+
+        result.print_ascii(&fabric, &groups);
+        result.print_congestion_heatmap(&problem);
+        result.print_cost_history();
+        result.write_dot_files("test_4x4_linear", &problem);
+
+        let (_, breakdown) = compute_cost(&problem, &result.state);
+        println!("\nFinal: WL={}, Cong={}, MaxCong={}",
+            breakdown.total_wirelength, breakdown.total_congestion, breakdown.max_congestion);
+
+        assert!(breakdown.max_congestion == 0,
+            "Trivial snake solution should have zero congestion, got max_cong={}",
+            breakdown.max_congestion);
     }
 }

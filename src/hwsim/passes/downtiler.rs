@@ -786,23 +786,61 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         b_formatted.push(b_rpt_out);
                     }
 
-                    // SystolicMatmulT: all formatted A & B → par_factor outputs
+                    // Spatial systolic grid: par_factor x par_factor MatmulT PEs
+                    // A flows horizontally (left to right), W flows vertically (top to bottom)
+                    // Partial sums chain down each column; bottom row outputs to Accum
+                    let p = self.par_factor;
                     let systolic_outs: Vec<ChannelID> =
-                        (0..self.par_factor).map(|_| ChannelID::new()).collect();
-                    let systolic = nodes::SystolicMatmulT::new_with_tile_size(
-                        a_formatted,
-                        b_formatted,
-                        systolic_outs.clone(),
-                        self.par_factor,
-                        Downtiler::crop_shape(&new_dim),
-                    );
-                    all_nodes.push(Box::new(systolic) as Box<dyn Node>);
+                        (0..p).map(|_| ChannelID::new()).collect();
 
-                    // Per-output Accum
-                    for lane in 0..self.par_factor {
+                    let mut a_out_ch: Vec<Vec<Option<ChannelID>>> = vec![vec![None; p]; p];
+                    let mut b_out_ch: Vec<Vec<Option<ChannelID>>> = vec![vec![None; p]; p];
+                    let mut psum_out_ch: Vec<Vec<ChannelID>> = vec![vec![ChannelID::new(); p]; p];
+
+                    for m in 0..p {
+                        for n in 0..p {
+                            if n < p - 1 {
+                                a_out_ch[m][n] = Some(ChannelID::new());
+                            }
+                            if m < p - 1 {
+                                b_out_ch[m][n] = Some(ChannelID::new());
+                                psum_out_ch[m][n] = ChannelID::new();
+                            } else {
+                                psum_out_ch[m][n] = systolic_outs[n];
+                            }
+                        }
+                    }
+
+                    for m in 0..p {
+                        for n in 0..p {
+                            let a_in = if n == 0 { a_formatted[m] } else { a_out_ch[m][n - 1].unwrap() };
+                            let a_out = a_out_ch[m][n];
+                            let w_in = if m == 0 { b_formatted[n] } else { b_out_ch[m - 1][n].unwrap() };
+                            let w_out = b_out_ch[m][n];
+                            let psum_in = if m == 0 { None } else { Some(psum_out_ch[m - 1][n]) };
+                            let psum_out = psum_out_ch[m][n];
+
+                            let pe = nodes::MatmulT::new_with_tile_size(
+                                a_in,
+                                a_out,
+                                psum_in,
+                                psum_out,
+                                w_in,
+                                w_out,
+                                m,
+                                p,
+                                m == p - 1 && n == p - 1,
+                                Downtiler::crop_shape(&new_dim),
+                            );
+                            all_nodes.push(Box::new(pe) as Box<dyn Node>);
+                        }
+                    }
+
+                    // Per-column Accum on the bottom row's output
+                    for n in 0..p {
                         let acc = nodes::Accum::new_with_tile_size(
-                            vec![systolic_outs[lane]],
-                            out_all[lane],
+                            vec![systolic_outs[n]],
+                            out_all[n],
                             TypelessFunction {
                                 operations: vec![(
                                     Operation::Add(
