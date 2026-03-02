@@ -325,6 +325,17 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
 
     FIFOF#(VCCreditFlit) credit_fifo <- mkPipelineFIFOF;
     FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 5);
+    PulseWire ack_pulse <- mkPulseWire;
+
+    rule do_ack if (ack_pulse);
+        let data = data_out.first;
+        data_out.deq;
+        if (!vc_data_is_cancel(data.data))
+            credit_fifo.enq(VCCreditFlit {
+                vc: vc_id, src_x: xl, src_y: yl,
+                x: data.src_x, y: data.src_y, data: ?
+            });
+    endrule
 
     method Action put(VCDataFlit data) = data_out.enq(data);
 
@@ -338,14 +349,8 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
             return data_out.first.data;
         endmethod
         method Action ack();
-            if (data_out.notEmpty && credit_fifo.notFull) begin
-                let data <- toGet(data_out).get;
-                if (!vc_data_is_cancel(data.data))
-                    credit_fifo.enq(VCCreditFlit {
-                        vc: vc_id, src_x: xl, src_y: yl,
-                        x: data.src_x, y: data.src_y, data: ?
-                    });
-            end
+            if (data_out.notEmpty && credit_fifo.notFull)
+                ack_pulse.send();
         endmethod
     endinterface
 
@@ -357,14 +362,8 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
                 return tagged Invalid;
         endmethod
         method Action ack();
-            if (data_out.notEmpty && credit_fifo.notFull) begin
-                let data <- toGet(data_out).get;
-                if (!vc_data_is_cancel(data.data))
-                    credit_fifo.enq(VCCreditFlit {
-                        vc: vc_id, src_x: xl, src_y: yl,
-                        x: data.src_x, y: data.src_y, data: ?
-                    });
-            end
+            if (data_out.notEmpty && credit_fifo.notFull)
+                ack_pulse.send();
         endmethod
     endinterface
 endmodule
