@@ -152,7 +152,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
-    let cu1 <- mkReconfigurableComputeUnit(map(as_bits_fifof, internal_fifos[4]), map(as_bits_fifof, internal_fifos[5]), id, 4);
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[4], internal_fifos[5], id, 4);
     PulseWire dequeueing_any <- mkPulseWireOR;
     
 
