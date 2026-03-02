@@ -109,7 +109,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
 
     /****** Internal Units ******/
     // Stages (always instantiated)
-    let mmu1 <- mkReconfigurableMatmulUnit(internal_fifos[0], internal_fifos[1], id, 0);
+    let mmu1 <- mkReconfigurableMatmulUnit(matmul_t_tile, add_tile, internal_fifos[0], internal_fifos[1], id, 0);
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[1], internal_fifos[2], id, 1);
     PulseWire dequeueing_any <- mkPulseWireOR;
     

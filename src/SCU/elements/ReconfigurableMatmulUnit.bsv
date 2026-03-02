@@ -11,10 +11,11 @@ import SpecialFIFOs::*;
 import CommitIfc::*;
 import Types::*;
 import BinaryMap::*;
-// import TileMMU_Pure::*;
+import GemmNode::*;
 
 typedef enum {
     BinaryMap_Selected,
+    GemmNode_Selected,
     None_Selected
 } SelectedCU deriving (Bits, Eq, FShow);
     
@@ -26,9 +27,6 @@ typedef enum {
 `endif
 
 module mkMatmulALU(ALU);
-    // Reg#(void) done <- mkRegU;
-    // TileMMU_IFC tmmu <- mkTileMMU_Pure();
-
     method Tile compute_unary(Tile x, Opcode opc);
         return ?;
     endmethod
@@ -46,6 +44,8 @@ interface ReconfigurableMatmulUnit;
 endinterface 
 
 module mkReconfigurableMatmulUnit#(
+    function Tile compute_product(Tile a, Tile b),
+    function Tile accumulate(Tile partial, Tile incoming),
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs, 
     Reg#(Maybe#(GlobalPortID)) my_id,
@@ -55,8 +55,9 @@ module mkReconfigurableMatmulUnit#(
     ALU alu <- mkMatmulALU();
     PulseWire reconfiguring <- mkPulseWire;
 
-    // Only operator: BinaryMap
+    // Operators (always instantiated; config selects which one is active)
     let binarymap <- mkBinaryMap(alu.compute_binary, id);
+    let gemmnode <- mkGemmNode(compute_product, accumulate, id);
 
     // Logical->physical selectors (MetaUnit-style)
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
@@ -66,12 +67,24 @@ module mkReconfigurableMatmulUnit#(
     function Tuple2#(
         Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))),
         Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))
-    ) decodeMatmulIndices(BinaryMapConfig cfg);
+    ) decodeMatmulIndices(ReconfigurableMatmulUnitConfig cfg);
         Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_indices = replicate(tagged Invalid);
         Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_indices = replicate(tagged Invalid);
-        input_indices[0] = tagged Valid cfg.input_idx[0];
-        input_indices[1] = tagged Valid cfg.input_idx[1];
-        output_indices[0] = tagged Valid cfg.output_idx;
+        case (cfg) matches
+            tagged Tag_BinaryMap .x: begin
+                input_indices[0] = tagged Valid x.input_idx[0];
+                input_indices[1] = tagged Valid x.input_idx[1];
+                output_indices[0] = tagged Valid x.output_idx;
+            end
+            tagged Tag_GemmNode .x: begin
+                input_indices[0] = tagged Valid x.a_input_idx;
+                input_indices[1] = tagged Valid x.b_input_idx;
+                input_indices[2] = tagged Valid x.c_input_idx;
+                output_indices[0] = tagged Valid x.a_output_idx;
+                output_indices[1] = tagged Valid x.b_output_idx;
+                output_indices[2] = tagged Valid x.c_output_idx;
+            end
+        endcase
         return tuple2(input_indices, output_indices);
     endfunction
 
@@ -85,20 +98,34 @@ module mkReconfigurableMatmulUnit#(
             end
         end
 
+        // BinaryMap: logical 0,1
         if (demuxed_inputs[0] matches tagged Valid .m) begin
             binarymap.recv[0].datain(m);
+            gemmnode.recv_a.datain(m);
         end
         if (demuxed_inputs[1] matches tagged Valid .m) begin
             binarymap.recv[1].datain(m);
+            gemmnode.recv_b.datain(m);
+        end
+        // GemmNode: logical 2 (C input)
+        if (demuxed_inputs[2] matches tagged Valid .m) begin
+            gemmnode.recv_c.datain(m);
         end
     endrule
 
     function Maybe#(Tuple2#(ChannelMessage, Action)) findOutput(Integer i);
         Maybe#(Tuple2#(ChannelMessage, Action)) r = tagged Invalid;
         if (i == 0) begin
-            if (binarymap.send.dataout() matches tagged Valid .v) begin
+            if (binarymap.send.dataout() matches tagged Valid .v)
                 r = tagged Valid tuple2(v, binarymap.send.ack);
-            end
+            else if (gemmnode.send_a.dataout() matches tagged Valid .v)
+                r = tagged Valid tuple2(v, gemmnode.send_a.ack);
+        end else if (i == 1) begin
+            if (gemmnode.send_b.dataout() matches tagged Valid .v)
+                r = tagged Valid tuple2(v, gemmnode.send_b.ack);
+        end else if (i == 2) begin
+            if (gemmnode.send_c.dataout() matches tagged Valid .v)
+                r = tagged Valid tuple2(v, gemmnode.send_c.ack);
         end
         return r;
     endfunction
@@ -156,8 +183,9 @@ module mkReconfigurableMatmulUnit#(
 
     rule dequeue_inputs if (!reconfiguring);
         Vector#(NUM_PORTS, Bool) deq_from = replicate(False);
-        deq_from[0] = binarymap.recv[0].accept;
-        deq_from[1] = binarymap.recv[1].accept;
+        deq_from[0] = binarymap.recv[0].accept || gemmnode.recv_a.accept;
+        deq_from[1] = binarymap.recv[1].accept || gemmnode.recv_b.accept;
+        deq_from[2] = gemmnode.recv_c.accept;
 
         Vector#(NUM_PORTS, Bool) to_deq = replicate(False);
         for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
@@ -175,6 +203,7 @@ module mkReconfigurableMatmulUnit#(
     
     method ActionValue#(Maybe#(ReconfigurableMatmulUnitState)) set_new_config(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
         reconfiguring.send();
+
         if (cfg matches tagged Valid .v) begin
             let {input_indices, output_indices} = decodeMatmulIndices(v);
             input_selector <= input_indices;
@@ -184,22 +213,47 @@ module mkReconfigurableMatmulUnit#(
             output_selector <= replicate(tagged Invalid);
         end
 
-        // ReconfigurableMatmulUnitConfig is an alias of BinaryMapConfig
-        let st <- binarymap.set_new_config_raw(cfg);
-        return st;
+        // Dispatch to the right operator, deselect the other
+        Maybe#(ReconfigurableMatmulUnitState) prev_state = tagged Invalid;
+        case (cfg) matches
+            tagged Valid (tagged Tag_BinaryMap .bm_cfg): begin
+                let bm_st <- binarymap.set_new_config_raw(tagged Valid bm_cfg);
+                let _unused <- gemmnode.set_new_config_raw(tagged Invalid);
+                if (bm_st matches tagged Valid .s)
+                    prev_state = tagged Valid tagged Tag_BinaryMap s;
+            end
+            tagged Valid (tagged Tag_GemmNode .gn_cfg): begin
+                let _unused <- binarymap.set_new_config_raw(tagged Invalid);
+                let gn_st <- gemmnode.set_new_config_raw(tagged Valid gn_cfg);
+                if (gn_st matches tagged Valid .s)
+                    prev_state = tagged Valid tagged Tag_GemmNode s;
+            end
+            default: begin
+                let _unused1 <- binarymap.set_new_config_raw(tagged Invalid);
+                let _unused2 <- gemmnode.set_new_config_raw(tagged Invalid);
+            end
+        endcase
+
+        return prev_state;
     endmethod
 
     method Action set_state(Maybe#(ReconfigurableMatmulUnitState) st);
         reconfiguring.send();
-        binarymap.set_state_raw(st);
+        if (st matches tagged Valid .v) begin
+            case (v) matches
+                tagged Tag_BinaryMap .bm_st: binarymap.set_state_raw(tagged Valid bm_st);
+                tagged Tag_GemmNode .gn_st: gemmnode.set_state_raw(tagged Valid gn_st);
+            endcase
+        end
     endmethod
 
     method Action set_default_config();
         reconfiguring.send();
         binarymap.set_default_config();
+        gemmnode.set_default_config();
     endmethod
 
     method Bool active();
-        return binarymap.active();
+        return binarymap.active() || gemmnode.active();
     endmethod
 endmodule 

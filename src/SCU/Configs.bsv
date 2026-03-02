@@ -470,9 +470,43 @@ typedef union tagged {
 // All data required to preempt/resume a compute-node
 typedef Tuple2#(Maybe#(ReconfigurableComputeUnitConfig), Maybe#(ReconfigurableComputeUnitState)) ReconfigurableComputeUnitSnapshot;
 
-typedef BinaryMapConfig ReconfigurableMatmulUnitConfig;
-typedef BinaryMapState ReconfigurableMatmulUnitState;
-typedef Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) ReconfigurableMatmulUnitSnapshot;
+// GemmNode: systolic GEMM processing element
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) a_input_idx;
+    UInt#(TLog#(NUM_PORTS)) b_input_idx;
+    UInt#(TLog#(NUM_PORTS)) c_input_idx;
+    UInt#(TLog#(NUM_PORTS)) a_output_idx;
+    UInt#(TLog#(NUM_PORTS)) b_output_idx;
+    UInt#(TLog#(NUM_PORTS)) c_output_idx;
+    UInt#(8) num_weight_loads;
+    UInt#(8) size;
+    Bool is_left;
+    Bool is_top;
+} GemmNodeConfig deriving (Bits, FShow, Eq);
+
+typedef union tagged {
+    UInt#(8) GemmPhase_LoadingWeights;
+    UInt#(8) GemmPhase_Computing;
+} GemmNodePhase deriving (Bits, FShow, Eq);
+
+typedef struct {
+    GemmNodePhase phase;
+    Maybe#(Tile) stored_weight;
+    UInt#(8) prefetch_count;
+    Bool prefetch_done;
+} GemmNodeState deriving (Bits, FShow, Eq);
+
+typedef union tagged {
+    BinaryMapConfig Tag_BinaryMap;
+    GemmNodeConfig  Tag_GemmNode;
+} ReconfigurableMatmulUnitConfig deriving (Bits, FShow, Eq);
+
+typedef union tagged {
+    BinaryMapState Tag_BinaryMap;
+    GemmNodeState  Tag_GemmNode;
+} ReconfigurableMatmulUnitState deriving (Bits, FShow, Eq);
+
+typedef Tuple2#(Maybe#(ReconfigurableMatmulUnitConfig), Maybe#(ReconfigurableMatmulUnitState)) ReconfigurableMatmulUnitSnapshot;
 
 typedef union tagged {
     BufferizeConfig Tag_Bufferize;
