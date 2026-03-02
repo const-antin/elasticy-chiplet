@@ -139,8 +139,8 @@ module mkReassemble#(
 
     function RecvCommit#(ChannelMessageBits) mkRecvInput(Integer i);
         return (interface RecvCommit;
-            method Action datain(ChannelMessage msg);
-                input_messages[i] <= tagged Valid msg;
+            method Action datain(ChannelMessageBits msg_bits);
+                input_messages[i] <= tagged Valid unpack(msg_bits);
             endmethod
             method Bool accept();
                 Bool rv = False;
