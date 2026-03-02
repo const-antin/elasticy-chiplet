@@ -283,22 +283,22 @@ module mkPagedPreemptionTable#(
             tagged Tag_Request .rq: begin
                 preempt_request_fwd_recv.fifof.deq();
                 fwd_bypass[1] <= tagged Valid DataWithTarget {
-                    data: ChannelMessage {
+                    data: pack(ChannelMessage {
                         body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                         id: rq.request_id,
                         ctr: 0
-                    },
+                    }),
                     x: dest_x, y: dest_y
                 };
             end
             tagged Tag_Terminate .rq: begin
                 preempt_request_fwd_recv.fifof.deq();
                 fwd_bypass[1] <= tagged Valid DataWithTarget {
-                    data: ChannelMessage {
+                    data: pack(ChannelMessage {
                         body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                         id: rq.request_id,
                         ctr: 0
-                    },
+                    }),
                     x: dest_x, y: dest_y
                 };
             end
@@ -369,7 +369,7 @@ module mkPagedPreemptionTable#(
         storage.deq(loc);
 
         if (next matches tagged Tag_ChannelMessage .msg) begin
-            from_preempt_send.fifof.enq(DataWithTarget {data: msg, x: x, y: y});
+            from_preempt_send.fifof.enq(DataWithTarget {data: pack(msg), x: x, y: y});
             `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", t, next_output_index, loc, fshow(next)));
         end else begin
             `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Next would be %s, so we invalidate the active read", t, next_output_index, fshow(next)));

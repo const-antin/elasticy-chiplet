@@ -110,6 +110,14 @@ ReconfigurableIO_3META_Config config_6 = ReconfigurableIO_3META_Config {
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False
  };
+//   ReconfigurableMETA_CHAIN_3_Config meta_sink = ReconfigurableMETA_CHAIN_3_Config {
+//     mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(3)},
+//     mu2: tagged Invalid,
+//     mu3: tagged Invalid,
+//     id: StreamID{ id:7, compute_type: ComputeType_MU },
+//     targets: replicate(tagged Invalid),
+//     ready: False
+//   };
 
 (* synthesize *)
 module mkPackedConfigsSmoke(Empty);

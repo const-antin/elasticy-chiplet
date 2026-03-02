@@ -1,0 +1,481 @@
+import FIFOF::*;
+import Vector::*;
+import List::*;
+import Connectable::*;
+import SpecialFIFOs::*;
+import FShow::*;
+import GetPut::*;
+import StmtFSM::*;
+import InterconnectTypes::*;
+import Types::*;
+import CommitIfc::*;
+import Parameters::*;
+
+`include "DebugFlags.bsv"
+`ifdef DEBUG_INTERCONNECT
+`define DEBUG_VC_DISPLAY(args) $display args
+`else
+`define DEBUG_VC_DISPLAY(args) if (False) $display args
+`endif
+
+function Bool vc_data_is_cancel(ChannelMessageBits data);
+    ChannelMessage cm = unpack(data);
+    Bool is_cancel = False;
+    if (cm.body matches tagged Tag_Terminate .canc)
+        is_cancel = True;
+    return is_cancel;
+endfunction
+
+// ============================================================================
+// VCRouter: XY router with per-VC buffering.
+// Mirrors the original mkRouter pattern: ALL routing via methods, NO internal rules.
+// Ext output uses 4 explicit methods (into_ext_0..3) to avoid scheduling cycles.
+// ============================================================================
+
+interface VCRouterIfc#(type data_t, numeric type num_vcs);
+    method ActionValue#(VCFlit#(data_t)) into_top();
+    method ActionValue#(VCFlit#(data_t)) into_bottom();
+    method ActionValue#(VCFlit#(data_t)) into_left();
+    method ActionValue#(VCFlit#(data_t)) into_right();
+    method ActionValue#(VCFlit#(data_t)) into_ext_0();
+    method ActionValue#(VCFlit#(data_t)) into_ext_1();
+    method ActionValue#(VCFlit#(data_t)) into_ext_2();
+    method ActionValue#(VCFlit#(data_t)) into_ext_3();
+
+    method Action put_top(VCFlit#(data_t) flit);
+    method Action put_bottom(VCFlit#(data_t) flit);
+    method Action put_left(VCFlit#(data_t) flit);
+    method Action put_right(VCFlit#(data_t) flit);
+
+    interface Vector#(num_vcs, FIFOF#(VCFlit#(data_t))) ext_in;
+endinterface
+
+module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
+    provisos (Bits#(data_t, data_t_size));
+
+    XLoc x_loc = truncate(x_int);
+    YLoc y_loc = truncate(y_int);
+
+    // 20 input FIFOs: 4 dirs × 4 VCs each + 4 ext
+    FIFOF#(VCFlit#(data_t)) t0 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) t1 <- mkPipelineFIFOF;
+    FIFOF#(VCFlit#(data_t)) t2 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) t3 <- mkPipelineFIFOF;
+    FIFOF#(VCFlit#(data_t)) b0 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) b1 <- mkPipelineFIFOF;
+    FIFOF#(VCFlit#(data_t)) b2 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) b3 <- mkPipelineFIFOF;
+    FIFOF#(VCFlit#(data_t)) l0 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) l1 <- mkPipelineFIFOF;
+    FIFOF#(VCFlit#(data_t)) l2 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) l3 <- mkPipelineFIFOF;
+    FIFOF#(VCFlit#(data_t)) r0 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) r1 <- mkPipelineFIFOF;
+    FIFOF#(VCFlit#(data_t)) r2 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) r3 <- mkPipelineFIFOF;
+    FIFOF#(VCFlit#(data_t)) e0 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) e1 <- mkPipelineFIFOF;
+    FIFOF#(VCFlit#(data_t)) e2 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) e3 <- mkPipelineFIFOF;
+
+    function Bool gT(VCFlit#(data_t) f) = (f.x == x_loc && f.y < y_loc);
+    function Bool gB(VCFlit#(data_t) f) = (f.x == x_loc && f.y > y_loc);
+    function Bool gL(VCFlit#(data_t) f) = (f.x < x_loc);
+    function Bool gR(VCFlit#(data_t) f) = (f.x > x_loc);
+    function Bool gE(VCFlit#(data_t) f) = (f.x == x_loc && f.y == y_loc);
+
+    function Bool ne(FIFOF#(VCFlit#(data_t)) fifo, function Bool chk(VCFlit#(data_t) f));
+        return fifo.notEmpty && chk(fifo.first);
+    endfunction
+
+    function Action enq_by_vc(FIFOF#(VCFlit#(data_t)) f0, FIFOF#(VCFlit#(data_t)) f1,
+                              FIFOF#(VCFlit#(data_t)) f2, FIFOF#(VCFlit#(data_t)) f3,
+                              VCFlit#(data_t) flit);
+        action
+            if      (flit.vc == 0) f0.enq(flit);
+            else if (flit.vc == 1) f1.enq(flit);
+            else if (flit.vc == 2) f2.enq(flit);
+            else                   f3.enq(flit);
+        endaction
+    endfunction
+
+    // ---- into_top: from B, L, R, Ext ----
+    method ActionValue#(VCFlit#(data_t)) into_top() if (
+        ne(b0,gT)||ne(b1,gT)||ne(b2,gT)||ne(b3,gT)||
+        ne(l0,gT)||ne(l1,gT)||ne(l2,gT)||ne(l3,gT)||
+        ne(r0,gT)||ne(r1,gT)||ne(r2,gT)||ne(r3,gT)||
+        ne(e0,gT)||ne(e1,gT)||ne(e2,gT)||ne(e3,gT)
+    );
+        VCFlit#(data_t) d = ?;
+        if      (ne(b0,gT)) begin d=b0.first; b0.deq; end
+        else if (ne(l0,gT)) begin d=l0.first; l0.deq; end
+        else if (ne(r0,gT)) begin d=r0.first; r0.deq; end
+        else if (ne(e0,gT)) begin d=e0.first; e0.deq; end
+        else if (ne(b1,gT)) begin d=b1.first; b1.deq; end
+        else if (ne(l1,gT)) begin d=l1.first; l1.deq; end
+        else if (ne(r1,gT)) begin d=r1.first; r1.deq; end
+        else if (ne(e1,gT)) begin d=e1.first; e1.deq; end
+        else if (ne(b2,gT)) begin d=b2.first; b2.deq; end
+        else if (ne(l2,gT)) begin d=l2.first; l2.deq; end
+        else if (ne(r2,gT)) begin d=r2.first; r2.deq; end
+        else if (ne(e2,gT)) begin d=e2.first; e2.deq; end
+        else if (ne(b3,gT)) begin d=b3.first; b3.deq; end
+        else if (ne(l3,gT)) begin d=l3.first; l3.deq; end
+        else if (ne(r3,gT)) begin d=r3.first; r3.deq; end
+        else if (ne(e3,gT)) begin d=e3.first; e3.deq; end
+        return d;
+    endmethod
+
+    // ---- into_bottom: from T, L, R, Ext ----
+    method ActionValue#(VCFlit#(data_t)) into_bottom() if (
+        ne(t0,gB)||ne(t1,gB)||ne(t2,gB)||ne(t3,gB)||
+        ne(l0,gB)||ne(l1,gB)||ne(l2,gB)||ne(l3,gB)||
+        ne(r0,gB)||ne(r1,gB)||ne(r2,gB)||ne(r3,gB)||
+        ne(e0,gB)||ne(e1,gB)||ne(e2,gB)||ne(e3,gB)
+    );
+        VCFlit#(data_t) d = ?;
+        if      (ne(t0,gB)) begin d=t0.first; t0.deq; end
+        else if (ne(l0,gB)) begin d=l0.first; l0.deq; end
+        else if (ne(r0,gB)) begin d=r0.first; r0.deq; end
+        else if (ne(e0,gB)) begin d=e0.first; e0.deq; end
+        else if (ne(t1,gB)) begin d=t1.first; t1.deq; end
+        else if (ne(l1,gB)) begin d=l1.first; l1.deq; end
+        else if (ne(r1,gB)) begin d=r1.first; r1.deq; end
+        else if (ne(e1,gB)) begin d=e1.first; e1.deq; end
+        else if (ne(t2,gB)) begin d=t2.first; t2.deq; end
+        else if (ne(l2,gB)) begin d=l2.first; l2.deq; end
+        else if (ne(r2,gB)) begin d=r2.first; r2.deq; end
+        else if (ne(e2,gB)) begin d=e2.first; e2.deq; end
+        else if (ne(t3,gB)) begin d=t3.first; t3.deq; end
+        else if (ne(l3,gB)) begin d=l3.first; l3.deq; end
+        else if (ne(r3,gB)) begin d=r3.first; r3.deq; end
+        else if (ne(e3,gB)) begin d=e3.first; e3.deq; end
+        return d;
+    endmethod
+
+    // ---- into_left: from R, Ext ----
+    method ActionValue#(VCFlit#(data_t)) into_left() if (
+        ne(r0,gL)||ne(r1,gL)||ne(r2,gL)||ne(r3,gL)||
+        ne(e0,gL)||ne(e1,gL)||ne(e2,gL)||ne(e3,gL)
+    );
+        VCFlit#(data_t) d = ?;
+        if      (ne(r0,gL)) begin d=r0.first; r0.deq; end
+        else if (ne(e0,gL)) begin d=e0.first; e0.deq; end
+        else if (ne(r1,gL)) begin d=r1.first; r1.deq; end
+        else if (ne(e1,gL)) begin d=e1.first; e1.deq; end
+        else if (ne(r2,gL)) begin d=r2.first; r2.deq; end
+        else if (ne(e2,gL)) begin d=e2.first; e2.deq; end
+        else if (ne(r3,gL)) begin d=r3.first; r3.deq; end
+        else if (ne(e3,gL)) begin d=e3.first; e3.deq; end
+        return d;
+    endmethod
+
+    // ---- into_right: from L, Ext ----
+    method ActionValue#(VCFlit#(data_t)) into_right() if (
+        ne(l0,gR)||ne(l1,gR)||ne(l2,gR)||ne(l3,gR)||
+        ne(e0,gR)||ne(e1,gR)||ne(e2,gR)||ne(e3,gR)
+    );
+        VCFlit#(data_t) d = ?;
+        if      (ne(l0,gR)) begin d=l0.first; l0.deq; end
+        else if (ne(e0,gR)) begin d=e0.first; e0.deq; end
+        else if (ne(l1,gR)) begin d=l1.first; l1.deq; end
+        else if (ne(e1,gR)) begin d=e1.first; e1.deq; end
+        else if (ne(l2,gR)) begin d=l2.first; l2.deq; end
+        else if (ne(e2,gR)) begin d=e2.first; e2.deq; end
+        else if (ne(l3,gR)) begin d=l3.first; l3.deq; end
+        else if (ne(e3,gR)) begin d=e3.first; e3.deq; end
+        return d;
+    endmethod
+
+    // ---- Ext output methods (per-VC): from all phys dirs + ext, local dest ----
+    method ActionValue#(VCFlit#(data_t)) into_ext_0() if (ne(l0,gE)||ne(r0,gE)||ne(t0,gE)||ne(b0,gE)||ne(e0,gE));
+        VCFlit#(data_t) d = ?;
+        if      (ne(l0,gE)) begin d=l0.first; l0.deq; end
+        else if (ne(r0,gE)) begin d=r0.first; r0.deq; end
+        else if (ne(t0,gE)) begin d=t0.first; t0.deq; end
+        else if (ne(b0,gE)) begin d=b0.first; b0.deq; end
+        else if (ne(e0,gE)) begin d=e0.first; e0.deq; end
+        return d;
+    endmethod
+
+    method ActionValue#(VCFlit#(data_t)) into_ext_1() if (ne(l1,gE)||ne(r1,gE)||ne(t1,gE)||ne(b1,gE)||ne(e1,gE));
+        VCFlit#(data_t) d = ?;
+        if      (ne(l1,gE)) begin d=l1.first; l1.deq; end
+        else if (ne(r1,gE)) begin d=r1.first; r1.deq; end
+        else if (ne(t1,gE)) begin d=t1.first; t1.deq; end
+        else if (ne(b1,gE)) begin d=b1.first; b1.deq; end
+        else if (ne(e1,gE)) begin d=e1.first; e1.deq; end
+        return d;
+    endmethod
+
+    method ActionValue#(VCFlit#(data_t)) into_ext_2() if (ne(l2,gE)||ne(r2,gE)||ne(t2,gE)||ne(b2,gE)||ne(e2,gE));
+        VCFlit#(data_t) d = ?;
+        if      (ne(l2,gE)) begin d=l2.first; l2.deq; end
+        else if (ne(r2,gE)) begin d=r2.first; r2.deq; end
+        else if (ne(t2,gE)) begin d=t2.first; t2.deq; end
+        else if (ne(b2,gE)) begin d=b2.first; b2.deq; end
+        else if (ne(e2,gE)) begin d=e2.first; e2.deq; end
+        return d;
+    endmethod
+
+    method ActionValue#(VCFlit#(data_t)) into_ext_3() if (ne(l3,gE)||ne(r3,gE)||ne(t3,gE)||ne(b3,gE)||ne(e3,gE));
+        VCFlit#(data_t) d = ?;
+        if      (ne(l3,gE)) begin d=l3.first; l3.deq; end
+        else if (ne(r3,gE)) begin d=r3.first; r3.deq; end
+        else if (ne(t3,gE)) begin d=t3.first; t3.deq; end
+        else if (ne(b3,gE)) begin d=b3.first; b3.deq; end
+        else if (ne(e3,gE)) begin d=e3.first; e3.deq; end
+        return d;
+    endmethod
+
+    method Action put_top(VCFlit#(data_t) flit)    = enq_by_vc(t0,t1,t2,t3, flit);
+    method Action put_bottom(VCFlit#(data_t) flit) = enq_by_vc(b0,b1,b2,b3, flit);
+    method Action put_left(VCFlit#(data_t) flit)   = enq_by_vc(l0,l1,l2,l3, flit);
+    method Action put_right(VCFlit#(data_t) flit)  = enq_by_vc(r0,r1,r2,r3, flit);
+
+    interface ext_in = cons(e0, cons(e1, cons(e2, cons(e3, nil))));
+endmodule
+
+(* synthesize *)
+module mkVCChannelMessageRouter#(UInt#(32) x, UInt#(32) y) (VCRouterIfc#(ChannelMessageBits, 4));
+    let r <- mkVCRouter4(x, y);
+    return r;
+endmodule
+
+(* synthesize *)
+module mkVCCreditRouter#(UInt#(32) x, UInt#(32) y) (VCRouterIfc#(Credit, 4));
+    let r <- mkVCRouter4(x, y);
+    return r;
+endmodule
+
+// ============================================================================
+// VCInputUnit
+// ============================================================================
+
+interface VCInputUnitIfc;
+    method ActionValue#(VCDataFlit) get_next();
+    method Action put_credit(VCCreditFlit credit);
+    interface RecvCommit#(DataWithTarget) recv;
+endinterface
+
+module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id, Bit#(4) port_id) (VCInputUnitIfc);
+    XLoc xl = unpack(truncate(pack(x)));
+    YLoc yl = unpack(truncate(pack(y)));
+
+    Wire#(DataWithTarget) data_attached <- mkWire;
+    Wire#(Bool) accepted <- mkDWire(False);
+    FIFOF#(DataWithTarget) data_in <- mkPipelineFIFOF;
+    Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
+    Reg#(Maybe#(Tuple2#(XLoc, YLoc))) last_target <- mkReg(tagged Invalid);
+
+    Bool is_non_zero_dest = (data_attached.x != 0 || data_attached.y != 0);
+    Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_cancel(data_attached.data);
+
+    Bool is_new_target = False;
+    if (is_credit_relevant &&& last_target matches tagged Valid {.lx, .ly})
+        is_new_target = (lx != data_attached.x || ly != data_attached.y);
+
+    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_cancel(data_attached.data) || is_new_target);
+        if (is_credit_relevant) begin
+            if (is_new_target) begin
+                credit_reg[1] <= fromInteger(initial_credit) - 1;
+                last_target <= tagged Valid tuple2(data_attached.x, data_attached.y);
+            end else begin
+                credit_reg[1] <= credit_reg[1] - 1;
+                last_target <= tagged Valid tuple2(data_attached.x, data_attached.y);
+            end
+        end
+        data_in.enq(data_attached);
+        accepted <= True;
+    endrule
+
+    method ActionValue#(VCDataFlit) get_next();
+        data_in.deq;
+        return VCDataFlit {
+            vc: vc_id, data: data_in.first.data,
+            src_x: xl, src_y: yl,
+            x: data_in.first.x, y: data_in.first.y
+        };
+    endmethod
+
+    method Action put_credit(VCCreditFlit credit);
+        if ((x != 0 || y != 0) &&& (credit.src_x != 0 || credit.src_y != 0)) begin
+            Bool accept_credit = True;
+            if (last_target matches tagged Valid {.lx, .ly})
+                accept_credit = (credit.src_x == lx && credit.src_y == ly);
+            if (accept_credit)
+                credit_reg[0] <= credit_reg[0] + 1;
+        end
+    endmethod
+
+    interface RecvCommit recv;
+        method Action datain(DataWithTarget data);
+            data_attached <= data;
+        endmethod
+        method Bool accept();
+            return accepted;
+        endmethod
+    endinterface
+endmodule
+
+// ============================================================================
+// VCOutputUnit
+// ============================================================================
+
+interface VCOutputUnitIfc;
+    method Action put(VCDataFlit data);
+    method ActionValue#(VCCreditFlit) get_credit();
+    interface SendCommit#(ChannelMessageBits) send;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_maybe;
+endinterface
+
+module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, Bit#(4) port_id) (VCOutputUnitIfc);
+    XLoc xl = unpack(truncate(pack(x)));
+    YLoc yl = unpack(truncate(pack(y)));
+
+    FIFOF#(VCCreditFlit) credit_fifo <- mkPipelineFIFOF;
+    FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 5);
+
+    method Action put(VCDataFlit data) = data_out.enq(data);
+
+    method ActionValue#(VCCreditFlit) get_credit();
+        credit_fifo.deq;
+        return credit_fifo.first;
+    endmethod
+
+    interface SendCommit send;
+        method ChannelMessageBits dataout() if (data_out.notEmpty && credit_fifo.notFull);
+            return data_out.first.data;
+        endmethod
+        method Action ack();
+            if (data_out.notEmpty && credit_fifo.notFull) begin
+                let data <- toGet(data_out).get;
+                if (!vc_data_is_cancel(data.data))
+                    credit_fifo.enq(VCCreditFlit {
+                        vc: vc_id, src_x: xl, src_y: yl,
+                        x: data.src_x, y: data.src_y, data: ?
+                    });
+            end
+        endmethod
+    endinterface
+
+    interface SendCommit send_maybe;
+        method Maybe#(ChannelMessageBits) dataout();
+            if (data_out.notEmpty && credit_fifo.notFull)
+                return tagged Valid data_out.first.data;
+            else
+                return tagged Invalid;
+        endmethod
+        method Action ack();
+            if (data_out.notEmpty && credit_fifo.notFull) begin
+                let data <- toGet(data_out).get;
+                if (!vc_data_is_cancel(data.data))
+                    credit_fifo.enq(VCCreditFlit {
+                        vc: vc_id, src_x: xl, src_y: yl,
+                        x: data.src_x, y: data.src_y, data: ?
+                    });
+            end
+        endmethod
+    endinterface
+endmodule
+
+// ============================================================================
+// VCInterconnect
+// ============================================================================
+
+interface VCInterconnectIfc#(numeric type width, numeric type height, numeric type num_ports);
+    interface Vector#(height, Vector#(width, Vector#(num_ports, RecvCommit#(DataWithTarget)))) recv;
+    interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(ChannelMessageBits)))) get;
+    interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(Maybe#(ChannelMessageBits))))) get_maybe;
+endinterface
+
+module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, height, num_ports))
+    provisos (Add#(1, _a, num_ports), Add#(num_ports, 0, 4));
+
+    Int#(32) nports = fromInteger(valueOf(num_ports));
+
+    Vector#(height, Vector#(width, Vector#(num_ports, VCInputUnitIfc))) input_units = newVector;
+    Vector#(height, Vector#(width, Vector#(num_ports, VCOutputUnitIfc))) output_units = newVector;
+    Vector#(height, Vector#(width, VCRouterIfc#(ChannelMessageBits, num_ports))) data_routers = newVector;
+    Vector#(height, Vector#(width, VCRouterIfc#(Credit, num_ports))) credit_routers = newVector;
+
+    for (Int#(32) y = 0; y < fromInteger(valueOf(height)); y = y + 1) begin
+        for (Int#(32) x = 0; x < fromInteger(valueOf(width)); x = x + 1) begin
+            data_routers[y][x] <- mkVCChannelMessageRouter(unpack(pack(x)), unpack(pack(y)));
+            credit_routers[y][x] <- mkVCCreditRouter(unpack(pack(x)), unpack(pack(y)));
+
+            for (Int#(32) p = 0; p < nports; p = p + 1) begin
+                VCID vc = truncate(pack(p));
+                Bit#(4) pid = truncate(pack(p));
+                input_units[y][x][p] <- mkVCInputUnit(initial_credit, x, y, vc, pid);
+                output_units[y][x][p] <- mkVCOutputUnit(x, y, initial_credit, vc, pid);
+
+                // InputUnit -> data router ext_in[p] (enq)
+                rule connect_iu_to_dr;
+                    let flit <- input_units[y][x][p].get_next();
+                    data_routers[y][x].ext_in[p].enq(flit);
+                endrule
+
+                // OutputUnit credit -> credit router ext_in[p]
+                rule connect_credit_out;
+                    let cr <- output_units[y][x][p].get_credit();
+                    credit_routers[y][x].ext_in[p].enq(cr);
+                endrule
+            end
+
+            // Ext output: data router -> output units (unrolled, no Integer loop for method calls)
+            rule dr_to_ou_0; let f <- data_routers[y][x].into_ext_0(); output_units[y][x][0].put(f); endrule
+            rule dr_to_ou_1; let f <- data_routers[y][x].into_ext_1(); output_units[y][x][1].put(f); endrule
+            rule dr_to_ou_2; let f <- data_routers[y][x].into_ext_2(); output_units[y][x][2].put(f); endrule
+            rule dr_to_ou_3; let f <- data_routers[y][x].into_ext_3(); output_units[y][x][3].put(f); endrule
+
+            // Ext output: credit router -> input units
+            rule cr_to_iu_0; let f <- credit_routers[y][x].into_ext_0(); input_units[y][x][0].put_credit(f); endrule
+            rule cr_to_iu_1; let f <- credit_routers[y][x].into_ext_1(); input_units[y][x][1].put_credit(f); endrule
+            rule cr_to_iu_2; let f <- credit_routers[y][x].into_ext_2(); input_units[y][x][2].put_credit(f); endrule
+            rule cr_to_iu_3; let f <- credit_routers[y][x].into_ext_3(); input_units[y][x][3].put_credit(f); endrule
+        end
+    end
+
+    // Horizontal connections
+    for (Int#(32) y = 0; y < fromInteger(valueOf(height)); y = y + 1) begin
+        for (Int#(32) x = 0; x < fromInteger(valueOf(width)) - 1; x = x + 1) begin
+            rule connect_data_right;
+                let f <- data_routers[y][x].into_right();
+                data_routers[y][x+1].put_left(f);
+            endrule
+            rule connect_data_left;
+                let f <- data_routers[y][x+1].into_left();
+                data_routers[y][x].put_right(f);
+            endrule
+            rule connect_credit_right;
+                let f <- credit_routers[y][x].into_right();
+                credit_routers[y][x+1].put_left(f);
+            endrule
+            rule connect_credit_left;
+                let f <- credit_routers[y][x+1].into_left();
+                credit_routers[y][x].put_right(f);
+            endrule
+        end
+    end
+
+    // Vertical connections
+    for (Int#(32) y = 0; y < fromInteger(valueOf(height)) - 1; y = y + 1) begin
+        for (Int#(32) x = 0; x < fromInteger(valueOf(width)); x = x + 1) begin
+            rule connect_data_down;
+                let f <- data_routers[y][x].into_bottom();
+                data_routers[y+1][x].put_top(f);
+            endrule
+            rule connect_data_up;
+                let f <- data_routers[y+1][x].into_top();
+                data_routers[y][x].put_bottom(f);
+            endrule
+            rule connect_credit_down;
+                let f <- credit_routers[y][x].into_bottom();
+                credit_routers[y+1][x].put_top(f);
+            endrule
+            rule connect_credit_up;
+                let f <- credit_routers[y+1][x].into_top();
+                credit_routers[y][x].put_bottom(f);
+            endrule
+        end
+    end
+
+    function RecvCommit#(DataWithTarget) do_recv(VCInputUnitIfc u) = u.recv;
+    function SendCommit#(ChannelMessageBits) do_send(VCOutputUnitIfc u) = u.send;
+    function SendCommit#(Maybe#(ChannelMessageBits)) do_send_maybe(VCOutputUnitIfc u) = u.send_maybe;
+
+    interface recv = map(map(map(do_recv)), input_units);
+    interface get = map(map(map(do_send)), output_units);
+    interface get_maybe = map(map(map(do_send_maybe)), output_units);
+endmodule

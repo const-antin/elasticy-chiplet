@@ -39,7 +39,7 @@ function DataWithPTarget ch_to_ptarget(ChannelMessage m);
             tx = 0; ty = 0;
         end
     endcase
-    return DataWithPTarget { data: m, x: tx, y: ty };
+    return DataWithPTarget { data: pack(m), x: tx, y: ty };
 endfunction
 
 (* synthesize *)

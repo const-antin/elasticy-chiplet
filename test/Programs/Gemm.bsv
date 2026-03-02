@@ -36,8 +36,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
       out_shape:    vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(2), Nil)), fromInteger(0)),
       stride:       vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(1), Nil)), fromInteger(0)),
       transposed: False, 
-      file_path_id: fromInteger(0),
-      id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0 }
+      file_path_id: fromInteger(0)
     }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
@@ -52,8 +51,7 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
       tensor_shape: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(2), Nil)), fromInteger(0)),
       out_shape:    vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(2), Nil)), fromInteger(0)),
       stride:       vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(1), Nil)), fromInteger(0)),
-      transposed: True, file_path_id: fromInteger(3),
-      id: GlobalPortID{ sid: StreamID{ id:1, compute_type: ComputeType_IO }, pid: 1 }
+      transposed: True, file_path_id: fromInteger(3)
     }),
     mu1: tagged Valid (tagged Tag_Flatten FlattenConfig { input_idx: fromInteger(1), output_idx: fromInteger(0), rank: fromInteger(3) }),
     mu2: tagged Invalid /* no meta node in group */,

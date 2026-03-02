@@ -16,6 +16,11 @@ import Connectable::*;
 import GetPut::*;
 import HandshakeOutput::*;
 import ConfigReg::*;
+import InterconnectTypes::*;
+
+function ChannelMessage as_channel_message(ChannelMessageBits data);
+    return unpack(data);
+endfunction
 
 typedef 3 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
@@ -45,7 +50,7 @@ endinterface
 
 interface ReconfigurableMETA_CHAIN_3;
     method ActionValue#(Bit#(NUM_PORTS)) reconfigure_me(ReconfigurableMETA_CHAIN_3_Config new_config, Bit#(NUM_PORTS) blocked);
-    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
+    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(Maybe#(DataWithPTarget))) sends_maybe;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     method NodeState get_activity();
@@ -65,9 +70,9 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
 
     /****** IO Interfaces ******/
     // Data from interconnect: frominterconnect_fifof -> input_fifos -> input_adapter -> internal_fifos
-    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessageBits)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessageBits);
     // This data is then put into the input_fifos
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) input_fifos <- replicateM(mkPipelineFIFOF);
 
     // Input adaptation for opening and closing channels:
     function mkHandshakeTest(Integer i) = actionvalue
@@ -88,8 +93,8 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     // Configuration State
     Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
-    Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);    
-    Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Tuple2#(ChannelMessageBits, Bool))) pending_config_msg <- mkReg(tagged Invalid);    
+    Reg#(Maybe#(ChannelMessageBits)) upcoming_configuration <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(Bool) configured <- mkConfigReg(False);
     Reg#(Bool) draining <- mkConfigReg(False);
@@ -169,7 +174,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
 
     // The unit is ready for new data if either (a) all previous data that has been sent into the preemption buffer has arrived (indicated by tag_divider)
     // at the input buffer, or when Tag_Data for the unit from the preemption buffer has arrived (then all internal state has also arrived already).
-    function Bool is_ready_for_new_data(Tuple2#(InputHandshake_IFC, RecvCommitToFIFOF#(ChannelMessage)) x); 
+    function Bool is_ready_for_new_data(Tuple2#(InputHandshake_IFC, RecvCommitToFIFOF#(ChannelMessageBits)) x); 
         let input_hs = tpl_1(x);
         let from_ic = tpl_2(x);
         let a = input_hs.ready_for_new_data();
@@ -178,9 +183,9 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         // If data for this unit is already there, this means that all Tag_Inner has been sent already and a divider is still incoming.
         // In this case, we can also apply the state change.
         if (from_ic.fifof.notEmpty &&& 
-            from_ic.fifof.first.body matches tagged Tag_Data .data &&& 
+            as_channel_message(from_ic.fifof.first).body matches tagged Tag_Data .data &&& 
             isValid(id) &&& 
-            from_ic.fifof.first.id.sid == id.Valid.sid) begin 
+            as_channel_message(from_ic.fifof.first).id.sid == id.Valid.sid) begin 
             b = True;
         end 
         return a || b;
@@ -191,7 +196,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     // Input adaptation (non-state messages)
     (* preempts = "apply_state, forward" *)
     rule apply_state if (!reconfiguring &&& all_ready_for_new_data && !configured && !draining);
-        if (isValid(upcoming_configuration) &&& upcoming_configuration.Valid.body matches tagged Tag_State .st &&& st matches tagged Tag_META_CHAIN_3 .mc_cfg) begin
+        if (isValid(upcoming_configuration) &&& as_channel_message(upcoming_configuration.Valid).body matches tagged Tag_State .st &&& st matches tagged Tag_META_CHAIN_3 .mc_cfg) begin
             `DEBUG_META_CHAIN_3_DISPLAY(("Setting state from prior configuration"));
             mu1.set_state(mc_cfg.mu1);
             mu2.set_state(mc_cfg.mu2);
@@ -223,26 +228,28 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         if (configured) begin 
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
                 if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
-                    let msg = input_fifos[i].first;
-                    if (msg.body matches tagged Tag_Data .d &&& isValid(id) &&& msg.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
-                        msg.body = tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d));
+                    let raw_msg = input_fifos[i].first;
+                    let cm = as_channel_message(raw_msg);
+                    ChannelMessage enq_msg = cm;
+                    if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
+                        enq_msg = ChannelMessage { body: tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d)), id: cm.id, ctr: cm.ctr };
                     end
-                    internal_fifos[0][i].enq(msg);
+                    internal_fifos[0][i].enq(enq_msg);
                     input_fifos[i].deq;
                 end 
             end
         end else begin 
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
                 if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
-                    if (i == 0 &&& input_fifos[0].first.body matches tagged Tag_State .st) begin 
+                    if (i == 0 &&& as_channel_message(input_fifos[0].first).body matches tagged Tag_State .st) begin 
                         `DEBUG_META_CHAIN_3_DISPLAY(("Using Tag_State message to configure"));
                         input_fifos[0].deq;
                         upcoming_configuration <= tagged Valid input_fifos[0].first;
-                    end else if (input_fifos[i].first.body matches tagged Tag_Data .d &&& isValid(id) &&& input_fifos[i].first.id.sid == id.Valid.sid) begin 
+                    end else if (as_channel_message(input_fifos[i].first).body matches tagged Tag_Data .d &&& isValid(id) &&& as_channel_message(input_fifos[i].first).id.sid == id.Valid.sid) begin 
                         `DEBUG_META_CHAIN_3_DISPLAY(("Waiting with forwarding data because dividers have not all arrived yet"));
                     end else begin
                         `DEBUG_META_CHAIN_3_DISPLAY(("Forwarding data from interconnect into input_fifo: ", fshow(input_fifos[i].first)));
-                        internal_fifos[0][i].enq(input_fifos[i].first);
+                        internal_fifos[0][i].enq(unpack(input_fifos[i].first));
                         input_fifos[i].deq;
                     end 
                 end 
@@ -253,19 +260,19 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
     // Ensure block tokens have priority over regular data messages
     rule attach_out if (!reconfiguring && isValid(id)); 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            Tuple2#(ChannelMessage, Bool) element = ?;
+            Tuple2#(ChannelMessageBits, Bool) element = ?;
 
             if (i == 0 && isValid(pending_config_msg)) begin 
                 output_units[i].recv.datain(pending_config_msg.Valid);
             end else if (output_fifo[i].notEmpty) begin 
                 if (output_fifo[i].first.body matches tagged Tag_Divider) begin 
-                    element = tuple2(output_fifo[i].first, True);
+                    element = tuple2(pack(output_fifo[i].first), True);
                 end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
-                    element = tuple2(output_fifo[i].first, True);
+                    element = tuple2(pack(output_fifo[i].first), True);
                 end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = tuple2(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid }, False);
+                    element = tuple2(pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: output_fifo[i].first.ctr }), False);
                 end else begin 
-                    element = tuple2(output_fifo[i].first, True);
+                    element = tuple2(pack(output_fifo[i].first), True);
                 end 
                 output_units[i].recv.datain(element);
             end 
@@ -296,8 +303,13 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         end
     endrule
 
-    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-        mkConnection(output_units[i].send, output_handshakes[i].rcv);
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+        rule connect_output_to_handshake;
+            let out = output_units[i].send.dataout();
+            output_handshakes[i].rcv.datain(tuple2(unpack(tpl_1(out)), tpl_2(out)));
+            if (output_handshakes[i].rcv.accept())
+                output_units[i].send.ack();
+        endrule
     end
 
     // rule display_can_reconfigure;
@@ -320,7 +332,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         };
         if (id matches tagged Valid .id) begin 
             let cfg_msg = ChannelMessage { body: tagged Tag_State tagged Tag_META_CHAIN_3 st, id: id, ctr: 0 };
-            pending_config_msg <= tagged Valid tuple2(cfg_msg, True);
+            pending_config_msg <= tagged Valid tuple2(pack(cfg_msg), True);
         end
 
         Vector#(NUM_PORTS, Bool) blocked_units = replicate(False);

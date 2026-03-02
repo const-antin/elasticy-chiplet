@@ -65,11 +65,11 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     
         if (pending_reconfigure[0] matches tagged Valid {.cfg, .target}) begin
             may_deq_from_reconfigure.send();
-            let new_output_wire = tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Terminate ChannelMessageRequestType {location: target, ctr: request_ctr - 1}, id: cfg}, x: target.x, y: target.y };
+            let new_output_wire = tagged Valid DataWithPTarget { data: pack(ChannelMessage { body: tagged Tag_Terminate ChannelMessageRequestType {location: target, ctr: request_ctr - 1}, id: cfg}), x: target.x, y: target.y };
             output_wire <= new_output_wire;
             `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Attached from pending reconfigure: ", fshow(new_output_wire)));
         end else if (input_wire matches tagged Valid .in &&& tpl_2(in)) begin
-            let new_output_wire = tagged Valid DataWithPTarget { data: tpl_1(in), x: 0, y: 0 };
+            let new_output_wire = tagged Valid DataWithPTarget { data: pack(tpl_1(in)), x: 0, y: 0 };
             output_wire <= new_output_wire;
             `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Attached from input wire: ", fshow(new_output_wire)));
         end else begin
@@ -99,7 +99,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                         state[0] <= tagged Configured tuple2(ctr, resp.location);
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: WaitingForResponse -> Configured"));
                         if (input_wire matches tagged Valid .in) begin
-                            output_wire <= tagged Valid DataWithPTarget { data: tpl_1(in), x: resp.location.x, y: resp.location.y };
+                            output_wire <= tagged Valid DataWithPTarget { data: pack(tpl_1(in)), x: resp.location.x, y: resp.location.y };
                         end
                         should_deq_from_response_fifo = True;
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("New state is Configured"));
@@ -118,13 +118,13 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                         response_fifo.first matches tagged Tag_Reject .invalidate &&&
                         current_config matches tagged Valid .cfg &&&
                         invalidate == cfg) begin
-                        output_wire <= tagged Valid DataWithPTarget { data: ChannelMessage { body: tagged Tag_Terminate ChannelMessageRequestType {location: location, ctr: ctr}, id: current_config.Valid}, x: location.x, y: location.y };
+                        output_wire <= tagged Valid DataWithPTarget { data: pack(ChannelMessage { body: tagged Tag_Terminate ChannelMessageRequestType {location: location, ctr: ctr}, id: current_config.Valid}), x: location.x, y: location.y };
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Received invalidate, setting output wire to Cancel for target", fshow(current_config.Valid)));
                         // TODO: If the output is blocked here, we cannot enqueue the Divider. This might be a problem!
                         may_deq_from_response_fifo.send();
 
                     end else if (input_wire matches tagged Valid .in &&& !tpl_2(in)) begin
-                        output_wire <= tagged Valid DataWithPTarget { data: tpl_1(in), x: location.x, y: location.y };
+                        output_wire <= tagged Valid DataWithPTarget { data: pack(tpl_1(in)), x: location.x, y: location.y };
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued data for target %d", tpl_1(in).id));
                     end
                 end
