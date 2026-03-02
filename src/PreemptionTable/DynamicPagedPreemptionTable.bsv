@@ -99,7 +99,7 @@ module mkDynamicPagedPreemptionTable#(
     RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_recv <- mkRecvCommitToFIFOF;
     RecvCommitToFIFOF#(SchedulerToPreemptionWithDest) preempt_request_fwd_recv <- mkRecvCommitToFIFOF;
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
-    RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(ChannelMessageBits) into_preempt_recv <- mkRecvCommitToFIFOF;
 
     // CReg-based paged storage enabling concurrent enq (port 1) + deq (port 0)
     PagedRegFileOfFIFOs#(max_active_entries, total_pages, page_size, StorageType) storage <- mkConcurrentPagedRegFileOfFIFOs();
@@ -159,11 +159,11 @@ module mkDynamicPagedPreemptionTable#(
                 states.upd(slot, Draining);
 
                 // Enqueue initial Tag_Divider
-                StorageType tag_div = tagged Tag_ChannelMessage ChannelMessage {
+                StorageType tag_div = tagged Tag_ChannelMessage pack(ChannelMessage {
                     body: tagged Tag_Divider,
                     id: id,
                     ctr: 0
-                };
+                });
                 storage.enq(slot, tag_div);
 
                 let t <- get_time();
@@ -186,15 +186,16 @@ module mkDynamicPagedPreemptionTable#(
     rule handle_input if (initialized);
         did_something_dreg <= True;
         let in = into_preempt_recv.fifof.first();
-        let maybe_loc = camLookup(in.id);
+        ChannelMessage in_cm = unpack(in);
+        let maybe_loc = camLookup(in_cm.id);
 
         if (maybe_loc matches tagged Invalid) begin
-            let _alloc <- allocateSlot(in.id);
+            let _alloc <- allocateSlot(in_cm.id);
         end else begin
             let loc = maybe_loc.Valid;
 
             if (storage.notFull(loc)) begin
-                case (in.body) matches
+                case (in_cm.body) matches
                     tagged Tag_Divider: begin
                         if (states.sub(loc) == Storing) begin
                             states.upd(loc, Draining);
@@ -436,7 +437,7 @@ module mkDynamicPagedPreemptionTable#(
         storage.deq(loc);
 
         if (next matches tagged Tag_ChannelMessage .msg) begin
-            from_preempt_send.fifof.enq(DataWithTarget {data: pack(msg), x: x, y: y});
+            from_preempt_send.fifof.enq(DataWithTarget {data: msg, x: x, y: y});
             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Sent message from FIFO %0d, Message: %s", t, next_output_index, loc, fshow(next)));
         end else begin
             `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Port %0d: Next would be %s, so we invalidate the active read", t, next_output_index, fshow(next)));

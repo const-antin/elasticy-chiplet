@@ -47,7 +47,7 @@ interface PagedPreemptionTable_IFC#(
     interface RecvCommit#(SchedulerToPreemptionWithDest) preempt_request_fwd;
     interface SendCommit#(Maybe#(DataWithTarget)) from_preempt_maybe;
     interface SendCommit#(DataWithTarget) from_preempt;
-    interface RecvCommit#(ChannelMessage) into_preempt;
+    interface RecvCommit#(ChannelMessageBits) into_preempt;
     method Bool is_initialized();
     method Bool did_something();
     method Bool request_queue_empty();
@@ -67,7 +67,7 @@ interface PagedMultiPortPreemptionTable_IFC#(
     interface Vector#(num_ports, RecvCommit#(SchedulerToPreemptionWithDest)) preempt_request_fwd;
     interface Vector#(num_ports, SendCommit#(Maybe#(DataWithTarget))) from_preempt_maybe;
     interface Vector#(num_ports, SendCommit#(DataWithTarget)) from_preempt;
-    interface Vector#(num_ports, RecvCommit#(ChannelMessage)) into_preempt;
+    interface Vector#(num_ports, RecvCommit#(ChannelMessageBits)) into_preempt;
     method Bool is_initialized();
     method Bool did_something();
     method Bool all_request_queues_empty();
@@ -102,7 +102,7 @@ module mkPagedPreemptionTable#(
     RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_recv <- mkRecvCommitToFIFOF;
     RecvCommitToFIFOF#(SchedulerToPreemptionWithDest) preempt_request_fwd_recv <- mkRecvCommitToFIFOF;
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
-    RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(ChannelMessageBits) into_preempt_recv <- mkRecvCommitToFIFOF;
 
     // CReg-based paged storage enabling concurrent enq (port 1) + deq (port 0)
     PagedRegFileOfFIFOs#(num_entries, total_pages, page_size, StorageType) storage <- mkConcurrentPagedRegFileOfFIFOs();
@@ -144,11 +144,11 @@ module mkPagedPreemptionTable#(
     rule init_enq if (!initialized &&& init_phase_enq &&& storage.is_ready() &&& init_idx < fromInteger(valueOf(num_entries)));
         let idx = truncate(init_idx);
         let gp_id = storageLocationToId(idx);
-        StorageType tag_divider_msg = tagged Tag_ChannelMessage ChannelMessage {
+        StorageType tag_divider_msg = tagged Tag_ChannelMessage pack(ChannelMessage {
             body: tagged Tag_Divider,
             id: gp_id,
-            ctr: 0
-        };
+            ctr: 0  
+        });
         storage.enq(idx, tag_divider_msg);
         if (init_idx + 1 == fromInteger(valueOf(num_entries))) begin
             initialized <= True;
@@ -164,10 +164,11 @@ module mkPagedPreemptionTable#(
     rule handle_input if (initialized);
         did_something_dreg <= True;
         let in = into_preempt_recv.fifof.first();
-        let loc = idToStorageLocation(in.id);
+        ChannelMessage in_cm = unpack(in);
+        let loc = idToStorageLocation(in_cm.id);
 
         if (storage.notFull(loc)) begin
-            case (in.body) matches
+            case (in_cm.body) matches
                 tagged Tag_Divider: begin
                     if (states[loc] == Storing) begin
                         states[loc] <= Draining;
@@ -369,7 +370,7 @@ module mkPagedPreemptionTable#(
         storage.deq(loc);
 
         if (next matches tagged Tag_ChannelMessage .msg) begin
-            from_preempt_send.fifof.enq(DataWithTarget {data: pack(msg), x: x, y: y});
+            from_preempt_send.fifof.enq(DataWithTarget {data: msg, x: x, y: y});
             `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", t, next_output_index, loc, fshow(next)));
         end else begin
             `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Next would be %s, so we invalidate the active read", t, next_output_index, fshow(next)));
