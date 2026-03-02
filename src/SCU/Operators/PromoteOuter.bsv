@@ -30,9 +30,9 @@ interface PromoteOuter_IFC;
     method Action set_default_config();
     method Bool active();
 
-    interface RecvCommit#(ChannelMessage) recv_1;
-    interface RecvCommit#(ChannelMessage) recv_2;
-    interface SendCommit#(Maybe#(ChannelMessage)) send;
+    interface RecvCommit#(ChannelMessageBits) recv_1;
+    interface RecvCommit#(ChannelMessageBits) recv_2;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send;
 endinterface
 
 typedef enum {
@@ -135,14 +135,14 @@ module mkPromoteOuter#(
             activityWire <= True;
         endmethod 
 
-        method Maybe#(ChannelMessage) dataout();
-            return output_message;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
         endmethod 
     endinterface 
 
     interface RecvCommit recv_1;
-        method Action datain(ChannelMessage msg);
-            input_1 <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_1 <= unpack(msg_bits);
         endmethod
 
         method Bool accept();
@@ -151,8 +151,8 @@ module mkPromoteOuter#(
     endinterface 
 
     interface RecvCommit recv_2;
-        method Action datain(ChannelMessage msg);
-            input_2 <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_2 <= unpack(msg_bits);
         endmethod
 
         method Bool accept();

@@ -22,7 +22,7 @@ interface Printer_IFC;
     method Action set_default_config();
     method Bool active();
 
-    interface RecvCommit#(ChannelMessage) recv;
+    interface RecvCommit#(ChannelMessageBits) recv;
 endinterface 
 
 (* synthesize *)
@@ -50,8 +50,8 @@ module mkPrinter#(
     endrule
 
     interface RecvCommit recv;
-        method Action datain(ChannelMessage msg);
-            input_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_message <= unpack(msg_bits);
         endmethod
 
         method Bool accept();

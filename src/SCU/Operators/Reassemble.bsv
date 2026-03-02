@@ -16,9 +16,9 @@ import StmtFSM::*;
 
 // Reassemble
 interface Reassemble_IFC;
-    interface RecvCommit#(ChannelMessage) recv_selector;
-    interface Vector#(REASSEMBLE_MAX_NUM_INPUTS, RecvCommit#(ChannelMessage)) recv_inputs;
-    interface SendCommit#(Maybe#(ChannelMessage)) send;
+    interface RecvCommit#(ChannelMessageBits) recv_selector;
+    interface Vector#(REASSEMBLE_MAX_NUM_INPUTS, RecvCommit#(ChannelMessageBits)) recv_inputs;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send;
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
@@ -137,7 +137,7 @@ module mkReassemble#(
         end
     endrule
 
-    function RecvCommit#(ChannelMessage) mkRecvInput(Integer i);
+    function RecvCommit#(ChannelMessageBits) mkRecvInput(Integer i);
         return (interface RecvCommit;
             method Action datain(ChannelMessage msg);
                 input_messages[i] <= tagged Valid msg;
@@ -154,8 +154,8 @@ module mkReassemble#(
     interface recv_inputs = genWith(mkRecvInput);
 
     interface RecvCommit recv_selector;
-        method Action datain(ChannelMessage msg);
-            select_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            select_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return select_used;
@@ -168,8 +168,8 @@ module mkReassemble#(
             input_used <= True;
             activityWire <= True;
         endmethod
-        method Maybe#(ChannelMessage) dataout();
-            return output_message;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
         endmethod
     endinterface
 

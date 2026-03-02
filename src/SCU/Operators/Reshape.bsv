@@ -31,8 +31,8 @@ interface Reshape_IFC;
     method Action set_default_config();
     method Bool active();
 
-    interface RecvCommit#(ChannelMessage) recv;
-    interface SendCommit#(Maybe#(ChannelMessage)) send;
+    interface RecvCommit#(ChannelMessageBits) recv;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send;
 endinterface
 
 (* synthesize *)
@@ -228,8 +228,8 @@ module mkReshape#(
     endmethod
 
     interface RecvCommit recv;
-        method Action datain(ChannelMessage msg);
-            input_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_message <= unpack(msg_bits);
         endmethod
 
         method Bool accept();
@@ -261,8 +261,8 @@ module mkReshape#(
             end
         endmethod
 
-        method Maybe#(ChannelMessage) dataout();
-            return output_message;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
         endmethod
     endinterface
 endmodule

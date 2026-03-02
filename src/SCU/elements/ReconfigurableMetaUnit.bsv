@@ -84,38 +84,36 @@ module mkReconfigurableMetaUnit#(
             end
         end
 
-        // 2. Attach the demuxed inputs to the appropriate operators (unpack on demand)
+        // 2. Attach the demuxed inputs to the appropriate operators (bits passed directly)
         if (demuxed_inputs[0] matches tagged Valid .v) begin
-            let cm = unpack(v);
-            broadcast.recv.datain(cm);
-            expand_ref.recv_data.datain(cm);
-            flatten.recv.datain(cm);
-            partition.recv_selector.datain(cm);
-            printer.recv.datain(cm);
-            promote.recv.datain(cm);
-            promote_outer.recv_1.datain(cm);
-            reassemble.recv_selector.datain(cm);
-            repeat_static.recv.datain(cm);
-            repeat_ref.recv_data.datain(cm);
-            reshape.recv.datain(cm);
-            retile.recv.datain(cm);
-            rotate.recv.datain(cm);
-            tiledretilestreamify.recv.datain(cm);
-            tiledreshape.recv.datain(cm);
+            broadcast.recv.datain(v);
+            expand_ref.recv_data.datain(v);
+            flatten.recv.datain(v);
+            partition.recv_selector.datain(v);
+            printer.recv.datain(v);
+            promote.recv.datain(v);
+            promote_outer.recv_1.datain(v);
+            reassemble.recv_selector.datain(v);
+            repeat_static.recv.datain(v);
+            repeat_ref.recv_data.datain(v);
+            reshape.recv.datain(v);
+            retile.recv.datain(v);
+            rotate.recv.datain(v);
+            tiledretilestreamify.recv.datain(v);
+            tiledreshape.recv.datain(v);
         end 
         if (demuxed_inputs[1] matches tagged Valid .v) begin
-            let cm = unpack(v);
-            expand_ref.recv_ref.datain(cm);
-            partition.recv_inputs.datain(cm);
-            promote_outer.recv_2.datain(cm);
-            reassemble.recv_inputs[0].datain(cm);
-            repeat_ref.recv_ref.datain(cm);
+            expand_ref.recv_ref.datain(v);
+            partition.recv_inputs.datain(v);
+            promote_outer.recv_2.datain(v);
+            reassemble.recv_inputs[0].datain(v);
+            repeat_ref.recv_ref.datain(v);
         end 
         if (demuxed_inputs[2] matches tagged Valid .v) begin
-            reassemble.recv_inputs[1].datain(unpack(v));
+            reassemble.recv_inputs[1].datain(v);
         end 
         if (demuxed_inputs[3] matches tagged Valid .v) begin
-            reassemble.recv_inputs[2].datain(unpack(v));
+            reassemble.recv_inputs[2].datain(v);
         end
         // $display("Attached inputs");
     endrule 
@@ -124,53 +122,53 @@ module mkReconfigurableMetaUnit#(
         Maybe#(Tuple2#(ChannelMessageBits, Action)) r = tagged Invalid;
         if (i == 0) begin 
             if (broadcast.send()[0].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), broadcast.send()[0].ack);
+                r = tagged Valid tuple2(v, broadcast.send()[0].ack);
             end else if (counter.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), counter.send.ack);
+                r = tagged Valid tuple2(v, counter.send.ack);
             end else if (expand_ref.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), expand_ref.send.ack);
+                r = tagged Valid tuple2(v, expand_ref.send.ack);
             end else if (flatten.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), flatten.send.ack);
+                r = tagged Valid tuple2(v, flatten.send.ack);
             end else if (partition.send_outputs[0].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), partition.send_outputs[0].ack);
+                r = tagged Valid tuple2(v, partition.send_outputs[0].ack);
             end else if (promote.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), promote.send.ack);
+                r = tagged Valid tuple2(v, promote.send.ack);
             end else if (promote_outer.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), promote_outer.send.ack);
+                r = tagged Valid tuple2(v, promote_outer.send.ack);
             end else if (reassemble.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), reassemble.send.ack);
+                r = tagged Valid tuple2(v, reassemble.send.ack);
             end else if (repeat_static.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), repeat_static.send.ack);
+                r = tagged Valid tuple2(v, repeat_static.send.ack);
             end else if (repeat_ref.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), repeat_ref.send.ack);
+                r = tagged Valid tuple2(v, repeat_ref.send.ack);
             end else if (reshape.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), reshape.send.ack);
+                r = tagged Valid tuple2(v, reshape.send.ack);
             end else if (rotate.send_1.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), rotate.send_1.ack);
+                r = tagged Valid tuple2(v, rotate.send_1.ack);
             end else if (tiledretilestreamify.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), tiledretilestreamify.send.ack);
+                r = tagged Valid tuple2(v, tiledretilestreamify.send.ack);
             end else if (tiledreshape.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), tiledreshape.send.ack);
+                r = tagged Valid tuple2(v, tiledreshape.send.ack);
             end
         end else if (i == 1) begin
             if (broadcast.send()[1].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), broadcast.send()[1].ack);
+                r = tagged Valid tuple2(v, broadcast.send()[1].ack);
             end else if (partition.send_outputs[1].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), partition.send_outputs[1].ack);
+                r = tagged Valid tuple2(v, partition.send_outputs[1].ack);
             end else if (rotate.send_2.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), rotate.send_2.ack);
+                r = tagged Valid tuple2(v, rotate.send_2.ack);
             end
         end else if (i == 2) begin
             if (broadcast.send()[2].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), broadcast.send()[2].ack);
+                r = tagged Valid tuple2(v, broadcast.send()[2].ack);
             end else if (partition.send_outputs[2].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), partition.send_outputs[2].ack);
+                r = tagged Valid tuple2(v, partition.send_outputs[2].ack);
             end
         end else if (i == 3) begin
             if (broadcast.send()[3].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), broadcast.send()[3].ack);
+                r = tagged Valid tuple2(v, broadcast.send()[3].ack);
             end else if (partition.send_outputs[3].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(pack(v), partition.send_outputs[3].ack);
+                r = tagged Valid tuple2(v, partition.send_outputs[3].ack);
             end 
         end
         return r;
