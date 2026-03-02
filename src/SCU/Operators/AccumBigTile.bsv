@@ -152,8 +152,8 @@ module mkAccumBigTile#(
     endmethod
 
     interface RecvCommit recv_from_ext;
-        method Action datain(ChannelMessage msg);
-            input_from_ext <= tagged Valid msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_from_ext <= tagged Valid unpack(msg_bits);
         endmethod
 
         method Bool accept();
@@ -175,8 +175,8 @@ module mkAccumBigTile#(
     endinterface
     
     interface RecvCommit recv_from_pmu;
-        method Action datain(ChannelMessage msg);
-            input_from_pmu <= tagged Valid msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_from_pmu <= tagged Valid unpack(msg_bits);
         endmethod
 
         method Bool accept();
