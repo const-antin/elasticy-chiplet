@@ -132,14 +132,15 @@ module mkReconfigurableMatmulUnit#(
 
     function Bool notForUnit(Integer idx);
         Bool r = True;
+        ChannelMessage cm_idx = unpack(inputs[idx].first);
         for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
             if (
                 input_selector[logical] matches tagged Valid .phys
                 &&& phys == fromInteger(idx)
                 &&& inputs[idx].notEmpty
-                &&& (unpack(inputs[idx].first)).body matches tagged Tag_Inner .inner_tuple
+                &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
                 &&& isValid(my_id)
-                &&& (unpack(inputs[idx].first)).id.sid == my_id.Valid.sid
+                &&& cm_idx.id.sid == my_id.Valid.sid
                 &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
             ) begin
                 r = False;
