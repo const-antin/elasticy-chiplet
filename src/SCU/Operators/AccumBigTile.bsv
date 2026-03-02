@@ -14,10 +14,10 @@ import CommitIfc::*;
 `endif
 
 interface AccumBigTile_IFC;
-    interface RecvCommit#(ChannelMessage) recv_from_ext;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_to_ext;
-    interface RecvCommit#(ChannelMessage) recv_from_pmu;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_to_pmu;
+    interface RecvCommit#(ChannelMessageBits) recv_from_ext;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_to_ext;
+    interface RecvCommit#(ChannelMessageBits) recv_from_pmu;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_to_pmu;
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(ReconfigurableComputeUnitState state);
@@ -169,8 +169,8 @@ module mkAccumBigTile#(
             end 
         endmethod
 
-        method Maybe#(ChannelMessage) dataout();
-            return output_to_ext;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_to_ext);
         endmethod
     endinterface
     
@@ -185,8 +185,8 @@ module mkAccumBigTile#(
     endinterface
     
     interface SendCommit send_to_pmu;
-        method Maybe#(ChannelMessage) dataout();
-            return output_to_pmu;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_to_pmu);
         endmethod
 
         method Action ack();
