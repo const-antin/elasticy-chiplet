@@ -76,8 +76,8 @@ module mkBinaryMap#(
 
     function generate_recv_commit(chan_idx);
         return (interface RecvCommit#(ChannelMessageBits)
-            method Action datain(ChannelMessage msg);
-                input_messages[chan_idx] <= msg;
+            method Action datain(ChannelMessageBits msg_bits);
+                input_messages[chan_idx] <= unpack(msg_bits);
             endmethod
             method Bool accept();
                 return output_enqueued;

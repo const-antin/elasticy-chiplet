@@ -379,8 +379,8 @@ module mkGemmNode#(
     endinterface
 
     interface RecvCommit recv_b;
-        method Action datain(ChannelMessage msg);
-            input_b <= tagged Valid msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_b <= tagged Valid unpack(msg_bits);
         endmethod
         method Bool accept();
             return accept_b_wire;
@@ -388,8 +388,8 @@ module mkGemmNode#(
     endinterface
 
     interface RecvCommit recv_c;
-        method Action datain(ChannelMessage msg);
-            input_c <= tagged Valid msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_c <= tagged Valid unpack(msg_bits);
         endmethod
         method Bool accept();
             return accept_c_wire;
