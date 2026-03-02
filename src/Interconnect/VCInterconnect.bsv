@@ -18,9 +18,10 @@ import Parameters::*;
 `define DEBUG_VC_DISPLAY(args) if (False) $display args
 `endif
 
-function Bool vc_data_is_cancel(ChannelMessage data);
+function Bool vc_data_is_cancel(ChannelMessageBits data);
+    ChannelMessage cm = unpack(data);
     Bool is_cancel = False;
-    if (data.body matches tagged Tag_Terminate .canc)
+    if (cm.body matches tagged Tag_Terminate .canc)
         is_cancel = True;
     return is_cancel;
 endfunction
@@ -226,7 +227,7 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
 endmodule
 
 (* synthesize *)
-module mkVCChannelMessageRouter#(UInt#(32) x, UInt#(32) y) (VCRouterIfc#(ChannelMessage, 4));
+module mkVCChannelMessageRouter#(UInt#(32) x, UInt#(32) y) (VCRouterIfc#(ChannelMessageBits, 4));
     let r <- mkVCRouter4(x, y);
     return r;
 endmodule
@@ -314,8 +315,8 @@ endmodule
 interface VCOutputUnitIfc;
     method Action put(VCDataFlit data);
     method ActionValue#(VCCreditFlit) get_credit();
-    interface SendCommit#(ChannelMessage) send;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_maybe;
+    interface SendCommit#(ChannelMessageBits) send;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_maybe;
 endinterface
 
 module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, Bit#(4) port_id) (VCOutputUnitIfc);
@@ -333,7 +334,7 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
     endmethod
 
     interface SendCommit send;
-        method ChannelMessage dataout() if (data_out.notEmpty && credit_fifo.notFull);
+        method ChannelMessageBits dataout() if (data_out.notEmpty && credit_fifo.notFull);
             return data_out.first.data;
         endmethod
         method Action ack();
@@ -349,7 +350,7 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
     endinterface
 
     interface SendCommit send_maybe;
-        method Maybe#(ChannelMessage) dataout();
+        method Maybe#(ChannelMessageBits) dataout();
             if (data_out.notEmpty && credit_fifo.notFull)
                 return tagged Valid data_out.first.data;
             else
@@ -374,8 +375,8 @@ endmodule
 
 interface VCInterconnectIfc#(numeric type width, numeric type height, numeric type num_ports);
     interface Vector#(height, Vector#(width, Vector#(num_ports, RecvCommit#(DataWithTarget)))) recv;
-    interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(ChannelMessage)))) get;
-    interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(Maybe#(ChannelMessage))))) get_maybe;
+    interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(ChannelMessageBits)))) get;
+    interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(Maybe#(ChannelMessageBits))))) get_maybe;
 endinterface
 
 module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, height, num_ports))
@@ -385,7 +386,7 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
 
     Vector#(height, Vector#(width, Vector#(num_ports, VCInputUnitIfc))) input_units = newVector;
     Vector#(height, Vector#(width, Vector#(num_ports, VCOutputUnitIfc))) output_units = newVector;
-    Vector#(height, Vector#(width, VCRouterIfc#(ChannelMessage, num_ports))) data_routers = newVector;
+    Vector#(height, Vector#(width, VCRouterIfc#(ChannelMessageBits, num_ports))) data_routers = newVector;
     Vector#(height, Vector#(width, VCRouterIfc#(Credit, num_ports))) credit_routers = newVector;
 
     for (Int#(32) y = 0; y < fromInteger(valueOf(height)); y = y + 1) begin
@@ -471,8 +472,8 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
     end
 
     function RecvCommit#(DataWithTarget) do_recv(VCInputUnitIfc u) = u.recv;
-    function SendCommit#(ChannelMessage) do_send(VCOutputUnitIfc u) = u.send;
-    function SendCommit#(Maybe#(ChannelMessage)) do_send_maybe(VCOutputUnitIfc u) = u.send_maybe;
+    function SendCommit#(ChannelMessageBits) do_send(VCOutputUnitIfc u) = u.send;
+    function SendCommit#(Maybe#(ChannelMessageBits)) do_send_maybe(VCOutputUnitIfc u) = u.send_maybe;
 
     interface recv = map(map(map(do_recv)), input_units);
     interface get = map(map(map(do_send)), output_units);

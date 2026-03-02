@@ -271,6 +271,8 @@ typedef struct {
     MessageCtr ctr;
 } ChannelMessage deriving (Bits, FShow, Eq);
 
+typedef Bit#(SizeOf#(ChannelMessage)) ChannelMessageBits;
+
 typedef struct {
     SET_INDEX set;
     FRAME_INDEX frame;

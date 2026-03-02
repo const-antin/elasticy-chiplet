@@ -18,8 +18,8 @@ import VCInterconnect::*;
 
 interface VCTile2x2Ifc#(numeric type num_ports);
     interface Vector#(2, Vector#(2, Vector#(num_ports, RecvCommit#(DataWithTarget)))) recv;
-    interface Vector#(2, Vector#(2, Vector#(num_ports, SendCommit#(ChannelMessage)))) get;
-    interface Vector#(2, Vector#(2, Vector#(num_ports, SendCommit#(Maybe#(ChannelMessage))))) get_maybe;
+    interface Vector#(2, Vector#(2, Vector#(num_ports, SendCommit#(ChannelMessageBits)))) get;
+    interface Vector#(2, Vector#(2, Vector#(num_ports, SendCommit#(Maybe#(ChannelMessageBits))))) get_maybe;
 
     interface Vector#(2, Get#(VCDataFlit)) data_right_out;
     interface Vector#(2, Put#(VCDataFlit)) data_right_in;
@@ -49,7 +49,7 @@ module mkVCTile2x2#(Integer initial_credit, Integer x_offset, Integer y_offset)
 
     Vector#(2, Vector#(2, Vector#(4, VCInputUnitIfc))) input_units = newVector;
     Vector#(2, Vector#(2, Vector#(4, VCOutputUnitIfc))) output_units = newVector;
-    Vector#(2, Vector#(2, VCRouterIfc#(ChannelMessage, 4))) data_routers = newVector;
+    Vector#(2, Vector#(2, VCRouterIfc#(ChannelMessageBits, 4))) data_routers = newVector;
     Vector#(2, Vector#(2, VCRouterIfc#(Credit, 4))) credit_routers = newVector;
 
     for (Int#(32) y = 0; y < 2; y = y + 1) begin
@@ -127,8 +127,8 @@ module mkVCTile2x2#(Integer initial_credit, Integer x_offset, Integer y_offset)
     end
 
     function RecvCommit#(DataWithTarget) do_recv(VCInputUnitIfc u) = u.recv;
-    function SendCommit#(ChannelMessage) do_send(VCOutputUnitIfc u) = u.send;
-    function SendCommit#(Maybe#(ChannelMessage)) do_send_maybe(VCOutputUnitIfc u) = u.send_maybe;
+    function SendCommit#(ChannelMessageBits) do_send(VCOutputUnitIfc u) = u.send;
+    function SendCommit#(Maybe#(ChannelMessageBits)) do_send_maybe(VCOutputUnitIfc u) = u.send_maybe;
 
     interface recv = map(map(map(do_recv)), input_units);
     interface get = map(map(map(do_send)), output_units);
@@ -230,27 +230,27 @@ module mkTiledVCInterconnect2x2#(Integer initial_credit) (VCInterconnectIfc#(4, 
         return genWith(fn);
     endfunction
 
-    function Vector#(4, SendCommit#(ChannelMessage)) get_send_row(Integer gy, Integer gx);
-        function SendCommit#(ChannelMessage) fn(Integer p);
+    function Vector#(4, SendCommit#(ChannelMessageBits)) get_send_row(Integer gy, Integer gx);
+        function SendCommit#(ChannelMessageBits) fn(Integer p);
             return tiles[gy/2][gx/2].get[gy%2][gx%2][p];
         endfunction
         return genWith(fn);
     endfunction
-    function Vector#(4, Vector#(4, SendCommit#(ChannelMessage))) get_send_mat(Integer gy);
-        function Vector#(4, SendCommit#(ChannelMessage)) fn(Integer gx);
+    function Vector#(4, Vector#(4, SendCommit#(ChannelMessageBits))) get_send_mat(Integer gy);
+        function Vector#(4, SendCommit#(ChannelMessageBits)) fn(Integer gx);
             return get_send_row(gy, gx);
         endfunction
         return genWith(fn);
     endfunction
 
-    function Vector#(4, SendCommit#(Maybe#(ChannelMessage))) get_send_maybe_row(Integer gy, Integer gx);
-        function SendCommit#(Maybe#(ChannelMessage)) fn(Integer p);
+    function Vector#(4, SendCommit#(Maybe#(ChannelMessageBits))) get_send_maybe_row(Integer gy, Integer gx);
+        function SendCommit#(Maybe#(ChannelMessageBits)) fn(Integer p);
             return tiles[gy/2][gx/2].get_maybe[gy%2][gx%2][p];
         endfunction
         return genWith(fn);
     endfunction
-    function Vector#(4, Vector#(4, SendCommit#(Maybe#(ChannelMessage)))) get_send_maybe_mat(Integer gy);
-        function Vector#(4, SendCommit#(Maybe#(ChannelMessage))) fn(Integer gx);
+    function Vector#(4, Vector#(4, SendCommit#(Maybe#(ChannelMessageBits)))) get_send_maybe_mat(Integer gy);
+        function Vector#(4, SendCommit#(Maybe#(ChannelMessageBits))) fn(Integer gx);
             return get_send_maybe_row(gy, gx);
         endfunction
         return genWith(fn);
@@ -297,7 +297,7 @@ module mkTiledVCInterconnect5x4#(Integer initial_credit) (VCInterconnectIfc#(5, 
     end
 
     // Column 4: individual routers + input/output units
-    Vector#(4, VCRouterIfc#(ChannelMessage, 4)) col4_dr = newVector;
+    Vector#(4, VCRouterIfc#(ChannelMessageBits, 4)) col4_dr = newVector;
     Vector#(4, VCRouterIfc#(Credit, 4)) col4_cr = newVector;
     Vector#(4, Vector#(4, VCInputUnitIfc)) col4_iu = newVector;
     Vector#(4, Vector#(4, VCOutputUnitIfc)) col4_ou = newVector;
@@ -394,8 +394,8 @@ module mkTiledVCInterconnect5x4#(Integer initial_credit) (VCInterconnectIfc#(5, 
         return genWith(fn);
     endfunction
 
-    function Vector#(4, SendCommit#(ChannelMessage)) get_send_row(Integer gy, Integer gx);
-        function SendCommit#(ChannelMessage) fn(Integer p);
+    function Vector#(4, SendCommit#(ChannelMessageBits)) get_send_row(Integer gy, Integer gx);
+        function SendCommit#(ChannelMessageBits) fn(Integer p);
             if (gx < 4)
                 return tiles[gy/2][gx/2].get[gy%2][gx%2][p];
             else
@@ -403,15 +403,15 @@ module mkTiledVCInterconnect5x4#(Integer initial_credit) (VCInterconnectIfc#(5, 
         endfunction
         return genWith(fn);
     endfunction
-    function Vector#(5, Vector#(4, SendCommit#(ChannelMessage))) get_send_mat(Integer gy);
-        function Vector#(4, SendCommit#(ChannelMessage)) fn(Integer gx);
+    function Vector#(5, Vector#(4, SendCommit#(ChannelMessageBits))) get_send_mat(Integer gy);
+        function Vector#(4, SendCommit#(ChannelMessageBits)) fn(Integer gx);
             return get_send_row(gy, gx);
         endfunction
         return genWith(fn);
     endfunction
 
-    function Vector#(4, SendCommit#(Maybe#(ChannelMessage))) get_send_maybe_row(Integer gy, Integer gx);
-        function SendCommit#(Maybe#(ChannelMessage)) fn(Integer p);
+    function Vector#(4, SendCommit#(Maybe#(ChannelMessageBits))) get_send_maybe_row(Integer gy, Integer gx);
+        function SendCommit#(Maybe#(ChannelMessageBits)) fn(Integer p);
             if (gx < 4)
                 return tiles[gy/2][gx/2].get_maybe[gy%2][gx%2][p];
             else
@@ -419,8 +419,8 @@ module mkTiledVCInterconnect5x4#(Integer initial_credit) (VCInterconnectIfc#(5, 
         endfunction
         return genWith(fn);
     endfunction
-    function Vector#(5, Vector#(4, SendCommit#(Maybe#(ChannelMessage)))) get_send_maybe_mat(Integer gy);
-        function Vector#(4, SendCommit#(Maybe#(ChannelMessage))) fn(Integer gx);
+    function Vector#(5, Vector#(4, SendCommit#(Maybe#(ChannelMessageBits)))) get_send_maybe_mat(Integer gy);
+        function Vector#(4, SendCommit#(Maybe#(ChannelMessageBits))) fn(Integer gx);
             return get_send_maybe_row(gy, gx);
         endfunction
         return genWith(fn);
