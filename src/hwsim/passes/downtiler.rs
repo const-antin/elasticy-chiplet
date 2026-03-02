@@ -712,7 +712,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
                     let mut all_nodes: Vec<Box<dyn Node>> = vec![];
 
-                    // Per-lane formatting nodes for A streams
+                    // Per-lane formatting nodes for A streams (feeds columns at bottom row)
                     let mut a_formatted: Vec<ChannelID> = vec![];
                     for lane in 0..self.par_factor {
                         let a_buf_tok_out = ChannelID::new();
@@ -749,7 +749,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         a_formatted.push(a_rpt_out);
                     }
 
-                    // Per-lane formatting nodes for B streams
+                    // Per-lane formatting nodes for B streams (feeds columns at top row)
                     let mut b_formatted: Vec<ChannelID> = vec![];
                     for lane in 0..self.par_factor {
                         let b_tkn_out = ChannelID::new();
@@ -787,8 +787,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     }
 
                     // Spatial systolic grid: par_factor x par_factor MatmulT PEs
-                    // A flows horizontally (left to right), W flows vertically (top to bottom)
-                    // Partial sums chain down each column; bottom row outputs to Accum
+                    // BSV-style: A flows bottom-to-top, B/W flows top-to-bottom,
+                    // partial sums flow left-to-right; rightmost column outputs to AccumBigTile
                     let p = self.par_factor;
                     let systolic_outs: Vec<ChannelID> =
                         (0..p).map(|_| ChannelID::new()).collect();
@@ -799,25 +799,27 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
                     for m in 0..p {
                         for n in 0..p {
-                            if n < p - 1 {
+                            if m > 0 {
                                 a_out_ch[m][n] = Some(ChannelID::new());
                             }
                             if m < p - 1 {
                                 b_out_ch[m][n] = Some(ChannelID::new());
+                            }
+                            if n < p - 1 {
                                 psum_out_ch[m][n] = ChannelID::new();
                             } else {
-                                psum_out_ch[m][n] = systolic_outs[n];
+                                psum_out_ch[m][n] = systolic_outs[m];
                             }
                         }
                     }
 
                     for m in 0..p {
                         for n in 0..p {
-                            let a_in = if n == 0 { a_formatted[m] } else { a_out_ch[m][n - 1].unwrap() };
+                            let a_in = if m == p - 1 { a_formatted[n] } else { a_out_ch[m + 1][n].unwrap() };
                             let a_out = a_out_ch[m][n];
                             let w_in = if m == 0 { b_formatted[n] } else { b_out_ch[m - 1][n].unwrap() };
                             let w_out = b_out_ch[m][n];
-                            let psum_in = if m == 0 { None } else { Some(psum_out_ch[m - 1][n]) };
+                            let psum_in = if n == 0 { None } else { Some(psum_out_ch[m][n - 1]) };
                             let psum_out = psum_out_ch[m][n];
 
                             let pe = nodes::MatmulT::new_with_tile_size(
@@ -836,27 +838,52 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         }
                     }
 
-                    // Per-column Accum on the bottom row's output
-                    for n in 0..p {
-                        let acc = nodes::Accum::new_with_tile_size(
-                            vec![systolic_outs[n]],
-                            out_all[n],
-                            TypelessFunction {
-                                operations: vec![(
-                                    Operation::Add(
-                                        BaseOp::Variable(0, ValueType::Float),
-                                        BaseOp::Variable(1, ValueType::Float),
-                                    ),
-                                    vec![0],
-                                )],
-                                n_inputs: 2,
-                                n_outputs: 1,
-                            },
-                            1,
-                            Scalar::FP32(0.0),
+                    // Per-row AccumBigTile on the rightmost column's output
+                    let add_fold = TypelessFunction {
+                        operations: vec![(
+                            Operation::Add(
+                                BaseOp::Variable(0, ValueType::Float),
+                                BaseOp::Variable(1, ValueType::Float),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 2,
+                        n_outputs: 1,
+                    };
+                    for m in 0..p {
+                        let feedback_loop = ChannelID::new();
+                        let intermediate = ChannelID::new();
+
+                        let accumulator = nodes::AccumBigTile::new_with_tile_size(
+                            systolic_outs[m],
+                            feedback_loop,
+                            intermediate,
+                            out_all[m],
+                            add_fold.clone(),
+                            1 + 2,
                             Downtiler::crop_shape(&new_dim),
                         );
-                        all_nodes.push(Box::new(acc) as Box<dyn Node>);
+
+                        let bufferize_loop = ChannelID::new();
+                        let partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                            vec![intermediate],
+                            vec![bufferize_loop],
+                            vec![bufferize_loop],
+                            vec![feedback_loop],
+                            2,
+                            vec![],
+                            false,
+                            None,
+                            next_id(),
+                            [
+                                new_dim[new_dim.len() - 2].clone()
+                                    * new_dim[new_dim.len() - 1].clone(),
+                                SymTileDim::Static(self.hardware_tile_size),
+                            ],
+                        );
+
+                        all_nodes.push(Box::new(accumulator) as Box<dyn Node>);
+                        all_nodes.push(Box::new(partial_sum) as Box<dyn Node>);
                     }
 
                     return Box::new(all_nodes);
@@ -2130,6 +2157,86 @@ mod par_tests {
         let mut dot_after = DotGenerator::new(false);
         dot_after.generate_dot_graph(&graph, None);
         std::fs::write("matmul_after_par2_downtile.dot", dot_after.to_string()).unwrap();
+
+        println!("Downtiled graph has {} nodes (par_factor={})", graph.len(), par_factor);
+        for (i, node) in graph.iter().enumerate() {
+            println!("  [{}] {:?}", i, node);
+        }
+    }
+
+    #[test]
+    fn test_matmul_t_par3() {
+        let tile_size = 16;
+        let par_factor = 3;
+
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        let a = AddressReader::new_with_tile_size(
+            in_a,
+            out_a,
+            0,
+            [SymTileDim::Static(48), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(3)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(3)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        let in_b = ChannelID::new();
+        let out_b = ChannelID::new();
+        let b = AddressReader::new_with_tile_size(
+            in_b,
+            out_b,
+            1,
+            [SymTileDim::Static(48), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(3)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(3)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        let out_c = ChannelID::new();
+        let matmul = Map::new_with_tile_size(
+            vec![out_a, out_b],
+            out_c,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            [SymTileDim::Static(48), SymTileDim::Static(48)],
+        );
+
+        let out_final = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            out_c,
+            out_final,
+            2,
+            [SymTileDim::Static(48), SymTileDim::Static(48)],
+            vec![SymTileDim::Static(3)],
+            Scalar::FP32(0.0),
+        );
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(a),
+            Box::new(b),
+            Box::new(matmul),
+            Box::new(writer),
+        ];
+
+        let graph = Downtiler::downtile(nodes, tile_size, par_factor);
+
+        let mut dot_after = DotGenerator::new(false);
+        dot_after.generate_dot_graph(&graph, None);
+        std::fs::write("matmul_after_par3_downtile.dot", dot_after.to_string()).unwrap();
 
         println!("Downtiled graph has {} nodes (par_factor={})", graph.len(), par_factor);
         for (i, node) in graph.iter().enumerate() {
