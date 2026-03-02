@@ -263,7 +263,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
                 end else if (as_channel_message(output_fifo[i].first).id.sid != id.Valid.sid) begin 
                     element = tuple2(output_fifo[i].first, True);
                 end else if (as_channel_message(output_fifo[i].first).body matches tagged Tag_Inner .data &&& as_channel_message(output_fifo[i].first).id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = tuple2(pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: as_channel_message(output_fifo[i].first).ctr }), False);
+                    element = tuple2(pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: out_cm.ctr }), False);
                 end else begin 
                     element = tuple2(output_fifo[i].first, True);
                 end 

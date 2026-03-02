@@ -265,7 +265,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
             if (i == 0 && isValid(pending_config_msg)) begin 
                 output_units[i].recv.datain(pending_config_msg.Valid);
             end else if (output_fifo[i].notEmpty) begin 
-                let out_cm = unpack(output_fifo[i].first);
+                ChannelMessage out_cm = unpack(output_fifo[i].first);
                 if (out_cm.body matches tagged Tag_Divider) begin 
                     element = tuple2(output_fifo[i].first, True);
                 end else if (out_cm.id.sid != id.Valid.sid) begin 
