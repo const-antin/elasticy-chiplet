@@ -16,12 +16,12 @@ import ConfigReg::*;
 `endif
 
 interface GemmNode_IFC;
-    interface RecvCommit#(ChannelMessage) recv_a;
-    interface RecvCommit#(ChannelMessage) recv_b;
-    interface RecvCommit#(ChannelMessage) recv_c;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_a;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_b;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_c;
+    interface RecvCommit#(ChannelMessageBits) recv_a;
+    interface RecvCommit#(ChannelMessageBits) recv_b;
+    interface RecvCommit#(ChannelMessageBits) recv_c;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_a;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_b;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_c;
 
     method ActionValue#(Maybe#(GemmNodeState)) set_new_config_raw(Maybe#(GemmNodeConfig) cfg);
     method Action set_state_raw(Maybe#(GemmNodeState) st);
@@ -370,8 +370,8 @@ module mkGemmNode#(
 
     // ---- CommitIfc interfaces ----
     interface RecvCommit recv_a;
-        method Action datain(ChannelMessage msg);
-            input_a <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_a <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return accept_a_wire;
@@ -400,8 +400,8 @@ module mkGemmNode#(
         method Action ack();
             new_a_acked <= True;
         endmethod
-        method Maybe#(ChannelMessage) dataout();
-            if (!a_dequeued) return output_a;
+        method Maybe#(ChannelMessageBits) dataout();
+            if (!a_dequeued) return fmap(pack, output_a);
             else return tagged Invalid;
         endmethod
     endinterface
@@ -410,8 +410,8 @@ module mkGemmNode#(
         method Action ack();
             new_b_acked <= True;
         endmethod
-        method Maybe#(ChannelMessage) dataout();
-            if (!b_dequeued) return output_b;
+        method Maybe#(ChannelMessageBits) dataout();
+            if (!b_dequeued) return fmap(pack, output_b);
             else return tagged Invalid;
         endmethod
     endinterface
@@ -420,8 +420,8 @@ module mkGemmNode#(
         method Action ack();
             new_c_acked <= True;
         endmethod
-        method Maybe#(ChannelMessage) dataout();
-            if (!c_dequeued) return output_c;
+        method Maybe#(ChannelMessageBits) dataout();
+            if (!c_dequeued) return fmap(pack, output_c);
             else return tagged Invalid;
         endmethod
     endinterface
