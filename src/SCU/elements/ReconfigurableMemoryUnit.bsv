@@ -9,7 +9,6 @@ import SpecialFIFOs::*;
 import StmtFSM::*;
 import Types::*;
 import Parameters::*;
-import Operation::*;
 import CPMUGrid::*;
 import Configs::*;
 import SpecialFIFOs::*;

@@ -55,11 +55,6 @@ module mkInputHandshake#(
 
     rule handle_pause if (pause_requested matches tagged Valid .cfg);
         if (output_data.notFull) begin
-            // $display("Handling pause: Enqueuing divider");
-            // $display("Current config: ", fshow(current_config));
-            // $display("State: ", fshow(state));
-            // $display("Pause requested: ", fshow(pause_requested));
-            // $display("Incoming global port id: ", fshow(cfg));
             state <= Resuming;
             pause_requested <= tagged Invalid;
             output_data.enq(pack(ChannelMessage { body: tagged Tag_Divider, id: cfg, ctr: 0 }));

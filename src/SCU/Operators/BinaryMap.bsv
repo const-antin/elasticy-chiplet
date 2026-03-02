@@ -16,8 +16,8 @@ import StmtFSM::*;
 `endif
 
 interface BinaryMap_IFC;
-    interface Vector#(2, RecvCommit#(ChannelMessage)) recv;
-    interface SendCommit#(Maybe#(ChannelMessage)) send;
+    interface Vector#(2, RecvCommit#(ChannelMessageBits)) recv;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send;
     
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(ReconfigurableComputeUnitState state);
@@ -75,9 +75,9 @@ module mkBinaryMap#(
     endrule 
 
     function generate_recv_commit(chan_idx);
-        return (interface RecvCommit#(ChannelMessage)
-            method Action datain(ChannelMessage msg);
-                input_messages[chan_idx] <= msg;
+        return (interface RecvCommit#(ChannelMessageBits)
+            method Action datain(ChannelMessageBits msg_bits);
+                input_messages[chan_idx] <= unpack(msg_bits);
             endmethod
             method Bool accept();
                 return output_enqueued;
@@ -150,8 +150,8 @@ module mkBinaryMap#(
             output_enqueued.send();
         endmethod 
 
-        method Maybe#(ChannelMessage) dataout();
-            return output_message;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
         endmethod 
     endinterface 
 

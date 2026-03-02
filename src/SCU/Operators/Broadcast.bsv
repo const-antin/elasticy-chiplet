@@ -20,8 +20,8 @@ import ConfigReg::*;
 // Broadcast
 interface Broadcast_IFC;
 
-    interface RecvCommit#(ChannelMessage) recv;
-    method Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessage))) send();
+    interface RecvCommit#(ChannelMessageBits) recv;
+    method Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send();
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
@@ -98,8 +98,8 @@ module mkBroadcast#(
     endrule
 
     interface RecvCommit recv;
-        method Action datain(ChannelMessage msg);
-            input_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_message <= unpack(msg_bits);
         endmethod
 
         method Bool accept();
@@ -107,25 +107,25 @@ module mkBroadcast#(
         endmethod
     endinterface
 
-    method Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessage))) send();
-        function SendCommit#(Maybe#(ChannelMessage)) mkSendInterface(Integer i);
+    method Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send();
+        function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
             return (interface SendCommit;
                 method Action ack();
                     `DEBUG_BROADCAST_DISPLAY(("Acking output %d", i));
                     new_dequeued[i] <= True;
                 endmethod
 
-                method Maybe#(ChannelMessage) dataout();
+                method Maybe#(ChannelMessageBits) dataout();
                     Maybe#(ChannelMessage) r = tagged Invalid;
                     if (!dequeued[i]) begin
                         r = output_messages[i];
                     end
-                    return r;
+                    return fmap(pack, r);
                 endmethod
             endinterface);
         endfunction
 
-        Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessage))) send_vec = genWith(mkSendInterface);
+        Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send_vec = genWith(mkSendInterface);
         return send_vec;
     endmethod
 

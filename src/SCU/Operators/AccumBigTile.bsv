@@ -14,10 +14,10 @@ import CommitIfc::*;
 `endif
 
 interface AccumBigTile_IFC;
-    interface RecvCommit#(ChannelMessage) recv_from_ext;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_to_ext;
-    interface RecvCommit#(ChannelMessage) recv_from_pmu;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_to_pmu;
+    interface RecvCommit#(ChannelMessageBits) recv_from_ext;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_to_ext;
+    interface RecvCommit#(ChannelMessageBits) recv_from_pmu;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_to_pmu;
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(ReconfigurableComputeUnitState state);
@@ -152,8 +152,8 @@ module mkAccumBigTile#(
     endmethod
 
     interface RecvCommit recv_from_ext;
-        method Action datain(ChannelMessage msg);
-            input_from_ext <= tagged Valid msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_from_ext <= tagged Valid unpack(msg_bits);
         endmethod
 
         method Bool accept();
@@ -169,14 +169,14 @@ module mkAccumBigTile#(
             end 
         endmethod
 
-        method Maybe#(ChannelMessage) dataout();
-            return output_to_ext;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_to_ext);
         endmethod
     endinterface
     
     interface RecvCommit recv_from_pmu;
-        method Action datain(ChannelMessage msg);
-            input_from_pmu <= tagged Valid msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_from_pmu <= tagged Valid unpack(msg_bits);
         endmethod
 
         method Bool accept();
@@ -185,8 +185,8 @@ module mkAccumBigTile#(
     endinterface
     
     interface SendCommit send_to_pmu;
-        method Maybe#(ChannelMessage) dataout();
-            return output_to_pmu;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_to_pmu);
         endmethod
 
         method Action ack();

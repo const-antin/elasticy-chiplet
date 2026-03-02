@@ -102,8 +102,8 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_5 = ReconfigurableMATMUL_0PRE_0POS
     ready: False
  };
 ReconfigurableIO_3META_Config config_6 = ReconfigurableIO_3META_Config {
-    io1: tagged Invalid, // Valid (tagged Tag_AW_Print AW_PrintCfg{input_idx: fromInteger(0), tensor_shape: vecFromListPad(Cons(fromInteger(8), Cons(fromInteger(8), Cons(fromInteger(4), Cons(fromInteger(1), Nil)))), fromInteger(0))}),
-    mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
+    io1: tagged Invalid, // Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: fromInteger(0), tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(3), Cons(fromInteger(1), Cons(fromInteger(2), Nil)))), fromInteger(0)), file_path_id: fromInteger(6)}),
+    mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)} /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_IO },
