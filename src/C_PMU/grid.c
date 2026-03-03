@@ -286,8 +286,8 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
         break;
         
     case MSG_DATA:
-        PMU_PRINTF("C: DATA case - st=%d, tile[0:3]=%08x %08x %08x %08x\n", 
-           m.data.st.st,
+        PMU_PRINTF("C: DATA case - PMU(%d,%d) st=%d, tile[0:3]=%08x %08x %08x %08x\n", 
+           x, y, m.data.st.st,
            ((uint32_t*)&m.data.t)[0], ((uint32_t*)&m.data.t)[1],
            ((uint32_t*)&m.data.t)[2], ((uint32_t*)&m.data.t)[3]);
         

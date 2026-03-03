@@ -118,7 +118,8 @@ typedef struct {
   Fifo noc_data_out;
   Fifo in_dealloc[DIRS],    out_dealloc[DIRS];
   Fifo in_upd[DIRS],        out_upd[DIRS];
-  Fifo in_mem_read,         out_mem_read;
+  Fifo in_mem_read_self,    out_mem_read_self;
+  Fifo in_mem_read_nb,      out_mem_read_nb;
   Fifo data_in, data_out, token_in, token_out;
 } PMUPorts;
 

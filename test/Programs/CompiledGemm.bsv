@@ -35,9 +35,9 @@ endfunction
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ 
         output_idx: fromInteger(1), 
-        tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(8), Nil)))), fromInteger(0)), 
-        out_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(8), Nil)))), fromInteger(0)), 
-        stride: vecFromListPad(Cons(fromInteger(8), Cons(fromInteger(8), Cons(fromInteger(16), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
+        tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(12), Nil)))), fromInteger(0)), 
+        out_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(12), Nil)))), fromInteger(0)), 
+        stride: vecFromListPad(Cons(fromInteger(12), Cons(fromInteger(12), Cons(fromInteger(24), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
         transposed: False, 
         file_path_id: fromInteger(0)
     }),
@@ -51,9 +51,9 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ 
         output_idx: fromInteger(0), 
-        tensor_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(3), Cons(fromInteger(8), Cons(fromInteger(2), Nil)))), fromInteger(0)), 
-        out_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(3), Cons(fromInteger(1), Cons(fromInteger(2), Cons(fromInteger(8), Nil))))), fromInteger(0)), 
-        stride: vecFromListPad(Cons(fromInteger(0), Cons(fromInteger(16), Cons(fromInteger(48), Cons(fromInteger(1), Cons(fromInteger(16), Nil))))), fromInteger(0)), 
+        tensor_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(4), Cons(fromInteger(12), Cons(fromInteger(2), Nil)))), fromInteger(0)), 
+        out_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(1), Cons(fromInteger(2), Cons(fromInteger(12), Nil))))), fromInteger(0)), 
+        stride: vecFromListPad(Cons(fromInteger(0), Cons(fromInteger(24), Cons(fromInteger(96), Cons(fromInteger(1), Cons(fromInteger(24), Nil))))), fromInteger(0)), 
         transposed: True, 
         file_path_id: fromInteger(3)
     }),
@@ -66,7 +66,7 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_2 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(1), token_output_idx: fromInteger(0), token_input_idx: fromInteger(2), data_output_idx: fromInteger(1) }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(2), num_repeats: fromInteger(3) }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(2), num_repeats: fromInteger(4) }),
     mu2: tagged Valid (tagged Tag_Flatten FlattenConfig { input_idx: fromInteger(1), output_idx: fromInteger(0), rank: fromInteger(3) }),
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
