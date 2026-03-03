@@ -197,3 +197,33 @@ module mkFIFO1ToN (FIFO1ToN_IFC#(n, t)) provisos (Bits#(t, a__));
     interface FIFOF in = fifo;
     interface outputs = genWith(create_interface);
 endmodule
+
+interface Broadcast_1toN_IFC#(numeric type n, type t);
+    interface FIFOF#(t) in;
+    interface Vector#(n, SendCommit#(Maybe#(t))) outputs;
+endinterface
+
+module mkBroadcast_1toN (Broadcast_1toN_IFC#(n, t)) provisos (Bits#(t, a__));
+    let fifo <- mkPipelineFIFOF;
+    PulseWire deq_pulse <- mkPulseWireOR;
+    rule do_deq if (deq_pulse);
+        fifo.deq();
+    endrule
+
+    function create_interface(i);
+        return interface SendCommit#(Maybe#(t));
+            method Action ack();
+                if (fifo.notEmpty) deq_pulse.send();
+            endmethod
+            method Maybe#(t) dataout();
+                if (fifo.notEmpty)
+                    return tagged Valid fifo.first();
+                else
+                    return tagged Invalid;
+            endmethod
+        endinterface;
+    endfunction
+
+    interface FIFOF in = fifo;
+    interface outputs = genWith(create_interface);
+endmodule

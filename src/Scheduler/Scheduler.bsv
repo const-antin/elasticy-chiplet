@@ -47,7 +47,7 @@ module mkScheduler#(
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table, // Tag_StartReading, per port
 
     // Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
+    FIFOF#(GlobalPortID) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
 
     Integer unit_base_offset, // Global unit index offset for this compute type
     Integer num_resource_types, // Global interconnect width
@@ -205,9 +205,7 @@ module mkScheduler#(
 
                 if (presently_mapped[idx] matches tagged Valid .g) begin 
                     let v = g.sid;
-                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-                        invalidate_target[i].enq(GlobalPortID { sid: g.sid, pid: fromInteger(i) });
-                    end
+                    invalidate_target.enq(GlobalPortID { sid: g.sid, pid: 0 });
                     blocked.upd(truncate(v.id), seen_as_blocked);
                     if (seen_as_blocked) begin 
                         `DEBUG_SCHEDULER_DISPLAY(("Prior node %d is seen as blocked", v.id));
