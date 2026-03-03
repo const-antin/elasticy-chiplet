@@ -38,7 +38,7 @@ typedef union tagged {
 
 interface RoutingTranslator;
     interface Get#(DataWithTarget) get;
-    interface RecvCommit#(Tuple2#(ChannelMessage, Bool)) recv;
+    interface RecvCommit#(Tuple2#(ChannelMessageBits, Bool)) recv;
 endinterface 
 
 module mkRoutingTranslator#(
@@ -46,7 +46,7 @@ module mkRoutingTranslator#(
     Reg#(Maybe#(Entry)) lookup_response,
     Reg#(Maybe#(StreamID)) invalidate_target) (RoutingTranslator);
 
-    Wire#(Tuple2#(ChannelMessage, Bool)) in <- mkWire();
+    Wire#(Tuple2#(ChannelMessageBits, Bool)) in <- mkWire();
     Wire#(Bool) accepted <- mkDWire(False);
 
     Reg#(InternalTableState) store_target <- mkReg(tagged Tag_Invalid); // previous from each direction, PMU, PCU0, PCU1, PCU2
@@ -57,15 +57,16 @@ module mkRoutingTranslator#(
         InternalTableState new_target = store_target;
         
         // Debug: always show if we see a response on the bus
+        ChannelMessage cm = unpack(in.fst);
         if (lookup_response matches tagged Valid .e) begin
             `DEBUG_ROUTING_DISPLAY(("RoutingTranslator: Response on bus - resp.sid: ", fshow(e.id.sid), ", resp.pid: ", fshow(e.id.pid), ", store_target: ", fshow(store_target)));
             `DEBUG_ROUTING_DISPLAY(("My state: ", fshow(store_target)));
-            `DEBUG_ROUTING_DISPLAY(("Pred: %b, %b, %b", !in.snd, in.fst.id.sid == e.id.sid));
+            `DEBUG_ROUTING_DISPLAY(("Pred: %b, %b, %b", !in.snd, cm.id.sid == e.id.sid));
         end
         
         // Check for lookup response FIRST using store_target, before potentially overwriting new_target with a new request
         // This ensures we don't lose a response if a new request comes in the same cycle
-        if (store_target matches tagged Tag_Requested .req &&& !in.snd &&& in.fst.id.sid == req.sid) begin
+        if (store_target matches tagged Tag_Requested .req &&& !in.snd &&& cm.id.sid == req.sid) begin
             if (lookup_response matches tagged Valid .e) begin
                 `DEBUG_ROUTING_DISPLAY(("RoutingTranslator: Checking response - req.sid: ", fshow(req.sid), ", resp.sid: ", fshow(e.id.sid), ", match: ", fshow(e.id.sid == req.sid)));
                 if (e.id.sid == req.sid) begin
@@ -81,7 +82,7 @@ module mkRoutingTranslator#(
         // If message carries an explicit NoC target, bypass lookup entirely
         Bool is_noc = False;
         Coords noc_target = unpack(0);
-        case (in.fst.body) matches
+        case (cm.body) matches
             tagged Tag_NoC .p: begin
                 is_noc = True;
                 noc_target = p.target;
@@ -92,17 +93,17 @@ module mkRoutingTranslator#(
         if (!in.snd &&& !is_noc &&& lookup_request.notFull) begin 
             // Entry old / outdated? Enqueue request 
             // Compare on sid only, since pid in messages is always 0
-            if (new_target matches tagged Tag_Entry .e &&& e.id.sid != in.fst.id.sid) begin 
-                new_target = tagged Tag_Requested in.fst.id;
-                lookup_request.enq(in.fst.id);
+            if (new_target matches tagged Tag_Entry .e &&& e.id.sid != cm.id.sid) begin 
+                new_target = tagged Tag_Requested cm.id;
+                lookup_request.enq(cm.id);
                 `DEBUG_ROUTING_DISPLAY(("Requested. New target: ", fshow(new_target)));
-            end else if (new_target matches tagged Tag_Requested .r &&& r.sid != in.fst.id.sid) begin 
-                new_target = tagged Tag_Requested in.fst.id;
-                lookup_request.enq(in.fst.id);
+            end else if (new_target matches tagged Tag_Requested .r &&& r.sid != cm.id.sid) begin 
+                new_target = tagged Tag_Requested cm.id;
+                lookup_request.enq(cm.id);
                 `DEBUG_ROUTING_DISPLAY(("Requested. New target: ", fshow(new_target)));
             end else if (new_target matches tagged Tag_Invalid) begin 
-                new_target = tagged Tag_Requested in.fst.id;
-                lookup_request.enq(in.fst.id);
+                new_target = tagged Tag_Requested cm.id;
+                lookup_request.enq(cm.id);
                 `DEBUG_ROUTING_DISPLAY(("Requested. New target: ", fshow(new_target)));
             end
         end 
@@ -125,7 +126,9 @@ module mkRoutingTranslator#(
         store_target <= (is_noc ? store_target : new_target);
     endrule
 
-    function Bool is_entry(GlobalPortID x);
+    function Bool is_entry(ChannelMessageBits cm_bits);
+        ChannelMessage cm = unpack(cm_bits);
+        GlobalPortID x = cm.id;
         // Match on sid only, since pid in messages is always 0 but stored entry may have different pid
         if (store_target matches tagged Tag_Entry .e &&& e.id.sid == x.sid) begin 
             return True;
@@ -136,14 +139,17 @@ module mkRoutingTranslator#(
 
     interface Get get;
         method ActionValue#(DataWithTarget) get if (
-            in.snd || is_entry(in.fst.id) || (case (in.fst.body) matches tagged Tag_NoC .p: True; default: False; endcase));
+            in.snd || is_entry(in.fst) || (case (unpack(in.fst).body) matches tagged Tag_NoC .p: True; default: False; endcase));
             accepted <= True;
             `DEBUG_ROUTING_DISPLAY(("Accepting data.."));
+
+
+            ChannelMessage cm = unpack(in.fst);
             if (in.snd) begin 
                 return DataWithTarget {data: in.fst, x: 0, y: 0};
             end 
             // Explicit NoC neighbor-to-neighbor routing
-            else if (in.fst.body matches tagged Tag_NoC .p) begin
+            else if (cm.body matches tagged Tag_NoC .p) begin
                 return DataWithTarget {data: in.fst, x: unpack(resize(pack(p.target.x))), y: unpack(resize(pack(p.target.y)))};
             end 
             // Normal stream-based routing via lookup
@@ -154,7 +160,7 @@ module mkRoutingTranslator#(
     endinterface 
 
     interface RecvCommit recv;
-        method Action datain(Tuple2#(ChannelMessage, Bool) d);
+        method Action datain(Tuple2#(ChannelMessageBits, Bool) d);
             in <= d;
         endmethod
 

@@ -23,4 +23,10 @@ function GlobalPortID get_scheduler_to_preemption_global_port_id(SchedulerToPree
         tagged Tag_Terminate .rq: p = rq.request_id;
     endcase 
     return p;
-endfunction 
+endfunction
+
+typedef struct {
+    SchedulerToPreemption stp;
+    XLoc dest_x;
+    YLoc dest_y;
+} SchedulerToPreemptionWithDest deriving (Bits, Eq, FShow);

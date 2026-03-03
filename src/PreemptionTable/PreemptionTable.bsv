@@ -7,6 +7,7 @@ import Parameters::*;
 import StmtFSM::*;
 import Types::*;
 import RegFileOfFIFOs::*;
+import ConcurrentRegFileOfFIFOs::*;
 import FIFONto1::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
@@ -14,6 +15,7 @@ import InterconnectTypes::*;
 import Connectable::*;
 import SchedulerToPreemptionTypes::*;
 import HandshakeTypes::*;
+import DReg::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_PREEMPTIONTABLE
@@ -31,14 +33,17 @@ interface PreemptionTable_IFC#(
     );
 
     interface RecvCommit#(SchedulerToPreemption) preempt_request;
+    interface RecvCommit#(SchedulerToPreemptionWithDest) preempt_request_fwd;
     interface SendCommit#(Maybe#(DataWithTarget)) from_preempt_maybe;
     interface SendCommit#(DataWithTarget) from_preempt;
-    interface RecvCommit#(ChannelMessage) into_preempt;
+    interface RecvCommit#(ChannelMessageBits) into_preempt;
     method Bool is_initialized();
+    method Bool did_something();
+    method Bool request_queue_empty();
 endinterface
 
 typedef union tagged {
-    ChannelMessage Tag_ChannelMessage;
+    ChannelMessageBits Tag_ChannelMessage;
     void Tag_StopRead;
 } StorageType deriving (Bits, Eq, FShow);
 
@@ -63,11 +68,13 @@ module mkPreemptionTable#(
     );
 
     RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_recv <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(SchedulerToPreemptionWithDest) preempt_request_fwd_recv <- mkRecvCommitToFIFOF;
+    Array#(Reg#(Maybe#(DataWithTarget))) fwd_bypass <- mkCReg(2, tagged Invalid);
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
-    RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(ChannelMessageBits) into_preempt_recv <- mkRecvCommitToFIFOF;
 
-    // Use RegFileOfFIFOs for storage
-    RegFileOfFIFOs#(num_entries, depth, StorageType) storage <- mkRegFileOfFIFOs();
+    // CReg-based storage enabling concurrent enq (port 1) + deq (port 0)
+    RegFileOfFIFOs#(num_entries, depth, StorageType) storage <- mkConcurrentRegFileOfFIFOs();
     
     // State is per storage *entry* (GlobalPortID slot), not per resource.
     Reg#(Vector#(num_entries, PreemptionTableState)) states <- mkReg(replicate(Draining));
@@ -75,6 +82,9 @@ module mkPreemptionTable#(
     // Track which FIFO each port should read from
     Reg#(Vector#(num_resources, Maybe#(Tuple3#(XLoc, YLoc, GlobalPortID)))) active_read[2] <- mkCReg(2, replicate(tagged Invalid));
     Reg#(UInt#(TLog#(num_resources))) next_output_index <- mkWire;
+
+    // Activity tracking: True in any cycle where a handler rule fires
+    Reg#(Bool) did_something_dreg <- mkDReg(False);
 
     // Initialize storage in two phases:
     // 1) clear each entry
@@ -106,11 +116,11 @@ module mkPreemptionTable#(
     rule init_enq if (!initialized &&& init_phase_enq &&& init_idx < fromInteger(valueOf(num_entries)));
         let idx = truncate(init_idx);
         let gp_id = storageLocationToId(idx);
-        StorageType tag_divider_msg = tagged Tag_ChannelMessage ChannelMessage {
+        StorageType tag_divider_msg = tagged Tag_ChannelMessage pack(ChannelMessage {
             body: tagged Tag_Divider,
             id: gp_id,
             ctr: 0  
-        };
+        });
         storage.enq(idx, tag_divider_msg);
         if (init_idx + 1 == fromInteger(valueOf(num_entries))) begin
             initialized <= True;
@@ -121,9 +131,12 @@ module mkPreemptionTable#(
         end
     endrule
 
-    rule handle_input if (initialized &&& cc % 3 == 0); 
+    // handle_input: enqueue from into_preempt channel (storage.enq @ CReg port 1)
+    rule handle_input if (initialized); 
+        did_something_dreg <= True;
         let in = into_preempt_recv.fifof.first();
-        let loc = idToStorageLocation(in.id);
+        ChannelMessage in_cm = unpack(in);
+        let loc = idToStorageLocation(in_cm.id);
 
 
         // We may enqueue if: 
@@ -131,7 +144,7 @@ module mkPreemptionTable#(
         // (2) We have a Request element and the state is draining
 
         if (storage.notFull(loc)) begin 
-            case (in.body) matches 
+            case (in_cm.body) matches 
                 tagged Tag_Divider: begin 
                     if (states[loc] == Storing) begin 
                         states[loc] <= Draining;
@@ -210,9 +223,12 @@ module mkPreemptionTable#(
         end 
     endrule
 
-    // (* preempts = "handle_input, handle_request" *)
-    // (* preempts = "handle_request, (handle_input, handle_output)" *)
-    rule handle_request if (initialized &&& cc % 3 == 1); 
+    // ----------------------------------------------------------------
+    // handle_startreading – Tag_StartReading from preempt_request channel
+    // No storage access — can fire concurrently with handle_input & handle_output
+    // ----------------------------------------------------------------
+    rule handle_startreading if (initialized); 
+        did_something_dreg <= True;
         let req = preempt_request_recv.fifof.first();
         let storage_loc = idToStorageLocation(get_scheduler_to_preemption_global_port_id(req));
         let active_read_loc = locationToLinear(req.Tag_StartReading.x, req.Tag_StartReading.y);
@@ -226,31 +242,60 @@ module mkPreemptionTable#(
             let new_active_read = active_read[1];
             new_active_read[active_read_loc] = tagged Valid tuple3(sr.x, sr.y, sr.request_id);
             active_read[1] <= new_active_read;
-        end else if (req matches tagged Tag_Request .rq &&& states[storage_loc] == Draining) begin
-            preempt_request_recv.fifof.deq();
-            storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
-                body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
-                id: rq.request_id,
-                ctr: 0
-            });
-        end else if (req matches tagged Tag_Terminate .rq &&& states[storage_loc] == Draining) begin
-            preempt_request_recv.fifof.deq();
-            storage.enq(storage_loc, tagged Tag_ChannelMessage ChannelMessage {
-                body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
-                id: rq.request_id,
-                ctr: 0
-            });
         end else begin 
             let t <- get_time();
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Request received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", t, active_read_loc, fshow(active_read[1][active_read_loc])));
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] Request is: ", t, fshow(req)));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: StartReading received while NOT in draining state or while old read is NOT done yet. It has to wait. Active read is: ", t, active_read_loc, fshow(active_read[1][active_read_loc])));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] StartReading is: ", t, fshow(req)));
         end 
-
-        // TODO: 1. The divider should not come from here anymore. It should come from the NewHandshake module.
-        // TODO: 2. The request should also be enqueued into the FIFO itself. 
-        // TODO: 3. We need a way to put canceled requests into the FIFO itself, too.
-        // TODO: 4. ... ?
     endrule 
+
+    // ----------------------------------------------------------------
+    // handle_fwd_bypass – drain the bypass register to from_preempt_send
+    // ----------------------------------------------------------------
+    (* descending_urgency = "handle_fwd_bypass, handle_output" *)
+    rule handle_fwd_bypass if (initialized &&& fwd_bypass[0] matches tagged Valid .data &&& from_preempt_send.fifof.notFull());
+        from_preempt_send.fifof.enq(data);
+        fwd_bypass[0] <= tagged Invalid;
+    endrule
+
+    // ----------------------------------------------------------------
+    // handle_request_fwd – Tag_Request/Tag_Terminate from preempt_request_fwd channel
+    // Bypasses storage entirely; writes directly to fwd_bypass register.
+    // ----------------------------------------------------------------
+    rule handle_request_fwd if (initialized &&& fwd_bypass[1] matches tagged Invalid);
+        let req = preempt_request_fwd_recv.fifof.first();
+        let stp = req.stp;
+        let dest_x = req.dest_x;
+        let dest_y = req.dest_y;
+
+        case (stp) matches
+            tagged Tag_Request .rq: begin
+                preempt_request_fwd_recv.fifof.deq();
+                fwd_bypass[1] <= tagged Valid DataWithTarget {
+                    data: pack(ChannelMessage {
+                        body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
+                        id: rq.request_id,
+                        ctr: 0
+                    }),
+                    x: dest_x, y: dest_y
+                };
+            end
+            tagged Tag_Terminate .rq: begin
+                preempt_request_fwd_recv.fifof.deq();
+                fwd_bypass[1] <= tagged Valid DataWithTarget {
+                    data: pack(ChannelMessage {
+                        body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
+                        id: rq.request_id,
+                        ctr: 0
+                    }),
+                    x: dest_x, y: dest_y
+                };
+            end
+            default: begin
+                preempt_request_fwd_recv.fifof.deq();
+            end
+        endcase
+    endrule
 
     function entry_is_active(x) = isValid(x);
     function find_active(x) = findIndex(entry_is_active, x);
@@ -296,8 +341,11 @@ module mkPreemptionTable#(
         end
     endrule
 
-    (* preempts = "handle_output, handle_request" *)
-    rule handle_output if (initialized &&& cc % 3 == 2 &&& from_preempt_send.fifof.notFull());
+    // handle_output: dequeue from storage (storage.deq @ CReg port 0)
+    // Fires concurrently with handle_input/handle_request_fwd (different CReg ports).
+    (* descending_urgency = "handle_output, handle_startreading" *)
+    rule handle_output if (initialized &&& from_preempt_send.fifof.notFull());
+        did_something_dreg <= True;
         let t <- get_time();
         `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sending output", t, next_output_index));
         let dbg_loc = idToStorageLocation(tpl_3(active_read[0][next_output_index].Valid));
@@ -325,7 +373,16 @@ module mkPreemptionTable#(
         return initialized;
     endmethod
 
+    method Bool did_something();
+        return did_something_dreg;
+    endmethod
+
+    method Bool request_queue_empty();
+        return !preempt_request_recv.fifof.notEmpty;
+    endmethod
+
     interface RecvCommit preempt_request = preempt_request_recv.recv;
+    interface RecvCommit preempt_request_fwd = preempt_request_fwd_recv.recv;
     interface SendCommit from_preempt_maybe = from_preempt_send.send_maybe;
     interface SendCommit from_preempt = from_preempt_send.send;
     interface RecvCommit into_preempt = into_preempt_recv.recv;
@@ -338,10 +395,13 @@ interface MultiPortPreemptionTable_IFC#(
     numeric type num_ports
 );
     interface Vector#(num_ports, RecvCommit#(SchedulerToPreemption)) preempt_request;
+    interface Vector#(num_ports, RecvCommit#(SchedulerToPreemptionWithDest)) preempt_request_fwd;
     interface Vector#(num_ports, SendCommit#(Maybe#(DataWithTarget))) from_preempt_maybe;
     interface Vector#(num_ports, SendCommit#(DataWithTarget)) from_preempt;
-    interface Vector#(num_ports, RecvCommit#(ChannelMessage)) into_preempt;
+    interface Vector#(num_ports, RecvCommit#(ChannelMessageBits)) into_preempt;
     method Bool is_initialized();
+    method Bool did_something();
+    method Bool all_request_queues_empty();
 endinterface
 
 module mkMultiPortPreemptionTable#(
@@ -363,6 +423,10 @@ module mkMultiPortPreemptionTable#(
         PreemptionTable_IFC#(num_entries, depth, num_resources) y = x;
         return y.preempt_request;
     endfunction
+    function get_preempt_request_fwd(x);
+        PreemptionTable_IFC#(num_entries, depth, num_resources) y = x;
+        return y.preempt_request_fwd;
+    endfunction
     function get_from_preempt_maybe(x);
         PreemptionTable_IFC#(num_entries, depth, num_resources) y = x;
         return y.from_preempt_maybe;
@@ -378,8 +442,15 @@ module mkMultiPortPreemptionTable#(
     function Bool is_not_initialized(PreemptionTable_IFC#(num_entries, depth, num_resources) x);
         return !x.is_initialized();
     endfunction
+    function Bool get_did_something(PreemptionTable_IFC#(num_entries, depth, num_resources) x);
+        return x.did_something();
+    endfunction
+    function Bool get_request_queue_empty(PreemptionTable_IFC#(num_entries, depth, num_resources) x);
+        return x.request_queue_empty();
+    endfunction
 
     interface preempt_request = map(get_preempt_request, preemption_tables);
+    interface preempt_request_fwd = map(get_preempt_request_fwd, preemption_tables);
     interface from_preempt_maybe = map(get_from_preempt_maybe, preemption_tables);
     interface from_preempt = map(get_from_preempt, preemption_tables);
     interface into_preempt = map(get_into_preempt, preemption_tables);
@@ -388,5 +459,13 @@ module mkMultiPortPreemptionTable#(
         Vector#(num_ports, Bool) not_initialized_vec = map(is_not_initialized, preemption_tables);
         function Bool is_false(Bool x) = !x;
         return all(is_false, not_initialized_vec);
+    endmethod
+
+    method Bool did_something();
+        return any(get_did_something, preemption_tables);
+    endmethod
+
+    method Bool all_request_queues_empty();
+        return all(get_request_queue_empty, preemption_tables);
     endmethod
 endmodule

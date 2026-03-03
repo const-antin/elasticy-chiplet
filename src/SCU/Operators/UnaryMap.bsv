@@ -17,8 +17,8 @@ import CommitIfc::*;
 `endif
 
 interface UnaryMap_IFC;
-    interface RecvCommit#(ChannelMessage) recv;
-    interface SendCommit#(Maybe#(ChannelMessage)) send;
+    interface RecvCommit#(ChannelMessageBits) recv;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send;
 
     method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
     method Action set_state(ReconfigurableComputeUnitState state);
@@ -92,8 +92,8 @@ module mkUnaryMap#(
     endmethod
 
     interface RecvCommit recv;
-        method Action datain(ChannelMessage msg);
-            input_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return dequeued;
@@ -105,8 +105,8 @@ module mkUnaryMap#(
             activityWire <= True;
             dequeued.send();
         endmethod
-        method Maybe#(ChannelMessage) dataout();
-            return output_message;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
         endmethod
     endinterface
 endmodule

@@ -18,9 +18,9 @@ typedef 128 PARTITION_SEL_WIDTH;
 
 // Partition
 interface Partition_IFC;
-    interface RecvCommit#(ChannelMessage) recv_selector;
-    interface RecvCommit#(ChannelMessage) recv_inputs;
-    interface Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessage))) send_outputs;
+    interface RecvCommit#(ChannelMessageBits) recv_selector;
+    interface RecvCommit#(ChannelMessageBits) recv_inputs;
+    interface Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessageBits))) send_outputs;
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
@@ -36,7 +36,15 @@ module mkPartition#(
 
     PulseWire reconfiguring <- mkPulseWireOR;
 
-    Wire#(Vector#(NUM_PORTS, Bool)) active_local_outputs <- mkWire;
+    // Constant after reconfig: which outputs belong to this partition
+    Reg#(Vector#(NUM_PORTS, Bool)) active_local_outputs <- mkConfigReg(replicate(False));
+    // Who we sent to for the current pending token: mask, or all active on end token (cleared when all acked)
+    Reg#(Vector#(NUM_PORTS, Bool)) recipients_pending <- mkConfigReg(replicate(False));
+    // Same-cycle: who we sent to this token (for II=1 when all accept this cycle)
+    Wire#(Vector#(NUM_PORTS, Bool)) recipients_this_cycle <- mkDWire(replicate(False));
+    PulseWire compute_ran <- mkPulseWire;
+
+    Wire#(Bool) is_end <- mkDWire(False);
     
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(ChannelMessage) selector_message <- mkWire;
@@ -51,14 +59,14 @@ module mkPartition#(
     Wire#(Bool) activityWire <- mkDWire(False);
     
     rule display_compute_condition;
-    $display("compute rule conditions: %s", 
-        fshow(tuple4(
-            !reconfiguring,
-            (configured == CONFIGURED),
-            input_message.body, 
-            selector_message.body
-        ))
-    );
+    // $display("compute rule conditions: %s", 
+    //     // fshow(tuple4(
+    //     //     !reconfiguring,
+    //     //     (configured == CONFIGURED),
+    //     //     input_message.body, 
+    //     //     selector_message.body
+    //     // ))
+    // );
     endrule 
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& input_message.body matches tagged Tag_Inner .inner_tuple &&& 
@@ -68,16 +76,30 @@ module mkPartition#(
 
         Bit#(PARTITION_SEL_WIDTH) sel_mask = truncate(selector);             // Selector is Bit#(SELW)
         Bit#(PARTITION_NUM_OUTPUTS) local_mask = truncate(sel_mask >> min_sel_idx);
-        active_local_outputs <= unpack(local_mask);
+        Vector#(NUM_PORTS, Bool) token_sel_mask = unpack(local_mask);
+        // On end token we send to all active (mask gets inner, active\mask get Tag_End); else just mask
+        Vector#(NUM_PORTS, Bool) recv = (tpl_4(inner_tuple) == 1) ? active_local_outputs : token_sel_mask;
+        recipients_pending <= recv;
+        recipients_this_cycle <= recv;
+        compute_ran.send();
         `DEBUG_PARTITION_DISPLAY(("Selector bits: %0b", sel_mask));
         `DEBUG_PARTITION_DISPLAY(("local_mask   : %0b", local_mask));
-        `DEBUG_PARTITION_DISPLAY(("Enqueue input to: %s", fshow(local_mask)));
+        // `DEBUG_PARTITION_DISPLAY(("Enqueue input to: %s", fshow(local_mask)));
 
-        // Partitioning
+        if (tpl_4(inner_tuple) == 1) begin
+            is_end <= True;
+        end
+
+        // Partitioning: mask-selected get the inner message; on end token, active\mask get a bare end signal
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
             if (local_mask[i] == 1) begin 
                 output_messages[i] <= tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple)), 
+                    id: input_message.id
+                };
+            end else if (tpl_4(inner_tuple) == 1 && active_local_outputs[i]) begin
+                output_messages[i] <= tagged Valid ChannelMessage {
+                    body: tagged Tag_Inner tuple4(tagged Tag_EndToken, 0, tpl_3(inner_tuple) + 1, 1),
                     id: input_message.id
                 };
             end
@@ -85,22 +107,26 @@ module mkPartition#(
     endrule 
 
     rule accept if (!reconfiguring &&& configured == CONFIGURED);
+        // Use same-cycle recipients when compute ran (for II=1); else pending from previous token
+        Vector#(NUM_PORTS, Bool) who = compute_ran ? recipients_this_cycle : recipients_pending;
         Bool all_dequeued = True;
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
-            if (active_local_outputs[i]) begin
+            if (who[i]) begin
                 all_dequeued = all_dequeued && (new_dequeued[i] || dequeued[i]);
             end
         end
-        $display("Setting accept_wire to %d", all_dequeued);
-        accept_wire <= all_dequeued;
+        // $display("Setting accept_wire to %d", all_dequeued);
+        Bool has_work = compute_ran || (pack(who) != 0);
+        accept_wire <= all_dequeued && has_work;
 
         if (all_dequeued) begin
             `DEBUG_PARTITION_DISPLAY(("All dequeued"));
             function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
             mapM_(set_false, dequeued);
+            if (!compute_ran) recipients_pending <= replicate(False);
         end else begin 
             for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
-                if (active_local_outputs[i]) begin
+                if (who[i]) begin
                     dequeued[i] <= new_dequeued[i] || dequeued[i];
                 end
             end
@@ -109,8 +135,8 @@ module mkPartition#(
     endrule
 
     interface RecvCommit recv_selector;
-        method Action datain(ChannelMessage msg);
-            selector_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            selector_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return accept_wire;
@@ -118,32 +144,32 @@ module mkPartition#(
     endinterface 
 
     interface RecvCommit recv_inputs;
-        method Action datain(ChannelMessage msg);
-            input_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return accept_wire;
         endmethod
     endinterface
 
-    method Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessage))) send_outputs();
-        function SendCommit#(Maybe#(ChannelMessage)) mkSendInterface(Integer i);
+    method Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessageBits))) send_outputs();
+        function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
             return (interface SendCommit;
                 method Action ack();
                     new_dequeued[i] <= True;
                 endmethod
 
-                method Maybe#(ChannelMessage) dataout();
+                method Maybe#(ChannelMessageBits) dataout();
                     Maybe#(ChannelMessage) r = tagged Invalid;
                     if (!dequeued[i]) begin
                         r = output_messages[i];
                     end
-                    return r;
+                    return fmap(pack, r);
                 endmethod
             endinterface);
         endfunction
 
-        Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessage))) send_vec = genWith(mkSendInterface);
+        Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessageBits))) send_vec = genWith(mkSendInterface);
         return send_vec;
     endmethod
 
@@ -164,6 +190,7 @@ module mkPartition#(
             configured <= SELECTED_BUT_NOT_CONFIGURED;
         end else begin 
             configured <= NOT_SELECTED;
+            active_local_outputs <= replicate(False);
         end 
         Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
         if (prev_configured == CONFIGURED) begin

@@ -22,6 +22,12 @@ src/C_PMU/testing/*/*.dSYM/
 *.dSYM/
 *_sim
 [0-9]*.c
+
+# BSV compiled artifacts
+src/**/*.bo
+src/**/*.ba
+test/**/*.bo
+test/**/*.ba
 build_*/
 verilog_RTL_*/
 obj_dir_*/

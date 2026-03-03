@@ -31,7 +31,7 @@ typedef union tagged {
 } ResponseChannel deriving (Bits, Eq, FShow);
 
 typedef ChannelMessageBody Data;
-typedef ChannelMessage DataWithVTarget;
+typedef ChannelMessageBits DataWithVTarget;
 typedef DataWithTarget DataWithPTarget;
 
 

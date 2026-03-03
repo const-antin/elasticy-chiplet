@@ -22,8 +22,8 @@ interface OutputUnit_IFC;
     // Returns: if output was blocked in the last cycle. 
     method ActionValue#(Bool) reconfigure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id, Bit#(1) was_full);
 
-    interface RecvCommit#(Tuple2#(ChannelMessage, Bool)) recv;
-    interface SendCommit#(Tuple2#(ChannelMessage, Bool)) send;
+    interface RecvCommit#(Tuple2#(ChannelMessageBits, Bool)) recv;
+    interface SendCommit#(Tuple2#(ChannelMessageBits, Bool)) send;
 
     method Bool blocked();
 endinterface 
@@ -38,8 +38,8 @@ module mkOutputUnit (OutputUnit_IFC);
 
     Reg#(Maybe#(Tuple2#(StreamID, GlobalPortID))) block_token <- mkConfigReg(tagged Invalid);
 
-    Wire#(Tuple2#(ChannelMessage, Bool)) recent_input <- mkWire;
-    Wire#(Tuple2#(ChannelMessage, Bool)) staged_message <- mkWire;
+    Wire#(Tuple2#(ChannelMessageBits, Bool)) recent_input <- mkWire;
+    Wire#(Tuple2#(ChannelMessageBits, Bool)) staged_message <- mkWire;
     PulseWire staged_message_pulse <- mkPulseWire;
     Wire#(Bool) dequeue_staged <- mkDWire(False);
 
@@ -52,7 +52,7 @@ module mkOutputUnit (OutputUnit_IFC);
 
     rule process_block_token if (isValid(block_token) &&& !reconfiguring);
         let bt = block_token.Valid;
-        let tk = tuple2(ChannelMessage {body: tagged Tag_Unblock tpl_1(bt), id: tpl_2(bt), ctr: 0}, True);
+        let tk = tuple2(pack(ChannelMessage {body: tagged Tag_Unblock tpl_1(bt), id: tpl_2(bt), ctr: 0}), True);
         staged_message <= tk;
         staged_message_pulse.send();
 
@@ -77,7 +77,7 @@ module mkOutputUnit (OutputUnit_IFC);
     endrule
 
     interface RecvCommit recv;
-        method Action datain(Tuple2#(ChannelMessage, Bool) msg);
+        method Action datain(Tuple2#(ChannelMessageBits, Bool) msg);
             if (!isValid(block_token) &&& !reconfiguring &&& !sent_block) begin
                 `DEBUG_OUTPUTUNIT_DISPLAY(("Current data in: ", fshow(msg)));
                 recent_input <= msg;
@@ -94,7 +94,7 @@ module mkOutputUnit (OutputUnit_IFC);
             dequeue_staged <= True;
         endmethod
 
-        method Tuple2#(ChannelMessage, Bool) dataout();
+        method Tuple2#(ChannelMessageBits, Bool) dataout();
             return staged_message;
         endmethod
     endinterface

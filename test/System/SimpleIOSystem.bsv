@@ -138,7 +138,8 @@ module mkSimpleIOSystemTest (Test);
     end
  
     // Combined request to preemption table
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table <- replicateM(mkPipelineFIFOF());
     
     Vector#(NUM_PORTS, FIFOF#(ResponseChannel)) lookup_response <- replicateM(mkBypassFIFOF());
     Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) invalidate_target <- replicateM(mkPipelineFIFOF());
@@ -156,6 +157,7 @@ module mkSimpleIOSystemTest (Test);
         map(get_reconfigure_io, io_units),
         request_io_n.out,
         requests_to_preemption_table,
+        startreading_to_preemption_table,
         invalidate_target,
         0,  // unit_base_offset (column 0)
         1,  // num_resource_types (1 type: IO)
@@ -188,7 +190,8 @@ module mkSimpleIOSystemTest (Test);
     for (UInt#(32) i = 0; i < np; i = i + 1) begin 
         mkConnection(preemption_table.from_preempt[i], interconnect[i].recv[0][0]);
         mkConnection(interconnect[i].get[0][0], preemption_table.into_preempt[i]);
-        mkConnection(preemption_table.preempt_request[i], requests_to_preemption_table[i]);
+        mkConnection(preemption_table.preempt_request[i], startreading_to_preemption_table[i]);
+        mkConnection(preemption_table.preempt_request_fwd[i], toGet(requests_to_preemption_table[i]));
     end
  
     // Connect unblock_token_out from each IO unit to unblock_tokens FIFOs
