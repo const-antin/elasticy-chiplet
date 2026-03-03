@@ -93,7 +93,7 @@ BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FASTEST)
 
 # VERILOG COMPILATION FLAGS (without Bluesim-specific options)
 BSC_VERILOG_FLAGS = -aggressive-conditions -no-warn-action-shadowing \
-	-show-range-conflict -steps-max-intervals 100000000000 +RTS -K3G -RTS
+	-show-range-conflict -steps-max-intervals 100000000000 +RTS -K3G -RTS -cpp
 
 # BSC_PATHS = -p src:src/SCU/Groups:src/SCU/elements:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
 #

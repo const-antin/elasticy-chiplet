@@ -44,8 +44,6 @@ interface ReconfigurableMatmulUnit;
 endinterface 
 
 module mkReconfigurableMatmulUnit#(
-    function Tile compute_product(Tile a, Tile b),
-    function Tile accumulate(Tile partial, Tile incoming),
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) inputs,
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) outputs, 
     Reg#(Maybe#(GlobalPortID)) my_id,
@@ -53,11 +51,21 @@ module mkReconfigurableMatmulUnit#(
 ) (ReconfigurableMatmulUnit);
 
     ALU alu <- mkMatmulALU();
+    ALU gemm_prod_alu <- mkALU();
+    ALU gemm_acc_alu  <- mkALU();
     PulseWire reconfiguring <- mkPulseWire;
+
+    function Tile gemm_product(Tile a, Tile b);
+        return gemm_prod_alu.compute_binary(a, b, MUL_BF16);
+    endfunction
+
+    function Tile gemm_accum(Tile a, Tile b);
+        return gemm_acc_alu.compute_binary(a, b, ADD_BF16);
+    endfunction
 
     // Operators (always instantiated; config selects which one is active)
     let binarymap <- mkBinaryMap(alu.compute_binary, id);
-    let gemmnode <- mkGemmNode(compute_product, accumulate, id);
+    let gemmnode <- mkGemmNode(gemm_product, gemm_accum, id);
 
     // Logical->physical selectors (MetaUnit-style)
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));

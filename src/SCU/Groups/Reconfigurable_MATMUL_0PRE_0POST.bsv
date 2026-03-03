@@ -124,11 +124,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
 
     /****** Internal Units ******/
     // Stages (always instantiated)
-    ALU matmul_alu <- mkALU;
-    function Tile fake_product(Tile a, Tile b) = matmul_alu.compute_binary(a, b, ID);
-    ALU matmul_acc <- mkALU;
-    function Tile fake_accumulate(Tile partial, Tile incoming) = matmul_acc.compute_binary(partial, incoming, ID);
-    let mmu1 <- mkReconfigurableMatmulUnit(fake_product, fake_accumulate, internal_fifos[0], internal_fifos[1], id, 0);
+    let mmu1 <- mkReconfigurableMatmulUnit(internal_fifos[0], internal_fifos[1], id, 0);
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[1], internal_fifos[2], id, 1);
     PulseWire dequeueing_any <- mkPulseWireOR;
     

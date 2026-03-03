@@ -45,7 +45,7 @@ module mkPartitionRotatePromoteOuterTest (Test);
         rule fwd_partition if (partition.send_outputs[i].dataout() matches tagged Valid .cmsg);
             rotate_input_fifos[i].enq(cmsg);
             partition.send_outputs[i].ack();
-            $display("Forwarded message from partition to rotate: ", fshow(cmsg));
+            // $display("Forwarded message from partition to rotate: ", fshow(cmsg));
         endrule 
     end 
 
@@ -141,7 +141,7 @@ module mkPartitionRotatePromoteOuterTest (Test);
     Reg#(UInt#(64)) received_a <- mkReg(0);
     rule drain_output_messages_a if (stage == 2 && received_a < 5);
         promote_outer_output_fifos[0].deq;
-        $display("Received message from promote outer: ", fshow(promote_outer_output_fifos[0].first));
+        // $display("Received message from promote outer: ", fshow(promote_outer_output_fifos[0].first));
         received_a <= received_a + 1;
     endrule 
 
@@ -149,7 +149,7 @@ module mkPartitionRotatePromoteOuterTest (Test);
     rule drain_output_messages_b if (stage == 2 && received_b < 5);
         Bool last = received_b == 4;
         promote_outer_output_fifos[1].deq;
-        $display("Received message from promote outer: ", fshow(promote_outer_output_fifos[1].first));
+        // $display("Received message from promote outer: ", fshow(promote_outer_output_fifos[1].first));
         received_b <= received_b + 1;
     endrule 
 

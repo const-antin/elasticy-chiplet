@@ -12,6 +12,7 @@ package PMU;
 import FIFOF::*;
 import FIFO::*;
 import Types::*;
+import Operation::*;
 import Vector::*;
 import RegFile::*;
 import ConfigReg::*;

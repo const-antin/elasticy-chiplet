@@ -18,14 +18,6 @@ import TestBase::*;
 //   Port 1 = B (weights)
 //   Port 2 = C (output)
 
-function Tile id_prod(Tile a, Tile b);
-    return a;
-endfunction
-
-function Tile id_acc(Tile partial, Tile incoming);
-    return incoming;
-endfunction
-
 module mkReconfigurableMatmulUnitTest(Test);
 
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs  <- replicateM(mkSizedFIFOF(64));
@@ -38,7 +30,7 @@ module mkReconfigurableMatmulUnitTest(Test);
         }
     );
 
-    let mu <- mkReconfigurableMatmulUnit(id_prod, id_acc, inputs, outputs, my_id, 0);
+    let mu <- mkReconfigurableMatmulUnit(inputs, outputs, my_id, 0);
 
     Reg#(UInt#(32)) cc <- mkReg(0);
     rule count_cycles; cc <= cc + 1; endrule
