@@ -102,14 +102,22 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_5 = ReconfigurableMATMUL_0PRE_0POS
     ready: False
  };
 ReconfigurableIO_3META_Config config_6 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: fromInteger(0), tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(3), Cons(fromInteger(1), Cons(fromInteger(2), Nil)))), fromInteger(0)), file_path_id: fromInteger(6)}),
-    mu1: tagged Invalid /* no meta node in group */,
+    io1: tagged Invalid, // Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: fromInteger(0), tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(3), Cons(fromInteger(1), Cons(fromInteger(2), Nil)))), fromInteger(0)), file_path_id: fromInteger(6)}),
+    mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)} /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False
  };
+//   ReconfigurableMETA_CHAIN_3_Config meta_sink = ReconfigurableMETA_CHAIN_3_Config {
+//     mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(3)},
+//     mu2: tagged Invalid,
+//     mu3: tagged Invalid,
+//     id: StreamID{ id:7, compute_type: ComputeType_MU },
+//     targets: replicate(tagged Invalid),
+//     ready: False
+//   };
 
 (* synthesize *)
 module mkPackedConfigsSmoke(Empty);

@@ -49,12 +49,17 @@ endmodule
 
 interface NeighborOutputIfc;
     interface FIFOF#(DataFlit) put;
-    interface SendCommit#(ChannelMessage) send;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_maybe;
+    interface SendCommit#(ChannelMessageBits) send;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_maybe;
 endinterface
 
 module mkNeighborOutput#(Integer x, Integer y) (NeighborOutputIfc);
     FIFOF#(DataFlit) data_out <- mkBypassFIFOF;
+    PulseWire deq_pulse <- mkPulseWire;
+
+    rule do_deq if (deq_pulse);
+        data_out.deq;
+    endrule
 
     interface FIFOF put;
         method Action enq(DataFlit data);
@@ -75,40 +80,34 @@ module mkNeighborOutput#(Integer x, Integer y) (NeighborOutputIfc);
     endinterface
 
     interface SendCommit send;
-        method ChannelMessage dataout() if (data_out.notEmpty);
+        method ChannelMessageBits dataout() if (data_out.notEmpty);
             return data_out.first.data;
         endmethod
         method Action ack();
-            if (data_out.notEmpty) begin
-                let data <- toGet(data_out).get;
-                let t <- get_time();
-                `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> Neighbor CU: Flit: ", t, fshow(data)));
-            end
+            if (data_out.notEmpty)
+                deq_pulse.send();
         endmethod
     endinterface
 
     interface SendCommit send_maybe;
-        method Maybe#(ChannelMessage) dataout();
-            Maybe#(ChannelMessage) result = tagged Invalid;
+        method Maybe#(ChannelMessageBits) dataout();
+            Maybe#(ChannelMessageBits) result = tagged Invalid;
             if (data_out.notEmpty) begin
                 result = tagged Valid data_out.first.data;
             end
             return result;
         endmethod
         method Action ack();
-            if (data_out.notEmpty) begin
-                let data <- toGet(data_out).get;
-                let t <- get_time();
-                `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> Neighbor CU (maybe): Flit: ", t, fshow(data)));
-            end
+            if (data_out.notEmpty)
+                deq_pulse.send();
         endmethod
     endinterface
 endmodule
 
 interface NeighborInterconnectIfc#(numeric type width, numeric type height);
     interface Vector#(height, Vector#(width, RecvCommit#(DataWithTarget))) recv;
-    interface Vector#(height, Vector#(width, SendCommit#(ChannelMessage))) get;
-    interface Vector#(height, Vector#(width, SendCommit#(Maybe#(ChannelMessage)))) get_maybe;
+    interface Vector#(height, Vector#(width, SendCommit#(ChannelMessageBits))) get;
+    interface Vector#(height, Vector#(width, SendCommit#(Maybe#(ChannelMessageBits)))) get_maybe;
 endinterface
 
 // Reuse mkRouter from Interconnect.bsv for XY routing
@@ -117,7 +116,7 @@ import Interconnect::*;
 module mkNeighborInterconnect(NeighborInterconnectIfc#(width, height));
     Vector#(height, Vector#(width, NeighborInputIfc)) input_units = newVector;
     Vector#(height, Vector#(width, NeighborOutputIfc)) output_units = newVector;
-    Vector#(height, Vector#(width, Router#(ChannelMessage))) data_routers = newVector;
+    Vector#(height, Vector#(width, Router#(ChannelMessageBits))) data_routers = newVector;
 
     for (Integer y = 0; y < valueOf(height); y = y + 1) begin
         for (Integer x = 0; x < valueOf(width); x = x + 1) begin
@@ -146,19 +145,12 @@ module mkNeighborInterconnect(NeighborInterconnectIfc#(width, height));
     end
 
     function RecvCommit#(DataWithTarget) do_recv(NeighborInputIfc x) = x.recv;
-    function SendCommit#(ChannelMessage) do_send(NeighborOutputIfc x) = x.send;
-    function SendCommit#(Maybe#(ChannelMessage)) do_send_maybe(NeighborOutputIfc x) = x.send_maybe;
+    function SendCommit#(ChannelMessageBits) do_send(NeighborOutputIfc x) = x.send;
+    function SendCommit#(Maybe#(ChannelMessageBits)) do_send_maybe(NeighborOutputIfc x) = x.send_maybe;
 
     interface recv = map(map(do_recv), input_units);
     interface get = map(map(do_send), output_units);
     interface get_maybe = map(map(do_send_maybe), output_units);
-endmodule
-
-// Convenience instantiation matching ModernHeteroSystem layout (5 x 4)
-(* synthesize *)
-module mkNeighborInterconnect_ModernHeteroSystem(NeighborInterconnectIfc#(5, 4));
-    let ic <- mkNeighborInterconnect;
-    return ic;
 endmodule
 
 // Convenience instantiation matching PMU grid size (NUM_PMUS_X x NUM_PMUS_Y)

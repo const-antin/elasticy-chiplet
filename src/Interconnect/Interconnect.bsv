@@ -18,9 +18,10 @@ import Parameters::*;
 `endif
 
 /* Utility functions */
-function Bool data_is_cancel(ChannelMessage data); 
+function Bool data_is_cancel(ChannelMessageBits data); 
     Bool is_cancel = False;
-    if (data.body matches tagged Tag_Terminate .canc) begin
+    ChannelMessage cm = unpack(data);
+    if (cm.body matches tagged Tag_Terminate .canc) begin
         is_cancel = True;
     end
     return is_cancel;
@@ -183,20 +184,37 @@ module mkInputUnit#(
     FIFOF#(DataWithTarget) data_in <- mkPipelineFIFOF;
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
 
-    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || (data_attached.x == 0 && data_attached.y == 0) || data_is_cancel(data_attached.data));
+    Reg#(Maybe#(Tuple2#(XLoc, YLoc))) last_target <- mkReg(tagged Invalid);
+
+    Bool is_non_zero_dest = (data_attached.x != 0 || data_attached.y != 0);
+    Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !data_is_cancel(data_attached.data);
+
+    Bool is_new_target = False;
+    if (is_credit_relevant &&& last_target matches tagged Valid {.lx, .ly})
+        is_new_target = (lx != data_attached.x || ly != data_attached.y);
+
+    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || data_is_cancel(data_attached.data) || is_new_target);
         let t <- get_time();
         `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] CU -> Interconnect [Port %d]: Flit: ", t, port_id, fshow(data_attached)));
-        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1] - 1));
 
-        if ((x != 0 || y != 0) &&& (data_attached.x != 0 || data_attached.y != 0) &&& !data_is_cancel(data_attached.data)) begin // Only consume credit if we're not (0,0) and if it's not to (0,0)
-            `DEBUG_INTERCONNECT_DISPLAY(("Consuming credit"));
-            credit_reg[1] <= credit_reg[1] - 1;
+        if (is_credit_relevant) begin
+            if (is_new_target) begin
+                `DEBUG_INTERCONNECT_DISPLAY(("New target detected, resetting credits to %d", fromInteger(initial_credit) - 1));
+                credit_reg[1] <= fromInteger(initial_credit) - 1;
+                last_target <= tagged Valid tuple2(data_attached.x, data_attached.y);
+            end else begin
+                `DEBUG_INTERCONNECT_DISPLAY(("Consuming credit"));
+                credit_reg[1] <= credit_reg[1] - 1;
+                last_target <= tagged Valid tuple2(data_attached.x, data_attached.y);
+            end
         end
+
+        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1]));
         data_in.enq(data_attached);
         accepted <= True;
     endrule
 
-    rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0));
+    rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0) && !is_new_target);
         `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) cannot enqueue", fromInteger(x), fromInteger(y), port_id));
     endrule
 
@@ -206,11 +224,19 @@ module mkInputUnit#(
     endmethod
 
     method Action put_credit(CreditFlit credit);
-        if ((x != 0 || y != 0) &&& (credit.src_x != 0 || credit.src_y != 0)) begin // Only consume credit if we're not (0,0) or it's not from (0,0)
-            credit_reg[0] <= credit_reg[0] + 1;
+        if ((x != 0 || y != 0) &&& (credit.src_x != 0 || credit.src_y != 0)) begin
+            Bool accept_credit = True;
+            if (last_target matches tagged Valid {.lx, .ly}) begin
+                accept_credit = (credit.src_x == lx && credit.src_y == ly);
+            end
+            if (accept_credit) begin
+                credit_reg[0] <= credit_reg[0] + 1;
+                `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) received credit from (%d, %d)", fromInteger(x), fromInteger(y), port_id, credit.src_x, credit.src_y));
+                `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[0] + 1));
+            end else begin
+                `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) dropping phantom credit from (%d, %d), current target is (%d, %d)", fromInteger(x), fromInteger(y), port_id, credit.src_x, credit.src_y, tpl_1(last_target.Valid), tpl_2(last_target.Valid)));
+            end
         end
-        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) received credit", fromInteger(x), fromInteger(y), port_id));
-        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[0] + 1));
     endmethod
 
     interface RecvCommit recv; 
@@ -229,8 +255,8 @@ endmodule
 interface OutputUnitIfc;
     interface FIFOF#(DataFlit) put;
     method ActionValue#(CreditFlit) get_credit();
-    interface SendCommit#(ChannelMessage) send;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_maybe;
+    interface SendCommit#(ChannelMessageBits) send;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_maybe;
 endinterface
 
 module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id) (OutputUnitIfc);
@@ -265,7 +291,7 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
     endmethod
 
     interface SendCommit send; 
-        method ChannelMessage dataout() if (data_out.notEmpty && credit_fifo.notFull);
+        method ChannelMessageBits dataout() if (data_out.notEmpty && credit_fifo.notFull);
             return data_out.first.data;
         endmethod
 
@@ -273,7 +299,8 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
             if (data_out.notEmpty && credit_fifo.notFull) begin
                 let data <- toGet(data_out).get;
                 let t <- get_time();
-                `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> CU [Port %d]: Flit: ", t, port_id, fshow(data)));
+                ChannelMessage cm = unpack(data.data);
+                `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> CU [Port %d]: Flit: ", t, port_id, fshow(cm)));
                 if (!data_is_cancel(data.data)) begin
                     credit_fifo.enq(CreditFlit {
                         src_x: fromInteger(x),
@@ -287,10 +314,10 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
     endinterface
 
     interface SendCommit send_maybe; 
-        method Maybe#(ChannelMessage) dataout();
-            Maybe#(ChannelMessage) result = tagged Invalid;
+        method Maybe#(ChannelMessageBits) dataout();
+            Maybe#(ChannelMessageBits) result = tagged Invalid;
             if (data_out.notEmpty && credit_fifo.notFull) begin
-                result = tagged Valid data_out.first.data;
+                result = tagged Valid pack(data_out.first.data);
             end
             return result;
         endmethod
@@ -315,7 +342,7 @@ endmodule
 
 (* synthesize *)
 module mkChannelMessageRouter#(UInt#(32) x, UInt#(32) y) (
-    Router#(ChannelMessage)
+    Router#(ChannelMessageBits)
     );
     let r <- mkRouter(x, y);
     return r;
@@ -331,8 +358,8 @@ endmodule
 
 interface InterconnectIfc#(numeric type width, numeric type height);
     interface Vector#(height, Vector#(width, RecvCommit#(DataWithTarget))) recv;
-    interface Vector#(height, Vector#(width, SendCommit#(ChannelMessage))) get;
-    interface Vector#(height, Vector#(width, SendCommit#(Maybe#(ChannelMessage)))) get_maybe;
+    interface Vector#(height, Vector#(width, SendCommit#(ChannelMessageBits))) get;
+    interface Vector#(height, Vector#(width, SendCommit#(Maybe#(ChannelMessageBits)))) get_maybe;
 endinterface
 
 module mkInterconnect#(
@@ -341,7 +368,7 @@ module mkInterconnect#(
 ) (InterconnectIfc#(width, height));
     Vector#(height, Vector#(width, InputUnitIfc)) input_units = newVector;
     Vector#(height, Vector#(width, OutputUnitIfc)) output_units = newVector;
-    Vector#(height, Vector#(width, Router#(ChannelMessage))) data_routers = newVector;
+    Vector#(height, Vector#(width, Router#(ChannelMessageBits))) data_routers = newVector;
     Vector#(height, Vector#(width, Router#(Credit))) credit_routers = newVector;
 
     // xy == top left
@@ -384,8 +411,8 @@ module mkInterconnect#(
     end
 
     function RecvCommit#(DataWithTarget) do_recv(InputUnitIfc x) = x.recv;
-    function SendCommit#(ChannelMessage) do_send(OutputUnitIfc x) = x.send;
-    function SendCommit#(Maybe#(ChannelMessage)) do_send_maybe(OutputUnitIfc x) = x.send_maybe;
+    function SendCommit#(ChannelMessageBits) do_send(OutputUnitIfc x) = x.send;
+    function SendCommit#(Maybe#(ChannelMessageBits)) do_send_maybe(OutputUnitIfc x) = x.send_maybe;
 
     interface recv = map(map(do_recv), input_units);
     interface get = map(map(do_send), output_units);

@@ -1,9 +1,13 @@
 import Interconnect::*;
+import VCInterconnect::*;
+import VCInterconnectTiled::*;
 import Scheduler::*;
 import Types::*;
 import InterconnectTypes::*;
 import Vector::*;
 import PreemptionTable::*;
+import PagedPreemptionTable::*;
+import DynamicPagedPreemptionTable::*;
 import FIFOF::*;
 import ActivityTypes::*;
 import Configs::*;
@@ -29,8 +33,9 @@ import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
 
 
-typedef 15 NUM_DEPTH;
 typedef 19 NUM_RESOURCES;  // 3 IO + 4 Compute + 4 Meta + 4 Matmul + 4 PMU
+typedef 4  NUM_PAGE_SIZE;          // elements per page
+typedef 800 NUM_TOTAL_PAGES;       // shared page pool (800 * 4 = 3200 total element slots)
 typedef 20 MAX_STREAM_IDS_PER_TYPE;  // Maximum stream IDs per compute type (IO, CU, MU, MMU, PMU)
 typedef 5 NUM_COMPUTE_TYPES; // IO, CU, MU, MMU, PMU
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_INSTRUCTIONS;  // Number of instructions that can be stored
@@ -116,14 +121,56 @@ function GlobalPortID storageLocationToId(UInt#(TLog#(NUM_ENTRIES)) x);
 endfunction
 
 (* synthesize *)
-module mkHeteroPreemptionTable(MultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_DEPTH, NUM_RESOURCES, NUM_PORTS));
-    let p <- mkMultiPortPreemptionTable(idToStorageLocation, storageLocationToId, locationToLinear);
+module mkHeteroPreemptionTableSingle(PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES));
+    let p <- mkDynamicPagedPreemptionTable(locationToLinear);
     return p;
 endmodule
 
 (* synthesize *)
-module mkInterconnect_ModernHeteroSystem#(Bit#(4) port_id) (InterconnectIfc#(5, 4));
-    let i <- mkInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS), port_id);
+module mkHeteroPreemptionTable(PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES, NUM_PORTS));
+    // Use separately-synthesized single-port instances to break elaboration
+    Vector#(NUM_PORTS, PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES)) pts <- replicateM(mkHeteroPreemptionTableSingle);
+
+    function get_preempt_request(x);
+        PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES) y = x;
+        return y.preempt_request;
+    endfunction
+    function get_preempt_request_fwd(x);
+        PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES) y = x;
+        return y.preempt_request_fwd;
+    endfunction
+    function get_from_preempt_maybe(x);
+        PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES) y = x;
+        return y.from_preempt_maybe;
+    endfunction
+    function get_from_preempt(x);
+        PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES) y = x;
+        return y.from_preempt;
+    endfunction
+    function get_into_preempt(x);
+        PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES) y = x;
+        return y.into_preempt;
+    endfunction
+
+    interface preempt_request    = map(get_preempt_request, pts);
+    interface preempt_request_fwd = map(get_preempt_request_fwd, pts);
+    interface from_preempt_maybe = map(get_from_preempt_maybe, pts);
+    interface from_preempt       = map(get_from_preempt, pts);
+    interface into_preempt       = map(get_into_preempt, pts);
+
+    method Bool is_initialized();
+        function Bool is_not_init(PagedPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES) x);
+            return !x.is_initialized();
+        endfunction
+        Vector#(NUM_PORTS, Bool) not_init = map(is_not_init, pts);
+        function Bool is_false(Bool x) = !x;
+        return all(is_false, not_init);
+    endmethod
+endmodule
+
+(* synthesize *)
+module mkVCInterconnect_ModernHeteroSystem(VCInterconnectIfc#(5, 4, NUM_PORTS));
+    let i <- mkTiledVCInterconnect5x4(valueOf(INTERCONNECT_CREDIT_SLOTS));
     return i;
 endmodule
 
@@ -135,6 +182,12 @@ endmodule
 
 (* synthesize *)
 module mkSchedulerToPreemptionArbiter(Commit_Nto1_IFC#(5, SchedulerToPreemption));
+    let m <- mkCommit_Nto1_CommitToFIFOF;
+    return m;
+endmodule
+
+(* synthesize *)
+module mkSchedulerToPreemptionWithDestArbiter(Commit_Nto1_IFC#(5, SchedulerToPreemptionWithDest));
     let m <- mkCommit_Nto1_CommitToFIFOF;
     return m;
 endmodule

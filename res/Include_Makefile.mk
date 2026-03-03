@@ -66,11 +66,11 @@ endif
 # ================================================================
 
 # FASTEST MODE (for rapid iteration)
-BSC_COMP_FLAGS_FASTEST = -aggressive-conditions -no-warn-action-shadowing -show-range-conflict \
+BSC_COMP_FLAGS_FASTEST = -no-warn-action-shadowing -aggressive-conditions -show-range-conflict \
 	-parallel-sim-link $(NPROC) -cpp +RTS -K3G -RTS -Xc "-lm" \
 	-steps-max-intervals 10000000000 -sched-dot -show-schedule -cpp
 
-BSC_LINK_FLAGS_FASTEST = -parallel-sim-link $(NPROC) -Xc "-lm" -Xl "$(LLD_FLAG)" +RTS -K3G -RTS -cpp +RTS -K3G -RTS
+BSC_LINK_FLAGS_FASTEST = -parallel-sim-link $(NPROC) -Xc "-lm" -Xc++ "-O0" -Xl "$(LLD_FLAG)" +RTS -K3G -RTS -cpp +RTS -K3G -RTS
 
 # FAST MODE (recommended for development)
 BSC_COMP_FLAGS_FAST = -keep-fires -aggressive-conditions -no-warn-action-shadowing \
@@ -93,7 +93,7 @@ BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FASTEST)
 
 # VERILOG COMPILATION FLAGS (without Bluesim-specific options)
 BSC_VERILOG_FLAGS = -aggressive-conditions -no-warn-action-shadowing \
-	-show-range-conflict -steps-max-intervals 100000000000 +RTS -K3G -RTS
+	-show-range-conflict -steps-max-intervals 100000000000 +RTS -K3G -RTS -cpp
 
 # BSC_PATHS = -p src:src/SCU/Groups:src/SCU/elements:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
 #

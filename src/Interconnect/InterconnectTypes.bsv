@@ -8,7 +8,7 @@ typedef UInt#(4) CreditCount;
 typedef struct {
     XLoc x;
     YLoc y;
-    ChannelMessage data;
+    ChannelMessageBits data;
 } DataWithTarget deriving (Bits, FShow);
 
 typedef struct {
@@ -21,5 +21,20 @@ typedef struct {
 
 typedef void Credit;
 
-typedef Flit#(ChannelMessage) DataFlit;
+typedef Flit#(ChannelMessageBits) DataFlit;
 typedef Flit#(Credit) CreditFlit;
+
+// Virtual channel types
+typedef Bit#(TLog#(NUM_PORTS)) VCID;
+
+typedef struct {
+    VCID vc;
+    XLoc src_x;
+    YLoc src_y;
+    XLoc x;
+    YLoc y;
+    data_t data;
+} VCFlit#(type data_t) deriving (Bits, FShow);
+
+typedef VCFlit#(ChannelMessageBits) VCDataFlit;
+typedef VCFlit#(Credit) VCCreditFlit;

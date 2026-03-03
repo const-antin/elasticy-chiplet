@@ -74,7 +74,7 @@ module mkMultipleMetaNodesFSM_Setup (Test);
             action
                 let request <- setup.meta_node1.public_output_handshakes[0].get_next_request_to_scheduler();
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
-                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
+                setup.preempt_request_fwd_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 5: Take address responses, and put them into the fitting output router");
@@ -151,7 +151,7 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Test);
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
-                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
+                setup.preempt_request_fwd_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 5: Take address responses, and put them into the fitting output router");
@@ -200,7 +200,7 @@ module mkMultipleMetaNodesFSM_RestartInputTest (Test);
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
-                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
+                setup.preempt_request_fwd_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 11: Take address responses, and put them into the fitting output router");
@@ -281,7 +281,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Test);
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
-                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
+                setup.preempt_request_fwd_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 5: Take address responses, and put them into the fitting output router");
@@ -328,7 +328,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Test);
             action
                 let request <- setup.meta_node1.public_output_handshakes[0].get_next_request_to_scheduler();
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
-                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
+                setup.preempt_request_fwd_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 10: Take address responses, and put them into the fitting output router");
@@ -376,7 +376,7 @@ module mkMultipleMetaNodesFSM_RestartIOTest (Test);
                 // interconnect.put is indexed as [y][x]; height is 1, so y is always 0.
 
                 // TODO: This should come from the scheduler into the preemption table scheduling port
-                setup.preempt_request_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
+                setup.preempt_request_fwd_send[0].fifof.enq(tagged Tag_Request request.Tag_Request);
             endaction
 
             $display("Phase 16: Take address responses, and put them into the fitting output router");

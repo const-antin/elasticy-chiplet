@@ -19,7 +19,7 @@ import HandshakeTypes::*;
 interface SendCommitToFIFOF#(type t);
     interface SendCommit#(t) send;
     interface SendCommit#(Maybe#(t)) send_maybe;
-    interface FIFOF#(ChannelMessage) fifof;
+    interface FIFOF#(ChannelMessageBits) fifof;
 endinterface
 
 // Helper to convert ChannelMessage → DataWithPTarget.
@@ -39,13 +39,13 @@ function DataWithPTarget ch_to_ptarget(ChannelMessage m);
             tx = 0; ty = 0;
         end
     endcase
-    return DataWithPTarget { data: m, x: tx, y: ty };
+    return DataWithPTarget { data: pack(m), x: tx, y: ty };
 endfunction
 
 (* synthesize *)
 module mkFIFOFToSendCommitDataWithPTarget(SendCommitToFIFOF#(DataWithPTarget));
     // Stateless handshake bridge over ChannelMessage FIFO; outputs DataWithPTarget
-    FIFOF#(ChannelMessage) inner_fifo <- mkPipelineFIFOF;
+    FIFOF#(ChannelMessageBits) inner_fifo <- mkPipelineFIFOF;
     PulseWire deq_pulse <- mkPulseWireOR;
 
     rule deq if (deq_pulse);
@@ -54,7 +54,7 @@ module mkFIFOFToSendCommitDataWithPTarget(SendCommitToFIFOF#(DataWithPTarget));
 
     interface SendCommit send;
         method DataWithPTarget dataout() if (inner_fifo.notEmpty());
-            return ch_to_ptarget(inner_fifo.first());
+            return ch_to_ptarget(unpack(inner_fifo.first()));
         endmethod
 
         method Action ack();
@@ -68,7 +68,7 @@ module mkFIFOFToSendCommitDataWithPTarget(SendCommitToFIFOF#(DataWithPTarget));
         method Maybe#(DataWithPTarget) dataout();
             Maybe#(DataWithPTarget) r = tagged Invalid;
             if (inner_fifo.notEmpty()) begin
-                r = tagged Valid ch_to_ptarget(inner_fifo.first());
+                r = tagged Valid ch_to_ptarget(unpack(inner_fifo.first()));
             end
             return r;
         endmethod
