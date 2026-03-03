@@ -138,6 +138,7 @@ module mkDynamicPagedPreemptionTable#(
     endrule
 
     rule mark_initialized if (!initialized &&& storage.is_ready());
+        `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Initialized", cc));
         initialized <= True;
     endrule
 

@@ -27,6 +27,28 @@ function Bool vc_data_is_cancel(ChannelMessageBits data);
 endfunction
 
 // ============================================================================
+// Debug display helper – wraps fshow(ChannelMessage) behind a synthesis boundary
+// so the expensive elaboration only happens once.
+// ============================================================================
+
+interface VCDebugDisplayIfc;
+    method Action log_cu_to_ic(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) x, Int#(32) y);
+    method Action log_ic_to_cu(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) x, Int#(32) y);
+endinterface
+
+(* synthesize *)
+module mkVCDebugDisplay(VCDebugDisplayIfc);
+    method Action log_cu_to_ic(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) x, Int#(32) y);
+        ChannelMessage cm = unpack(data);
+        $display("[CC: %d] CU -> VC Interconnect [Port %d] (%0d, %0d): Flit: ", cc, port_id, x, y, fshow(cm));
+    endmethod
+    method Action log_ic_to_cu(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) x, Int#(32) y);
+        ChannelMessage cm = unpack(data);
+        $display("[CC: %d] VC Interconnect -> CU [Port %d] (%0d, %0d): Flit: ", cc, port_id, x, y, fshow(cm));
+    endmethod
+endmodule
+
+// ============================================================================
 // VCRouter: XY router with per-VC buffering.
 // Mirrors the original mkRouter pattern: ALL routing via methods, NO internal rules.
 // Ext output uses 4 explicit methods (into_ext_0..3) to avoid scheduling cycles.
@@ -257,6 +279,10 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
     Reg#(Maybe#(Tuple2#(XLoc, YLoc))) last_target <- mkReg(tagged Invalid);
 
+    // `ifdef DEBUG_INTERCONNECT
+    VCDebugDisplayIfc dbg <- mkVCDebugDisplay;
+    // `endif
+
     Bool is_non_zero_dest = (incoming.first.x != 0 || incoming.first.y != 0);
     Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_cancel(incoming.first.data);
 
@@ -265,6 +291,10 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
         is_new_target = (lx != incoming.first.x || ly != incoming.first.y);
 
     rule handle_input if (incoming.notEmpty &&& (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_cancel(incoming.first.data) || is_new_target));
+        // `ifdef DEBUG_INTERCONNECT
+        let t <- get_time();
+        dbg.log_cu_to_ic(incoming.first.data, t, port_id, x, y);
+        // `endif
         if (is_credit_relevant) begin
             if (is_new_target) begin
                 credit_reg[1] <= fromInteger(initial_credit) - 1;
@@ -335,8 +365,16 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
     FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 5);
     PulseWire ack_pulse <- mkPulseWire;
 
+    `ifdef DEBUG_INTERCONNECT
+    VCDebugDisplayIfc dbg <- mkVCDebugDisplay;
+    `endif
+
     rule do_ack if (ack_pulse);
         let data = data_out.first;
+        `ifdef DEBUG_INTERCONNECT
+        let t <- get_time();
+        dbg.log_ic_to_cu(data.data, t, port_id, x, y);
+        `endif
         data_out.deq;
         if (!vc_data_is_cancel(data.data))
             credit_fifo.enq(VCCreditFlit {

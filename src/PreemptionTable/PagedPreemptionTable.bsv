@@ -241,6 +241,13 @@ module mkPagedPreemptionTable#(
     // handle_startreading – Tag_StartReading from preempt_request channel
     // No storage access — fires concurrently with handle_input & handle_output
     // ----------------------------------------------------------------
+
+    rule has_request;
+        $display("has_request");
+        let req = preempt_request_recv.fifof.first();
+        $display("req: %s", fshow(req));
+    endrule 
+
     rule handle_startreading if (initialized);
         did_something_dreg <= True;
         let req = preempt_request_recv.fifof.first();

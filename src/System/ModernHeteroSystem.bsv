@@ -44,6 +44,7 @@ interface ModernHeteroSystem;
     interface Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMETA_CHAIN_3_Config) sched_meta;
     interface Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config) sched_matmul;
     interface Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) sched_pmu;
+    method Bool is_initialized;
 endinterface
 
 (* synthesize *)
@@ -328,6 +329,12 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         end
     end
 
+    rule meta_has_something;
+        if (stp_sr_mu[0].notEmpty) begin
+            $display("Meta scheduler has something");
+        end
+    endrule 
+
     // Merge scheduler->preemption Tag_StartReading traffic
     Vector#(NUM_PORTS, Commit_Nto1_IFC#(5, SchedulerToPreemption)) stp_sr_arbs <- replicateM(mkSchedulerToPreemptionArbiter);
     for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
@@ -336,7 +343,20 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         mkConnection(stp_sr_mu[p], stp_sr_arbs[p].inputs[2]);
         mkConnection(stp_sr_mmu[p], stp_sr_arbs[p].inputs[3]);
         mkConnection(stp_sr_pmu[p], stp_sr_arbs[p].inputs[4]);
-        mkConnection(preemption_table.preempt_request[p], toGet(stp_sr_arbs[p].out));
+        // mkConnection(preemption_table.preempt_request[p], toGet(stp_sr_arbs[p].out));
+    end
+
+    for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+        rule forward_req if (stp_sr_arbs[p].out.notEmpty);
+            let req = stp_sr_arbs[p].out.first();
+            preemption_table.preempt_request[p].datain(req);
+            $display("forwarded request to preemption table port %0d", p);
+        endrule 
+
+        rule forward_deq if (preemption_table.preempt_request[p].accept());
+            $display("Accepted request from port %0d", p);
+            stp_sr_arbs[p].out.deq();
+        endrule 
     end
 
     // Merge scheduler->preemption Tag_Request/Tag_Terminate traffic (with dest)
@@ -578,6 +598,7 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     interface sched_meta = scheduler_meta;
     interface sched_matmul = scheduler_matmul;
     interface sched_pmu = scheduler_pmu;
+    method Bool is_initialized = preemption_table.is_initialized;
 
 endmodule
 
@@ -602,6 +623,8 @@ module mkModernHeteroSystemTest (Test);
                     sys.sched_pmu.write_config(c, c.ready);
             endcase
         endaction
+
+        await(sys.is_initialized);
 
         action
             sys.sched_io.start();

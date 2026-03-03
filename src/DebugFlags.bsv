@@ -11,7 +11,7 @@ function ActionValue#(UInt#(64)) get_time();
     endactionvalue;
 endfunction
 
-`define DEBUG_PREEMPTIONTABLE 0
+`define DEBUG_PREEMPTIONTABLE 1
 `define DEBUG_TILEDRETILESTREAMIFY 0
 `define DEBUG_ACCUMRETILE 0
 `define DEBUG_ACCUM 0
@@ -51,13 +51,13 @@ endfunction
 `define DEBUG_HWSIMCOUNTER 0
 `define DEBUG_REPEATSTATIC 0
 `define DEBUG_PROMOTE 0
-`define DEBUG_PRINTER 0
+`define DEBUG_PRINTER 1
 `define DEBUG_BROADCAST 0
 `define DEBUG_OUTPUTUNIT 0
 `define DEBUG_HANDSHAKEOUTPUT 0
 `define DEBUG_HANDSHAKEINPUT 0
 `define DEBUG_STACK 0
-`define DEBUG_SCHEDULER 0
+`define DEBUG_SCHEDULER 1
 `define DEBUG_META_CHAIN_3 0
 `define DEBUG_ACCUMBIGTILE 0
 `define DEBUG_REPEATREF 0
