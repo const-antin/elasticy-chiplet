@@ -1,6 +1,6 @@
 package Reconfigurable_MATMUL_0PRE_0POST;
 
-import Types::*; import ActivityTypes::*; import Parameters::*;
+import Types::*; import ActivityTypes::*; import Parameters::*; import ALU::*;
 import Vector::*; import List::*;
 import ReconfigurableScalarUnit::*;
 import ReconfigurableMatmulUnit::*;
@@ -124,7 +124,11 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
 
     /****** Internal Units ******/
     // Stages (always instantiated)
-    let mmu1 <- mkReconfigurableMatmulUnit(internal_fifos[0], internal_fifos[1], id, 0);
+    ALU matmul_alu <- mkALU;
+    function Tile fake_product(Tile a, Tile b) = matmul_alu.compute_binary(a, b, ID);
+    ALU matmul_acc <- mkALU;
+    function Tile fake_accumulate(Tile partial, Tile incoming) = matmul_acc.compute_binary(partial, incoming, ID);
+    let mmu1 <- mkReconfigurableMatmulUnit(fake_product, fake_accumulate, internal_fifos[0], internal_fifos[1], id, 0);
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[1], internal_fifos[2], id, 1);
     PulseWire dequeueing_any <- mkPulseWireOR;
     
@@ -318,12 +322,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     endrule
 
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-        rule connect_output_to_handshake;
-            let out = output_units[i].send.dataout();
-            output_handshakes[i].rcv.datain(tuple2(unpack(tpl_1(out)), tpl_2(out)));
-            if (output_handshakes[i].rcv.accept())
-                output_units[i].send.ack();
-        endrule
+        mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
 
     // rule display_can_reconfigure;

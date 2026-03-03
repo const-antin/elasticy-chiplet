@@ -304,13 +304,8 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         end
     endrule
 
-    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-        rule connect_output_to_handshake;
-            let out = output_units[i].send.dataout();
-            output_handshakes[i].rcv.datain(tuple2(unpack(tpl_1(out)), tpl_2(out)));
-            if (output_handshakes[i].rcv.accept())
-                output_units[i].send.ack();
-        endrule
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+        mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
 
     // rule display_can_reconfigure;

@@ -1484,7 +1484,7 @@ Bit#(4) id
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (input_selector[i] matches tagged Valid .v) begin
                 if (inputs[v].notEmpty) begin
-                    demuxed_inputs[i] = tagged Valid inputs[v].first;
+                    demuxed_inputs[i] = tagged Valid unpack(inputs[v].first);
                 end
             end
         end
@@ -1494,13 +1494,13 @@ Bit#(4) id
 
         // Units that take ONE input (single .recv interface)
         if (demuxed_inputs[0] matches tagged Valid .v) begin
-            aw_linear.recv_data.datain(v);
-            aw_random.recv_addr.datain(v);
-            ar_dynamic.recv_pulse.datain(v);
-            ar_random.recv_addr.datain(v);
+            aw_linear.recv_data.datain(pack(v));
+            aw_random.recv_addr.datain(pack(v));
+            ar_dynamic.recv_pulse.datain(pack(v));
+            ar_random.recv_addr.datain(pack(v));
         end
         if (demuxed_inputs[1] matches tagged Valid .v) begin
-            aw_random.recv_data.datain(v);
+            aw_random.recv_data.datain(pack(v));
         end 
         // $display("Attached inputs");
     endrule 

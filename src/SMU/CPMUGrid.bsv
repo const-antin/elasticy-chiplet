@@ -4,6 +4,7 @@ import PMU::*;
 import Vector::*; 
 import Parameters::*; 
 import Configs::*;
+import Operation::*;
 
 import "BDPI" function Bool c_grid_noc_can_put_ch (int x, int y);
 import "BDPI" function Action c_grid_noc_put_ch (int x, int y, NocChBits m);

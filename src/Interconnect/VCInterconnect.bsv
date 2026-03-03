@@ -252,32 +252,40 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
     XLoc xl = unpack(truncate(pack(x)));
     YLoc yl = unpack(truncate(pack(y)));
 
-    Wire#(DataWithTarget) data_attached <- mkWire;
-    Wire#(Bool) accepted <- mkDWire(False);
+    FIFOF#(DataWithTarget) incoming <- mkPipelineFIFOF;
     FIFOF#(DataWithTarget) data_in <- mkPipelineFIFOF;
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
     Reg#(Maybe#(Tuple2#(XLoc, YLoc))) last_target <- mkReg(tagged Invalid);
 
-    Bool is_non_zero_dest = (data_attached.x != 0 || data_attached.y != 0);
-    Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_cancel(data_attached.data);
+    Bool is_non_zero_dest = (incoming.first.x != 0 || incoming.first.y != 0);
+    Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_cancel(incoming.first.data);
 
     Bool is_new_target = False;
     if (is_credit_relevant &&& last_target matches tagged Valid {.lx, .ly})
-        is_new_target = (lx != data_attached.x || ly != data_attached.y);
+        is_new_target = (lx != incoming.first.x || ly != incoming.first.y);
 
-    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_cancel(data_attached.data) || is_new_target);
+    rule handle_input if (incoming.notEmpty &&& (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_cancel(incoming.first.data) || is_new_target));
         if (is_credit_relevant) begin
             if (is_new_target) begin
                 credit_reg[1] <= fromInteger(initial_credit) - 1;
-                last_target <= tagged Valid tuple2(data_attached.x, data_attached.y);
+                last_target <= tagged Valid tuple2(incoming.first.x, incoming.first.y);
             end else begin
                 credit_reg[1] <= credit_reg[1] - 1;
-                last_target <= tagged Valid tuple2(data_attached.x, data_attached.y);
+                last_target <= tagged Valid tuple2(incoming.first.x, incoming.first.y);
             end
         end
-        data_in.enq(data_attached);
-        accepted <= True;
+        data_in.enq(incoming.first);
+        incoming.deq;
     endrule
+
+    Wire#(Bool) accepted <- mkDWire(False);
+    Wire#(DataWithTarget) data_attached <- mkWire;
+    rule put_in; 
+        if (incoming.notFull) begin
+            incoming.enq(data_attached);
+            accepted <= True;
+        end
+    endrule 
 
     method ActionValue#(VCDataFlit) get_next();
         data_in.deq;

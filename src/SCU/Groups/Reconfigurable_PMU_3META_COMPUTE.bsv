@@ -144,7 +144,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // Neighbor adapters bridge RecvCommit/SendCommit (external interconnect) to local FIFOFs (used by mkMemoryUnit).
     // These adapters simply wrap a FIFO with commit-style methods (recv/send) so the fabric can apply
     // backpressure/ack semantics without changing mkMemoryUnit’s FIFO-based implementation.
-    RecvCommitToFIFOF#(ChannelMessage) neighborInAdapter <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(ChannelMessageBits) neighborInAdapter <- mkRecvCommitToFIFOF;
     SendCommitToFIFOF#(DataWithPTarget) neighborOutAdapter <- mkFIFOFToSendCommitDataWithPTarget;
 
     // Stages (always instantiated)
@@ -351,12 +351,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     endrule
 
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-        rule connect_output_to_handshake;
-            let out = output_units[i].send.dataout();
-            output_handshakes[i].rcv.datain(tuple2(unpack(tpl_1(out)), tpl_2(out)));
-            if (output_handshakes[i].rcv.accept())
-                output_units[i].send.ack();
-        endrule
+        mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
 
     // rule display_can_reconfigure;
@@ -411,7 +406,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // The interconnect connects to these; internally we feed mkMemoryUnit with the adapters’ FIFOs.
     interface RecvCommit neighbor_in;
         method Action datain(ChannelMessageBits data);
-            neighborInAdapter.recv.datain(unpack(data));
+            neighborInAdapter.recv.datain(data);
         endmethod
         method Bool accept() = neighborInAdapter.recv.accept();
     endinterface

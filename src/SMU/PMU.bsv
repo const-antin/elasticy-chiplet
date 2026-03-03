@@ -22,6 +22,7 @@ import SetFreeList::*;
 import SetUsageTracker::*;
 import Unwrap::*;
 import HelperFunctions::*;
+import Operation::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_SMU_PMU
