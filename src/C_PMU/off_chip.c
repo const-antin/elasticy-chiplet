@@ -10,9 +10,9 @@ void offchip_store(PMU* p, TaggedTile t) {
     p->buf.data[p->buf.next_free] = t;
     p->buf.count++;
     p->buf.next_free = (p->buf.next_free + 1) % BUFFER_SIZE;
+    p->stats.ctr_offchip_tiles_written++;
 }
 void offchip_upd_next(PMU* p, StorageAddr prev, StorageAddr next) {
-    // Use the actual frame index encoded in 'prev' to update metadata
     int idx = prev.frame;
     PMU_BOUNDS_CHECK_I(idx, BUFFER_SIZE, "offchip_upd_next: prev.frame");
     p->buf.next_valid[idx] = true;
@@ -27,7 +27,7 @@ void offchip_buffer_init(PMU* p) {
 }
 
 void offchip_pipeline_read(PMU* p, PipelineReadResult* result, bool dealloc) {
-    int num_read = 0; 
+    int num_read = 0;
     for (int i = 0; i < NUM_OFF_CHIP_PIPELINED; i++) {
         if (p->buf.count == 0) {
             fprintf(stderr, "OffChipBuffer: ERROR - Buffer empty during pipeline read!\n");
@@ -38,18 +38,18 @@ void offchip_pipeline_read(PMU* p, PipelineReadResult* result, bool dealloc) {
         result->out[i] = p->buf.data[p->buf.next_unread];
         result->next_valid[i] = p->buf.next_valid[p->buf.next_unread];
         result->next_ptr[i] = p->buf.next_ptr[p->buf.next_unread];
-        if (!p->buf.next_valid[p->buf.next_unread] || p->buf.next_ptr[p->buf.next_unread].set != -1) {
-            // No more data to read
-            break;
-        }
+        bool should_break = !p->buf.next_valid[p->buf.next_unread] || p->buf.next_ptr[p->buf.next_unread].set != -1;
         if (dealloc) {
-            p->buf.next_valid[p->buf.next_unread] = false; // Mark as read
+            p->buf.next_valid[p->buf.next_unread] = false;
+            p->buf.count--;
         }
         p->buf.next_unread = (p->buf.next_unread + 1) % BUFFER_SIZE;
-        p->buf.count--;
+        if (should_break) break;
     }
     PMU_SET(p, off_chip_load_num_read, 0);
     PMU_SET(p, off_chip_load_num_total, num_read);
-    printf(PMU_PREFIX "Offchip pipeline read %d entries, buffer count now %d\n", PMU_COORDS(p), num_read, p->buf.count);
+    p->stats.ctr_offchip_reads++;
+    p->stats.ctr_offchip_tiles_read += num_read;
+    PMU_PRINTF(PMU_PREFIX "Offchip pipeline read %d entries, buffer count now %d\n", PMU_COORDS(p), num_read, p->buf.count);
     WIRE_SET(p, off_chip_latency_counter, OFFCHIP_LATENCY);
 }

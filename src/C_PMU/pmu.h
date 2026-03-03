@@ -10,12 +10,7 @@
 #include "bounds.h"
 #include "token_counter.h"
 
-#ifndef PMU_LOG_LEVEL
-#define PMU_LOG_LEVEL 1
-#endif
 #define PMU_ASSERT(expr) do{ if(!(expr)) { assert(expr); } } while(0)
-#define PMU_LOG(level,p,fmt,...) do{ if((level)<=PMU_LOG_LEVEL) \
-  printf("[C %u, %u][%s][cyc=%u] " fmt "\n", (p)->coords.x,(p)->coords.y,__func__,(p)->cycle, ##__VA_ARGS__); }while(0)
 
 typedef struct { // true registers (persistent)
   #define X(T,F) T F;
@@ -123,7 +118,8 @@ typedef struct {
   Fifo noc_data_out;
   Fifo in_dealloc[DIRS],    out_dealloc[DIRS];
   Fifo in_upd[DIRS],        out_upd[DIRS];
-  Fifo in_mem_read,         out_mem_read;
+  Fifo in_mem_read_self,    out_mem_read_self;
+  Fifo in_mem_read_nb,      out_mem_read_nb;
   Fifo data_in, data_out, token_in, token_out;
 } PMUPorts;
 
@@ -161,12 +157,19 @@ typedef struct {
     #undef X
 } PMU_WiresValid;
 
-#define NUM_OFF_CHIP_PIPELINED 10
+#define NUM_OFF_CHIP_PIPELINED FRPS
 typedef struct {
     TaggedTile out[NUM_OFF_CHIP_PIPELINED];
     bool next_valid[NUM_OFF_CHIP_PIPELINED];
     StorageAddr next_ptr[NUM_OFF_CHIP_PIPELINED];
 } PipelineReadResult;
+
+typedef struct {
+    DataWithNext frames[FRPS];
+    int count;
+    int drain_idx;
+    bool complete;
+} NeighborLoadBuffer;
 
 #define OFFCHIP_LATENCY 1
 #define BUFFER_SIZE 8192
@@ -179,6 +182,24 @@ typedef struct {
     int next_free;
     int count; // number of elements in the buffer
 } OffChipBuffer;
+
+typedef struct {
+    uint32_t ctr_stores_onchip;
+    uint32_t ctr_stores_offchip;
+    uint32_t ctr_stores_neighbor;
+    uint32_t ctr_stores_for_neighbor;
+    uint32_t ctr_loads_onchip;
+    uint32_t ctr_loads_offchip;
+    uint32_t ctr_loads_neighbor;
+    uint32_t ctr_loads_served_neighbor;
+    uint32_t ctr_tokens_emitted;
+    uint32_t ctr_sets_freed;
+    uint32_t ctr_total_cycles;
+    uint32_t ctr_busy_cycles;
+    uint32_t ctr_offchip_reads;
+    uint32_t ctr_offchip_tiles_read;
+    uint32_t ctr_offchip_tiles_written;
+} PMUStats;
 
 typedef struct {
   // IDs / policies
@@ -215,6 +236,7 @@ typedef struct {
 
   PipelineReadResult offchip_read_result;
   OffChipBuffer buf;
+  NeighborLoadBuffer nb_load_buf;
 
   // Pending dealloc walk queue: when a load completes and dealloc_walk_active
   // is already set (or was already written this tick), we queue the new walk here.
@@ -238,6 +260,10 @@ typedef struct {
       StopToken st;
       bool      active;
   } sload;
+
+  // Performance counters
+  PMUStats stats;
+  bool busy_this_cycle;
 } PMU;
 
 // ---- Write-once to regs ----
@@ -310,11 +336,14 @@ static inline void pmu_stage_link(PMU* p, StorageAddr prev, StorageAddr next){
   p->upd.buf[p->upd.n++] = (LinkUpd){prev,next};
 }
 
-// Convenience
-static inline bool pmu_is_tail(PMU* p, StorageAddr a){
-  if (pmu_is_offchip_addr(a)) return true;
-  pmu_check_onchip_addr(p, a, "pmu_is_tail");
-  return a.frame==FRPS-1 || !p->mems.next_valid[a.set][a.frame];
+// Chain helpers (on-chip: next_ptr/next_valid). Use only when loc is on-chip.
+static inline StorageAddr next_addr_in_chain(PMU* p, StorageAddr loc) {
+  if (loc.frame == FRPS - 1)
+    return p->mems.next_ptr[loc.set];
+  return (StorageAddr){ .coords = loc.coords, .set = loc.set, .frame = (int16_t)(loc.frame + 1) };
+}
+static inline bool is_chain_tail(PMU* p, StorageAddr loc) {
+  return !p->mems.next_valid[loc.set][loc.frame];
 }
 
 
@@ -376,11 +405,21 @@ static inline Message msg_dealloc_walk_ret(Coords origin, StorageAddr loc, Coord
 void pmu_init(PMU *p, Coords c, StopToken rank, ArbitrationPolicy a, SpacePolicy s);
 void pmu_begin_tick(PMU *p);
 void pmu_tick_compute(PMU *p);               // your phases (read cur+FIFOs; write via PMU_SET / enqueue; use pmu_try_mem_read)
-void pmu_tick_commit(PMU *p, PMU *nb[DIRS]); // pump, apply staged writes, emit mem_read, apply reg writes
+typedef struct {
+    Fifo req_space;
+    Fifo rsp_space;
+    Fifo req_data;
+    Fifo dealloc;
+    Fifo upd;
+} TransitLink;
 
 typedef struct Grid {
-  PMU g[NUM_PMUS][NUM_PMUS];  // index as g[x][y] to match pmus[x][y]
+  PMU g[NUM_PMUS][NUM_PMUS];
+  TransitLink transit[NUM_PMUS][NUM_PMUS][DIRS];
 } Grid;
+
+void pmu_tick_commit(PMU *p, TransitLink transit_out[DIRS]);
+void pmu_display_stats(PMU *p);
 
 // Returns N, S, W, E, or DIR_NONE if not adjacent
 static inline int routing_direction(const Coords* from, const Coords* to) {
@@ -400,7 +439,7 @@ static inline bool can_forward_message(PMU* p, Fifo* src_fifo, Fifo* outboxes) {
             int dir = routing_direction(&p->coords, &m.target);
             pmu_check_dir(dir, "routing_direction(outboxes)");
             if (fifo_full(&outboxes[dir])) {
-                printf(PMU_PREFIX "Cannot forward: outbox[%d] full\n", PMU_COORDS(p), dir);
+                PMU_PRINTF(PMU_PREFIX "Cannot forward: outbox[%d] full\n", PMU_COORDS(p), dir);
                 return false;
             }
         }
