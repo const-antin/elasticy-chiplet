@@ -46,8 +46,8 @@ endinterface
 module mkReconfigurableMatmulUnit#(
     function Tile compute_product(Tile a, Tile b),
     function Tile accumulate(Tile partial, Tile incoming),
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs, 
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) inputs,
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) outputs, 
     Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) id
 ) (ReconfigurableMatmulUnit);
@@ -89,7 +89,7 @@ module mkReconfigurableMatmulUnit#(
     endfunction
 
     rule attach_inputs if (!reconfiguring);
-        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) demuxed_inputs = replicate(tagged Invalid);
+        Vector#(NUM_PORTS, Maybe#(ChannelMessageBits)) demuxed_inputs = replicate(tagged Invalid);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (input_selector[i] matches tagged Valid .v) begin
                 if (inputs[v].notEmpty) begin
@@ -113,33 +113,34 @@ module mkReconfigurableMatmulUnit#(
         end
     endrule
 
-    function Maybe#(Tuple2#(ChannelMessage, Action)) findOutput(Integer i);
-        Maybe#(Tuple2#(ChannelMessage, Action)) r = tagged Invalid;
+    function Maybe#(Tuple2#(ChannelMessageBits, Action)) findOutput(Integer i);
+        Maybe#(Tuple2#(ChannelMessageBits, Action)) r = tagged Invalid;
         if (i == 0) begin
             if (binarymap.send.dataout() matches tagged Valid .v)
-                r = tagged Valid tuple2(v, binarymap.send.ack);
+                r = tagged Valid tuple2(pack(v), binarymap.send.ack);
             else if (gemmnode.send_a.dataout() matches tagged Valid .v)
-                r = tagged Valid tuple2(v, gemmnode.send_a.ack);
+                r = tagged Valid tuple2(pack(v), gemmnode.send_a.ack);
         end else if (i == 1) begin
             if (gemmnode.send_b.dataout() matches tagged Valid .v)
-                r = tagged Valid tuple2(v, gemmnode.send_b.ack);
+                r = tagged Valid tuple2(pack(v), gemmnode.send_b.ack);
         end else if (i == 2) begin
             if (gemmnode.send_c.dataout() matches tagged Valid .v)
-                r = tagged Valid tuple2(v, gemmnode.send_c.ack);
+                r = tagged Valid tuple2(pack(v), gemmnode.send_c.ack);
         end
         return r;
     endfunction
 
     function Bool notForUnit(Integer idx);
         Bool r = True;
+        ChannelMessage cm_idx = unpack(inputs[idx].first);
         for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
             if (
                 input_selector[logical] matches tagged Valid .phys
                 &&& phys == fromInteger(idx)
                 &&& inputs[idx].notEmpty
-                &&& inputs[idx].first.body matches tagged Tag_Inner .inner_tuple
+                &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
                 &&& isValid(my_id)
-                &&& inputs[idx].first.id.sid == my_id.Valid.sid
+                &&& cm_idx.id.sid == my_id.Valid.sid
                 &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
             ) begin
                 r = False;
@@ -149,7 +150,7 @@ module mkReconfigurableMatmulUnit#(
     endfunction
 
     rule enqueue_outputs if (!reconfiguring);
-        Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
+        Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessageBits, Action))) unit_outputs_standard_order = genWith(findOutput);
 
         Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) sel_inverse = replicate(tagged Invalid);
         for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
@@ -160,14 +161,15 @@ module mkReconfigurableMatmulUnit#(
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             Bool not_for_unit_i = notForUnit(i);
+            ChannelMessage cm_i = unpack(inputs[i].first);
             if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull &&&
-                inputs[i].first.body matches tagged Tag_Inner .inner_tuple
+                cm_i.body matches tagged Tag_Inner .inner_tuple
                 &&& isValid(my_id)
-                &&& inputs[i].first.id.sid == my_id.Valid.sid
+                &&& cm_i.id.sid == my_id.Valid.sid
                 &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
                 let {inner_data, st, inner_count, end_token} = inner_tuple;
                 let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                outputs[i].enq(ChannelMessage { body: tagged Tag_Inner next_tuple, id: inputs[i].first.id });
+                outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
                 passed_through[i] <= True;
             end else if (sel_inverse[i] matches tagged Valid .logical
                 &&& outputs[i].notFull

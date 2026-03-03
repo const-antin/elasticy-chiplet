@@ -29,9 +29,9 @@ interface Rotate_IFC;
     method Action set_default_config();
     method Bool active();
 
-    interface RecvCommit#(ChannelMessage) recv;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_1;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_2;
+    interface RecvCommit#(ChannelMessageBits) recv;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_1;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_2;
 endinterface
 
 typedef enum {
@@ -101,8 +101,8 @@ module mkRotate#(
             dequeued_1.send();
         endmethod 
 
-        method Maybe#(ChannelMessage) dataout();
-            return output_message_1;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message_1);
         endmethod 
     endinterface 
 
@@ -112,14 +112,14 @@ module mkRotate#(
             dequeued_2.send();
         endmethod 
 
-        method Maybe#(ChannelMessage) dataout();
-            return output_message_2;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message_2);
         endmethod 
     endinterface 
 
     interface RecvCommit recv;
-        method Action datain(ChannelMessage msg);
-            input_1 <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_1 <= unpack(msg_bits);
         endmethod
 
         method Bool accept();

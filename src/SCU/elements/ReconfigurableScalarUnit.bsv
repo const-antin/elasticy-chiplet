@@ -114,11 +114,11 @@ module mkReconfigurableComputeUnit#(
     Vector#(NUM_PORTS, Wire#(Bool)) passed_through <- replicateM(mkDWire(False));
 
     rule attach_inputs if (!reconfiguring);
-        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) demuxed_inputs = replicate(tagged Invalid);
+        Vector#(NUM_PORTS, Maybe#(ChannelMessageBits)) demuxed_inputs = replicate(tagged Invalid);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (input_selector[i] matches tagged Valid .v) begin
                 if (inputs[v].notEmpty) begin
-                    demuxed_inputs[i] = tagged Valid unpack(inputs[v].first);
+                    demuxed_inputs[i] = tagged Valid inputs[v].first;
                 end
             end
         end
@@ -164,14 +164,15 @@ module mkReconfigurableComputeUnit#(
 
     function Bool notForUnit(Integer idx);
         Bool r = True;
+        ChannelMessage cm_idx = unpack(inputs[idx].first);
         for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
             if (
                 input_selector[logical] matches tagged Valid .phys
                 &&& phys == fromInteger(idx)
                 &&& inputs[idx].notEmpty
-                &&& as_channel_message(inputs[idx].first).body matches tagged Tag_Inner .inner_tuple
+                &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
                 &&& isValid(my_id)
-                &&& as_channel_message(inputs[idx].first).id.sid == my_id.Valid.sid
+                &&& cm_idx.id.sid == my_id.Valid.sid
                 &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
             ) begin
                 r = False;
@@ -192,14 +193,15 @@ module mkReconfigurableComputeUnit#(
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             Bool not_for_unit_i = notForUnit(i);
+            ChannelMessage cm_i = unpack(inputs[i].first);
             if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull &&&
-                as_channel_message(inputs[i].first).body matches tagged Tag_Inner .inner_tuple
+                cm_i.body matches tagged Tag_Inner .inner_tuple
                 &&& isValid(my_id)
-                &&& as_channel_message(inputs[i].first).id.sid == my_id.Valid.sid
+                &&& cm_i.id.sid == my_id.Valid.sid
                 &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
                 let {inner_data, st, inner_count, end_token} = inner_tuple;
                 let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: as_channel_message(inputs[i].first).id }));
+                outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
                 passed_through[i] <= True;
             end else if (sel_inverse[i] matches tagged Valid .logical
                 &&& outputs[i].notFull

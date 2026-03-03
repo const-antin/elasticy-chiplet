@@ -97,7 +97,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
 
     /****** Internal Pipeline ******/
     // Data in internal pipeline
-    Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
+    Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
 
 
     /****** IO Interfaces ******/
@@ -144,7 +144,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // Neighbor adapters bridge RecvCommit/SendCommit (external interconnect) to local FIFOFs (used by mkMemoryUnit).
     // These adapters simply wrap a FIFO with commit-style methods (recv/send) so the fabric can apply
     // backpressure/ack semantics without changing mkMemoryUnit’s FIFO-based implementation.
-    RecvCommitToFIFOF#(ChannelMessage) neighborInAdapter <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(ChannelMessageBits) neighborInAdapter <- mkRecvCommitToFIFOF;
     SendCommitToFIFOF#(DataWithPTarget) neighborOutAdapter <- mkFIFOFToSendCommitDataWithPTarget;
 
     // Stages (always instantiated)
@@ -152,7 +152,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
-    let cu1 <- mkReconfigurableComputeUnit(map(as_bits_fifof, internal_fifos[4]), map(as_bits_fifof, internal_fifos[5]), id, 4);
+    let cu1 <- mkReconfigurableComputeUnit(internal_fifos[4], internal_fifos[5], id, 4);
     PulseWire dequeueing_any <- mkPulseWireOR;
     
 
@@ -276,9 +276,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
                 if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
                     let raw_msg = input_fifos[i].first;
                     let cm = as_channel_message(raw_msg);
-                    ChannelMessage enq_msg = cm;
+                    ChannelMessageBits enq_msg = raw_msg;
                     if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
-                        enq_msg = ChannelMessage { body: tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d)), id: cm.id, ctr: cm.ctr };
+                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d)), id: cm.id, ctr: cm.ctr });
                     end
                     internal_fifos[0][i].enq(enq_msg);
                     input_fifos[i].deq;
@@ -311,14 +311,15 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
             if (i == 0 && isValid(pending_config_msg)) begin 
                 output_units[i].recv.datain(pending_config_msg.Valid);
             end else if (output_fifo[i].notEmpty) begin 
-                if (output_fifo[i].first.body matches tagged Tag_Divider) begin 
-                    element = tuple2(pack(output_fifo[i].first), True);
-                end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
-                    element = tuple2(pack(output_fifo[i].first), True);
-                end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = tuple2(pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: output_fifo[i].first.ctr }), False);
+                ChannelMessage out_cm = unpack(output_fifo[i].first);
+                if (out_cm.body matches tagged Tag_Divider) begin 
+                    element = tuple2(output_fifo[i].first, True);
+                end else if (out_cm.id.sid != id.Valid.sid) begin 
+                    element = tuple2(output_fifo[i].first, True);
+                end else if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
+                    element = tuple2(pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: out_cm.ctr }), False);
                 end else begin 
-                    element = tuple2(pack(output_fifo[i].first), True);
+                    element = tuple2(output_fifo[i].first, True);
                 end 
                 output_units[i].recv.datain(element);
             end 
@@ -350,12 +351,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     endrule
 
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-        rule connect_output_to_handshake;
-            let out = output_units[i].send.dataout();
-            output_handshakes[i].rcv.datain(tuple2(unpack(tpl_1(out)), tpl_2(out)));
-            if (output_handshakes[i].rcv.accept())
-                output_units[i].send.ack();
-        endrule
+        mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
 
     // rule display_can_reconfigure;
@@ -410,7 +406,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // The interconnect connects to these; internally we feed mkMemoryUnit with the adapters’ FIFOs.
     interface RecvCommit neighbor_in;
         method Action datain(ChannelMessageBits data);
-            neighborInAdapter.recv.datain(unpack(data));
+            neighborInAdapter.recv.datain(data);
         endmethod
         method Bool accept() = neighborInAdapter.recv.accept();
     endinterface

@@ -65,7 +65,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
 
     /****** Internal Pipeline ******/
     // Data in internal pipeline
-    Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
+    Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
 
 
     /****** IO Interfaces ******/
@@ -230,9 +230,9 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
                 if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
                     let raw_msg = input_fifos[i].first;
                     let cm = as_channel_message(raw_msg);
-                    ChannelMessage enq_msg = cm;
+                    ChannelMessageBits enq_msg = raw_msg;
                     if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
-                        enq_msg = ChannelMessage { body: tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d)), id: cm.id, ctr: cm.ctr };
+                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d)), id: cm.id, ctr: cm.ctr });
                     end
                     internal_fifos[0][i].enq(enq_msg);
                     input_fifos[i].deq;
@@ -249,7 +249,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
                         `DEBUG_META_CHAIN_3_DISPLAY(("Waiting with forwarding data because dividers have not all arrived yet"));
                     end else begin
                         `DEBUG_META_CHAIN_3_DISPLAY(("Forwarding data from interconnect into input_fifo: ", fshow(input_fifos[i].first)));
-                        internal_fifos[0][i].enq(unpack(input_fifos[i].first));
+                        internal_fifos[0][i].enq(input_fifos[i].first);
                         input_fifos[i].deq;
                     end 
                 end 
@@ -265,14 +265,15 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
             if (i == 0 && isValid(pending_config_msg)) begin 
                 output_units[i].recv.datain(pending_config_msg.Valid);
             end else if (output_fifo[i].notEmpty) begin 
-                if (output_fifo[i].first.body matches tagged Tag_Divider) begin 
-                    element = tuple2(pack(output_fifo[i].first), True);
-                end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
-                    element = tuple2(pack(output_fifo[i].first), True);
-                end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = tuple2(pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: output_fifo[i].first.ctr }), False);
+                ChannelMessage out_cm = unpack(output_fifo[i].first);
+                if (out_cm.body matches tagged Tag_Divider) begin 
+                    element = tuple2(output_fifo[i].first, True);
+                end else if (out_cm.id.sid != id.Valid.sid) begin 
+                    element = tuple2(output_fifo[i].first, True);
+                end else if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
+                    element = tuple2(pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: out_cm.ctr }), False);
                 end else begin 
-                    element = tuple2(pack(output_fifo[i].first), True);
+                    element = tuple2(output_fifo[i].first, True);
                 end 
                 output_units[i].recv.datain(element);
             end 
@@ -303,13 +304,8 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         end
     endrule
 
-    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-        rule connect_output_to_handshake;
-            let out = output_units[i].send.dataout();
-            output_handshakes[i].rcv.datain(tuple2(unpack(tpl_1(out)), tpl_2(out)));
-            if (output_handshakes[i].rcv.accept())
-                output_units[i].send.ack();
-        endrule
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+        mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
 
     // rule display_can_reconfigure;

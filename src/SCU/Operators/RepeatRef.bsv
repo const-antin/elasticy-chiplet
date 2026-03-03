@@ -23,9 +23,9 @@ interface RepeatRef_IFC;
     method Action set_default_config();
     method Bool active();
 
-    interface RecvCommit#(ChannelMessage) recv_data;
-    interface RecvCommit#(ChannelMessage) recv_ref;
-    interface SendCommit#(Maybe#(ChannelMessage)) send;
+    interface RecvCommit#(ChannelMessageBits) recv_data;
+    interface RecvCommit#(ChannelMessageBits) recv_ref;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send;
 endinterface
 
 (* synthesize *)
@@ -82,14 +82,14 @@ module mkRepeatRef#(
             activityWire <= True;
         endmethod 
 
-        method Maybe#(ChannelMessage) dataout();
-            return output_message;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
         endmethod 
     endinterface 
 
     interface RecvCommit recv_data;
-        method Action datain(ChannelMessage msg);
-            input_data_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_data_message <= unpack(msg_bits);
         endmethod
 
         method Bool accept();
@@ -98,8 +98,8 @@ module mkRepeatRef#(
     endinterface 
 
     interface RecvCommit recv_ref;
-        method Action datain(ChannelMessage msg);
-            input_ref_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_ref_message <= unpack(msg_bits);
         endmethod
 
         method Bool accept();

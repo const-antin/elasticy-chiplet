@@ -32,8 +32,8 @@ import TiledReshape::*;
 
 // Definition of encompassing unit 
 interface ReconfigurableMetaUnit_IFC;
-    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recv_inputs;
-    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessage)) send_outputs;
+    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recv_inputs;
+    interface Vector#(NUM_PORTS, SendCommit#(ChannelMessageBits)) send_outputs;
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
     method Action set_state(Maybe#(ReconfigurableMetaUnitState) st);
@@ -43,8 +43,8 @@ interface ReconfigurableMetaUnit_IFC;
 endinterface 
 
 module mkReconfigurableMetaUnit#(
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs, 
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) inputs,
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) outputs, 
     Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) id
 ) (ReconfigurableMetaUnit_IFC);
@@ -74,8 +74,8 @@ module mkReconfigurableMetaUnit#(
 
     // (* no_implicit_conditions *)
     rule attach_inputs if (!reconfiguring);
-        // 1. Demux the inputs
-        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) demuxed_inputs = replicate(tagged Invalid);
+        // 1. Demux the inputs (as bits — only unpack when handing to operators)
+        Vector#(NUM_PORTS, Maybe#(ChannelMessageBits)) demuxed_inputs = replicate(tagged Invalid);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (input_selector[i] matches tagged Valid .v) begin
                 if (inputs[v].notEmpty) begin
@@ -84,7 +84,7 @@ module mkReconfigurableMetaUnit#(
             end
         end
 
-        // 2. Attach the demuxed inputs to the appropriate operators
+        // 2. Attach the demuxed inputs to the appropriate operators (bits passed directly)
         if (demuxed_inputs[0] matches tagged Valid .v) begin
             broadcast.recv.datain(v);
             expand_ref.recv_data.datain(v);
@@ -119,7 +119,7 @@ module mkReconfigurableMetaUnit#(
     endrule 
 
     function findOutput(Integer i);
-        Maybe#(Tuple2#(ChannelMessage, Action)) r = tagged Invalid;
+        Maybe#(Tuple2#(ChannelMessageBits, Action)) r = tagged Invalid;
         if (i == 0) begin 
             if (broadcast.send()[0].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, broadcast.send()[0].ack);
@@ -178,14 +178,15 @@ module mkReconfigurableMetaUnit#(
         // TODO: Do this for both inputs and outputs
         Bool r = True;
         // Check if idx appears as a value in input_selector
+        ChannelMessage cm_idx = unpack(inputs[idx].first);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             if (
                 input_selector[i] matches tagged Valid .v &&& 
                 v == fromInteger(idx) 
                 &&& inputs[idx].notEmpty 
-                &&& inputs[idx].first.body matches tagged Tag_Inner .inner_tuple 
+                &&& cm_idx.body matches tagged Tag_Inner .inner_tuple 
                 &&& isValid(my_id) 
-                &&& inputs[idx].first.id.sid == my_id.Valid.sid 
+                &&& cm_idx.id.sid == my_id.Valid.sid 
                 &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
                 ) 
                 begin
@@ -198,7 +199,7 @@ module mkReconfigurableMetaUnit#(
     // (* no_implicit_conditions *)
     rule enqueue_outputs if (!reconfiguring);
         // $display("Running enqueue_outputs");
-        Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
+        Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessageBits, Action))) unit_outputs_standard_order = genWith(findOutput);
 
         Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) sel_inverse = replicate(tagged Invalid);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -209,14 +210,15 @@ module mkReconfigurableMetaUnit#(
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
             Bool not_for_unit_i = notForUnit(i);
+            ChannelMessage cm_i = unpack(inputs[i].first);
             if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull &&&
-                inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
                 let {inner_data, st, inner_count, end_token} = inner_tuple;
                 let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                let to_enq = ChannelMessage {
+                let to_enq = pack(ChannelMessage {
                     body: tagged Tag_Inner next_tuple,
-                    id: inputs[i].first.id
-                };
+                    id: cm_i.id
+                });
                 outputs[i].enq(to_enq);
                 passed_through[i] <= True;
             end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin

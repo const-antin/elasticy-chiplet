@@ -258,12 +258,13 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
             if (i == 0 && isValid(pending_config_msg)) begin 
                 output_units[i].recv.datain(pending_config_msg.Valid);
             end else if (output_fifo[i].notEmpty) begin 
-                if (as_channel_message(output_fifo[i].first).body matches tagged Tag_Divider) begin 
+                ChannelMessage out_cm = unpack(output_fifo[i].first);
+                if (out_cm.body matches tagged Tag_Divider) begin 
                     element = tuple2(output_fifo[i].first, True);
-                end else if (as_channel_message(output_fifo[i].first).id.sid != id.Valid.sid) begin 
+                end else if (out_cm.id.sid != id.Valid.sid) begin 
                     element = tuple2(output_fifo[i].first, True);
-                end else if (as_channel_message(output_fifo[i].first).body matches tagged Tag_Inner .data &&& as_channel_message(output_fifo[i].first).id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = tuple2(pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: as_channel_message(output_fifo[i].first).ctr }), False);
+                end else if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
+                    element = tuple2(pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: out_cm.ctr }), False);
                 end else begin 
                     element = tuple2(output_fifo[i].first, True);
                 end 
@@ -297,12 +298,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     endrule
 
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-        rule connect_output_to_handshake;
-            let out = output_units[i].send.dataout();
-            output_handshakes[i].rcv.datain(tuple2(unpack(tpl_1(out)), tpl_2(out)));
-            if (output_handshakes[i].rcv.accept())
-                output_units[i].send.ack();
-        endrule
+        mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
 
     // rule display_can_reconfigure;

@@ -169,12 +169,6 @@ module mkHeteroPreemptionTable(PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, N
 endmodule
 
 (* synthesize *)
-module mkInterconnect_ModernHeteroSystem#(Bit#(4) port_id) (InterconnectIfc#(5, 4));
-    let i <- mkInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS), port_id);
-    return i;
-endmodule
-
-(* synthesize *)
 module mkVCInterconnect_ModernHeteroSystem(VCInterconnectIfc#(5, 4, NUM_PORTS));
     let i <- mkTiledVCInterconnect5x4(valueOf(INTERCONNECT_CREDIT_SLOTS));
     return i;

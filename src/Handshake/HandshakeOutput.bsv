@@ -17,6 +17,10 @@ import HandshakeTypes::*;
     `define DEBUG_HANDSHAKEOUTPUT_DISPLAY(args) if (False) $display args
 `endif
 
+function ChannelMessage as_channel_message(DataWithVTarget data);
+    return unpack(data);
+endfunction
+
 interface OutputHandshake_IFC;
 
     // Important: This one has to be called with the ID of the TARGET, not with the ID of the unit itself.
@@ -83,10 +87,10 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     if (input_wire matches tagged Valid .in) begin
                         state[0] <= tagged WaitingForResponse request_ctr;
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Idle -> WaitingForResponse"));
-                        current_config <= tagged Valid tpl_1(in).id;
-                        request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: tpl_1(in).id, location: location, ctr: request_ctr });
+                        current_config <= tagged Valid as_channel_message(tpl_1(in)).id;
+                        request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(tpl_1(in)).id, location: location, ctr: request_ctr });
                         request_ctr <= request_ctr + 1;
-                        `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued request for target %d", tpl_1(in).id));
+                        `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued request for target %d", as_channel_message(tpl_1(in)).id));
                         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("New state is WaitingForResponse"));
                     end
                 end
@@ -125,7 +129,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
 
                     end else if (input_wire matches tagged Valid .in &&& !tpl_2(in)) begin
                         output_wire <= tagged Valid DataWithPTarget { data: pack(tpl_1(in)), x: location.x, y: location.y };
-                        `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued data for target %d", tpl_1(in).id));
+                        `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued data for target %d", as_channel_message(tpl_1(in)).id));
                     end
                 end
             endcase

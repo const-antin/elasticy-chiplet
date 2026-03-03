@@ -18,9 +18,9 @@ typedef 128 PARTITION_SEL_WIDTH;
 
 // Partition
 interface Partition_IFC;
-    interface RecvCommit#(ChannelMessage) recv_selector;
-    interface RecvCommit#(ChannelMessage) recv_inputs;
-    interface Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessage))) send_outputs;
+    interface RecvCommit#(ChannelMessageBits) recv_selector;
+    interface RecvCommit#(ChannelMessageBits) recv_inputs;
+    interface Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessageBits))) send_outputs;
 
     method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Action set_state(ReconfigurableMetaUnitState state);
@@ -135,8 +135,8 @@ module mkPartition#(
     endrule
 
     interface RecvCommit recv_selector;
-        method Action datain(ChannelMessage msg);
-            selector_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            selector_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return accept_wire;
@@ -144,32 +144,32 @@ module mkPartition#(
     endinterface 
 
     interface RecvCommit recv_inputs;
-        method Action datain(ChannelMessage msg);
-            input_message <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            input_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return accept_wire;
         endmethod
     endinterface
 
-    method Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessage))) send_outputs();
-        function SendCommit#(Maybe#(ChannelMessage)) mkSendInterface(Integer i);
+    method Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessageBits))) send_outputs();
+        function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
             return (interface SendCommit;
                 method Action ack();
                     new_dequeued[i] <= True;
                 endmethod
 
-                method Maybe#(ChannelMessage) dataout();
+                method Maybe#(ChannelMessageBits) dataout();
                     Maybe#(ChannelMessage) r = tagged Invalid;
                     if (!dequeued[i]) begin
                         r = output_messages[i];
                     end
-                    return r;
+                    return fmap(pack, r);
                 endmethod
             endinterface);
         endfunction
 
-        Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessage))) send_vec = genWith(mkSendInterface);
+        Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessageBits))) send_vec = genWith(mkSendInterface);
         return send_vec;
     endmethod
 
