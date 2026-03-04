@@ -316,7 +316,6 @@ module mkMemoryUnit#(
                     rg_token_in_idx <= buff.token_input_idx;
                     rg_token_out_idx<= buff.token_output_idx;
                     rg_data_out_idx <= buff.data_output_idx;
-                    rg_prev_location  <= buff.prevLocation;
                     storage_limit <= buff.storage_limit;
                     rank <= buff.rank;
                     

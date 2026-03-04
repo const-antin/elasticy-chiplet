@@ -5,6 +5,21 @@
 #include <stdio.h>
 #include "common_types.h"
 
+// Global print gate: set to 1 to enable debug/trace printing, 0 to silence.
+#ifndef PMU_PRINT_ENABLED
+#define PMU_PRINT_ENABLED 1
+#endif
+
+#if PMU_PRINT_ENABLED
+#define PMU_PRINTF(...) printf(__VA_ARGS__)
+#define PMU_FPRINTF(stream, ...) fprintf(stream, __VA_ARGS__)
+#define PMU_FFLUSH(stream) fflush(stream)
+#else
+#define PMU_PRINTF(...) ((void)0)
+#define PMU_FPRINTF(stream, ...) ((void)0)
+#define PMU_FFLUSH(stream) ((void)0)
+#endif
+
 // Shared definitions
 #define TILE_SIZE TILE_SIZE_C
 #define SETS SETS_C
@@ -43,7 +58,7 @@ typedef enum {
 typedef struct { int8_t st; /* stop token bits */ } StopToken;
 typedef struct { /* opaque tile */ uint16_t word[TILE_SIZE * TILE_SIZE]; } Tile;
 
-typedef struct { StorageAddr loc; bool deallocate; } RequestStorageAddr;
+typedef struct { StorageAddr loc; bool deallocate; TokID token; } RequestStorageAddr;
 typedef struct { Tile t; StopToken st; } TaggedTile;
 typedef struct { TaggedTile data; StorageAddr loc; /* maybe */ bool has_next; StorageAddr next; } DataWithNext;
 
@@ -64,6 +79,7 @@ typedef struct {
     bool deallocate;          // for FromReq / FromLoad*
     StopToken st;             // only for FromLoadSelf (to compute out_rank on last)
     Coords requestor;         // only for FromReq (which neighbor requested)
+    TokID token;        // only for FromLoadServe (original st from mem, to forward to neighbor)
 } MemReadPort;
 
 typedef struct {

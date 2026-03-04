@@ -17,10 +17,45 @@ typedef struct {
 
 typedef uint8_t CMsgBits[CMsgBitsWidth]; // 128 + Tile size
 
+static inline void transit_link_init(TransitLink* tl) {
+    fifo_init(&tl->req_space);
+    fifo_init(&tl->rsp_space);
+    fifo_init(&tl->req_data);
+    fifo_init(&tl->dealloc);
+    fifo_init(&tl->upd);
+}
+
+static inline void pump_simple(Fifo* src, Fifo* dst) {
+    Message m;
+    while (!fifo_empty(src) && !fifo_full(dst)) {
+        fifo_deq_impl(src, &m);
+        fifo_enq_impl(dst, m);
+    }
+}
+
+static inline PMU* get_neighbor(Grid* grid, int x, int y, int d) {
+    switch (d) {
+        case N: return (y > 0)            ? &grid->g[x][y-1] : NULL;
+        case S: return (y < NUM_PMUS - 1) ? &grid->g[x][y+1] : NULL;
+        case W: return (x > 0)            ? &grid->g[x-1][y] : NULL;
+        case E: return (x < NUM_PMUS - 1) ? &grid->g[x+1][y] : NULL;
+        default: return NULL;
+    }
+}
+
 // Opaque API (use these from the test)
+static Grid* G_singleton = NULL;
+static void grid_display_stats(void);
+static int atexit_registered = 0;
+
 Grid* grid_create(void) {
   Grid* grid = (Grid*)malloc(sizeof(Grid));
   if (!grid) return NULL;
+  G_singleton = grid;
+  if (!atexit_registered) {
+    atexit(grid_display_stats);
+    atexit_registered = 1;
+  }
   for (int x = 0; x < NUM_PMUS; ++x) {
     for (int y = 0; y < NUM_PMUS; ++y) {
         PMU *p = &grid->g[x][y];
@@ -29,6 +64,8 @@ Grid* grid_create(void) {
         p->mems.has_nb[S] = (y + 1 < NUM_PMUS);
         p->mems.has_nb[W] = (x > 0);
         p->mems.has_nb[E] = (x + 1 < NUM_PMUS);
+        for (int d = 0; d < DIRS; ++d)
+            transit_link_init(&grid->transit[x][y][d]);
     }
   }
   return grid;
@@ -54,15 +91,28 @@ void grid_tick_compute(Grid* grid) {
       pmu_tick_compute(&grid->g[x][y]);
 }
 
+void grid_tick_deliver(Grid* grid) {
+  for (int x = 0; x < NUM_PMUS; ++x) {
+    for (int y = 0; y < NUM_PMUS; ++y) {
+      for (int d = 0; d < DIRS; ++d) {
+        PMU* nb = get_neighbor(grid, x, y, d);
+        if (!nb) continue;
+        int od = opposite_dir(d);
+        TransitLink* tl = &grid->transit[x][y][d];
+        pump_simple(&tl->req_space, &nb->ports.in_req_space[od]);
+        pump_simple(&tl->rsp_space, &nb->ports.in_rsp_space[od]);
+        pump_simple(&tl->req_data,  &nb->ports.in_req_data[od]);
+        pump_simple(&tl->dealloc,   &nb->ports.in_dealloc[od]);
+        pump_simple(&tl->upd,       &nb->ports.in_upd[od]);
+      }
+    }
+  }
+}
+
 void grid_tick_commit(Grid* grid) {
   for (int x = 0; x < NUM_PMUS; ++x) {
     for (int y = 0; y < NUM_PMUS; ++y) {
-      PMU* north = (y > 0)              ? &grid->g[x][y-1] : NULL;
-      PMU* south = (y < NUM_PMUS - 1)   ? &grid->g[x][y+1] : NULL;
-      PMU* west  = (x > 0)              ? &grid->g[x-1][y] : NULL;
-      PMU* east  = (x < NUM_PMUS - 1)   ? &grid->g[x+1][y] : NULL;
-      PMU* nb[DIRS] = { north, south, west, east }; // {N,S,W,E}
-      pmu_tick_commit(&grid->g[x][y], nb);
+      pmu_tick_commit(&grid->g[x][y], grid->transit[x][y]);
     }
   }
 }
@@ -70,32 +120,30 @@ void grid_tick_commit(Grid* grid) {
 #include <stdint.h>
 #include <string.h>
 
-static Grid* G_singleton = NULL;
-
 int c_grid_create(int W, int H) {
-    printf("CMsgBits size: %zu bytes\n", sizeof(CMsgBits));
-    printf("CPortMsg size: %zu bytes\n", sizeof(CPortMsg));
-    printf("Tile size: %zu bytes\n", sizeof(Tile));
-    fflush(stdout);
+    PMU_PRINTF("CMsgBits size: %zu bytes\n", sizeof(CMsgBits));
+    PMU_PRINTF("CPortMsg size: %zu bytes\n", sizeof(CPortMsg));
+    PMU_PRINTF("Tile size: %zu bytes\n", sizeof(Tile));
+    PMU_FFLUSH(stdout);
   (void)W; (void)H;                 // NUM_PMUS already fixed in C
   if (!G_singleton) G_singleton = grid_create();
   return 0;
 }
 
 static inline PMU* at(int x,int y){ 
-    fflush(stdout);
+    PMU_FFLUSH(stdout);
     
     if (!G_singleton) {
-        printf("C: G_singleton is NULL in at()!\n");
-        fflush(stdout);
+        PMU_PRINTF("C: G_singleton is NULL in at()!\n");
+        PMU_FFLUSH(stdout);
         G_singleton = grid_create();
         if (!G_singleton) {
-            printf("C: FATAL - grid_create() failed in at()!\n");
-            fflush(stdout);
+            PMU_PRINTF("C: FATAL - grid_create() failed in at()!\n");
+            PMU_FFLUSH(stdout);
             exit(1); // or handle error appropriately
         }
-        printf("C: Successfully created G_singleton in at()\n");
-        fflush(stdout);
+        PMU_PRINTF("C: Successfully created G_singleton in at()\n");
+        PMU_FFLUSH(stdout);
         // return NULL;  // This will cause issues, but at least you'll see the error
     }
     grid_check_xy(x, y, "at");
@@ -106,15 +154,15 @@ bool c_grid_can_put(int x,int y,int port) {
     // return true;
   grid_check_xy(x, y, "c_grid_can_put");
   PMU* p = at(x,y);
-  printf("C at x, y, port (%d, %d, %d): c_grid_can_put for port %d returned %d\n", x, y, port, port, (port==0) ? !fifo_full(&p->ports.data_in) : !fifo_full(&p->ports.token_in));
+//   PMU_PRINTF("C at x, y, port (%d, %d, %d): c_grid_can_put for port %d returned %d\n", x, y, port, port, (port==0) ? !fifo_full(&p->ports.data_in) : !fifo_full(&p->ports.token_in));
   return (port==0) ? !fifo_full(&p->ports.data_in)
                    : !fifo_full(&p->ports.token_in);
 }
 
 // port: 0=data, 1=token  (matches PMU_IFC)
 void c_grid_put(int x,int y,int port, const unsigned int* bits) {
-    printf("c_grid_put to (%d,%d) port %d\n", x, y, port); fflush(stdout);
-    fflush(stdout);
+    // PMU_PRINTF("c_grid_put to (%d,%d) port %d\n", x, y, port); PMU_FFLUSH(stdout);
+    PMU_FFLUSH(stdout);
   Message m; memcpy(&m, bits, sizeof(Message));
   grid_check_xy(x, y, "c_grid_put");
   PMU* p = at(x,y);
@@ -138,7 +186,10 @@ unsigned int* c_grid_get(int x,int y,int port) {
   return (unsigned int*)&m;
 }
 
-void c_grid_tick_compute(void){ grid_tick_compute(G_singleton); }
+void c_grid_tick_compute(void){
+    grid_tick_deliver(G_singleton);
+    grid_tick_compute(G_singleton);
+}
 void c_grid_tick_commit (void){ grid_tick_commit (G_singleton); }
 void c_grid_tick(void) {
     fifo_epoch++; 
@@ -156,28 +207,28 @@ void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st
   grid_check_xy(x, y, "c_grid_put_bits");
   PMU* p = at(x,y);
   Message m; memset(&m, 0, sizeof(m));
-  printf("C: PMU[%d,%d] c_grid_put_bits fields are: tag=%u st=%d id=%u dealloc=%u\n", x, y, pm.tag, pm.st, pm.id, pm.dealloc); fflush(stdout);
+//   PMU_PRINTF("C: PMU[%d,%d] c_grid_put_bits fields are: tag=%u st=%d id=%u dealloc=%u\n", x, y, pm.tag, pm.st, pm.id, pm.dealloc); PMU_FFLUSH(stdout);
   switch (pm.tag) {
     case 0: // C_DATA
-        printf("CASE 0: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); fflush(stdout);
+        // PMU_PRINTF("CASE 0: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); PMU_FFLUSH(stdout);
       m.tag = 0;
       m.data.t  = pm.tile;
       m.data.st = (StopToken){ .st = pm.st };
-    //   printf("C: c_grid_get_bits got STOP TOKEN %u from PMU(%d,%d) at cycle %d\n", pm.st, x, y, p->cycle); fflush(stdout);
+    //   PMU_PRINTF("C: c_grid_get_bits got STOP TOKEN %u from PMU(%d,%d) at cycle %d\n", pm.st, x, y, p->cycle); PMU_FFLUSH(stdout);
       break;
     case 1: // C_TOKEN
-        printf("Case 1: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); fflush(stdout);
+        // PMU_PRINTF("Case 1: c_grid_put_bits to (%d,%d) port %d\n", x, y, port); PMU_FFLUSH(stdout);
       m.tag = 1;
       m.tk.id = pm.id;
       m.tk.deallocate = (pm.dealloc != 0);
       m.tk.st = (StopToken){ .st = pm.st };
       break;
     default: // C_END
-        printf("Case 2: C: c_grid_put_bits got END message for port %d PMU(%d,%d) at cycle %d\n", port, x, y, p->cycle);
-        fflush(stdout);
+        // PMU_PRINTF("Case 2: C: c_grid_put_bits got END message for port %d PMU(%d,%d) at cycle %d\n", port, x, y, p->cycle);
+        PMU_FFLUSH(stdout);
         if (fifo_full(port==0 ? &p->ports.data_in : &p->ports.token_in)) {
-            printf("C: WARNING - FIFO full when trying to enqueue END message to port %d PMU(%d,%d) at cycle %d\n", port, x, y, p->cycle);
-            fflush(stdout);
+            PMU_PRINTF("C: WARNING - FIFO full when trying to enqueue END message to port %d PMU(%d,%d) at cycle %d\n", port, x, y, p->cycle);
+            PMU_FFLUSH(stdout);
             return; // or handle as needed
         }
       m.tag = 2;
@@ -188,10 +239,12 @@ void c_grid_put_bits(int32_t x, int32_t y, int32_t port, uint32_t tag, int8_t st
 //   } else if (port == 1 && !fifo_full(&p->ports.token_in)) {
 //     fifo_enq(&p->ports.token_in, m);
 //   } 
-//   printf("C grid put bits before return\n");
+//   PMU_PRINTF("C grid put bits before return\n");
 //   return;
-  if (port==0) fifo_enq(&p->ports.data_in,  m);
-  else         fifo_enq(&p->ports.token_in, m);
+  if (port==0) {
+    // PMU_PRINTF("C: Enqueuing DATA message to PMU(%d,%d) at cycle %d\n", x, y, p->cycle); PMU_FFLUSH(stdout);
+    fifo_enq(&p->ports.data_in,  m);
+  } else         fifo_enq(&p->ports.token_in, m);
 }
 
 // GET: Message -> bits
@@ -207,7 +260,7 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
 
     switch (m.tag) {
     case MSG_TOKEN:
-        printf("C: TOKEN case - id=%u, dealloc=%u, st=%d\n", 
+        PMU_PRINTF("C: TOKEN case - id=%u, dealloc=%u, st=%d\n", 
                m.tk.id, m.tk.deallocate, m.tk.st.st);
                
         // Pack according to BlueSpec struct layout:
@@ -218,12 +271,12 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
         resultptr[3] = (m.tk.deallocate ? 1 : 0);           // deallocate
         // tile starts at resultptr[4], but TOKEN doesn't use tile data
         
-        printf("C: TOKEN packed - [0-3] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
+        PMU_PRINTF("C: TOKEN packed - [0-3] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
                resultptr[0], resultptr[1], resultptr[2], resultptr[3]);
         break;
         
     case MSG_DATA:
-        printf("C: DATA case - st=%d, tile[0:3]=%08x %08x %08x %08x\n", 
+        PMU_PRINTF("C: DATA case - st=%d, tile[0:3]=%08x %08x %08x %08x\n", 
            m.data.st.st,
            ((uint32_t*)&m.data.t)[0], ((uint32_t*)&m.data.t)[1],
            ((uint32_t*)&m.data.t)[2], ((uint32_t*)&m.data.t)[3]);
@@ -235,9 +288,9 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
         
         memcpy(&resultptr[4], &m.data.t, sizeof(Tile));  // sizeof(Tile) should be 32 bytes
         
-        printf("C: DATA packed - [0-3] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
+        PMU_PRINTF("C: DATA packed - [0-3] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
                resultptr[0], resultptr[1], resultptr[2], resultptr[3]);
-        printf("C: DATA packed - tile[4-7] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
+        PMU_PRINTF("C: DATA packed - tile[4-7] = 0x%08x 0x%08x 0x%08x 0x%08x\n", 
                resultptr[4], resultptr[5], resultptr[6], resultptr[7]);
         break;
         
@@ -251,12 +304,12 @@ void c_grid_get_bits(unsigned int* resultptr, int x, int y, int port) {
 }
 
 void c_grid_set_pmu_rank(int y, int x, int rank) {
-    printf("C: Setting [PMU %d, %d] rank to %d\n", x, y, rank);
-    fflush(stdout);
+    PMU_PRINTF("C: Setting [PMU %d, %d] rank to %d\n", x, y, rank);
+    PMU_FFLUSH(stdout);
     
     if (!G_singleton) {
-        printf("C: ERROR - G_singleton is NULL in set_pmu_rank!\n");
-        fflush(stdout);
+        PMU_PRINTF("C: ERROR - G_singleton is NULL in set_pmu_rank!\n");
+        PMU_FFLUSH(stdout);
         return;
     }
     
@@ -264,8 +317,8 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     PMU* p = at(x, y);
     if (p) {
         p->rank.st = rank;  // Assuming your PMU struct has a rank field
-        printf("C: Successfully set [PMU %d, %d] rank to %d\n", x, y, rank);
-        fflush(stdout);
+        PMU_PRINTF("C: Successfully set [PMU %d, %d] rank to %d\n", x, y, rank);
+        PMU_FFLUSH(stdout);
     }
 }
 
@@ -302,120 +355,121 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
   // ActionValue#(Bit#(128)) c_grid_pause_bits (int y, int x)
   // Writes two 64b words into resultptr: [0..1]=stored(prev), [2..3]=loaded(next)
   void c_grid_pause_bits(unsigned int* resultptr, int y, int x) {
-    printf("C: c_grid_pause_bits called for PMU(%d,%d)\n", x, y);
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits called for PMU(%d,%d)\n", x, y);
+    PMU_FFLUSH(stdout);
     grid_check_xy(x, y, "c_grid_pause_bits");
     PMU* p = at(x, y);
     if (!p) {
-      printf("ERROR: c_grid_pause_bits: at(%d,%d) returned NULL\n", x, y);
-      fflush(stdout);
+      PMU_PRINTF("ERROR: c_grid_pause_bits: at(%d,%d) returned NULL\n", x, y);
+      PMU_FFLUSH(stdout);
       resultptr[0] = resultptr[1] = resultptr[2] = resultptr[3] = 0;
       return;
     }
-    printf("C: c_grid_pause_bits: Got PMU pointer\n");
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: Got PMU pointer\n");
+    PMU_FFLUSH(stdout);
     
     // Previous stored location: use staged value if available, otherwise use committed value
     // This is critical because pause can happen mid-cycle after PMU_SET but before commit
     StorageAddr prev = p->set.prev_set ? p->next.prev : p->cur.prev;
     bool prev_valid = true;
-    printf("C: c_grid_pause_bits: Read prev location (set=%d, frame=%d, coords=(%d,%d))\n", 
+    PMU_PRINTF("C: c_grid_pause_bits: Read prev location (set=%d, frame=%d, coords=(%d,%d))\n", 
            prev.set, prev.frame, prev.coords.x, prev.coords.y);
-    fflush(stdout);
+    PMU_FFLUSH(stdout);
 
     // Next to load: prefer self-load context; else neighbor-load; else invalid
     bool loaded_valid = false;
     StorageAddr next = (StorageAddr){0};
-    printf("C: c_grid_pause_bits: About to check load_in_progress (value=%d)\n", p->cur.load_in_progress);
-    fflush(stdout);
-    if (p->cur.load_in_progress) {
-      printf("C: c_grid_pause_bits: load_in_progress is true\n");
-      fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: About to check self (value=%d)\n", p->cur.self_load_active);
+    PMU_FFLUSH(stdout);
+    if (p->cur.self_load_active) {
+      PMU_PRINTF("C: c_grid_pause_bits: self_load_active is true\n");
+      PMU_FFLUSH(stdout);
       loaded_valid = true;
       next = p->cur.next_load_addr.addr;
-      printf("C: c_grid_pause_bits: next_load_addr = {set=%d, frame=%d}\n", next.set, next.frame);
-      fflush(stdout);
+      PMU_PRINTF("C: c_grid_pause_bits: next_load_addr = {set=%d, frame=%d}\n", next.set, next.frame);
+      PMU_FFLUSH(stdout);
     } else if (p->cur.loading_for_neighbor) {
-      printf("C: c_grid_pause_bits: loading_for_neighbor is true\n");
-      fflush(stdout);
+      PMU_PRINTF("C: c_grid_pause_bits: loading_for_neighbor is true\n");
+      PMU_FFLUSH(stdout);
       loaded_valid = true;
       next = p->cur.next_load_for_neighbor.addr;
     }
-    printf("C: c_grid_pause_bits: Finished checking load states\n");
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: Finished checking load states\n");
+    PMU_FFLUSH(stdout);
 
-    printf("C: c_grid_pause_bits: About to pack stored address (valid=%d)\n", prev_valid);
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: About to pack stored address (valid=%d)\n", prev_valid);
+    PMU_FFLUSH(stdout);
     uint64_t s = pack_addr64(prev_valid, prev);
-    printf("C: c_grid_pause_bits: Packed stored address = 0x%llx\n", (unsigned long long)s);
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: Packed stored address = 0x%llx\n", (unsigned long long)s);
+    PMU_FFLUSH(stdout);
     uint64_t l = pack_addr64(loaded_valid, next);
-    printf("C: c_grid_pause_bits: Packed loaded address = 0x%llx\n", (unsigned long long)l);
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: Packed loaded address = 0x%llx\n", (unsigned long long)l);
+    PMU_FFLUSH(stdout);
 
     // Pack little-endian 32b words (LSW first) matching existing c_grid_get_bits packing
-    printf("C: c_grid_pause_bits: About to write to resultptr\n");
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: About to write to resultptr\n");
+    PMU_FFLUSH(stdout);
     resultptr[0] = (unsigned int)(s & 0xFFFFFFFFu);
-    printf("C: c_grid_pause_bits: Wrote resultptr[0]\n");
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: Wrote resultptr[0]\n");
+    PMU_FFLUSH(stdout);
     resultptr[1] = (unsigned int)((s >> 32) & 0xFFFFFFFFu);
-    printf("C: c_grid_pause_bits: Wrote resultptr[1]\n");
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: Wrote resultptr[1]\n");
+    PMU_FFLUSH(stdout);
     resultptr[2] = (unsigned int)(l & 0xFFFFFFFFu);
-    printf("C: c_grid_pause_bits: Wrote resultptr[2]\n");
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: Wrote resultptr[2]\n");
+    PMU_FFLUSH(stdout);
     resultptr[3] = (unsigned int)((l >> 32) & 0xFFFFFFFFu);
-    printf("C: c_grid_pause_bits: Wrote all resultptr values\n");
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: Wrote all resultptr values\n");
+    PMU_FFLUSH(stdout);
     
     // Capture token_counter (5th word)
     resultptr[4] = PMU_GET(p, token_counter);
-    printf("C: c_grid_pause_bits: Captured token_counter=%u\n", resultptr[4]);
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_pause_bits: Captured token_counter=%u\n", resultptr[4]);
+    PMU_FFLUSH(stdout);
 
     // Force PMU to pause any ongoing or future loads immediately
-    p->cur.load_in_progress = false;
+    p->cur.self_load_active = false;
     p->cur.loading_for_neighbor = false;
     p->cur.data_req_in_flight = false;
     p->mp.taken = true; // block issuing a mem_read in this tick if called mid-cycle
+    memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
   }
 
   // Action c_grid_resume_bits (int y, int x, Bit#(64) stored_bits, Bit#(64) loaded_bits)
   // BSV passes Bit#(64) as TWO 32-bit arguments (LSW first)
   void c_grid_resume_bits(int y, int x, unsigned int stored_lo, unsigned int stored_hi, unsigned int loaded_lo, unsigned int loaded_hi, unsigned int token_counter_in) {
-    printf("C: c_grid_resume_bits called for PMU(%d,%d)\n", x, y);
-    printf("C: c_grid_resume_bits: stored=%08x%08x, loaded=%08x%08x\n", stored_hi, stored_lo, loaded_hi, loaded_lo);
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_resume_bits called for PMU(%d,%d)\n", x, y);
+    PMU_PRINTF("C: c_grid_resume_bits: stored=%08x%08x, loaded=%08x%08x\n", stored_hi, stored_lo, loaded_hi, loaded_lo);
+    PMU_FFLUSH(stdout);
     
     grid_check_xy(x, y, "c_grid_resume_bits");
     PMU* p = at(x, y);
     if (!p) {
-      printf("ERROR: c_grid_resume_bits: at(%d,%d) returned NULL\n", x, y);
-      fflush(stdout);
+      PMU_PRINTF("ERROR: c_grid_resume_bits: at(%d,%d) returned NULL\n", x, y);
+      PMU_FFLUSH(stdout);
       return;
     }
     
     // Reconstruct 64-bit values
     uint64_t s = ((uint64_t)stored_lo) | (((uint64_t)stored_hi) << 32);
     uint64_t l = ((uint64_t)loaded_lo) | (((uint64_t)loaded_hi) << 32);
-    printf("C: c_grid_resume_bits: Decoded s=0x%llx, l=0x%llx\n", (unsigned long long)s, (unsigned long long)l);
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_resume_bits: Decoded s=0x%llx, l=0x%llx\n", (unsigned long long)s, (unsigned long long)l);
+    PMU_FFLUSH(stdout);
 
     bool s_valid = false, l_valid = false;
     StorageAddr saddr = unpack_addr64(s, &s_valid);
     StorageAddr laddr = unpack_addr64(l, &l_valid);
-    printf("C: c_grid_resume_bits: Unpacked addresses (s_valid=%d, l_valid=%d)\n", s_valid, l_valid);
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_resume_bits: Unpacked addresses (s_valid=%d, l_valid=%d)\n", s_valid, l_valid);
+    PMU_FFLUSH(stdout);
 
     if (s_valid) {
       p->cur.prev = saddr;
-      printf("C: c_grid_resume_bits: Restored prev location\n");
-      fflush(stdout);
+      PMU_PRINTF("C: c_grid_resume_bits: Restored prev location\n");
+      PMU_FFLUSH(stdout);
     }
 
     if (l_valid) {
-      p->cur.load_in_progress = true;
+      p->cur.self_load_active = true;
       p->cur.loading_for_neighbor = false;
       p->cur.data_req_in_flight = false;
       // Restore exact address - pause already captures next_load_addr which is the NEXT frame to load
@@ -424,17 +478,17 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
       p->cur.next_load_addr.st = (StopToken){ .st = 0 };
       p->cur.next_load_addr.orig_token = 0;
       p->cur.next_load_addr.requestor = p->coords;
-      printf("C: c_grid_resume_bits: Restored next_load to {set=%d, frame=%d}\n", laddr.set, laddr.frame);
-      fflush(stdout);
+      PMU_PRINTF("C: c_grid_resume_bits: Restored next_load to {set=%d, frame=%d}\n", laddr.set, laddr.frame);
+      PMU_FFLUSH(stdout);
     } else {
-      p->cur.load_in_progress = false;
+      p->cur.self_load_active = false;
       p->cur.loading_for_neighbor = false;
     }
     
     // Restore token_counter
     PMU_SET(p, token_counter, token_counter_in);
-    printf("C: c_grid_resume_bits: Restored token_counter=%u\n", token_counter_in);
-    fflush(stdout);
+    PMU_PRINTF("C: c_grid_resume_bits: Restored token_counter=%u\n", token_counter_in);
+    PMU_FFLUSH(stdout);
   }
 
 
@@ -445,24 +499,24 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
 
 // Can PMU[x,y] accept another NoC message on noc_data_in?
 int c_grid_noc_can_put_ch(int x, int y) {
-    // printf("C: c_grid_noc_can_put_ch called for PMU(%d,%d)\n", x, y);
-    fflush(stdout);
+    // PMU_PRINTF("C: c_grid_noc_can_put_ch called for PMU(%d,%d)\n", x, y);
+    PMU_FFLUSH(stdout);
     PMU* p = at(x, y);
     int r = !fifo_full(&p->ports.noc_data_in);
-    // printf("C: c_grid_noc_can_put_ch returned %d\n", r);
-    fflush(stdout);
+    // PMU_PRINTF("C: c_grid_noc_can_put_ch returned %d\n", r);
+    PMU_FFLUSH(stdout);
     return r;
 }
 
 // Enqueue a "ChannelMessage" (as bits) into PMU[x,y]'s noc_data_in.
 // bits is treated exactly like CMsgBits: [tag,id,st,dealloc,tile...]
 void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
-    printf("C: c_grid_noc_put_ch called for PMU(%d,%d)\n", x, y);
+    PMU_PRINTF("C: c_grid_noc_put_ch called for PMU(%d,%d)\n", x, y);
     PMU* p = at(x, y);
     if (fifo_full(&p->ports.noc_data_in)) {
-        printf("C: c_grid_noc_put_ch: FIFO full, cannot enqueue message to PMU(%d,%d)\n", x, y);
-        printf("C: THIS SHOULDNT HAPPEN IF CAN_PUT CHECKED BEFORE\n");
-        fflush(stdout);
+        PMU_PRINTF("C: c_grid_noc_put_ch: FIFO full, cannot enqueue message to PMU(%d,%d)\n", x, y);
+        PMU_PRINTF("C: THIS SHOULDNT HAPPEN IF CAN_PUT CHECKED BEFORE\n");
+        PMU_FFLUSH(stdout);
         return;
     }
 
@@ -503,14 +557,16 @@ void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
 
     // Only store/load are expected on NoC
     if (m.tag != MSG_STORE && m.tag != MSG_LOAD) {
-        printf("C: c_grid_noc_put_ch: Unexpected tag %d on NoC for PMU(%d,%d)\n", m.tag, x, y);
+        PMU_PRINTF("C: c_grid_noc_put_ch: Unexpected tag %d on NoC for PMU(%d,%d)\n", m.tag, x, y);
         // You can assert here if you want
-        // fprintf(stderr, "Unexpected tag %d on NoC\n", m.tag);
+        // fPMU_PRINTF(stderr, "Unexpected tag %d on NoC\n", m.tag);
         return;
     }
 
     fifo_enq(&p->ports.noc_data_in, m);
-    printf("C: c_grid_noc_put_ch: Enqueued message to PMU(%d,%d) with next_set %d noc_data_in\n", x, y, m.dw.next.set);
+    PMU_PRINTF("C: c_grid_noc_put_ch: Enqueued tag=%d to PMU(%d,%d) loc=(%d,%d) set=%d fr=%d has_next=%d next=(%d,%d) set=%d fr=%d\n",
+               m.tag, x, y, m.dw.loc.coords.x, m.dw.loc.coords.y, m.dw.loc.set, m.dw.loc.frame,
+               m.dw.has_next, m.dw.next.coords.x, m.dw.next.coords.y, m.dw.next.set, m.dw.next.frame);
 }
 
 // Does PMU[x,y] have a NoC message ready on noc_data_out?
@@ -568,6 +624,71 @@ void c_grid_noc_get_ch(unsigned int* result, int x, int y) {
     result[13] = (uint32_t)m.dw.next.coords.x;
     result[14] = (uint32_t)m.dw.next.coords.y;
 
+    PMU_PRINTF("C: c_grid_noc_get_ch: Dequeued tag=%d from PMU(%d,%d) loc=(%d,%d) set=%d fr=%d has_next=%d next=(%d,%d) set=%d fr=%d\n",
+               m.tag, x, y, m.dw.loc.coords.x, m.dw.loc.coords.y, m.dw.loc.set, m.dw.loc.frame,
+               m.dw.has_next, m.dw.next.coords.x, m.dw.next.coords.y, m.dw.next.set, m.dw.next.frame);
+
     // Tile at the end
     memcpy(&result[NOC_CH_HEADER_WORDS], &m.dw.data.t, sizeof(Tile));
+}
+
+static void grid_display_stats(void) {
+    if (!G_singleton) return;
+
+    printf("\n");
+    for (int x = 0; x < NUM_PMUS; ++x)
+        for (int y = 0; y < NUM_PMUS; ++y)
+            pmu_display_stats(&G_singleton->g[x][y]);
+
+    PMUStats agg = {0};
+    for (int x = 0; x < NUM_PMUS; ++x) {
+        for (int y = 0; y < NUM_PMUS; ++y) {
+            PMUStats* s = &G_singleton->g[x][y].stats;
+            agg.ctr_stores_onchip       += s->ctr_stores_onchip;
+            agg.ctr_stores_offchip      += s->ctr_stores_offchip;
+            agg.ctr_stores_neighbor     += s->ctr_stores_neighbor;
+            agg.ctr_stores_for_neighbor += s->ctr_stores_for_neighbor;
+            agg.ctr_loads_onchip        += s->ctr_loads_onchip;
+            agg.ctr_loads_offchip       += s->ctr_loads_offchip;
+            agg.ctr_loads_neighbor      += s->ctr_loads_neighbor;
+            agg.ctr_loads_served_neighbor += s->ctr_loads_served_neighbor;
+            agg.ctr_tokens_emitted      += s->ctr_tokens_emitted;
+            agg.ctr_sets_freed          += s->ctr_sets_freed;
+            agg.ctr_total_cycles        += s->ctr_total_cycles;
+            agg.ctr_busy_cycles         += s->ctr_busy_cycles;
+            agg.ctr_offchip_reads       += s->ctr_offchip_reads;
+            agg.ctr_offchip_tiles_read  += s->ctr_offchip_tiles_read;
+            agg.ctr_offchip_tiles_written += s->ctr_offchip_tiles_written;
+        }
+    }
+
+    uint32_t total_stores = agg.ctr_stores_onchip + agg.ctr_stores_offchip + agg.ctr_stores_neighbor;
+    uint32_t total_loads  = agg.ctr_loads_onchip  + agg.ctr_loads_offchip  + agg.ctr_loads_neighbor;
+    uint32_t total_accesses = total_stores + total_loads;
+    uint32_t total_capacity = NUM_PMUS * NUM_PMUS * SETS * FRPS;
+    uint32_t max_cycles = 0;
+    for (int x = 0; x < NUM_PMUS; ++x)
+        for (int y = 0; y < NUM_PMUS; ++y)
+            if (G_singleton->g[x][y].stats.ctr_total_cycles > max_cycles)
+                max_cycles = G_singleton->g[x][y].stats.ctr_total_cycles;
+
+    printf("+----------------------------------------------------------\n");
+    printf("| PMU Grid (%dx%d, %u total on-chip tiles)\n", NUM_PMUS, NUM_PMUS, total_capacity);
+    printf("+----------------------------------------------------------\n");
+    printf("| Total writes:  %6u  (on-chip: %u, off-chip: %u, neighbor: %u)\n",
+           total_stores, agg.ctr_stores_onchip, agg.ctr_stores_offchip, agg.ctr_stores_neighbor);
+    printf("| Total reads:   %6u  (on-chip: %u, off-chip: %u, neighbor: %u)\n",
+           total_loads, agg.ctr_loads_onchip, agg.ctr_loads_offchip, agg.ctr_loads_neighbor);
+    if (total_accesses > 0)
+        printf("| Overall on-chip rate: %u%%\n",
+               (agg.ctr_stores_onchip + agg.ctr_loads_onchip) * 100 / total_accesses);
+    printf("| Cross-PMU stores: %4u  (stored for neighbor)\n", agg.ctr_stores_for_neighbor);
+    printf("| Cross-PMU loads:  %4u  (served for neighbor)\n", agg.ctr_loads_served_neighbor);
+    printf("| Tokens emitted: %6u\n", agg.ctr_tokens_emitted);
+    printf("| Sets freed:     %6u\n", agg.ctr_sets_freed);
+    printf("| Off-chip: %u reads (%u tiles read), %u tiles written\n",
+           agg.ctr_offchip_reads, agg.ctr_offchip_tiles_read, agg.ctr_offchip_tiles_written);
+    printf("| Max cycles (any PMU): %u\n", max_cycles);
+    printf("+----------------------------------------------------------\n");
+    fflush(stdout);
 }

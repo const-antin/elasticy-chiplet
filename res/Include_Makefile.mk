@@ -151,10 +151,11 @@ B_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_b_sim
 # BDPI objects and flags (must be after build directories are defined)
 BDPI_OBJS := $(patsubst %.c,$(B_SIM_BUILD_DIR)/%.o,$(BDPI_SRCS))
 BDPI_CFLAGS ?= -fPIC -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Idpi
+C_PMU_HEADERS := $(wildcard src/C_PMU/*.h)
 
 # BDPI object compilation pattern rule
 ifeq ($(BDPI),1)
-$(B_SIM_BUILD_DIR)/%.o : %.c
+$(B_SIM_BUILD_DIR)/%.o : %.c $(C_PMU_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) -c $(BDPI_CFLAGS) $< -o $@
 endif
