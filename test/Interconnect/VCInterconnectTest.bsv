@@ -27,15 +27,17 @@ function ChannelMessage make_msg(UInt#(8) ctr_val);
 endfunction
 
 function DataWithTarget make_data(XLoc tx, YLoc ty, UInt#(8) ctr_val);
-    return DataWithTarget { data: make_msg(ctr_val), x: tx, y: ty };
+    return DataWithTarget { data: pack(make_msg(ctr_val)), x: tx, y: ty };
 endfunction
+
+function ChannelMessage unpack_cm(ChannelMessageBits b) = unpack(b);
 
 // Test 1: Basic routing. Send from (0,0) VC0 to (1,1) on a 2x2 grid.
 module mkVCSimpleRoutingTest(Test);
     VCInterconnectIfc#(2, 2, 4) ic <- mkVCIC_2x2;
 
     FIFOF#(DataWithTarget) input_fifo <- mkFIFOF;
-    FIFOF#(ChannelMessage) output_fifo <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) output_fifo <- mkFIFOF;
 
     mkConnection(input_fifo, ic.recv[0][0][0]);
     mkConnection(ic.get[1][1][0], toPut(output_fifo));
@@ -46,7 +48,7 @@ module mkVCSimpleRoutingTest(Test);
         input_fifo.enq(msg_in);
 
         action
-            let x = output_fifo.first();
+            ChannelMessage x = unpack_cm(output_fifo.first());
             output_fifo.deq();
             if (x.ctr != 42) begin
                 $display("ERROR: Got ctr=%d, expected 42", x.ctr);
@@ -64,8 +66,8 @@ module mkVCMultiVCTest(Test);
 
     FIFOF#(DataWithTarget) in0 <- mkFIFOF;
     FIFOF#(DataWithTarget) in1 <- mkFIFOF;
-    FIFOF#(ChannelMessage) out0 <- mkFIFOF;
-    FIFOF#(ChannelMessage) out1 <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) out0 <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) out1 <- mkFIFOF;
 
     mkConnection(in0, ic.recv[0][0][0]);
     mkConnection(in1, ic.recv[0][0][1]);
@@ -90,13 +92,13 @@ module mkVCMultiVCTest(Test);
     rule recv_vc0;
         out0.deq;
         rcvd0 <= rcvd0 + 1;
-        $display("VC0 recv: ctr=%d", out0.first.ctr);
+        $display("VC0 recv: ctr=%d", unpack_cm(out0.first).ctr);
     endrule
 
     rule recv_vc1;
         out1.deq;
         rcvd1 <= rcvd1 + 1;
-        $display("VC1 recv: ctr=%d", out1.first.ctr);
+        $display("VC1 recv: ctr=%d", unpack_cm(out1.first).ctr);
     endrule
 
     let fsm <- mkAutoFSM(seq
@@ -119,10 +121,10 @@ module mkVCMultiDirectionTest(Test);
     FIFOF#(DataWithTarget) in_11 <- mkFIFOF;  // (1,1) VC3 (local)
 
     // Receivers at (1,1) on each VC
-    FIFOF#(ChannelMessage) out0 <- mkFIFOF;
-    FIFOF#(ChannelMessage) out1 <- mkFIFOF;
-    FIFOF#(ChannelMessage) out2 <- mkFIFOF;
-    FIFOF#(ChannelMessage) out3 <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) out0 <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) out1 <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) out2 <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) out3 <- mkFIFOF;
 
     mkConnection(in_00, ic.recv[0][0][0]);
     mkConnection(in_10, ic.recv[0][1][1]);
@@ -156,6 +158,61 @@ module mkVCMultiDirectionTest(Test);
     let fsm <- mkAutoFSM(seq
         await(r0 == fromInteger(num_send) && r1 == fromInteger(num_send) && r2 == fromInteger(num_send) && r3 == fromInteger(num_send));
         $display("VCMultiDirectionTest PASSED: all 4 VCs received %d flits each", num_send);
+        test_success();
+    endseq);
+endmodule
+
+// Test 4: Backpressure.
+// Send 20 flits (more than the 12-credit budget) from (0,0) to (1,1).
+// The receiver stalls for 50 cycles so credits dry up and the sender must block.
+// After the stall lifts, verify all 20 flits arrive in order.
+module mkVCBackpressureTest(Test);
+    VCInterconnectIfc#(2, 2, 4) ic <- mkVCIC_2x2;
+
+    FIFOF#(DataWithTarget) in0 <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) out0 <- mkFIFOF;
+
+    mkConnection(in0, ic.recv[0][0][0]);
+    mkConnection(ic.get[1][1][0], toPut(out0));
+
+    Integer num_flits = 20;
+    Reg#(UInt#(8)) sent <- mkReg(0);
+    Reg#(UInt#(8)) rcvd <- mkReg(0);
+    Reg#(UInt#(8)) expected_ctr <- mkReg(0);
+    Reg#(UInt#(32)) cc <- mkReg(0);
+    Reg#(Bool) stall <- mkReg(True);
+
+    rule tick; cc <= cc + 1; endrule
+
+    rule send if (sent < fromInteger(num_flits));
+        in0.enq(make_data(1, 1, sent));
+        sent <= sent + 1;
+    endrule
+
+    rule release_bp if (stall && cc == 50);
+        stall <= False;
+        $display("[CC %d] Releasing backpressure, sent=%d rcvd=%d", cc, sent, rcvd);
+    endrule
+
+    rule drain if (!stall);
+        ChannelMessage cm = unpack_cm(out0.first);
+        out0.deq;
+        if (cm.ctr != expected_ctr) begin
+            $display("ERROR: expected ctr=%d, got ctr=%d", expected_ctr, cm.ctr);
+            test_failure();
+        end
+        expected_ctr <= expected_ctr + 1;
+        rcvd <= rcvd + 1;
+    endrule
+
+    rule watchdog if (cc > 500);
+        $display("TIMEOUT: sent=%d, rcvd=%d", sent, rcvd);
+        test_failure();
+    endrule
+
+    let fsm <- mkAutoFSM(seq
+        await(rcvd == fromInteger(num_flits));
+        $display("VCBackpressureTest PASSED: all %d flits received in order", num_flits);
         test_success();
     endseq);
 endmodule

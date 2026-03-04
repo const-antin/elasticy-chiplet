@@ -188,13 +188,23 @@ module mkAR_Linear#(
         Vector#(8, Bool)      act = activeReg;
         UInt#(4)              ld  = 0;
 
+        // If out_shape is provided, use it exclusively for iteration.
+        // Mixing out_shape and tensor_shape can create mismatched dimensional walks.
+        Bool has_out_shape = False;
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            has_out_shape = has_out_shape || (out_shape[d] != 0);
+        end
+
         for (Integer d = 0; d < 8; d = d + 1) begin
             let osh = out_shape[d];
             let tsh = tensor_shape[d];
-            Bool a = (osh != 0 || tsh != 0);
+            UInt#(32) dim_ext = has_out_shape ? ((osh != 0) ? osh : 1)
+                                              : ((tsh != 0) ? tsh : 1);
+            // Size-1 dimensions do not participate in iteration carries/stops.
+            Bool a = (dim_ext > 1);
             act[d] = a;
-            ext[d] = (osh != 0) ? osh : ((tsh != 0) ? tsh : 1);
-            if (a) ld = ld + 1;  // Count total active dimensions
+            ext[d] = dim_ext;
+            if (a) ld = ld + 1;
         end
 
         idxV     <= replicate(0);

@@ -284,9 +284,19 @@ module mkMemoryUnit#(
                 end
             // Priority 4: Other passthrough
             end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                any_passthrough_activity = True;
+                Bool is_stalled_pmu_input = False;
+                if (configured == CONFIGURED &&&
+                    (truncate(i) == rg_data_in_idx || truncate(i) == rg_token_in_idx) &&&
+                    cm_i.body matches tagged Tag_Inner .inner_tuple &&&
+                    isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&&
+                    tpl_3(inner_tuple) == unpack(zeroExtend(stage_position)))
+                    is_stalled_pmu_input = True;
+
+                if (!is_stalled_pmu_input) begin
+                    output_fifos[i].enq(input_fifos[i].first);
+                    input_fifos[i].deq;
+                    any_passthrough_activity = True;
+                end
             end
         end
         

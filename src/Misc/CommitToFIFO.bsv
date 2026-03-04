@@ -31,7 +31,9 @@ module mkRecvCommitToFIFOF (RecvCommitToFIFOF#(t)) provisos (Bits#(t, a__));
 
     interface FIFOF fifof;
         method Action deq();
-            accepted <= True;
+            if (isValid(data)) begin
+                accepted <= True;
+            end
         endmethod
 
         method t first() if (isValid(data));
