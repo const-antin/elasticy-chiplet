@@ -661,7 +661,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                     }
                 }
             } 
-            return;
+            goto end_of_ongoing_loads;
         }
         if (fifo_full(&p->ports.out_mem_read_self)) goto end_of_ongoing_loads;
         pmu_check_onchip_addr(p, loc, "load(self):next_valid");
