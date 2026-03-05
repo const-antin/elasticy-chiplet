@@ -17,6 +17,8 @@ typedef struct {
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    UInt#(8) loc_x;
+    UInt#(8) loc_y;
 } ReconfigurableMATMUL_0PRE_0POST_Config deriving (Bits, FShow);
 
 typedef struct {
@@ -39,7 +41,9 @@ function ReconfigurableMATMUL_0PRE_0POST_Config createEmptyReconfigurableMATMUL_
         cu1: tagged Invalid,
         id: id,
         ready: False,
-        targets: replicate(tagged Invalid)
+        targets: replicate(tagged Invalid),
+        loc_x: 0,
+        loc_y: 0
     };
 endfunction 
 

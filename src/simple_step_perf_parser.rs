@@ -1321,7 +1321,7 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
 
     // Transform into hardware tile size
     let hardware_tile_size = 16;
-    let par_factor = 1;
+    let par_factor = 4;
     nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
 
     // Cleanup passes: replace silu/exp with Taylor expansions
@@ -1500,22 +1500,49 @@ pub fn run_placement(
     };
     use TileType::*;
 
-    let fabric = CgraFabric::uniform(30, &[
-        IO, PMU, MU, CU, MMU, PMU, MU, CU, MMU,
-        PMU, MU, CU, MMU, PMU, MU, CU, MMU,
-        PMU, MU, CU, MMU, PMU, MU, CU, MMU,
-        PMU, MU, CU, MMU, IO,
-    ]);
-
     let (groups, connections) = placer::extract_problem(nodes, packed_groups);
     let cluster_membership = placer::single_cluster(&groups);
 
-    // Validate: enough tiles for each type
-    let type_counts = fabric.type_counts();
     let mut demand: std::collections::HashMap<TileType, usize> = std::collections::HashMap::new();
     for g in &groups {
         *demand.entry(g.tile_type).or_insert(0) += 1;
     }
+
+    // Build fabric with a contiguous 4x4 MMU cluster in the center,
+    // PMUs flanking it, and IOs on the edges.
+    //
+    //  IO  PMU  MMU MMU MMU MMU  PMU  IO
+    //  IO  PMU  MMU MMU MMU MMU  PMU  IO
+    //  IO  PMU  MMU MMU MMU MMU  PMU  IO
+    //  IO  PMU  MMU MMU MMU MMU  PMU  IO
+    //  IO  PMU  MU  CU  CU  MU  PMU  IO
+    //  IO  PMU  MU  CU  CU  MU  PMU  IO
+    let mmu_row = vec![IO, PMU, MMU, MMU, MMU, MMU, PMU, IO];
+    let aux_row = vec![IO, PMU, MU,  CU,  CU,  MU,  PMU, IO];
+    let n_mmu_rows = {
+        let mmu_per_row = mmu_row.iter().filter(|&&t| t == MMU).count();
+        let mmu_need = demand.get(&MMU).copied().unwrap_or(0);
+        (mmu_need + mmu_per_row - 1) / mmu_per_row.max(1)
+    };
+    let n_aux_rows = {
+        let io_from_mmu = n_mmu_rows * mmu_row.iter().filter(|&&t| t == IO).count();
+        let pmu_from_mmu = n_mmu_rows * mmu_row.iter().filter(|&&t| t == PMU).count();
+        let io_need = demand.get(&IO).copied().unwrap_or(0).saturating_sub(io_from_mmu);
+        let pmu_need = demand.get(&PMU).copied().unwrap_or(0).saturating_sub(pmu_from_mmu);
+        let io_per_aux = aux_row.iter().filter(|&&t| t == IO).count().max(1);
+        let pmu_per_aux = aux_row.iter().filter(|&&t| t == PMU).count().max(1);
+        let for_io = (io_need + io_per_aux - 1) / io_per_aux;
+        let for_pmu = (pmu_need + pmu_per_aux - 1) / pmu_per_aux;
+        for_io.max(for_pmu)
+    };
+    let mut grid: Vec<Vec<TileType>> = Vec::new();
+    for _ in 0..n_mmu_rows { grid.push(mmu_row.clone()); }
+    for _ in 0..n_aux_rows { grid.push(aux_row.clone()); }
+    let rows = grid.len();
+    let cols_count = grid[0].len();
+    let fabric = CgraFabric::new(grid);
+
+    let type_counts = fabric.type_counts();
     for (&ty, &need) in &demand {
         let have = type_counts.get(&ty).copied().unwrap_or(0);
         assert!(
@@ -1528,6 +1555,7 @@ pub fn run_placement(
     println!("\n========================================");
     println!("CGRA Placement for {}", file_name);
     println!("========================================");
+    println!("Fabric: {}x{} (4x4 MMU cluster, {} tiles)", rows, cols_count, rows * cols_count);
     println!("Type demand: {:?}", demand);
 
     let problem = PlacementProblem {
