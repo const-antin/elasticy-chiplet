@@ -1590,6 +1590,123 @@ mod test {
     }
 
     #[test]
+    fn compile_parallel_gemm_par2() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_parallel_gemm_par2 --exact --show-output
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{AddressReader, AddressWriter, Map, Node},
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let hardware_tile_size = 16;
+        let par_factor = 2;
+        let output_name = "examples/parallel_gemm_par2.pb";
+
+        // A: logical tile [32, 16] (M=32, K=16), just 2 tiles in batch dim
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        let a = AddressReader::new_with_tile_size(
+            in_a,
+            out_a,
+            0,
+            [SymTileDim::Static(32), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(2)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(2)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // B: logical tile [32, 16] (N=32, K=16), just 2 tiles in batch dim
+        let in_b = ChannelID::new();
+        let out_b = ChannelID::new();
+        let b = AddressReader::new_with_tile_size(
+            in_b,
+            out_b,
+            1,
+            [SymTileDim::Static(32), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(2)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(2)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // MatmulT: C = A * B^T, output tile [32, 32]
+        let out_c = ChannelID::new();
+        let matmul = Map::new_with_tile_size(
+            vec![out_a, out_b],
+            out_c,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            [SymTileDim::Static(32), SymTileDim::Static(32)],
+        );
+
+        // Writer for C
+        let out_final = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            out_c,
+            out_final,
+            2,
+            [SymTileDim::Static(32), SymTileDim::Static(32)],
+            vec![SymTileDim::Static(2)],
+            Scalar::FP32(0.0),
+        );
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(a),
+            Box::new(b),
+            Box::new(matmul),
+            Box::new(writer),
+        ];
+
+        // Downtile with par_factor=2
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+
+        nodes = SiluToExpPass::run(nodes);
+        nodes = ExpToTaylorPass::run(nodes);
+        let max_fan = 3;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(
+                &nodes,
+                None,
+                &format!("{}_after_downtile.dot", output_name),
+                false,
+            );
+        }
+
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+
+        write_packing_dot(output_name, &nodes, &packed_groups);
+        write_packing_summary(output_name, &packed_groups);
+
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups);
+
+        println!("Parallel GEMM par2 compiled successfully!");
+        println!("BSV output: examples/parallel_gemm_par2/PackedConfigs.bsv");
+    }
+
+    #[test]
     fn sweep_templates_across_multiple_programs() {
         // Pick the programs you care about for tuning
         let files = &[

@@ -520,7 +520,19 @@ pub fn collect_pmu_cfg_for_group(
 // -------------------- MMU (Matmul) CFG --------------------
 #[derive(Clone, Debug)]
 pub enum MMUCfg {
-    Matmul { lhs_idx: i32, rhs_idx: i32, out_idx: i32 },
+    BinaryMap { lhs_idx: i32, rhs_idx: i32, out_idx: i32 },
+    GemmNode {
+        a_input_idx: i32,
+        b_input_idx: i32,
+        c_input_idx: i32,
+        a_output_idx: i32,
+        b_output_idx: i32,
+        c_output_idx: i32,
+        num_weight_loads: i32,
+        size: i32,
+        is_left: bool,
+        is_top: bool,
+    },
 }
 
 pub fn collect_mmu_cfg_for_group(
@@ -534,10 +546,37 @@ pub fn collect_mmu_cfg_for_group(
         let id = n.get_id();
 
         if let Some(mm) = n.as_any().downcast_ref::<nodes::MatmulT>() {
-            let lhs = ch_to_dst.get(&mm.get_inputs()[0]).expect("port missing").1 as i32;
-            let rhs = ch_to_dst.get(&mm.get_inputs()[1]).expect("port missing").1 as i32;
-            let out = *ch_k.get(&mm.get_outputs()[0]).expect("port missing") as i32;
-            m.insert(id, MMUCfg::Matmul { lhs_idx: lhs, rhs_idx: rhs, out_idx: out });
+            let a_input_idx = ch_to_dst.get(&mm.a_in).expect("a_in port missing").1 as i32;
+            let b_input_idx = ch_to_dst.get(&mm.b_in).expect("b_in port missing").1 as i32;
+            let c_input_idx = mm.psum_in
+                .and_then(|ch| ch_to_dst.get(&ch))
+                .map(|&(_, p)| p as i32)
+                .unwrap_or(0);
+            let a_output_idx = mm.a_out
+                .and_then(|ch| ch_k.get(&ch))
+                .map(|&p| p as i32)
+                .unwrap_or(0);
+            let b_output_idx = mm.b_out
+                .and_then(|ch| ch_k.get(&ch))
+                .map(|&p| p as i32)
+                .unwrap_or(0);
+            let c_output_idx = *ch_k.get(&mm.psum_out).expect("psum_out port missing") as i32;
+
+            let is_left = mm.psum_in.is_none();
+            let is_top = mm.row_position == 0;
+
+            m.insert(id, MMUCfg::GemmNode {
+                a_input_idx,
+                b_input_idx,
+                c_input_idx,
+                a_output_idx,
+                b_output_idx,
+                c_output_idx,
+                num_weight_loads: mm.num_rows as i32,
+                size: mm.num_rows as i32,
+                is_left,
+                is_top,
+            });
             continue;
         }
 
@@ -546,7 +585,7 @@ pub fn collect_mmu_cfg_for_group(
                 let lhs = ch_to_dst.get(&map.get_inputs()[0]).expect("port missing").1 as i32;
                 let rhs = ch_to_dst.get(&map.get_inputs()[1]).expect("port missing").1 as i32;
                 let out = *ch_k.get(&map.get_outputs()[0]).expect("port missing") as i32;
-                m.insert(id, MMUCfg::Matmul { lhs_idx: lhs, rhs_idx: rhs, out_idx: out });
+                m.insert(id, MMUCfg::BinaryMap { lhs_idx: lhs, rhs_idx: rhs, out_idx: out });
                 continue;
             }
         }
@@ -1005,19 +1044,28 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = q_mmu[i_mmu]; i_mmu += 1;
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = mmu_by.get(&id) {
-                                // MMU uses BinaryMapConfig in your encoding
                                 match cc {
-                                    MMUCfg::Matmul{lhs_idx, rhs_idx, out_idx} => {
+                                    MMUCfg::BinaryMap{lhs_idx, rhs_idx, out_idx} => {
                                         let ins = bsv_list(&[bsv_i32(*lhs_idx), bsv_i32(*rhs_idx)]);
-                                        format!("tagged Valid (BinaryMapConfig {{ input_idx: vecFromListPad({}, 0), output_idx: {} }})",
+                                        format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ input_idx: vecFromListPad({}, 0), output_idx: {} }})",
                                                 ins, bsv_i32(*out_idx))
+                                    }
+                                    MMUCfg::GemmNode {
+                                        a_input_idx, b_input_idx, c_input_idx,
+                                        a_output_idx, b_output_idx, c_output_idx,
+                                        num_weight_loads, size, is_left, is_top,
+                                    } => {
+                                        format!("tagged Valid (tagged Tag_GemmNode GemmNodeConfig {{ a_input_idx: {}, b_input_idx: {}, c_input_idx: {}, a_output_idx: {}, b_output_idx: {}, c_output_idx: {}, num_weight_loads: {}, size: {}, is_left: {}, is_top: {} }})",
+                                            bsv_i32(*a_input_idx), bsv_i32(*b_input_idx), bsv_i32(*c_input_idx),
+                                            bsv_i32(*a_output_idx), bsv_i32(*b_output_idx), bsv_i32(*c_output_idx),
+                                            bsv_i32(*num_weight_loads), bsv_i32(*size),
+                                            bsv_bool(*is_left), bsv_bool(*is_top))
                                     }
                                 }
                             } else {
                                 format!("tagged Invalid /* missing mmu cfg id {} */", id)
                             };
                             fields.push(format!("    {}: {},", name, cfg));
-                            // fields.push(format!("    ready: False,"));
                         } else {
                             fields.push(format!("    {}: tagged Invalid /* no mmu node in group */,", name));
                         }
