@@ -282,8 +282,9 @@ module mkMemoryUnit#(
                 if ((cond3_val || cond4_val) &&& input_fifos[i].notEmpty) begin
                     input_fifos[i].deq;
                 end
-            // Priority 4: Other passthrough
-            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
+            // Priority 4: Other passthrough (but never steal PMU's own ports)
+            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&&
+                !(configured == CONFIGURED &&& (truncate(i) == rg_data_in_idx || truncate(i) == rg_token_in_idx))) begin
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 any_passthrough_activity = True;
@@ -317,9 +318,9 @@ module mkMemoryUnit#(
                     storage_limit <= buff.storage_limit;
                     rank <= buff.rank;
                     
-                    // Capture current state after config
                     BufferizeState paused_st <- c_grid_pause(y, x);
-                    rank_count <= paused_st.rank_count;
+                    paused_st.rank_count = rank_count;
+                    rank_count <= 0;
                     stored_loc_paused <= paused_st.stored_loc_paused;
                     loaded_loc_paused <= paused_st.loaded_loc_paused;
                     token_counter_paused <= paused_st.token_counter_paused;
@@ -339,13 +340,7 @@ module mkMemoryUnit#(
             case (state) matches
                 tagged Tag_Bufferize .buff_state: begin
                     configured <= CONFIGURED;
-                    // Resume with the provided state
-                    Bit#(64) stored_bits = packStorageAddrMaybe(buff_state.stored_loc_paused);
-                    Bit#(64) loaded_bits = packStorageAddrMaybe(buff_state.loaded_loc_paused);
-                    c_grid_resume_bits(y, x, 
-                                     truncate(stored_bits), truncate(stored_bits >> 32),
-                                     truncate(loaded_bits), truncate(loaded_bits >> 32),
-                                     pack(buff_state.token_counter_paused));
+                    c_grid_resume(y, x, buff_state);
                     stored_loc_paused <= buff_state.stored_loc_paused;
                     loaded_loc_paused <= buff_state.loaded_loc_paused;
                     token_counter_paused <= buff_state.token_counter_paused;
@@ -363,9 +358,7 @@ module mkMemoryUnit#(
     method Action set_default_config();
         reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            // Resume PMU using the paused snapshot captured in set_new_config.
-            // (Leaving the C PMU "paused" can block internal progress and corrupt subsequent behavior.)
-            c_grid_resume(y, x, stored_loc_paused, loaded_loc_paused, token_counter_paused);
+            c_grid_reset_store_state(y, x);
             rank_count <= 0;
             configured <= CONFIGURED;
         end

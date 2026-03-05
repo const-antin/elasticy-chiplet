@@ -60,6 +60,8 @@ Grid* grid_create(void) {
     for (int y = 0; y < NUM_PMUS; ++y) {
         PMU *p = &grid->g[x][y];
         pmu_init(p, (Coords){.x = x, .y = y}, (StopToken){1}, make_rr_policy(), make_space_first_free(p->mems.set_free, SETS));
+        p->token_offset = (uint32_t)(y * NUM_PMUS + x) * MAX_ENTRIES;
+        p->store_origin_offset = p->token_offset;
         p->mems.has_nb[N] = (y > 0);
         p->mems.has_nb[S] = (y + 1 < NUM_PMUS);
         p->mems.has_nb[W] = (x > 0);
@@ -362,145 +364,153 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     return a;
   }
 
-  // ActionValue#(Bit#(128)) c_grid_pause_bits (int y, int x)
-  // Writes two 64b words into resultptr: [0..1]=stored(prev), [2..3]=loaded(next)
+  // ActionValue#(Bit#(320)) c_grid_pause_bits (int y, int x)
+  // Writes 10x32b words: [0..1]=stored(prev), [2..3]=loaded(next), [4]=token_counter,
+  // [5]=store_tok, [6]=flags(store_tok_valid), [7..8]=sb_first, [9]=store_origin packed
   void c_grid_pause_bits(unsigned int* resultptr, int y, int x) {
     PMU_PRINTF("C: c_grid_pause_bits called for PMU(%d,%d)\n", x, y);
-    PMU_FFLUSH(stdout);
     grid_check_xy(x, y, "c_grid_pause_bits");
     PMU* p = at(x, y);
     if (!p) {
       PMU_PRINTF("ERROR: c_grid_pause_bits: at(%d,%d) returned NULL\n", x, y);
-      PMU_FFLUSH(stdout);
-      resultptr[0] = resultptr[1] = resultptr[2] = resultptr[3] = 0;
+      for (int i = 0; i < 10; i++) resultptr[i] = 0;
       return;
     }
-    PMU_PRINTF("C: c_grid_pause_bits: Got PMU pointer\n");
-    PMU_FFLUSH(stdout);
     
-    // Previous stored location: use staged value if available, otherwise use committed value
-    // This is critical because pause can happen mid-cycle after PMU_SET but before commit
     StorageAddr prev = p->set.prev_set ? p->next.prev : p->cur.prev;
     bool prev_valid = true;
-    PMU_PRINTF("C: c_grid_pause_bits: Read prev location (set=%d, frame=%d, coords=(%d,%d))\n", 
-           prev.set, prev.frame, prev.coords.x, prev.coords.y);
-    PMU_FFLUSH(stdout);
 
-    // Next to load: prefer self-load context; else neighbor-load; else invalid
     bool loaded_valid = false;
     StorageAddr next = (StorageAddr){0};
-    PMU_PRINTF("C: c_grid_pause_bits: About to check self (value=%d)\n", p->cur.self_load_active);
-    PMU_FFLUSH(stdout);
     if (p->cur.self_load_active) {
-      PMU_PRINTF("C: c_grid_pause_bits: self_load_active is true\n");
-      PMU_FFLUSH(stdout);
       loaded_valid = true;
       next = p->cur.next_load_addr.addr;
-      PMU_PRINTF("C: c_grid_pause_bits: next_load_addr = {set=%d, frame=%d}\n", next.set, next.frame);
-      PMU_FFLUSH(stdout);
     } else if (p->cur.loading_for_neighbor) {
-      PMU_PRINTF("C: c_grid_pause_bits: loading_for_neighbor is true\n");
-      PMU_FFLUSH(stdout);
       loaded_valid = true;
       next = p->cur.next_load_for_neighbor.addr;
     }
-    PMU_PRINTF("C: c_grid_pause_bits: Finished checking load states\n");
-    PMU_FFLUSH(stdout);
 
-    PMU_PRINTF("C: c_grid_pause_bits: About to pack stored address (valid=%d)\n", prev_valid);
-    PMU_FFLUSH(stdout);
     uint64_t s = pack_addr64(prev_valid, prev);
-    PMU_PRINTF("C: c_grid_pause_bits: Packed stored address = 0x%llx\n", (unsigned long long)s);
-    PMU_FFLUSH(stdout);
     uint64_t l = pack_addr64(loaded_valid, next);
-    PMU_PRINTF("C: c_grid_pause_bits: Packed loaded address = 0x%llx\n", (unsigned long long)l);
-    PMU_FFLUSH(stdout);
 
-    // Pack little-endian 32b words (LSW first) matching existing c_grid_get_bits packing
-    PMU_PRINTF("C: c_grid_pause_bits: About to write to resultptr\n");
-    PMU_FFLUSH(stdout);
     resultptr[0] = (unsigned int)(s & 0xFFFFFFFFu);
-    PMU_PRINTF("C: c_grid_pause_bits: Wrote resultptr[0]\n");
-    PMU_FFLUSH(stdout);
     resultptr[1] = (unsigned int)((s >> 32) & 0xFFFFFFFFu);
-    PMU_PRINTF("C: c_grid_pause_bits: Wrote resultptr[1]\n");
-    PMU_FFLUSH(stdout);
     resultptr[2] = (unsigned int)(l & 0xFFFFFFFFu);
-    PMU_PRINTF("C: c_grid_pause_bits: Wrote resultptr[2]\n");
-    PMU_FFLUSH(stdout);
     resultptr[3] = (unsigned int)((l >> 32) & 0xFFFFFFFFu);
-    PMU_PRINTF("C: c_grid_pause_bits: Wrote all resultptr values\n");
-    PMU_FFLUSH(stdout);
-    
-    // Capture token_counter (5th word)
     resultptr[4] = PMU_GET(p, token_counter);
-    PMU_PRINTF("C: c_grid_pause_bits: Captured token_counter=%u\n", resultptr[4]);
-    PMU_FFLUSH(stdout);
 
-    // Force PMU to pause any ongoing or future loads immediately
+    resultptr[5] = (unsigned int)p->store_tok;
+    resultptr[6] = (unsigned int)(p->store_tok_valid ? 1 : 0);
+    uint64_t sb = pack_addr64(p->sb_first.set != -2, p->sb_first);
+    resultptr[7] = (unsigned int)(sb & 0xFFFFFFFFu);
+    resultptr[8] = (unsigned int)((sb >> 32) & 0xFFFFFFFFu);
+    resultptr[9] = (unsigned int)((p->store_origin.x & 0xFFFF) | ((p->store_origin.y & 0xFFFF) << 16));
+
+    PMU_PRINTF("C: c_grid_pause_bits: prev=(%d,%d) s=%d f=%d, tc=%u, store_tok=%u valid=%d, origin=(%d,%d)\n",
+               prev.coords.x, prev.coords.y, prev.set, prev.frame, resultptr[4],
+               p->store_tok, p->store_tok_valid, p->store_origin.x, p->store_origin.y);
+
     p->cur.self_load_active = false;
-    p->cur.loading_for_neighbor = false;
     p->cur.data_req_in_flight = false;
-    p->mp.taken = true; // block issuing a mem_read in this tick if called mid-cycle
-    memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
+    p->mp.taken = true;
+
+    if (p->cur.loading_for_neighbor) {
+      p->paused_discard_neighbor = true;
+      /* Don't zero nb_load_buf - we discard in place until has_next=false or buffer full */
+    } else {
+      memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
+    }
+
+    fifo_init(&p->ports.data_out);
+    fifo_init(&p->ports.token_out);
   }
 
-  // Action c_grid_resume_bits (int y, int x, Bit#(64) stored_bits, Bit#(64) loaded_bits)
+  // Action c_grid_resume_bits (int y, int x, ...)
   // BSV passes Bit#(64) as TWO 32-bit arguments (LSW first)
-  void c_grid_resume_bits(int y, int x, unsigned int stored_lo, unsigned int stored_hi, unsigned int loaded_lo, unsigned int loaded_hi, unsigned int token_counter_in) {
+  void c_grid_resume_bits(int y, int x,
+      unsigned int stored_lo, unsigned int stored_hi,
+      unsigned int loaded_lo, unsigned int loaded_hi,
+      unsigned int token_counter_in,
+      unsigned int store_tok_in, unsigned int store_tok_valid_in,
+      unsigned int sb_first_lo, unsigned int sb_first_hi,
+      unsigned int store_origin_packed) {
     PMU_PRINTF("C: c_grid_resume_bits called for PMU(%d,%d)\n", x, y);
-    PMU_PRINTF("C: c_grid_resume_bits: stored=%08x%08x, loaded=%08x%08x\n", stored_hi, stored_lo, loaded_hi, loaded_lo);
-    PMU_FFLUSH(stdout);
     
     grid_check_xy(x, y, "c_grid_resume_bits");
     PMU* p = at(x, y);
     if (!p) {
       PMU_PRINTF("ERROR: c_grid_resume_bits: at(%d,%d) returned NULL\n", x, y);
-      PMU_FFLUSH(stdout);
       return;
     }
     
-    // Reconstruct 64-bit values
     uint64_t s = ((uint64_t)stored_lo) | (((uint64_t)stored_hi) << 32);
     uint64_t l = ((uint64_t)loaded_lo) | (((uint64_t)loaded_hi) << 32);
-    PMU_PRINTF("C: c_grid_resume_bits: Decoded s=0x%llx, l=0x%llx\n", (unsigned long long)s, (unsigned long long)l);
-    PMU_FFLUSH(stdout);
 
     bool s_valid = false, l_valid = false;
     StorageAddr saddr = unpack_addr64(s, &s_valid);
     StorageAddr laddr = unpack_addr64(l, &l_valid);
-    PMU_PRINTF("C: c_grid_resume_bits: Unpacked addresses (s_valid=%d, l_valid=%d)\n", s_valid, l_valid);
-    PMU_FFLUSH(stdout);
 
     if (s_valid) {
       p->cur.prev = saddr;
-      PMU_PRINTF("C: c_grid_resume_bits: Restored prev location\n");
-      PMU_FFLUSH(stdout);
+      if (!coords_eq(&saddr.coords, &p->coords) && saddr.set != -2 && saddr.frame < FRPS - 1) {
+        StorageAddr cont = { .set = saddr.set, .frame = (int16_t)(saddr.frame + 1), .coords = saddr.coords };
+        p->cur.next_free = cont;
+        p->cur.have_next_free = true;
+        PMU_PRINTF("C: c_grid_resume_bits: continuing origin set: next_free=(%d,%d) set=%d frame=%d\n",
+                   cont.coords.x, cont.coords.y, cont.set, cont.frame);
+      }
     }
 
     if (l_valid) {
       p->cur.self_load_active = true;
       p->cur.loading_for_neighbor = false;
       p->cur.data_req_in_flight = false;
-      // Restore exact address - pause already captures next_load_addr which is the NEXT frame to load
       p->cur.next_load_addr.addr = laddr;
       p->cur.next_load_addr.deallocate = false;
       p->cur.next_load_addr.st = (StopToken){ .st = 0 };
       p->cur.next_load_addr.orig_token = 0;
       p->cur.next_load_addr.requestor = p->coords;
-      PMU_PRINTF("C: c_grid_resume_bits: Restored next_load to {set=%d, frame=%d}\n", laddr.set, laddr.frame);
-      PMU_FFLUSH(stdout);
     } else {
       p->cur.self_load_active = false;
       p->cur.loading_for_neighbor = false;
     }
     
-    // Restore token_counter
     PMU_SET(p, token_counter, token_counter_in);
-    PMU_PRINTF("C: c_grid_resume_bits: Restored token_counter=%u\n", token_counter_in);
-    PMU_FFLUSH(stdout);
+
+    // Restore store stream builder state
+    p->store_tok = (TokID)store_tok_in;
+    p->store_tok_valid = (store_tok_valid_in != 0);
+
+    uint64_t sb = ((uint64_t)sb_first_lo) | (((uint64_t)sb_first_hi) << 32);
+    bool sb_valid = false;
+    StorageAddr sb_addr = unpack_addr64(sb, &sb_valid);
+    p->sb_first = sb_valid ? sb_addr : pmu_bogus_prev();
+
+    int origin_x = (int)(store_origin_packed & 0xFFFF);
+    int origin_y = (int)((store_origin_packed >> 16) & 0xFFFF);
+    p->store_origin = (Coords){ .x = origin_x, .y = origin_y };
+    p->store_origin_offset = (uint32_t)(origin_y * NUM_PMUS + origin_x) * MAX_ENTRIES;
+
+    PMU_PRINTF("C: c_grid_resume_bits: tc=%u store_tok=%u valid=%d origin=(%d,%d)\n",
+               token_counter_in, store_tok_in, store_tok_valid_in, origin_x, origin_y);
   }
 
+
+void c_grid_reset_store_state(int y, int x) {
+    grid_check_xy(x, y, "c_grid_reset_store_state");
+    PMU* p = at(x, y);
+    p->cur.prev = pmu_bogus_prev();
+    p->sb_first = pmu_bogus_prev();
+    p->store_tok_valid = false;
+    p->store_tok = (TokID)MAX_ENTRIES;
+    p->store_origin = p->coords;
+    p->store_origin_offset = p->token_offset;
+    p->cur.self_load_active = false;
+    p->cur.loading_for_neighbor = false;
+    p->cur.data_req_in_flight = false;
+    p->paused_discard_neighbor = false;
+    memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
+}
 
 // ===================== NoC BDPI for ChannelMessage =====================
 #define NOC_CH_TILE_WORDS    (sizeof(Tile) / 4)

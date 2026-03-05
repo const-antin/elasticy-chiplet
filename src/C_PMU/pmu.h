@@ -229,6 +229,11 @@ typedef struct {
   StorageAddr sb_first;
   bool store_tok_valid;
   TokID store_tok;
+  Coords   store_origin;
+  uint32_t store_origin_offset;
+
+  // Per-PMU token offset for global uniqueness
+  uint32_t token_offset;
 
   // Resources (once-per-cycle)
   MemReadPort mp;
@@ -247,6 +252,9 @@ typedef struct {
   int pending_dealloc_count;
 
   bool init_cycle;
+
+  // When true, we're discarding neighbor load data post-pause until has_next=false or buffer full
+  bool paused_discard_neighbor;
 
   // Set when the current token_counter has been emitted; prevents re-storing
   // into an already-completed stream while the token stays allocated for loads.
@@ -316,8 +324,34 @@ static inline void pmu_check_token_id(TokID id, const char* what) {
   PMU_BOUNDS_CHECK_U(id, (TokID)MAX_ENTRIES, what);
 }
 
+static inline StorageAddr pmu_bogus_prev(void) {
+    Coords c = { 0, 0 };
+    StorageAddr a = { -2, 0, c };
+    return a;
+}
+
 static inline bool pmu_is_offchip_addr(StorageAddr a) {
   return a.set == -1;
+}
+
+static inline bool pmu_is_sentinel_addr(StorageAddr a) {
+  return a.set == -3;
+}
+
+static inline uint32_t pmu_idx_from_coords(Coords c) {
+    return (uint32_t)(c.y * NUM_PMUS + c.x);
+}
+static inline Coords coords_from_pmu_idx(uint32_t idx) {
+    return (Coords){ .x = (int)(idx % NUM_PMUS), .y = (int)(idx / NUM_PMUS) };
+}
+static inline bool is_local_token(PMU* p, uint32_t global_tok) {
+    return (global_tok / MAX_ENTRIES) == pmu_idx_from_coords(p->coords);
+}
+static inline TokID global_to_local_tok(uint32_t global_tok) {
+    return (TokID)(global_tok % MAX_ENTRIES);
+}
+static inline Coords origin_coords_from_global_tok(uint32_t global_tok) {
+    return coords_from_pmu_idx(global_tok / MAX_ENTRIES);
 }
 
 static inline void pmu_check_onchip_addr(PMU* p, StorageAddr a, const char* what) {
@@ -383,6 +417,15 @@ static inline Message msg_load(Coords origin, DataWithNext dw, Coords target) {
 static inline Message msg_end() {
     return (Message){.tag=MSG_END};
 }
+static inline Message msg_dealloc_token(Coords origin, Coords target, TokID local_tok) {
+    Message m = {0};
+    m.tag    = MSG_DEALLOC_TOKEN;
+    m.origin = origin;
+    m.target = target;
+    m.tk.id  = local_tok;
+    return m;
+}
+
 static inline Message msg_dealloc_walk_req(Coords origin, StorageAddr loc, Coords target) {
     Message m = {0};
     m.tag    = MSG_DEALLOC_WALK_REQ;

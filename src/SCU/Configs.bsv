@@ -572,4 +572,9 @@ typedef struct {
     Maybe#(StorageAddr) loaded_loc_paused;
     UInt#(32) token_counter_paused;
     UInt#(32) rank_count;
+    UInt#(32) store_tok_paused;
+    Bool      store_tok_valid_paused;
+    Maybe#(StorageAddr) sb_first_paused;
+    UInt#(16) store_origin_x;
+    UInt#(16) store_origin_y;
 } BufferizeState deriving (Bits, FShow, Eq);

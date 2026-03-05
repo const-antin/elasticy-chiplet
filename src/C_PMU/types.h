@@ -34,7 +34,7 @@
 
 // Only defined in C
 #define MAX_ENTRIES (SETS*FRPS)
-#define BFS_DEPTH 2
+#define BFS_DEPTH 0
 #define ST_VAL(stop) ((stop).st)
 
 #define PMU_PREFIX "[PMU %d, %d] at cycle %d: "
@@ -53,6 +53,7 @@ typedef enum {
   MSG_STORE, MSG_LOAD, MSG_REQ_LOAD, MSG_UPD_NEXT, MSG_MEM_READ,
   MSG_REQ_SPACE_BFS, MSG_RSP_SPACE_BFS_YES, MSG_RSP_SPACE_BFS_NO,
   MSG_DEALLOC_WALK_REQ, MSG_DEALLOC_WALK_RET,
+  MSG_DEALLOC_TOKEN,
 } MsgTag;
 
 typedef struct { int8_t st; /* stop token bits */ } StopToken;
