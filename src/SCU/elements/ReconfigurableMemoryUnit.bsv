@@ -314,7 +314,6 @@ module mkMemoryUnit#(
         let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("set_new_config called for PMU at (%d, %d)", x, y));
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
-        // If a valid config is provided, configure the PMU
         let next_configured = NOT_SELECTED;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
@@ -327,8 +326,8 @@ module mkMemoryUnit#(
                     storage_limit <= buff.storage_limit;
                     rank <= buff.rank;
                     
-                    // Capture current state after config
                     BufferizeState paused_st <- c_grid_pause(y, x);
+                    paused_st.rank_count = rank_count;
                     rank_count <= paused_st.rank_count;
                     stored_loc_paused <= paused_st.stored_loc_paused;
                     loaded_loc_paused <= paused_st.loaded_loc_paused;
@@ -349,13 +348,8 @@ module mkMemoryUnit#(
             case (state) matches
                 tagged Tag_Bufferize .buff_state: begin
                     configured <= CONFIGURED;
-                    // Resume with the provided state
-                    Bit#(64) stored_bits = packStorageAddrMaybe(buff_state.stored_loc_paused);
-                    Bit#(64) loaded_bits = packStorageAddrMaybe(buff_state.loaded_loc_paused);
-                    c_grid_resume_bits(y, x, 
-                                     truncate(stored_bits), truncate(stored_bits >> 32),
-                                     truncate(loaded_bits), truncate(loaded_bits >> 32),
-                                     pack(buff_state.token_counter_paused));
+                    c_grid_reset_store_state(y, x);
+                    c_grid_resume(y, x, buff_state);
                     stored_loc_paused <= buff_state.stored_loc_paused;
                     loaded_loc_paused <= buff_state.loaded_loc_paused;
                     token_counter_paused <= buff_state.token_counter_paused;
@@ -363,7 +357,10 @@ module mkMemoryUnit#(
                     let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY((
                         "PMU[%0d,%0d] Restored state via set_state: stored=", x, y,
                         fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
-                        " token_counter=", buff_state.token_counter_paused
+                        " token_counter=", buff_state.token_counter_paused,
+                        " sb_first=", fshow(buff_state.sb_first_paused),
+                        " store_tok_valid=", fshow(buff_state.store_tok_valid_paused),
+                        " store_tok=", fshow(buff_state.store_tok_paused)
                     ));
                 end
             endcase
@@ -373,9 +370,7 @@ module mkMemoryUnit#(
     method Action set_default_config();
         reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            // Resume PMU using the paused snapshot captured in set_new_config.
-            // (Leaving the C PMU "paused" can block internal progress and corrupt subsequent behavior.)
-            c_grid_resume(y, x, stored_loc_paused, loaded_loc_paused, token_counter_paused);
+            c_grid_reset_store_state(y, x);
             rank_count <= 0;
             configured <= CONFIGURED;
         end

@@ -80,6 +80,8 @@ typedef struct {
     StopToken st;             // only for FromLoadSelf (to compute out_rank on last)
     Coords requestor;         // only for FromReq (which neighbor requested)
     TokID token;        // only for FromLoadServe (original st from mem, to forward to neighbor)
+    bool serve_has_next;      // only for MR_FromReq: chain-continuation decided at serve time
+    StorageAddr serve_next;   // only for MR_FromReq: next address decided at serve time
 } MemReadPort;
 
 typedef struct {

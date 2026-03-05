@@ -129,7 +129,7 @@ typedef struct {
   StorageAddr first_entry[MAX_ENTRIES]; // by construction no duplicate writes (vector)
   TaggedTile  mem[SETS][FRPS]; // write once guaranteed because either store from self or store from neighbor, not both
   bool        next_valid[SETS][FRPS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
-  StorageAddr next_ptr  [SETS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
+  StorageAddr next_ptr  [SETS][FRPS]; // per-frame next pointer; only used when next_valid is true
   bool        set_free[SETS]; // only set at init, used in space
   bool        has_nb[DIRS]; // only set at init
 } PMUMem;
@@ -338,9 +338,7 @@ static inline void pmu_stage_link(PMU* p, StorageAddr prev, StorageAddr next){
 
 // Chain helpers (on-chip: next_ptr/next_valid). Use only when loc is on-chip.
 static inline StorageAddr next_addr_in_chain(PMU* p, StorageAddr loc) {
-  if (loc.frame == FRPS - 1)
-    return p->mems.next_ptr[loc.set];
-  return (StorageAddr){ .coords = loc.coords, .set = loc.set, .frame = (int16_t)(loc.frame + 1) };
+  return p->mems.next_ptr[loc.set][loc.frame];
 }
 static inline bool is_chain_tail(PMU* p, StorageAddr loc) {
   return !p->mems.next_valid[loc.set][loc.frame];
@@ -372,7 +370,10 @@ static inline Message msg_token(Coords origin, uint32_t id, bool deallocate, Sto
     return (Message){.tag=MSG_TOKEN, .origin=origin, .tk={.id=id, .deallocate=deallocate, .st=st}};
 }
 static inline Message msg_mem_read(Coords origin, MRKind kind, StorageAddr l, bool deallocate, StopToken st, Coords requestor, TokID token) {
-    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=kind, .loc=l, .deallocate=deallocate, .st=st, .requestor=requestor, .token=token}};
+    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=kind, .loc=l, .deallocate=deallocate, .st=st, .requestor=requestor, .token=token, .serve_has_next=false, .serve_next={0}}};
+}
+static inline Message msg_mem_read_nb(Coords origin, StorageAddr l, bool deallocate, Coords requestor, TokID token, bool serve_has_next, StorageAddr serve_next) {
+    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=MR_FromReq, .loc=l, .deallocate=deallocate, .st={0}, .requestor=requestor, .token=token, .serve_has_next=serve_has_next, .serve_next=serve_next}};
 }
 static inline Message msg_data(Coords origin, Tile t, StopToken st) {
     return (Message){.tag=MSG_DATA, .origin=origin, .data={.t=t, .st=st}};
