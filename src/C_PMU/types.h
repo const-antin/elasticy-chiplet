@@ -34,7 +34,7 @@
 
 // Only defined in C
 #define MAX_ENTRIES (SETS*FRPS)
-#define BFS_DEPTH 0
+#define BFS_DEPTH 2
 #define ST_VAL(stop) ((stop).st)
 
 #define PMU_PREFIX "[PMU %d, %d] at cycle %d: "

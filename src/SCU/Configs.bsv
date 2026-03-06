@@ -577,4 +577,6 @@ typedef struct {
     Maybe#(StorageAddr) sb_first_paused;
     UInt#(16) store_origin_x;
     UInt#(16) store_origin_y;
+    UInt#(8) rank_paused;  // rank when chain was built; restored on resume for correct load output
+    UInt#(8) input_token_st_paused;  // token st when load was paused; restored for neighbor-drain tail
 } BufferizeState deriving (Bits, FShow, Eq);

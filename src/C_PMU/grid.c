@@ -364,16 +364,17 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     return a;
   }
 
-  // ActionValue#(Bit#(320)) c_grid_pause_bits (int y, int x)
-  // Writes 10x32b words: [0..1]=stored(prev), [2..3]=loaded(next), [4]=token_counter,
-  // [5]=store_tok, [6]=flags(store_tok_valid), [7..8]=sb_first, [9]=store_origin packed
+  // ActionValue#(Bit#(352)) c_grid_pause_bits (int y, int x)
+  // Writes 11x32b words: [0..1]=stored(prev), [2..3]=loaded(next), [4]=token_counter,
+  // [5]=store_tok, [6]=flags(store_tok_valid), [7..8]=sb_first, [9]=store_origin packed,
+  // [10]=rank (low 8b), input_token_st (next 8b) - for correct load output when chain resumes on different PMU
   void c_grid_pause_bits(unsigned int* resultptr, int y, int x) {
     PMU_PRINTF("C: c_grid_pause_bits called for PMU(%d,%d)\n", x, y);
     grid_check_xy(x, y, "c_grid_pause_bits");
     PMU* p = at(x, y);
     if (!p) {
       PMU_PRINTF("ERROR: c_grid_pause_bits: at(%d,%d) returned NULL\n", x, y);
-      for (int i = 0; i < 10; i++) resultptr[i] = 0;
+      for (int i = 0; i < 11; i++) resultptr[i] = 0;
       return;
     }
     
@@ -405,10 +406,13 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     resultptr[7] = (unsigned int)(sb & 0xFFFFFFFFu);
     resultptr[8] = (unsigned int)((sb >> 32) & 0xFFFFFFFFu);
     resultptr[9] = (unsigned int)((p->store_origin.x & 0xFFFF) | ((p->store_origin.y & 0xFFFF) << 16));
+    /* Pack rank (low 8b) and input_token_st (next 8b) for load tail computation on resume */
+    int8_t load_token_st = (loaded_valid ? (int8_t)PMU_GET(p, input_token_st).st : 0);
+    resultptr[10] = (unsigned int)((p->rank.st & 0xFF) | ((load_token_st & 0xFF) << 8));
 
-    PMU_PRINTF("C: c_grid_pause_bits: prev=(%d,%d) s=%d f=%d, tc=%u, store_tok=%u valid=%d, origin=(%d,%d)\n",
+    PMU_PRINTF("C: c_grid_pause_bits: prev=(%d,%d) s=%d f=%d, tc=%u, store_tok=%u valid=%d, origin=(%d,%d) rank=%d load_token_st=%d\n",
                prev.coords.x, prev.coords.y, prev.set, prev.frame, resultptr[4],
-               p->store_tok, p->store_tok_valid, p->store_origin.x, p->store_origin.y);
+               p->store_tok, p->store_tok_valid, p->store_origin.x, p->store_origin.y, (int)p->rank.st, load_token_st);
 
     p->cur.self_load_active = false;
     p->cur.data_req_in_flight = false;
@@ -433,7 +437,8 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
       unsigned int token_counter_in,
       unsigned int store_tok_in, unsigned int store_tok_valid_in,
       unsigned int sb_first_lo, unsigned int sb_first_hi,
-      unsigned int store_origin_packed) {
+      unsigned int store_origin_packed,
+      unsigned int rank_in) {
     PMU_PRINTF("C: c_grid_resume_bits called for PMU(%d,%d)\n", x, y);
     
     grid_check_xy(x, y, "c_grid_resume_bits");
@@ -449,6 +454,9 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     bool s_valid = false, l_valid = false;
     StorageAddr saddr = unpack_addr64(s, &s_valid);
     StorageAddr laddr = unpack_addr64(l, &l_valid);
+
+    /* Clear have_next_free by default; only set when continuing a known chain. */
+    p->cur.have_next_free = false;
 
     if (s_valid) {
       p->cur.prev = saddr;
@@ -467,9 +475,12 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
       p->cur.data_req_in_flight = false;
       p->cur.next_load_addr.addr = laddr;
       p->cur.next_load_addr.deallocate = false;
-      p->cur.next_load_addr.st = (StopToken){ .st = 0 };
+      /* Restore token_st from pause so neighbor-drain tail computes correct out_st */
+      int8_t load_token_st = (int8_t)((rank_in >> 8) & 0xFF);
+      p->cur.next_load_addr.st = (StopToken){ .st = load_token_st };
       p->cur.next_load_addr.orig_token = 0;
       p->cur.next_load_addr.requestor = p->coords;
+      PMU_SET(p, input_token_st, (StopToken){ .st = load_token_st });
     } else {
       p->cur.self_load_active = false;
       p->cur.loading_for_neighbor = false;
@@ -491,8 +502,12 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     p->store_origin = (Coords){ .x = origin_x, .y = origin_y };
     p->store_origin_offset = (uint32_t)(origin_y * NUM_PMUS + origin_x) * MAX_ENTRIES;
 
-    PMU_PRINTF("C: c_grid_resume_bits: tc=%u store_tok=%u valid=%d origin=(%d,%d)\n",
-               token_counter_in, store_tok_in, store_tok_valid_in, origin_x, origin_y);
+    /* NOTE: Do NOT restore rank here. c_grid_set_pmu_rank is called in set_new_config
+       BEFORE c_grid_pause, so the saved rank is the NEW stream's rank, not the old one's.
+       The correct rank is already set by c_grid_set_pmu_rank before c_grid_resume is called. */
+
+    PMU_PRINTF("C: c_grid_resume_bits: tc=%u store_tok=%u valid=%d origin=(%d,%d) rank=%d\n",
+               token_counter_in, store_tok_in, store_tok_valid_in, origin_x, origin_y, (int)(rank_in & 0xFF));
   }
 
 
@@ -508,6 +523,7 @@ void c_grid_reset_store_state(int y, int x) {
     p->cur.self_load_active = false;
     p->cur.loading_for_neighbor = false;
     p->cur.data_req_in_flight = false;
+    p->cur.have_next_free = false;
     p->paused_discard_neighbor = false;
     memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
 }
