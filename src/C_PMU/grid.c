@@ -335,6 +335,25 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
 }
 
   // === Pause/Resume BDPI helpers ===
+  // On reconfigure: free the one set we're holding (if unused). Local -> free_set; neighbor -> send MSG_DEALLOC.
+  static void free_held_unused_set(PMU* p) {
+    if (!PMU_GET(p, have_next_free)) return;
+    StorageAddr nf = PMU_GET(p, next_free);
+    if (nf.set < 0) return;  // off-chip, skip
+    if (coords_eq(&nf.coords, &p->coords)) {
+      if (!p->mems.set_used[nf.set]) {
+        p->space.free_set(p->space.ctx, (uint16_t)nf.set);
+        p->mems.set_used[nf.set] = false;
+      }
+    } else {
+      int dir = routing_direction(&p->coords, &nf.coords);
+      if (dir != DIR_NONE && p->mems.has_nb[dir] && !fifo_full(&p->ports.out_dealloc[dir])) {
+        fifo_enq(&p->ports.out_dealloc[dir], msg_dealloc(p->coords, nf, nf.coords));
+      }
+    }
+    PMU_SET(p, have_next_free, false);
+  }
+
   static inline uint64_t pack_addr64(bool valid, StorageAddr a) {
     uint64_t w = 0;
     if (valid) {
@@ -372,6 +391,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     PMU_PRINTF("C: c_grid_pause_bits called for PMU(%d,%d)\n", x, y);
     grid_check_xy(x, y, "c_grid_pause_bits");
     PMU* p = at(x, y);
+    if (p) free_held_unused_set(p);
     if (!p) {
       PMU_PRINTF("ERROR: c_grid_pause_bits: at(%d,%d) returned NULL\n", x, y);
       for (int i = 0; i < 11; i++) resultptr[i] = 0;
@@ -447,7 +467,8 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
       PMU_PRINTF("ERROR: c_grid_resume_bits: at(%d,%d) returned NULL\n", x, y);
       return;
     }
-    
+    free_held_unused_set(p);
+
     uint64_t s = ((uint64_t)stored_lo) | (((uint64_t)stored_hi) << 32);
     uint64_t l = ((uint64_t)loaded_lo) | (((uint64_t)loaded_hi) << 32);
 
@@ -514,6 +535,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
 void c_grid_reset_store_state(int y, int x) {
     grid_check_xy(x, y, "c_grid_reset_store_state");
     PMU* p = at(x, y);
+    free_held_unused_set(p);
     p->cur.prev = pmu_bogus_prev();
     p->sb_first = pmu_bogus_prev();
     p->store_tok_valid = false;

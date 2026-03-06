@@ -117,7 +117,7 @@ module mkMemoryUnit#(
         UInt#(32) rank_update = 0;
         
         $display("PMU Data In currently is: ", fshow(input_fifos[rg_data_in_idx].notEmpty));
-        $display("Current rank_count is: ", rank_count);
+        $display("Current rank_count is: %d, and storage_limit is: %d", rank_count, storage_limit);
         // Handle DATA input -> C grid
         if (c_grid_can_put(x, y, 0) &&& input_fifos[rg_data_in_idx].notEmpty &&& (rank_count < storage_limit)) begin
             ChannelMessage m = unpack(input_fifos[rg_data_in_idx].first);
@@ -168,7 +168,8 @@ module mkMemoryUnit#(
                                 `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_seen 3: ", fshow(m)));
                                 c_grid_put_bits(pack(x), pack(y), 1, 1, st, tpl_1(r), (tpl_2(r) ? 1 : 0), 0);
                                 should_process = True;
-                                if (tpl_2(r)) begin
+                                if (st >= rank && tpl_2(r)) begin
+                                    $display("Decrementing rank_update by 1 because st (%d) >= rank (%d) and deallocate (tpl_2(r)) is True", st, rank);
                                     rank_update = rank_update - 1;
                                 end
                             end
@@ -189,7 +190,6 @@ module mkMemoryUnit#(
                 `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_used: ", fshow(m)));
             end
         end
-        rank_count <= rank_count + rank_update;
 
         // Handle TOKEN output <- C grid
         if (c_grid_can_get(x, y, 0) &&& output_fifos[rg_token_out_idx].notFull) begin
@@ -224,6 +224,8 @@ module mkMemoryUnit#(
             `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("data_out_msg: ", fshow(m)));
             any_pmu_activity = True;
         end
+
+        rank_count <= rank_count + rank_update;
         
         pmu_activity <= any_pmu_activity;
     endrule

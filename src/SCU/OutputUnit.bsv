@@ -102,7 +102,7 @@ module mkOutputUnit (OutputUnit_IFC);
     method ActionValue#(Bool) reconfigure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id, Bit#(1) was_full) if (!isValid(block_token));
         // Use the OLD target_id (before updating) for the block token
         reconfiguring.send();
-        if ((was_full != 0) &&& target_id matches tagged Valid .tid) begin
+        if ((was_full != 0 || out_was_full) &&& target_id matches tagged Valid .tid) begin
             `DEBUG_OUTPUTUNIT_DISPLAY(("Enqueuing block token to old target: ", fshow(tid)));
             block_token <= tagged Valid tuple2(unit_id, tid);
         end else begin

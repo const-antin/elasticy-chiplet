@@ -131,6 +131,7 @@ typedef struct {
   bool        next_valid[SETS][FRPS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
   StorageAddr next_ptr  [SETS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
   bool        set_free[SETS]; // only set at init, used in space
+  bool        set_used[SETS]; // true once we've stored to this set; cleared on free; used to free unused sets on reconfigure
   bool        has_nb[DIRS]; // only set at init
 } PMUMem;
 

@@ -257,7 +257,7 @@ function Bit#(64) packStorageAddrMaybe(Maybe#(StorageAddr) m);
   Bit#(64) w = 0;
   case (m) matches
     tagged Valid .a: begin
-      Bit#(16) set16   = zeroExtend(pack(a.set));
+      Bit#(16) set16   = signExtend(pack(a.set));
       Bit#(16) frame16 = zeroExtend(pack(a.frame));
       Bit#(16) x16     = zeroExtend(pack(a.coords.x));
       Bit#(16) y16     = zeroExtend(pack(a.coords.y));
