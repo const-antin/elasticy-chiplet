@@ -9,6 +9,8 @@ import FShow::*;
 import ConfigReg::*;
 
 `include "DebugFlags.bsv"
+
+`define DEBUG_GEMMNODE 1
 `ifdef DEBUG_GEMMNODE
 `define DEBUG_GEMMNODE_DISPLAY(args) $display args
 `else
@@ -140,7 +142,11 @@ module mkGemmNode#(
                 };
 
                 if (!is_top_reg)
-                    output_a <= tagged Valid input_a;
+                    output_a <= tagged Valid ChannelMessage {
+                        body: tagged Tag_Inner tuple4(a_data, a_st, a_inner_count + 1, a_end_token),
+                        id: input_a.id,
+                        ctr: input_a.ctr
+                    };
 
                 compute_ran.send();
                 drain_wire <= (compute_count + 1 >= size_reg);
@@ -173,7 +179,11 @@ module mkGemmNode#(
                 };
 
                 if (!is_top_reg)
-                    output_a <= tagged Valid input_a;
+                    output_a <= tagged Valid ChannelMessage {
+                        body: tagged Tag_Inner tuple4(a_data, a_st, a_inner_count + 1, a_end_token),
+                        id: input_a.id,
+                        ctr: input_a.ctr
+                    };
 
                 compute_ran.send();
                 drain_wire <= (compute_count + 1 >= size_reg);

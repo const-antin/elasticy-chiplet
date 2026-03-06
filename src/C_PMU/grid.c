@@ -589,6 +589,7 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
 void c_grid_reset_store_state(int y, int x) {
     grid_check_xy(x, y, "c_grid_reset_store_state");
     PMU* p = at(x, y);
+    PMU_PRINTF("C: c_grid_reset_store_state called for PMU(%d,%d) noc_data_in.n=%d\n", x, y, p->ports.noc_data_in.n);
 
     memset(&p->cur, 0, sizeof(p->cur));
     memset(&p->next, 0, sizeof(p->next));
@@ -616,7 +617,11 @@ void c_grid_reset_store_state(int y, int x) {
         fifo_init(&p->ports.in_upd[d]);
         fifo_init(&p->ports.out_upd[d]);
     }
-    fifo_init(&p->ports.noc_data_in);
+    // NOTE: Do NOT clear noc_data_in here. During reconfiguration the BSV
+    // handle_neighbor rule may have already enqueued an in-flight neighbor
+    // store message; clearing the FIFO would silently drop it, breaking
+    // cross-PMU memory chains.
+    // fifo_init(&p->ports.noc_data_in);
     fifo_init(&p->ports.noc_data_out);
     fifo_init(&p->ports.in_mem_read_self);
     fifo_init(&p->ports.out_mem_read_self);
@@ -713,8 +718,10 @@ void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
         return;
     }
 
+    int pre_n = p->ports.noc_data_in.n;
     fifo_enq(&p->ports.noc_data_in, m);
-    PMU_PRINTF("C: c_grid_noc_put_ch: Enqueued message to PMU(%d,%d) noc_data_in\n", x, y);
+    PMU_PRINTF("C: c_grid_noc_put_ch: Enqueued message to PMU(%d,%d) noc_data_in (n: %d->%d, tag=%d, set=%d, frame=%d)\n",
+               x, y, pre_n, p->ports.noc_data_in.n, m.tag, m.dw.loc.set, m.dw.loc.frame);
 }
 
 // Does PMU[x,y] have a NoC message ready on noc_data_out?

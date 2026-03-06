@@ -2,8 +2,8 @@
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
-typedef NUM_PMUS_C NUM_PMUS_X;
-typedef NUM_PMUS_C NUM_PMUS_Y;
+typedef 3 NUM_PMUS_X;
+typedef 2 NUM_PMUS_Y;
 typedef CMsgBitsWidth_C CmsgBitsWidth;
 typedef NOC_CH_HEADER_WORDS_C NOC_CH_HEADER_WORDS;
 

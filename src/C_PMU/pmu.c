@@ -355,6 +355,7 @@ handle_neighbor_store:
     {
         // 2) neighbor STORE
         Message n;
+        PMU_PRINTF(PMU_PREFIX "DBG-NOC-IN: before fifo_take_tag, noc_data_in.n=%d\n", PMU_COORDS(p), p->ports.noc_data_in.n);
         if (!fifo_take_tag(&p->ports.noc_data_in, MSG_STORE, &n)) {
             if (!fifo_empty(&p->ports.noc_data_in)) {
                 Message peek_m;
@@ -365,7 +366,7 @@ handle_neighbor_store:
         }
 
         StorageAddr loc=n.dw.loc;
-        PMU_PRINTF(PMU_PREFIX "STORING DATA FOR NEIGHBOR at loc %d,%d\n", PMU_COORDS(p), loc.set, loc.frame);
+        PMU_PRINTF(PMU_PREFIX "STORING DATA FOR NEIGHBOR at loc %d,%d (noc_data_in.n now=%d)\n", PMU_COORDS(p), loc.set, loc.frame, p->ports.noc_data_in.n);
         p->mems.mem[loc.set][loc.frame] = n.dw.data;
         p->stats.ctr_stores_for_neighbor++;
         p->busy_this_cycle = true;
@@ -897,6 +898,7 @@ static void ph_recv_data_from_neighbor(PMU* p) {
     }
 
     fifo_deq(&p->ports.noc_data_in, &m);
+    PMU_PRINTF(PMU_PREFIX "DBG-NOC-IN: ph_recv_data dequeued MSG_LOAD from noc_data_in (n now=%d, set=%d fr=%d)\n", PMU_COORDS(p), p->ports.noc_data_in.n, m.dw.loc.set, m.dw.loc.frame);
     p->nb_load_buf.frames[p->nb_load_buf.count] = m.dw;
     p->nb_load_buf.count++;
     PMU_PRINTF(PMU_PREFIX "TRACE nb_recv: buffered frame set=%d fr=%d has_next=%d (buf count=%d)\n", PMU_COORDS(p), m.dw.loc.set, m.dw.loc.frame, m.dw.has_next, p->nb_load_buf.count);

@@ -42,8 +42,8 @@ module mkPackedConfigsSmoke(Empty);
 ReconfigurableIO_3META_Config reader = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ 
         output_idx: fromInteger(0), 
-        tensor_shape: vecFromListPad(Cons(fromInteger(128), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(64), Nil)))), fromInteger(0)), 
-        out_shape: vecFromListPad(Cons(fromInteger(128), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(64), Nil)))), fromInteger(0)), 
+        tensor_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(64), Nil)))), fromInteger(0)), 
+        out_shape: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(64), Nil)))), fromInteger(0)), 
         stride: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
         transposed: False, 
         file_path_id: fromInteger(0) }
