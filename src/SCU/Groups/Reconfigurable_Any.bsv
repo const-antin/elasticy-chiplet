@@ -12,6 +12,7 @@ typedef struct {
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Maybe#(Location) placement;
 } ReconfigurableIO_3META_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -21,6 +22,7 @@ typedef struct {
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Maybe#(Location) placement;
 } ReconfigurableMETA_CHAIN_3_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -32,6 +34,7 @@ typedef struct {
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Maybe#(Location) placement;
 } ReconfigurablePMU_3META_COMPUTE_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -40,6 +43,7 @@ typedef struct {
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Maybe#(Location) placement;
 } ReconfigurableMATMUL_0PRE_0POST_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -48,6 +52,7 @@ typedef struct {
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Maybe#(Location) placement;
 } ReconfigurableCOMPUTE_DIRECT_Config deriving (Bits, FShow, Eq);
 
 // Centralized state structs for all reconfigurable groups
@@ -110,6 +115,18 @@ instance HasStreamID#(AnyGroupConfig);
     endfunction
 endinstance
 
+instance HasPlacement#(AnyGroupConfig);
+    function Maybe#(Location) getPlacement(AnyGroupConfig x);
+        case (x) matches
+            tagged Tag_IO_3META .cfg: return cfg.placement;
+            tagged Tag_META_CHAIN_3 .cfg: return cfg.placement;
+            tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.placement;
+            tagged Tag_MATMUL_0PRE_0POST .cfg: return cfg.placement;
+            tagged Tag_COMPUTE_DIRECT .cfg: return cfg.placement;
+        endcase
+    endfunction
+endinstance
+
 instance HasStreamID#(ReconfigurableMETA_CHAIN_3_Config);
     function StreamID getStreamID(ReconfigurableMETA_CHAIN_3_Config x) = x.id;
 endinstance
@@ -126,6 +143,26 @@ instance HasStreamID#(ReconfigurableMATMUL_0PRE_0POST_Config);
     function StreamID getStreamID(ReconfigurableMATMUL_0PRE_0POST_Config x) = x.id;
 endinstance
 
+instance HasPlacement#(ReconfigurableMETA_CHAIN_3_Config);
+    function Maybe#(Location) getPlacement(ReconfigurableMETA_CHAIN_3_Config x) = x.placement;
+endinstance
+
+instance HasPlacement#(ReconfigurableIO_3META_Config);
+    function Maybe#(Location) getPlacement(ReconfigurableIO_3META_Config x) = x.placement;
+endinstance
+
+instance HasPlacement#(ReconfigurablePMU_3META_COMPUTE_Config);
+    function Maybe#(Location) getPlacement(ReconfigurablePMU_3META_COMPUTE_Config x) = x.placement;
+endinstance
+
+instance HasPlacement#(ReconfigurableMATMUL_0PRE_0POST_Config);
+    function Maybe#(Location) getPlacement(ReconfigurableMATMUL_0PRE_0POST_Config x) = x.placement;
+endinstance
+
+instance HasPlacement#(ReconfigurableCOMPUTE_DIRECT_Config);
+    function Maybe#(Location) getPlacement(ReconfigurableCOMPUTE_DIRECT_Config x) = x.placement;
+endinstance
+
 function ReconfigurableMETA_CHAIN_3_Config createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID id);
     return ReconfigurableMETA_CHAIN_3_Config {
         mu1: tagged Invalid,
@@ -133,7 +170,8 @@ function ReconfigurableMETA_CHAIN_3_Config createEmptyReconfigurableMETA_CHAIN_3
         mu3: tagged Invalid,
         id: id,
         ready: False,
-        targets: replicate(tagged Invalid)
+        targets: replicate(tagged Invalid),
+        placement: tagged Invalid
     };
 endfunction 
 
@@ -155,7 +193,8 @@ function ReconfigurableCOMPUTE_DIRECT_Config createEmptyReconfigurableCOMPUTE_DI
         cu2: tagged Invalid,
         id: id,
         ready: False,
-        targets: replicate(tagged Invalid)
+        targets: replicate(tagged Invalid),
+        placement: tagged Invalid
     };
 endfunction 
 

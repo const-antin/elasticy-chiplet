@@ -7,6 +7,10 @@ typeclass HasStreamID#(type t);
     function StreamID getStreamID(t x);
 endtypeclass
 
+typeclass HasPlacement#(type t);
+    function Maybe#(Location) getPlacement(t x);
+endtypeclass
+
 // Optional destination coordinate override for routing
 
 // Definition of Meta-Node Configs
