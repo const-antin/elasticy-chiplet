@@ -391,7 +391,6 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     PMU_PRINTF("C: c_grid_pause_bits called for PMU(%d,%d)\n", x, y);
     grid_check_xy(x, y, "c_grid_pause_bits");
     PMU* p = at(x, y);
-    if (p) free_held_unused_set(p);
     if (!p) {
       PMU_PRINTF("ERROR: c_grid_pause_bits: at(%d,%d) returned NULL\n", x, y);
       for (int i = 0; i < 11; i++) resultptr[i] = 0;

@@ -168,10 +168,9 @@ module mkMemoryUnit#(
                                 `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_seen 3: ", fshow(m)));
                                 c_grid_put_bits(pack(x), pack(y), 1, 1, st, tpl_1(r), (tpl_2(r) ? 1 : 0), 0);
                                 should_process = True;
-                                if (st >= rank && tpl_2(r)) begin
-                                    $display("Decrementing rank_update by 1 because st (%d) >= rank (%d) and deallocate (tpl_2(r)) is True", st, rank);
-                                    rank_update = rank_update - 1;
-                                end
+                        if (tpl_2(r)) begin
+                            rank_update = rank_update - 1;
+                        end
                             end
                         endcase
                     end
