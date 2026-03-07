@@ -19,6 +19,7 @@ pub enum TileType {
     MU,
     CU,
     MMU,
+    Reserved,
 }
 
 impl TileType {
@@ -29,6 +30,7 @@ impl TileType {
             TileType::MU => "MU",
             TileType::CU => "CU",
             TileType::MMU => "MM",
+            TileType::Reserved => "--",
         }
     }
 }
@@ -494,6 +496,9 @@ pub struct AnnealConfig {
     pub t_min: f64,
     pub max_seconds: f64,
     pub max_outer: usize,
+    /// When true, disable full-swap moves that rearrange tile types in the grid.
+    /// Use for a fixed fabric layout where only placement within columns changes.
+    pub fixed_fabric: bool,
 }
 
 impl Default for AnnealConfig {
@@ -503,6 +508,7 @@ impl Default for AnnealConfig {
             t_min: 0.01,
             max_seconds: 30.0,
             max_outer: 500,
+            fixed_fabric: false,
         }
     }
 }
@@ -662,7 +668,7 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         emp
     };
 
-    let mut_pos = mutable_positions(&fabric);
+    let mut_pos = if config.fixed_fabric { vec![] } else { mutable_positions(&fabric) };
     // SA parameters
     let n_groups = problem.groups.len();
     let t_init = (current_cost * 0.1).max(10.0);
@@ -990,7 +996,7 @@ fn mutable_positions(fabric: &CgraFabric) -> Vec<(usize, usize)> {
     let cols = fabric.cols();
     (0..rows)
         .flat_map(|r| (0..cols).map(move |c| (r, c)))
-        .filter(|&(r, c)| fabric.grid[r][c] != TileType::IO)
+        .filter(|&(r, c)| fabric.grid[r][c] != TileType::Reserved)
         .collect()
 }
 
@@ -1240,6 +1246,222 @@ pub fn anneal_co_optimize(
 }
 
 // ============================================================================
+// MULTI-PROGRAM CO-OPTIMIZATION
+// ============================================================================
+
+pub struct MultiCoOptResult {
+    pub initial_fabric: CgraFabric,
+    pub final_fabric: CgraFabric,
+    pub per_program: Vec<(f64, f64)>,
+    pub states: Vec<PlacementState>,
+    pub cost_history: Vec<(usize, f64)>,
+}
+
+/// Co-optimize a shared fabric layout across multiple programs that
+/// run independently on the same hardware.
+///
+/// Two move types:
+/// - **Fabric swap**: swap tile types (and any occupant) at two positions.
+///   Applied to ALL programs' placement states simultaneously.
+/// - **Placement swap**: swap two groups of the same type within ONE program.
+///   Only affects that program's cost.
+///
+/// Cost = sum of per-program placement costs.
+pub fn multi_program_co_optimize(
+    fabric: &CgraFabric,
+    programs: &[PlacementProblem],
+    config: &AnnealConfig,
+) -> MultiCoOptResult {
+    let start_time = std::time::Instant::now();
+    let mut rng = rand::thread_rng();
+
+    let initial_fabric = fabric.clone();
+    let mut fabric = fabric.clone();
+    let n_progs = programs.len();
+
+    let mut problems: Vec<PlacementProblem> = programs.to_vec();
+    for p in &mut problems { p.fabric = fabric.clone(); }
+
+    let mut states: Vec<PlacementState> = problems.iter()
+        .map(|p| initial_placement(p))
+        .collect();
+
+    let initial_costs: Vec<f64> = (0..n_progs)
+        .map(|i| compute_cost(&problems[i], &states[i]).0)
+        .collect();
+    let mut current_costs = initial_costs.clone();
+    let mut current_total: f64 = current_costs.iter().sum();
+    let initial_total = current_total;
+
+    let mut best_total = current_total;
+    let mut best_fabric = fabric.clone();
+    let mut best_states = states.clone();
+    let mut best_costs = current_costs.clone();
+
+    let mut_pos = mutable_positions(&fabric);
+
+    let n_groups_total: usize = problems.iter().map(|p| p.groups.len()).sum();
+    let inner_iters = (n_groups_total * 2).max(100);
+
+    let groups_by_type: Vec<HashMap<TileType, Vec<usize>>> = problems.iter()
+        .map(|p| {
+            let mut m: HashMap<TileType, Vec<usize>> = HashMap::new();
+            for g in &p.groups { m.entry(g.tile_type).or_default().push(g.id); }
+            m
+        })
+        .collect();
+
+    let mut cost_history: Vec<(usize, f64)> = vec![(0, current_total)];
+    let mut total_iters: usize = 0;
+    let mut fabric_swaps = 0usize;
+    let mut place_swaps = 0usize;
+
+    println!("=== Multi-Program Fabric Co-Optimization ===");
+    println!("Programs: {}, Total groups: {}, Mutable positions: {}",
+        n_progs, n_groups_total, mut_pos.len());
+    for (i, c) in initial_costs.iter().enumerate() {
+        println!("  Program {}: {} groups, {} connections, cost={:.0}",
+            i, problems[i].groups.len(), problems[i].connections.len(), c);
+    }
+    println!("Initial combined cost: {:.0}", initial_total);
+
+    let t_init = (current_total * 0.05).max(10.0);
+
+    loop {
+        let elapsed = start_time.elapsed().as_secs_f64();
+        if elapsed > config.max_seconds { break; }
+        let frac = (elapsed / config.max_seconds).min(1.0);
+        let temperature = t_init * (0.01_f64 / t_init).powf(frac);
+
+        for _ in 0..inner_iters {
+            total_iters += 1;
+            let move_kind = rng.gen_range(0..100);
+
+            if move_kind < 40 && !mut_pos.is_empty() {
+                // FABRIC SWAP: swap tile types + occupants at two positions
+                // across ALL programs
+                let ia = rng.gen_range(0..mut_pos.len());
+                let ib = rng.gen_range(0..mut_pos.len());
+                if ia == ib { continue; }
+                let (ra, ca) = mut_pos[ia];
+                let (rb, cb) = mut_pos[ib];
+                let ty_a = fabric.grid[ra][ca];
+                let ty_b = fabric.grid[rb][cb];
+                if ty_a == ty_b { continue; }
+
+                // Apply fabric swap
+                fabric.grid[ra][ca] = ty_b;
+                fabric.grid[rb][cb] = ty_a;
+
+                // For each program, move occupants with their tile types
+                let mut old_occupants: Vec<(Option<usize>, Option<usize>)> = Vec::with_capacity(n_progs);
+                for i in 0..n_progs {
+                    let g_a = states[i].group_at(ra, ca);
+                    let g_b = states[i].group_at(rb, cb);
+                    old_occupants.push((g_a, g_b));
+
+                    if let Some(ga) = g_a { states[i].pos.remove(&ga); }
+                    if let Some(gb) = g_b { states[i].pos.remove(&gb); }
+                    states[i].occupied.remove(&(ra, ca));
+                    states[i].occupied.remove(&(rb, cb));
+                    if let Some(ga) = g_a { states[i].place(ga, rb, cb); }
+                    if let Some(gb) = g_b { states[i].place(gb, ra, ca); }
+                    problems[i].fabric = fabric.clone();
+                }
+
+                let new_costs: Vec<f64> = (0..n_progs)
+                    .map(|i| compute_cost(&problems[i], &states[i]).0)
+                    .collect();
+                let new_total: f64 = new_costs.iter().sum();
+                let delta = new_total - current_total;
+
+                if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                    current_costs = new_costs;
+                    current_total = new_total;
+                    fabric_swaps += 1;
+                } else {
+                    // Undo
+                    fabric.grid[ra][ca] = ty_a;
+                    fabric.grid[rb][cb] = ty_b;
+                    for i in 0..n_progs {
+                        let (g_a, g_b) = old_occupants[i];
+                        if let Some(ga) = g_a { states[i].pos.remove(&ga); }
+                        if let Some(gb) = g_b { states[i].pos.remove(&gb); }
+                        states[i].occupied.remove(&(ra, ca));
+                        states[i].occupied.remove(&(rb, cb));
+                        if let Some(ga) = g_a { states[i].place(ga, ra, ca); }
+                        if let Some(gb) = g_b { states[i].place(gb, rb, cb); }
+                        problems[i].fabric = fabric.clone();
+                    }
+                }
+            } else {
+                // PLACEMENT SWAP: pick one program, swap two same-type groups
+                let prog_idx = rng.gen_range(0..n_progs);
+                let gbt = &groups_by_type[prog_idx];
+                let types_multi: Vec<TileType> = gbt.iter()
+                    .filter(|(_, gs)| gs.len() >= 2)
+                    .map(|(&ty, _)| ty)
+                    .collect();
+                if types_multi.is_empty() { continue; }
+
+                let ty = types_multi[rng.gen_range(0..types_multi.len())];
+                let gs = &gbt[&ty];
+                let i = rng.gen_range(0..gs.len());
+                let j = rng.gen_range(0..gs.len());
+                if i == j { continue; }
+
+                states[prog_idx].swap(gs[i], gs[j]);
+                let new_cost = compute_cost(&problems[prog_idx], &states[prog_idx]).0;
+                let delta = new_cost - current_costs[prog_idx];
+
+                if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                    current_total += delta;
+                    current_costs[prog_idx] = new_cost;
+                    place_swaps += 1;
+                } else {
+                    states[prog_idx].swap(gs[i], gs[j]);
+                }
+            }
+
+            if current_total < best_total {
+                best_total = current_total;
+                best_fabric = fabric.clone();
+                best_states = states.clone();
+                best_costs = current_costs.clone();
+            }
+        }
+
+        cost_history.push((total_iters, current_total));
+
+        if total_iters % 500_000 < inner_iters {
+            let elapsed = start_time.elapsed().as_secs_f64();
+            println!("  {:.0}s | iter {:>8} | best {:.0} | cur {:.0} | fab_swaps {} | place_swaps {}",
+                elapsed, total_iters, best_total, current_total, fabric_swaps, place_swaps);
+        }
+    }
+
+    let elapsed = start_time.elapsed().as_secs_f64();
+    println!("\n=== Multi-Program Co-Opt Result ({:.1}s, {} iters) ===", elapsed, total_iters);
+    println!("Improvement: {:.0} -> {:.0} ({:.1}% reduction)",
+        initial_total, best_total, (1.0 - best_total / initial_total) * 100.0);
+    for (i, (&ic, &fc)) in initial_costs.iter().zip(best_costs.iter()).enumerate() {
+        println!("  Program {}: {:.0} -> {:.0}", i, ic, fc);
+    }
+    println!("Fabric swaps accepted: {}, Placement swaps accepted: {}", fabric_swaps, place_swaps);
+
+    println!("\nOptimized fabric:");
+    print!("{}", best_fabric);
+
+    MultiCoOptResult {
+        initial_fabric,
+        final_fabric: best_fabric,
+        per_program: initial_costs.into_iter().zip(best_costs.into_iter()).collect(),
+        states: best_states,
+        cost_history,
+    }
+}
+
+// ============================================================================
 // VISUALIZATION
 // ============================================================================
 
@@ -1416,6 +1638,7 @@ impl PlacementResult {
             TileType::MU  => "#B3FFB3",
             TileType::CU  => "#FFB380",
             TileType::MMU => "#E0B3FF",
+            TileType::Reserved => "#CCCCCC",
         }
     }
 

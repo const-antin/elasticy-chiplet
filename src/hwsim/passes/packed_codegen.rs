@@ -1194,9 +1194,14 @@ impl ConvertPackedToDynamicBluespecPass {
             fields.push(format!("    id: StreamID{{ id:{}, compute_type: {} }},", typed_sid, group_ctoks[sid]));
             fields.push(format!("    targets: vecFromListPad({}, tagged Invalid),", targets_list));
             fields.push(format!("    ready: {},", bsv_bool(ready_signal)));
-            let (lx, ly) = placement.get(&sid).copied().unwrap_or((0, 0));
-            fields.push(format!("    loc_x: fromInteger({}),", lx));
-            fields.push(format!("    loc_y: fromInteger({})", ly));
+            if let Some(&(row, col)) = placement.get(&sid) {
+                fields.push(format!(
+                    "    placement: tagged Valid Location{{ x: fromInteger({}), y: fromInteger({}) }}",
+                    col, row
+                ));
+            } else {
+                fields.push("    placement: tagged Invalid".to_string());
+            }
 
             pkg.push_str(&format!(
                 "Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n",
