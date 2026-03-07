@@ -51,7 +51,7 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
     ready: True
  };
 ReconfigurableMETA_CHAIN_3_Config config_2 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_Partition PartitionConfig { input_idx: fromInteger(1), sel_idx: fromInteger(2), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Cons(tagged Valid fromInteger(2), Nil))), tagged Invalid), min_sel_idx: fromInteger(0) }),
+    mu1: tagged Valid (tagged Tag_Partition PartitionConfig { input_idx: fromInteger(1), sel_idx: fromInteger(2), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Cons(tagged Valid fromInteger(2), Nil))), tagged Invalid), min_sel_idx: fromInteger(0), hold_rank: 0 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_MU },
@@ -59,7 +59,7 @@ ReconfigurableMETA_CHAIN_3_Config config_2 = ReconfigurableMETA_CHAIN_3_Config {
     ready: False
  };
 ReconfigurableMETA_CHAIN_3_Config config_3 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_Partition PartitionConfig { input_idx: fromInteger(0), sel_idx: fromInteger(1), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Cons(tagged Valid fromInteger(3), Nil))), tagged Invalid), min_sel_idx: fromInteger(3) }),
+    mu1: tagged Valid (tagged Tag_Partition PartitionConfig { input_idx: fromInteger(0), sel_idx: fromInteger(1), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Cons(tagged Valid fromInteger(3), Nil))), tagged Invalid), min_sel_idx: fromInteger(3), hold_rank: 0 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:1, compute_type: ComputeType_MU },
@@ -67,7 +67,7 @@ ReconfigurableMETA_CHAIN_3_Config config_3 = ReconfigurableMETA_CHAIN_3_Config {
     ready: False
  };
 ReconfigurableMETA_CHAIN_3_Config config_4 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_Partition PartitionConfig { input_idx: fromInteger(2), sel_idx: fromInteger(3), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Nil)), tagged Invalid), min_sel_idx: fromInteger(6) }),
+    mu1: tagged Valid (tagged Tag_Partition PartitionConfig { input_idx: fromInteger(2), sel_idx: fromInteger(3), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Nil)), tagged Invalid), min_sel_idx: fromInteger(6), hold_rank: 0 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_MU },

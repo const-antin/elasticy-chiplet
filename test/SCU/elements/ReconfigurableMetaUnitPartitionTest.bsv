@@ -52,7 +52,8 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
                         input_idx: fromInteger(0), 
                         sel_idx: fromInteger(1), 
                         output_idx: output_idx, 
-                        min_sel_idx: fromInteger(0)}, StreamID{ id: 0, compute_type: ComputeType_MU });
+                        min_sel_idx: fromInteger(0),
+                        hold_rank: 0}, StreamID{ id: 0, compute_type: ComputeType_MU });
 
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0};
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));

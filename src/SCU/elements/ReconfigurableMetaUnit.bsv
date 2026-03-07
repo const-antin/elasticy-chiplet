@@ -26,6 +26,10 @@ import Reshape::*;
 import Rotate::*;
 import TiledRetileStreamify::*;
 import TiledReshape::*;
+import ParallelHelper::*;
+import ParallelSync::*;
+import Deparallelize::*;
+import Threshold::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
@@ -67,6 +71,10 @@ module mkReconfigurableMetaUnit#(
     let rotate <- mkRotate(id);
     let tiledreshape <- mkTiledReshape(id);
     let tiledretilestreamify <- mkTiledRetileStreamify(id);
+    let parallel_helper <- mkParallelHelper(id);
+    let parallel_sync <- mkParallelSync(id);
+    let deparallelize <- mkDeparallelize(id);
+    let threshold_node <- mkThreshold(id);
 
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
@@ -101,6 +109,10 @@ module mkReconfigurableMetaUnit#(
             rotate.recv.datain(v);
             tiledretilestreamify.recv.datain(v);
             tiledreshape.recv.datain(v);
+            parallel_helper.recv.datain(v);
+            parallel_sync.recv_a.datain(v);
+            deparallelize.recv_a.datain(v);
+            threshold_node.recv.datain(v);
         end 
         if (demuxed_inputs[1] matches tagged Valid .v) begin
             expand_ref.recv_ref.datain(v);
@@ -108,6 +120,8 @@ module mkReconfigurableMetaUnit#(
             promote_outer.recv_2.datain(v);
             reassemble.recv_inputs[0].datain(v);
             repeat_ref.recv_ref.datain(v);
+            parallel_sync.recv_b.datain(v);
+            deparallelize.recv_b.datain(v);
         end 
         if (demuxed_inputs[2] matches tagged Valid .v) begin
             reassemble.recv_inputs[1].datain(v);
@@ -149,6 +163,14 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, tiledretilestreamify.send.ack);
             end else if (tiledreshape.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, tiledreshape.send.ack);
+            end else if (parallel_helper.send()[0].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, parallel_helper.send()[0].ack);
+            end else if (parallel_sync.send()[0].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, parallel_sync.send()[0].ack);
+            end else if (deparallelize.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, deparallelize.send.ack);
+            end else if (threshold_node.send_data.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, threshold_node.send_data.ack);
             end
         end else if (i == 1) begin
             if (broadcast.send()[1].dataout() matches tagged Valid .v) begin
@@ -157,6 +179,12 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, partition.send_outputs[1].ack);
             end else if (rotate.send_2.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, rotate.send_2.ack);
+            end else if (parallel_helper.send()[1].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, parallel_helper.send()[1].ack);
+            end else if (parallel_sync.send()[1].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, parallel_sync.send()[1].ack);
+            end else if (threshold_node.send_pred.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, threshold_node.send_pred.ack);
             end
         end else if (i == 2) begin
             if (broadcast.send()[2].dataout() matches tagged Valid .v) begin
@@ -251,14 +279,20 @@ module mkReconfigurableMetaUnit#(
             retile.recv.accept ||
             rotate.recv.accept ||
             tiledretilestreamify.recv.accept ||
-            tiledreshape.recv.accept;
+            tiledreshape.recv.accept ||
+            parallel_helper.recv.accept ||
+            parallel_sync.recv_a.accept ||
+            deparallelize.recv_a.accept ||
+            threshold_node.recv.accept;
 
         deq_from[1] =
             expand_ref.recv_ref.accept ||
             partition.recv_inputs.accept ||
             promote_outer.recv_2.accept ||
             reassemble.recv_inputs[0].accept ||
-            repeat_ref.recv_ref.accept;
+            repeat_ref.recv_ref.accept ||
+            parallel_sync.recv_b.accept ||
+            deparallelize.recv_b.accept;
 
         deq_from[2] =
             reassemble.recv_inputs[1].accept;
@@ -301,7 +335,7 @@ module mkReconfigurableMetaUnit#(
             output_selector <= replicate(tagged Invalid);
         end
         
-        Vector#(16, Maybe#(ReconfigurableMetaUnitState)) c_old = replicate(tagged Invalid);
+        Vector#(20, Maybe#(ReconfigurableMetaUnitState)) c_old = replicate(tagged Invalid);
 
         c_old[0] <- broadcast.set_new_config(new_config);
         c_old[1] <- counter.set_new_config(new_config, sid);
@@ -319,9 +353,13 @@ module mkReconfigurableMetaUnit#(
         c_old[13] <- rotate.set_new_config(new_config);
         c_old[14] <- tiledretilestreamify.set_new_config(new_config);
         c_old[15] <- tiledreshape.set_new_config(new_config);
+        c_old[16] <- parallel_helper.set_new_config(new_config);
+        c_old[17] <- parallel_sync.set_new_config(new_config);
+        c_old[18] <- deparallelize.set_new_config(new_config);
+        c_old[19] <- threshold_node.set_new_config(new_config);
 
         Maybe#(ReconfigurableMetaUnitState) c_to_store = tagged Invalid;
-        for (UInt#(32) i = 0; i < 16; i = i + 1) begin 
+        for (UInt#(32) i = 0; i < 20; i = i + 1) begin 
             if (c_old[i] matches tagged Valid .c) begin 
                 c_to_store = c_old[i];
             end 
@@ -350,6 +388,10 @@ module mkReconfigurableMetaUnit#(
             rotate.set_state(v);
             tiledreshape.set_state(v);
             tiledretilestreamify.set_state(v);
+            parallel_helper.set_state(v);
+            parallel_sync.set_state(v);
+            deparallelize.set_state(v);
+            threshold_node.set_state(v);
         end
     endmethod 
 
@@ -372,6 +414,10 @@ module mkReconfigurableMetaUnit#(
         rotate.set_default_config();
         tiledreshape.set_default_config();
         tiledretilestreamify.set_default_config();
+        parallel_helper.set_default_config();
+        parallel_sync.set_default_config();
+        deparallelize.set_default_config();
+        threshold_node.set_default_config();
     endmethod
     
     method Bool active();
@@ -391,6 +437,10 @@ module mkReconfigurableMetaUnit#(
         retile.active() ||
         rotate.active() ||
         tiledreshape.active() ||
-        tiledretilestreamify.active();
+        tiledretilestreamify.active() ||
+        parallel_helper.active() ||
+        parallel_sync.active() ||
+        deparallelize.active() ||
+        threshold_node.active();
     endmethod
 endmodule 

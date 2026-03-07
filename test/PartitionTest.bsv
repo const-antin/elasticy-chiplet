@@ -46,7 +46,8 @@ module mkPartitionTest (Empty);
                         input_idx: fromInteger(0),
                         sel_idx: fromInteger(1),
                         output_idx: out_vec,
-                        min_sel_idx: fromInteger(3)
+                        min_sel_idx: fromInteger(3),
+                        hold_rank: 0
                     },
                     tagged Invalid
                 );

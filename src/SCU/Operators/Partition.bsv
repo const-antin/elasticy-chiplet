@@ -53,8 +53,11 @@ module mkPartition#(
     Vector#(NUM_PORTS, Wire#(Bool)) new_dequeued <- replicateM(mkDWire(False));
     Vector#(NUM_PORTS, Reg#(Bool)) dequeued <- replicateM(mkConfigReg(False));
     Wire#(Bool) accept_wire <- mkDWire(False);
+    Wire#(Bool) sel_accept_wire <- mkDWire(False);
+    Wire#(Bool) at_hold_rank_boundary <- mkDWire(False);
     Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
     Reg#(UInt#(TLog#(MAX_PARTITION))) min_sel_idx <- mkReg(0);
+    Reg#(StopToken) hold_rank_reg <- mkReg(0);
 
     Wire#(Bool) activityWire <- mkDWire(False);
     
@@ -89,6 +92,9 @@ module mkPartition#(
         if (tpl_4(inner_tuple) == 1) begin
             is_end <= True;
         end
+        if (tpl_2(inner_tuple) >= hold_rank_reg) begin
+            at_hold_rank_boundary <= True;
+        end
 
         // Partitioning: mask-selected get the inner message; on end token, active\mask get a bare end signal
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
@@ -118,6 +124,11 @@ module mkPartition#(
         // $display("Setting accept_wire to %d", all_dequeued);
         Bool has_work = compute_ran || (pack(who) != 0);
         accept_wire <= all_dequeued && has_work;
+        if (hold_rank_reg == 0) begin
+            sel_accept_wire <= all_dequeued && has_work;
+        end else begin
+            sel_accept_wire <= all_dequeued && has_work && at_hold_rank_boundary;
+        end
 
         if (all_dequeued) begin
             `DEBUG_PARTITION_DISPLAY(("All dequeued"));
@@ -139,7 +150,7 @@ module mkPartition#(
             selector_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return accept_wire;
+            return sel_accept_wire;
         endmethod
     endinterface 
 
@@ -178,6 +189,7 @@ module mkPartition#(
         let prev_configured = configured;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Partition .x) begin 
             min_sel_idx <= x.min_sel_idx;
+            hold_rank_reg <= x.hold_rank;
             Vector#(NUM_PORTS, Bool) local_active = replicate(False);
             UInt#(TAdd#(1, TLog#(NUM_PORTS))) count = 0;
             for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
