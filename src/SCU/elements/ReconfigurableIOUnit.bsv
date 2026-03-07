@@ -6,7 +6,6 @@ import Types::*;
 import Parameters::*;
 import StmtFSM::*;
 import PreemptionTable::*;
-import Operation::*;
 import ConfigReg::*;
 import IOHelper::*;
 import SelectGenHelper::*;
@@ -94,7 +93,7 @@ typedef Tuple2#(Maybe#(ReconfigurableIOUnitConfig), Maybe#(ReconfigurableIOUnitS
 
 // ================== Generic child interface ==================
 interface AR_Linear;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_data;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
 
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableIOUnitState state);
@@ -183,25 +182,23 @@ module mkAR_Linear#(
         opened <= True;
     endrule
 
-    // ---- derive extent/active/lastDim from tensor_shape/out_shape ----
     rule derive_meta (opened && !metaReady && configured == CONFIGURED && !reconfiguring);
-        Vector#(8, UInt#(32)) ext = extent;
-        Vector#(8, Bool)      act = activeReg;
+        Vector#(8, UInt#(32)) ext = replicate(1);
+        Vector#(8, Bool)      act = replicate(False);
         UInt#(4)              ld  = 0;
 
         for (Integer d = 0; d < 8; d = d + 1) begin
             let osh = out_shape[d];
-            let tsh = tensor_shape[d];
-            Bool a = (osh != 0 || tsh != 0);
+            Bool a = (osh != 0);
             act[d] = a;
-            ext[d] = (osh != 0) ? osh : ((tsh != 0) ? tsh : 1);
-            if (a) ld = ld + 1;  // Count total active dimensions
+            ext[d] = (osh != 0) ? osh : 1;
+            if (a) ld = ld + 1;
         end
 
         idxV     <= replicate(0);
         extent   <= ext;
         activeReg <= act;
-        lastDim  <= ld;  // Total number of active dims = stop token when all complete
+        lastDim  <= ld;
         metaReady <= True;
     endrule
 
@@ -261,8 +258,8 @@ module mkAR_Linear#(
     endrule
 
     interface SendCommit send_data;
-        method Maybe#(ChannelMessage) dataout();
-            return output_message;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
         endmethod
 
         method Action ack();
@@ -335,8 +332,8 @@ module mkAR_Linear#(
 endmodule
 
 interface AR_Dynamic;
-    interface RecvCommit#(ChannelMessage) recv_pulse;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_data;
+    interface RecvCommit#(ChannelMessageBits) recv_pulse;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
 
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableIOUnitState state);
@@ -445,10 +442,9 @@ module mkAR_Dynamic#(
 
         for (Integer d = 0; d < 8; d = d + 1) begin
             let osh = out_shape[d];
-            let tsh = tensor_shape[d];
-            Bool a = (osh != 0 || tsh != 0);
+            Bool a = (osh != 0);
             act[d] = a;
-            ext[d] = (osh != 0) ? osh : ((tsh != 0) ? tsh : 1);
+            ext[d] = (osh != 0) ? osh : 1;
             if (a) begin
                 ld  = ld + 1;
                 tot = tot * ext[d];
@@ -493,8 +489,8 @@ module mkAR_Dynamic#(
     endrule
 
     interface RecvCommit recv_pulse;
-        method Action datain(ChannelMessage msg);
-            recv_msg <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            recv_msg <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return recv_pulse_accepted;
@@ -522,8 +518,8 @@ module mkAR_Dynamic#(
                 idxV <= nextIdxV;
             end
         endmethod
-        method Maybe#(ChannelMessage) dataout();
-            return data_out;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, data_out);
         endmethod
     endinterface
 
@@ -598,8 +594,8 @@ endmodule
 
 // ================== Random Reader (address-driven) ==================
 interface AR_Random;
-    interface RecvCommit#(ChannelMessage) recv_addr;
-    interface SendCommit#(Maybe#(ChannelMessage)) send_data;
+    interface RecvCommit#(ChannelMessageBits) recv_addr;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
 
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableIOUnitState state);
@@ -734,8 +730,8 @@ module mkAR_Random#(
     endrule 
 
     interface RecvCommit recv_addr;
-        method Action datain(ChannelMessage msg);
-            addr_in <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            addr_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return dequeue_addr;
@@ -748,8 +744,8 @@ module mkAR_Random#(
                 send_ack.send();
             end
         endmethod 
-        method Maybe#(ChannelMessage) dataout();
-            return data_out;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, data_out);
         endmethod
     endinterface
 
@@ -816,7 +812,7 @@ module mkAR_Random#(
 endmodule
 
 interface AW_Linear;
-    interface RecvCommit#(ChannelMessage) recv_data;
+    interface RecvCommit#(ChannelMessageBits) recv_data;
 
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
     method Action set_state(ReconfigurableIOUnitState state);
@@ -909,8 +905,8 @@ module mkAW_Linear#(
     endrule
 
     interface RecvCommit recv_data;
-        method Action datain(ChannelMessage msg);
-            data_in <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            data_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return input_used;
@@ -973,8 +969,8 @@ endmodule
 
 // ================== Random Writer (pulse-gated, stride-aware) ==================
 interface AW_Random;
-    interface RecvCommit#(ChannelMessage) recv_addr;
-    interface RecvCommit#(ChannelMessage) recv_data;
+    interface RecvCommit#(ChannelMessageBits) recv_addr;
+    interface RecvCommit#(ChannelMessageBits) recv_data;
 
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
     method Action set_state(ReconfigurableIOUnitState state);
@@ -1114,8 +1110,8 @@ module mkAW_Random#(
     endrule
 
     interface RecvCommit recv_data;
-        method Action datain(ChannelMessage msg);
-            data_in <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            data_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return data_in_used;
@@ -1123,8 +1119,8 @@ module mkAW_Random#(
     endinterface
 
     interface RecvCommit recv_addr;
-        method Action datain(ChannelMessage msg);
-            addr_in <= msg;
+        method Action datain(ChannelMessageBits msg_bits);
+            addr_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
             return addr_in_used;
@@ -1199,7 +1195,7 @@ endmodule
 // ================== SelectGen child (stub) ==================
 
 interface SelectGen;
-    interface SendCommit#(Maybe#(ChannelMessage)) send;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send;
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableIOUnitState state);
     method Action set_default_config();
@@ -1280,8 +1276,8 @@ module mkSelectGen#(
     endmethod
 
     interface SendCommit send;
-        method Maybe#(ChannelMessage) dataout();
-            return output_message;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
         endmethod
 
         method Action ack();
@@ -1317,7 +1313,7 @@ endmodule
 
 // TODO: Tensor shape affects stop tokens in theory! If we have more than just a Batch dim. 
 interface MetaDataGen;
-    interface SendCommit#(Maybe#(ChannelMessage)) send;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send;
 
     method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
     method Action set_state(ReconfigurableIOUnitState state);
@@ -1374,8 +1370,8 @@ module mkMetaDataGen#(
     endrule
     
     interface SendCommit send;
-        method Maybe#(ChannelMessage) dataout();
-            return output_message;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
         endmethod
 
         method Action ack();
@@ -1458,8 +1454,8 @@ interface ReconfigurableIOUnit_IFC;
 endinterface
 
 module mkReconfigurableIOUnit#(
-Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) inputs,
-Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage)) outputs,
+Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) inputs,
+Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outputs,
 Reg#(Maybe#(GlobalPortID)) my_id,
 Bit#(4) id
 ) (ReconfigurableIOUnit_IFC);
@@ -1485,7 +1481,7 @@ Bit#(4) id
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (input_selector[i] matches tagged Valid .v) begin
                 if (inputs[v].notEmpty) begin
-                    demuxed_inputs[i] = tagged Valid inputs[v].first;
+                    demuxed_inputs[i] = tagged Valid unpack(inputs[v].first);
                 end
             end
         end
@@ -1495,36 +1491,36 @@ Bit#(4) id
 
         // Units that take ONE input (single .recv interface)
         if (demuxed_inputs[0] matches tagged Valid .v) begin
-            aw_linear.recv_data.datain(v);
-            aw_random.recv_addr.datain(v);
-            ar_dynamic.recv_pulse.datain(v);
-            ar_random.recv_addr.datain(v);
+            aw_linear.recv_data.datain(pack(v));
+            aw_random.recv_addr.datain(pack(v));
+            ar_dynamic.recv_pulse.datain(pack(v));
+            ar_random.recv_addr.datain(pack(v));
         end
         if (demuxed_inputs[1] matches tagged Valid .v) begin
-            aw_random.recv_data.datain(v);
+            aw_random.recv_data.datain(pack(v));
         end 
         // $display("Attached inputs");
     endrule 
 
     function findOutput(Integer i);
-        Maybe#(Tuple2#(ChannelMessage, Action)) r = tagged Invalid;
+        Maybe#(Tuple2#(ChannelMessageBits, Action)) r = tagged Invalid;
         // Extended: Add all relevant multi-output units where appropriate per output i.
         // i == 0: ar_linear, ar_dynamic, ar_random, aw_linear, aw_random, select_gen, meta_data_gen
         if (i == 0) begin 
             if (ar_linear.send_data.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, ar_linear.send_data.ack);
+                r = tagged Valid tuple2(pack(v), ar_linear.send_data.ack);
             end
             else if (ar_dynamic.send_data.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, ar_dynamic.send_data.ack);
+                r = tagged Valid tuple2(pack(v), ar_dynamic.send_data.ack);
             end
             else if (ar_random.send_data.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, ar_random.send_data.ack);
+                r = tagged Valid tuple2(pack(v), ar_random.send_data.ack);
             end
             else if (select_gen.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, select_gen.send.ack);
+                r = tagged Valid tuple2(pack(v), select_gen.send.ack);
             end
             else if (meta_data_gen.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, meta_data_gen.send.ack);
+                r = tagged Valid tuple2(pack(v), meta_data_gen.send.ack);
             end
         end
         return r;
@@ -1535,14 +1531,15 @@ Bit#(4) id
         // TODO: Do this for both inputs and outputs
         Bool r = True;
         // Check if idx appears as a value in input_selector
+        ChannelMessage cm_idx = unpack(inputs[idx].first);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             if (
                 input_selector[i] matches tagged Valid .v &&& 
                 v == fromInteger(idx) 
                 &&& inputs[idx].notEmpty 
-                &&& inputs[idx].first.body matches tagged Tag_Inner .inner_tuple 
+                &&& cm_idx.body matches tagged Tag_Inner .inner_tuple 
                 &&& isValid(my_id) 
-                &&& inputs[idx].first.id.sid == my_id.Valid.sid 
+                &&& cm_idx.id.sid == my_id.Valid.sid 
                 &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
                 ) 
                 begin
@@ -1555,7 +1552,7 @@ Bit#(4) id
     // (* no_implicit_conditions *)
     rule enqueue_outputs if (!reconfiguring);
         // $display("Running enqueue_outputs");
-        Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
+        Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessageBits, Action))) unit_outputs_standard_order = genWith(findOutput);
 
         Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) sel_inverse = replicate(tagged Invalid);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -1566,14 +1563,15 @@ Bit#(4) id
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
             Bool not_for_unit_i = notForUnit(i);
+            ChannelMessage cm_i = unpack(inputs[i].first);
             if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull &&&
-                inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
                 let {inner_data, st, inner_count, end_token} = inner_tuple;
                 let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                let to_enq = ChannelMessage {
+                let to_enq = pack(ChannelMessage {
                     body: tagged Tag_Inner next_tuple,
-                    id: inputs[i].first.id
-                };
+                    id: cm_i.id
+                });
                 outputs[i].enq(to_enq);
                 passed_through[i] <= True;
             end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin

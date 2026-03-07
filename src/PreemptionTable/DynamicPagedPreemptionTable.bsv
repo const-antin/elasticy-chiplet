@@ -99,7 +99,7 @@ module mkDynamicPagedPreemptionTable#(
     RecvCommitToFIFOF#(SchedulerToPreemption) preempt_request_recv <- mkRecvCommitToFIFOF;
     RecvCommitToFIFOF#(SchedulerToPreemptionWithDest) preempt_request_fwd_recv <- mkRecvCommitToFIFOF;
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
-    RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(ChannelMessageBits) into_preempt_recv <- mkRecvCommitToFIFOF;
 
     // CReg-based paged storage enabling concurrent enq (port 1) + deq (port 0)
     PagedRegFileOfFIFOs#(max_active_entries, total_pages, page_size, StorageType) storage <- mkConcurrentPagedRegFileOfFIFOs();
@@ -138,6 +138,7 @@ module mkDynamicPagedPreemptionTable#(
     endrule
 
     rule mark_initialized if (!initialized &&& storage.is_ready());
+        `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: Initialized", cc));
         initialized <= True;
     endrule
 
@@ -159,11 +160,11 @@ module mkDynamicPagedPreemptionTable#(
                 states.upd(slot, Draining);
 
                 // Enqueue initial Tag_Divider
-                StorageType tag_div = tagged Tag_ChannelMessage ChannelMessage {
+                StorageType tag_div = tagged Tag_ChannelMessage pack(ChannelMessage {
                     body: tagged Tag_Divider,
                     id: id,
                     ctr: 0
-                };
+                });
                 storage.enq(slot, tag_div);
 
                 let t <- get_time();
@@ -186,15 +187,16 @@ module mkDynamicPagedPreemptionTable#(
     rule handle_input if (initialized);
         did_something_dreg <= True;
         let in = into_preempt_recv.fifof.first();
-        let maybe_loc = camLookup(in.id);
+        ChannelMessage in_cm = unpack(in);
+        let maybe_loc = camLookup(in_cm.id);
 
         if (maybe_loc matches tagged Invalid) begin
-            let _alloc <- allocateSlot(in.id);
+            let _alloc <- allocateSlot(in_cm.id);
         end else begin
             let loc = maybe_loc.Valid;
 
             if (storage.notFull(loc)) begin
-                case (in.body) matches
+                case (in_cm.body) matches
                     tagged Tag_Divider: begin
                         if (states.sub(loc) == Storing) begin
                             states.upd(loc, Draining);
@@ -331,22 +333,22 @@ module mkDynamicPagedPreemptionTable#(
             tagged Tag_Request .rq: begin
                 preempt_request_fwd_recv.fifof.deq();
                 bypass_reg[1] <= tagged Valid DataWithTarget {
-                    data: ChannelMessage {
+                    data: pack(ChannelMessage {
                         body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                         id: rq.request_id,
                         ctr: 0
-                    },
+                    }),
                     x: dest_x, y: dest_y
                 };
             end
             tagged Tag_Terminate .rq: begin
                 preempt_request_fwd_recv.fifof.deq();
                 bypass_reg[1] <= tagged Valid DataWithTarget {
-                    data: ChannelMessage {
+                    data: pack(ChannelMessage {
                         body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                         id: rq.request_id,
                         ctr: 0
-                    },
+                    }),
                     x: dest_x, y: dest_y
                 };
             end

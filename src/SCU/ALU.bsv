@@ -3,7 +3,6 @@ package ALU;
 import Types::*;
 import Parameters::*;
 import Configs::*;
-import Operation::*;
 
 interface ALU;
     method Tile compute_unary(Tile x, Opcode opc);

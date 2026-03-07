@@ -1,6 +1,6 @@
 package Reconfigurable_PMU_3META_COMPUTE;
 
-import Types::*; import ActivityTypes::*; import Parameters::*; import Operation::*;
+import Types::*; import ActivityTypes::*; import Parameters::*;
 import Vector::*; import List::*;
 import ReconfigurableMetaUnit::*; import ReconfigurableScalarUnit::*;
 import ReconfigurableIOUnit::*; import ReconfigurableMatmulUnit::*; import ReconfigurableMemoryUnit::*;
@@ -49,6 +49,21 @@ function ReconfigurablePMU_3META_COMPUTE_State createEmptyReconfigurablePMU_3MET
     };
 endfunction 
 
+function ChannelMessage as_channel_message(ChannelMessageBits data);
+    return unpack(data);
+endfunction
+
+function FIFOF#(ChannelMessageBits) as_bits_fifof(FIFOF#(ChannelMessage) f);
+    return interface FIFOF#(ChannelMessageBits);
+        method Action enq(ChannelMessageBits x) = f.enq(unpack(x));
+        method Action deq() = f.deq();
+        method ChannelMessageBits first() = pack(f.first());
+        method Bool notEmpty() = f.notEmpty();
+        method Bool notFull() = f.notFull();
+        method Action clear() = f.clear();
+    endinterface;
+endfunction
+
 interface GetPortResponse;
     method ActionValue#(ResponseChannel) get_port_response();
     method Bool has_port_response();
@@ -65,13 +80,13 @@ typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurablePMU_3META_COMPUTE;
     method ActionValue#(Bit#(NUM_PORTS)) reconfigure_me(ReconfigurablePMU_3META_COMPUTE_Config new_config, Bit#(NUM_PORTS) blocked);
-    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessage)) recvs;
+    interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     interface Vector#(NUM_PORTS, SendCommit#(Maybe#(DataWithPTarget))) sends_maybe;
     method NodeState get_activity();
     interface Vector#(NUM_PORTS, FIFOF#(StreamID)) unblock_token_out_fifo;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
-    interface RecvCommit#(ChannelMessage) neighbor_in;
+    interface RecvCommit#(ChannelMessageBits) neighbor_in;
     interface SendCommit#(DataWithPTarget) neighbor_out;
 
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
@@ -82,14 +97,14 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
 
     /****** Internal Pipeline ******/
     // Data in internal pipeline
-    Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessage))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
+    Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
 
 
     /****** IO Interfaces ******/
     // Data from interconnect: frominterconnect_fifof -> input_fifos -> input_adapter -> internal_fifos
-    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessage)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessage);
+    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessageBits)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessageBits);
     // This data is then put into the input_fifos
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) input_fifos <- replicateM(mkPipelineFIFOF);
 
     // Input adaptation for opening and closing channels:
     function mkHandshakeTest(Integer i) = actionvalue
@@ -110,8 +125,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // Configuration State
     Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
-    Reg#(Maybe#(Tuple2#(ChannelMessage, Bool))) pending_config_msg <- mkReg(tagged Invalid);    
-    Reg#(Maybe#(ChannelMessage)) upcoming_configuration <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Tuple2#(ChannelMessageBits, Bool))) pending_config_msg <- mkReg(tagged Invalid);    
+    Reg#(Maybe#(ChannelMessageBits)) upcoming_configuration <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(Bool) configured <- mkConfigReg(False);
     Reg#(Bool) draining <- mkConfigReg(False);
@@ -129,7 +144,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // Neighbor adapters bridge RecvCommit/SendCommit (external interconnect) to local FIFOFs (used by mkMemoryUnit).
     // These adapters simply wrap a FIFO with commit-style methods (recv/send) so the fabric can apply
     // backpressure/ack semantics without changing mkMemoryUnit’s FIFO-based implementation.
-    RecvCommitToFIFOF#(ChannelMessage) neighborInAdapter <- mkFIFOFToRecvCommitChannelMessage;
+    RecvCommitToFIFOF#(ChannelMessageBits) neighborInAdapter <- mkRecvCommitToFIFOF;
     SendCommitToFIFOF#(DataWithPTarget) neighborOutAdapter <- mkFIFOFToSendCommitDataWithPTarget;
 
     // Stages (always instantiated)
@@ -201,7 +216,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
 
     // The unit is ready for new data if either (a) all previous data that has been sent into the preemption buffer has arrived (indicated by tag_divider)
     // at the input buffer, or when Tag_Data for the unit from the preemption buffer has arrived (then all internal state has also arrived already).
-    function Bool is_ready_for_new_data(Tuple2#(InputHandshake_IFC, RecvCommitToFIFOF#(ChannelMessage)) x); 
+    function Bool is_ready_for_new_data(Tuple2#(InputHandshake_IFC, RecvCommitToFIFOF#(ChannelMessageBits)) x); 
         let input_hs = tpl_1(x);
         let from_ic = tpl_2(x);
         let a = input_hs.ready_for_new_data();
@@ -210,9 +225,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
         // If data for this unit is already there, this means that all Tag_Inner has been sent already and a divider is still incoming.
         // In this case, we can also apply the state change.
         if (from_ic.fifof.notEmpty &&& 
-            from_ic.fifof.first.body matches tagged Tag_Data .data &&& 
+            as_channel_message(from_ic.fifof.first).body matches tagged Tag_Data .data &&& 
             isValid(id) &&& 
-            from_ic.fifof.first.id.sid == id.Valid.sid) begin 
+            as_channel_message(from_ic.fifof.first).id.sid == id.Valid.sid) begin 
             b = True;
         end 
         return a || b;
@@ -223,7 +238,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // Input adaptation (non-state messages)
     (* preempts = "apply_state, forward" *)
     rule apply_state if (!reconfiguring &&& all_ready_for_new_data && !configured && !draining);
-        if (isValid(upcoming_configuration) &&& upcoming_configuration.Valid.body matches tagged Tag_State .st &&& st matches tagged Tag_PMU_3META_COMPUTE .pm_cfg) begin
+        if (isValid(upcoming_configuration) &&& as_channel_message(upcoming_configuration.Valid).body matches tagged Tag_State .st &&& st matches tagged Tag_PMU_3META_COMPUTE .pm_cfg) begin
             `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Setting state from prior configuration"));
             pmu1.set_state(pm_cfg.pmu1);
             mu1.set_state(pm_cfg.mu1);
@@ -259,26 +274,28 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
         if (configured) begin 
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
                 if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
-                    let msg = input_fifos[i].first;
-                    if (msg.body matches tagged Tag_Data .d &&& isValid(id) &&& msg.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
-                        msg.body = tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d));
+                    let raw_msg = input_fifos[i].first;
+                    let cm = as_channel_message(raw_msg);
+                    ChannelMessageBits enq_msg = raw_msg;
+                    if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
+                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d)), id: cm.id, ctr: cm.ctr });
                     end
-                    internal_fifos[0][i].enq(msg);
+                    internal_fifos[0][i].enq(enq_msg);
                     input_fifos[i].deq;
                 end 
             end
         end else begin 
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
                 if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
-                    if (i == 0 &&& input_fifos[0].first.body matches tagged Tag_State .st) begin 
+                    if (i == 0 &&& as_channel_message(input_fifos[0].first).body matches tagged Tag_State .st) begin 
                         `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Using Tag_State message to configure"));
                         input_fifos[0].deq;
                         upcoming_configuration <= tagged Valid input_fifos[0].first;
-                    end else if (input_fifos[i].first.body matches tagged Tag_Data .d &&& isValid(id) &&& input_fifos[i].first.id.sid == id.Valid.sid) begin 
+                    end else if (as_channel_message(input_fifos[i].first).body matches tagged Tag_Data .d &&& isValid(id) &&& as_channel_message(input_fifos[i].first).id.sid == id.Valid.sid) begin 
                         `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Waiting with forwarding data because dividers have not all arrived yet"));
                     end else begin
                         `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("Forwarding data from interconnect into input_fifo: ", fshow(input_fifos[i].first)));
-                        internal_fifos[0][i].enq(input_fifos[i].first);
+                        internal_fifos[0][i].enq(unpack(input_fifos[i].first));
                         input_fifos[i].deq;
                     end 
                 end 
@@ -289,17 +306,18 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // Ensure block tokens have priority over regular data messages
     rule attach_out if (!reconfiguring && isValid(id)); 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            Tuple2#(ChannelMessage, Bool) element = ?;
+            Tuple2#(ChannelMessageBits, Bool) element = ?;
 
             if (i == 0 && isValid(pending_config_msg)) begin 
                 output_units[i].recv.datain(pending_config_msg.Valid);
             end else if (output_fifo[i].notEmpty) begin 
-                if (output_fifo[i].first.body matches tagged Tag_Divider) begin 
+                ChannelMessage out_cm = unpack(output_fifo[i].first);
+                if (out_cm.body matches tagged Tag_Divider) begin 
                     element = tuple2(output_fifo[i].first, True);
-                end else if (output_fifo[i].first.id.sid != id.Valid.sid) begin 
+                end else if (out_cm.id.sid != id.Valid.sid) begin 
                     element = tuple2(output_fifo[i].first, True);
-                end else if (output_fifo[i].first.body matches tagged Tag_Inner .data &&& output_fifo[i].first.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = tuple2(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid }, False);
+                end else if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
+                    element = tuple2(pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: out_cm.ctr }), False);
                 end else begin 
                     element = tuple2(output_fifo[i].first, True);
                 end 
@@ -332,7 +350,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
         end
     endrule
 
-    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         mkConnection(output_units[i].send, output_handshakes[i].rcv);
     end
 
@@ -357,7 +375,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
         };
         if (id matches tagged Valid .id) begin 
             let cfg_msg = ChannelMessage { body: tagged Tag_State tagged Tag_PMU_3META_COMPUTE st, id: id, ctr: 0 };
-            pending_config_msg <= tagged Valid tuple2(cfg_msg, True);
+            pending_config_msg <= tagged Valid tuple2(pack(cfg_msg), True);
         end
 
         Vector#(NUM_PORTS, Bool) blocked_units = replicate(False);
@@ -386,7 +404,12 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);
     // Expose neighbor ports for interconnect wiring (commit-style interfaces)
     // The interconnect connects to these; internally we feed mkMemoryUnit with the adapters’ FIFOs.
-    interface neighbor_in = neighborInAdapter.recv;
+    interface RecvCommit neighbor_in;
+        method Action datain(ChannelMessageBits data);
+            neighborInAdapter.recv.datain(data);
+        endmethod
+        method Bool accept() = neighborInAdapter.recv.accept();
+    endinterface
     interface neighbor_out = neighborOutAdapter.send;
 
     method NodeState get_activity() = activity;

@@ -9,7 +9,6 @@ import SpecialFIFOs::*;
 import StmtFSM::*;
 import Types::*;
 import Parameters::*;
-import Operation::*;
 import CPMUGrid::*;
 import Configs::*;
 import SpecialFIFOs::*;
@@ -35,14 +34,14 @@ interface MemoryUnit;
 endinterface
 
 module mkMemoryUnit#(
-    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessage)) input_fifos,
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessage))  output_fifos, 
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) input_fifos,
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits))  output_fifos, 
     Reg#(Maybe#(GlobalPortID)) my_id,
     Int#(32) x, 
     Int#(32) y,
     Bit#(4) stage_position, 
-    FIFOF#(ChannelMessage) neighbor_in,
-    FIFOF#(ChannelMessage) neighbor_out
+    FIFOF#(ChannelMessageBits) neighbor_in,
+    FIFOF#(ChannelMessageBits) neighbor_out
 ) (MemoryUnit);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
@@ -86,7 +85,7 @@ module mkMemoryUnit#(
     rule handle_neighbor;
         // handle Neighbor input -> C grid NoC
         if (neighbor_in.notEmpty &&& c_grid_noc_can_put_ch(x, y)) begin
-            ChannelMessage m = neighbor_in.first;
+            ChannelMessage m = unpack(neighbor_in.first);
             if (m.body matches tagged Tag_NoC .p) begin
                 c_grid_noc_put_ch(x, y, encodeNoCPayload(p));
                 $display("neighbor_in_used at (%d, %d): ", x, y, fshow(m));
@@ -94,7 +93,6 @@ module mkMemoryUnit#(
             end else begin
                 let t = $finish(-1); // ERROR this shouldn't happen
             end
-            // Just forward the channel message to the C PMU NoC
         end
 
         // Handle NEIGHBOR output <- C grid NoC
@@ -102,14 +100,13 @@ module mkMemoryUnit#(
             NocChBits bits <- c_grid_noc_get_ch(x, y);
             NoCPayload p = decodeNoCPayload(bits);
 
-            // Build fully-initialized ChannelMessage for NoC routing
             GlobalPortID gid = isValid(my_id)
                 ? my_id.Valid
                 : GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
             let neighbor_outmsg = ChannelMessage { body: tagged Tag_NoC p, id: gid, ctr: 0 };
             neighbor_out_msg <= tagged Valid neighbor_outmsg;
             $display("neighbor_out_msg at (%d, %d): ", x, y, fshow(neighbor_outmsg));
-            neighbor_out.enq(neighbor_outmsg);
+            neighbor_out.enq(pack(neighbor_outmsg));
         end
     endrule 
 
@@ -123,7 +120,7 @@ module mkMemoryUnit#(
         $display("Current rank_count is: ", rank_count);
         // Handle DATA input -> C grid
         if (c_grid_can_put(x, y, 0) &&& input_fifos[rg_data_in_idx].notEmpty &&& (rank_count < storage_limit)) begin
-            ChannelMessage m = input_fifos[rg_data_in_idx].first;
+            ChannelMessage m = unpack(input_fifos[rg_data_in_idx].first);
             Bool should_process = False;
             case (m.body) matches
                 tagged Tag_Inner .inner_tuple: begin
@@ -158,7 +155,7 @@ module mkMemoryUnit#(
         // Handle TOKEN input -> C grid
         if (c_grid_can_put(x, y, 1) &&& input_fifos[rg_token_in_idx].notEmpty) begin
             `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_seen: "));
-            ChannelMessage m = input_fifos[rg_token_in_idx].first;
+            ChannelMessage m = unpack(input_fifos[rg_token_in_idx].first);
             Bool should_process = False;
             case (m.body) matches
                 tagged Tag_Inner .inner_tuple: begin
@@ -248,18 +245,19 @@ module mkMemoryUnit#(
             if (truncate(i) == rg_token_in_idx &&& token_in_used) cond4_val = True;
             
             let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val;
+            ChannelMessage cm_i = unpack(input_fifos[i].first);
             
             // Priority 1: Tag_Inner for a different stage -- pass through on any port
             if (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&&
-                input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&&
-                isValid(my_id) &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&&
+                cm_i.body matches tagged Tag_Inner .inner_tuple &&&
+                isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&&
                 tpl_3(inner_tuple) != unpack(zeroExtend(stage_position))) begin
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
             // Priority 2: Tag_Inner for this stage on a non-PMU port -- increment and pass through
             end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&&
-                input_fifos[i].first.body matches tagged Tag_Inner .inner_tuple &&&
-                isValid(my_id) &&& input_fifos[i].first.id.sid == my_id.Valid.sid &&&
+                cm_i.body matches tagged Tag_Inner .inner_tuple &&&
+                isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&&
                 tpl_3(inner_tuple) == unpack(zeroExtend(stage_position)) &&&
                 truncate(i) != rg_token_out_idx &&&
                 truncate(i) != rg_data_out_idx &&&
@@ -268,27 +266,37 @@ module mkMemoryUnit#(
                 let next_tuple = tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
                 let outmsg = ChannelMessage {
                     body: tagged Tag_Inner next_tuple,
-                    id: input_fifos[i].first.id,
-                    ctr: input_fifos[i].first.ctr
+                    id: cm_i.id,
+                    ctr: cm_i.ctr
                 };
-                output_fifos[i].enq(outmsg);
+                output_fifos[i].enq(pack(outmsg));
                 input_fifos[i].deq;
             // Priority 3: PMU compute
             end else if (combined_cond) begin
                 if (cond1_val &&& token_out_msg matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
-                    output_fifos[i].enq(outmsg);
+                    output_fifos[i].enq(pack(outmsg));
                 end
                 else if (cond2_val &&& data_out_msg matches tagged Valid .outmsg &&& output_fifos[i].notFull) begin
-                    output_fifos[i].enq(outmsg);
+                    output_fifos[i].enq(pack(outmsg));
                 end
                 if ((cond3_val || cond4_val) &&& input_fifos[i].notEmpty) begin
                     input_fifos[i].deq;
                 end
             // Priority 4: Other passthrough
             end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                any_passthrough_activity = True;
+                Bool is_stalled_pmu_input = False;
+                if (configured == CONFIGURED &&&
+                    (truncate(i) == rg_data_in_idx || truncate(i) == rg_token_in_idx) &&&
+                    cm_i.body matches tagged Tag_Inner .inner_tuple &&&
+                    isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&&
+                    tpl_3(inner_tuple) == unpack(zeroExtend(stage_position)))
+                    is_stalled_pmu_input = True;
+
+                if (!is_stalled_pmu_input) begin
+                    output_fifos[i].enq(input_fifos[i].first);
+                    input_fifos[i].deq;
+                    any_passthrough_activity = True;
+                end
             end
         end
         
@@ -306,7 +314,6 @@ module mkMemoryUnit#(
         let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("set_new_config called for PMU at (%d, %d)", x, y));
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
-        // If a valid config is provided, configure the PMU
         let next_configured = NOT_SELECTED;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
@@ -319,8 +326,8 @@ module mkMemoryUnit#(
                     storage_limit <= buff.storage_limit;
                     rank <= buff.rank;
                     
-                    // Capture current state after config
                     BufferizeState paused_st <- c_grid_pause(y, x);
+                    paused_st.rank_count = rank_count;
                     rank_count <= paused_st.rank_count;
                     stored_loc_paused <= paused_st.stored_loc_paused;
                     loaded_loc_paused <= paused_st.loaded_loc_paused;
@@ -341,13 +348,8 @@ module mkMemoryUnit#(
             case (state) matches
                 tagged Tag_Bufferize .buff_state: begin
                     configured <= CONFIGURED;
-                    // Resume with the provided state
-                    Bit#(64) stored_bits = packStorageAddrMaybe(buff_state.stored_loc_paused);
-                    Bit#(64) loaded_bits = packStorageAddrMaybe(buff_state.loaded_loc_paused);
-                    c_grid_resume_bits(y, x, 
-                                     truncate(stored_bits), truncate(stored_bits >> 32),
-                                     truncate(loaded_bits), truncate(loaded_bits >> 32),
-                                     pack(buff_state.token_counter_paused));
+                    c_grid_reset_store_state(y, x);
+                    c_grid_resume(y, x, buff_state);
                     stored_loc_paused <= buff_state.stored_loc_paused;
                     loaded_loc_paused <= buff_state.loaded_loc_paused;
                     token_counter_paused <= buff_state.token_counter_paused;
@@ -355,7 +357,10 @@ module mkMemoryUnit#(
                     let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY((
                         "PMU[%0d,%0d] Restored state via set_state: stored=", x, y,
                         fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
-                        " token_counter=", buff_state.token_counter_paused
+                        " token_counter=", buff_state.token_counter_paused,
+                        " sb_first=", fshow(buff_state.sb_first_paused),
+                        " store_tok_valid=", fshow(buff_state.store_tok_valid_paused),
+                        " store_tok=", fshow(buff_state.store_tok_paused)
                     ));
                 end
             endcase
@@ -365,9 +370,7 @@ module mkMemoryUnit#(
     method Action set_default_config();
         reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            // Resume PMU using the paused snapshot captured in set_new_config.
-            // (Leaving the C PMU "paused" can block internal progress and corrupt subsequent behavior.)
-            c_grid_resume(y, x, stored_loc_paused, loaded_loc_paused, token_counter_paused);
+            c_grid_reset_store_state(y, x);
             rank_count <= 0;
             configured <= CONFIGURED;
         end

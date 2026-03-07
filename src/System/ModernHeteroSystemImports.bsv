@@ -33,7 +33,7 @@ import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
 
 
-typedef 19 NUM_RESOURCES;  // 3 IO + 4 Compute + 4 Meta + 4 Matmul + 4 PMU
+typedef 29 NUM_RESOURCES;  // 5 IO + 6 Compute + 6 Meta + 6 Matmul + 6 PMU
 typedef 4  NUM_PAGE_SIZE;          // elements per page
 typedef 800 NUM_TOTAL_PAGES;       // shared page pool (800 * 4 = 3200 total element slots)
 typedef 20 MAX_STREAM_IDS_PER_TYPE;  // Maximum stream IDs per compute type (IO, CU, MU, MMU, PMU)
@@ -47,12 +47,12 @@ module mkInstructionDecoder_AnyGroupConfig_NUM_INSTRUCTIONS(InstructionDecoder#(
     return d;
 endmodule
 
-// Layout: 5 columns x 4 rows
-// Column 0: p-table at (0,0), IO at (0,1), (0,2), (0,3)
-// Column 1: ComputeDirect at (1,0), (1,1), (1,2), (1,3)
-// Column 2: Meta at (2,0), (2,1), (2,2), (2,3)
-// Column 3: Matmul at (3,0), (3,1), (3,2), (3,3)
-// Column 4: PMU at (4,0), (4,1), (4,2), (4,3)
+// Layout: 5 columns x 6 rows
+// Column 0: p-table at (0,0), IO at (0,1)..(0,5)
+// Column 1: ComputeDirect at (1,0)..(1,5)
+// Column 2: Meta at (2,0)..(2,5)
+// Column 3: Matmul at (3,0)..(3,5)
+// Column 4: PMU at (4,0)..(4,5)
 //
 // Visual layout:
 //
@@ -62,31 +62,33 @@ endmodule
 //   2 | IO        | ComputeDirect | Meta    | Matmul | PMU
 //   3 | IO        | ComputeDirect | Meta    | Matmul | PMU
 //   4 | IO        | ComputeDirect | Meta    | Matmul | PMU
+//   5 | IO        | ComputeDirect | Meta    | Matmul | PMU
+//   6 | IO        | ComputeDirect | Meta    | Matmul | PMU
 
 // Preemption table locationToLinear: map (x,y) to linear index across all types
-// IO: (0,1)->0, (0,2)->1, (0,3)->2
-// ComputeDirect: (1,0)->3, (1,1)->4, (1,2)->5, (1,3)->6
-// Meta: (2,0)->7, (2,1)->8, (2,2)->9, (2,3)->10
-// Matmul: (3,0)->11, (3,1)->12, (3,2)->13, (3,3)->14
-// PMU: (4,0)->15, (4,1)->16, (4,2)->17, (4,3)->18
+// IO: (0,1)->0, (0,2)->1, (0,3)->2, (0,4)->3, (0,5)->4
+// ComputeDirect: (1,0)->5, (1,1)->6, ..., (1,5)->10
+// Meta: (2,0)->11, (2,1)->12, ..., (2,5)->16
+// Matmul: (3,0)->17, (3,1)->18, ..., (3,5)->22
+// PMU: (4,0)->23, (4,1)->24, ..., (4,5)->28
 function UInt#(32) locationToLinear(XLoc x, YLoc y);
     UInt#(32) x_val = extend(unpack(pack(x)));
     UInt#(32) y_val = extend(unpack(pack(y)));
     if (x_val == 0) begin
-        // IO units: y=1->0, y=2->1, y=3->2
+        // IO units: y=1->0, y=2->1, ..., y=5->4
         return y_val - 1;
     end else if (x_val == 1) begin
-        // ComputeDirect: y=0->3, y=1->4, y=2->5, y=3->6
-        return 3 + y_val;
+        // ComputeDirect: y=0->5, y=1->6, ..., y=5->10
+        return 5 + y_val;
     end else if (x_val == 2) begin
-        // Meta: y=0->7, y=1->8, y=2->9, y=3->10
-        return 7 + y_val;
-    end else if (x_val == 3) begin
-        // Matmul: y=0->11, y=1->12, y=2->13, y=3->14
+        // Meta: y=0->11, y=1->12, ..., y=5->16
         return 11 + y_val;
+    end else if (x_val == 3) begin
+        // Matmul: y=0->17, y=1->18, ..., y=5->22
+        return 17 + y_val;
     end else begin // x_val == 4
-        // PMU: y=0->15, y=1->16, y=2->17, y=3->18
-        return 15 + y_val;
+        // PMU: y=0->23, y=1->24, ..., y=5->28
+        return 23 + y_val;
     end
 endfunction
 
@@ -169,14 +171,8 @@ module mkHeteroPreemptionTable(PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, N
 endmodule
 
 (* synthesize *)
-module mkInterconnect_ModernHeteroSystem#(Bit#(4) port_id) (InterconnectIfc#(5, 4));
-    let i <- mkInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS), port_id);
-    return i;
-endmodule
-
-(* synthesize *)
-module mkVCInterconnect_ModernHeteroSystem(VCInterconnectIfc#(5, 4, NUM_PORTS));
-    let i <- mkTiledVCInterconnect5x4(valueOf(INTERCONNECT_CREDIT_SLOTS));
+module mkVCInterconnect_ModernHeteroSystem(VCInterconnectIfc#(5, 6, NUM_PORTS));
+    let i <- mkVCInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS));
     return i;
 endmodule
 

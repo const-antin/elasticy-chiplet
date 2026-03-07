@@ -26,6 +26,13 @@ typedef struct {
 } BroadcastConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_data;
+    UInt#(TLog#(NUM_PORTS)) input_ref;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    UInt#(8) rank;
+} ExpandRefConfig deriving (Bits, FShow, Eq);
+
+typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
     StopToken rank;
@@ -61,8 +68,34 @@ typedef struct {
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
+    UInt#(TLog#(NUM_PORTS)) pad_stream;
+    UInt#(8) split_dim;
+    UInt#(16) chunk_size;
+    Maybe#(Scalar) pad_value;
+} ReshapeConfig deriving (Bits, FShow, Eq);
+
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
     UInt#(8) num_repeats;
 } RepeatStaticConfig deriving (Bits, FShow, Eq);
+
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_data;
+    UInt#(TLog#(NUM_PORTS)) input_ref;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    UInt#(8) rank;
+} RepeatRefConfig deriving (Bits, FShow, Eq);
+
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) output_idx;
+} RotateConfig deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+} PromoteOuterConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(8) chunk_size;
@@ -81,6 +114,7 @@ typedef struct {
 } TiledRetileStreamifyConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
+    Maybe#(UInt#(TLog#(NUM_PORTS))) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
     UInt#(16) max;
 } CounterConfig deriving (Bits, FShow, Eq);
@@ -92,11 +126,16 @@ typedef struct {
 typedef union tagged {
     AccumRetileConfig Tag_AccumRetile;
     BroadcastConfig Tag_Broadcast;
+    ExpandRefConfig Tag_ExpandRef;
     FlattenConfig Tag_Flatten;
     PartitionConfig Tag_Partition;
     PromoteConfig Tag_Promote;
+    PromoteOuterConfig Tag_PromoteOuter;
     ReassembleConfig Tag_Reassemble;
     RepeatStaticConfig Tag_RepeatStatic;
+    RepeatRefConfig Tag_RepeatRef;
+    ReshapeConfig Tag_Reshape;
+    RotateConfig Tag_Rotate;
     TiledReshapeConfig Tag_TiledReshape;
     TiledRetileStreamifyConfig Tag_RetileStreamify;
     CounterConfig Tag_Counter;
@@ -114,6 +153,10 @@ typedef struct {
     Vector#(NUM_PORTS, Bool) dequeued;
 } BroadcastState deriving (Bits, FShow, Eq);
 
+typedef struct {UInt#(16) cur; UInt#(8) st;} CounterState deriving (Bits, FShow, Eq);
+
+typedef struct {} ExpandRefState deriving (Bits, FShow, Eq);
+
 typedef struct {} FlattenState deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -122,15 +165,32 @@ typedef struct {
 
 typedef struct {} PromoteState deriving (Bits, FShow, Eq);
 
-typedef struct {} ReassembleState deriving (Bits, FShow, Eq);
+typedef struct {
+    Bool delayed_input_1;  // True = first input delayed, False = second
+} PromoteOuterState deriving (Bits, FShow, Eq);
 
 typedef struct {} PrinterState deriving (Bits, FShow, Eq);
 
-typedef struct {UInt#(16) cur;} CounterState deriving (Bits, FShow, Eq);
+typedef struct {} ReassembleState deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(8) count;
 } RepeatStaticState deriving (Bits, FShow, Eq);
+
+typedef struct {} RepeatRefState deriving (Bits, FShow, Eq);
+
+// EndToken is Bit#(1) in Types.bsv; avoid importing Types here (circular deps)
+typedef struct {
+    UInt#(16) counter;
+    Bool padding;
+    UInt#(16) pad_remaining;
+    StopToken held_stop;
+    Bit#(1) held_end_token;  // same as Types::EndToken
+} ReshapeState deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Bool current_output;
+} RotateState deriving (Bits, FShow, Eq);
 
 typedef struct {
     UInt#(8) col_this_rank;
@@ -147,10 +207,15 @@ typedef union tagged {
     AccumRetileState Tag_AccumRetile;
     BroadcastState Tag_Broadcast;
     FlattenState Tag_Flatten;
+    ExpandRefState Tag_ExpandRef;
     PartitionState Tag_Partition;
     PromoteState Tag_Promote;
+    PromoteOuterState Tag_PromoteOuter;
     ReassembleState Tag_Reassemble;
     RepeatStaticState Tag_RepeatStatic;
+    RepeatRefState Tag_RepeatRef;
+    ReshapeState Tag_Reshape;
+    RotateState Tag_Rotate;
     TiledReshapeState Tag_TiledReshape;
     TiledRetileStreamifyState Tag_RetileStreamify;
     CounterState Tag_Counter;
@@ -182,6 +247,11 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
+        tagged Tag_ExpandRef .x: begin
+            input_indices[0] = tagged Valid x.input_data;
+            input_indices[1] = tagged Valid x.input_ref;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
         tagged Tag_Partition .x: begin
             input_indices[0] = tagged Valid x.sel_idx;
             input_indices[1] = tagged Valid x.input_idx;
@@ -189,6 +259,11 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         end
         tagged Tag_Promote .x: begin
             input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_PromoteOuter .x: begin
+            input_indices[0] = tagged Valid x.input_idx[0];
+            input_indices[1] = tagged Valid x.input_idx[1];
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_Reassemble .x: begin
@@ -203,6 +278,20 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         tagged Tag_RepeatStatic .x: begin
             input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_RepeatRef .x: begin
+            input_indices[0] = tagged Valid x.input_data;
+            input_indices[1] = tagged Valid x.input_ref;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Reshape .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Rotate .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx[0];
+            output_indices[1] = tagged Valid x.output_idx[1];
         end
         tagged Tag_TiledReshape .x: begin
             input_indices[0] = tagged Valid x.input_idx;
@@ -385,9 +474,43 @@ typedef union tagged {
 // All data required to preempt/resume a compute-node
 typedef Tuple2#(Maybe#(ReconfigurableComputeUnitConfig), Maybe#(ReconfigurableComputeUnitState)) ReconfigurableComputeUnitSnapshot;
 
-typedef BinaryMapConfig ReconfigurableMatmulUnitConfig;
-typedef BinaryMapState ReconfigurableMatmulUnitState;
-typedef Tuple2#(Maybe#(BinaryMapConfig), Maybe#(BinaryMapState)) ReconfigurableMatmulUnitSnapshot;
+// GemmNode: systolic GEMM processing element
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) a_input_idx;
+    UInt#(TLog#(NUM_PORTS)) b_input_idx;
+    UInt#(TLog#(NUM_PORTS)) c_input_idx;
+    UInt#(TLog#(NUM_PORTS)) a_output_idx;
+    UInt#(TLog#(NUM_PORTS)) b_output_idx;
+    UInt#(TLog#(NUM_PORTS)) c_output_idx;
+    UInt#(8) num_weight_loads;
+    UInt#(8) size;
+    Bool is_left;
+    Bool is_top;
+} GemmNodeConfig deriving (Bits, FShow, Eq);
+
+typedef union tagged {
+    UInt#(8) GemmPhase_LoadingWeights;
+    UInt#(8) GemmPhase_Computing;
+} GemmNodePhase deriving (Bits, FShow, Eq);
+
+typedef struct {
+    GemmNodePhase phase;
+    Maybe#(Tile) stored_weight;
+    UInt#(8) prefetch_count;
+    Bool prefetch_done;
+} GemmNodeState deriving (Bits, FShow, Eq);
+
+typedef union tagged {
+    BinaryMapConfig Tag_BinaryMap;
+    GemmNodeConfig  Tag_GemmNode;
+} ReconfigurableMatmulUnitConfig deriving (Bits, FShow, Eq);
+
+typedef union tagged {
+    BinaryMapState Tag_BinaryMap;
+    GemmNodeState  Tag_GemmNode;
+} ReconfigurableMatmulUnitState deriving (Bits, FShow, Eq);
+
+typedef Tuple2#(Maybe#(ReconfigurableMatmulUnitConfig), Maybe#(ReconfigurableMatmulUnitState)) ReconfigurableMatmulUnitSnapshot;
 
 typedef union tagged {
     BufferizeConfig Tag_Bufferize;
@@ -453,4 +576,8 @@ typedef struct {
     Maybe#(StorageAddr) loaded_loc_paused;
     UInt#(32) token_counter_paused;
     UInt#(32) rank_count;
+    Maybe#(StorageAddr) sb_first_paused;
+    Bool store_tok_valid_paused;
+    TokID store_tok_paused;
+    Bool current_token_emitted_paused;
 } BufferizeState deriving (Bits, FShow, Eq);

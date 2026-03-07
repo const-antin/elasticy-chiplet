@@ -66,7 +66,7 @@ module mkDynamicPTFabricTest(Test);
 
     FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
-    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(ChannelMessageBits) into_preempt_send <- mkFIFOFToSendCommit();
 
     mkConnection(pt.preempt_request, preempt_request_send.send);
     mkConnection(pt.from_preempt, from_preempt_recv.recv);
@@ -84,11 +84,11 @@ module mkDynamicPTFabricTest(Test);
         // The first firing allocates the slot (stall); the second firing processes the request
         // Give it enough cycles for allocation + processing
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Divider) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Divider) begin
                 $display("Test 1 PASSED: Got Tag_Divider for dynamically allocated stream");
             end else begin
-                $display("Test 1 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body));
+                $display("Test 1 FAILED: Expected Tag_Divider but got: ", fshow(response.body));
                 test_failure_with_code(1);
             end
             from_preempt_recv.fifof.deq();
@@ -103,11 +103,11 @@ module mkDynamicPTFabricTest(Test);
             x: 2, y: 0
         });
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Divider) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Divider) begin
                 $display("Test 2 PASSED: Got Tag_Divider for dynamically allocated stream");
             end else begin
-                $display("Test 2 FAILED: Expected Tag_Divider but got: ", fshow(response.data.body));
+                $display("Test 2 FAILED: Expected Tag_Divider but got: ", fshow(response.body));
                 test_failure_with_code(2);
             end
             from_preempt_recv.fifof.deq();
@@ -126,7 +126,7 @@ module mkDynamicPTMultipleReadsTest(Test);
 
     FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
-    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(ChannelMessageBits) into_preempt_send <- mkFIFOFToSendCommit();
 
     mkConnection(pt.preempt_request, preempt_request_send.send);
     mkConnection(pt.from_preempt, from_preempt_recv.recv);
@@ -142,11 +142,11 @@ module mkDynamicPTMultipleReadsTest(Test);
             x: 0, y: 1
         });
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Divider) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Divider) begin
                 $display("Test 1 PASSED");
             end else begin
-                $display("Test 1 FAILED: expected Tag_Divider, got: ", fshow(response.data.body));
+                $display("Test 1 FAILED: expected Tag_Divider, got: ", fshow(response.body));
                 test_failure_with_code(1);
             end
             from_preempt_recv.fifof.deq();
@@ -161,11 +161,11 @@ module mkDynamicPTMultipleReadsTest(Test);
             x: 2, y: 0
         });
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Divider) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Divider) begin
                 $display("Test 2 PASSED");
             end else begin
-                $display("Test 2 FAILED: expected Tag_Divider, got: ", fshow(response.data.body));
+                $display("Test 2 FAILED: expected Tag_Divider, got: ", fshow(response.body));
                 test_failure_with_code(2);
             end
             from_preempt_recv.fifof.deq();
@@ -173,17 +173,17 @@ module mkDynamicPTMultipleReadsTest(Test);
 
         // --- Test 3: Inject Tag_Request while Draining -> forwarded ---
         $display("=== Test 3: Inject Tag_Request for IO id 0 -> should be forwarded ===");
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Request ChannelMessageRequestType {location: Location {x: 0, y: 1}, ctr: 0},
             id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0},
             ctr: 1
-        });
+        }));
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Request .rq &&& rq.location == Location {x: 0, y: 1} &&& rq.ctr == 0) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Request .rq &&& rq.location == Location {x: 0, y: 1} &&& rq.ctr == 0) begin
                 $display("Test 3 PASSED");
             end else begin
-                $display("Test 3 FAILED: expected Tag_Request, got: ", fshow(response.data.body));
+                $display("Test 3 FAILED: expected Tag_Request, got: ", fshow(response.body));
                 test_failure_with_code(3);
             end
             from_preempt_recv.fifof.deq();
@@ -191,15 +191,15 @@ module mkDynamicPTMultipleReadsTest(Test);
 
         // --- Test 4: Inject Tag_Data -> should NOT appear (goes to Storing) ---
         $display("=== Test 4: Inject Tag_Data -> should NOT be forwarded (Storing) ===");
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0),
             id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0},
             ctr: 2
-        });
+        }));
         repeat (10) noAction();
         action
             if (from_preempt_recv.fifof.notEmpty()) begin
-                $display("Test 4 FAILED: expected no output while Storing, but got: ", fshow(from_preempt_recv.fifof.first()));
+                $display("Test 4 FAILED: expected no output while Storing, but got: ", fshow(from_preempt_recv.fifof.first().data));
                 test_failure_with_code(4);
             end else begin
                 $display("Test 4 PASSED: no output while Storing");
@@ -213,29 +213,29 @@ module mkDynamicPTMultipleReadsTest(Test);
             x: 0, y: 1
         });
 
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Divider,
             id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0},
             ctr: 3
-        });
+        }));
 
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Data .d) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Data .d) begin
                 $display("Test 5 step 1 PASSED: Got Tag_Data");
             end else begin
-                $display("Test 5 step 1 FAILED: expected Tag_Data, got: ", fshow(response.data.body));
+                $display("Test 5 step 1 FAILED: expected Tag_Data, got: ", fshow(response.body));
                 test_failure_with_code(5);
             end
             from_preempt_recv.fifof.deq();
         endaction
 
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Divider) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Divider) begin
                 $display("Test 5 step 2 PASSED: Got Tag_Divider");
             end else begin
-                $display("Test 5 step 2 FAILED: expected Tag_Divider, got: ", fshow(response.data.body));
+                $display("Test 5 step 2 FAILED: expected Tag_Divider, got: ", fshow(response.body));
                 test_failure_with_code(6);
             end
             from_preempt_recv.fifof.deq();
@@ -243,18 +243,18 @@ module mkDynamicPTMultipleReadsTest(Test);
 
         // --- Test 6: Tag_Request forwarded after returning to Draining ---
         $display("=== Test 6: Inject Tag_Request after Draining restored -> should be forwarded ===");
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Request ChannelMessageRequestType {location: Location {x: 0, y: 1}, ctr: 0},
             id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0},
             ctr: 4
-        });
+        }));
 
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Request .rq &&& rq.location == Location {x: 0, y: 1} &&& rq.ctr == 0) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Request .rq &&& rq.location == Location {x: 0, y: 1} &&& rq.ctr == 0) begin
                 $display("Test 6 PASSED: Got Tag_Request");
             end else begin
-                $display("Test 6 FAILED: expected Tag_Request, got: ", fshow(response.data.body));
+                $display("Test 6 FAILED: expected Tag_Request, got: ", fshow(response.body));
                 test_failure_with_code(7);
             end
         endaction
@@ -272,7 +272,7 @@ module mkDynamicPTPageSpanTest(Test);
 
     FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
-    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(ChannelMessageBits) into_preempt_send <- mkFIFOFToSendCommit();
 
     mkConnection(pt.preempt_request, preempt_request_send.send);
     mkConnection(pt.from_preempt, from_preempt_recv.recv);
@@ -290,11 +290,11 @@ module mkDynamicPTPageSpanTest(Test);
             x: 0, y: 1
         });
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Divider) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Divider) begin
                 $display("  Got initial Tag_Divider (OK)");
             end else begin
-                $display("  FAIL: expected initial Tag_Divider");
+                $display("  FAIL: expected initial Tag_Divider, got: ", fshow(response.body));
                 test_failure_with_code(1);
             end
             from_preempt_recv.fifof.deq();
@@ -303,20 +303,20 @@ module mkDynamicPTPageSpanTest(Test);
         // 2. Inject 6 data items (page_size=4, so spans at least 2 pages)
         $display("=== Page Span Test: Injecting 6 data items ===");
         for (i <= 0; i < 6; i <= i + 1) seq
-            into_preempt_send.fifof.enq(ChannelMessage {
+            into_preempt_send.fifof.enq(pack(ChannelMessage {
                 body: tagged Tag_Data tuple3(tagged Tag_Tile extend(pack(i)), 0, 0),
                 id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0},
                 ctr: 0
-            });
+            }));
         endseq
 
         // 3. Inject divider to transition back to Draining
         $display("=== Page Span Test: Inject divider ===");
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Divider,
             id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0},
             ctr: 0
-        });
+        }));
 
         repeat (5) noAction();
 
@@ -330,11 +330,11 @@ module mkDynamicPTPageSpanTest(Test);
         $display("=== Page Span Test: Expecting 6 data items in order ===");
         for (i <= 0; i < 6; i <= i + 1) seq
             action
-                let response = from_preempt_recv.fifof.first();
-                if (response.data.body matches tagged Tag_Data .d) begin
+                ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+                if (response.body matches tagged Tag_Data .d) begin
                     $display("  Got data item %0d (OK)", i);
                 end else begin
-                    $display("  FAIL at data item %0d: expected Tag_Data, got: ", i, fshow(response.data.body));
+                    $display("  FAIL at data item %0d: expected Tag_Data, got: ", i, fshow(response.body));
                     test_failure_with_code(2);
                 end
                 from_preempt_recv.fifof.deq();
@@ -343,11 +343,11 @@ module mkDynamicPTPageSpanTest(Test);
 
         // 6. Expect Tag_Divider
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Divider) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Divider) begin
                 $display("  Got final Tag_Divider (OK)");
             end else begin
-                $display("  FAIL: expected Tag_Divider after data, got: ", fshow(response.data.body));
+                $display("  FAIL: expected Tag_Divider after data, got: ", fshow(response.body));
                 test_failure_with_code(3);
             end
             from_preempt_recv.fifof.deq();
@@ -367,7 +367,7 @@ module mkDynamicPTIndependentStreamsTest(Test);
 
     FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
-    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(ChannelMessageBits) into_preempt_send <- mkFIFOFToSendCommit();
 
     mkConnection(pt.preempt_request, preempt_request_send.send);
     mkConnection(pt.from_preempt, from_preempt_recv.recv);
@@ -383,11 +383,11 @@ module mkDynamicPTIndependentStreamsTest(Test);
             x: 0, y: 1
         });
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Divider) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Divider) begin
                 $display("  Stream A: Got Tag_Divider (OK)");
             end else begin
-                $display("  Stream A FAIL: expected Tag_Divider, got: ", fshow(response.data.body));
+                $display("  Stream A FAIL: expected Tag_Divider, got: ", fshow(response.body));
                 test_failure_with_code(1);
             end
             from_preempt_recv.fifof.deq();
@@ -402,11 +402,11 @@ module mkDynamicPTIndependentStreamsTest(Test);
             x: 1, y: 0
         });
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Divider) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Divider) begin
                 $display("  Stream B: Got Tag_Divider (OK)");
             end else begin
-                $display("  Stream B FAIL: expected Tag_Divider, got: ", fshow(response.data.body));
+                $display("  Stream B FAIL: expected Tag_Divider, got: ", fshow(response.body));
                 test_failure_with_code(2);
             end
             from_preempt_recv.fifof.deq();
@@ -414,21 +414,21 @@ module mkDynamicPTIndependentStreamsTest(Test);
 
         // --- Step 3: Inject data into stream A ---
         $display("=== Independent Streams: Inject data into stream A ===");
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile 42, 0, 0),
             id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0},
             ctr: 1
-        });
+        }));
 
         // Wait for data to settle into Storing state
         repeat (5) noAction();
 
         // --- Step 4: Inject divider for stream A (back to Draining) ---
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Divider,
             id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_IO}, pid: 0},
             ctr: 2
-        });
+        }));
 
         repeat (5) noAction();
 
@@ -440,22 +440,22 @@ module mkDynamicPTIndependentStreamsTest(Test);
         });
 
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Data .d) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Data .d) begin
                 $display("  Stream A: Got data (OK)");
             end else begin
-                $display("  Stream A FAIL: expected Tag_Data, got: ", fshow(response.data.body));
+                $display("  Stream A FAIL: expected Tag_Data, got: ", fshow(response.body));
                 test_failure_with_code(3);
             end
             from_preempt_recv.fifof.deq();
         endaction
 
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Divider) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Divider) begin
                 $display("  Stream A: Got Tag_Divider (OK)");
             end else begin
-                $display("  Stream A FAIL: expected Tag_Divider, got: ", fshow(response.data.body));
+                $display("  Stream A FAIL: expected Tag_Divider, got: ", fshow(response.body));
                 test_failure_with_code(4);
             end
             from_preempt_recv.fifof.deq();
@@ -467,11 +467,11 @@ module mkDynamicPTIndependentStreamsTest(Test);
         //     We already consumed its divider in Step 2 above.
         //     Inject a new request via the request bus and verify it gets forwarded.
         $display("=== Independent Streams: Inject Tag_Request for stream B -> should be forwarded ===");
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Request ChannelMessageRequestType {location: Location {x: 1, y: 0}, ctr: 0},
             id: GlobalPortID {sid: StreamID {id: 3, compute_type: ComputeType_CU}, pid: 0},
             ctr: 5
-        });
+        }));
 
         // Need to re-activate read for stream B
         preempt_request_send.fifof.enq(tagged Tag_StartReading StartReading {
@@ -480,11 +480,11 @@ module mkDynamicPTIndependentStreamsTest(Test);
         });
 
         action
-            let response = from_preempt_recv.fifof.first();
-            if (response.data.body matches tagged Tag_Request .rq &&& rq.location == Location {x: 1, y: 0}) begin
+            ChannelMessage response = unpack(from_preempt_recv.fifof.first().data);
+            if (response.body matches tagged Tag_Request .rq &&& rq.location == Location {x: 1, y: 0}) begin
                 $display("  Stream B: Got Tag_Request (OK)");
             end else begin
-                $display("  Stream B FAIL: expected Tag_Request, got: ", fshow(response.data.body));
+                $display("  Stream B FAIL: expected Tag_Request, got: ", fshow(response.body));
                 test_failure_with_code(5);
             end
             from_preempt_recv.fifof.deq();
@@ -511,7 +511,7 @@ module mkDynamicPTPendingDrainTest(Test);
 
     FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
-    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(ChannelMessageBits) into_preempt_send <- mkFIFOFToSendCommit();
 
     mkConnection(pt.preempt_request, preempt_request_send.send);
     mkConnection(pt.from_preempt, from_preempt_recv.recv);
@@ -535,11 +535,11 @@ module mkDynamicPTPendingDrainTest(Test);
             request_id: stream_a_id, x: phys_x, y: phys_y
         });
         action
-            let r = from_preempt_recv.fifof.first();
-            if (r.data.body matches tagged Tag_Divider)
+            ChannelMessage r = unpack(from_preempt_recv.fifof.first().data);
+            if (r.body matches tagged Tag_Divider)
                 $display("  Phase 1 OK: Got Tag_Divider for stream A");
             else begin
-                $display("  Phase 1 FAIL: expected Tag_Divider, got: ", fshow(r.data.body));
+                $display("  Phase 1 FAIL: expected Tag_Divider, got: ", fshow(r.body));
                 test_failure_with_code(1);
             end
             from_preempt_recv.fifof.deq();
@@ -552,10 +552,10 @@ module mkDynamicPTPendingDrainTest(Test);
         //          invalidate active_read[(0,1)].
         // ---------------------------------------------------------------
         $display("=== PendingDrain: Phase 2 - inject data for stream A (triggers StopRead) ===");
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile 99, 0, 0),
             id: stream_a_id, ctr: 0
-        });
+        }));
 
         // Wait for StopRead to propagate through the FIFO and be read by
         // handle_output, which invalidates active_read and sets pending_drain.
@@ -577,7 +577,7 @@ module mkDynamicPTPendingDrainTest(Test);
         action
             if (from_preempt_recv.fifof.notEmpty()) begin
                 $display("  Phase 3 FAIL: PT sent data while pending_drain should be blocking!");
-                $display("  Got: ", fshow(from_preempt_recv.fifof.first()));
+                $display("  Got: ", fshow(from_preempt_recv.fifof.first().data));
                 test_failure_with_code(2);
             end else begin
                 $display("  Phase 3 OK: No output while drain is pending (blocked as expected)");
@@ -590,10 +590,10 @@ module mkDynamicPTPendingDrainTest(Test);
         //          Storing -> Draining and clears pending_drain.
         // ---------------------------------------------------------------
         $display("=== PendingDrain: Phase 4 - complete stream A drain (send Tag_Divider for A) ===");
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Divider,
             id: stream_a_id, ctr: 1
-        });
+        }));
 
         // ---------------------------------------------------------------
         // Phase 5: Now stream B's Tag_StartReading should unblock.
@@ -601,11 +601,11 @@ module mkDynamicPTPendingDrainTest(Test);
         // ---------------------------------------------------------------
         $display("=== PendingDrain: Phase 5 - stream B Tag_Divider should now arrive ===");
         action
-            let r = from_preempt_recv.fifof.first();
-            if (r.data.body matches tagged Tag_Divider) begin
+            ChannelMessage r = unpack(from_preempt_recv.fifof.first().data);
+            if (r.body matches tagged Tag_Divider) begin
                 $display("  Phase 5 OK: Got Tag_Divider for stream B after drain completed");
             end else begin
-                $display("  Phase 5 FAIL: expected Tag_Divider, got: ", fshow(r.data.body));
+                $display("  Phase 5 FAIL: expected Tag_Divider, got: ", fshow(r.body));
                 test_failure_with_code(3);
             end
             from_preempt_recv.fifof.deq();
@@ -628,7 +628,7 @@ module mkDynamicPTBypassBasicTest(Test);
     FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
     FIFOFToSendCommit#(SchedulerToPreemptionWithDest) preempt_request_fwd_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
-    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(ChannelMessageBits) into_preempt_send <- mkFIFOFToSendCommit();
 
     mkConnection(pt.preempt_request, preempt_request_send.send);
     mkConnection(pt.preempt_request_fwd, preempt_request_fwd_send.send);
@@ -648,11 +648,11 @@ module mkDynamicPTBypassBasicTest(Test);
             request_id: stream_x_id, x: 0, y: 1
         });
         action
-            let r = from_preempt_recv.fifof.first();
-            if (r.data.body matches tagged Tag_Divider)
+            ChannelMessage r = unpack(from_preempt_recv.fifof.first().data);
+            if (r.body matches tagged Tag_Divider)
                 $display("  Phase 1 OK: Got Tag_Divider for stream X");
             else begin
-                $display("  Phase 1 FAIL: expected Tag_Divider, got: ", fshow(r.data.body));
+                $display("  Phase 1 FAIL: expected Tag_Divider, got: ", fshow(r.body));
                 test_failure_with_code(1);
             end
             from_preempt_recv.fifof.deq();
@@ -678,15 +678,15 @@ module mkDynamicPTBypassBasicTest(Test);
         // Phase 3: Verify Tag_Request arrives with correct data + coords
         // ---------------------------------------------------------------
         action
-            let r = from_preempt_recv.fifof.first();
-            if (r.data.body matches tagged Tag_Request .rq
+            ChannelMessage r = unpack(from_preempt_recv.fifof.first().data);
+            if (r.body matches tagged Tag_Request .rq
                 &&& rq.location == Location {x: 3, y: 4}
                 &&& rq.ctr == 42
-                &&& r.x == 0
-                &&& r.y == 1) begin
+                &&& from_preempt_recv.fifof.first().x == 0
+                &&& from_preempt_recv.fifof.first().y == 1) begin
                 $display("  Phase 3 OK: Bypass forwarded request with correct data and coordinates (0,1)");
             end else begin
-                $display("  Phase 3 FAIL: unexpected output: ", fshow(r));
+                $display("  Phase 3 FAIL: unexpected output: ", fshow(r.body));
                 test_failure_with_code(3);
             end
             from_preempt_recv.fifof.deq();
@@ -707,15 +707,15 @@ module mkDynamicPTBypassBasicTest(Test);
         });
 
         action
-            let r = from_preempt_recv.fifof.first();
-            if (r.data.body matches tagged Tag_Terminate .rq
+            ChannelMessage r = unpack(from_preempt_recv.fifof.first().data);
+            if (r.body matches tagged Tag_Terminate .rq
                 &&& rq.location == Location {x: 1, y: 2}
                 &&& rq.ctr == 99
-                &&& r.x == 0
-                &&& r.y == 1) begin
+                &&& from_preempt_recv.fifof.first().x == 0
+                &&& from_preempt_recv.fifof.first().y == 1) begin
                 $display("  Phase 4 OK: Bypass forwarded terminate with correct data and coordinates");
             end else begin
-                $display("  Phase 4 FAIL: unexpected output: ", fshow(r));
+                $display("  Phase 4 FAIL: unexpected output: ", fshow(r.body));
                 test_failure_with_code(4);
             end
             from_preempt_recv.fifof.deq();
@@ -745,7 +745,7 @@ module mkDynamicPTBypassContentionTest(Test);
     FIFOFToSendCommit#(SchedulerToPreemption) preempt_request_send <- mkFIFOFToSendCommit();
     FIFOFToSendCommit#(SchedulerToPreemptionWithDest) preempt_request_fwd_send <- mkFIFOFToSendCommit();
     RecvCommitToFIFOF#(DataWithTarget) from_preempt_recv <- mkRecvCommitToFIFOF();
-    FIFOFToSendCommit#(ChannelMessage) into_preempt_send <- mkFIFOFToSendCommit();
+    FIFOFToSendCommit#(ChannelMessageBits) into_preempt_send <- mkFIFOFToSendCommit();
 
     mkConnection(pt.preempt_request, preempt_request_send.send);
     mkConnection(pt.preempt_request_fwd, preempt_request_fwd_send.send);
@@ -775,11 +775,11 @@ module mkDynamicPTBypassContentionTest(Test);
             request_id: stream_y_id, x: 0, y: 1
         });
         action
-            let r = from_preempt_recv.fifof.first();
-            if (r.data.body matches tagged Tag_Divider)
+            ChannelMessage r = unpack(from_preempt_recv.fifof.first().data);
+            if (r.body matches tagged Tag_Divider)
                 $display("  Got Y's Tag_Divider");
             else begin
-                $display("  FAIL: expected Y's Tag_Divider");
+                $display("  FAIL: expected Y's Tag_Divider, got: ", fshow(r.body));
                 test_failure_with_code(1);
             end
             from_preempt_recv.fifof.deq();
@@ -790,22 +790,22 @@ module mkDynamicPTBypassContentionTest(Test);
         // ---------------------------------------------------------------
         $display("=== BypassContention: Phase 2 - Inject 6 data items for Y ===");
         for (i <= 0; i < 6; i <= i + 1) seq
-            into_preempt_send.fifof.enq(ChannelMessage {
+            into_preempt_send.fifof.enq(pack(ChannelMessage {
                 body: tagged Tag_Data tuple3(tagged Tag_Tile extend(pack(i)), 0, 0),
                 id: stream_y_id,
                 ctr: 0
-            });
+            }));
         endseq
 
         // ---------------------------------------------------------------
         // Phase 3: Inject divider for Y -> Draining
         // ---------------------------------------------------------------
         $display("=== BypassContention: Phase 3 - Inject divider for Y ===");
-        into_preempt_send.fifof.enq(ChannelMessage {
+        into_preempt_send.fifof.enq(pack(ChannelMessage {
             body: tagged Tag_Divider,
             id: stream_y_id,
             ctr: 0
-        });
+        }));
         repeat (10) noAction();
 
         // ---------------------------------------------------------------
@@ -816,11 +816,11 @@ module mkDynamicPTBypassContentionTest(Test);
             request_id: stream_x_id, x: 2, y: 0
         });
         action
-            let r = from_preempt_recv.fifof.first();
-            if (r.data.body matches tagged Tag_Divider)
+            ChannelMessage r = unpack(from_preempt_recv.fifof.first().data);
+            if (r.body matches tagged Tag_Divider)
                 $display("  Got X's Tag_Divider");
             else begin
-                $display("  FAIL: expected X's Tag_Divider");
+                $display("  FAIL: expected X's Tag_Divider, got: ", fshow(r.body));
                 test_failure_with_code(2);
             end
             from_preempt_recv.fifof.deq();
@@ -858,12 +858,12 @@ module mkDynamicPTBypassContentionTest(Test);
         drain_idx <= 0;
         while (!False) seq
             action
-                let r = from_preempt_recv.fifof.first();
+                ChannelMessage r = unpack(from_preempt_recv.fifof.first().data);
                 from_preempt_recv.fifof.deq();
                 drain_idx <= drain_idx + 1;
 
-                if (r.data.body matches tagged Tag_Request .rq
-                    &&& r.x == 2 && r.y == 0) begin
+                if (r.body matches tagged Tag_Request .rq
+                    &&& from_preempt_recv.fifof.first().x == 2 && from_preempt_recv.fifof.first().y == 0) begin
                     UInt#(32) latency = cycle_ctr - cycle_sent;
                     $display("[CC %0d] Got X's bypass request after %0d outputs, latency = %0d cycles",
                              cycle_ctr, drain_idx, latency);
@@ -880,7 +880,7 @@ module mkDynamicPTBypassContentionTest(Test);
                     $display("=== BYPASS CONTENTION TEST PASSED ===");
                     test_success();
                 end else begin
-                    $display("[CC %0d] Output %0d: ", cycle_ctr, drain_idx, fshow(r.data.body));
+                    $display("[CC %0d] Output %0d: ", cycle_ctr, drain_idx, fshow(r.body));
                 end
 
                 if (drain_idx > 20) begin

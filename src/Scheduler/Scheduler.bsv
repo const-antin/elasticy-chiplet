@@ -46,7 +46,7 @@ module mkScheduler#(
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table, // Tag_Request/Tag_Terminate forwarding with destination, per port
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table, // Tag_StartReading, per port
 
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) invalidate_target,
+    FIFOF#(GlobalPortID) invalidate_target,
 
     Integer unit_base_offset, // Global unit index offset for this compute type
     Integer num_resource_types, // Global interconnect width
@@ -301,9 +301,7 @@ module mkScheduler#(
 
                     if (presently_mapped[idx] matches tagged Valid .g) begin 
                         let v = g.sid;
-                        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-                            invalidate_target[i].enq(GlobalPortID { sid: g.sid, pid: fromInteger(i) });
-                        end
+                        invalidate_target.enq(GlobalPortID { sid: g.sid, pid: 0 });
                         blocked.upd(truncate(v.id), seen_as_blocked);
                         if (seen_as_blocked) begin 
                             `DEBUG_SCHEDULER_DISPLAY(("Prior node %d is seen as blocked", v.id));
@@ -429,7 +427,7 @@ module mkScheduler#(
 
     (* descending_urgency = "handle_unblock, handle_request" *)
     (* descending_urgency = "drain_stale_unblock, handle_request" *)
-    (* descending_urgency = "schedule_it, handle_request" *)
+    (* descending_urgency = "handle_request, schedule_it" *)
     rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
         `DEBUG_SCHEDULER_DISPLAY( ("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type)) );
         let req_tup = request_from_ic.first;

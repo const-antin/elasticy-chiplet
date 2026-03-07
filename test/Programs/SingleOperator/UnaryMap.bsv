@@ -1,4 +1,4 @@
-// Expected output: Printer receives 6 elements. Element 3 should have ST=1, element 6 should have ST=2
+// Expected output: Printer receives 4 elements. The last one has ST=1.
 
 package PackedConfigs;
 import Reconfigurable_Any::*;

@@ -36,14 +36,14 @@ interface PreemptionTable_IFC#(
     interface RecvCommit#(SchedulerToPreemptionWithDest) preempt_request_fwd;
     interface SendCommit#(Maybe#(DataWithTarget)) from_preempt_maybe;
     interface SendCommit#(DataWithTarget) from_preempt;
-    interface RecvCommit#(ChannelMessage) into_preempt;
+    interface RecvCommit#(ChannelMessageBits) into_preempt;
     method Bool is_initialized();
     method Bool did_something();
     method Bool request_queue_empty();
 endinterface
 
 typedef union tagged {
-    ChannelMessage Tag_ChannelMessage;
+    ChannelMessageBits Tag_ChannelMessage;
     void Tag_StopRead;
 } StorageType deriving (Bits, Eq, FShow);
 
@@ -71,7 +71,7 @@ module mkPreemptionTable#(
     RecvCommitToFIFOF#(SchedulerToPreemptionWithDest) preempt_request_fwd_recv <- mkRecvCommitToFIFOF;
     Array#(Reg#(Maybe#(DataWithTarget))) fwd_bypass <- mkCReg(2, tagged Invalid);
     FIFOFToSendCommit#(DataWithTarget) from_preempt_send <- mkFIFOFToSendCommit;
-    RecvCommitToFIFOF#(ChannelMessage) into_preempt_recv <- mkRecvCommitToFIFOF;
+    RecvCommitToFIFOF#(ChannelMessageBits) into_preempt_recv <- mkRecvCommitToFIFOF;
 
     // CReg-based storage enabling concurrent enq (port 1) + deq (port 0)
     RegFileOfFIFOs#(num_entries, depth, StorageType) storage <- mkConcurrentRegFileOfFIFOs();
@@ -116,11 +116,11 @@ module mkPreemptionTable#(
     rule init_enq if (!initialized &&& init_phase_enq &&& init_idx < fromInteger(valueOf(num_entries)));
         let idx = truncate(init_idx);
         let gp_id = storageLocationToId(idx);
-        StorageType tag_divider_msg = tagged Tag_ChannelMessage ChannelMessage {
+        StorageType tag_divider_msg = tagged Tag_ChannelMessage pack(ChannelMessage {
             body: tagged Tag_Divider,
             id: gp_id,
             ctr: 0  
-        };
+        });
         storage.enq(idx, tag_divider_msg);
         if (init_idx + 1 == fromInteger(valueOf(num_entries))) begin
             initialized <= True;
@@ -135,7 +135,8 @@ module mkPreemptionTable#(
     rule handle_input if (initialized); 
         did_something_dreg <= True;
         let in = into_preempt_recv.fifof.first();
-        let loc = idToStorageLocation(in.id);
+        ChannelMessage in_cm = unpack(in);
+        let loc = idToStorageLocation(in_cm.id);
 
 
         // We may enqueue if: 
@@ -143,7 +144,7 @@ module mkPreemptionTable#(
         // (2) We have a Request element and the state is draining
 
         if (storage.notFull(loc)) begin 
-            case (in.body) matches 
+            case (in_cm.body) matches 
                 tagged Tag_Divider: begin 
                     if (states[loc] == Storing) begin 
                         states[loc] <= Draining;
@@ -271,22 +272,22 @@ module mkPreemptionTable#(
             tagged Tag_Request .rq: begin
                 preempt_request_fwd_recv.fifof.deq();
                 fwd_bypass[1] <= tagged Valid DataWithTarget {
-                    data: ChannelMessage {
+                    data: pack(ChannelMessage {
                         body: tagged Tag_Request ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                         id: rq.request_id,
                         ctr: 0
-                    },
+                    }),
                     x: dest_x, y: dest_y
                 };
             end
             tagged Tag_Terminate .rq: begin
                 preempt_request_fwd_recv.fifof.deq();
                 fwd_bypass[1] <= tagged Valid DataWithTarget {
-                    data: ChannelMessage {
+                    data: pack(ChannelMessage {
                         body: tagged Tag_Terminate ChannelMessageRequestType {location: rq.location, ctr: rq.ctr},
                         id: rq.request_id,
                         ctr: 0
-                    },
+                    }),
                     x: dest_x, y: dest_y
                 };
             end
@@ -397,7 +398,7 @@ interface MultiPortPreemptionTable_IFC#(
     interface Vector#(num_ports, RecvCommit#(SchedulerToPreemptionWithDest)) preempt_request_fwd;
     interface Vector#(num_ports, SendCommit#(Maybe#(DataWithTarget))) from_preempt_maybe;
     interface Vector#(num_ports, SendCommit#(DataWithTarget)) from_preempt;
-    interface Vector#(num_ports, RecvCommit#(ChannelMessage)) into_preempt;
+    interface Vector#(num_ports, RecvCommit#(ChannelMessageBits)) into_preempt;
     method Bool is_initialized();
     method Bool did_something();
     method Bool all_request_queues_empty();

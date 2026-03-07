@@ -87,8 +87,8 @@ function Tuple2#(
 endfunction
 
 module mkReconfigurableComputeUnit#(
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs,
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) inputs,
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) outputs,
     Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) id
 ) (ReconfigurableComputeUnit_IFC);
@@ -114,7 +114,7 @@ module mkReconfigurableComputeUnit#(
     Vector#(NUM_PORTS, Wire#(Bool)) passed_through <- replicateM(mkDWire(False));
 
     rule attach_inputs if (!reconfiguring);
-        Vector#(NUM_PORTS, Maybe#(ChannelMessage)) demuxed_inputs = replicate(tagged Invalid);
+        Vector#(NUM_PORTS, Maybe#(ChannelMessageBits)) demuxed_inputs = replicate(tagged Invalid);
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (input_selector[i] matches tagged Valid .v) begin
                 if (inputs[v].notEmpty) begin
@@ -138,36 +138,41 @@ module mkReconfigurableComputeUnit#(
         end
     endrule
 
-    function Maybe#(Tuple2#(ChannelMessage, Action)) findOutput(Integer i);
-        Maybe#(Tuple2#(ChannelMessage, Action)) r = tagged Invalid;
+    function Maybe#(Tuple2#(ChannelMessageBits, Action)) findOutput(Integer i);
+        Maybe#(Tuple2#(ChannelMessageBits, Action)) r = tagged Invalid;
         if (i == 0) begin
             if (accum.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, accum.send.ack);
+                r = tagged Valid tuple2(pack(v), accum.send.ack);
             end else if (accumbigtile.send_to_ext.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, accumbigtile.send_to_ext.ack);
+                r = tagged Valid tuple2(pack(v), accumbigtile.send_to_ext.ack);
             end else if (unarymap.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, unarymap.send.ack);
+                r = tagged Valid tuple2(pack(v), unarymap.send.ack);
             end else if (binarymap.send.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, binarymap.send.ack);
+                r = tagged Valid tuple2(pack(v), binarymap.send.ack);
             end
         end else if (i == 1) begin
             if (accumbigtile.send_to_pmu.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, accumbigtile.send_to_pmu.ack);
+                r = tagged Valid tuple2(pack(v), accumbigtile.send_to_pmu.ack);
             end
         end
         return r;
     endfunction
 
+    function ChannelMessage as_channel_message(ChannelMessageBits data);
+        return unpack(data);
+    endfunction
+
     function Bool notForUnit(Integer idx);
         Bool r = True;
+        ChannelMessage cm_idx = unpack(inputs[idx].first);
         for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
             if (
                 input_selector[logical] matches tagged Valid .phys
                 &&& phys == fromInteger(idx)
                 &&& inputs[idx].notEmpty
-                &&& inputs[idx].first.body matches tagged Tag_Inner .inner_tuple
+                &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
                 &&& isValid(my_id)
-                &&& inputs[idx].first.id.sid == my_id.Valid.sid
+                &&& cm_idx.id.sid == my_id.Valid.sid
                 &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
             ) begin
                 r = False;
@@ -177,7 +182,7 @@ module mkReconfigurableComputeUnit#(
     endfunction
 
     rule enqueue_outputs if (!reconfiguring);
-        Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessage, Action))) unit_outputs_standard_order = genWith(findOutput);
+        Vector#(NUM_PORTS, Maybe#(Tuple2#(ChannelMessageBits, Action))) unit_outputs_standard_order = genWith(findOutput);
 
         Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) sel_inverse = replicate(tagged Invalid);
         for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
@@ -188,14 +193,15 @@ module mkReconfigurableComputeUnit#(
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             Bool not_for_unit_i = notForUnit(i);
+            ChannelMessage cm_i = unpack(inputs[i].first);
             if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull &&&
-                inputs[i].first.body matches tagged Tag_Inner .inner_tuple
+                cm_i.body matches tagged Tag_Inner .inner_tuple
                 &&& isValid(my_id)
-                &&& inputs[i].first.id.sid == my_id.Valid.sid
+                &&& cm_i.id.sid == my_id.Valid.sid
                 &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
                 let {inner_data, st, inner_count, end_token} = inner_tuple;
                 let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                outputs[i].enq(ChannelMessage { body: tagged Tag_Inner next_tuple, id: inputs[i].first.id });
+                outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
                 passed_through[i] <= True;
             end else if (sel_inverse[i] matches tagged Valid .logical
                 &&& outputs[i].notFull

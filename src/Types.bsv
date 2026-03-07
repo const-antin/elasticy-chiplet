@@ -158,6 +158,7 @@ typedef union tagged {
     Tile Tag_Tile;
     Ref Tag_Ref;
     Scalar Tag_Scalar;
+    void Tag_EndToken;
 } Data deriving (Bits, FShow, Eq);
 
 // typedef enum {
@@ -270,6 +271,8 @@ typedef struct {
     GlobalPortID id;
     MessageCtr ctr;
 } ChannelMessage deriving (Bits, FShow, Eq);
+
+typedef Bit#(SizeOf#(ChannelMessage)) ChannelMessageBits;
 
 typedef struct {
     SET_INDEX set;

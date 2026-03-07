@@ -230,6 +230,7 @@ import "BDPI" function Bool     c_grid_can_put      (int x,int y,int port);
 import "BDPI" function ActionValue#(Bit#(CmsgBitsWidth)) c_grid_get_bits (int x,int y,int port);
 import "BDPI" function Action   c_grid_tick();
 import "BDPI" function Action   c_grid_set_pmu_rank (int y, int x, int rank);
+import "BDPI" function Action   c_grid_reset_store_state (int y, int x);
 
 // Pause/Resume support (BDPI): compactly encode Maybe#(StorageAddr)
 // Each 64-bit word packs one Maybe#(StorageAddr):
@@ -238,12 +239,16 @@ import "BDPI" function Action   c_grid_set_pmu_rank (int y, int x, int rank);
 //  bits [32:17]  : frame (zero-extended)
 //  bits [48:33]  : x (zero-extended)
 //  bits [64:49]  : y (zero-extended)
-// c_grid_pause_bits returns {token_counter,loaded,stored} as 160 bits: [159:128]=token_counter, [127:64]=loaded, [63:0]=stored
-import "BDPI" function ActionValue#(Bit#(160)) c_grid_pause_bits (int y, int x);
+// c_grid_pause_bits returns 256 bits:
+//   [63:0]=stored, [127:64]=loaded, [159:128]=token_counter,
+//   [223:160]=sb_first, [255:224]=tok_flags
+import "BDPI" function ActionValue#(Bit#(256)) c_grid_pause_bits (int y, int x);
 import "BDPI" function Action c_grid_resume_bits (int y, int x, 
                                                   Bit#(32) stored_lo, Bit#(32) stored_hi,
                                                   Bit#(32) loaded_lo, Bit#(32) loaded_hi,
-                                                  Bit#(32) token_counter);
+                                                  Bit#(32) token_counter,
+                                                  Bit#(32) sb_first_lo, Bit#(32) sb_first_hi,
+                                                  Bit#(32) tok_flags);
 
 function Bit#(64) packStorageAddrMaybe(Maybe#(StorageAddr) m);
   Bit#(64) w = 0;
@@ -280,24 +285,43 @@ endfunction
 
 function ActionValue#(BufferizeState) c_grid_pause(int y, int x);
   actionvalue
-    Bit#(160) bits <- c_grid_pause_bits(y, x);
-    Bit#(64) stored_bits = truncate(bits[63:0]);
-    Bit#(64) loaded_bits = truncate(bits[127:64]);
-    Bit#(32) token_counter_bits = truncate(bits[159:128]);
+    Bit#(256) bits <- c_grid_pause_bits(y, x);
+    Bit#(64) stored_bits = bits[63:0];
+    Bit#(64) loaded_bits = bits[127:64];
+    Bit#(32) token_counter_bits = bits[159:128];
+    Bit#(64) sb_first_bits = bits[223:160];
+    Bit#(32) tok_flags = bits[255:224];
+
     BufferizeState st = BufferizeState {
       stored_loc_paused: unpackStorageAddrMaybe(stored_bits),
       loaded_loc_paused: unpackStorageAddrMaybe(loaded_bits),
-      token_counter_paused: unpack(token_counter_bits)
+      token_counter_paused: unpack(token_counter_bits),
+      rank_count: 0,
+      sb_first_paused: unpackStorageAddrMaybe(sb_first_bits),
+      store_tok_valid_paused: unpack(tok_flags[31]),
+      store_tok_paused: unpack(tok_flags[valueOf(TLog#(MAX_ENTRIES))-1:0]),
+      current_token_emitted_paused: unpack(tok_flags[30])
     };
     return st;
   endactionvalue
 endfunction
 
-function Action c_grid_resume(int y, int x, Maybe#(StorageAddr) stored, Maybe#(StorageAddr) loaded, UInt#(32) token_counter);
+function Action c_grid_resume(int y, int x, BufferizeState bst);
   action
-    Bit#(64) s = packStorageAddrMaybe(stored);
-    Bit#(64) l = packStorageAddrMaybe(loaded);
-    c_grid_resume_bits(y, x, truncate(s), truncate(s >> 32), truncate(l), truncate(l >> 32), pack(token_counter));
+    Bit#(64) s = packStorageAddrMaybe(bst.stored_loc_paused);
+    Bit#(64) l = packStorageAddrMaybe(bst.loaded_loc_paused);
+    Bit#(64) sb = packStorageAddrMaybe(bst.sb_first_paused);
+
+    Bit#(32) tok_flags = zeroExtend(pack(bst.store_tok_paused));
+    if (bst.store_tok_valid_paused)       tok_flags = tok_flags | (1 << 31);
+    if (bst.current_token_emitted_paused) tok_flags = tok_flags | (1 << 30);
+
+    c_grid_resume_bits(y, x,
+      truncate(s), truncate(s >> 32),
+      truncate(l), truncate(l >> 32),
+      pack(bst.token_counter_paused),
+      truncate(sb), truncate(sb >> 32),
+      tok_flags);
   endaction
 endfunction
 

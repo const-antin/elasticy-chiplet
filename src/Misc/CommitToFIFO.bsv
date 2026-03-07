@@ -31,7 +31,9 @@ module mkRecvCommitToFIFOF (RecvCommitToFIFOF#(t)) provisos (Bits#(t, a__));
 
     interface FIFOF fifof;
         method Action deq();
-            accepted <= True;
+            if (isValid(data)) begin
+                accepted <= True;
+            end
         endmethod
 
         method t first() if (isValid(data));
@@ -90,14 +92,14 @@ module mkFIFOFToSendCommit (FIFOFToSendCommit#(t)) provisos (Bits#(t, a__));
 endmodule
 
 (* synthesize *)
-module mkFIFOFToSendCommitChannelMessage(FIFOFToSendCommit#(ChannelMessage));
-    FIFOFToSendCommit#(ChannelMessage) _temp <- mkFIFOFToSendCommit;
+module mkFIFOFToSendCommitChannelMessageBits(FIFOFToSendCommit#(ChannelMessageBits));
+    FIFOFToSendCommit#(ChannelMessageBits) _temp <- mkFIFOFToSendCommit;
     return _temp;
 endmodule
 
 (* synthesize *)
-module mkFIFOFToRecvCommitChannelMessage(RecvCommitToFIFOF#(ChannelMessage));
-    RecvCommitToFIFOF#(ChannelMessage) _temp <- mkRecvCommitToFIFOF;
+module mkFIFOFToRecvCommitChannelMessageBits(RecvCommitToFIFOF#(ChannelMessageBits));
+    RecvCommitToFIFOF#(ChannelMessageBits) _temp <- mkRecvCommitToFIFOF;
     return _temp;
 endmodule
 

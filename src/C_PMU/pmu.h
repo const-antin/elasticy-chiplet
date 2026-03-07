@@ -10,12 +10,7 @@
 #include "bounds.h"
 #include "token_counter.h"
 
-#ifndef PMU_LOG_LEVEL
-#define PMU_LOG_LEVEL 1
-#endif
 #define PMU_ASSERT(expr) do{ if(!(expr)) { assert(expr); } } while(0)
-#define PMU_LOG(level,p,fmt,...) do{ if((level)<=PMU_LOG_LEVEL) \
-  PMU_PRINTF("[C %u, %u][%s][cyc=%u] " fmt "\n", (p)->coords.x,(p)->coords.y,__func__,(p)->cycle, ##__VA_ARGS__); }while(0)
 
 typedef struct { // true registers (persistent)
   #define X(T,F) T F;
@@ -123,7 +118,8 @@ typedef struct {
   Fifo noc_data_out;
   Fifo in_dealloc[DIRS],    out_dealloc[DIRS];
   Fifo in_upd[DIRS],        out_upd[DIRS];
-  Fifo in_mem_read,         out_mem_read;
+  Fifo in_mem_read_self,    out_mem_read_self;
+  Fifo in_mem_read_nb,      out_mem_read_nb;
   Fifo data_in, data_out, token_in, token_out;
 } PMUPorts;
 
@@ -133,7 +129,7 @@ typedef struct {
   StorageAddr first_entry[MAX_ENTRIES]; // by construction no duplicate writes (vector)
   TaggedTile  mem[SETS][FRPS]; // write once guaranteed because either store from self or store from neighbor, not both
   bool        next_valid[SETS][FRPS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
-  StorageAddr next_ptr  [SETS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
+  StorageAddr next_ptr  [SETS][FRPS]; // per-frame next pointer; only used when next_valid is true
   bool        set_free[SETS]; // only set at init, used in space
   bool        has_nb[DIRS]; // only set at init
 } PMUMem;
@@ -340,11 +336,12 @@ static inline void pmu_stage_link(PMU* p, StorageAddr prev, StorageAddr next){
   p->upd.buf[p->upd.n++] = (LinkUpd){prev,next};
 }
 
-// Convenience
-static inline bool pmu_is_tail(PMU* p, StorageAddr a){
-  if (pmu_is_offchip_addr(a)) return true;
-  pmu_check_onchip_addr(p, a, "pmu_is_tail");
-  return a.frame==FRPS-1 || !p->mems.next_valid[a.set][a.frame];
+// Chain helpers (on-chip: next_ptr/next_valid). Use only when loc is on-chip.
+static inline StorageAddr next_addr_in_chain(PMU* p, StorageAddr loc) {
+  return p->mems.next_ptr[loc.set][loc.frame];
+}
+static inline bool is_chain_tail(PMU* p, StorageAddr loc) {
+  return !p->mems.next_valid[loc.set][loc.frame];
 }
 
 
@@ -373,7 +370,10 @@ static inline Message msg_token(Coords origin, uint32_t id, bool deallocate, Sto
     return (Message){.tag=MSG_TOKEN, .origin=origin, .tk={.id=id, .deallocate=deallocate, .st=st}};
 }
 static inline Message msg_mem_read(Coords origin, MRKind kind, StorageAddr l, bool deallocate, StopToken st, Coords requestor, TokID token) {
-    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=kind, .loc=l, .deallocate=deallocate, .st=st, .requestor=requestor, .token=token}};
+    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=kind, .loc=l, .deallocate=deallocate, .st=st, .requestor=requestor, .token=token, .serve_has_next=false, .serve_next={0}}};
+}
+static inline Message msg_mem_read_nb(Coords origin, StorageAddr l, bool deallocate, Coords requestor, TokID token, bool serve_has_next, StorageAddr serve_next) {
+    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=MR_FromReq, .loc=l, .deallocate=deallocate, .st={0}, .requestor=requestor, .token=token, .serve_has_next=serve_has_next, .serve_next=serve_next}};
 }
 static inline Message msg_data(Coords origin, Tile t, StopToken st) {
     return (Message){.tag=MSG_DATA, .origin=origin, .data={.t=t, .st=st}};
