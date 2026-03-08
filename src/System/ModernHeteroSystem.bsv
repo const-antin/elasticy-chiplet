@@ -640,6 +640,8 @@ module mkModernHeteroSystemTest (Test);
            && sys.sched_matmul.is_finished
            && sys.sched_pmu.is_finished);
 
+        repeat (4096) noAction;
+
         test_success();
     endseq);
 

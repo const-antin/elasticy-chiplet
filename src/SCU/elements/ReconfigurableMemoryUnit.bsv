@@ -247,7 +247,13 @@ module mkMemoryUnit#(
             
             let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val;
             ChannelMessage cm_i = unpack(input_fifos[i].first);
-            
+
+            Bool is_inner_at_this_stage = False;
+            if (cm_i.body matches tagged Tag_Inner .it &&&
+                isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&&
+                tpl_3(it) == unpack(zeroExtend(stage_position)))
+                is_inner_at_this_stage = True;
+
             // Priority 1: Tag_Inner for a different stage -- pass through on any port
             if (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&&
                 cm_i.body matches tagged Tag_Inner .inner_tuple &&&
@@ -283,9 +289,11 @@ module mkMemoryUnit#(
                 if ((cond3_val || cond4_val) &&& input_fifos[i].notEmpty) begin
                     input_fifos[i].deq;
                 end
-            // Priority 4: Other passthrough (but never steal PMU's own ports)
+            // Priority 4: Other passthrough (but never steal PMU's own ports,
+            // and hold Tag_Inner that has reached this stage — wait for pmu_handle)
             end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&&
-                !(configured == CONFIGURED &&& (truncate(i) == rg_data_in_idx || truncate(i) == rg_token_in_idx))) begin
+                !(configured == CONFIGURED &&& (truncate(i) == rg_data_in_idx || truncate(i) == rg_token_in_idx)) &&&
+                !is_inner_at_this_stage) begin
                 output_fifos[i].enq(input_fifos[i].first);
                 input_fifos[i].deq;
                 any_passthrough_activity = True;
