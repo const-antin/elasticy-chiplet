@@ -54,6 +54,10 @@ pub trait NodeVisitor {
         visit_unzip       => Unzip,
         visit_zip         => Zip,
         visit_parallelize => Parallelize,
+        visit_threshold => Threshold,
+        visit_parallel_helper => ParallelHelper,
+        visit_parallel_sync => ParallelSync,
+        visit_deparallelize => Deparallelize,
         visit_hypernode   => Hypernode,
     );
 

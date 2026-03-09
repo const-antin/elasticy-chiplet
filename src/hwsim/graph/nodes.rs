@@ -3042,6 +3042,261 @@ impl Node for Zip {
     }
 }
 
+/// Counts elements below `rank` and emits a boolean threshold signal at rank
+/// boundaries indicating whether the count >= `threshold`. Passes data through
+/// unchanged. Corresponds to BSV `mkThreshold`.
+#[derive(Debug, Clone)]
+pub struct Threshold {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub threshold_output: EdgeID,
+    pub rank: usize,
+    pub threshold: usize,
+    pub id: usize,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl Threshold {
+    pub fn new(
+        input: EdgeID,
+        output: EdgeID,
+        threshold_output: EdgeID,
+        rank: usize,
+        threshold: usize,
+    ) -> Self {
+        Self {
+            input,
+            output,
+            threshold_output,
+            rank,
+            threshold,
+            id: next_id(),
+            tile_size: None,
+        }
+    }
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        output: EdgeID,
+        threshold_output: EdgeID,
+        rank: usize,
+        threshold: usize,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input,
+            output,
+            threshold_output,
+            rank,
+            threshold,
+            id: next_id(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for Threshold {
+    impl_default_functions!(visit_threshold);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output, self.threshold_output]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+            || rewrite_port!(self.threshold_output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Round-robin 1→2 splitter: alternates sending items to output_a and output_b.
+/// Corresponds to BSV `mkParallelHelper`.
+#[derive(Debug, Clone)]
+pub struct ParallelHelper {
+    pub input: EdgeID,
+    pub output_a: EdgeID,
+    pub output_b: EdgeID,
+    pub id: usize,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl ParallelHelper {
+    pub fn new(input: EdgeID, output_a: EdgeID, output_b: EdgeID) -> Self {
+        Self {
+            input,
+            output_a,
+            output_b,
+            id: next_id(),
+            tile_size: None,
+        }
+    }
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        output_a: EdgeID,
+        output_b: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input,
+            output_a,
+            output_b,
+            id: next_id(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for ParallelHelper {
+    impl_default_functions!(visit_parallel_helper);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output_a, self.output_b]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output_a, old_target, new_targets)
+            || rewrite_port!(self.output_b, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// 2→2 synchronization barrier: waits for both inputs, then forwards data
+/// with the stop token from input_b applied to both outputs.
+/// Corresponds to BSV `mkParallelize`.
+#[derive(Debug, Clone)]
+pub struct ParallelSync {
+    pub input_a: EdgeID,
+    pub input_b: EdgeID,
+    pub output_a: EdgeID,
+    pub output_b: EdgeID,
+    pub id: usize,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl ParallelSync {
+    pub fn new(
+        input_a: EdgeID,
+        input_b: EdgeID,
+        output_a: EdgeID,
+        output_b: EdgeID,
+    ) -> Self {
+        Self {
+            input_a,
+            input_b,
+            output_a,
+            output_b,
+            id: next_id(),
+            tile_size: None,
+        }
+    }
+    pub fn new_with_tile_size(
+        input_a: EdgeID,
+        input_b: EdgeID,
+        output_a: EdgeID,
+        output_b: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input_a,
+            input_b,
+            output_a,
+            output_b,
+            id: next_id(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for ParallelSync {
+    impl_default_functions!(visit_parallel_sync);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input_a, self.input_b]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output_a, self.output_b]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input_a, old_source, new_sources)
+            || rewrite_port!(self.input_b, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output_a, old_target, new_targets)
+            || rewrite_port!(self.output_b, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Round-robin 2→1 merger: alternates reading from input_a (with st=0) and
+/// input_b (preserving its stop token), interleaving into a single output.
+/// Corresponds to BSV `mkDeparallelize`.
+#[derive(Debug, Clone)]
+pub struct Deparallelize {
+    pub input_a: EdgeID,
+    pub input_b: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl Deparallelize {
+    pub fn new(input_a: EdgeID, input_b: EdgeID, output: EdgeID) -> Self {
+        Self {
+            input_a,
+            input_b,
+            output,
+            id: next_id(),
+            tile_size: None,
+        }
+    }
+    pub fn new_with_tile_size(
+        input_a: EdgeID,
+        input_b: EdgeID,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input_a,
+            input_b,
+            output,
+            id: next_id(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for Deparallelize {
+    impl_default_functions!(visit_deparallelize);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input_a, self.input_b]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input_a, old_source, new_sources)
+            || rewrite_port!(self.input_b, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 pub struct Hypernode {
     pub id: usize,
     pub nodes: Vec<Box<dyn Node>>,

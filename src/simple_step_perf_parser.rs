@@ -1707,6 +1707,376 @@ mod test {
     }
 
     #[test]
+    fn compile_dynamic_par_gemm() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_dynamic_par_gemm --exact --show-output
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{
+                    AddressReader, AddressWriter, Broadcast, Map, Node,
+                    Partition, Reassemble,
+                    Threshold, ParallelHelper, Deparallelize,
+                },
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let output_name = "examples/dynamic_par_gemm";
+        let hardware_tile_size = 16;
+
+        // Build a base GEMM graph for downtiling (A*B^T)
+        let make_base_gemm = || -> Vec<Box<dyn Node>> {
+            let in_a = ChannelID::new();
+            let out_a = ChannelID::new();
+            let a = AddressReader::new_with_tile_size(
+                in_a, out_a, 0,
+                [SymTileDim::Static(32), SymTileDim::Static(16)],
+                vec![SymTileDim::Static(2)],
+                vec![SymTileDim::Static(1)],
+                vec![SymTileDim::Static(2)],
+                false, Scalar::FP32(0.0),
+            );
+            let in_b = ChannelID::new();
+            let out_b = ChannelID::new();
+            let b = AddressReader::new_with_tile_size(
+                in_b, out_b, 1,
+                [SymTileDim::Static(32), SymTileDim::Static(16)],
+                vec![SymTileDim::Static(2)],
+                vec![SymTileDim::Static(1)],
+                vec![SymTileDim::Static(2)],
+                false, Scalar::FP32(0.0),
+            );
+            let out_c = ChannelID::new();
+            let matmul = Map::new_with_tile_size(
+                vec![out_a, out_b], out_c,
+                TypelessFunction {
+                    operations: vec![(
+                        Operation::MatmulT(
+                            BaseOp::Variable(0, ValueType::Float),
+                            BaseOp::Variable(1, ValueType::Float),
+                        ),
+                        vec![0],
+                    )],
+                    n_inputs: 2, n_outputs: 1,
+                },
+                [SymTileDim::Static(32), SymTileDim::Static(32)],
+            );
+            let out_final = ChannelID::new();
+            let writer = AddressWriter::new_with_tile_size(
+                out_c, out_final, 2,
+                [SymTileDim::Static(32), SymTileDim::Static(32)],
+                vec![SymTileDim::Static(2)],
+                Scalar::FP32(0.0),
+            );
+            vec![Box::new(a), Box::new(b), Box::new(matmul), Box::new(writer)]
+        };
+
+        // Extract boundary channels and internal nodes from a downtiled GEMM
+        let extract_subgraph = |downtiled: Vec<Box<dyn Node>>| -> (
+            Vec<ChannelID>, Vec<ChannelID>, Vec<ChannelID>, Vec<Box<dyn Node>>
+        ) {
+            let mut a_ins = vec![];
+            let mut b_ins = vec![];
+            let mut c_outs = vec![];
+            let mut internal = vec![];
+            for n in downtiled {
+                if let Some(ar) = n.as_any().downcast_ref::<AddressReader>() {
+                    if ar.file_path_id == 0 { a_ins.push(ar.output); }
+                    else { b_ins.push(ar.output); }
+                } else if let Some(aw) = n.as_any().downcast_ref::<AddressWriter>() {
+                    c_outs.push(aw.input);
+                } else {
+                    internal.push(n);
+                }
+            }
+            (a_ins, b_ins, c_outs, internal)
+        };
+
+        // Build a ParallelHelper tree that splits 1 stream into N, outputting
+        // to the given target channels in the correct interleaved order.
+        // For N=1, rewires `input` directly to the single target (no nodes needed,
+        // but we return a Broadcast(1) to create the channel connection).
+        fn build_split_tree(input: ChannelID, targets: &[ChannelID]) -> Vec<Box<dyn Node>> {
+            let n = targets.len();
+            assert!(n >= 1 && n.is_power_of_two());
+            if n == 1 {
+                return vec![Box::new(Broadcast::new(input, vec![targets[0]]))];
+            }
+            if n == 2 {
+                return vec![Box::new(ParallelHelper::new(input, targets[0], targets[1]))];
+            }
+            let lo_out = ChannelID::new();
+            let hi_out = ChannelID::new();
+            let mut nodes: Vec<Box<dyn Node>> = vec![
+                Box::new(ParallelHelper::new(input, lo_out, hi_out)),
+            ];
+            let even: Vec<ChannelID> = targets.iter().step_by(2).copied().collect();
+            let odd: Vec<ChannelID> = targets.iter().skip(1).step_by(2).copied().collect();
+            nodes.extend(build_split_tree(lo_out, &even));
+            nodes.extend(build_split_tree(hi_out, &odd));
+            nodes
+        }
+
+        // Build a Deparallelize tree that merges N streams into 1.
+        // For N=1, returns the source directly (no nodes needed).
+        fn build_merge_tree(sources: &[ChannelID]) -> (ChannelID, Vec<Box<dyn Node>>) {
+            let n = sources.len();
+            assert!(n >= 1 && n.is_power_of_two());
+            if n == 1 {
+                return (sources[0], vec![]);
+            }
+            if n == 2 {
+                let out = ChannelID::new();
+                return (out, vec![Box::new(Deparallelize::new(sources[0], sources[1], out))]);
+            }
+            let even: Vec<ChannelID> = sources.iter().step_by(2).copied().collect();
+            let odd: Vec<ChannelID> = sources.iter().skip(1).step_by(2).copied().collect();
+            let (lo_merged, lo_nodes) = build_merge_tree(&even);
+            let (hi_merged, hi_nodes) = build_merge_tree(&odd);
+            let out = ChannelID::new();
+            let mut nodes = lo_nodes;
+            nodes.extend(hi_nodes);
+            nodes.push(Box::new(Deparallelize::new(lo_merged, hi_merged, out)));
+            (out, nodes)
+        }
+
+        // ===== DOWNTILE both GEMM subgraphs =====
+        let par2_all = Downtiler::downtile(make_base_gemm(), hardware_tile_size, 1);
+        let par4_all = Downtiler::downtile(make_base_gemm(), hardware_tile_size, 2);
+
+        let (a2_ins, b2_ins, c2_outs, par2_internal) = extract_subgraph(par2_all);
+        let (a4_ins, b4_ins, c4_outs, par4_internal) = extract_subgraph(par4_all);
+
+        println!("Par=1 subgraph: {} internal nodes, {} A inputs, {} B inputs, {} C outputs",
+            par2_internal.len(), a2_ins.len(), b2_ins.len(), c2_outs.len());
+        println!("Par=2 subgraph: {} internal nodes, {} A inputs, {} B inputs, {} C outputs",
+            par4_internal.len(), a4_ins.len(), b4_ins.len(), c4_outs.len());
+
+        // ===== TOP-LEVEL INPUTS =====
+        let ar_a_in = ChannelID::new();
+        let ar_a_out = ChannelID::new();
+        let ar_a = AddressReader::new_with_tile_size(
+            ar_a_in, ar_a_out, 0,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(64)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(64)],
+            false, Scalar::FP32(0.0),
+        );
+
+        let ar_b_in = ChannelID::new();
+        let ar_b_out = ChannelID::new();
+        let ar_b = AddressReader::new_with_tile_size(
+            ar_b_in, ar_b_out, 1,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(64)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(64)],
+            false, Scalar::FP32(0.0),
+        );
+
+        // ===== THRESHOLD on A =====
+        let thresh_data = ChannelID::new();
+        let thresh_pred = ChannelID::new();
+        let threshold = Threshold::new(ar_a_out, thresh_data, thresh_pred, 1, 16);
+
+        // ===== BROADCAST pred → partition_a, partition_b, reassemble =====
+        let pred_a = ChannelID::new();
+        let pred_b = ChannelID::new();
+        let pred_reassemble = ChannelID::new();
+        let bc_pred = Broadcast::new(thresh_pred, vec![pred_a, pred_b, pred_reassemble]);
+
+        // ===== PARTITION A and B =====
+        let a_par2 = ChannelID::new();
+        let a_par4 = ChannelID::new();
+        let part_a = Partition::new(thresh_data, pred_a, vec![a_par2, a_par4], 2, 0);
+
+        let b_par2 = ChannelID::new();
+        let b_par4 = ChannelID::new();
+        let part_b = Partition::new(ar_b_out, pred_b, vec![b_par2, b_par4], 2, 0);
+
+        // ===== SPLIT trees: connect routing to downtiled subgraph entry channels =====
+        let split_a2 = build_split_tree(a_par2, &a2_ins);
+        let split_b2 = build_split_tree(b_par2, &b2_ins);
+        let split_a4 = build_split_tree(a_par4, &a4_ins);
+        let split_b4 = build_split_tree(b_par4, &b4_ins);
+
+        // ===== MERGE trees: connect downtiled subgraph exit channels to routing =====
+        let (c_par2, merge_2) = build_merge_tree(&c2_outs);
+        let (c_par4, merge_4) = build_merge_tree(&c4_outs);
+
+        // ===== FINAL REASSEMBLE (predicate-driven merge, same rank as Threshold) =====
+        let c_out = ChannelID::new();
+        let reassemble = Reassemble::new(
+            vec![c_par2, c_par4],
+            pred_reassemble,
+            c_out,
+            1,    // in_stream_rank — same rank as Threshold
+            2,    // max_fanin
+            vec![0, 1],
+            0,
+            1,
+        );
+
+        // ===== OUTPUT WRITER =====
+        let aw_out = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            c_out, aw_out, 2,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(64)],
+            Scalar::FP32(0.0),
+        );
+
+        // ===== ASSEMBLE FULL GRAPH =====
+        let mut nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(ar_a), Box::new(ar_b),
+            Box::new(threshold), Box::new(bc_pred),
+            Box::new(part_a), Box::new(part_b),
+        ];
+        nodes.extend(split_a2);
+        nodes.extend(split_b2);
+        nodes.extend(par2_internal);
+        nodes.extend(merge_2);
+        nodes.extend(split_a4);
+        nodes.extend(split_b4);
+        nodes.extend(par4_internal);
+        nodes.extend(merge_4);
+        nodes.push(Box::new(reassemble));
+        nodes.push(Box::new(writer));
+
+        // ===== GENERATE DOT GRAPH =====
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(
+                &nodes, None,
+                &format!("{}.dot", output_name),
+                true,
+            );
+        }
+
+        println!("Dynamic parallelism GEMM graph written to {}.dot", output_name);
+        println!("Par=1 path: single MatmulT + Bufferize + AccumBigTile");
+        println!("Par=2 path: 2x2 systolic MatmulT grid (4 PEs) + Bufferize + AccumBigTile");
+    }
+
+    #[test]
+    fn compile_flexible_downtiler_pass() {
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            dot::graph_dot::DotGenerator,
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{AddressReader, AddressWriter, Map, Node},
+                tile::SymTileDim,
+            },
+            passes::flexible_downtiler::{FlexibleDowntiler, FlexibleDowntilerConfig},
+            scalar::Scalar,
+        };
+
+        let output_name = "examples/flexible_downtiler_gemm";
+
+        // Build a simple GEMM graph: AR(A) → AR(B) → Map(MatmulT) → AW(C)
+        let ar_a_in = ChannelID::new();
+        let ar_a_out = ChannelID::new();
+        let ar_a = AddressReader::new_with_tile_size(
+            ar_a_in, ar_a_out, 0,
+            [SymTileDim::Static(32), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(64)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(64)],
+            false, Scalar::FP32(0.0),
+        );
+
+        let ar_b_in = ChannelID::new();
+        let ar_b_out = ChannelID::new();
+        let ar_b = AddressReader::new_with_tile_size(
+            ar_b_in, ar_b_out, 1,
+            [SymTileDim::Static(32), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(64)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(64)],
+            false, Scalar::FP32(0.0),
+        );
+
+        let out_c = ChannelID::new();
+        let matmul = Map::new_with_tile_size(
+            vec![ar_a_out, ar_b_out], out_c,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2, n_outputs: 1,
+            },
+            [SymTileDim::Static(32), SymTileDim::Static(32)],
+        );
+
+        let aw_out = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            out_c, aw_out, 2,
+            [SymTileDim::Static(32), SymTileDim::Static(32)],
+            vec![SymTileDim::Static(64)],
+            Scalar::FP32(0.0),
+        );
+
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(ar_a), Box::new(ar_b),
+            Box::new(matmul), Box::new(writer),
+        ];
+
+        println!("Input graph: {} nodes", graph.len());
+
+        // Run the flexible downtiler pass
+        let config = FlexibleDowntilerConfig {
+            hardware_tile_size: 16,
+            lo_par_factor: 1,
+            hi_par_factor: 2,
+            threshold_rank: 1,
+            threshold_value: 16,
+        };
+        let mut nodes = FlexibleDowntiler::run(graph, &config);
+        let hardware_tile_size = config.hardware_tile_size;
+
+        println!("Output graph: {} nodes", nodes.len());
+
+        // Cleanup passes
+        use crate::hwsim::passes::{
+            broadcast_to_tree::BroadcastToTreePass,
+            partition_to_tree::PartitionToTreePass,
+            reassemble_to_tree::ReassembleToTreePass,
+        };
+        let max_fan = 3;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+        DotGenerator::write_dot_graph(
+            &nodes, None,
+            &format!("{}.dot", output_name),
+            true,
+        );
+        println!("Flexible downtiler output written to {}.dot", output_name);
+
+        // Packing + BSV codegen
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+
+        write_packing_dot(output_name, &nodes, &packed_groups);
+        write_packing_summary(output_name, &packed_groups);
+
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups);
+
+        println!("Flexible downtiler GEMM compiled successfully!");
+        println!("BSV output: {}/PackedConfigs.bsv", output_name);
+    }
+
+    #[test]
     fn sweep_templates_across_multiple_programs() {
         // Pick the programs you care about for tuning
         let files = &[

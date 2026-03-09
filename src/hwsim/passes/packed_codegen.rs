@@ -23,7 +23,7 @@ pub enum MetaCfg {
     AccumRetile { rank: u32, input_idx: i32, output_idx: i32 },
     Broadcast   { input_idx: i32, output_idx: Vec<Option<u32>> },
     Flatten     { input_idx: i32, output_idx: i32, rank: u32 },
-    Partition   { input_idx: u32, sel_idx: u32, output_idx: Vec<Option<u32>>, min_sel_idx: i32 },
+    Partition   { input_idx: u32, sel_idx: u32, output_idx: Vec<Option<u32>>, hold_rank: u32, min_sel_idx: i32 },
     Promote     { input_idx: i32, output_idx: i32, rank: u32 },
     Reassemble  { input_idx: Vec<Option<u32>>, output_idx: u32, num_inputs: u32,
                   sel_fifo_idx: u32, idx_lo: u32, idx_hi: u32, partition_indices: Vec<i32> },
@@ -43,6 +43,10 @@ pub enum MetaCfg {
     ReshapeMeta { input_idx: i32, output_idx: i32 },
     RepeatDynamic { input_idx: i32, count_idx: i32, output_idx: i32 },
     RepeatRefMeta { input_idx: i32, count_idx: i32, output_idx: i32, rank: u32 },
+    ParallelHelperMeta { input_idx: i32, output_idx: [i32; 2] },
+    ParallelSyncMeta { input_idx: [i32; 2], output_idx: [i32; 2] },
+    DeparallelizeMeta { input_idx: [i32; 2], output_idx: i32 },
+    ThresholdMeta { input_idx: i32, data_output_idx: i32, pred_output_idx: i32, rank: u32, threshold: u32 },
     // These are for debugging in hardware, don't exist in STEP
     Counter{}, 
     Printer{},
@@ -87,7 +91,7 @@ pub fn collect_meta_cfg_for_group(
             let ii = *ch_k.get(&pt.get_inputs()[0]).expect("port missing") as u32;
             let ss = *ch_k.get(&pt.get_inputs()[1]).expect("port missing") as u32;
             let outs = pt.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
-            m.insert(id, MetaCfg::Partition{ input_idx: ii, sel_idx: ss, output_idx: outs, min_sel_idx: pt.min_sel_idx as i32 });
+            m.insert(id, MetaCfg::Partition{ input_idx: ii, sel_idx: ss, output_idx: outs, hold_rank: pt.rank as u32, min_sel_idx: pt.min_sel_idx as i32 });
             continue;
         }
         if let Some(pt) = n.as_any().downcast_ref::<nodes::FlatmapCounter>() {
@@ -97,13 +101,14 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
         if let Some(ra) = n.as_any().downcast_ref::<nodes::Reassemble>() {
-            let inputs  = ra.get_inputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let inputs  = ra.inputs.iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             let out_idx = *ch_k.get(&ra.get_outputs()[0]).unwrap_or(&0) as u32;
+            let sel_idx = *ch_k.get(&ra.sel).unwrap_or(&0) as u32;
             m.insert(id, MetaCfg::Reassemble{
                 input_idx: inputs,
                 output_idx: out_idx,
                 num_inputs: ra.inputs.len() as u32,
-                sel_fifo_idx: (ra.inputs.len()-1) as u32,
+                sel_fifo_idx: sel_idx,
                 idx_lo: ra.idx_lo as u32,
                 idx_hi: ra.idx_hi as u32,
                 partition_indices: ra.partition_indices.iter().map(|&x| x as i32).collect(),
@@ -214,6 +219,35 @@ pub fn collect_meta_cfg_for_group(
             let ci = *ch_k.get(&rr.get_inputs()[1]).expect("port missing") as i32;
             let oo = *ch_k.get(&rr.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::RepeatRefMeta{ input_idx: ii, count_idx: ci, output_idx: oo, rank: rr.rank as u32 });
+            continue;
+        }
+        if let Some(ph) = n.as_any().downcast_ref::<nodes::ParallelHelper>() {
+            let ii = *ch_k.get(&ph.input).expect("port missing") as i32;
+            let oa = *ch_k.get(&ph.output_a).expect("port missing") as i32;
+            let ob = *ch_k.get(&ph.output_b).expect("port missing") as i32;
+            m.insert(id, MetaCfg::ParallelHelperMeta{ input_idx: ii, output_idx: [oa, ob] });
+            continue;
+        }
+        if let Some(ps) = n.as_any().downcast_ref::<nodes::ParallelSync>() {
+            let ia = *ch_k.get(&ps.input_a).expect("port missing") as i32;
+            let ib = *ch_k.get(&ps.input_b).expect("port missing") as i32;
+            let oa = *ch_k.get(&ps.output_a).expect("port missing") as i32;
+            let ob = *ch_k.get(&ps.output_b).expect("port missing") as i32;
+            m.insert(id, MetaCfg::ParallelSyncMeta{ input_idx: [ia, ib], output_idx: [oa, ob] });
+            continue;
+        }
+        if let Some(dp) = n.as_any().downcast_ref::<nodes::Deparallelize>() {
+            let ia = *ch_k.get(&dp.input_a).expect("port missing") as i32;
+            let ib = *ch_k.get(&dp.input_b).expect("port missing") as i32;
+            let oo = *ch_k.get(&dp.output).expect("port missing") as i32;
+            m.insert(id, MetaCfg::DeparallelizeMeta{ input_idx: [ia, ib], output_idx: oo });
+            continue;
+        }
+        if let Some(th) = n.as_any().downcast_ref::<nodes::Threshold>() {
+            let ii = *ch_k.get(&th.input).expect("port missing") as i32;
+            let do_ = *ch_k.get(&th.output).expect("port missing") as i32;
+            let po = *ch_k.get(&th.threshold_output).expect("port missing") as i32;
+            m.insert(id, MetaCfg::ThresholdMeta{ input_idx: ii, data_output_idx: do_, pred_output_idx: po, rank: th.rank as u32, threshold: th.threshold as u32 });
             continue;
         }
     }
@@ -691,10 +725,10 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         }
         MetaCfg::Flatten{input_idx,output_idx,rank} =>
             format!("tagged Valid (tagged Tag_Flatten FlattenConfig {{ input_idx: {}, output_idx: {}, rank: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_u32(*rank)),
-        MetaCfg::Partition{input_idx, sel_idx, output_idx, min_sel_idx} => {
+        MetaCfg::Partition{input_idx, sel_idx, output_idx, hold_rank, min_sel_idx} => {
             let lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
-            format!("tagged Valid (tagged Tag_Partition PartitionConfig {{ input_idx: {}, sel_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), min_sel_idx: {} }})",
-                bsv_u32(*input_idx), bsv_u32(*sel_idx), lst, bsv_i32(*min_sel_idx))
+            format!("tagged Valid (tagged Tag_Partition PartitionConfig {{ input_idx: {}, sel_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), hold_rank: {}, min_sel_idx: {} }})",
+                bsv_u32(*input_idx), bsv_u32(*sel_idx), lst, bsv_u32(*hold_rank), bsv_i32(*min_sel_idx))
         }
         MetaCfg::Promote{input_idx,output_idx,rank} =>
             format!("tagged Valid (tagged Tag_Promote PromoteConfig {{ input_idx: {}, output_idx: {}, rank: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_u32(*rank)),
@@ -767,6 +801,25 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::RepeatRefMeta{input_idx, count_idx, output_idx, rank} =>
             format!("tagged Valid (tagged Tag_RepeatRef RepeatRefConfig {{ input_idx: {}, count_idx: {}, output_idx: {}, rank: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx), bsv_u32(*rank)),
+        MetaCfg::ParallelHelperMeta{input_idx, output_idx} => {
+            let out_lst = bsv_list(&[bsv_i32(output_idx[0]), bsv_i32(output_idx[1])]);
+            format!("tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig {{ input_idx: {}, output_idx: vecFromListPad({}, 0) }})",
+                bsv_i32(*input_idx), out_lst)
+        }
+        MetaCfg::ParallelSyncMeta{input_idx, output_idx} => {
+            let in_lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
+            let out_lst = bsv_list(&[bsv_i32(output_idx[0]), bsv_i32(output_idx[1])]);
+            format!("tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig {{ input_idx: vecFromListPad({}, 0), output_idx: vecFromListPad({}, 0) }})",
+                in_lst, out_lst)
+        }
+        MetaCfg::DeparallelizeMeta{input_idx, output_idx} => {
+            let in_lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
+            format!("tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig {{ input_idx: vecFromListPad({}, 0), output_idx: {} }})",
+                in_lst, bsv_i32(*output_idx))
+        }
+        MetaCfg::ThresholdMeta{input_idx, data_output_idx, pred_output_idx, rank, threshold} =>
+            format!("tagged Valid (tagged Tag_Threshold ThresholdConfig {{ input_idx: {}, data_output_idx: {}, pred_output_idx: {}, rank: {}, threshold: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*data_output_idx), bsv_i32(*pred_output_idx), bsv_u32(*rank), bsv_u32(*threshold)),
         MetaCfg::Counter {  }=>
             "ERROR: COUNTER DOESNT EXIST IN STEP".to_string(),
         MetaCfg::Printer {  }=>
@@ -899,6 +952,10 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::Rotate>().is_some()
         || n.as_any().downcast_ref::<nodes::Streamify>().is_some()
         || n.as_any().downcast_ref::<nodes::Parallelize>().is_some()
+        || n.as_any().downcast_ref::<nodes::ParallelHelper>().is_some()
+        || n.as_any().downcast_ref::<nodes::ParallelSync>().is_some()
+        || n.as_any().downcast_ref::<nodes::Deparallelize>().is_some()
+        || n.as_any().downcast_ref::<nodes::Threshold>().is_some()
         || n.as_any().downcast_ref::<nodes::PromoteOuter>().is_some()
         || n.as_any().downcast_ref::<nodes::Reshape>().is_some()
         || n.as_any().downcast_ref::<nodes::Repeat>().is_some()

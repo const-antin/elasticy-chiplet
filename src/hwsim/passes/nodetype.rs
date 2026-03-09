@@ -232,6 +232,22 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
+    fn visit_parallel_helper(&mut self, _node: &nodes::ParallelHelper) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_parallel_sync(&mut self, _node: &nodes::ParallelSync) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_deparallelize(&mut self, _node: &nodes::Deparallelize) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_threshold(&mut self, _node: &nodes::Threshold) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
     fn visit_promote_outer(&mut self, _node: &nodes::PromoteOuter) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }

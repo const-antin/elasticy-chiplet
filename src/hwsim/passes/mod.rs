@@ -5,6 +5,7 @@ pub mod contract_experts;
 // pub mod convert_to_dynamic_bluespec_pass;
 // pub mod determine_tile_size;
 pub mod downtiler;
+pub mod flexible_downtiler;
 pub mod eliminate_promote_flatmap;
 pub mod eliminate_streamify;
 pub mod eliminate_views;
