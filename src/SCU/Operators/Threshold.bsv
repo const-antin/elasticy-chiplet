@@ -39,8 +39,10 @@ module mkThreshold#(
     Wire#(Maybe#(ChannelMessage)) data_out_message <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) pred_out_message <- mkDWire(tagged Invalid);
 
-    Wire#(Bool) data_dequeued <- mkDWire(False);
-    Wire#(Bool) pred_dequeued <- mkDWire(False);
+    Wire#(Bool) new_data_dequeued <- mkDWire(False);
+    Wire#(Bool) new_pred_dequeued <- mkDWire(False);
+    Reg#(Bool) data_dequeued <- mkConfigReg(False);
+    Reg#(Bool) pred_dequeued <- mkConfigReg(False);
     Wire#(Bool) is_boundary <- mkDWire(False);
     Wire#(Bool) accept_wire <- mkDWire(False);
 
@@ -65,25 +67,34 @@ module mkThreshold#(
         end
     endrule
 
+    (* no_implicit_conditions *)
     rule accept_rule if (!reconfiguring &&& configured == CONFIGURED);
+        Bool d_done = new_data_dequeued || data_dequeued;
+        Bool p_done = new_pred_dequeued || pred_dequeued;
+
         Bool accepted = False;
         if (is_boundary) begin
-            accepted = data_dequeued && pred_dequeued;
+            accepted = d_done && p_done;
         end else begin
-            accepted = data_dequeued;
+            accepted = d_done;
         end
         accept_wire <= accepted;
 
-        if (data_dequeued || pred_dequeued) begin
+        if (new_data_dequeued || new_pred_dequeued) begin
             activityWire.send();
         end
 
         if (accepted) begin
+            data_dequeued <= False;
+            pred_dequeued <= False;
             if (is_boundary) begin
                 cur_count <= 0;
             end else begin
                 cur_count <= cur_count + 1;
             end
+        end else begin
+            data_dequeued <= d_done;
+            pred_dequeued <= p_done;
         end
     endrule
 
@@ -98,21 +109,27 @@ module mkThreshold#(
 
     interface SendCommit send_data;
         method Action ack();
-            data_dequeued <= True;
+            new_data_dequeued <= True;
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
-            return fmap(pack, data_out_message);
+            if (!data_dequeued)
+                return fmap(pack, data_out_message);
+            else
+                return tagged Invalid;
         endmethod
     endinterface
 
     interface SendCommit send_pred;
         method Action ack();
-            pred_dequeued <= True;
+            new_pred_dequeued <= True;
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
-            return fmap(pack, pred_out_message);
+            if (!pred_dequeued)
+                return fmap(pack, pred_out_message);
+            else
+                return tagged Invalid;
         endmethod
     endinterface
 
@@ -138,6 +155,8 @@ module mkThreshold#(
         if (state matches tagged Tag_Threshold .x &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             cur_count <= x.cur_count;
             last_pred <= x.last_pred;
+            data_dequeued <= False;
+            pred_dequeued <= False;
             configured <= CONFIGURED;
         end
     endmethod
@@ -147,6 +166,8 @@ module mkThreshold#(
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             cur_count <= 0;
             last_pred <= False;
+            data_dequeued <= False;
+            pred_dequeued <= False;
             configured <= CONFIGURED;
         end
     endmethod
