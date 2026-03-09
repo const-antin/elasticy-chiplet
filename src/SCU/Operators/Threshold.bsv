@@ -74,6 +74,10 @@ module mkThreshold#(
         end
         accept_wire <= accepted;
 
+        if (data_dequeued || pred_dequeued) begin
+            activityWire.send();
+        end
+
         if (accepted) begin
             if (is_boundary) begin
                 cur_count <= 0;
@@ -95,7 +99,6 @@ module mkThreshold#(
     interface SendCommit send_data;
         method Action ack();
             data_dequeued <= True;
-            activityWire.send();
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
@@ -106,7 +109,6 @@ module mkThreshold#(
     interface SendCommit send_pred;
         method Action ack();
             pred_dequeued <= True;
-            activityWire.send();
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();

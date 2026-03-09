@@ -32,7 +32,7 @@ module mkParallelHelper#(
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Vector#(2, Wire#(Maybe#(ChannelMessage))) output_messages <- replicateM(mkDWire(tagged Invalid));
-    Wire#(Bool) dequeued <- mkDWire(False);
+    Vector#(2, Wire#(Bool)) new_dequeued <- replicateM(mkDWire(False));
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
@@ -49,12 +49,20 @@ module mkParallelHelper#(
         end
     endrule
 
+    (* no_implicit_conditions *)
+    rule handle_ack if (!reconfiguring &&& configured == CONFIGURED);
+        if (new_dequeued[0] || new_dequeued[1]) begin
+            activityWire <= True;
+            flip <= !flip;
+        end
+    endrule
+
     interface RecvCommit recv;
         method Action datain(ChannelMessageBits msg_bits);
             input_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return dequeued;
+            return new_dequeued[0] || new_dequeued[1];
         endmethod
     endinterface
 
@@ -62,9 +70,7 @@ module mkParallelHelper#(
         function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
             return (interface SendCommit;
                 method Action ack();
-                    dequeued <= True;
-                    activityWire <= True;
-                    flip <= !flip;
+                    new_dequeued[i] <= True;
                 endmethod
 
                 method Maybe#(ChannelMessageBits) dataout();
