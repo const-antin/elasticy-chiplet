@@ -18,12 +18,14 @@ import Parameters::*;
 `define DEBUG_VC_DISPLAY(args) if (False) $display args
 `endif
 
-function Bool vc_data_is_cancel(ChannelMessageBits data);
+function Bool vc_data_is_credit_free(ChannelMessageBits data);
     ChannelMessage cm = unpack(data);
-    Bool is_cancel = False;
+    Bool is_credit_free = False;
     if (cm.body matches tagged Tag_Terminate .canc)
-        is_cancel = True;
-    return is_cancel;
+        is_credit_free = True;
+    else if (cm.body matches tagged Tag_Unblock .unblock)
+        is_credit_free = True;
+    return is_credit_free;
 endfunction
 
 // ============================================================================
@@ -32,20 +34,20 @@ endfunction
 // ============================================================================
 
 interface VCDebugDisplayIfc;
-    method Action log_cu_to_ic(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) x, Int#(32) y);
-    method Action log_ic_to_cu(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) x, Int#(32) y);
+    method Action log_cu_to_ic(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) src_x, Int#(32) src_y, Int#(32) x, Int#(32) y);
+    method Action log_ic_to_cu(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) src_x, Int#(32) src_y, Int#(32) x, Int#(32) y);
     method Action log_cannot_enqueue(UInt#(64) cc, Int#(32) x, Int#(32) y, Bit#(4) port_id);
 endinterface
 
 (* synthesize *)
 module mkVCDebugDisplay(VCDebugDisplayIfc);
-    method Action log_cu_to_ic(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) x, Int#(32) y);
+    method Action log_cu_to_ic(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) src_x, Int#(32) src_y, Int#(32) x, Int#(32) y);
         ChannelMessage cm = unpack(data);
-        $display("[CC: %d] CU -> VC Interconnect [Port %d] (%0d, %0d): Flit: ", cc, port_id, x, y, fshow(cm));
+        $display("[CC: %d] CU -> VC Interconnect [Port %d] (%0d, %0d) to (%0d, %0d): Flit: ", cc, port_id, src_x, src_y, x, y, fshow(cm));
     endmethod
-    method Action log_ic_to_cu(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) x, Int#(32) y);
+    method Action log_ic_to_cu(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) src_x, Int#(32) src_y, Int#(32) x, Int#(32) y);
         ChannelMessage cm = unpack(data);
-        $display("[CC: %d] VC Interconnect -> CU [Port %d] (%0d, %0d): Flit: ", cc, port_id, x, y, fshow(cm));
+        $display("[CC: %d] VC Interconnect -> CU [Port %d] (%0d, %0d) to (%0d, %0d): Flit: ", cc, port_id, src_x, src_y, x, y, fshow(cm));
     endmethod
     method Action log_cannot_enqueue(UInt#(64) cc, Int#(32) x, Int#(32) y, Bit#(4) port_id);
         $display("[CC: %d] VC Input Unit at (%0d, %0d, %0d) cannot enqueue", cc, x, y, port_id);
@@ -284,22 +286,18 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
     Reg#(Maybe#(Tuple2#(XLoc, YLoc))) last_target <- mkReg(tagged Invalid);
 
-    // `ifdef DEBUG_INTERCONNECT
     VCDebugDisplayIfc dbg <- mkVCDebugDisplay;
-    // `endif
 
     Bool is_non_zero_dest = (data_attached.x != 0 || data_attached.y != 0);
-    Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_cancel(data_attached.data);
+    Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_credit_free(data_attached.data);
 
     Bool is_new_target = False;
     if (is_credit_relevant &&& last_target matches tagged Valid {.lx, .ly})
         is_new_target = (lx != data_attached.x || ly != data_attached.y);
 
-    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_cancel(data_attached.data) || is_new_target);
-        // `ifdef DEBUG_INTERCONNECT
+    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_credit_free(data_attached.data) || is_new_target);
         let t <- get_time();
-        dbg.log_cu_to_ic(data_attached.data, t, port_id, x, y);
-        // `endif
+        dbg.log_cu_to_ic(data_attached.data, t, port_id, x, y, unpack(zeroExtend(pack(data_attached.x))), unpack(zeroExtend(pack(data_attached.y))));
         if (is_credit_relevant) begin
             if (is_new_target) begin
                 credit_reg[1] <= fromInteger(initial_credit) - 1;
@@ -311,13 +309,6 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
         end
         data_in.enq(data_attached);
         accepted <= True;
-    endrule
-
-    rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0) && !is_new_target);
-        `ifdef DEBUG_INTERCONNECT
-        let t <- get_time();
-        dbg.log_cannot_enqueue(t, x, y, port_id);
-        `endif
     endrule
 
     method ActionValue#(VCDataFlit) get_next();
@@ -377,10 +368,10 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
         let data = data_out.first;
         `ifdef DEBUG_INTERCONNECT
         let t <- get_time();
-        dbg.log_ic_to_cu(data.data, t, port_id, x, y);
+        dbg.log_ic_to_cu(data.data, t, port_id, unpack(zeroExtend(pack(data.src_x))), unpack(zeroExtend(pack(data.src_y))), x, y);
         `endif
         data_out.deq;
-        if (!vc_data_is_cancel(data.data))
+        if (!vc_data_is_credit_free(data.data))
             credit_fifo.enq(VCCreditFlit {
                 vc: vc_id, src_x: xl, src_y: yl,
                 x: data.src_x, y: data.src_y, data: ?

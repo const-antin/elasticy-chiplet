@@ -638,8 +638,11 @@ typedef struct {
     Maybe#(StorageAddr) loaded_loc_paused;
     UInt#(32) token_counter_paused;
     UInt#(32) rank_count;
+    UInt#(32) store_tok_paused;
+    Bool      store_tok_valid_paused;
     Maybe#(StorageAddr) sb_first_paused;
-    Bool store_tok_valid_paused;
-    TokID store_tok_paused;
-    Bool current_token_emitted_paused;
+    UInt#(16) store_origin_x;
+    UInt#(16) store_origin_y;
+    UInt#(8) rank_paused;  // rank when chain was built; restored on resume for correct load output
+    UInt#(8) input_token_st_paused;  // token st when load was paused; restored for neighbor-drain tail
 } BufferizeState deriving (Bits, FShow, Eq);

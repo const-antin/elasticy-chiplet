@@ -380,8 +380,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
 
         Vector#(NUM_PORTS, Bool) blocked_units = replicate(False);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            let not_blocked <- output_units[i].reconfigure(new_id.sid, incoming_config.targets[i], blocked[i]);
-            blocked_units[i] = !not_blocked;
+            let was_blocked <- output_units[i].reconfigure(new_id.sid, incoming_config.targets[i], blocked[i]);
+            blocked_units[i] = was_blocked;
             output_handshakes[i].reconfigure(incoming_config.targets[i]);
         end
 

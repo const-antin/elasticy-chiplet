@@ -3,7 +3,6 @@
 #include "pmu.h"   // must define NUM_PMUS, PMU, pmu_init/pmu_tick_*
 #include "types.h" // must define Coords, DIRS
 #include "policy_rr_firstfree.h" // must define make_rr_policy, make_space_first_free
-#include "off_chip.h"
 #include <stdint.h>
 
 #pragma pack(push,1)
@@ -61,6 +60,8 @@ Grid* grid_create(void) {
     for (int y = 0; y < NUM_PMUS; ++y) {
         PMU *p = &grid->g[x][y];
         pmu_init(p, (Coords){.x = x, .y = y}, (StopToken){1}, make_rr_policy(), make_space_first_free(p->mems.set_free, SETS));
+        p->token_offset = (uint32_t)(y * NUM_PMUS + x) * MAX_ENTRIES;
+        p->store_origin_offset = p->token_offset;
         p->mems.has_nb[N] = (y > 0);
         p->mems.has_nb[S] = (y + 1 < NUM_PMUS);
         p->mems.has_nb[W] = (x > 0);
@@ -159,6 +160,24 @@ static inline PMU* at(int x,int y){
     }
     grid_check_xy(x, y, "at");
     return grid_get(G_singleton, x, y); 
+}
+
+static inline bool addr_eq(StorageAddr a, StorageAddr b) {
+    return a.set == b.set && a.frame == b.frame &&
+           a.coords.x == b.coords.x && a.coords.y == b.coords.y;
+}
+
+static inline bool is_chain_tail_at(StorageAddr loc) {
+    PMU* q = at(loc.coords.x, loc.coords.y);
+    return !q->mems.next_valid[loc.set][loc.frame];
+}
+
+static inline StorageAddr next_in_chain_at(StorageAddr loc) {
+    PMU* q = at(loc.coords.x, loc.coords.y);
+    if (loc.frame == FRPS - 1)
+        return q->mems.next_ptr[loc.set][FRPS - 1];
+    return (StorageAddr){ .coords = loc.coords, .set = loc.set,
+                          .frame = (int16_t)(loc.frame + 1) };
 }
 
 bool c_grid_can_put(int x,int y,int port) {
@@ -334,6 +353,29 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
 }
 
   // === Pause/Resume BDPI helpers ===
+  // On reconfigure: free the one set we're holding (if unused). Local -> free_set; neighbor -> send MSG_DEALLOC.
+  static void free_held_unused_set(PMU* p) {
+    if (!PMU_GET(p, have_next_free)) return;
+    StorageAddr nf = PMU_GET(p, next_free);
+    if (nf.set < 0) return;  // off-chip, skip
+    if (coords_eq(&nf.coords, &p->coords)) {
+      if (!p->mems.set_used[nf.set]) {
+        p->space.free_set(p->space.ctx, (uint16_t)nf.set);
+        p->mems.set_used[nf.set] = false;
+      }
+    } else {
+      int dir = routing_direction(&p->coords, &nf.coords);
+      if (dir != DIR_NONE && p->mems.has_nb[dir] && !fifo_full(&p->ports.out_dealloc[dir])) {
+        fifo_enq(&p->ports.out_dealloc[dir], msg_dealloc(p->coords, nf, nf.coords));
+      }
+    }
+    // Direct write: this runs from BDPI reconfiguration, outside the normal
+    // tick cycle, so PMU_SET's write-once assertion would fire.
+    p->cur.have_next_free = false;
+    p->next.have_next_free = false;
+    p->set.have_next_free_set = false;
+  }
+
   static inline uint64_t pack_addr64(bool valid, StorageAddr a) {
     uint64_t w = 0;
     if (valid) {
@@ -363,32 +405,23 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     return a;
   }
 
-  // ActionValue#(Bit#(256)) c_grid_pause_bits (int y, int x)
-  // Writes 8 x 32b words into resultptr:
-  //   [0..1] = stored(prev)          64b
-  //   [2..3] = loaded(next)          64b
-  //   [4]    = token_counter         32b
-  //   [5..6] = sb_first              64b
-  //   [7]    = store_tok | flags     32b  (bit 31 = store_tok_valid, bit 30 = current_token_emitted)
+  // ActionValue#(Bit#(352)) c_grid_pause_bits (int y, int x)
+  // Writes 11x32b words: [0..1]=stored(prev), [2..3]=loaded(next), [4]=token_counter,
+  // [5]=store_tok, [6]=flags(store_tok_valid), [7..8]=sb_first, [9]=store_origin packed,
+  // [10]=rank (low 8b), input_token_st (next 8b) - for correct load output when chain resumes on different PMU
   void c_grid_pause_bits(unsigned int* resultptr, int y, int x) {
     PMU_PRINTF("C: c_grid_pause_bits called for PMU(%d,%d)\n", x, y);
-    PMU_FFLUSH(stdout);
     grid_check_xy(x, y, "c_grid_pause_bits");
     PMU* p = at(x, y);
     if (!p) {
       PMU_PRINTF("ERROR: c_grid_pause_bits: at(%d,%d) returned NULL\n", x, y);
-      PMU_FFLUSH(stdout);
-      for (int i = 0; i < 8; i++) resultptr[i] = 0;
+      for (int i = 0; i < 11; i++) resultptr[i] = 0;
       return;
     }
-
-    // Previous stored location: use staged value if available, otherwise use committed value
+    
     StorageAddr prev = p->set.prev_set ? p->next.prev : p->cur.prev;
     bool prev_valid = true;
-    PMU_PRINTF("C: c_grid_pause_bits: prev (set=%d, frame=%d, coords=(%d,%d))\n",
-           prev.set, prev.frame, prev.coords.x, prev.coords.y);
 
-    // Next to load: prefer self-load context; else neighbor-load; else invalid
     bool loaded_valid = false;
     StorageAddr next = (StorageAddr){0};
     if (p->cur.self_load_active) {
@@ -399,6 +432,49 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
       next = p->cur.next_load_for_neighbor.addr;
     }
 
+    int n_inflight = p->ports.data_out.n + p->ports.in_mem_read_self.n
+                   + p->ports.out_mem_read_self.n;
+
+    if (n_inflight > 0) {
+      uint32_t orig_token = p->cur.next_load_addr.orig_token;
+      TokID local_tok = global_to_local_tok(orig_token);
+
+      if (local_tok < MAX_ENTRIES && p->mems.first_valid[local_tok]
+          && p->mems.first_entry[local_tok].set >= 0) {
+        StorageAddr start = p->mems.first_entry[local_tok];
+        StorageAddr target = p->cur.next_load_addr.addr;
+
+        StorageAddr chain_buf[MAX_ENTRIES + 1];
+        int chain_len = 0;
+        StorageAddr pos = start;
+        while (chain_len <= MAX_ENTRIES) {
+          chain_buf[chain_len++] = pos;
+          if (is_chain_tail_at(pos)) break;
+          pos = next_in_chain_at(pos);
+        }
+
+        int target_idx = chain_len;
+        if (p->cur.self_load_active) {
+          for (int i = 0; i < chain_len; i++) {
+            if (addr_eq(chain_buf[i], target)) {
+              target_idx = i;
+              break;
+            }
+          }
+        }
+
+        int resume_idx = target_idx - n_inflight;
+        if (resume_idx < 0) resume_idx = 0;
+        if (resume_idx < chain_len) {
+          next = chain_buf[resume_idx];
+          loaded_valid = true;
+          PMU_PRINTF("C: c_grid_pause_bits: rewound load by %d in-flight tiles "
+                     "(target_idx=%d resume_idx=%d chain_len=%d)\n",
+                     n_inflight, target_idx, resume_idx, chain_len);
+        }
+      }
+    }
+
     uint64_t s = pack_addr64(prev_valid, prev);
     uint64_t l = pack_addr64(loaded_valid, next);
 
@@ -406,245 +482,196 @@ void c_grid_set_pmu_rank(int y, int x, int rank) {
     resultptr[1] = (unsigned int)((s >> 32) & 0xFFFFFFFFu);
     resultptr[2] = (unsigned int)(l & 0xFFFFFFFFu);
     resultptr[3] = (unsigned int)((l >> 32) & 0xFFFFFFFFu);
-
     resultptr[4] = PMU_GET(p, token_counter);
 
-    // Capture store-builder state: sb_first, store_tok, store_tok_valid, current_token_emitted
-    bool sb_valid = (p->sb_first.set != -2);
-    uint64_t sb = pack_addr64(sb_valid, p->sb_first);
-    resultptr[5] = (unsigned int)(sb & 0xFFFFFFFFu);
-    resultptr[6] = (unsigned int)((sb >> 32) & 0xFFFFFFFFu);
+    resultptr[5] = (unsigned int)p->store_tok;
+    resultptr[6] = (unsigned int)(p->store_tok_valid ? 1 : 0);
+    uint64_t sb = pack_addr64(p->sb_first.set != -2, p->sb_first);
+    resultptr[7] = (unsigned int)(sb & 0xFFFFFFFFu);
+    resultptr[8] = (unsigned int)((sb >> 32) & 0xFFFFFFFFu);
+    resultptr[9] = (unsigned int)((p->store_origin.x & 0xFFFF) | ((p->store_origin.y & 0xFFFF) << 16));
+    /* Pack rank (low 8b) and input_token_st (next 8b) for load tail computation on resume */
+    int8_t load_token_st = (loaded_valid ? (int8_t)PMU_GET(p, input_token_st).st : 0);
+    resultptr[10] = (unsigned int)((p->rank.st & 0xFF) | ((load_token_st & 0xFF) << 8));
 
-    uint32_t tok_word = (p->store_tok & 0x3FFFFFFFu);
-    if (p->store_tok_valid)       tok_word |= (1u << 31);
-    if (p->current_token_emitted) tok_word |= (1u << 30);
-    resultptr[7] = tok_word;
+    PMU_PRINTF("C: c_grid_pause_bits: prev=(%d,%d) s=%d f=%d, tc=%u, store_tok=%u valid=%d, origin=(%d,%d) rank=%d load_token_st=%d n_inflight=%d\n",
+               prev.coords.x, prev.coords.y, prev.set, prev.frame, resultptr[4],
+               p->store_tok, p->store_tok_valid, p->store_origin.x, p->store_origin.y, (int)p->rank.st, load_token_st,
+               n_inflight);
 
-    PMU_PRINTF("C: c_grid_pause_bits: token_counter=%u sb_first_valid=%d store_tok=%u store_tok_valid=%d current_token_emitted=%d\n",
-           resultptr[4], sb_valid, p->store_tok, p->store_tok_valid, p->current_token_emitted);
-    PMU_FFLUSH(stdout);
-
-    // Force PMU to pause any ongoing or future loads immediately
     p->cur.self_load_active = false;
-    p->cur.loading_for_neighbor = false;
     p->cur.data_req_in_flight = false;
     p->mp.taken = true;
-    memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
-  }
 
-  // Migrate a partial chain from an old PMU to the local PMU.
-  // Copies tiles, builds local chain links, and frees the old sets.
-  static void migrate_partial_chain(PMU* p) {
-    Coords old_coords = p->sb_first.coords;
-    PMU* old = at(old_coords.x, old_coords.y);
-    StorageAddr src = p->sb_first;
-
-    StorageAddr new_first = { -2, 0, { 0, 0 } };
-    StorageAddr new_prev  = { -2, 0, { 0, 0 } };
-    int cur_set = -1;
-
-    PMU_PRINTF("C: migrate_partial_chain: PMU(%d,%d) <- PMU(%d,%d) starting at set=%d fr=%d\n",
-           p->coords.x, p->coords.y, old_coords.x, old_coords.y, src.set, src.frame);
-    PMU_FFLUSH(stdout);
-
-    int count = 0;
-    while (true) {
-      int frame;
-      if (cur_set < 0 || (new_prev.set >= 0 && new_prev.frame == FRPS - 1)) {
-        // Allocate a new local set
-        cur_set = -1;
-        for (int s = 0; s < SETS; s++) {
-          if (p->mems.set_free[s]) { cur_set = s; p->mems.set_free[s] = false; break; }
-        }
-        if (cur_set < 0) {
-          PMU_PRINTF("C: migrate_partial_chain: out of local space after %d tiles\n", count);
-          PMU_FFLUSH(stdout);
-          break;
-        }
-        frame = 0;
-      } else {
-        frame = new_prev.frame + 1;
-      }
-
-      // Copy tile from old location
-      p->mems.mem[cur_set][frame] = old->mems.mem[src.set][src.frame];
-
-      StorageAddr loc = { (int16_t)cur_set, (int16_t)frame, p->coords };
-      if (new_first.set == -2) new_first = loc;
-
-      // Link from previous tile
-      if (new_prev.set >= 0) {
-        p->mems.next_valid[new_prev.set][new_prev.frame] = true;
-        p->mems.next_ptr[new_prev.set][new_prev.frame] = loc;
-      }
-      new_prev = loc;
-      count++;
-
-      // Check if old chain continues
-      bool tail = !old->mems.next_valid[src.set][src.frame];
-
-      // Free old set when we leave it (last frame used or chain ends)
-      if (tail || src.frame == FRPS - 1) {
-        old->mems.set_free[src.set] = true;
-        old->mems.next_valid[src.set][src.frame] = false;
-      }
-
-      if (tail) break;
-
-      // Advance in old chain
-      src = old->mems.next_ptr[src.set][src.frame];
+    if (p->cur.loading_for_neighbor) {
+      p->paused_discard_neighbor = true;
+      /* Don't zero nb_load_buf - we discard in place until has_next=false or buffer full */
+    } else {
+      memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
     }
 
-    // The last migrated tile has no successor yet
-    p->mems.next_valid[new_prev.set][new_prev.frame] = false;
+    p->n_saved_tokens = 0;
+    {
+      Message m;
+      if (fifo_peek(&p->ports.token_in, &m) && m.tag == MSG_TOKEN) {
+        p->saved_tokens[p->n_saved_tokens++] = m;
+        PMU_PRINTF("C: c_grid_pause_bits: saved token from token_in (global=%d)\n", m.tk.id);
+      }
+      if (fifo_peek(&p->ports.token_out, &m) && m.tag == MSG_TOKEN) {
+        p->saved_tokens[p->n_saved_tokens++] = m;
+        PMU_PRINTF("C: c_grid_pause_bits: saved token from token_out (global=%d)\n", m.tk.id);
+      }
+    }
 
-    p->sb_first  = new_first;
-    p->cur.prev  = new_prev;
-
-    PMU_PRINTF("C: migrate_partial_chain: copied %d tiles, new_first=(%d,%d) new_prev=set=%d,fr=%d\n",
-           count, new_first.set, new_first.frame, new_prev.set, new_prev.frame);
-    PMU_FFLUSH(stdout);
+    fifo_init(&p->ports.data_out);
+    fifo_init(&p->ports.token_out);
+    fifo_init(&p->ports.in_mem_read_self);
+    fifo_init(&p->ports.out_mem_read_self);
+    fifo_init(&p->ports.token_in);
   }
 
-  // Action c_grid_resume_bits (int y, int x, stored, loaded, token_counter, sb_first, tok_flags)
-  // BSV passes each Bit#(64) as TWO 32-bit arguments (LSW first)
+  // Action c_grid_resume_bits (int y, int x, ...)
+  // BSV passes Bit#(64) as TWO 32-bit arguments (LSW first)
   void c_grid_resume_bits(int y, int x,
       unsigned int stored_lo, unsigned int stored_hi,
       unsigned int loaded_lo, unsigned int loaded_hi,
       unsigned int token_counter_in,
+      unsigned int store_tok_in, unsigned int store_tok_valid_in,
       unsigned int sb_first_lo, unsigned int sb_first_hi,
-      unsigned int tok_flags) {
+      unsigned int store_origin_packed,
+      unsigned int rank_in) {
     PMU_PRINTF("C: c_grid_resume_bits called for PMU(%d,%d)\n", x, y);
-    PMU_FFLUSH(stdout);
-
+    
     grid_check_xy(x, y, "c_grid_resume_bits");
     PMU* p = at(x, y);
     if (!p) {
       PMU_PRINTF("ERROR: c_grid_resume_bits: at(%d,%d) returned NULL\n", x, y);
-      PMU_FFLUSH(stdout);
       return;
     }
+    free_held_unused_set(p);
 
-    // Restore load state
+    /* Clear queues so the resuming PMU doesn't process the previous
+       occupant's pending reserve/dealloc tokens.  Token IDs in the queues
+       stay allocated in p->tc (leaked), preserving their first_entry. */
+    tokres_init(&p->reserve_q);
+    tokd_init(&p->dealloc_q);
+
+    fifo_init(&p->ports.data_out);
+    fifo_init(&p->ports.token_out);
+    fifo_init(&p->ports.in_mem_read_self);
+    fifo_init(&p->ports.out_mem_read_self);
+
+    uint64_t s = ((uint64_t)stored_lo) | (((uint64_t)stored_hi) << 32);
     uint64_t l = ((uint64_t)loaded_lo) | (((uint64_t)loaded_hi) << 32);
-    bool l_valid = false;
+
+    bool s_valid = false, l_valid = false;
+    StorageAddr saddr = unpack_addr64(s, &s_valid);
     StorageAddr laddr = unpack_addr64(l, &l_valid);
+
+    /* Clear have_next_free by default; only set when continuing a known chain. */
+    p->cur.have_next_free = false;
+
+    if (s_valid) {
+      p->cur.prev = saddr;
+      if (!coords_eq(&saddr.coords, &p->coords) && saddr.set != -2 && saddr.frame < FRPS - 1) {
+        StorageAddr cont = { .set = saddr.set, .frame = (int16_t)(saddr.frame + 1), .coords = saddr.coords };
+        p->cur.next_free = cont;
+        p->cur.have_next_free = true;
+        PMU_PRINTF("C: c_grid_resume_bits: continuing origin set: next_free=(%d,%d) set=%d frame=%d\n",
+                   cont.coords.x, cont.coords.y, cont.set, cont.frame);
+      }
+    }
 
     if (l_valid) {
       p->cur.self_load_active = true;
+      p->cur.loading_for_neighbor = false;
       p->cur.data_req_in_flight = false;
       p->cur.next_load_addr.addr = laddr;
       p->cur.next_load_addr.deallocate = false;
-      p->cur.next_load_addr.st = (StopToken){ .st = 0 };
+      /* Restore token_st from pause so neighbor-drain tail computes correct out_st */
+      int8_t load_token_st = (int8_t)((rank_in >> 8) & 0xFF);
+      p->cur.next_load_addr.st = (StopToken){ .st = load_token_st };
       p->cur.next_load_addr.orig_token = 0;
       p->cur.next_load_addr.requestor = p->coords;
+      // Direct writes: this runs from BDPI reconfiguration, outside the normal
+      // tick cycle, so PMU_SET's write-once assertion would fire.
+      p->cur.input_token_st = (StopToken){ .st = load_token_st };
     } else {
       p->cur.self_load_active = false;
+      p->cur.loading_for_neighbor = false;
     }
+    
+    p->cur.token_counter = token_counter_in;
 
-    PMU_SET(p, token_counter, token_counter_in);
+    // Restore store stream builder state
+    p->store_tok = (TokID)store_tok_in;
+    p->store_tok_valid = (store_tok_valid_in != 0);
 
-    // Restore store-builder state
     uint64_t sb = ((uint64_t)sb_first_lo) | (((uint64_t)sb_first_hi) << 32);
     bool sb_valid = false;
     StorageAddr sb_addr = unpack_addr64(sb, &sb_valid);
-    if (sb_valid) {
-      p->sb_first = sb_addr;
-    } else {
-      p->sb_first = (StorageAddr){ -2, 0, { 0, 0 } };
+    p->sb_first = sb_valid ? sb_addr : pmu_bogus_prev();
+
+    int origin_x = (int)(store_origin_packed & 0xFFFF);
+    int origin_y = (int)((store_origin_packed >> 16) & 0xFFFF);
+    p->store_origin = (Coords){ .x = origin_x, .y = origin_y };
+    p->store_origin_offset = (uint32_t)(origin_y * NUM_PMUS + origin_x) * MAX_ENTRIES;
+
+    /* NOTE: Do NOT restore rank here. c_grid_set_pmu_rank is called in set_new_config
+       BEFORE c_grid_pause, so the saved rank is the NEW stream's rank, not the old one's.
+       The correct rank is already set by c_grid_set_pmu_rank before c_grid_resume is called. */
+
+    PMU_PRINTF("C: c_grid_resume_bits: tc=%u store_tok=%u valid=%d origin=(%d,%d) rank=%d\n",
+               token_counter_in, store_tok_in, store_tok_valid_in, origin_x, origin_y, (int)(rank_in & 0xFF));
+
+    /* Re-inject tokens that were saved from token_in / token_out during the
+       pause at the origin location.  These represent stored-but-not-yet-loaded
+       data that would otherwise be lost across the migration. */
+    PMU* origin = at(origin_x, origin_y);
+    if (origin && origin->n_saved_tokens > 0) {
+      for (int i = 0; i < origin->n_saved_tokens; i++) {
+        if (!fifo_full(&p->ports.token_in)) {
+          fifo_enq_impl(&p->ports.token_in, origin->saved_tokens[i]);
+          PMU_PRINTF("C: c_grid_resume_bits: re-injected saved token (global=%d) into token_in\n",
+                     origin->saved_tokens[i].tk.id);
+        }
+      }
+      origin->n_saved_tokens = 0;
     }
-
-    p->store_tok_valid       = (tok_flags & (1u << 31)) != 0;
-    p->current_token_emitted = (tok_flags & (1u << 30)) != 0;
-    p->store_tok             = (TokID)(tok_flags & 0x3FFFFFFFu);
-
-    if (p->store_tok_valid && p->store_tok < MAX_ENTRIES) {
-      p->tc.free_list[p->store_tok] = 0;
-    }
-
-    // Restore prev (stored location)
-    uint64_t s = ((uint64_t)stored_lo) | (((uint64_t)stored_hi) << 32);
-    bool s_valid = false;
-    StorageAddr saddr = unpack_addr64(s, &s_valid);
-    if (s_valid) {
-      p->cur.prev = saddr;
-    }
-
-    // If a partial store chain exists at a different PMU, migrate it locally
-    // so the chain is entirely on this PMU (avoids mid-set cross-PMU linking).
-    if (p->store_tok_valid && sb_valid &&
-        (p->sb_first.coords.x != p->coords.x || p->sb_first.coords.y != p->coords.y)) {
-      migrate_partial_chain(p);
-    }
-
-    PMU_PRINTF("C: c_grid_resume_bits: load_valid=%d tc=%u sb_first=(%d,%d) store_tok=%u stv=%d cte=%d prev=(%d,%d,%d,%d)\n",
-           l_valid, token_counter_in,
-           p->sb_first.set, p->sb_first.frame,
-           p->store_tok, p->store_tok_valid, p->current_token_emitted,
-           p->cur.prev.set, p->cur.prev.frame, p->cur.prev.coords.x, p->cur.prev.coords.y);
-    PMU_FFLUSH(stdout);
   }
 
 
 void c_grid_reset_store_state(int y, int x) {
+    PMU_PRINTF("C: c_grid_reset_store_state called for PMU(%d,%d)\n", x, y);
     grid_check_xy(x, y, "c_grid_reset_store_state");
     PMU* p = at(x, y);
-    PMU_PRINTF("C: c_grid_reset_store_state called for PMU(%d,%d) noc_data_in.n=%d\n", x, y, p->ports.noc_data_in.n);
+    free_held_unused_set(p);
 
-    memset(&p->cur, 0, sizeof(p->cur));
-    memset(&p->next, 0, sizeof(p->next));
-    memset(&p->set, 0, sizeof(p->set));
-    memset(&p->wires, 0, sizeof(p->wires));
-    memset(&p->wires_valid, 0, sizeof(p->wires_valid));
-
-    p->cur.prev = (StorageAddr){ -2, 0, { 0, 0 } };
-    p->cur.self_load_token = (TokID)MAX_ENTRIES;
-
-    p->sb_first = (StorageAddr){ -2, 0, { 0, 0 } };
-    p->store_tok_valid = false;
-    p->store_tok = (TokID)MAX_ENTRIES;
-    p->current_token_emitted = false;
-
-    for (int d = 0; d < DIRS; ++d) {
-        fifo_init(&p->ports.in_req_space[d]);
-        fifo_init(&p->ports.out_req_space[d]);
-        fifo_init(&p->ports.in_rsp_space[d]);
-        fifo_init(&p->ports.out_rsp_space[d]);
-        fifo_init(&p->ports.in_req_data[d]);
-        fifo_init(&p->ports.out_req_data[d]);
-        fifo_init(&p->ports.in_dealloc[d]);
-        fifo_init(&p->ports.out_dealloc[d]);
-        fifo_init(&p->ports.in_upd[d]);
-        fifo_init(&p->ports.out_upd[d]);
-    }
-    // NOTE: Do NOT clear noc_data_in here. During reconfiguration the BSV
-    // handle_neighbor rule may have already enqueued an in-flight neighbor
-    // store message; clearing the FIFO would silently drop it, breaking
-    // cross-PMU memory chains.
-    // fifo_init(&p->ports.noc_data_in);
-    fifo_init(&p->ports.noc_data_out);
-    fifo_init(&p->ports.in_mem_read_self);
-    fifo_init(&p->ports.out_mem_read_self);
-    fifo_init(&p->ports.in_mem_read_nb);
-    fifo_init(&p->ports.out_mem_read_nb);
-    fifo_init(&p->ports.data_in);
-    fifo_init(&p->ports.data_out);
-    fifo_init(&p->ports.token_in);
-    fifo_init(&p->ports.token_out);
-
-    token_counter_init(&p->tc);
+    /* Do NOT call token_counter_init here.  Old occupant's allocated tokens
+       must stay marked "in use" so the new occupant gets different local IDs.
+       Otherwise first_entry[tok] is overwritten and foreign-token loads from
+       the migrated PMU read the wrong data (ghost tiles).
+       Tokens sitting in the queues are leaked in tc but harmless. */
     tokres_init(&p->reserve_q);
     tokd_init(&p->dealloc_q);
 
-    memset(&p->sload, 0, sizeof(p->sload));
-    memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
-    p->pending_dealloc_count = 0;
-    p->pending_dealloc_head = 0;
-    p->pending_dealloc_tail = 0;
-    p->mp = (MemReadPort){0};
-    p->upd.n = 0;
+    fifo_init(&p->ports.data_out);
+    fifo_init(&p->ports.token_out);
+    fifo_init(&p->ports.in_mem_read_self);
+    fifo_init(&p->ports.out_mem_read_self);
 
-    offchip_buffer_init(p);
+    p->cur.prev = pmu_bogus_prev();
+    p->sb_first = pmu_bogus_prev();
+    p->store_tok_valid = false;
+    p->store_tok = (TokID)MAX_ENTRIES;
+    p->store_origin = p->coords;
+    p->store_origin_offset = p->token_offset;
+    p->cur.self_load_active = false;
+    p->cur.loading_for_neighbor = false;
+    p->cur.data_req_in_flight = false;
+    p->cur.have_next_free = false;
+    p->paused_discard_neighbor = false;
+    memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
 }
 
 // ===================== NoC BDPI for ChannelMessage =====================
@@ -718,10 +745,8 @@ void c_grid_noc_put_ch(int x, int y, const unsigned int* bits) {
         return;
     }
 
-    int pre_n = p->ports.noc_data_in.n;
     fifo_enq(&p->ports.noc_data_in, m);
-    PMU_PRINTF("C: c_grid_noc_put_ch: Enqueued message to PMU(%d,%d) noc_data_in (n: %d->%d, tag=%d, set=%d, frame=%d)\n",
-               x, y, pre_n, p->ports.noc_data_in.n, m.tag, m.dw.loc.set, m.dw.loc.frame);
+    PMU_PRINTF("C: c_grid_noc_put_ch: Enqueued message to PMU(%d,%d) noc_data_in\n", x, y);
 }
 
 // Does PMU[x,y] have a NoC message ready on noc_data_out?

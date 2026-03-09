@@ -12,12 +12,7 @@ static inline StopEval processStopToken(StopToken st, StopToken rank) {
     return (StopEval) { (StopToken) { st.st }, false };
 }
 
-// Sentinel address used to indicate "do not link next" after a stream emits
-static inline StorageAddr pmu_bogus_prev(void) {
-    Coords c = { 0, 0 };
-    StorageAddr a = { -2, 0, c };
-    return a;
-}
+// pmu_bogus_prev() is in pmu.h
 
 static inline void pmu_end_self_load_once(PMU* p) {
     if (!p->set.self_load_active_set) WIRE_SET(p, self_load_active, false);
@@ -64,16 +59,34 @@ void pmu_init(PMU* p, Coords c, StopToken rank, ArbitrationPolicy a, SpacePolicy
     p->sb_first  = pmu_bogus_prev();
     p->store_tok_valid = false;
     p->store_tok = (TokID)MAX_ENTRIES;
+    p->store_origin = c;
+    p->store_origin_offset = 0;
+    p->token_offset = 0;
 
-    for (int sidx=0; sidx<SETS; ++sidx) p->mems.set_free[sidx]=true;
+    for (int sidx=0; sidx<SETS; ++sidx) {
+        p->mems.set_free[sidx] = true;
+        p->mems.set_used[sidx] = false;
+    }
     p->cur.prev = (StorageAddr){0,0,p->coords};
 }
 
 static inline bool pmu_request_self_dealloc(PMU* p, TokID tid) {
-    // Only enqueue dealloc for the currently active self-load token, and only once.
     if (tokd_full(&p->dealloc_q)) return false;
     tokd_enq(&p->dealloc_q, tid);
-    // PMU_PRINTF(PMU_PREFIX "Enqueued self dealloc of token %d\n", PMU_COORDS(p), tid);
+    return true;
+}
+
+static inline bool pmu_request_dealloc(PMU* p, uint32_t global_tok) {
+    TokID local_tok = global_to_local_tok(global_tok);
+    if (is_local_token(p, global_tok)) {
+        return pmu_request_self_dealloc(p, local_tok);
+    }
+    Coords origin = origin_coords_from_global_tok(global_tok);
+    int dir = routing_direction(&p->coords, &origin);
+    if (fifo_full(&p->ports.out_dealloc[dir])) return false;
+    fifo_enq(&p->ports.out_dealloc[dir], msg_dealloc_token(p->coords, origin, local_tok));
+    PMU_PRINTF(PMU_PREFIX "Remote dealloc: global_tok=%d local=%d -> origin (%d,%d)\n",
+               PMU_COORDS(p), global_tok, local_tok, origin.x, origin.y);
     return true;
 }
 
@@ -95,7 +108,7 @@ static void ph_allocate_or_request_space(PMU* p) {
     if (!NOW_FLAG(p, have_next_free) && !NOW_FLAG(p, space_req_in_flight)) {
         uint16_t set;
         if (p->space.alloc_set(p->space.ctx, &set)) {
-            PMU_PRINTF(PMU_PREFIX "DBG-SPACE-ALLOC: local alloc set=%d\n", PMU_COORDS(p), set);
+            PMU_PRINTF(PMU_PREFIX "Allocated set %d\n", PMU_COORDS(p), set);
             WIRE_SET(p, have_next_free, true);
             WIRE_SET(p, next_free, ((StorageAddr){set, 0, p->coords}));
         } else if (BFS_DEPTH > 0) {
@@ -209,8 +222,9 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
     {
         bool idle_for_store = fifo_empty(&p->ports.data_in) && fifo_empty(&p->ports.noc_data_in);
         StorageAddr nf = PMU_GET(p, next_free);
-        if (idle_for_store && NOW_FLAG(p, have_next_free) && !coords_eq(&nf.coords, &p->coords)) {
-            // Recheck every few cycles to avoid churn
+        StorageAddr prev = PMU_GET(p, prev);
+        bool continuing_cross_pmu = p->store_tok_valid && !coords_eq(&prev.coords, &p->coords) && prev.set != -2;
+        if (idle_for_store && NOW_FLAG(p, have_next_free) && !coords_eq(&nf.coords, &p->coords) && !continuing_cross_pmu) {
             const int RECHECK_PERIOD = 8;
             if ((int)(p->cycle % RECHECK_PERIOD) == 0) {
                 uint16_t set;
@@ -252,10 +266,12 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
         p->store_tok = tokres_deq(&p->reserve_q);
         p->store_tok_valid = true;
         p->sb_first = pmu_bogus_prev();
+        p->store_origin = p->coords;
+        p->store_origin_offset = p->token_offset;
     }
     
     StorageAddr prev = PMU_GET(p, prev);
-    bool upd_neighbor_cond = !coords_eq(&prev.coords, &p->coords) && prev.frame == FRPS - 1;
+    bool upd_neighbor_cond = !coords_eq(&prev.coords, &p->coords) && prev.set != -2;
     int prev_neigh_idx = routing_direction(&p->coords, &prev.coords);
     if (upd_neighbor_cond) pmu_check_dir(prev_neigh_idx, "prev_neigh_idx(store-self)");
 
@@ -267,7 +283,8 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
         StorageAddr loc_preview = NOW_FLAG(p, next_free);
         bool dest_is_neighbor = !coords_eq(&loc_preview.coords, &p->coords);
         bool noc_blocked = dest_is_neighbor && fifo_full(&p->ports.noc_data_out);
-        if (noc_blocked || (upd_neighbor_cond && !fifo_empty(&p->ports.noc_data_out))) {
+        bool upd_blocked = upd_neighbor_cond && fifo_full(&p->ports.out_upd[prev_neigh_idx]);
+        if (noc_blocked || upd_blocked || (upd_neighbor_cond && !fifo_empty(&p->ports.noc_data_out))) {
             goto handle_neighbor_store;
         }
     }
@@ -298,6 +315,7 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
                        PMU_COORDS(p), loc.set, loc.frame, m.data.st.st,
                        m.data.t.word[0], m.data.t.word[1], m.data.t.word[2], m.data.t.word[3]);
                 p->mems.mem[loc.set][loc.frame] = (TaggedTile) { .t=m.data.t, .st=m.data.st };
+                p->mems.set_used[loc.set] = true;
                 p->stats.ctr_stores_onchip++;
                 p->busy_this_cycle = true;
             }
@@ -314,24 +332,31 @@ static void ph_store_from_self_or_neighbor(PMU* p) {
                 fifo_enq(&p->ports.out_upd[prev_neigh_idx], msg_upd_next(p->coords, prev, loc, prev.coords));
             }
         }
-        // Stream builder first element
-        if (p->sb_first.set == -2) p->sb_first = loc;
+        // Stream builder first element: set first_entry+first_valid immediately on origin
+        if (p->sb_first.set == -2) {
+            p->sb_first = loc;
+            if (coords_eq(&p->store_origin, &p->coords)) {
+                p->mems.first_entry[tok] = loc;
+                p->mems.first_valid[tok] = true;
+            }
+        }
 
         // If this element emits (final of stream), set prev to a sentinel
         if (se.emit) {
             PMU_SET(p, prev, pmu_bogus_prev());
-            // Publish already-reserved token: no allocation here.
-            p->mems.first_entry[tok] = p->sb_first;
-            p->mems.first_valid[tok] = true;
-            fifo_enq(&p->ports.token_out, msg_token(p->coords, tok, true, se.new_st));
+            uint32_t global_tok = tok + p->store_origin_offset;
+            if (coords_eq(&p->store_origin, &p->coords)) {
+                p->mems.first_entry[tok] = p->sb_first;
+            }
+            fifo_enq(&p->ports.token_out, msg_token(p->coords, global_tok, true, se.new_st));
             p->stats.ctr_tokens_emitted++;
 
             // reset builder/token
             p->sb_first = pmu_bogus_prev();
             p->store_tok_valid = false;
             p->store_tok = (TokID)MAX_ENTRIES;    
-            PMU_PRINTF(PMU_PREFIX "DBG-TOKEN-OUT: tok=%d new_st=%d (raw_st was %d)\n", PMU_COORDS(p), tok, se.new_st.st, raw_st_dbg);
-            PMU_PRINTF(PMU_PREFIX "Emitting token %d\n", PMU_COORDS(p), tok);       
+            PMU_PRINTF(PMU_PREFIX "DBG-TOKEN-OUT: tok=%d global=%d new_st=%d (raw_st was %d)\n", PMU_COORDS(p), tok, global_tok, se.new_st.st, raw_st_dbg);
+            PMU_PRINTF(PMU_PREFIX "Emitting token %d (global %d)\n", PMU_COORDS(p), tok, global_tok);
         } else {
             PMU_SET(p, prev, loc);
         }
@@ -368,6 +393,7 @@ handle_neighbor_store:
         StorageAddr loc=n.dw.loc;
         PMU_PRINTF(PMU_PREFIX "STORING DATA FOR NEIGHBOR at loc %d,%d (noc_data_in.n now=%d)\n", PMU_COORDS(p), loc.set, loc.frame, p->ports.noc_data_in.n);
         p->mems.mem[loc.set][loc.frame] = n.dw.data;
+        p->mems.set_used[loc.set] = true;
         p->stats.ctr_stores_for_neighbor++;
         p->busy_this_cycle = true;
         if (loc.frame>0) {
@@ -454,7 +480,20 @@ static void ph_dealloc_walk(PMU* p) {
         int d = (PMU_GET(p, rr_dealloc_walk) + i) % DIRS;
         Message m;
 
-        // Deallocs due to requesting space
+        if (fifo_take_tag(&p->ports.in_dealloc[d], MSG_DEALLOC_TOKEN, &m)) {
+            if (!coords_eq(&m.target, &p->coords)) {
+                int dir = routing_direction(&p->coords, &m.target);
+                if (!fifo_full(&p->ports.out_dealloc[dir])) fifo_enq(&p->ports.out_dealloc[dir], m);
+                return;
+            }
+            TokID ltok = m.tk.id;
+            pmu_check_token_id(ltok, "MSG_DEALLOC_TOKEN");
+            PMU_PRINTF(PMU_PREFIX "Remote dealloc received: local_tok=%d from (%d,%d)\n",
+                       PMU_COORDS(p), ltok, m.origin.x, m.origin.y);
+            pmu_request_self_dealloc(p, ltok);
+            return;
+        }
+
         if (fifo_take_tag(&p->ports.in_dealloc[d], MSG_DEALLOC, &m)) {
             if (!coords_eq(&m.target, &p->coords)) {
                 int dir = routing_direction(&p->coords, &m.target);
@@ -463,6 +502,7 @@ static void ph_dealloc_walk(PMU* p) {
             }
             StorageAddr a = m.loc;
             p->space.free_set(p->space.ctx, a.set);
+            p->mems.set_used[a.set] = false;
             pmu_reset_set_metadata(p, a.set);
             p->stats.ctr_sets_freed++;
             { StorageAddr _nf = NOW_VAL(p, next_free); Coords _nfc = _nf.coords;
@@ -512,6 +552,7 @@ static void ph_dealloc_walk(PMU* p) {
                     ? p->mems.next_ptr[cur.set][last_valid_frame]
                     : cur;
                 p->space.free_set(p->space.ctx, cur.set);
+                p->mems.set_used[cur.set] = false;
                 pmu_reset_set_metadata(p, cur.set);
                 p->stats.ctr_sets_freed++;
                 PMU_PRINTF(PMU_PREFIX "Dealloc-walk: freed set %d\n", PMU_COORDS(p), cur.set);
@@ -577,6 +618,7 @@ static void ph_dealloc_walk(PMU* p) {
                 : a;
             bool has_next = (last_valid_frame >= 0);
             p->space.free_set(p->space.ctx, a.set);
+            p->mems.set_used[a.set] = false;
             pmu_reset_set_metadata(p, a.set);
             p->stats.ctr_sets_freed++;
             PMU_PRINTF(PMU_PREFIX "Deallocated set %d\n", PMU_COORDS(p), a.set);
@@ -613,8 +655,8 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
         bool deallocate = PMU_GET(p, next_load_addr).deallocate;
         StopToken st = PMU_GET(p, next_load_addr).st;
         if (!coords_eq(&loc.coords, &p->coords) && !PMU_GET(p, off_chip_in_progress) && !PMU_GET(p, off_chip_ready)) {
-            PMU_PRINTF(PMU_PREFIX "Load going to neighbor (%d, %d)\n", PMU_COORDS(p), loc.coords.x, loc.coords.y);
-            if (!fifo_empty(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)])) goto end_of_ongoing_loads; // can't enqueue yet
+            PMU_PRINTF(PMU_PREFIX "Load going to neighbor (%d, %d) set=%d frame=%d\n", PMU_COORDS(p), loc.coords.x, loc.coords.y, loc.set, loc.frame);
+            if (!fifo_empty(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)])) goto end_of_ongoing_loads;
             fifo_enq(&p->ports.out_req_data[routing_direction(&p->coords, &loc.coords)], msg_load_req(p->coords, loc, deallocate, loc.coords, PMU_GET(p, next_load_addr).orig_token));
             WIRE_SET(p, data_req_in_flight, true);
             return;
@@ -645,12 +687,9 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                         PMU_PRINTF(PMU_PREFIX "OFF CHIP Initializing next load of loc (%d, %d) %d %d with orig_token %d\n", PMU_COORDS(p), p->offchip_read_result.next_ptr[PMU_GET(p, off_chip_load_num_read)].coords.x, p->offchip_read_result.next_ptr[PMU_GET(p, off_chip_load_num_read)].coords.y, p->offchip_read_result.next_ptr[PMU_GET(p, off_chip_load_num_read)].set, p->offchip_read_result.next_ptr[PMU_GET(p, off_chip_load_num_read)].frame, PMU_GET(p, next_load_addr).orig_token);
                         PMU_SET(p, next_load_addr, ((LoadState) { .addr = p->offchip_read_result.next_ptr[PMU_GET(p, off_chip_load_num_read)], .deallocate = deallocate, .st = st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .requestor = p->coords }));
                     } else {
-                        PMU_PRINTF(PMU_PREFIX "OFF CHIP First load complete, deallocated token %d\n", PMU_COORDS(p), PMU_GET(p, next_load_addr).orig_token);
-                        pmu_check_token_id((TokID)PMU_GET(p, next_load_addr).orig_token, "orig_token(deallocate offchip self-load)");
-                        TokID tid = PMU_GET(p, next_load_addr).orig_token;
-                        // Request dealloc exactly once at the final data_out beat site.
-                        // We already enqueued the last beat above; now enqueue the request.
-                        if (deallocate) pmu_request_self_dealloc(p, tid);
+                        uint32_t gtok = PMU_GET(p, next_load_addr).orig_token;
+                        PMU_PRINTF(PMU_PREFIX "OFF CHIP load complete, dealloc global_tok %d\n", PMU_COORDS(p), gtok);
+                        if (deallocate) pmu_request_dealloc(p, gtok);
                         pmu_end_self_load_once(p);
                     }
                     if (PMU_GET(p, off_chip_load_num_read) == PMU_GET(p, off_chip_load_num_total) - 1) {
@@ -704,13 +743,25 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                 continue;
             }
             if (fifo_peek(&p->ports.in_req_data[d], &m) && m.tag == MSG_REQ_LOAD
-                && coords_eq(&m.loc.coords, &p->coords) && fifo_full(&p->ports.out_mem_read_nb)) {
+                && (coords_eq(&m.req.loc.coords, &p->coords) || pmu_is_sentinel_addr(m.req.loc))
+                && fifo_full(&p->ports.out_mem_read_nb)) {
                 PMU_SET(p, rr_reqdata, (d + 1) % DIRS);
                 break;
             }
             if (fifo_take_tag(&p->ports.in_req_data[d], MSG_REQ_LOAD, &m)) {
-                if (!coords_eq(&m.loc.coords, &p->coords)) { // forward the dealloc
-                    int dir = routing_direction(&p->coords, &m.loc.coords);
+                if (pmu_is_sentinel_addr(m.req.loc) && coords_eq(&m.req.loc.coords, &p->coords)) {
+                    TokID ltok = m.req.token;
+                    pmu_check_token_id(ltok, "sentinel MSG_REQ_LOAD token");
+                    PMU_ASSERT(p->mems.first_valid[ltok]);
+                    loc = p->mems.first_entry[ltok];
+                    deallocate = m.req.deallocate;
+                    hasLoadForNeighbor = true;
+                    original_requestor = m.origin;
+                    original_requestor_token = ltok;
+                    PMU_PRINTF(PMU_PREFIX "Sentinel resolve: token %d -> first_entry set=%d frame=%d coords=(%d,%d)\n",
+                               PMU_COORDS(p), ltok, loc.set, loc.frame, loc.coords.x, loc.coords.y);
+                } else if (!coords_eq(&m.req.loc.coords, &p->coords)) {
+                    int dir = routing_direction(&p->coords, &m.req.loc.coords);
                     fifo_enq(&p->ports.out_req_data[dir], m);
                 } else {
                     loc = m.req.loc;
@@ -727,22 +778,32 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
     if (hasLoadForNeighbor && !fifo_full(&p->ports.out_mem_read_nb)) {
         if (!pmu_is_offchip_addr(loc) && coords_eq(&loc.coords, &p->coords)) pmu_check_onchip_addr(p, loc, "load(neighbor)->mem_read");
         PMU_PRINTF(PMU_PREFIX "TRACE load_fn: serving neighbor request set=%d frame=%d for requestor (%d,%d)\n", PMU_COORDS(p), loc.set, loc.frame, original_requestor.x, original_requestor.y);
-        StorageAddr next = loc;
-        bool chain_has_next = false;
-        if (!pmu_is_offchip_addr(loc)) {
-            pmu_check_onchip_addr(p, loc, "load(neighbor):next_ptr");
-            next = next_addr_in_chain(p, loc);
-            pmu_check_onchip_addr(p, loc, "load(neighbor):next_valid");
-            chain_has_next = !is_chain_tail(p, loc);
-        }
-        fifo_enq(&p->ports.out_mem_read_nb, msg_mem_read_nb(p->coords, loc, deallocate, original_requestor, original_requestor_token, chain_has_next, next));
-        if (!pmu_is_offchip_addr(loc) && loc.frame < FRPS - 1 && chain_has_next && coords_eq(&next.coords, &p->coords)) {
-            PMU_SET(p, loading_for_neighbor, true);
-            PMU_PRINTF(PMU_PREFIX "TRACE load_fn: more neighbor frames to serve, next=(%d,%d) set=%d frame=%d\n", PMU_COORDS(p), next.coords.x, next.coords.y, next.set, next.frame);
-            PMU_SET(p, next_load_for_neighbor, ((LoadState) { .addr = next, .deallocate = deallocate, .st = {0}, .orig_token = original_requestor_token, .requestor = original_requestor }));
+        fifo_enq(&p->ports.out_mem_read_nb, msg_mem_read(p->coords, MR_FromReq, loc, deallocate, (StopToken) {0}, original_requestor, original_requestor_token));
+
+        bool more_local = false;
+        if (pmu_is_offchip_addr(loc)) {
+            int buf_idx = loc.frame;
+            if (buf_idx >= 0 && buf_idx < BUFFER_SIZE && p->buf.next_valid[buf_idx]) {
+                StorageAddr next_oc = p->buf.next_ptr[buf_idx];
+                if (coords_eq(&next_oc.coords, &p->coords)) {
+                    more_local = true;
+                    PMU_SET(p, loading_for_neighbor, true);
+                    PMU_SET(p, next_load_for_neighbor, ((LoadState) { .addr = next_oc, .deallocate = deallocate, .st = {0}, .orig_token = original_requestor_token, .requestor = original_requestor }));
+                    PMU_PRINTF(PMU_PREFIX "TRACE load_fn: more offchip neighbor frames, next set=%d frame=%d\n", PMU_COORDS(p), next_oc.set, next_oc.frame);
+                }
+            }
         } else {
+            StorageAddr next = next_addr_in_chain(p, loc);
+            if (loc.frame < FRPS - 1 && !is_chain_tail(p, loc) && coords_eq(&next.coords, &p->coords)) {
+                more_local = true;
+                PMU_SET(p, loading_for_neighbor, true);
+                PMU_PRINTF(PMU_PREFIX "TRACE load_fn: more neighbor frames to serve, next=(%d,%d) set=%d frame=%d\n", PMU_COORDS(p), next.coords.x, next.coords.y, next.set, next.frame);
+                PMU_SET(p, next_load_for_neighbor, ((LoadState) { .addr = next, .deallocate = deallocate, .st = {0}, .orig_token = original_requestor_token, .requestor = original_requestor }));
+            }
+        }
+        if (!more_local) {
             PMU_SET(p, loading_for_neighbor, false);
-            PMU_PRINTF(PMU_PREFIX "TRACE load_fn: done serving neighbor set (frame=%d, has_next=%d)\n", PMU_COORDS(p), loc.frame, chain_has_next);
+            PMU_PRINTF(PMU_PREFIX "TRACE load_fn: done serving neighbor set (frame=%d)\n", PMU_COORDS(p), loc.frame);
         }
         return;
     }
@@ -763,14 +824,24 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
         return;
     }
 
-    TokID id = tk.tk.id;
-    pmu_check_token_id(id, "token_in.id(peek)");
-    // Only requirement to start: producer has installed first_entry for this token.
-    if (!p->mems.first_valid[id]) {
-        PMU_PRINTF(PMU_PREFIX "TRACE load_fn: token %d not yet stored (first_valid=false)\n", PMU_COORDS(p), id);
-        return;
-    }
-    {
+    uint32_t global_tok = tk.tk.id;
+    bool is_foreign = !is_local_token(p, global_tok);
+    TokID id = global_to_local_tok(global_tok);
+
+    if (is_foreign) {
+        Coords origin = origin_coords_from_global_tok(global_tok);
+        int dir = routing_direction(&p->coords, &origin);
+        pmu_check_dir(dir, "routing_direction(load->foreign_origin)");
+        if (fifo_full(&p->ports.out_req_data[dir])) {
+            PMU_PRINTF(PMU_PREFIX "TRACE load_fn: foreign token %d blocked (out_req_data full)\n", PMU_COORDS(p), global_tok);
+            return;
+        }
+    } else {
+        pmu_check_token_id(id, "token_in.id(peek)");
+        if (!p->mems.first_valid[id]) {
+            PMU_PRINTF(PMU_PREFIX "TRACE load_fn: token %d not yet stored (first_valid=false)\n", PMU_COORDS(p), id);
+            return;
+        }
         StorageAddr peek_loc = p->mems.first_entry[id];
         if (coords_eq(&peek_loc.coords, &p->coords) && peek_loc.set != -1
             && fifo_full(&p->ports.out_mem_read_self)) {
@@ -779,48 +850,61 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
     }
 
     if (fifo_take_tag(&p->ports.token_in, MSG_TOKEN, &tk)) {
+        global_tok = tk.tk.id;
+        is_foreign = !is_local_token(p, global_tok);
+        id = global_to_local_tok(global_tok);
         PMU_SET(p, input_token_st, tk.tk.st);
-        PMU_PRINTF(PMU_PREFIX "DBG-TOKEN-IN: id=%d st=%d deallocate=%d\n", PMU_COORDS(p), tk.tk.id, (uint32_t)tk.tk.st.st, tk.tk.deallocate);
-        PMU_PRINTF(PMU_PREFIX "Processing token %d with stop token %d\n", PMU_COORDS(p), tk.tk.id, (uint32_t)tk.tk.st.st);
-        // token already validated on peek
-        TokID id = tk.tk.id;
+        PMU_PRINTF(PMU_PREFIX "Processing token: global=%d local=%d foreign=%d st=%d deallocate=%d\n", PMU_COORDS(p), global_tok, id, is_foreign, (uint32_t)tk.tk.st.st, tk.tk.deallocate);
+
+        if (is_foreign) {
+            Coords origin = origin_coords_from_global_tok(global_tok);
+            StorageAddr sentinel = { .set = -3, .frame = 0, .coords = origin };
+            int dir = routing_direction(&p->coords, &origin);
+            pmu_check_dir(dir, "routing_direction(load->foreign_origin)");
+            WIRE_SET(p, self_load_active, true);
+            WIRE_SET(p, self_load_token, global_tok);
+            fifo_enq(&p->ports.out_req_data[dir], msg_load_req(p->coords, sentinel, tk.tk.deallocate, origin, id));
+            WIRE_SET(p, data_req_in_flight, true);
+            PMU_SET(p, next_load_addr, ((LoadState) { .addr = sentinel, .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = global_tok, .requestor = p->coords }));
+            PMU_PRINTF(PMU_PREFIX "Foreign token %d -> sentinel MSG_REQ_LOAD to origin (%d,%d)\n", PMU_COORDS(p), global_tok, origin.x, origin.y);
+            return;
+        }
+
         if (token_counter_is_free(&p->tc, id)) {
-            // stale token id; ignore
             pmu_end_self_load_once(p);
             return;
         }
         WIRE_SET(p, self_load_active, true);
-        WIRE_SET(p, self_load_token, tk.tk.id);
+        WIRE_SET(p, self_load_token, global_tok);
         StorageAddr loc = p->mems.first_entry[id];
         if (!coords_eq(&loc.coords, &p->coords) && loc.set != -1) {
             int dir = routing_direction(&p->coords, &loc.coords);
             pmu_check_dir(dir, "routing_direction(load->neighbor)");
-            if (!fifo_empty(&p->ports.out_req_data[dir])) return; // can't enqueue yet
-            PMU_PRINTF(PMU_PREFIX "Load going to neighbor. Data_req_in_flight set to true, next_load_addr set to orig_token %d\n", PMU_COORDS(p), id);
-            fifo_enq(&p->ports.out_req_data[dir], msg_load_req(p->coords, loc, tk.tk.deallocate, loc.coords, tk.tk.id));
+            if (!fifo_empty(&p->ports.out_req_data[dir])) return;
+            PMU_PRINTF(PMU_PREFIX "Load going to neighbor. Data_req_in_flight set to true, orig_token %d (global %d)\n", PMU_COORDS(p), id, global_tok);
+            fifo_enq(&p->ports.out_req_data[dir], msg_load_req(p->coords, loc, tk.tk.deallocate, loc.coords, id));
             WIRE_SET(p, data_req_in_flight, true);
-            PMU_SET(p, next_load_addr, ((LoadState) { .addr = loc, .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .requestor = p->coords }));
+            PMU_SET(p, next_load_addr, ((LoadState) { .addr = loc, .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = global_tok, .requestor = p->coords }));
             return;
         } 
         if (loc.set == -1) {
             PMU_PRINTF(PMU_PREFIX "Load going to OFF-CHIP (start_idx=%d)\n", PMU_COORDS(p), loc.frame);
             if (!PMU_GET(p, off_chip_in_progress) && !PMU_GET(p, off_chip_ready)) {
-                // Serve off-chip stream starting at token's recorded frame index
                 p->buf.next_unread = loc.frame;
                 offchip_pipeline_read(p, &p->offchip_read_result, tk.tk.deallocate);
                 WIRE_SET(p, off_chip_in_progress, true);
-                PMU_SET(p, next_load_addr, ((LoadState) { .addr = loc, .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .requestor = p->coords }));
+                PMU_SET(p, next_load_addr, ((LoadState) { .addr = loc, .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = global_tok, .requestor = p->coords }));
             }
             return;
         }
         pmu_check_onchip_addr(p, loc, "load(self)->mem_read(serve)");
-        fifo_enq(&p->ports.out_mem_read_self, msg_mem_read(p->coords, MR_FromLoadServe, loc, tk.tk.deallocate, tk.tk.st, p->coords, id));
+        fifo_enq(&p->ports.out_mem_read_self, msg_mem_read(p->coords, MR_FromLoadServe, loc, tk.tk.deallocate, tk.tk.st, p->coords, global_tok));
         PMU_PRINTF(PMU_PREFIX "Issued enqueue for self load for set %d, frame %d\n", PMU_COORDS(p), loc.set, loc.frame);
         if (!is_chain_tail(p, loc)) {
-            PMU_PRINTF(PMU_PREFIX "Initializing next load with orig_token %d\n", PMU_COORDS(p), id);
+            PMU_PRINTF(PMU_PREFIX "Initializing next load with orig_token %d (global %d)\n", PMU_COORDS(p), id, global_tok);
             pmu_check_onchip_addr(p, loc, "load(self):next_ptr(serve)");
             StorageAddr n = next_addr_in_chain(p, loc);
-            PMU_SET(p, next_load_addr, ((LoadState) { .addr = n, .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = id, .requestor = p->coords }));
+            PMU_SET(p, next_load_addr, ((LoadState) { .addr = n, .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = global_tok, .requestor = p->coords }));
         } else {
             PMU_PRINTF(PMU_PREFIX "Load complete\n", PMU_COORDS(p));
             pmu_end_self_load_once(p);
@@ -831,19 +915,31 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
 static void ph_mem_read_response(PMU* p) { 
     Message m;
 
-    // Neighbor-serve reads (MR_FromReq) → noc_data_out
+    // Neighbor-serve reads (MR_FromReq) -> noc_data_out
     if (fifo_peek(&p->ports.in_mem_read_nb, &m) && m.tag == MSG_MEM_READ) {
         if (fifo_full(&p->ports.noc_data_out)) {
             PMU_PRINTF(PMU_PREFIX "TRACE mem_read_resp: MR_FromReq BLOCKED (noc_data_out full)\n", PMU_COORDS(p));
         } else {
             fifo_take_tag(&p->ports.in_mem_read_nb, MSG_MEM_READ, &m);
-            pmu_check_onchip_addr(p, m.mem_read.loc, "mem_read_response(req)->mem");
-            TaggedTile tt = p->mems.mem[m.mem_read.loc.set][m.mem_read.loc.frame];
-            bool has_next = m.mem_read.serve_has_next;
-            StorageAddr next = m.mem_read.serve_next;
-            PMU_PRINTF(PMU_PREFIX "DBG-NB-SERVE: set=%d fr=%d stored_st=%d has_next=%d\n",
-                       PMU_COORDS(p), m.mem_read.loc.set, m.mem_read.loc.frame, tt.st.st, has_next);
-            PMU_PRINTF(PMU_PREFIX "LOADING DATA from mem[set=%d][frame=%d] with has_next=%d\n", PMU_COORDS(p), m.mem_read.loc.set, m.mem_read.loc.frame, has_next);
+            TaggedTile tt;
+            bool has_next;
+            StorageAddr next;
+            if (pmu_is_offchip_addr(m.mem_read.loc)) {
+                int buf_idx = m.mem_read.loc.frame;
+                PMU_BOUNDS_CHECK(buf_idx >= 0 && buf_idx < BUFFER_SIZE, "offchip nb-serve buf_idx=%d", buf_idx);
+                tt = p->buf.data[buf_idx];
+                has_next = p->buf.next_valid[buf_idx];
+                next = has_next ? p->buf.next_ptr[buf_idx] : m.mem_read.loc;
+                PMU_PRINTF(PMU_PREFIX "DBG-NB-SERVE-OFFCHIP: buf_idx=%d stored_st=%d has_next=%d\n",
+                           PMU_COORDS(p), buf_idx, tt.st.st, has_next);
+            } else {
+                pmu_check_onchip_addr(p, m.mem_read.loc, "mem_read_response(req)->mem");
+                tt = p->mems.mem[m.mem_read.loc.set][m.mem_read.loc.frame];
+                has_next = !is_chain_tail(p, m.mem_read.loc);
+                next = next_addr_in_chain(p, m.mem_read.loc);
+                PMU_PRINTF(PMU_PREFIX "DBG-NB-SERVE: set=%d fr=%d stored_st=%d has_next=%d\n",
+                           PMU_COORDS(p), m.mem_read.loc.set, m.mem_read.loc.frame, tt.st.st, has_next);
+            }
             DataWithNext dw = {.data = tt, .loc = m.mem_read.loc, .has_next = has_next, .next = next};
             fifo_enq(&p->ports.noc_data_out, msg_load(p->coords, dw, m.mem_read.requestor));
             p->stats.ctr_loads_served_neighbor++;
@@ -875,7 +971,7 @@ static void ph_mem_read_response(PMU* p) {
             p->stats.ctr_loads_onchip++;
             p->busy_this_cycle = true;
             if (is_chain_tail(p, m.mem_read.loc) && m.mem_read.deallocate) {
-                pmu_request_self_dealloc(p, m.mem_read.token);
+                pmu_request_dealloc(p, m.mem_read.token);
             }
         }
     }
@@ -893,7 +989,16 @@ static void ph_recv_data_from_neighbor(PMU* p) {
         return;
     }
     if (p->nb_load_buf.count >= FRPS) {
-        PMU_PRINTF(PMU_PREFIX "TRACE nb_recv: buffer full (count=%d >= FRPS=%d)\n", PMU_COORDS(p), p->nb_load_buf.count, FRPS);
+        if (p->paused_discard_neighbor) {
+            /* Buffer full before seeing has_next=false: discard done (whichever comes first) */
+            memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
+            p->cur.loading_for_neighbor = false;
+            WIRE_SET(p, data_req_in_flight, false);
+            p->paused_discard_neighbor = false;
+            PMU_PRINTF(PMU_PREFIX "TRACE nb_recv: discard complete (buffer full)\n", PMU_COORDS(p));
+        } else {
+            PMU_PRINTF(PMU_PREFIX "TRACE nb_recv: buffer full (count=%d >= FRPS=%d)\n", PMU_COORDS(p), p->nb_load_buf.count, FRPS);
+        }
         return;
     }
 
@@ -903,7 +1008,7 @@ static void ph_recv_data_from_neighbor(PMU* p) {
     p->nb_load_buf.count++;
     PMU_PRINTF(PMU_PREFIX "TRACE nb_recv: buffered frame set=%d fr=%d has_next=%d (buf count=%d)\n", PMU_COORDS(p), m.dw.loc.set, m.dw.loc.frame, m.dw.has_next, p->nb_load_buf.count);
 
-    if (!m.dw.has_next || m.dw.loc.frame == FRPS - 1) {
+    if (!m.dw.has_next || m.dw.loc.frame == FRPS - 1 || p->nb_load_buf.count >= FRPS) {
         p->nb_load_buf.complete = true;
         PMU_PRINTF(PMU_PREFIX "TRACE nb_recv: buffer marked COMPLETE\n", PMU_COORDS(p));
     }
@@ -911,7 +1016,9 @@ static void ph_recv_data_from_neighbor(PMU* p) {
 
 static void ph_drain_neighbor_load_buffer(PMU* p) {
     if (p->nb_load_buf.drain_idx >= p->nb_load_buf.count) return;
-    if (fifo_full(&p->ports.data_out)) {
+
+    bool discard_mode = p->paused_discard_neighbor;
+    if (!discard_mode && fifo_full(&p->ports.data_out)) {
         PMU_PRINTF(PMU_PREFIX "TRACE nb_drain: BLOCKED data_out full (drain=%d count=%d complete=%d)\n", PMU_COORDS(p), p->nb_load_buf.drain_idx, p->nb_load_buf.count, p->nb_load_buf.complete);
         return;
     }
@@ -919,15 +1026,23 @@ static void ph_drain_neighbor_load_buffer(PMU* p) {
     DataWithNext frame = p->nb_load_buf.frames[p->nb_load_buf.drain_idx];
 
     if (!frame.has_next) {
+        if (discard_mode) {
+            /* Discard complete: clear buffer and exit discard mode */
+            memset(&p->nb_load_buf, 0, sizeof(p->nb_load_buf));
+            p->cur.loading_for_neighbor = false;
+            WIRE_SET(p, data_req_in_flight, false);
+            p->paused_discard_neighbor = false;
+            PMU_PRINTF(PMU_PREFIX "TRACE nb_drain: discard complete (has_next=false)\n", PMU_COORDS(p));
+            return;
+        }
         int out_rank = p->rank.st + PMU_GET(p, input_token_st).st;
         PMU_PRINTF(PMU_PREFIX "DBG-NB-DRAIN-END: stored_st=%d rank=%d token_st=%d -> out_st=%d\n",
                    PMU_COORDS(p), frame.data.st.st, p->rank.st, PMU_GET(p, input_token_st).st, out_rank);
         frame.data.st = (StopToken) { out_rank };
         WIRE_SET(p, data_req_in_flight, false);
-        TokID tid = PMU_GET(p, next_load_addr).orig_token;
-        pmu_check_token_id(tid, "orig_token(neighbor completion)");
+        uint32_t gtok = PMU_GET(p, next_load_addr).orig_token;
         if (PMU_GET(p, next_load_addr).deallocate) {
-            pmu_request_self_dealloc(p, tid);
+            pmu_request_dealloc(p, gtok);
         }
         pmu_end_self_load_once(p);
     }
@@ -938,10 +1053,12 @@ static void ph_drain_neighbor_load_buffer(PMU* p) {
         PMU_SET(p, next_load_addr, ((LoadState){.addr = frame.next, .deallocate = PMU_GET(p, next_load_addr).deallocate, .st = PMU_GET(p, next_load_addr).st, .orig_token = PMU_GET(p, next_load_addr).orig_token, .requestor = p->coords}));
     }
 
-    fifo_enq(&p->ports.data_out, msg_data(p->coords, frame.data.t, frame.data.st));
-    p->stats.ctr_loads_neighbor++;
+    if (!discard_mode) {
+        fifo_enq(&p->ports.data_out, msg_data(p->coords, frame.data.t, frame.data.st));
+        p->stats.ctr_loads_neighbor++;
+    }
     p->busy_this_cycle = true;
-    PMU_PRINTF(PMU_PREFIX "Drained neighbor load buffer frame %d\n", PMU_COORDS(p), p->nb_load_buf.drain_idx);
+    PMU_PRINTF(PMU_PREFIX "Drained neighbor load buffer frame %d%s\n", PMU_COORDS(p), p->nb_load_buf.drain_idx, discard_mode ? " (discard)" : "");
     p->nb_load_buf.drain_idx++;
 
     if (p->nb_load_buf.drain_idx >= p->nb_load_buf.count && p->nb_load_buf.complete) {
@@ -952,6 +1069,9 @@ static void ph_drain_neighbor_load_buffer(PMU* p) {
         if (last.has_next) {
             PMU_PRINTF(PMU_PREFIX "TRACE nb_drain: buffer reset, more data expected → clearing data_req_in_flight for re-request\n", PMU_COORDS(p));
             WIRE_SET(p, data_req_in_flight, false);
+            PMU_PRINTF(PMU_PREFIX "TRACE nb_drain: buffer reset, more data expected -> clearing data_req_in_flight\n", PMU_COORDS(p));
+        } else {
+            PMU_PRINTF(PMU_PREFIX "TRACE nb_drain: buffer reset (complete)\n", PMU_COORDS(p));
         }
     }
 }
@@ -963,13 +1083,11 @@ static void ph_receive_update_pointer(PMU* p) {
             continue;
         }
         if (fifo_take_tag(&p->ports.in_upd[d], MSG_UPD_NEXT, &m)) {
-            if (!coords_eq(&m.target, &p->coords)) { // forward the dealloc
+            if (!coords_eq(&m.target, &p->coords)) {
                 int dir = routing_direction(&p->coords, &m.target);
                 fifo_enq(&p->ports.out_upd[dir], m);
             } else {
                 pmu_stage_link(p, m.upd.prev, m.upd.next);
-                // PMU_PRINTF(PMU_PREFIX "Received update pointer for next set %d\n", PMU_COORDS(p), m.upd.next.set);
-                // PMU_PRINTF(PMU_PREFIX "Staging link between (%d, %d), %d, %d -> (%d, %d), %d, %d\n", PMU_COORDS(p), m.upd.prev.coords.x, m.upd.prev.coords.y, m.upd.prev.set, m.upd.prev.frame, m.upd.next.coords.x, m.upd.next.coords.y, m.upd.next.set, m.upd.next.frame);
             }
         }
     }
@@ -1018,8 +1136,8 @@ void pmu_tick_compute(PMU* p) {
         NOW_FLAG(p, have_next_free), PMU_GET(p, next_free).set, PMU_GET(p, next_free).coords.x, PMU_GET(p, next_free).coords.y);
     token_counter_begin_tick(&p->tc);
     ph_dealloc_walk(p);
-    ph_mem_read_response(p);
     ph_receive_update_pointer(p);
+    ph_mem_read_response(p);
     ph_recv_data_from_neighbor(p);
     ph_drain_neighbor_load_buffer(p);
     ph_load_for_self_or_neighbor(p);

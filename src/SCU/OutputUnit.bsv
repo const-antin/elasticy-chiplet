@@ -73,7 +73,9 @@ module mkOutputUnit (OutputUnit_IFC);
 
     rule get_out_was_full if (staged_message_pulse && !dequeue_staged);
         out_was_full <= True;
-        `DEBUG_OUTPUTUNIT_DISPLAY(("Out was full! Tried to enqueue message: ", fshow(staged_message)));
+        Tuple2#(ChannelMessage, Bool) staged_message_tuple = tuple2(unpack(truncate(tpl_1(staged_message))), tpl_2(staged_message));
+        `DEBUG_OUTPUTUNIT_DISPLAY(("Out was full! Tried to enqueue message: ", fshow(staged_message_tuple),
+            " | from_block_token: %b | has_block_token: %b", sent_block, isValid(block_token)));
     endrule
 
     interface RecvCommit recv;
@@ -102,7 +104,7 @@ module mkOutputUnit (OutputUnit_IFC);
     method ActionValue#(Bool) reconfigure(StreamID new_unit_id, Maybe#(GlobalPortID) new_target_id, Bit#(1) was_full) if (!isValid(block_token));
         // Use the OLD target_id (before updating) for the block token
         reconfiguring.send();
-        if ((was_full != 0) &&& target_id matches tagged Valid .tid) begin
+        if ((was_full != 0 || out_was_full) &&& target_id matches tagged Valid .tid) begin
             `DEBUG_OUTPUTUNIT_DISPLAY(("Enqueuing block token to old target: ", fshow(tid)));
             block_token <= tagged Valid tuple2(unit_id, tid);
         end else begin

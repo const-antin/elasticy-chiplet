@@ -116,6 +116,7 @@ module mkScheduler#(
     function find_inactive(x) = findIndex(is_zero, x);
     
     // If a requestor location is provided, avoid scheduling onto a resource at the same physical location.
+    // Two-pass selection: prefer unmapped slots to avoid unnecessary evictions.
     function Maybe#(UInt#(TLog#(num_resources))) find_inactive_avoiding_location(
         Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) act,
         Maybe#(Location) avoid_m
@@ -124,16 +125,23 @@ module mkScheduler#(
             return find_inactive(act);
         end else begin
             let avoid = avoid_m.Valid;
-            Maybe#(UInt#(TLog#(num_resources))) res = tagged Invalid;
+            Maybe#(UInt#(TLog#(num_resources))) unmapped_res = tagged Invalid;
+            Maybe#(UInt#(TLog#(num_resources))) mapped_res   = tagged Invalid;
             for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
                 UInt#(TLog#(num_resources)) idx = fromInteger(i);
                 let coords = idToGlobalCoords(idx);
                 Bool same_loc = (coords.fst == avoid.x) && (coords.snd == avoid.y);
-                if (!isValid(res) &&& act[idx] == 0 &&& !same_loc) begin
-                    res = tagged Valid idx;
+                if (act[idx] == 0 &&& !same_loc) begin
+                    if (!isValid(presently_mapped[idx])) begin
+                        if (!isValid(unmapped_res))
+                            unmapped_res = tagged Valid idx;
+                    end else begin
+                        if (!isValid(mapped_res))
+                            mapped_res = tagged Valid idx;
+                    end
                 end
             end
-            return res;
+            return isValid(unmapped_res) ? unmapped_res : mapped_res;
         end
     endfunction
     function Bool already_allocated(GlobalPortID id, Maybe#(GlobalPortID) mapped) = isValid(mapped) &&& mapped.Valid.sid == id.sid;

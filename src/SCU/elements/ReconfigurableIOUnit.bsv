@@ -124,6 +124,7 @@ module mkAR_Linear#(
     Reg#(Bool) opened      <- mkReg(False);
     Reg#(Bool) metaReady   <- mkReg(False);
     Reg#(Bool) doneReading <- mkReg(False);
+    Reg#(UInt#(32)) tile_counter <- mkReg(0);
 
     Reg#(Vector#(8, UInt#(32))) extent <- mkReg(replicate(1));  // per-dim iteration count
     Reg#(Vector#(8, Bool))      activeReg <- mkReg(replicate(False));
@@ -177,9 +178,9 @@ module mkAR_Linear#(
 
     // ---- open once (you already had something like this) ----4
     rule init (!opened && configured == CONFIGURED && !reconfiguring);
-        // io.open("");                 // your source open
         doneReading <= False;
         opened <= True;
+        tile_counter <= 0;
     endrule
 
     rule derive_meta (opened && !metaReady && configured == CONFIGURED && !reconfiguring);
@@ -209,8 +210,8 @@ module mkAR_Linear#(
 
         // TODO this is where we'd plug into ramulator or other timing sim. Note that we'll use addr * Tile size.
 
-        // let mt <- io.readTileAt(addr); // Faking reading
-        let mt = tagged Valid mkHelloIOTile();
+        Tile inc_tile = zeroExtend(pack(tile_counter));
+        let mt = tagged Valid inc_tile;
         if (mt matches tagged Valid .tile) begin
             let st = stopOf(idxV, extent, activeReg);
 
@@ -269,6 +270,7 @@ module mkAR_Linear#(
             if (doneStaged matches tagged Valid .v) begin
                 doneReading <= v;
             end
+            tile_counter <= tile_counter + 1;
             activityWire <= True;
         endmethod
     endinterface

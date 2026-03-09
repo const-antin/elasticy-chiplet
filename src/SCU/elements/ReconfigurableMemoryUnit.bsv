@@ -117,7 +117,7 @@ module mkMemoryUnit#(
         UInt#(32) rank_update = 0;
         
         $display("PMU Data In currently is: ", fshow(input_fifos[rg_data_in_idx].notEmpty));
-        $display("Current rank_count is: ", rank_count);
+        $display("Current rank_count is: %d, and storage_limit is: %d", rank_count, storage_limit);
         // Handle DATA input -> C grid
         if (c_grid_can_put(x, y, 0) &&& input_fifos[rg_data_in_idx].notEmpty &&& (rank_count < storage_limit)) begin
             ChannelMessage m = unpack(input_fifos[rg_data_in_idx].first);
@@ -168,9 +168,9 @@ module mkMemoryUnit#(
                                 `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_seen 3: ", fshow(m)));
                                 c_grid_put_bits(pack(x), pack(y), 1, 1, st, tpl_1(r), (tpl_2(r) ? 1 : 0), 0);
                                 should_process = True;
-                                if (tpl_2(r)) begin
-                                    rank_update = rank_update - 1;
-                                end
+                        if (tpl_2(r)) begin
+                            rank_update = rank_update - 1;
+                        end
                             end
                         endcase
                     end
@@ -189,7 +189,6 @@ module mkMemoryUnit#(
                 `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_used: ", fshow(m)));
             end
         end
-        rank_count <= rank_count + rank_update;
 
         // Handle TOKEN output <- C grid
         if (c_grid_can_get(x, y, 0) &&& output_fifos[rg_token_out_idx].notFull) begin
@@ -224,6 +223,8 @@ module mkMemoryUnit#(
             `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("data_out_msg: ", fshow(m)));
             any_pmu_activity = True;
         end
+
+        rank_count <= rank_count + rank_update;
         
         pmu_activity <= any_pmu_activity;
     endrule
@@ -246,7 +247,13 @@ module mkMemoryUnit#(
             
             let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val;
             ChannelMessage cm_i = unpack(input_fifos[i].first);
-            
+
+            Bool is_inner_at_this_stage = False;
+            if (cm_i.body matches tagged Tag_Inner .it &&&
+                isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&&
+                tpl_3(it) == unpack(zeroExtend(stage_position)))
+                is_inner_at_this_stage = True;
+
             // Priority 1: Tag_Inner for a different stage -- pass through on any port
             if (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&&
                 cm_i.body matches tagged Tag_Inner .inner_tuple &&&
@@ -282,21 +289,14 @@ module mkMemoryUnit#(
                 if ((cond3_val || cond4_val) &&& input_fifos[i].notEmpty) begin
                     input_fifos[i].deq;
                 end
-            // Priority 4: Other passthrough
-            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull) begin
-                Bool is_stalled_pmu_input = False;
-                if (configured == CONFIGURED &&&
-                    (truncate(i) == rg_data_in_idx || truncate(i) == rg_token_in_idx) &&&
-                    cm_i.body matches tagged Tag_Inner .inner_tuple &&&
-                    isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&&
-                    tpl_3(inner_tuple) == unpack(zeroExtend(stage_position)))
-                    is_stalled_pmu_input = True;
-
-                if (!is_stalled_pmu_input) begin
-                    output_fifos[i].enq(input_fifos[i].first);
-                    input_fifos[i].deq;
-                    any_passthrough_activity = True;
-                end
+            // Priority 4: Other passthrough (but never steal PMU's own ports,
+            // and hold Tag_Inner that has reached this stage — wait for pmu_handle)
+            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&&
+                !(configured == CONFIGURED &&& (truncate(i) == rg_data_in_idx || truncate(i) == rg_token_in_idx)) &&&
+                !is_inner_at_this_stage) begin
+                output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+                any_passthrough_activity = True;
             end
         end
         
@@ -328,7 +328,7 @@ module mkMemoryUnit#(
                     
                     BufferizeState paused_st <- c_grid_pause(y, x);
                     paused_st.rank_count = rank_count;
-                    rank_count <= paused_st.rank_count;
+                    rank_count <= 0;
                     stored_loc_paused <= paused_st.stored_loc_paused;
                     loaded_loc_paused <= paused_st.loaded_loc_paused;
                     token_counter_paused <= paused_st.token_counter_paused;
@@ -348,7 +348,6 @@ module mkMemoryUnit#(
             case (state) matches
                 tagged Tag_Bufferize .buff_state: begin
                     configured <= CONFIGURED;
-                    c_grid_reset_store_state(y, x);
                     c_grid_resume(y, x, buff_state);
                     stored_loc_paused <= buff_state.stored_loc_paused;
                     loaded_loc_paused <= buff_state.loaded_loc_paused;
