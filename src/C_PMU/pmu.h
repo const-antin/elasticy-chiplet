@@ -270,6 +270,11 @@ typedef struct {
       bool      active;
   } sload;
 
+  // Tokens saved from token_in/token_out during c_grid_pause_bits so they
+  // can be re-injected at the new location during c_grid_resume_bits.
+  Message saved_tokens[2];
+  int     n_saved_tokens;
+
   // Performance counters
   PMUStats stats;
   bool busy_this_cycle;
