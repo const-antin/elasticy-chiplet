@@ -86,8 +86,6 @@ static inline bool tokd_empty(const TokDeallocQ* q){ return q->n==0; }
 static inline bool tokd_full (const TokDeallocQ* q){ return q->n==TOK_DEALLOC_CAP; }
 static inline void tokd_enq(TokDeallocQ* q, TokID id){
   PMU_ASSERT(!tokd_full(q));
-  PMU_ASSERT(q->last_enq_epoch != fifo_epoch && "double enqueue to tok dealloc in same cycle");
-  q->last_enq_epoch = fifo_epoch;
   q->buf[q->t] = id;
   q->t = (q->t+1) % TOK_DEALLOC_CAP;
   q->n++;
@@ -130,6 +128,7 @@ typedef struct {
   TaggedTile  mem[SETS][FRPS]; // write once guaranteed because either store from self or store from neighbor, not both
   bool        next_valid[SETS][FRPS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
   StorageAddr next_ptr  [SETS]; // only set in stage_link, either only storing from self or storing from neighbor (return statement), or from update pointer (diff loc). Vector
+  int8_t      early_exit_frame[SETS]; // -1 = normal (full FRPS frames); >=0 = chain exits via next_ptr after this frame (migration partial set)
   bool        set_free[SETS]; // only set at init, used in space
   bool        set_used[SETS]; // true once we've stored to this set; cleared on free; used to free unused sets on reconfigure
   bool        has_nb[DIRS]; // only set at init
@@ -254,6 +253,31 @@ typedef struct {
 
   bool init_cycle;
 
+  // Shadow FIFO: tracks pipeline addresses in sync with BSV consumption.
+  // Push when a tile enters the load pipeline; pop when BSV dequeues from
+  // data_out.  At pause, HEAD = exact resume address.
+  #define RESUME_FIFO_CAP 16
+  struct {
+      StorageAddr addr[RESUME_FIFO_CAP];
+      uint32_t    orig_token[RESUME_FIFO_CAP];
+      int h, t, n;
+  } resume_fifo;
+
+  // Deferred deallocation: load-path deallocs are queued here and only
+  // processed once the shadow FIFO is fully drained (all tiles consumed by
+  // BSV).  This prevents sets from being freed while shadow FIFO entries
+  // still reference them.
+  #define DEFERRED_DEALLOC_CAP 8
+  struct {
+      uint32_t token[DEFERRED_DEALLOC_CAP];
+      int h, t, n;
+  } deferred_dealloc;
+
+  // Epoch counter: incremented on each pause. Carried in MSG_REQ_LOAD and
+  // echoed in MSG_LOAD responses so the receiver can discard stale responses
+  // from a previous configuration's in-flight request.
+  uint8_t load_epoch;
+
   // When true, we're discarding neighbor load data post-pause until has_next=false or buffer full
   bool paused_discard_neighbor;
 
@@ -270,15 +294,51 @@ typedef struct {
       bool      active;
   } sload;
 
-  // Tokens saved from token_in/token_out during c_grid_pause_bits so they
-  // can be re-injected at the new location during c_grid_resume_bits.
-  Message saved_tokens[2];
-  int     n_saved_tokens;
-
   // Performance counters
   PMUStats stats;
   bool busy_this_cycle;
 } PMU;
+
+// ---- Resume FIFO helpers ----
+static inline void resume_fifo_init(PMU* p) {
+    p->resume_fifo.h = p->resume_fifo.t = p->resume_fifo.n = 0;
+}
+static inline void resume_fifo_push(PMU* p, StorageAddr a, uint32_t tok) {
+    if (p->resume_fifo.n >= RESUME_FIFO_CAP) {
+        // Overrun: pop oldest to make room (BSV is behind — should not
+        // normally happen with pipeline depth <= 3).
+        p->resume_fifo.h = (p->resume_fifo.h + 1) % RESUME_FIFO_CAP;
+        p->resume_fifo.n--;
+    }
+    int t = p->resume_fifo.t;
+    p->resume_fifo.addr[t] = a;
+    p->resume_fifo.orig_token[t] = tok;
+    p->resume_fifo.t = (t + 1) % RESUME_FIFO_CAP;
+    p->resume_fifo.n++;
+}
+static inline void resume_fifo_pop(PMU* p) {
+    if (p->resume_fifo.n > 0) {
+        p->resume_fifo.h = (p->resume_fifo.h + 1) % RESUME_FIFO_CAP;
+        p->resume_fifo.n--;
+    }
+}
+
+// ---- Deferred dealloc FIFO helpers ----
+static inline void deferred_dealloc_init(PMU* p) {
+    p->deferred_dealloc.h = p->deferred_dealloc.t = p->deferred_dealloc.n = 0;
+}
+static inline void deferred_dealloc_push(PMU* p, uint32_t global_tok) {
+    if (p->deferred_dealloc.n >= DEFERRED_DEALLOC_CAP) {
+        fprintf(stderr, "deferred_dealloc overflow at PMU(%d,%d)\n", p->coords.x, p->coords.y);
+        return;
+    }
+    int t = p->deferred_dealloc.t;
+    p->deferred_dealloc.token[t] = global_tok;
+    p->deferred_dealloc.t = (t + 1) % DEFERRED_DEALLOC_CAP;
+    p->deferred_dealloc.n++;
+}
+
+void deferred_dealloc_flush(PMU* p);
 
 // ---- Write-once to regs ----
 #define PMU_SET(p, field, value) do{                   \
@@ -378,7 +438,7 @@ static inline void pmu_stage_link(PMU* p, StorageAddr prev, StorageAddr next){
 
 // Chain helpers (on-chip: next_ptr/next_valid). Use only when loc is on-chip.
 static inline StorageAddr next_addr_in_chain(PMU* p, StorageAddr loc) {
-  if (loc.frame == FRPS - 1)
+  if (loc.frame == FRPS - 1 || p->mems.early_exit_frame[loc.set] == loc.frame)
     return p->mems.next_ptr[loc.set];
   return (StorageAddr){ .coords = loc.coords, .set = loc.set, .frame = (int16_t)(loc.frame + 1) };
 }
@@ -402,8 +462,10 @@ static inline Message msg_dealloc(Coords origin, StorageAddr l, Coords target) {
 static inline Message msg_store(Coords origin, StorageAddr l, TaggedTile t, Coords target) {
     return (Message){.tag=MSG_STORE, .origin=origin, .dw={.data=t, .loc=l, .has_next=false}, .target=target};
 }
-static inline Message msg_load_req(Coords origin, StorageAddr l, bool dealloc, Coords target, TokID token) {
-    return (Message){.tag=MSG_REQ_LOAD, .origin=origin, .req={.loc=l, .deallocate=dealloc, .token=token}, .target=target};
+static inline Message msg_load_req(Coords origin, StorageAddr l, bool dealloc, Coords target, TokID token, uint8_t epoch) {
+    Message m = {.tag=MSG_REQ_LOAD, .origin=origin, .req={.loc=l, .deallocate=dealloc, .token=token}, .target=target};
+    m.load_epoch = epoch;
+    return m;
 }
 static inline Message msg_upd_next(Coords origin, StorageAddr prev, StorageAddr next, Coords target) {
     return (Message){.tag=MSG_UPD_NEXT, .origin=origin, .upd={.prev=prev, .next=next}, .target=target};
@@ -411,14 +473,18 @@ static inline Message msg_upd_next(Coords origin, StorageAddr prev, StorageAddr 
 static inline Message msg_token(Coords origin, uint32_t id, bool deallocate, StopToken st) {
     return (Message){.tag=MSG_TOKEN, .origin=origin, .tk={.id=id, .deallocate=deallocate, .st=st}};
 }
-static inline Message msg_mem_read(Coords origin, MRKind kind, StorageAddr l, bool deallocate, StopToken st, Coords requestor, TokID token) {
-    return (Message){.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=kind, .loc=l, .deallocate=deallocate, .st=st, .requestor=requestor, .token=token}};
+static inline Message msg_mem_read(Coords origin, MRKind kind, StorageAddr l, bool deallocate, StopToken st, Coords requestor, TokID token, uint8_t epoch) {
+    Message m = {.tag=MSG_MEM_READ, .origin=origin, .mem_read={.kind=kind, .loc=l, .deallocate=deallocate, .st=st, .requestor=requestor, .token=token}};
+    m.load_epoch = epoch;
+    return m;
 }
 static inline Message msg_data(Coords origin, Tile t, StopToken st) {
     return (Message){.tag=MSG_DATA, .origin=origin, .data={.t=t, .st=st}};
 }
-static inline Message msg_load(Coords origin, DataWithNext dw, Coords target) {
-    return (Message){.tag=MSG_LOAD, .origin=origin, .dw=dw, .target=target};
+static inline Message msg_load(Coords origin, DataWithNext dw, Coords target, uint8_t epoch) {
+    Message m = {.tag=MSG_LOAD, .origin=origin, .dw=dw, .target=target};
+    m.load_epoch = epoch;
+    return m;
 }
 static inline Message msg_end() {
     return (Message){.tag=MSG_END};

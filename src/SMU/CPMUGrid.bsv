@@ -238,12 +238,15 @@ import "BDPI" function Action   c_grid_set_pmu_rank (int y, int x, int rank);
 //  bits [32:17]  : frame (zero-extended)
 //  bits [48:33]  : x (zero-extended)
 //  bits [64:49]  : y (zero-extended)
-// c_grid_pause_bits returns 352 bits:
+// c_grid_pause_bits returns 512 bits:
 //   [63:0]=stored, [127:64]=loaded, [159:128]=token_counter,
 //   [191:160]=store_tok, [223:192]=store_tok_valid,
-//   [287:224]=sb_first, [319:288]=store_origin_packed, [351:320]=rank(low 8b)|input_token_st(next 8b)
+//   [287:224]=sb_first, [319:288]=store_origin_packed, [351:320]=rank(low 8b)|input_token_st(next 8b),
+//   [383:352]=saved_token_id, [415:384]=saved_token_flags,
+//   [447:416]=cross_token_id, [479:448]=cross_token_flags,
+//   [511:480]=resume_orig_token
 import "BDPI" function Action c_grid_reset_store_state (int y, int x);
-import "BDPI" function ActionValue#(Bit#(352)) c_grid_pause_bits (int y, int x);
+import "BDPI" function ActionValue#(Bit#(512)) c_grid_pause_bits (int y, int x);
 import "BDPI" function Action c_grid_resume_bits (int y, int x,
                                                   Bit#(32) stored_lo, Bit#(32) stored_hi,
                                                   Bit#(32) loaded_lo, Bit#(32) loaded_hi,
@@ -251,7 +254,12 @@ import "BDPI" function Action c_grid_resume_bits (int y, int x,
                                                   Bit#(32) store_tok, Bit#(32) store_tok_valid,
                                                   Bit#(32) sb_first_lo, Bit#(32) sb_first_hi,
                                                   Bit#(32) store_origin_packed,
-                                                  Bit#(32) rank);
+                                                  Bit#(32) rank,
+                                                  Bit#(32) saved_token_id,
+                                                  Bit#(32) saved_token_flags,
+                                                  Bit#(32) cross_token_id,
+                                                  Bit#(32) cross_token_flags,
+                                                  Bit#(32) resume_orig_token);
 
 function Bit#(64) packStorageAddrMaybe(Maybe#(StorageAddr) m);
   Bit#(64) w = 0;
@@ -288,7 +296,7 @@ endfunction
 
 function ActionValue#(BufferizeState) c_grid_pause(int y, int x);
   actionvalue
-    Bit#(352) bits <- c_grid_pause_bits(y, x);
+    Bit#(512) bits <- c_grid_pause_bits(y, x);
     Bit#(64) stored_bits = bits[63:0];
     Bit#(64) loaded_bits = bits[127:64];
     Bit#(32) token_counter_bits = bits[159:128];
@@ -299,6 +307,11 @@ function ActionValue#(BufferizeState) c_grid_pause(int y, int x);
     Bit#(32) rank_word = bits[351:320];
     Bit#(8) rank_paused = truncate(rank_word);
     Bit#(8) input_token_st_paused = truncate(rank_word[15:8]);
+    Bit#(32) saved_token_id = bits[383:352];
+    Bit#(32) saved_token_flags = bits[415:384];
+    Bit#(32) cross_token_id = bits[447:416];
+    Bit#(32) cross_token_flags = bits[479:448];
+    Bit#(32) resume_orig_token = bits[511:480];
     BufferizeState st = BufferizeState {
       stored_loc_paused: unpackStorageAddrMaybe(stored_bits),
       loaded_loc_paused: unpackStorageAddrMaybe(loaded_bits),
@@ -310,7 +323,12 @@ function ActionValue#(BufferizeState) c_grid_pause(int y, int x);
       store_origin_x: unpack(store_origin_packed[15:0]),
       store_origin_y: unpack(store_origin_packed[31:16]),
       rank_paused: unpack(rank_paused),
-      input_token_st_paused: unpack(input_token_st_paused)
+      input_token_st_paused: unpack(input_token_st_paused),
+      saved_token_id: unpack(saved_token_id),
+      saved_token_flags: unpack(saved_token_flags),
+      cross_token_id: unpack(cross_token_id),
+      cross_token_flags: unpack(cross_token_flags),
+      resume_orig_token: unpack(resume_orig_token)
     };
     return st;
   endactionvalue
@@ -331,7 +349,12 @@ function Action c_grid_resume(int y, int x, BufferizeState bst);
       bst.store_tok_valid_paused ? 32'h1 : 32'h0,
       truncate(sb), truncate(sb >> 32),
       origin_packed,
-      rank_packed);
+      rank_packed,
+      pack(bst.saved_token_id),
+      pack(bst.saved_token_flags),
+      pack(bst.cross_token_id),
+      pack(bst.cross_token_flags),
+      pack(bst.resume_orig_token));
   endaction
 endfunction
 

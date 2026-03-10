@@ -27,6 +27,7 @@ void offchip_buffer_init(PMU* p) {
 }
 
 void offchip_pipeline_read(PMU* p, PipelineReadResult* result, bool dealloc) {
+    (void)dealloc;
     int num_read = 0;
     for (int i = 0; i < NUM_OFF_CHIP_PIPELINED; i++) {
         if (p->buf.count == 0) {
@@ -39,10 +40,6 @@ void offchip_pipeline_read(PMU* p, PipelineReadResult* result, bool dealloc) {
         result->next_valid[i] = p->buf.next_valid[p->buf.next_unread];
         result->next_ptr[i] = p->buf.next_ptr[p->buf.next_unread];
         bool should_break = !p->buf.next_valid[p->buf.next_unread] || p->buf.next_ptr[p->buf.next_unread].set != -1;
-        if (dealloc) {
-            p->buf.next_valid[p->buf.next_unread] = false;
-            p->buf.count--;
-        }
         p->buf.next_unread = (p->buf.next_unread + 1) % BUFFER_SIZE;
         if (should_break) break;
     }

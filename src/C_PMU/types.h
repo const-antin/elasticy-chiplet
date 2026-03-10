@@ -69,6 +69,7 @@ typedef struct {
     StopToken st;
     TokID orig_token;
     Coords requestor;
+    uint8_t load_epoch;
 } LoadState;
 
 typedef enum { MR_FromReq, MR_FromLoadSelf, MR_FromLoadServe } MRKind;
@@ -98,6 +99,7 @@ typedef struct {
     };
     int current_depth;                                     // MSG_REQ_SPACE
     bool has_next;                                        // MSG_DEALLOC_WALK_RET
+    uint8_t load_epoch;                                   // MSG_REQ_LOAD / MSG_LOAD epoch tag
 } Message;
 
 // StopToken equality

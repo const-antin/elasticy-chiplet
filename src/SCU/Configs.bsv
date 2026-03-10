@@ -577,6 +577,11 @@ typedef struct {
     Maybe#(StorageAddr) sb_first_paused;
     UInt#(16) store_origin_x;
     UInt#(16) store_origin_y;
-    UInt#(8) rank_paused;  // rank when chain was built; restored on resume for correct load output
-    UInt#(8) input_token_st_paused;  // token st when load was paused; restored for neighbor-drain tail
+    UInt#(8) rank_paused;
+    UInt#(8) input_token_st_paused;
+    UInt#(32) saved_token_id;
+    UInt#(32) saved_token_flags;  // bit0=valid, bit1=deallocate, bits[15:8]=st
+    UInt#(32) cross_token_id;
+    UInt#(32) cross_token_flags;
+    UInt#(32) resume_orig_token;
 } BufferizeState deriving (Bits, FShow, Eq);
