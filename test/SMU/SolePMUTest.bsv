@@ -22,7 +22,7 @@ module mkPMUTest(Test);
     FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
 
-    let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out);
+    let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False));
 
     Reg#(ChannelMessage) data_message <- mkRegU;
 

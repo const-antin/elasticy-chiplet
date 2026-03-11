@@ -32,6 +32,9 @@ interface MemoryUnit;
     interface Vector#(NUM_DIRS, Put#(PMUDeallocBits))  pmu_in_dealloc;
     interface Vector#(NUM_DIRS, Put#(PMUUpdBits))      pmu_in_upd;
     interface Vector#(NUM_DIRS, Put#(PMUReqDataBits))  pmu_in_req_data;
+
+    interface Get#(PMUNocBits) pmu_noc_out;
+    interface Put#(PMUNocBits) pmu_noc_in;
 endinterface
 
 module mkMemoryUnit#(
@@ -42,7 +45,8 @@ module mkMemoryUnit#(
     Int#(32) y,
     Bit#(4) stage_position,
     FIFOF#(ChannelMessageBits) neighbor_in,
-    FIFOF#(ChannelMessageBits) neighbor_out
+    FIFOF#(ChannelMessageBits) neighbor_out,
+    Vector#(NUM_DIRS, Bool) neighbor_flags
 ) (MemoryUnit);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
@@ -57,9 +61,8 @@ module mkMemoryUnit#(
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
 
-    Vector#(NUM_DIRS, Bool) no_neighbors = replicate(False);
     BSV_PMU_IFC pmu <- mkBSV_PMU(
-        unpack(truncate(pack(x))), unpack(truncate(pack(y))), no_neighbors);
+        unpack(truncate(pack(x))), unpack(truncate(pack(y))), neighbor_flags);
 
     InnerPosition my_stage = unpack(zeroExtend(stage_position));
 
@@ -267,6 +270,9 @@ module mkMemoryUnit#(
     interface pmu_in_dealloc   = pmu.in_dealloc;
     interface pmu_in_upd       = pmu.in_upd;
     interface pmu_in_req_data  = pmu.in_req_data;
+
+    interface pmu_noc_out = pmu.noc_out;
+    interface pmu_noc_in  = pmu.noc_in;
 endmodule
 
 endpackage

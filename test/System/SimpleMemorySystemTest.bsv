@@ -41,7 +41,7 @@ module mkSimpleMemorySystemTest(Test);
 
     for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PMUS_Y)); i = i + 1) begin
         for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PMUS_X)); j = j + 1) begin
-            mmu_units[i][j] <- mkMemoryUnit(mmu_in[i][j], mmu_out[i][j], my_id[i][j], i, j, 0, neighbor_in[i][j], neighborOutAdapter[i][j].fifof);
+            mmu_units[i][j] <- mkMemoryUnit(mmu_in[i][j], mmu_out[i][j], my_id[i][j], i, j, 0, neighbor_in[i][j], neighborOutAdapter[i][j].fifof, replicate(False));
         end
     end
 

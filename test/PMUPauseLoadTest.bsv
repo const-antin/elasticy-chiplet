@@ -20,7 +20,7 @@ module mkPMUPauseLoadTest(Empty);
 
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
 
-    let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out);
+    let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False));
 
     Reg#(UInt#(32)) op_count <- mkReg(0);
     Reg#(ChannelMessageBits) saved_token <- mkRegU;

@@ -31,16 +31,12 @@ test_pmu_pause_store:
 test_pmu_pause_load:
 	$(MAKE) TOPFILE=test/PMUPauseLoadTest.bsv TOPMODULE=mkPMUPauseLoadTest b_all
 
-.PHONY: test_pmu_cross_pmu
-test_pmu_cross_pmu:
-	$(MAKE) TOPFILE=test/PMUCrossPMUTest.bsv TOPMODULE=mkPMUCrossPMUTest b_all
-
 .PHONY: test_pmu_token_loop
 test_pmu_token_loop:
 	$(MAKE) TOPFILE=test/PMUTokenLoopTest.bsv TOPMODULE=mkPMUTokenLoopTest b_all
 
 .PHONY: test_pmu_pause_all
-test_pmu_pause_all: test_pmu_pause_store test_pmu_pause_load test_pmu_cross_pmu
+test_pmu_pause_all: test_pmu_pause_store test_pmu_pause_load
 
 # ================================================================
 # BSV PMU Tests (pure BSV, no C BDPI)
@@ -79,5 +75,39 @@ test_bsv_pmu_l2_preempt_readback:
 test_bsv_pmu_l2_preempt_load:
 	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level2.bsv TOPMODULE=mkBSVPMUL2PreemptDuringLoadTest b_all
 
+.PHONY: test_bsv_pmu_l2_16_1_1_8
+test_bsv_pmu_l2_16_1_1_8:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level2.bsv TOPMODULE=mkBSVPMUL2_16_1_1_8Test b_all
+
 .PHONY: test_bsv_pmu_l2_all
-test_bsv_pmu_l2_all: test_bsv_pmu_l2_dealloc test_bsv_pmu_l2_nodealloc test_bsv_pmu_l2_preempt_readback test_bsv_pmu_l2_preempt_load
+test_bsv_pmu_l2_all: test_bsv_pmu_l2_dealloc test_bsv_pmu_l2_nodealloc test_bsv_pmu_l2_preempt_readback test_bsv_pmu_l2_preempt_load test_bsv_pmu_l2_16_1_1_8
+
+# ================================================================
+# BSV PMU Level 3 Tests (neighbor logic on 2x2 grid)
+# ================================================================
+.PHONY: test_bsv_pmu_l3_store_load
+test_bsv_pmu_l3_store_load:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level3.bsv TOPMODULE=mkBSVPMUL3NeighborStoreLoadTest b_all
+
+.PHONY: test_bsv_pmu_l3_dealloc
+test_bsv_pmu_l3_dealloc:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level3.bsv TOPMODULE=mkBSVPMUL3NeighborDeallocTest b_all
+
+.PHONY: test_bsv_pmu_l3_full_spill
+test_bsv_pmu_l3_full_spill:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level3.bsv TOPMODULE=mkBSVPMUL3FullSpillTest b_all
+
+.PHONY: test_bsv_pmu_l3_preempt_store
+test_bsv_pmu_l3_preempt_store:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level3.bsv TOPMODULE=mkBSVPMUL3PreemptNeighborStoreTest b_all
+
+.PHONY: test_bsv_pmu_l3_preempt_load
+test_bsv_pmu_l3_preempt_load:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level3.bsv TOPMODULE=mkBSVPMUL3PreemptNeighborLoadTest b_all
+
+.PHONY: test_bsv_pmu_l3_cross_pmu
+test_bsv_pmu_l3_cross_pmu:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level3.bsv TOPMODULE=mkBSVPMUL3CrossPMUTest b_all
+
+.PHONY: test_bsv_pmu_l3_all
+test_bsv_pmu_l3_all: test_bsv_pmu_l3_store_load test_bsv_pmu_l3_dealloc test_bsv_pmu_l3_preempt_store test_bsv_pmu_l3_preempt_load test_bsv_pmu_l3_full_spill test_bsv_pmu_l3_cross_pmu

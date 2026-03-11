@@ -55,7 +55,7 @@ module mkBSVPMUL2DeallocTest(Test);
     FIFOF#(ChannelMessageBits) neighbor_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
     let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0,
-                                  neighbor_in, neighbor_out);
+                                  neighbor_in, neighbor_out, replicate(False));
 
     Reg#(ChannelMessage) token_message <- mkRegU;
     Reg#(UInt#(32)) tiles_stored  <- mkReg(0);
@@ -198,7 +198,7 @@ module mkBSVPMUL2NonDeallocReadTest(Test);
     FIFOF#(ChannelMessageBits) neighbor_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
     let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0,
-                                  neighbor_in, neighbor_out);
+                                  neighbor_in, neighbor_out, replicate(False));
 
     Reg#(ChannelMessage) token_message <- mkRegU;
     Reg#(UInt#(32)) tiles_stored  <- mkReg(0);
@@ -367,7 +367,7 @@ module mkBSVPMUL2PreemptReadbackTest(Test);
     FIFOF#(ChannelMessageBits) neighbor_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
     let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0,
-                                  neighbor_in, neighbor_out);
+                                  neighbor_in, neighbor_out, replicate(False));
 
     Reg#(Maybe#(ReconfigurableMemoryUnitState)) saved_state <- mkReg(tagged Invalid);
     Reg#(ChannelMessage) token_message <- mkRegU;
@@ -498,7 +498,7 @@ module mkBSVPMUL2PreemptDuringLoadTest(Test);
     FIFOF#(ChannelMessageBits) neighbor_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
     let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0,
-                                  neighbor_in, neighbor_out);
+                                  neighbor_in, neighbor_out, replicate(False));
 
     Reg#(Maybe#(ReconfigurableMemoryUnitState)) saved_state <- mkReg(tagged Invalid);
     Reg#(ChannelMessage) token_message <- mkRegU;
