@@ -396,10 +396,19 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors)(B
     // ================================================================
     // Drain stale loads (epoch mismatch)
     // ================================================================
-    rule phase3_drain_stale (load_buf.notEmpty);
-        LoadBufEntry e = unpack(load_buf.first);
-        if (e.epoch != rg_epoch)
-            load_buf.deq;
+
+    PulseWire load_buf_deq <- mkPulseWireOR;
+    
+    LoadBufEntry do_drain_stale = unpack(load_buf.first);
+    rule phase3_drain_stale (do_drain_stale.epoch != rg_epoch);
+        $display("[%0t] PMU[%0d,%0d] DRAIN STALE: epoch=%0d rg_epoch=%0d",
+                $time, px, py, do_drain_stale.epoch, rg_epoch);
+        load_buf_deq.send();
+    endrule
+
+    (*fire_when_enabled*)
+    rule drain_load_buf (load_buf_deq);
+        load_buf.deq;
     endrule
 
     // ================================================================
@@ -477,6 +486,22 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors)(B
         endrule
     end
 
+    rule show_data_out if (load_buf.notEmpty);
+        LoadBufEntry e = unpack(load_buf.first);
+        if (e.epoch == rg_epoch) begin         
+            ChannelMessage out_cm = ChannelMessage {
+                body: tagged Tag_Inner tuple4(
+                    tagged Tag_Tile e.data.t,
+                    e.data.st, 0, 0),
+                id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
+                ctr: 0
+            };
+            $display("[%0t] PMU[%0d,%0d] DATA_OUT: set=%0d idx=%0d tile=%h st=%0d",
+                    $time, px, py, e.loc.set, e.loc.idx, e.data.t, e.data.st);
+        end
+    endrule
+
+
     // ================================================================
     // CommitIFC interfaces
     // ================================================================
@@ -502,7 +527,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors)(B
         method Maybe#(ChannelMessageBits) dataout();
             if (load_buf.notEmpty) begin
                 LoadBufEntry e = unpack(load_buf.first);
-                if (e.epoch == rg_epoch) begin
+                if (e.epoch == rg_epoch) begin         
                     ChannelMessage out_cm = ChannelMessage {
                         body: tagged Tag_Inner tuple4(
                             tagged Tag_Tile e.data.t,
@@ -520,7 +545,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors)(B
             LoadBufEntry e = unpack(load_buf.first);
             $display("[%0t] PMU[%0d,%0d] DATA_OUT: set=%0d idx=%0d tile=%h st=%0d",
                      $time, px, py, e.loc.set, e.loc.idx, e.data.t, e.data.st);
-            load_buf.deq;
+            load_buf_deq.send();
             if (e.dealloc) begin
                 PMUFrameId max_idx = frpsMaxIdx(e.loc.kind);
                 Bool last_frame = (e.loc.idx == max_idx)

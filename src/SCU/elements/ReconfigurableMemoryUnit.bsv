@@ -139,7 +139,9 @@ module mkMemoryUnit#(
     // ================================================================
     rule drive_data_out (configured == CONFIGURED &&& !reconfiguring
                          &&& pmu.data_out.dataout matches tagged Valid .bits
-                         &&& output_fifos[rg_data_out_idx].notFull);
+                         &&& output_fifos[rg_data_out_idx].notFull
+                         &&& rg_data_out_idx != rg_token_out_idx
+                         );
         ChannelMessage cm = unpack(bits);
         if (isValid(my_id)) begin
             cm.id = fromMaybe(?, my_id);
@@ -155,7 +157,8 @@ module mkMemoryUnit#(
     // ================================================================
     rule drive_token_out (configured == CONFIGURED &&& !reconfiguring
                           &&& pmu.token_out.dataout matches tagged Valid .bits
-                          &&& output_fifos[rg_token_out_idx].notFull);
+                          &&& output_fifos[rg_token_out_idx].notFull
+                          &&& rg_data_out_idx != rg_token_out_idx);
         ChannelMessage cm = unpack(bits);
         if (isValid(my_id)) begin
             cm.id = fromMaybe(?, my_id);
