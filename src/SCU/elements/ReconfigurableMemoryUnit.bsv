@@ -57,7 +57,7 @@ module mkMemoryUnit#(
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_out_idx  <- mkReg(1);
 
     PulseWire reconfiguring <- mkPulseWire;
-    Reg#(UInt#(32)) rank_count <- mkConfigReg(0);
+    Reg#(UInt#(32)) rank_count[3] <- mkCReg(3, 0);
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
 
@@ -98,12 +98,16 @@ module mkMemoryUnit#(
             return False;
     endfunction
 
+    function Bool isDealloc(ChannelMessage cm);
+        return tpl_2(tpl_1(cm.body.Tag_Inner).Tag_Ref);
+    endfunction
+
     // ================================================================
     // Data_in: present data to PMU (fires first)
     // ================================================================
     rule present_data_in (configured == CONFIGURED &&& !reconfiguring
                           &&& input_fifos[rg_data_in_idx].notEmpty
-                          &&& rank_count < storage_limit);
+                          &&& rank_count[2] < storage_limit);
         ChannelMessage cm = unpack(input_fifos[rg_data_in_idx].first);
         if (isMyTile(cm))
             pmu.data_in.datain(input_fifos[rg_data_in_idx].first);
@@ -112,12 +116,16 @@ module mkMemoryUnit#(
     // Data_in: consume on accept (fires after phase7_store)
     rule consume_data_in (configured == CONFIGURED &&& !reconfiguring
                           &&& input_fifos[rg_data_in_idx].notEmpty
-                          &&& rank_count < storage_limit
-                          &&& pmu.data_in.accept);
+                          &&& rank_count[2] < storage_limit
+                          &&& pmu.data_in.accept
+                          &&& rg_data_in_idx != rg_token_in_idx
+                          );
         ChannelMessage cm = unpack(input_fifos[rg_data_in_idx].first);
         input_fifos[rg_data_in_idx].deq;
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et} &&& st >= rank)
-            rank_count <= rank_count + 1;
+        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et} &&& st >= rank) begin 
+            rank_count[2] <= rank_count[2] + 1;
+            $display("For sid: %d, pid: %d, incrementing rank_count[2] to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count[2] + 1);
+        end 
     endrule
 
     // ================================================================
@@ -133,7 +141,13 @@ module mkMemoryUnit#(
     // Token_in: consume on accept
     rule consume_token_in (configured == CONFIGURED &&& !reconfiguring
                            &&& input_fifos[rg_token_in_idx].notEmpty
-                           &&& pmu.token_in.accept);
+                           &&& pmu.token_in.accept
+                           &&& rg_token_in_idx != rg_data_in_idx);
+        ChannelMessage cm = unpack(input_fifos[rg_token_in_idx].first);
+        if (isMyRef(cm) && isDealloc(cm)) begin
+            rank_count[1] <= rank_count[1] - 1;
+            $display("For sid: %d, pid: %d, decrementing rank_count[1] to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count[1] - 1);
+        end
         input_fifos[rg_token_in_idx].deq;
     endrule
 
@@ -180,8 +194,8 @@ module mkMemoryUnit#(
         (* preempts = "consume_token_in, passthrough_port" *)
         rule passthrough_port (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&& !reconfiguring);
             ChannelMessage cm = unpack(input_fifos[i].first);
-            Bool is_my_data_in  = (configured == CONFIGURED && fromInteger(i) == rg_data_in_idx  && isMyInner(cm));
-            Bool is_my_token_in = (configured == CONFIGURED && fromInteger(i) == rg_token_in_idx && isMyInner(cm));
+            Bool is_my_data_in  = (fromInteger(i) == rg_data_in_idx  && isMyInner(cm));
+            Bool is_my_token_in = (fromInteger(i) == rg_token_in_idx && isMyInner(cm));
 
             if (!is_my_data_in && !is_my_token_in) begin
                 if (isMyInner(cm)) begin
@@ -208,6 +222,7 @@ module mkMemoryUnit#(
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
+                    $display("For sid: %d, pid: %d, storing rank_count[0] to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count[0]);
                     rg_data_in_idx   <= buff.data_input_idx;
                     rg_token_in_idx  <= buff.token_input_idx;
                     rg_token_out_idx <= buff.token_output_idx;
@@ -218,11 +233,11 @@ module mkMemoryUnit#(
                     PMUSavedState pmu_st <- pmu.reconfigure(unpack(extend(pack(buff.rank))));
 
                     BufferizeState paused_st = BufferizeState {
-                        rank_count: rank_count,
+                        rank_count: rank_count[0],
                         pmu_state: pmu_st
                     };
 
-                    rank_count <= 0;
+                    rank_count[0] <= 0;
                     state = tagged Valid (tagged Tag_Bufferize paused_st);
                     configured <= SELECTED_BUT_NOT_CONFIGURED;
                 end
@@ -239,9 +254,10 @@ module mkMemoryUnit#(
             &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             case (state) matches
                 tagged Tag_Bufferize .bs: begin
+                    $display("For sid: %d, pid: %d, restoring rank_count[0] to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, bs.rank_count);
                     configured <= CONFIGURED;
                     pmu.restore(bs.pmu_state);
-                    rank_count <= bs.rank_count;
+                    rank_count[0] <= bs.rank_count;
                 end
             endcase
         end
@@ -250,7 +266,7 @@ module mkMemoryUnit#(
     method Action set_default_config();
         reconfiguring.send();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            rank_count <= 0;
+            rank_count[0] <= 0;
             configured <= CONFIGURED;
         end
     endmethod
