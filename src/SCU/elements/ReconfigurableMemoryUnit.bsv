@@ -1,23 +1,16 @@
 package ReconfigurableMemoryUnit;
 
 import Vector::*;
-import List::*;
 import GetPut::*;
-import FIFO::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
-import StmtFSM::*;
+import CommitIfc::*;
 import Types::*;
 import Parameters::*;
-import CPMUGridV2::*;
 import Configs::*;
-
-`include "DebugFlags.bsv"
-`ifdef DEBUG_RECONFIGURABLEMEMORYUNIT
-`define DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(args) $display args
-`else
-`define DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(args) if (False) $display args
-`endif
+import PMUTypes::*;
+import BSV_PMU::*;
+import ConfigReg::*;
 
 typedef 4 NUM_INPUTS;
 typedef 4 NUM_OUTPUTS;
@@ -27,353 +20,222 @@ interface MemoryUnit;
     method Action set_state(Maybe#(ReconfigurableMemoryUnitState) st);
     method Action set_default_config();
     method Bool active();
+
+    interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) pmu_out_req_space;
+    interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) pmu_out_rsp_space;
+    interface Vector#(NUM_DIRS, Get#(PMUDeallocBits))  pmu_out_dealloc;
+    interface Vector#(NUM_DIRS, Get#(PMUUpdBits))      pmu_out_upd;
+    interface Vector#(NUM_DIRS, Get#(PMUReqDataBits))  pmu_out_req_data;
+
+    interface Vector#(NUM_DIRS, Put#(PMUReqSpaceBits)) pmu_in_req_space;
+    interface Vector#(NUM_DIRS, Put#(PMURspSpaceBits)) pmu_in_rsp_space;
+    interface Vector#(NUM_DIRS, Put#(PMUDeallocBits))  pmu_in_dealloc;
+    interface Vector#(NUM_DIRS, Put#(PMUUpdBits))      pmu_in_upd;
+    interface Vector#(NUM_DIRS, Put#(PMUReqDataBits))  pmu_in_req_data;
 endinterface
 
 module mkMemoryUnit#(
     Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) input_fifos,
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits))  output_fifos, 
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) output_fifos,
     Reg#(Maybe#(GlobalPortID)) my_id,
-    Int#(32) x, 
+    Int#(32) x,
     Int#(32) y,
-    Bit#(4) stage_position, 
+    Bit#(4) stage_position,
     FIFOF#(ChannelMessageBits) neighbor_in,
     FIFOF#(ChannelMessageBits) neighbor_out
 ) (MemoryUnit);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    Reg#(Maybe#(StorageAddr)) stored_loc_paused <- mkReg(tagged Invalid);
-    Reg#(Maybe#(StorageAddr)) loaded_loc_paused <- mkReg(tagged Invalid);
-    Reg#(UInt#(32)) token_counter_paused <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_in_idx   <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) rg_token_in_idx  <- mkReg(1);
+    Reg#(UInt#(TLog#(NUM_PORTS))) rg_token_out_idx <- mkReg(0);
+    Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_out_idx  <- mkReg(1);
 
-    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_in_idx     <- mkReg(0);
-    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_token_in_idx    <- mkReg(1);
-    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_token_out_idx   <- mkReg(0);
-    Reg#(UInt#(TLog#(NUM_PORTS)))   rg_data_out_idx    <- mkReg(1);
-    Reg#(Maybe#(StorageAddr)) rg_prev_location  <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
-    Wire#(Bool) activityWire <- mkDWire(False);
+    Reg#(UInt#(32)) rank_count <- mkConfigReg(0);
+    Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
+    Reg#(StopToken) rank <- mkReg(0);
 
-    Wire#(Bool) data_in_used <- mkDWire(False);
-    Wire#(Bool) token_in_used <- mkDWire(False);
-    Wire#(Maybe#(ChannelMessage)) token_out_msg <- mkDWire(tagged Invalid);
-    Wire#(Maybe#(ChannelMessage)) data_out_msg <- mkDWire(tagged Invalid);
-    Wire#(Maybe#(ChannelMessage)) neighbor_out_msg <- mkDWire(tagged Invalid);
-    
-    Wire#(Bool) pmu_activity <- mkDWire(False);
-    Wire#(Bool) passthrough_activity <- mkDWire(False);
+    Vector#(NUM_DIRS, Bool) no_neighbors = replicate(False);
+    BSV_PMU_IFC pmu <- mkBSV_PMU(
+        unpack(truncate(pack(x))), unpack(truncate(pack(y))), no_neighbors);
 
-    Reg#(Bool) allocated <- mkReg(False);
+    InnerPosition my_stage = unpack(zeroExtend(stage_position));
 
-    Reg#(UInt#(32)) rank_count <- mkReg(0);
-    Reg#(UInt#(32)) storage_limit <- mkReg(0);
-    StopToken st_init = 0;
-    Reg#(StopToken) rank <- mkReg(st_init);
+    function Bool isMyInner(ChannelMessage cm);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}
+            &&& isValid(my_id)
+            &&& cm.id.sid == fromMaybe(?, my_id).sid
+            &&& ic == my_stage)
+            return True;
+        else
+            return False;
+    endfunction
 
-    rule handle_neighbor;
-        if (neighbor_in.notEmpty &&& c_pmu_noc_can_put(x, y)) begin
-            ChannelMessage m = unpack(neighbor_in.first);
-            if (m.body matches tagged Tag_NoC .p) begin
-                c_pmu_noc_put(x, y, encodeNoCPayloadV2(p));
-                $display("neighbor_in_used at (%d, %d): ", x, y, fshow(m));
-                neighbor_in.deq;
-            end else begin
-                let t = $finish(-1);
-            end
-        end
+    function Bool isMyTile(ChannelMessage cm);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}
+            &&& isValid(my_id)
+            &&& cm.id.sid == fromMaybe(?, my_id).sid
+            &&& ic == my_stage
+            &&& d matches tagged Tag_Tile .t)
+            return True;
+        else
+            return False;
+    endfunction
 
-        if (c_pmu_noc_can_get(x, y) &&& neighbor_out.notFull) begin
-            NocChBits bits <- c_pmu_noc_get(x, y);
-            NoCPayload p = decodeNoCPayloadV2(bits);
+    function Bool isMyRef(ChannelMessage cm);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}
+            &&& isValid(my_id)
+            &&& cm.id.sid == fromMaybe(?, my_id).sid
+            &&& ic == my_stage
+            &&& d matches tagged Tag_Ref .r)
+            return True;
+        else
+            return False;
+    endfunction
 
-            GlobalPortID gid = isValid(my_id)
-                ? my_id.Valid
-                : GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
-            let neighbor_outmsg = ChannelMessage { body: tagged Tag_NoC p, id: gid, ctr: 0 };
-            neighbor_out_msg <= tagged Valid neighbor_outmsg;
-            $display("neighbor_out_msg at (%d, %d): ", x, y, fshow(neighbor_outmsg));
-            neighbor_out.enq(pack(neighbor_outmsg));
-        end
-    endrule 
-
-    rule pmu_handle if (!reconfiguring &&& configured == CONFIGURED);
-        $display("Running PMU_Handle for PMU at (%d, %d)", x, y);
-        Bool any_pmu_activity = False;
-        UInt#(32) rank_update = 0;
-        
-        $display("PMU Data In currently is: ", fshow(input_fifos[rg_data_in_idx].notEmpty));
-        $display("Current rank_count is: %d, and storage_limit is: %d", rank_count, storage_limit);
-
-        // DATA input -> C PMU (guard: port is free to receive new data)
-        if (c_pmu_can_put_data(x, y) &&& input_fifos[rg_data_in_idx].notEmpty &&& (rank_count < storage_limit)) begin
-            ChannelMessage m = unpack(input_fifos[rg_data_in_idx].first);
-            Bool should_process = False;
-            case (m.body) matches
-                tagged Tag_Inner .inner_tuple: begin
-                    if (isValid(my_id) &&& m.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                        let {inner_data, st, inner_count, end_tok} = inner_tuple;
-                        case (inner_data) matches
-                            tagged Tag_Tile .t: begin
-                                c_pmu_attach_data(x, y, 0, unpack(zeroExtend(pack(st))), 0, 0, t);
-                                should_process = True;
-                                if (st >= rank)
-                                    rank_update = rank_update + 1;
-                            end
-                        endcase
-                    end
-                end
-                tagged Tag_Data .triple: begin
-                    if (tpl_3(triple) == 1) begin
-                        c_pmu_attach_data(x, y, 2, 0, 0, 0, 0);
-                        should_process = True;
-                    end
-                end
-                default: noAction;
-            endcase
-            if (should_process) begin
-                data_in_used <= True;
-                any_pmu_activity = True;
-                `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("data_in_used: ", fshow(m)));
-            end
-        end
-
-        // TOKEN input -> C PMU
-        // TOKEN input -> C PMU (guard: port is free)
-        if (c_pmu_can_put_token(x, y) &&& input_fifos[rg_token_in_idx].notEmpty) begin
-            `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_seen: "));
-            ChannelMessage m = unpack(input_fifos[rg_token_in_idx].first);
-            Bool should_process = False;
-            case (m.body) matches
-                tagged Tag_Inner .inner_tuple: begin
-                    if (isValid(my_id) &&& m.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-                        let {inner_data, st, inner_count, end_tok} = inner_tuple;
-                        case (inner_data) matches
-                            tagged Tag_Ref .r: begin
-                                `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_seen 3: ", fshow(m)));
-                                c_pmu_attach_token(x, y, 1, unpack(zeroExtend(pack(st))),
-                                                   tpl_1(r), (tpl_2(r) ? 1 : 0));
-                                should_process = True;
-                                if (tpl_2(r))
-                                    rank_update = rank_update - 1;
-                            end
-                        endcase
-                    end
-                end
-                tagged Tag_Data .triple: begin
-                    if (tpl_3(triple) == 1) begin
-                        c_pmu_attach_token(x, y, 2, 0, 0, 0);
-                        should_process = True;
-                    end
-                end
-                default: noAction;
-            endcase
-            if (should_process) begin
-                token_in_used <= True;
-                any_pmu_activity = True;
-                `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_in_used: ", fshow(m)));
-            end
-        end
-
-        // TOKEN output <- C PMU
-        if (c_pmu_has_tokenout(x, y) &&& output_fifos[rg_token_out_idx].notFull) begin
-            Bit#(192) bits <- c_pmu_get_tokenout(x, y);
-            c_pmu_deq_tokenout(x, y);
-            let m = decodeTokenOut(bits);
-            if (isValid(my_id))
-                m.id = my_id.Valid;
-            if (isValid(my_id) &&& m.body matches tagged Tag_Data .triple)
-                m.body = tagged Tag_Inner tuple4(tpl_1(triple), tpl_2(triple),
-                                                  unpack(zeroExtend(stage_position)) + 1,
-                                                  tpl_3(triple));
-            token_out_msg <= tagged Valid m;
-            `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("token_out_msg: ", fshow(m)));
-            any_pmu_activity = True;
-        end
-
-        // DATA output <- C PMU
-        if (c_pmu_has_dataout(x, y) &&& output_fifos[rg_data_out_idx].notFull) begin
-            Bit#(CmsgBitsWidth) bits <- c_pmu_get_dataout(x, y);
-            c_pmu_ack_dataout(x, y);
-            let m = decodeDataOut(bits);
-            if (isValid(my_id))
-                m.id = my_id.Valid;
-            if (isValid(my_id) &&& m.body matches tagged Tag_Data .triple)
-                m.body = tagged Tag_Inner tuple4(tpl_1(triple), tpl_2(triple),
-                                                  unpack(zeroExtend(stage_position)) + 1,
-                                                  tpl_3(triple));
-            data_out_msg <= tagged Valid m;
-            `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("data_out_msg: ", fshow(m)));
-            any_pmu_activity = True;
-        end
-
-        rank_count <= rank_count + rank_update;
-        pmu_activity <= any_pmu_activity;
+    // ================================================================
+    // Data_in: present data to PMU (fires first)
+    // ================================================================
+    rule present_data_in (configured == CONFIGURED &&& !reconfiguring
+                          &&& input_fifos[rg_data_in_idx].notEmpty
+                          &&& rank_count < storage_limit);
+        ChannelMessage cm = unpack(input_fifos[rg_data_in_idx].first);
+        if (isMyTile(cm))
+            pmu.data_in.datain(input_fifos[rg_data_in_idx].first);
     endrule
 
-    rule passthrough if (!reconfiguring);
-        Bool any_passthrough_activity = False;
-        
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_INPUTS)); i = i + 1) begin
-            Bool cond1_val = False;
-            Bool cond2_val = False;
-            Bool cond3_val = False;
-            Bool cond4_val = False;
-            
-            if (truncate(i) == rg_token_out_idx &&& isValid(token_out_msg) &&& configured == CONFIGURED) cond1_val = True;
-            if (truncate(i) == rg_data_out_idx &&& isValid(data_out_msg) &&& configured == CONFIGURED) cond2_val = True;
-            if (truncate(i) == rg_data_in_idx &&& data_in_used) cond3_val = True;
-            if (truncate(i) == rg_token_in_idx &&& token_in_used) cond4_val = True;
-            
-            let combined_cond = cond1_val || cond2_val || cond3_val || cond4_val;
-            ChannelMessage cm_i = unpack(input_fifos[i].first);
+    // Data_in: consume on accept (fires after phase7_store)
+    rule consume_data_in (configured == CONFIGURED &&& !reconfiguring
+                          &&& input_fifos[rg_data_in_idx].notEmpty
+                          &&& rank_count < storage_limit
+                          &&& pmu.data_in.accept);
+        ChannelMessage cm = unpack(input_fifos[rg_data_in_idx].first);
+        input_fifos[rg_data_in_idx].deq;
+        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et} &&& st >= rank)
+            rank_count <= rank_count + 1;
+    endrule
 
-            Bool is_inner_at_this_stage = False;
-            if (cm_i.body matches tagged Tag_Inner .it &&&
-                isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&&
-                tpl_3(it) == unpack(zeroExtend(stage_position)))
-                is_inner_at_this_stage = True;
+    // ================================================================
+    // Token_in: present to PMU
+    // ================================================================
+    rule present_token_in (configured == CONFIGURED &&& !reconfiguring
+                           &&& input_fifos[rg_token_in_idx].notEmpty);
+        ChannelMessage cm = unpack(input_fifos[rg_token_in_idx].first);
+        if (isMyRef(cm))
+            pmu.token_in.datain(input_fifos[rg_token_in_idx].first);
+    endrule
 
-            if (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&&
-                cm_i.body matches tagged Tag_Inner .inner_tuple &&&
-                isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&&
-                tpl_3(inner_tuple) != unpack(zeroExtend(stage_position))) begin
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&&
-                cm_i.body matches tagged Tag_Inner .inner_tuple &&&
-                isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&&
-                tpl_3(inner_tuple) == unpack(zeroExtend(stage_position)) &&&
-                truncate(i) != rg_token_out_idx &&&
-                truncate(i) != rg_data_out_idx &&&
-                truncate(i) != rg_data_in_idx &&&
-                truncate(i) != rg_token_in_idx) begin
-                let next_tuple = tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple) + 1, tpl_4(inner_tuple));
-                let outmsg = ChannelMessage {
-                    body: tagged Tag_Inner next_tuple,
-                    id: cm_i.id,
-                    ctr: cm_i.ctr
-                };
-                output_fifos[i].enq(pack(outmsg));
-                input_fifos[i].deq;
-            end else if (combined_cond) begin
-                if (cond1_val &&& token_out_msg matches tagged Valid .outmsg &&& output_fifos[i].notFull)
-                    output_fifos[i].enq(pack(outmsg));
-                else if (cond2_val &&& data_out_msg matches tagged Valid .outmsg &&& output_fifos[i].notFull)
-                    output_fifos[i].enq(pack(outmsg));
-                if ((cond3_val || cond4_val) &&& input_fifos[i].notEmpty)
-                    input_fifos[i].deq;
-            end else if (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&&
-                !(configured == CONFIGURED &&& (truncate(i) == rg_data_in_idx || truncate(i) == rg_token_in_idx)) &&&
-                !is_inner_at_this_stage) begin
-                output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
-                any_passthrough_activity = True;
-            end
+    // Token_in: consume on accept
+    rule consume_token_in (configured == CONFIGURED &&& !reconfiguring
+                           &&& input_fifos[rg_token_in_idx].notEmpty
+                           &&& pmu.token_in.accept);
+        input_fifos[rg_token_in_idx].deq;
+    endrule
+
+    // ================================================================
+    // Data_out: forward from PMU to output
+    // ================================================================
+    rule drive_data_out (configured == CONFIGURED &&& !reconfiguring
+                         &&& pmu.data_out.dataout matches tagged Valid .bits
+                         &&& output_fifos[rg_data_out_idx].notFull);
+        ChannelMessage cm = unpack(bits);
+        if (isValid(my_id)) begin
+            cm.id = fromMaybe(?, my_id);
+            if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et})
+                cm.body = tagged Tag_Inner tuple4(d, st, my_stage + 1, et);
         end
-        
-        passthrough_activity <= any_passthrough_activity;
+        output_fifos[rg_data_out_idx].enq(pack(cm));
+        pmu.data_out.ack;
     endrule
 
-    (* no_implicit_conditions *)
-    rule combine_activity;
-        activityWire <= pmu_activity || passthrough_activity;
+    // ================================================================
+    // Token_out: forward from PMU to output
+    // ================================================================
+    rule drive_token_out (configured == CONFIGURED &&& !reconfiguring
+                          &&& pmu.token_out.dataout matches tagged Valid .bits
+                          &&& output_fifos[rg_token_out_idx].notFull);
+        ChannelMessage cm = unpack(bits);
+        if (isValid(my_id)) begin
+            cm.id = fromMaybe(?, my_id);
+            if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et})
+                cm.body = tagged Tag_Inner tuple4(d, st, my_stage + 1, et);
+        end
+        output_fifos[rg_token_out_idx].enq(pack(cm));
+        pmu.token_out.ack;
     endrule
 
+    // ================================================================
+    // Passthrough non-PMU messages
+    // ================================================================
+    for (Integer i = 0; i < valueOf(NUM_INPUTS); i = i + 1) begin
+        (* preempts = "consume_data_in, passthrough_port" *)
+        (* preempts = "consume_token_in, passthrough_port" *)
+        rule passthrough_port (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&& !reconfiguring);
+            ChannelMessage cm = unpack(input_fifos[i].first);
+            Bool is_my_data_in  = (configured == CONFIGURED && fromInteger(i) == rg_data_in_idx  && isMyInner(cm));
+            Bool is_my_token_in = (configured == CONFIGURED && fromInteger(i) == rg_token_in_idx && isMyInner(cm));
+
+            if (!is_my_data_in && !is_my_token_in) begin
+                if (isMyInner(cm)) begin
+                    if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}) begin
+                        ChannelMessage out_cm = cm;
+                        out_cm.body = tagged Tag_Inner tuple4(d, st, ic + 1, et);
+                        output_fifos[i].enq(pack(out_cm));
+                    end else
+                        output_fifos[i].enq(input_fifos[i].first);
+                end else
+                    output_fifos[i].enq(input_fifos[i].first);
+                input_fifos[i].deq;
+            end
+        endrule
+    end
+
+    // ================================================================
+    // Configuration methods
+    // ================================================================
     method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg);
         reconfiguring.send();
-        let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY(("set_new_config called for PMU at (%d, %d)", x, y));
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
-        let next_configured = NOT_SELECTED;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
-                    c_pmu_set_rank(y, x, unpack(extend(pack(buff.rank))));
-                    rg_data_in_idx  <= buff.data_input_idx;
-                    rg_token_in_idx <= buff.token_input_idx;
-                    rg_token_out_idx<= buff.token_output_idx;
-                    rg_data_out_idx <= buff.data_output_idx;
-                    storage_limit <= buff.storage_limit;
-                    rank <= buff.rank;
+                    rg_data_in_idx   <= buff.data_input_idx;
+                    rg_token_in_idx  <= buff.token_input_idx;
+                    rg_token_out_idx <= buff.token_output_idx;
+                    rg_data_out_idx  <= buff.data_output_idx;
+                    storage_limit    <= buff.storage_limit;
+                    rank             <= buff.rank;
 
-                    Bit#(512) reconfig_bits <- c_pmu_reconfigure(y, x, unpack(extend(pack(buff.rank))));
-
-                    // Decode the reconfigure result into BufferizeState
-                    Bit#(64) last_wr_bits = reconfig_bits[63:0];
-                    Bit#(64) next_pl_bits = reconfig_bits[127:64];
-                    Bit#(64) head_bits    = reconfig_bits[191:128];
-                    Bit#(64) nfree_bits   = reconfig_bits[255:192];
-                    Bit#(32) rank_saved   = reconfig_bits[287:256];
-                    Bit#(32) input_st     = reconfig_bits[319:288];
-                    Bit#(32) input_dealloc = reconfig_bits[351:320];
-                    Bit#(32) epoch_saved  = reconfig_bits[383:352];
+                    PMUSavedState pmu_st <- pmu.reconfigure(unpack(extend(pack(buff.rank))));
 
                     BufferizeState paused_st = BufferizeState {
-                        stored_loc_paused: unpackStorageAddrMaybe(last_wr_bits),
-                        loaded_loc_paused: unpackStorageAddrMaybe(next_pl_bits),
-                        token_counter_paused: 0,
                         rank_count: rank_count,
-                        store_tok_paused: 0,
-                        store_tok_valid_paused: False,
-                        sb_first_paused: unpackStorageAddrMaybe(head_bits),
-                        store_origin_x: 0,
-                        store_origin_y: 0,
-                        rank_paused: unpack(truncate(rank_saved)),
-                        input_token_st_paused: unpack(truncate(input_st)),
-                        saved_token_id: 0,
-                        saved_token_flags: 0,
-                        cross_token_id: 0,
-                        cross_token_flags: 0,
-                        resume_orig_token: 0
+                        pmu_state: pmu_st
                     };
 
                     rank_count <= 0;
-                    stored_loc_paused <= paused_st.stored_loc_paused;
-                    loaded_loc_paused <= paused_st.loaded_loc_paused;
-                    token_counter_paused <= paused_st.token_counter_paused;
                     state = tagged Valid (tagged Tag_Bufferize paused_st);
-                    next_configured = SELECTED_BUT_NOT_CONFIGURED;
+                    configured <= SELECTED_BUT_NOT_CONFIGURED;
                 end
             endcase
-        end 
+        end else
+            configured <= NOT_SELECTED;
 
-        configured <= next_configured;
         return state;
     endmethod
 
     method Action set_state(Maybe#(ReconfigurableMemoryUnitState) st);
         reconfiguring.send();
-        if (st matches tagged Valid .state &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
+        if (st matches tagged Valid .state
+            &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
             case (state) matches
-                tagged Tag_Bufferize .buff_state: begin
+                tagged Tag_Bufferize .bs: begin
                     configured <= CONFIGURED;
-
-                    // Encode state for c_pmu_restore
-                    Bit#(64) last_wr = packStorageAddrMaybe(buff_state.stored_loc_paused);
-                    Bit#(64) next_pl = packStorageAddrMaybe(buff_state.loaded_loc_paused);
-                    Bit#(64) head    = packStorageAddrMaybe(buff_state.sb_first_paused);
-                    Bit#(64) nfree   = 0;
-
-                    Bit#(512) restore_bits = 0;
-                    restore_bits[63:0]     = last_wr;
-                    restore_bits[127:64]   = next_pl;
-                    restore_bits[191:128]  = head;
-                    restore_bits[255:192]  = nfree;
-                    restore_bits[287:256]  = zeroExtend(pack(buff_state.rank_paused));
-                    restore_bits[319:288]  = zeroExtend(pack(buff_state.input_token_st_paused));
-                    restore_bits[351:320]  = 0;
-
-                    c_pmu_restore(y, x, restore_bits);
-
-                    stored_loc_paused <= buff_state.stored_loc_paused;
-                    loaded_loc_paused <= buff_state.loaded_loc_paused;
-                    token_counter_paused <= buff_state.token_counter_paused;
-                    rank_count <= buff_state.rank_count;
-                    let _unused = `DEBUG_RECONFIGURABLEMEMORYUNIT_DISPLAY((
-                        "PMU[%0d,%0d] Restored state via set_state: stored=", x, y,
-                        fshow(buff_state.stored_loc_paused), " loaded=", fshow(buff_state.loaded_loc_paused),
-                        " token_counter=", buff_state.token_counter_paused
-                    ));
+                    pmu.restore(bs.pmu_state);
+                    rank_count <= bs.rank_count;
                 end
             endcase
         end
@@ -388,8 +250,20 @@ module mkMemoryUnit#(
     endmethod
 
     method Bool active();
-        return activityWire;
+        return pmu.is_active;
     endmethod
+
+    interface pmu_out_req_space = pmu.out_req_space;
+    interface pmu_out_rsp_space = pmu.out_rsp_space;
+    interface pmu_out_dealloc   = pmu.out_dealloc;
+    interface pmu_out_upd       = pmu.out_upd;
+    interface pmu_out_req_data  = pmu.out_req_data;
+
+    interface pmu_in_req_space = pmu.in_req_space;
+    interface pmu_in_rsp_space = pmu.in_rsp_space;
+    interface pmu_in_dealloc   = pmu.in_dealloc;
+    interface pmu_in_upd       = pmu.in_upd;
+    interface pmu_in_req_data  = pmu.in_req_data;
 endmodule
 
 endpackage

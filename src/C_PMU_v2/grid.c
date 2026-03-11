@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-uint32_t fifo_epoch = 0;
+uint32_t fifo_epoch_v2 = 0;
 
 static Grid* G = NULL;
 static int G_width = 0, G_height = 0;
@@ -14,7 +14,7 @@ static int G_width = 0, G_height = 0;
 void grid_init(Grid* g, int w, int h) {
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            pmu_init(&g->pmu[x][y], (uint16_t)x, (uint16_t)y, 1);
+            pmu_init_v2(&g->pmu[x][y], (uint16_t)x, (uint16_t)y, 1);
 
             for (int d = 0; d < DIRS; ++d) {
                 fifo_init(&g->transit[x][y][d].req_space);
@@ -49,7 +49,7 @@ static inline PMU* get_neighbor(Grid* g, int x, int y, int d) {
 // ---------------------------------------------------------------------------
 // Phase 1: deliver -- pump TransitLink FIFOs into neighbor inboxes
 // ---------------------------------------------------------------------------
-void grid_tick_deliver(Grid* g) {
+static void grid_tick_deliver(Grid* g) {
     for (int x = 0; x < G_width; ++x) {
         for (int y = 0; y < G_height; ++y) {
             for (int d = 0; d < DIRS; ++d) {
@@ -70,7 +70,7 @@ void grid_tick_deliver(Grid* g) {
 // ---------------------------------------------------------------------------
 // Phase 2: compute -- run each PMU tick
 // ---------------------------------------------------------------------------
-void grid_tick_compute(Grid* g) {
+static void grid_tick_compute(Grid* g) {
     for (int x = 0; x < G_width; ++x)
         for (int y = 0; y < G_height; ++y)
             pmu_tick(&g->pmu[x][y]);
@@ -79,7 +79,7 @@ void grid_tick_compute(Grid* g) {
 // ---------------------------------------------------------------------------
 // Phase 3: commit -- apply metadata, apply registers, pump outboxes to transit
 // ---------------------------------------------------------------------------
-void grid_tick_commit(Grid* g) {
+static void grid_tick_commit(Grid* g) {
     for (int x = 0; x < G_width; ++x) {
         for (int y = 0; y < G_height; ++y) {
             PMU* p = &g->pmu[x][y];
@@ -140,7 +140,7 @@ int c_pmu_grid_create(int w, int h) {
     G_width = w;
     G_height = h;
     grid_init(G, w, h);
-    fifo_epoch = 0;
+    fifo_epoch_v2 = 0;
     fprintf(stderr, "C: c_pmu_grid_create(%d, %d) sizeof(Grid)=%zu OK\n", w, h, sizeof(Grid));
     return 0;
 }
@@ -168,7 +168,7 @@ void c_pmu_tick_commit(void) {
 }
 
 void c_pmu_tick(void) {
-    fifo_epoch++;
+    fifo_epoch_v2++;
 }
 
 // ---------------------------------------------------------------------------

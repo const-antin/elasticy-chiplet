@@ -1,5 +1,6 @@
 import Parameters::*;
 import Vector::*;
+import PMUTypes::*;
 
 // Stage counts for each group type
 
@@ -568,20 +569,6 @@ typedef struct {
 } BufferizeConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
-    Maybe#(StorageAddr) stored_loc_paused;
-    Maybe#(StorageAddr) loaded_loc_paused;
-    UInt#(32) token_counter_paused;
     UInt#(32) rank_count;
-    UInt#(32) store_tok_paused;
-    Bool      store_tok_valid_paused;
-    Maybe#(StorageAddr) sb_first_paused;
-    UInt#(16) store_origin_x;
-    UInt#(16) store_origin_y;
-    UInt#(8) rank_paused;
-    UInt#(8) input_token_st_paused;
-    UInt#(32) saved_token_id;
-    UInt#(32) saved_token_flags;  // bit0=valid, bit1=deallocate, bits[15:8]=st
-    UInt#(32) cross_token_id;
-    UInt#(32) cross_token_flags;
-    UInt#(32) resume_orig_token;
+    PMUSavedState pmu_state;  // includes next_free
 } BufferizeState deriving (Bits, FShow, Eq);

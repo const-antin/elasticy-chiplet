@@ -129,13 +129,13 @@ PMU* grid_get(Grid* grid, int x, int y) {
   return &grid->g[x][y];
 }
 
-void grid_tick_compute(Grid* grid) {
+static void grid_tick_compute(Grid* grid) {
   for (int x = 0; x < NUM_PMUS; ++x)
     for (int y = 0; y < NUM_PMUS; ++y)
       pmu_tick_compute(&grid->g[x][y]);
 }
 
-void grid_tick_deliver(Grid* grid) {
+static void grid_tick_deliver(Grid* grid) {
   for (int x = 0; x < NUM_PMUS; ++x) {
     for (int y = 0; y < NUM_PMUS; ++y) {
       for (int d = 0; d < DIRS; ++d) {
@@ -163,7 +163,7 @@ void grid_tick_deliver(Grid* grid) {
   }
 }
 
-void grid_tick_commit(Grid* grid) {
+static void grid_tick_commit(Grid* grid) {
   for (int x = 0; x < NUM_PMUS; ++x) {
     for (int y = 0; y < NUM_PMUS; ++y) {
       pmu_tick_commit(&grid->g[x][y], grid->transit[x][y]);

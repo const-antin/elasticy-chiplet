@@ -41,3 +41,43 @@ test_pmu_token_loop:
 
 .PHONY: test_pmu_pause_all
 test_pmu_pause_all: test_pmu_pause_store test_pmu_pause_load test_pmu_cross_pmu
+
+# ================================================================
+# BSV PMU Tests (pure BSV, no C BDPI)
+# ================================================================
+.PHONY: test_bsv_pmu
+test_bsv_pmu:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest.bsv TOPMODULE=mkBSVPMUTest b_all
+
+.PHONY: test_bsv_pmu_multiset
+test_bsv_pmu_multiset:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest.bsv TOPMODULE=mkBSVPMUMultiSetTest b_all
+
+.PHONY: test_bsv_pmu_preemption
+test_bsv_pmu_preemption:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest.bsv TOPMODULE=mkBSVPMUPreemptionTest b_all
+
+.PHONY: test_bsv_pmu_all
+test_bsv_pmu_all: test_bsv_pmu test_bsv_pmu_multiset test_bsv_pmu_preemption
+
+# ================================================================
+# BSV PMU Level 2 Tests (dealloc, non-dealloc, preemption readback)
+# ================================================================
+.PHONY: test_bsv_pmu_l2_dealloc
+test_bsv_pmu_l2_dealloc:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level2.bsv TOPMODULE=mkBSVPMUL2DeallocTest b_all
+
+.PHONY: test_bsv_pmu_l2_nodealloc
+test_bsv_pmu_l2_nodealloc:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level2.bsv TOPMODULE=mkBSVPMUL2NonDeallocReadTest b_all
+
+.PHONY: test_bsv_pmu_l2_preempt_readback
+test_bsv_pmu_l2_preempt_readback:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level2.bsv TOPMODULE=mkBSVPMUL2PreemptReadbackTest b_all
+
+.PHONY: test_bsv_pmu_l2_preempt_load
+test_bsv_pmu_l2_preempt_load:
+	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level2.bsv TOPMODULE=mkBSVPMUL2PreemptDuringLoadTest b_all
+
+.PHONY: test_bsv_pmu_l2_all
+test_bsv_pmu_l2_all: test_bsv_pmu_l2_dealloc test_bsv_pmu_l2_nodealloc test_bsv_pmu_l2_preempt_readback test_bsv_pmu_l2_preempt_load

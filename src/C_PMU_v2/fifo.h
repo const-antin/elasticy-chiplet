@@ -7,7 +7,7 @@
 #define FIFO_CAP 4
 #endif
 
-extern uint32_t fifo_epoch;
+extern uint32_t fifo_epoch_v2;
 
 typedef struct {
     Message  buf[FIFO_CAP];
@@ -56,8 +56,8 @@ static inline bool fifo_take_tag(Fifo* q, MsgTag tag, Message* out) {
     do { \
         Fifo* _q = (qptr); \
         assert(!fifo_full(_q) && "enqueue to full FIFO"); \
-        assert(_q->last_write_epoch != fifo_epoch && "double write to FIFO in same cycle"); \
-        _q->last_write_epoch = fifo_epoch; \
+        assert(_q->last_write_epoch != fifo_epoch_v2 && "double write to FIFO in same cycle"); \
+        _q->last_write_epoch = fifo_epoch_v2; \
         fifo_enq_unchecked(_q, (msg)); \
     } while (0)
 

@@ -16,9 +16,6 @@ typedef struct {
 } Grid;
 
 void grid_init(Grid* g, int w, int h);
-void grid_tick_deliver(Grid* g);
-void grid_tick_compute(Grid* g);
-void grid_tick_commit(Grid* g);
 void grid_tick_route_noc(Grid* g);
 Grid* c_pmu_get_grid(void);
 

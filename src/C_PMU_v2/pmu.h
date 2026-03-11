@@ -441,7 +441,7 @@ static inline Message msg_req_load(uint16_t ox, uint16_t oy,
 // ---------------------------------------------------------------------------
 // PMU API (implemented in pmu.c)
 // ---------------------------------------------------------------------------
-void pmu_init(PMU* p, uint16_t x, uint16_t y, uint32_t rank);
+void pmu_init_v2(PMU* p, uint16_t x, uint16_t y, uint32_t rank);
 void pmu_tick(PMU* p);
 void pmu_apply_meta(PMU* p);
 void pmu_apply_regs(PMU* p);

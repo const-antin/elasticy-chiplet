@@ -133,3 +133,8 @@ typedef struct {
     YLoc y;
 } Location deriving (Bits, Eq, FShow);
 
+typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
+typedef OFFCHIP_SETS_C    OFFCHIP_SETS;
+typedef BFS_DEPTH_C       BFS_DEPTH;
+typedef OFFCHIP_LATENCY_C OFFCHIP_LATENCY;
+

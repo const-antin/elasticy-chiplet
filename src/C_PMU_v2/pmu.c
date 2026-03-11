@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 // Initialization
 // ---------------------------------------------------------------------------
-void pmu_init(PMU* p, uint16_t x, uint16_t y, uint32_t rank) {
+void pmu_init_v2(PMU* p, uint16_t x, uint16_t y, uint32_t rank) {
     memset(p, 0, sizeof(PMU));
     p->x = x;
     p->y = y;
@@ -581,7 +581,7 @@ static void ph_store_next(PMU* p) {
     } else {
         // Remote store via NoC -- check ALL output paths before writing any state
         // Also stall if noc_out was already written this tick (epoch check)
-        if (fifo_full(&p->noc_out) || p->noc_out.last_write_epoch == fifo_epoch) {
+        if (fifo_full(&p->noc_out) || p->noc_out.last_write_epoch == fifo_epoch_v2) {
             PMU_PRINTF(PMU_PREFIX "store_next: noc_out busy, stalling\n", PMU_COORDS(p));
             return;
         }
