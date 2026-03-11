@@ -48,20 +48,22 @@ typedef TLog#(OC_TOTAL_ENTRIES) OC_ADDR_W;
 typedef TMul#(SETS, FRAMES_PER_SET) ON_TOTAL_ENTRIES;
 typedef TLog#(ON_TOTAL_ENTRIES) ON_ADDR_W;
 
-function UInt#(16) frpsForKind(LocKind k);
-    return (k == LOC_OFFCHIP) ? fromInteger(valueOf(OFFCHIP_FRPS))
-                              : fromInteger(valueOf(FRAMES_PER_SET));
+function PMUFrameId frpsMaxIdx(LocKind k);
+    return (k == LOC_OFFCHIP) ? fromInteger(valueOf(OFFCHIP_FRPS) - 1)
+                              : fromInteger(valueOf(FRAMES_PER_SET) - 1);
 endfunction
 
-function Bit#(OC_ADDR_W) ocAddr(UInt#(16) s, UInt#(16) idx);
-    return truncate(pack(s) * fromInteger(valueOf(OFFCHIP_FRPS)) + pack(idx));
+function Bit#(OC_ADDR_W) ocAddr(PMUSetId s, PMUFrameId idx);
+    UInt#(OC_ADDR_W) addr = extend(s) * fromInteger(valueOf(OFFCHIP_FRPS)) + extend(idx);
+    return pack(addr);
 endfunction
 
-function Bit#(ON_ADDR_W) onAddr(UInt#(16) s, UInt#(16) idx);
-    return truncate(pack(s) * fromInteger(valueOf(FRAMES_PER_SET)) + pack(idx));
+function Bit#(ON_ADDR_W) onAddr(PMUSetId s, PMUFrameId idx);
+    UInt#(ON_ADDR_W) addr = truncate(s) * fromInteger(valueOf(FRAMES_PER_SET)) + truncate(idx);
+    return pack(addr);
 endfunction
 
-module mkBSV_PMU#(UInt#(8) px, UInt#(8) py, Vector#(NUM_DIRS, Bool) neighbors)(BSV_PMU_IFC);
+module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors)(BSV_PMU_IFC);
 
     Reg#(Maybe#(PMUStorageLoc)) rg_last_written      <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(PMUStorageLoc)) rg_next_pending_load  <- mkConfigReg(tagged Invalid);
@@ -186,12 +188,12 @@ module mkBSV_PMU#(UInt#(8) px, UInt#(8) py, Vector#(NUM_DIRS, Bool) neighbors)(B
     // Allocate free space
     // ================================================================
     rule phase6_alloc (!isValid(rg_next_free) &&& !rg_space_req_in_flight &&& !w_restoring);
-        Maybe#(UInt#(16)) alloc_set <- freelist.alloc();
+        Maybe#(PMUSetId) alloc_set <- freelist.alloc();
         if (alloc_set matches tagged Valid .s) begin
             $display("[%0t] PMU[%0d,%0d] ALLOC: onchip set=%0d", $time, px, py, s);
             rg_next_free <= tagged Valid makeLoc(LOC_ONCHIP, px, py, s, 0);
         end else begin
-            Maybe#(UInt#(16)) oc_set <- oc_freelist.alloc();
+            Maybe#(PMUSetId) oc_set <- oc_freelist.alloc();
             if (oc_set matches tagged Valid .os) begin
                 $display("[%0t] PMU[%0d,%0d] ALLOC: offchip set=%0d", $time, px, py, os);
                 rg_next_free <= tagged Valid makeLoc(LOC_OFFCHIP, px, py, os, 0);
@@ -253,7 +255,7 @@ module mkBSV_PMU#(UInt#(8) px, UInt#(8) py, Vector#(NUM_DIRS, Bool) neighbors)(B
             PMUStorageLoc cur_head = isValid(rg_head) ? fromMaybe(?, rg_head) : loc;
             Bool had_head = isValid(rg_head);
 
-            UInt#(16) frps = frpsForKind(loc.kind);
+            PMUFrameId max_idx = frpsMaxIdx(loc.kind);
             if (se.emit) begin
                 $display("[%0t] PMU[%0d,%0d] TOKEN_OUT: head set=%0d idx=%0d st=%0d",
                          $time, px, py, cur_head.set, cur_head.idx, se.new_st);
@@ -265,7 +267,7 @@ module mkBSV_PMU#(UInt#(8) px, UInt#(8) py, Vector#(NUM_DIRS, Bool) neighbors)(B
                 if (!had_head)
                     rg_head <= tagged Valid loc;
                 rg_last_written <= tagged Valid loc;
-                if (loc.idx + 1 >= frps)
+                if (loc.idx >= max_idx)
                     rg_next_free <= tagged Invalid;
                 else
                     rg_next_free <= tagged Valid makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx + 1);
@@ -406,8 +408,8 @@ module mkBSV_PMU#(UInt#(8) px, UInt#(8) py, Vector#(NUM_DIRS, Bool) neighbors)(B
     rule phase5_noc_store (noc_in_fifo.notEmpty);
         PMUNocMsg m = unpack(noc_in_fifo.first);
         if (!m.is_load
-            &&& truncate(m.hdr.target_x) == px
-            &&& truncate(m.hdr.target_y) == py) begin
+            &&& m.hdr.target_x == px
+            &&& m.hdr.target_y == py) begin
             noc_in_fifo.deq;
             MsgStoreLoad sl = m.body;
             PMUStorageLoc loc = sl.loc;
@@ -427,7 +429,7 @@ module mkBSV_PMU#(UInt#(8) px, UInt#(8) py, Vector#(NUM_DIRS, Bool) neighbors)(B
     for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
         rule phase4_transit_dealloc (fifo_in_dealloc[d].notEmpty);
             PMUDeallocMsg m = unpack(fifo_in_dealloc[d].first);
-            if (truncate(m.hdr.target_x) == px && truncate(m.hdr.target_y) == py) begin
+            if (m.hdr.target_x == px && m.hdr.target_y == py) begin
                 fifo_in_dealloc[d].deq;
                 if (m.body.loc.kind == LOC_OFFCHIP)
                     oc_freelist.free_set(m.body.loc.set);
@@ -438,7 +440,7 @@ module mkBSV_PMU#(UInt#(8) px, UInt#(8) py, Vector#(NUM_DIRS, Bool) neighbors)(B
 
         rule phase4_transit_upd (fifo_in_upd[d].notEmpty);
             PMUUpdMsg m = unpack(fifo_in_upd[d].first);
-            if (truncate(m.hdr.target_x) == px && truncate(m.hdr.target_y) == py) begin
+            if (m.hdr.target_x == px && m.hdr.target_y == py) begin
                 fifo_in_upd[d].deq;
                 if (link_upd_fifo.notFull)
                     link_upd_fifo.enq(pack(LinkUpd { prev: m.body.prev, next_loc: m.body.next_loc, kind: NEXT_SET }));
@@ -447,7 +449,7 @@ module mkBSV_PMU#(UInt#(8) px, UInt#(8) py, Vector#(NUM_DIRS, Bool) neighbors)(B
 
         rule phase4_transit_req_data (fifo_in_req_data[d].notEmpty);
             PMUReqDataMsg m = unpack(fifo_in_req_data[d].first);
-            if (truncate(m.hdr.target_x) == px &&& truncate(m.hdr.target_y) == py) begin
+            if (m.hdr.target_x == px &&& m.hdr.target_y == py) begin
                 MsgReqLoad rl = m.body;
                 PMUStorageLoc loc = rl.loc;
                 NextKind nk_val = mem_nk.sub(onAddr(loc.set, loc.idx));
@@ -463,7 +465,7 @@ module mkBSV_PMU#(UInt#(8) px, UInt#(8) py, Vector#(NUM_DIRS, Bool) neighbors)(B
                         nxt = tagged Valid mem_np.sub(truncate(pack(loc.set)));
                     noc_out_fifo.enq(pack(
                         msgLoad(px, py, loc, tt, nxt,
-                            truncate(m.hdr.origin_x), truncate(m.hdr.origin_y),
+                            m.hdr.origin_x, m.hdr.origin_y,
                             rl.epoch)));
                 end
             end
@@ -520,8 +522,8 @@ module mkBSV_PMU#(UInt#(8) px, UInt#(8) py, Vector#(NUM_DIRS, Bool) neighbors)(B
                      $time, px, py, e.loc.set, e.loc.idx, e.data.t, e.data.st);
             load_buf.deq;
             if (e.dealloc) begin
-                UInt#(16) frps = frpsForKind(e.loc.kind);
-                Bool last_frame = (e.loc.idx == frps - 1)
+                PMUFrameId max_idx = frpsMaxIdx(e.loc.kind);
+                Bool last_frame = (e.loc.idx == max_idx)
                     || !isValid(e.next)
                     || (isValid(e.next) && fromMaybe(?, e.next).set != e.loc.set);
                 if (last_frame && locIsLocal(e.loc, px, py)) begin

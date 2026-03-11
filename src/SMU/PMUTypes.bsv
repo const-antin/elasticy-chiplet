@@ -4,26 +4,37 @@ import Parameters::*;
 import Vector::*;
 
 // ============================================================================
+// PMU-specific field-width types, derived from compile-time parameters
+// ============================================================================
+
+typedef TMax#(1, TLog#(TMax#(NUM_PMUS_X, NUM_PMUS_Y))) PMU_COORD_SZ;
+typedef TMax#(1, TLog#(TMax#(SETS, OFFCHIP_SETS)))     PMU_SET_SZ;
+typedef TMax#(1, TLog#(TMax#(FRAMES_PER_SET, OFFCHIP_FRPS))) PMU_IDX_SZ;
+
+typedef UInt#(PMU_COORD_SZ) PMUCoord;
+typedef UInt#(PMU_SET_SZ)   PMUSetId;
+typedef UInt#(PMU_IDX_SZ)   PMUFrameId;
+
+// ============================================================================
 // PMUStorageLoc -- unified address for on-chip and off-chip storage
-// Mirrors C types.h PMUStorageLoc exactly
 // ============================================================================
 
 typedef enum { LOC_ONCHIP, LOC_OFFCHIP } LocKind deriving (Bits, Eq, FShow);
 
 typedef struct {
-    LocKind  kind;
-    UInt#(8) x;
-    UInt#(8) y;
-    UInt#(16) set;
-    UInt#(16) idx;
+    LocKind    kind;
+    PMUCoord   x;
+    PMUCoord   y;
+    PMUSetId   set;
+    PMUFrameId idx;
 } PMUStorageLoc deriving (Bits, Eq, FShow);
 
-function PMUStorageLoc makeLoc(LocKind kind, UInt#(8) x, UInt#(8) y,
-                                  UInt#(16) set, UInt#(16) idx);
+function PMUStorageLoc makeLoc(LocKind kind, PMUCoord x, PMUCoord y,
+                               PMUSetId set, PMUFrameId idx);
     return PMUStorageLoc { kind: kind, x: x, y: y, set: set, idx: idx };
 endfunction
 
-function Bool locIsLocal(PMUStorageLoc loc, UInt#(8) px, UInt#(8) py);
+function Bool locIsLocal(PMUStorageLoc loc, PMUCoord px, PMUCoord py);
     return loc.x == px && loc.y == py;
 endfunction
 
@@ -60,8 +71,8 @@ function PMUDir oppositeDir(PMUDir d);
     endcase
 endfunction
 
-function Maybe#(PMUDir) routingDirection(UInt#(8) fx, UInt#(8) fy,
-                                          UInt#(8) tx, UInt#(8) ty);
+function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
+                                          PMUCoord tx, PMUCoord ty);
     if (ty > fy)      return tagged Valid DIR_N;
     else if (ty < fy) return tagged Valid DIR_S;
     else if (tx > fx) return tagged Valid DIR_E;
@@ -130,10 +141,10 @@ typedef struct {
 // ============================================================================
 
 typedef struct {
-    UInt#(16) origin_x;
-    UInt#(16) origin_y;
-    UInt#(16) target_x;
-    UInt#(16) target_y;
+    PMUCoord origin_x;
+    PMUCoord origin_y;
+    PMUCoord target_x;
+    PMUCoord target_y;
 } MsgHeader deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -223,74 +234,74 @@ typedef Bit#(SizeOf#(LinkUpd)) LinkUpdBits;
 // Message constructors
 // ============================================================================
 
-function MsgHeader mkHdr(UInt#(8) ox, UInt#(8) oy, UInt#(8) tx, UInt#(8) ty);
-    return MsgHeader { origin_x: extend(ox), origin_y: extend(oy),
-                       target_x: extend(tx), target_y: extend(ty) };
+function MsgHeader mkHdr(PMUCoord ox, PMUCoord oy, PMUCoord tx, PMUCoord ty);
+    return MsgHeader { origin_x: ox, origin_y: oy,
+                       target_x: tx, target_y: ty };
 endfunction
 
-function PMUNocMsg msgStore(UInt#(8) ox, UInt#(8) oy,
+function PMUNocMsg msgStore(PMUCoord ox, PMUCoord oy,
                             PMUStorageLoc loc, PMUTaggedTile data,
                             Maybe#(PMUStorageLoc) next,
-                            UInt#(8) tx, UInt#(8) ty);
+                            PMUCoord tx, PMUCoord ty);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: False,
         body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: 0 }
     };
 endfunction
 
-function PMUNocMsg msgLoad(UInt#(8) ox, UInt#(8) oy,
+function PMUNocMsg msgLoad(PMUCoord ox, PMUCoord oy,
                            PMUStorageLoc loc, PMUTaggedTile data,
                            Maybe#(PMUStorageLoc) next,
-                           UInt#(8) tx, UInt#(8) ty, UInt#(32) epoch);
+                           PMUCoord tx, PMUCoord ty, UInt#(32) epoch);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: True,
         body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: epoch }
     };
 endfunction
 
-function PMUReqSpaceMsg msgReqSpace(UInt#(8) ox, UInt#(8) oy);
+function PMUReqSpaceMsg msgReqSpace(PMUCoord ox, PMUCoord oy);
     return PMUReqSpaceMsg {
         hdr: mkHdr(ox, oy, 0, 0),
         body: MsgSpace { loc: makeLoc(LOC_ONCHIP, 0, 0, 0, 0), current_depth: 1 }
     };
 endfunction
 
-function PMURspSpaceMsg msgRspYes(UInt#(8) ox, UInt#(8) oy, PMUStorageLoc loc);
+function PMURspSpaceMsg msgRspYes(PMUCoord ox, PMUCoord oy, PMUStorageLoc loc);
     return PMURspSpaceMsg {
         hdr: mkHdr(ox, oy, 0, 0),
         body: tagged Valid MsgSpace { loc: loc, current_depth: 0 }
     };
 endfunction
 
-function PMURspSpaceMsg msgRspNo(UInt#(8) ox, UInt#(8) oy);
+function PMURspSpaceMsg msgRspNo(PMUCoord ox, PMUCoord oy);
     return PMURspSpaceMsg {
         hdr: mkHdr(ox, oy, 0, 0),
         body: tagged Invalid
     };
 endfunction
 
-function PMUDeallocMsg msgDealloc(UInt#(8) ox, UInt#(8) oy,
+function PMUDeallocMsg msgDealloc(PMUCoord ox, PMUCoord oy,
                                   PMUStorageLoc loc,
-                                  UInt#(8) tx, UInt#(8) ty);
+                                  PMUCoord tx, PMUCoord ty);
     return PMUDeallocMsg {
         hdr: mkHdr(ox, oy, tx, ty),
         body: MsgDealloc { loc: loc }
     };
 endfunction
 
-function PMUUpdMsg msgUpdNext(UInt#(8) ox, UInt#(8) oy,
+function PMUUpdMsg msgUpdNext(PMUCoord ox, PMUCoord oy,
                               PMUStorageLoc prev, PMUStorageLoc next_loc,
-                              UInt#(8) tx, UInt#(8) ty);
+                              PMUCoord tx, PMUCoord ty);
     return PMUUpdMsg {
         hdr: mkHdr(ox, oy, tx, ty),
         body: MsgUpdNext { prev: prev, next_loc: next_loc }
     };
 endfunction
 
-function PMUReqDataMsg msgReqLoad(UInt#(8) ox, UInt#(8) oy,
+function PMUReqDataMsg msgReqLoad(PMUCoord ox, PMUCoord oy,
                                   PMUStorageLoc loc, Bool dealloc,
                                   StopToken st, UInt#(32) epoch,
-                                  UInt#(8) tx, UInt#(8) ty);
+                                  PMUCoord tx, PMUCoord ty);
     return PMUReqDataMsg {
         hdr: mkHdr(ox, oy, tx, ty),
         body: MsgReqLoad { loc: loc, dealloc: dealloc, st: st, epoch: epoch }

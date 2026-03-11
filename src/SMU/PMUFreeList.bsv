@@ -2,32 +2,35 @@ package PMUFreeList;
 
 import Vector::*;
 import Parameters::*;
+import PMUTypes::*;
+
+typedef TAdd#(1, PMU_SET_SZ) PMU_SET_COUNT_SZ;
+typedef UInt#(PMU_SET_COUNT_SZ) PMUSetCount;
 
 interface PMUFreeList#(numeric type maxSets);
-    method ActionValue#(Maybe#(UInt#(16))) alloc();
-    method Action free_set(UInt#(16) set);
-    method Action free_safe(UInt#(16) set);
-    method Bool is_free(UInt#(16) set);
+    method ActionValue#(Maybe#(PMUSetId)) alloc();
+    method Action free_set(PMUSetId set);
+    method Action free_safe(PMUSetId set);
+    method Bool is_free(PMUSetId set);
     method Bool is_empty();
-    method UInt#(16) num_free();
+    method PMUSetCount num_free();
 endinterface
 
 module mkPMUFreeList(PMUFreeList#(maxSets))
-    provisos(Log#(maxSets, logSets), Add#(logSets, _extra, 16));
+    provisos(Log#(maxSets, logSets), Add#(logSets, _extra, PMU_SET_SZ));
 
     Reg#(Bit#(maxSets)) free_bits <- mkReg(~0);
-    Reg#(UInt#(16)) rg_num_free <- mkReg(fromInteger(valueOf(maxSets)));
+    Reg#(PMUSetCount) rg_num_free <- mkReg(fromInteger(valueOf(maxSets)));
 
-    function UInt#(16) findFirst(Bit#(maxSets) bv);
-        UInt#(16) result = fromInteger(valueOf(maxSets));
+    method ActionValue#(Maybe#(PMUSetId)) alloc();
+        PMUSetId idx = ?;
+        Bool found = False;
         for (Integer i = valueOf(maxSets) - 1; i >= 0; i = i - 1)
-            if (bv[i] == 1) result = fromInteger(i);
-        return result;
-    endfunction
-
-    method ActionValue#(Maybe#(UInt#(16))) alloc();
-        UInt#(16) idx = findFirst(free_bits);
-        if (idx < fromInteger(valueOf(maxSets))) begin
+            if (free_bits[i] == 1) begin
+                idx = fromInteger(i);
+                found = True;
+            end
+        if (found) begin
             free_bits <= free_bits & ~(1 << pack(idx));
             rg_num_free <= rg_num_free - 1;
             return tagged Valid idx;
@@ -35,19 +38,19 @@ module mkPMUFreeList(PMUFreeList#(maxSets))
             return tagged Invalid;
     endmethod
 
-    method Action free_set(UInt#(16) set);
+    method Action free_set(PMUSetId set);
         free_bits <= free_bits | (1 << pack(set));
         rg_num_free <= rg_num_free + 1;
     endmethod
 
-    method Action free_safe(UInt#(16) set);
+    method Action free_safe(PMUSetId set);
         if (free_bits[pack(set)] == 0) begin
             free_bits <= free_bits | (1 << pack(set));
             rg_num_free <= rg_num_free + 1;
         end
     endmethod
 
-    method Bool is_free(UInt#(16) set);
+    method Bool is_free(PMUSetId set);
         return free_bits[pack(set)] == 1;
     endmethod
 
@@ -55,7 +58,7 @@ module mkPMUFreeList(PMUFreeList#(maxSets))
         return rg_num_free == 0;
     endmethod
 
-    method UInt#(16) num_free();
+    method PMUSetCount num_free();
         return rg_num_free;
     endmethod
 endmodule
