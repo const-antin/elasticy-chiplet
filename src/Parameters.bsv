@@ -1,4 +1,4 @@
-#include "C_PMU/common_types.h"
+#include "C_PMU_v2/common_types.h"
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;

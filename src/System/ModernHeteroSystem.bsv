@@ -31,7 +31,7 @@ import CommitIfc::*;
 import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
 import ModernHeteroSystemImports::*;
-import CPMUGrid::*;
+import CPMUGridV2::*;
 import PMU::*;
 import TestBase::*;
 
@@ -57,7 +57,7 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     // Column 3: Matmul at (3,0), (3,1), (3,2), (3,3)
     // Column 4: PMU at (4,0), (4,1), (4,2), (4,3)
 
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
+    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGridV2;
 
     VCInterconnectIfc#(5, 4, NUM_PORTS) interconnect <- mkVCInterconnect_ModernHeteroSystem;
     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;

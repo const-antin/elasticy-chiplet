@@ -699,9 +699,16 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
                 PMU_PRINTF(PMU_PREFIX "OFF CHIP Starting new load\n", PMU_COORDS(p));
                 if (loc.set == -1) p->buf.next_unread = loc.frame;
                 offchip_pipeline_read(p, &p->offchip_read_result, deallocate);
+                p->off_chip_load_epoch = p->load_epoch;
                 WIRE_SET(p, off_chip_in_progress, true);
+            } else if (PMU_GET(p, off_chip_ready) && p->off_chip_load_epoch < p->load_epoch) {
+                PMU_PRINTF(PMU_PREFIX "OFF CHIP DISCARD: stale epoch %d < current %d, discarding entire off-chip load\n",
+                           PMU_COORDS(p), p->off_chip_load_epoch, p->load_epoch);
+                PMU_SET(p, off_chip_ready, false);
+                PMU_SET(p, off_chip_load_num_read, 0);
+                pmu_end_self_load_once(p);
+                goto end_of_ongoing_loads;
             } else if (PMU_GET(p, off_chip_ready) && !fifo_full(&p->ports.data_out)) {
-                // If off-chip is ready, we can process the read result
                 if (PMU_GET(p, off_chip_load_num_read) < PMU_GET(p, off_chip_load_num_total)) {
                     PMU_PRINTF(PMU_PREFIX "LOADING DATA off-chip read result for load %d\n", PMU_COORDS(p), PMU_GET(p, off_chip_load_num_read));
                     PMU_BOUNDS_CHECK_I((int)PMU_GET(p, off_chip_load_num_read), NUM_OFF_CHIP_PIPELINED, "offchip_read_result index");
@@ -936,6 +943,7 @@ static void ph_load_for_self_or_neighbor(PMU* p) {
             if (!PMU_GET(p, off_chip_in_progress) && !PMU_GET(p, off_chip_ready)) {
                 p->buf.next_unread = loc.frame;
                 offchip_pipeline_read(p, &p->offchip_read_result, tk.tk.deallocate);
+                p->off_chip_load_epoch = p->load_epoch;
                 WIRE_SET(p, off_chip_in_progress, true);
                 PMU_SET(p, next_load_addr, ((LoadState) { .addr = loc, .deallocate = tk.tk.deallocate, .st = tk.tk.st, .orig_token = global_tok, .requestor = p->coords }));
             }

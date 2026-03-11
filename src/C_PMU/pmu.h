@@ -278,6 +278,11 @@ typedef struct {
   // from a previous configuration's in-flight request.
   uint8_t load_epoch;
 
+  // Epoch at which the current off-chip load was initiated.
+  // Compared against load_epoch when the result is ready; if lower, the
+  // result is discarded (the PMU was reconfigured while the load was in flight).
+  uint8_t off_chip_load_epoch;
+
   // When true, we're discarding neighbor load data post-pause until has_next=false or buffer full
   bool paused_discard_neighbor;
 

@@ -142,11 +142,10 @@ typedef enum { C_DATA, C_TOKEN, C_END } CTag deriving (Bits, Eq);
 
 typedef struct {
     Bit#(32)   tag;
-    Bit#(32)   id;         // TOKEN
+    Bit#(64)   id;         // TOKEN (packed StorageLocation)
     UInt#(32)   st;         // DATA/TOKEN
     Bit#(32)    dealloc;    // TOKEN
     Tile       tile;       // used when tag==C_DATA
-    // CTag       tag;        // few bits
 } CPortMsg deriving (Bits, Eq);
 
 // --------- pack/unpack ----------
@@ -189,11 +188,11 @@ function CPortMsg ch2c(ChannelMessage m);
 endfunction
 
 function ChannelMessage c2ch(CMsgBits bits);
-    Bit#(32) tag_bits = bits[31:0];        // word[0]: tag
-    Bit#(32) id_bits = bits[63:32];       // word[1]: id  
-    UInt#(32) st_bits = unpack(bits[95:64]); // word[2]: st (as signed int)  
-    Bit#(32) dealloc_bits = bits[127:96];  // word[3]: dealloc
-    Bit#(TILE_SIZE_PMU) tile_bits = bits[127 + valueOf(TILE_SIZE_PMU) : 128];  // words[4-11]: tile (256 bits starting at bit 128)
+    Bit#(32) tag_bits = bits[31:0];          // word[0]: tag
+    Bit#(64) id_bits = bits[95:32];         // word[1-2]: id (64-bit packed StorageLocation)
+    UInt#(32) st_bits = unpack(bits[127:96]); // word[3]: st
+    Bit#(32) dealloc_bits = bits[159:128];   // word[4]: dealloc
+    Bit#(TILE_SIZE_PMU) tile_bits = bits[159 + valueOf(TILE_SIZE_PMU) : 160];  // words[5+]: tile
 
     // Convert tag to CTag enum
     Bit#(2) tag_truncated = truncate(tag_bits);
@@ -209,10 +208,10 @@ function ChannelMessage c2ch(CMsgBits bits);
             return ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile tile_unpacked, st, 0)};
         end
         C_TOKEN: begin
-            Bit#(32) id_truncated = truncate(id_bits);
+            Bit#(64) id_full = zeroExtend(id_bits);
             Bool deallocate = (dealloc_bits != 0);
             StopToken st = unpack(truncate(pack(st_bits)));
-            return ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Ref tuple2(id_truncated, deallocate), st, 0)};
+            return ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Ref tuple2(id_full, deallocate), st, 0)};
         end
         C_END: begin
             return ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Scalar 0, 0, 1)};
@@ -224,7 +223,7 @@ endfunction
 import "BDPI" function ActionValue#(int) c_grid_create       (int w, int h);
 import "BDPI" function Action   c_grid_tick_compute ();
 import "BDPI" function Action   c_grid_tick_commit  ();
-import "BDPI" function Action   c_grid_put_bits(Bit#(32) x, Bit#(32) y, Bit#(32) port, Bit#(32) tag, StopToken st, Bit#(32) id, Bit#(8) dealloc, Bit#(TILE_SIZE_PMU) tile);
+import "BDPI" function Action   c_grid_put_bits(Bit#(32) x, Bit#(32) y, Bit#(32) port, Bit#(32) tag, StopToken st, Bit#(64) id, Bit#(8) dealloc, Bit#(TILE_SIZE_PMU) tile);
 import "BDPI" function Bool     c_grid_can_get      (int x,int y,int port);
 import "BDPI" function Bool     c_grid_can_put      (int x,int y,int port);
 import "BDPI" function ActionValue#(Bit#(CmsgBitsWidth)) c_grid_get_bits (int x,int y,int port);
