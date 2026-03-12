@@ -508,10 +508,11 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         if (nk_val == NEXT_FRAME) begin
             nxt = tagged Valid makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx + 1);
             next_pending_load = nxt;
-        end else if (nk_val == NEXT_SET) begin 
-            nxt = tagged Valid oc_np.sub(truncate(pack(loc.set)));
+        end else begin
+            if (nk_val == NEXT_SET)
+                nxt = tagged Valid oc_np.sub(truncate(pack(loc.set)));
             oc_read_active <= False;
-        end 
+        end
 
         if (nk_val == NEXT_NONE)
             tt.st = unpack(truncate(pack(rg_rank))) + oc_read_input_st;
