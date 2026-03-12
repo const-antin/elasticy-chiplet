@@ -122,6 +122,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     FIFOF#(PMUNocBits) noc_out_fifo <- mkSizedFIFOF(valueOf(FIFO_CAP));
 
     FIFOF#(PMUDeallocMsg) fifo_pending_remote_dealloc <- mkFIFOF;
+    FIFOF#(PMUDeallocMsg) fifo_ack_remote_dealloc    <- mkFIFOF;
 
     FIFOF#(Tuple2#(LocKind, PMUSetId))      fifo_pending_ack_dealloc  <- mkFIFOF;
 
@@ -902,14 +903,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                               &&& nf.kind == LOC_ONCHIP
                               &&& !locIsLocal(nf, px, py)
                               &&& nf.idx == 0
-                              &&& !freelist.is_empty()
-                              &&& !rg_pending_remote_dealloc);
+                              &&& !freelist.is_empty());
         Maybe#(PMUSetId) local_set <- freelist.alloc();
         if (local_set matches tagged Valid .s) begin
             $display("[%0t] PMU[%0d,%0d] NEIGHBOR->LOCAL: returning neighbor set=%0d at (%0d,%0d), using local set=%0d",
                      $time, px, py, nf.set, nf.x, nf.y, s);
-            rg_pending_remote_dealloc <= True;
-            rg_pending_dealloc_msg <= msgDealloc(px, py, nf, nf.x, nf.y);
+            fifo_pending_remote_dealloc.enq(msgDealloc(px, py, nf, nf.x, nf.y));
             rg_next_free <= tagged Valid makeLoc(LOC_ONCHIP, px, py, s, 0);
             rg_space_found_dir <= tagged Invalid;
         end
@@ -927,6 +926,17 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             $display("[%0t] PMU[%0d,%0d] DEALLOC_REMOTE: drained pending to (%0d,%0d) set=%0d",
                      $time, px, py, dm.hdr.target_x, dm.hdr.target_y, dm.body.loc.set);
             fifo_pending_remote_dealloc.deq;
+        end
+    endrule
+
+    rule drain_ack_remote_dealloc;
+        PMUDeallocMsg dm = fifo_ack_remote_dealloc.first;
+        let dir = routingDirection(px, py, dm.hdr.target_x, dm.hdr.target_y);
+        if (dir matches tagged Valid .dd) begin
+            fifo_out_dealloc[pack(dd)].enq(pack(dm));
+            $display("[%0t] PMU[%0d,%0d] DEALLOC_REMOTE: drained ack-remote to (%0d,%0d) set=%0d",
+                     $time, px, py, dm.hdr.target_x, dm.hdr.target_y, dm.body.loc.set);
+            fifo_ack_remote_dealloc.deq;
         end
     endrule
 
@@ -1032,7 +1042,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 end else if (last_frame && !locIsLocal(e.loc, px, py)) begin
                     $display("[%0t] PMU[%0d,%0d] DEALLOC_REMOTE: set=%0d at (%0d,%0d)",
                              $time, px, py, e.loc.set, e.loc.x, e.loc.y);
-                    fifo_pending_remote_dealloc.enq(msgDealloc(px, py, e.loc, e.loc.x, e.loc.y));
+                    fifo_ack_remote_dealloc.enq(msgDealloc(px, py, e.loc, e.loc.x, e.loc.y));
                 end
             end
 
