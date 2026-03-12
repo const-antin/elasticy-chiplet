@@ -70,7 +70,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Reg#(Maybe#(PMUStorageLoc)) rg_last_written      <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(PMUStorageLoc)) rg_next_to_dequeue    <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(PMUStorageLoc)) rg_next_pending_load  <- mkConfigReg(tagged Invalid);
-    Reg#(Maybe#(PMUStorageLoc)) rg_next_neighbor_load[2] <- mkCReg(2, tagged Invalid);
+    Reg#(Maybe#(PMUStorageLoc)) rg_next_neighbor_load <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(TokenOut))      rg_pending_token_out  <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(PMUStorageLoc)) rg_next_free          <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(PMUStorageLoc)) rg_head               <- mkConfigReg(tagged Invalid);
@@ -574,9 +574,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                         epoch: sl.epoch, dealloc: rg_input_token_dealloc
                     };
                     load_buf.enq(pack(entry));
-                    if (isValid(sl.next)) begin
+                    if (sl.next matches tagged Valid .nloc
+                        &&& (nloc.set != sl.loc.set || nloc.kind != sl.loc.kind
+                             || nloc.x != sl.loc.x || nloc.y != sl.loc.y))
                         rg_next_pending_load <= sl.next;
-                    end
                 end else begin
                     $display("[%0t] PMU[%0d,%0d] NOC_LOAD_RSP: STALE epoch=%0d (cur=%0d), discarding",
                              $time, px, py, sl.epoch, rg_epoch);
@@ -625,10 +626,36 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             end
         endrule
 
-        rule phase4_transit_req_data (fifo_in_req_data[d].notEmpty);
+        rule phase4_handle_req_data (fifo_in_req_data[d].notEmpty);
             PMUReqDataMsg m = unpack(fifo_in_req_data[d].first);
             if (m.hdr.target_x == px &&& m.hdr.target_y == py) begin
-                rg_next_neighbor_load[0] <= tagged Valid m.body.loc;
+                PMUStorageLoc loc = fromMaybe(m.body.loc, rg_next_neighbor_load);
+                MsgReqLoad rl = m.body;
+
+                NextKind nk_val = mem_nk.sub(onAddr(loc.set, loc.idx));
+                if (nk_val != NEXT_PENDING) begin
+                    PMUTaggedTile tt = mem_data.sub(onAddr(loc.set, loc.idx));
+                    $display("[%0t] PMU[%0d,%0d] LOAD NEIGHBOR: for (%0d,%0d) set=%0d idx=%0d tile=%h st=%0d nk=%0d",
+                                $time, px, py, m.hdr.origin_x, m.hdr.origin_y, loc.set, loc.idx, tt.t, tt.st, nk_val);
+
+                    Maybe#(PMUStorageLoc) nxt_in_set = tagged Invalid;
+                    Maybe#(PMUStorageLoc) nxt_snd = tagged Invalid;
+                    if (nk_val == NEXT_FRAME) begin
+                        nxt_in_set = tagged Valid makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx + 1);
+                        nxt_snd = nxt_in_set;
+                    end else if (nk_val == NEXT_SET)
+                        nxt_snd = tagged Valid mem_np.sub(truncate(pack(loc.set)));
+
+                    if (!isValid(nxt_in_set))
+                        fifo_in_req_data[d].deq;
+
+                    noc_out_fifo.enq(pack(
+                        msgLoad(px, py, loc, tt, nxt_snd,
+                            m.hdr.origin_x, m.hdr.origin_y,
+                            rl.epoch)));
+
+                    rg_next_neighbor_load <= nxt_in_set;
+                end
             end else begin
                 let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
                 if (next_dir matches tagged Valid .dd &&& fifo_out_req_data[pack(dd)].notFull) begin
@@ -637,37 +664,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 end
             end
         endrule
-
-        rule phase4_respond_to_neighbor_load if (rg_next_neighbor_load[1] matches tagged Valid .loc);
-            PMUReqDataMsg m = unpack(fifo_in_req_data[d].first);
-
-            MsgReqLoad rl = m.body;
-
-            NextKind nk_val = mem_nk.sub(onAddr(loc.set, loc.idx));
-            if (nk_val != NEXT_PENDING) begin
-                PMUTaggedTile tt = mem_data.sub(onAddr(loc.set, loc.idx));
-                $display("[%0t] PMU[%0d,%0d] LOAD NEIGHBOR: for (%0d,%0d) set=%0d idx=%0d tile=%h st=%0d nk=%0d",
-                            $time, px, py, m.hdr.origin_x, m.hdr.origin_y, loc.set, loc.idx, tt.t, tt.st, nk_val);
-
-                Maybe#(PMUStorageLoc) nxt_in_set = tagged Invalid;
-                Maybe#(PMUStorageLoc) nxt_snd = tagged Invalid;
-                if (nk_val == NEXT_FRAME) begin
-                    nxt_in_set = tagged Valid makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx + 1);
-                    nxt_snd = nxt_in_set;
-                end else if (nk_val == NEXT_SET)
-                    nxt_snd = tagged Valid mem_np.sub(truncate(pack(loc.set)));
-                
-                if (!isValid(nxt_in_set))
-                    fifo_in_req_data[d].deq;
-
-                noc_out_fifo.enq(pack(
-                    msgLoad(px, py, loc, tt, nxt_snd,
-                        m.hdr.origin_x, m.hdr.origin_y,
-                        rl.epoch)));
-
-                rg_next_neighbor_load[1] <= nxt_in_set;
-            end
-        endrule 
 
     end
 
@@ -965,10 +961,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             rg_next_to_dequeue <= e.next;
             
             // If we are at the last position of a set, we want to issue a load for the next set
-            if (e.next matches tagged Valid .nloc &&& 
-                (nloc.kind == LOC_OFFCHIP &&& nloc.set == fromInteger(valueOf(OFFCHIP_SETS) - 1) ||
-                nloc.kind == LOC_ONCHIP &&& nloc.set == fromInteger(valueOf(SETS) - 1))
-            )
+            if (e.next matches tagged Valid .nloc
+                &&& locIsLocal(e.loc, px, py)
+                &&& (nloc.set != e.loc.set || nloc.kind != e.loc.kind
+                     || nloc.x != e.loc.x || nloc.y != e.loc.y))
                 rg_next_pending_load <= e.next;
 
             if (e.dealloc) begin
