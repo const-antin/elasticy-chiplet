@@ -121,12 +121,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     FIFOF#(PMUNocBits) noc_in_fifo  <- mkSizedFIFOF(valueOf(FIFO_CAP));
     FIFOF#(PMUNocBits) noc_out_fifo <- mkSizedFIFOF(valueOf(FIFO_CAP));
 
-    Reg#(Bool)          rg_pending_remote_dealloc <- mkConfigReg(False);
-    Reg#(PMUDeallocMsg) rg_pending_dealloc_msg   <- mkRegU;
+    FIFOF#(PMUDeallocMsg) fifo_pending_remote_dealloc <- mkFIFOF;
 
-    Reg#(Bool)          rg_pending_ack_dealloc      <- mkConfigReg(False);
-    Reg#(PMUSetId)      rg_pending_ack_dealloc_set  <- mkRegU;
-    Reg#(LocKind)       rg_pending_ack_dealloc_kind <- mkRegU;
+    FIFOF#(Tuple2#(LocKind, PMUSetId))      fifo_pending_ack_dealloc  <- mkFIFOF;
 
     Reg#(UInt#(8)) rg_space_resps_pending     <- mkReg(0);
     Reg#(Bool)     rg_got_space_yes           <- mkConfigReg(False);
@@ -831,8 +828,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end
 
         if (need_pending) begin
-            rg_pending_remote_dealloc <= True;
-            rg_pending_dealloc_msg <= pending_msg;
+            fifo_pending_remote_dealloc.enq(pending_msg);
         end
 
         // Update pending count (decrement by total dequeued)
@@ -922,28 +918,29 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // ================================================================
     // Drain pending remote dealloc
     // ================================================================
-    rule drain_pending_dealloc (rg_pending_remote_dealloc);
-        PMUDeallocMsg dm = rg_pending_dealloc_msg;
+    rule drain_pending_dealloc;
+        PMUDeallocMsg dm = fifo_pending_remote_dealloc.first;
         let dir = routingDirection(px, py, dm.hdr.target_x, dm.hdr.target_y);
-        if (dir matches tagged Valid .dd &&& fifo_out_dealloc[pack(dd)].notFull) begin
+        if (dir matches tagged Valid .dd) begin
+            
             fifo_out_dealloc[pack(dd)].enq(pack(dm));
-            rg_pending_remote_dealloc <= False;
             $display("[%0t] PMU[%0d,%0d] DEALLOC_REMOTE: drained pending to (%0d,%0d) set=%0d",
                      $time, px, py, dm.hdr.target_x, dm.hdr.target_y, dm.body.loc.set);
+            fifo_pending_remote_dealloc.deq;
         end
     endrule
 
-    rule drain_pending_ack_dealloc (rg_pending_ack_dealloc);
-        if (rg_pending_ack_dealloc_kind == LOC_OFFCHIP)
-            oc_freelist.free_safe(rg_pending_ack_dealloc_set);
+    rule drain_pending_ack_dealloc if (tpl_1(fifo_pending_ack_dealloc.first) == LOC_OFFCHIP || tpl_1(fifo_pending_ack_dealloc.first) == LOC_ONCHIP);
+        if (tpl_1(fifo_pending_ack_dealloc.first) == LOC_OFFCHIP)
+            oc_freelist.free_safe(tpl_2(fifo_pending_ack_dealloc.first));
         else
-            freelist.free_safe(rg_pending_ack_dealloc_set);
-        rg_pending_ack_dealloc <= False;
+            freelist.free_safe(tpl_2(fifo_pending_ack_dealloc.first));
+        fifo_pending_ack_dealloc.deq;
     endrule
 
     Wire#(Maybe#(ChannelMessageBits)) w_data_out_msg <- mkDWire(tagged Invalid);
     Wire#(Maybe#(LoadBufEntry)) w_load_buf_entry <- mkDWire(tagged Invalid);
-    rule attach if (load_buf.notEmpty && !rg_pending_ack_dealloc);
+    rule attach if (load_buf.notEmpty);
         w_load_buf_entry <= tagged Valid unpack(load_buf.first);
         LoadBufEntry e = unpack(load_buf.first);
         if (e.epoch == rg_epoch) begin
@@ -1016,9 +1013,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                              e.loc.kind == LOC_OFFCHIP ? "offchip" : "onchip",
                              e.loc.set);
                     if (e.loc.kind == LOC_OFFCHIP) begin
-                        rg_pending_ack_dealloc <= True;
-                        rg_pending_ack_dealloc_set <= e.loc.set;
-                        rg_pending_ack_dealloc_kind <= LOC_OFFCHIP;
+                        fifo_pending_ack_dealloc.enq(tuple2(LOC_OFFCHIP, e.loc.set));
                     end else begin
                         if (rg_next_free matches tagged Valid .nf
                             &&& nf.kind == LOC_OFFCHIP
@@ -1026,23 +1021,18 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                             &&& !w_data_in_accept) begin
                             $display("[%0t] PMU[%0d,%0d] DEALLOC SWAP: offchip set=%0d -> onchip set=%0d",
                                      $time, px, py, nf.set, e.loc.set);
-                            rg_pending_ack_dealloc <= True;
-                            rg_pending_ack_dealloc_set <= nf.set;
-                            rg_pending_ack_dealloc_kind <= LOC_OFFCHIP;
+                            fifo_pending_ack_dealloc.enq(tuple2(LOC_OFFCHIP, nf.set));
                             rg_next_free <= tagged Valid makeLoc(LOC_ONCHIP, px, py, e.loc.set, 0);
                         end else if (!isValid(rg_next_free) && !w_data_in_accept) begin
                             rg_next_free <= tagged Valid makeLoc(LOC_ONCHIP, px, py, e.loc.set, 0);
                         end else begin
-                            rg_pending_ack_dealloc <= True;
-                            rg_pending_ack_dealloc_set <= e.loc.set;
-                            rg_pending_ack_dealloc_kind <= LOC_ONCHIP;
+                            fifo_pending_ack_dealloc.enq(tuple2(LOC_ONCHIP, e.loc.set));
                         end
                     end
                 end else if (last_frame && !locIsLocal(e.loc, px, py)) begin
                     $display("[%0t] PMU[%0d,%0d] DEALLOC_REMOTE: set=%0d at (%0d,%0d)",
                              $time, px, py, e.loc.set, e.loc.x, e.loc.y);
-                    rg_pending_remote_dealloc <= True;
-                    rg_pending_dealloc_msg <= msgDealloc(px, py, e.loc, e.loc.x, e.loc.y);
+                    fifo_pending_remote_dealloc.enq(msgDealloc(px, py, e.loc, e.loc.x, e.loc.y));
                 end
             end
 
@@ -1119,8 +1109,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         rg_next_pending_load <= tagged Invalid;
         oc_read_active <= False;
         rg_pending_token_out <= tagged Invalid;
-        rg_pending_remote_dealloc <= False;
-        rg_pending_ack_dealloc <= False;
         rg_input_token_st <= 0;
         rg_input_token_dealloc <= False;
         rg_space_req_in_flight <= False;
