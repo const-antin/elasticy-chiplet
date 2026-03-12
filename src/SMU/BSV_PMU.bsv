@@ -586,10 +586,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                         epoch: sl.epoch, dealloc: rg_input_token_dealloc
                     };
                     load_buf.enq(pack(entry));
-                    if (sl.next matches tagged Valid .nloc
-                        &&& (nloc.set != sl.loc.set || nloc.kind != sl.loc.kind
-                             || nloc.x != sl.loc.x || nloc.y != sl.loc.y))
-                        rg_next_pending_load <= sl.next;
                 end else begin
                     $display("[%0t] PMU[%0d,%0d] NOC_LOAD_RSP: STALE epoch=%0d (cur=%0d), discarding",
                              $time, px, py, sl.epoch, rg_epoch);
@@ -679,20 +675,20 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
     end
 
-    rule show_data_out if (load_buf.notEmpty);
-        LoadBufEntry e = unpack(load_buf.first);
-        if (e.epoch == rg_epoch) begin         
-            ChannelMessage out_cm = ChannelMessage {
-                body: tagged Tag_Inner tuple4(
-                    tagged Tag_Tile e.data.t,
-                    e.data.st, my_stage + 1, 0),
-                id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
-                ctr: 0
-            };
-            $display("[%0t] PMU[%0d,%0d] DATA_OUT: set=%0d idx=%0d tile=%h st=%0d",
-                    $time, px, py, e.loc.set, e.loc.idx, e.data.t, e.data.st);
-        end
-    endrule
+    // rule show_data_out if (load_buf.notEmpty);
+    //     LoadBufEntry e = unpack(load_buf.first);
+    //     if (e.epoch == rg_epoch) begin         
+    //         ChannelMessage out_cm = ChannelMessage {
+    //             body: tagged Tag_Inner tuple4(
+    //                 tagged Tag_Tile e.data.t,
+    //                 e.data.st, my_stage + 1, 0),
+    //             id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
+    //             ctr: 0
+    //         };
+    //         $display("[%0t] PMU[%0d,%0d] DATA_OUT: set=%0d idx=%0d tile=%h st=%0d",
+    //                 $time, px, py, e.loc.set, e.loc.idx, e.data.t, e.data.st);
+    //     end
+    // endrule
 
 
     // ================================================================
@@ -901,6 +897,29 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endrule
 
     // ================================================================
+    // Swap neighbor back to local when self has free sets
+    // ================================================================
+    (* preempts = "phase7_store, phase6f_repoll_self" *)
+    (* preempts = "phase6_alloc, phase6f_repoll_self" *)
+    (* preempts = "phase6f_repoll_self, phase6c_space_req" *)
+    rule phase6f_repoll_self (rg_next_free matches tagged Valid .nf
+                              &&& nf.kind == LOC_ONCHIP
+                              &&& !locIsLocal(nf, px, py)
+                              &&& nf.idx == 0
+                              &&& !freelist.is_empty()
+                              &&& !rg_pending_remote_dealloc);
+        Maybe#(PMUSetId) local_set <- freelist.alloc();
+        if (local_set matches tagged Valid .s) begin
+            $display("[%0t] PMU[%0d,%0d] NEIGHBOR->LOCAL: returning neighbor set=%0d at (%0d,%0d), using local set=%0d",
+                     $time, px, py, nf.set, nf.x, nf.y, s);
+            rg_pending_remote_dealloc <= True;
+            rg_pending_dealloc_msg <= msgDealloc(px, py, nf, nf.x, nf.y);
+            rg_next_free <= tagged Valid makeLoc(LOC_ONCHIP, px, py, s, 0);
+            rg_space_found_dir <= tagged Invalid;
+        end
+    endrule
+
+    // ================================================================
     // Drain pending remote dealloc
     // ================================================================
     rule drain_pending_dealloc (rg_pending_remote_dealloc);
@@ -975,14 +994,13 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         endmethod
         method Action ack();
             LoadBufEntry e = fromMaybe(?, w_load_buf_entry);
-            $display("[%0t] PMU[%0d,%0d] DATA_OUT: set=%0d idx=%0d tile=%h st=%0d",
-            $time, px, py, e.loc.set, e.loc.idx, e.data.t, e.data.st);
+            $display("[%0t] PMU[%0d,%0d] DATA_OUT: set=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d",
+            $time, px, py, e.loc.set, e.loc.idx, e.loc.x, e.loc.y, e.data.t, e.data.st);
             
             rg_next_to_dequeue <= e.next;
             
             // If we are at the last position of a set, we want to issue a load for the next set
             if (e.next matches tagged Valid .nloc
-                &&& locIsLocal(e.loc, px, py)
                 &&& (nloc.set != e.loc.set || nloc.kind != e.loc.kind
                      || nloc.x != e.loc.x || nloc.y != e.loc.y))
                 rg_next_pending_load <= e.next;
