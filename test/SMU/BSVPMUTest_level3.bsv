@@ -921,7 +921,7 @@ module mkBSVPMUL3CrossPMUTest(Test);
     };
 
     UInt#(32) local_cap = fromInteger(valueOf(SETS)) * fromInteger(valueOf(FRAMES_PER_SET));
-    UInt#(32) preempt_after = 12;
+    UInt#(32) preempt_after = 11;
     UInt#(32) total_tiles = 20;
 
     mkAutoFSM(seq
@@ -944,7 +944,7 @@ module mkBSVPMUL3CrossPMUTest(Test);
         endaction
         action grid.default00(); endaction
 
-        // ---- Phase 2: Store 12 tiles on PMU(0,0) (3 sets) ----
+        // ---- Phase 2: Store 12 tiles on PMU(0,0) (almost 3 sets) ----
         $display("[%0t] L3_CROSS: Storing %0d tiles on PMU(0,0)", $time, preempt_after);
 
         while (tiles_stored < preempt_after) action
@@ -991,7 +991,7 @@ module mkBSVPMUL3CrossPMUTest(Test);
 
         repeat(3) noAction;
 
-        // ---- Phase 5: Store 8 more tiles on PMU(1,0) ----
+        // ---- Phase 5: Store 9 more tiles on PMU(1,0) ----
         // Tiles 12-15 fill PMU(0,0) set 3 via remote store (rg_next_free from saved state).
         // Tiles 16-19 go into PMU(1,0) local set 0.
         $display("[%0t] L3_CROSS: Storing tiles %0d-%0d via PMU(1,0)", $time, tiles_stored, total_tiles - 1);
