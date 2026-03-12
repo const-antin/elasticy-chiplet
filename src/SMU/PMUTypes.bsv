@@ -314,7 +314,7 @@ endfunction
 
 typedef struct {
     Maybe#(PMUStorageLoc) last_written;
-    Maybe#(PMUStorageLoc) next_pending_load;
+    Maybe#(PMUStorageLoc) next_to_dequeue;
     Maybe#(PMUStorageLoc) head;
     Maybe#(PMUStorageLoc) next_free;
     UInt#(32)               rank;

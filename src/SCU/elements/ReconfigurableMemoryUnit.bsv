@@ -62,7 +62,7 @@ module mkMemoryUnit#(
     Reg#(StopToken) rank <- mkReg(0);
 
     BSV_PMU_IFC pmu <- mkBSV_PMU(
-        unpack(truncate(pack(x))), unpack(truncate(pack(y))), neighbor_flags);
+        unpack(truncate(pack(x))), unpack(truncate(pack(y))), neighbor_flags, stage_position);
 
     InnerPosition my_stage = unpack(zeroExtend(stage_position));
 
@@ -105,112 +105,64 @@ module mkMemoryUnit#(
     // ================================================================
     // Data_in: present data to PMU (fires first)
     // ================================================================
-    rule present_data_in (configured == CONFIGURED &&& !reconfiguring
-                          &&& input_fifos[rg_data_in_idx].notEmpty
-                          &&& rank_count[2] < storage_limit);
-        ChannelMessage cm = unpack(input_fifos[rg_data_in_idx].first);
-        if (isMyTile(cm))
-            pmu.data_in.datain(input_fifos[rg_data_in_idx].first);
-    endrule
 
-    // Data_in: consume on accept (fires after phase7_store)
-    rule consume_data_in (configured == CONFIGURED &&& !reconfiguring
-                          &&& input_fifos[rg_data_in_idx].notEmpty
-                          &&& rank_count[2] < storage_limit
-                          &&& pmu.data_in.accept
-                          &&& rg_data_in_idx != rg_token_in_idx
-                          );
-        ChannelMessage cm = unpack(input_fifos[rg_data_in_idx].first);
-        input_fifos[rg_data_in_idx].deq;
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et} &&& st >= rank) begin 
-            rank_count[2] <= rank_count[2] + 1;
-            $display("For sid: %d, pid: %d, incrementing rank_count[2] to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count[2] + 1);
-        end 
-    endrule
+    rule attach_inputs if (!reconfiguring);
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            let is_for_ref_in = (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
+            let is_for_tile_in = (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
 
-    // ================================================================
-    // Token_in: present to PMU
-    // ================================================================
-    rule present_token_in (configured == CONFIGURED &&& !reconfiguring
-                           &&& input_fifos[rg_token_in_idx].notEmpty);
-        ChannelMessage cm = unpack(input_fifos[rg_token_in_idx].first);
-        if (isMyRef(cm))
-            pmu.token_in.datain(input_fifos[rg_token_in_idx].first);
-    endrule
+            let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull);
+            let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull);
 
-    // Token_in: consume on accept
-    rule consume_token_in (configured == CONFIGURED &&& !reconfiguring
-                           &&& input_fifos[rg_token_in_idx].notEmpty
-                           &&& pmu.token_in.accept
-                           &&& rg_token_in_idx != rg_data_in_idx);
-        ChannelMessage cm = unpack(input_fifos[rg_token_in_idx].first);
-        if (isMyRef(cm) && isDealloc(cm)) begin
-            rank_count[1] <= rank_count[1] - 1;
-            $display("For sid: %d, pid: %d, decrementing rank_count[1] to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count[1] - 1);
-        end
-        input_fifos[rg_token_in_idx].deq;
-    endrule
-
-    // ================================================================
-    // Data_out: forward from PMU to output
-    // ================================================================
-    rule drive_data_out (configured == CONFIGURED &&& !reconfiguring
-                         &&& pmu.data_out.dataout matches tagged Valid .bits
-                         &&& output_fifos[rg_data_out_idx].notFull
-                         &&& rg_data_out_idx != rg_token_out_idx
-                         );
-        ChannelMessage cm = unpack(bits);
-        if (isValid(my_id)) begin
-            cm.id = fromMaybe(?, my_id);
-            if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et})
-                cm.body = tagged Tag_Inner tuple4(d, st, my_stage + 1, et);
-        end
-        output_fifos[rg_data_out_idx].enq(pack(cm));
-        pmu.data_out.ack;
-    endrule
-
-    // ================================================================
-    // Token_out: forward from PMU to output
-    // ================================================================
-    rule drive_token_out (configured == CONFIGURED &&& !reconfiguring
-                          &&& pmu.token_out.dataout matches tagged Valid .bits
-                          &&& output_fifos[rg_token_out_idx].notFull
-                          &&& rg_data_out_idx != rg_token_out_idx);
-        ChannelMessage cm = unpack(bits);
-        if (isValid(my_id)) begin
-            cm.id = fromMaybe(?, my_id);
-            if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et})
-                cm.body = tagged Tag_Inner tuple4(d, st, my_stage + 1, et);
-        end
-        output_fifos[rg_token_out_idx].enq(pack(cm));
-        pmu.token_out.ack;
-    endrule
-
-    // ================================================================
-    // Passthrough non-PMU messages
-    // ================================================================
-    for (Integer i = 0; i < valueOf(NUM_INPUTS); i = i + 1) begin
-        (* preempts = "consume_data_in, passthrough_port" *)
-        (* preempts = "consume_token_in, passthrough_port" *)
-        rule passthrough_port (input_fifos[i].notEmpty &&& output_fifos[i].notFull &&& !reconfiguring);
-            ChannelMessage cm = unpack(input_fifos[i].first);
-            Bool is_my_data_in  = (fromInteger(i) == rg_data_in_idx  && isMyInner(cm));
-            Bool is_my_token_in = (fromInteger(i) == rg_token_in_idx && isMyInner(cm));
-
-            if (!is_my_data_in && !is_my_token_in) begin
-                if (isMyInner(cm)) begin
-                    if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}) begin
-                        ChannelMessage out_cm = cm;
-                        out_cm.body = tagged Tag_Inner tuple4(d, st, ic + 1, et);
-                        output_fifos[i].enq(pack(out_cm));
-                    end else
-                        output_fifos[i].enq(input_fifos[i].first);
-                end else
-                    output_fifos[i].enq(input_fifos[i].first);
-                input_fifos[i].deq;
+            if (is_for_ref_in) begin 
+                pmu.token_in.datain(input_fifos[i].first);
+            end else if (is_for_tile_in) begin 
+                pmu.data_in.datain(input_fifos[i].first);
             end
-        endrule
-    end
+        end 
+    endrule 
+
+    rule dequeue_and_pass if (!reconfiguring);
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            let is_for_ref_in = (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
+            let is_for_tile_in = (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
+
+            let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
+            let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
+
+            if (is_for_ref_in || is_for_tile_in || has_ref_out || has_tile_out) begin 
+                
+                if (is_for_ref_in && pmu.token_in.accept) begin 
+                    input_fifos[i].deq;
+                end 
+                else if (is_for_tile_in && pmu.data_in.accept) begin 
+                    input_fifos[i].deq;
+                end 
+                
+                if (has_ref_out) begin 
+                    pmu.token_out.ack;
+                    output_fifos[i].enq(pmu.token_out.dataout.Valid);
+                end else if (has_tile_out) begin 
+                    pmu.data_out.ack;
+                    output_fifos[i].enq(pmu.data_out.dataout.Valid);
+                end 
+
+            end else if (input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
+                input_fifos[i].deq;
+                ChannelMessage cm_i = unpack(input_fifos[i].first);
+                if (cm_i.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} 
+                &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&& sp == my_stage) begin
+                    let next_tuple = tuple4(inner_data, st, my_stage + 1, end_token);
+                    output_fifos[i].enq(pack(ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: my_id.Valid
+                    }));
+                end else begin 
+                    output_fifos[i].enq(input_fifos[i].first);
+                end 
+            end
+        end
+    endrule
 
     // ================================================================
     // Configuration methods
