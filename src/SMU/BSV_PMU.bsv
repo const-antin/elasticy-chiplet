@@ -124,6 +124,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Reg#(Bool)          rg_pending_remote_dealloc <- mkConfigReg(False);
     Reg#(PMUDeallocMsg) rg_pending_dealloc_msg   <- mkRegU;
 
+    Reg#(Bool)          rg_pending_ack_dealloc      <- mkConfigReg(False);
+    Reg#(PMUSetId)      rg_pending_ack_dealloc_set  <- mkRegU;
+    Reg#(LocKind)       rg_pending_ack_dealloc_kind <- mkRegU;
+
     Reg#(UInt#(8)) rg_space_resps_pending     <- mkReg(0);
     Reg#(Bool)     rg_got_space_yes           <- mkConfigReg(False);
     Reg#(Maybe#(Bit#(2))) rg_space_found_dir  <- mkConfigReg(tagged Invalid);
@@ -284,6 +288,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         // Check if cross-PMU upd FIFO is needed and available
         Bool need_remote_upd = False;
         Bool remote_upd_ok = True;
+        Bool need_local_link = False;
         if (rg_last_written matches tagged Valid .pv &&& !locEq(pv, loc)) begin
             Bool same_set = pv.set == loc.set && pv.kind == loc.kind
                             && pv.x == loc.x && pv.y == loc.y;
@@ -294,10 +299,13 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                     remote_upd_ok = fifo_out_upd[pack(udd)].notFull;
                 else
                     remote_upd_ok = False;
-            end
+            end else if (locIsLocal(pv, px, py))
+                need_local_link = True;
         end
 
-        if (!token_blocked && locIsLocal(loc, px, py)) begin
+        Bool link_blocked = need_local_link && !link_upd_fifo.notFull;
+
+        if (!token_blocked && !link_blocked && locIsLocal(loc, px, py)) begin
             $display("[%0t] PMU[%0d,%0d] STORE %s: set=%0d idx=%0d tile=%h st=%0d emit=%0d",
                      $time, px, py, loc.kind == LOC_ONCHIP ? "onchip" : "offchip", loc.set, loc.idx, tt.t, st_val, se.emit);
             if (loc.kind == LOC_ONCHIP) begin
@@ -331,8 +339,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
             PMUFrameId max_idx = frpsMaxIdx(loc.kind);
             if (se.emit) begin
-                $display("[%0t] PMU[%0d,%0d] TOKEN_OUT: head set=%0d idx=%0d st=%0d",
-                         $time, px, py, cur_head.set, cur_head.idx, se.new_st);
+                $display("[%0t] PMU[%0d,%0d] TOKEN_OUT: head kind=%0d set=%0d idx=%0d st=%0d",
+                         $time, px, py, cur_head.kind, cur_head.set, cur_head.idx, se.new_st);
                 rg_pending_token_out <= tagged Valid TokenOut { head: cur_head, st: se.new_st };
                 rg_head <= tagged Invalid;
                 rg_last_written <= tagged Invalid;
@@ -347,7 +355,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                     rg_next_free <= tagged Valid makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx + 1);
             end
 
-        end else if (!token_blocked && !locIsLocal(loc, px, py)
+        end else if (!token_blocked && !link_blocked && !locIsLocal(loc, px, py)
                      && noc_out_fifo.notFull && remote_upd_ok) begin
             $display("[%0t] PMU[%0d,%0d] SENDING TO NEIGHBOR: (%0d,%0d) set=%0d idx=%0d tile=%h st=%0d",
                      $time, px, py, loc.x, loc.y, loc.set, loc.idx, tt.t, st_val);
@@ -375,8 +383,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
             PMUFrameId max_idx = frpsMaxIdx(loc.kind);
             if (se.emit) begin
-                $display("[%0t] PMU[%0d,%0d] TOKEN_OUT: head set=%0d idx=%0d st=%0d",
-                         $time, px, py, cur_head.set, cur_head.idx, se.new_st);
+                $display("[%0t] PMU[%0d,%0d] TOKEN_OUT: head kind=%0d set=%0d idx=%0d st=%0d",
+                         $time, px, py, cur_head.kind, cur_head.set, cur_head.idx, se.new_st);
                 rg_pending_token_out <= tagged Valid TokenOut { head: cur_head, st: se.new_st };
                 rg_head <= tagged Invalid;
                 rg_last_written <= tagged Invalid;
@@ -423,8 +431,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             NextKind nk_val = mem_nk.sub(onAddr(loc.set, loc.idx));
             if (nk_val != NEXT_PENDING) begin
                 PMUTaggedTile tt = mem_data.sub(onAddr(loc.set, loc.idx));
-                $display("[%0t] PMU[%0d,%0d] LOAD: set=%0d idx=%0d tile=%h st=%0d nk=%0d",
-                         $time, px, py, loc.set, loc.idx, tt.t, tt.st, nk_val);
+                $display("[%0t] PMU[%0d,%0d] LOAD: kind=%0d set=%0d idx=%0d tile=%h st=%0d nk=%0d",
+                         $time, px, py, loc.kind, loc.set, loc.idx, tt.t, tt.st, nk_val);
                 Maybe#(PMUStorageLoc) nxt = tagged Invalid;
                 if (nk_val == NEXT_FRAME)
                     nxt = tagged Valid makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx + 1);
@@ -485,8 +493,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                               &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
                               &&& inner_data matches tagged Tag_Ref .r);
         PMUStorageLoc head_loc = unpack(truncate(tpl_1(r)));
-        $display("[%0t] PMU[%0d,%0d] TOKEN_IN: head set=%0d idx=%0d st=%0d dealloc=%0d",
-                 $time, px, py, head_loc.set, head_loc.idx, st_val, tpl_2(r));
+        $display("[%0t] PMU[%0d,%0d] TOKEN_IN: head kind=%0d set=%0d idx=%0d st=%0d dealloc=%0d",
+                 $time, px, py, head_loc.kind, head_loc.set, head_loc.idx, st_val, tpl_2(r));
         rg_next_pending_load <= tagged Valid head_loc;
         rg_next_to_dequeue <= tagged Valid head_loc;
         rg_input_token_st <= st_val;
@@ -541,6 +549,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endfunction
 
     rule phase3_drain_stale (loadBufStale);
+        LoadBufEntry e = unpack(load_buf.first);
+        $display("[%0t] PMU[%0d,%0d] DRAIN_STALE: set=%0d idx=%0d tile=%h epoch=%0d (cur=%0d)",
+                 $time, px, py, e.loc.set, e.loc.idx, e.data.t, e.epoch, rg_epoch);
         load_buf.deq;
     endrule
 
@@ -903,9 +914,17 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end
     endrule
 
+    rule drain_pending_ack_dealloc (rg_pending_ack_dealloc);
+        if (rg_pending_ack_dealloc_kind == LOC_OFFCHIP)
+            oc_freelist.free_safe(rg_pending_ack_dealloc_set);
+        else
+            freelist.free_safe(rg_pending_ack_dealloc_set);
+        rg_pending_ack_dealloc <= False;
+    endrule
+
     Wire#(Maybe#(ChannelMessageBits)) w_data_out_msg <- mkDWire(tagged Invalid);
     Wire#(Maybe#(LoadBufEntry)) w_load_buf_entry <- mkDWire(tagged Invalid);
-    rule attach if (load_buf.notEmpty);
+    rule attach if (load_buf.notEmpty && !rg_pending_ack_dealloc);
         w_load_buf_entry <= tagged Valid unpack(load_buf.first);
         LoadBufEntry e = unpack(load_buf.first);
         if (e.epoch == rg_epoch) begin
@@ -979,32 +998,33 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                              e.loc.kind == LOC_OFFCHIP ? "offchip" : "onchip",
                              e.loc.set);
                     if (e.loc.kind == LOC_OFFCHIP) begin
-                        oc_freelist.free_safe(e.loc.set);
+                        rg_pending_ack_dealloc <= True;
+                        rg_pending_ack_dealloc_set <= e.loc.set;
+                        rg_pending_ack_dealloc_kind <= LOC_OFFCHIP;
                     end else begin
                         if (rg_next_free matches tagged Valid .nf
                             &&& nf.kind == LOC_OFFCHIP
-                            &&& nf.idx == 0) begin
+                            &&& nf.idx == 0
+                            &&& !w_data_in_accept) begin
                             $display("[%0t] PMU[%0d,%0d] DEALLOC SWAP: offchip set=%0d -> onchip set=%0d",
                                      $time, px, py, nf.set, e.loc.set);
-                            oc_freelist.free_safe(nf.set);
+                            rg_pending_ack_dealloc <= True;
+                            rg_pending_ack_dealloc_set <= nf.set;
+                            rg_pending_ack_dealloc_kind <= LOC_OFFCHIP;
                             rg_next_free <= tagged Valid makeLoc(LOC_ONCHIP, px, py, e.loc.set, 0);
-                        end else if (!isValid(rg_next_free)) begin
+                        end else if (!isValid(rg_next_free) && !w_data_in_accept) begin
                             rg_next_free <= tagged Valid makeLoc(LOC_ONCHIP, px, py, e.loc.set, 0);
                         end else begin
-                            freelist.free_safe(e.loc.set);
+                            rg_pending_ack_dealloc <= True;
+                            rg_pending_ack_dealloc_set <= e.loc.set;
+                            rg_pending_ack_dealloc_kind <= LOC_ONCHIP;
                         end
                     end
                 end else if (last_frame && !locIsLocal(e.loc, px, py)) begin
                     $display("[%0t] PMU[%0d,%0d] DEALLOC_REMOTE: set=%0d at (%0d,%0d)",
                              $time, px, py, e.loc.set, e.loc.x, e.loc.y);
-                    let dir = routingDirection(px, py, e.loc.x, e.loc.y);
-                    if (dir matches tagged Valid .dd &&& fifo_out_dealloc[pack(dd)].notFull)
-                        fifo_out_dealloc[pack(dd)].enq(pack(
-                            msgDealloc(px, py, e.loc, e.loc.x, e.loc.y)));
-                    else begin
-                        rg_pending_remote_dealloc <= True;
-                        rg_pending_dealloc_msg <= msgDealloc(px, py, e.loc, e.loc.x, e.loc.y);
-                    end
+                    rg_pending_remote_dealloc <= True;
+                    rg_pending_dealloc_msg <= msgDealloc(px, py, e.loc, e.loc.x, e.loc.y);
                 end
             end
 
@@ -1077,10 +1097,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         rg_head <= tagged Invalid;
         rg_next_free <= tagged Invalid;
         rg_last_written <= tagged Invalid;
+        rg_next_to_dequeue <= tagged Invalid;
         rg_next_pending_load <= tagged Invalid;
         oc_read_active <= False;
         rg_pending_token_out <= tagged Invalid;
         rg_pending_remote_dealloc <= False;
+        rg_pending_ack_dealloc <= False;
         rg_input_token_st <= 0;
         rg_input_token_dealloc <= False;
         rg_space_req_in_flight <= False;
@@ -1095,6 +1117,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     method Action restore(PMUSavedState st);
         w_restoring.send();
         rg_last_written <= st.last_written;
+        rg_next_to_dequeue <= st.next_to_dequeue;
         rg_head <= st.head;
         rg_next_free <= st.next_free;
         rg_rank <= st.rank;

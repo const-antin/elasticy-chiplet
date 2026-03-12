@@ -141,10 +141,14 @@ module mkMemoryUnit#(
                 
                 if (has_ref_out) begin 
                     pmu.token_out.ack;
-                    output_fifos[i].enq(pmu.token_out.dataout.Valid);
+                    ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
+                    ref_cm.id = fromMaybe(ref_cm.id, my_id);
+                    output_fifos[i].enq(pack(ref_cm));
                 end else if (has_tile_out) begin 
                     pmu.data_out.ack;
-                    output_fifos[i].enq(pmu.data_out.dataout.Valid);
+                    ChannelMessage tile_cm = unpack(pmu.data_out.dataout.Valid);
+                    tile_cm.id = fromMaybe(tile_cm.id, my_id);
+                    output_fifos[i].enq(pack(tile_cm));
                 end 
 
             end else if (input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
