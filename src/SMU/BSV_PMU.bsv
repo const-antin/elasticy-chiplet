@@ -89,6 +89,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     RegFile#(Bit#(ON_ADDR_W), NextKind)      mem_nk   <- mkRegFileFull;
     RegFile#(Bit#(TLog#(SETS)), PMUStorageLoc) mem_np <- mkRegFileFull;
     PMUFreeList#(SETS) freelist <- mkPMUFreeList;
+    Vector#(SETS, Reg#(Bool)) rg_neighbor_nk_set <- replicateM(mkConfigReg(False));
 
     // Off-chip storage: RegFile (flat indexed)
     RegFile#(Bit#(OC_ADDR_W), PMUTaggedTile) oc_data <- mkRegFileFull;
@@ -207,6 +208,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             if (u.kind == NEXT_SET) begin 
                 $display("[%0t] PMU[%0d,%0d] APPLY_LINK_UPDATE: NEXT_SET: prev=%0d next=%0d", $time, px, py, u.prev.set, u.next_loc.set);
                 mem_np.upd(truncate(pack(u.prev.set)), u.next_loc);
+                rg_neighbor_nk_set[u.prev.set] <= True;
             end 
         end
     endrule
@@ -322,10 +324,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 &&& !locEq(pv, loc)) begin
                 if (pv.set == loc.set && pv.kind == loc.kind
                     && pv.x == loc.x && pv.y == loc.y) begin
-                    if (link_upd_fifo.notFull)
                         link_upd_fifo.enq(pack(LinkUpd { prev: pv, next_loc: loc, kind: NEXT_FRAME }));
                 end else if (locIsLocal(pv, px, py)) begin
-                    if (link_upd_fifo.notFull)
                         link_upd_fifo.enq(pack(LinkUpd { prev: pv, next_loc: loc, kind: NEXT_SET }));
                 end else begin
                     let udir = routingDirection(px, py, pv.x, pv.y);
@@ -368,8 +368,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                                 && pv.x == loc.x && pv.y == loc.y;
                 if (!same_set) begin
                     if (locIsLocal(pv, px, py)) begin
-                        if (link_upd_fifo.notFull)
-                            link_upd_fifo.enq(pack(LinkUpd { prev: pv, next_loc: loc, kind: NEXT_SET }));
+                        link_upd_fifo.enq(pack(LinkUpd { prev: pv, next_loc: loc, kind: NEXT_SET }));
                     end else begin
                         let udir = routingDirection(px, py, pv.x, pv.y);
                         if (udir matches tagged Valid .udd)
@@ -574,7 +573,14 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 $display("[%0t] PMU[%0d,%0d] STORE NEIGHBOR: from (%0d,%0d) set=%0d idx=%0d tile=%h st=%0d",
                          $time, px, py, m.hdr.origin_x, m.hdr.origin_y, loc.set, loc.idx, sl.data.t, sl.data.st);
                 mem_data.upd(onAddr(loc.set, loc.idx), sl.data);
-                mem_nk.upd(onAddr(loc.set, loc.idx), NEXT_NONE);
+                if (loc.idx == 0)
+                    rg_neighbor_nk_set[loc.set] <= False;
+                PMUFrameId max_idx = frpsMaxIdx(loc.kind);
+                if (loc.idx == max_idx && rg_neighbor_nk_set[loc.set])
+                    $display("[%0t] PMU[%0d,%0d] STORE NEIGHBOR: preserving NEXT_SET on set=%0d idx=%0d",
+                             $time, px, py, loc.set, loc.idx);
+                else
+                    mem_nk.upd(onAddr(loc.set, loc.idx), NEXT_NONE);
                 if (loc.idx > 0 && link_upd_fifo.notFull)
                     link_upd_fifo.enq(pack(LinkUpd {
                         prev: makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx - 1),
