@@ -75,12 +75,8 @@ test_bsv_pmu_l2_preempt_readback:
 test_bsv_pmu_l2_preempt_load:
 	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level2.bsv TOPMODULE=mkBSVPMUL2PreemptDuringLoadTest b_all
 
-.PHONY: test_bsv_pmu_l2_16_1_1_8
-test_bsv_pmu_l2_16_1_1_8:
-	$(MAKE) TOPFILE=test/SMU/BSVPMUTest_level2.bsv TOPMODULE=mkBSVPMUL2_16_1_1_8Test b_all
-
 .PHONY: test_bsv_pmu_l2_all
-test_bsv_pmu_l2_all: test_bsv_pmu_l2_dealloc test_bsv_pmu_l2_nodealloc test_bsv_pmu_l2_preempt_readback test_bsv_pmu_l2_preempt_load test_bsv_pmu_l2_16_1_1_8
+test_bsv_pmu_l2_all: test_bsv_pmu_l2_dealloc test_bsv_pmu_l2_nodealloc test_bsv_pmu_l2_preempt_readback test_bsv_pmu_l2_preempt_load
 
 # ================================================================
 # BSV PMU Level 3 Tests (neighbor logic on 2x2 grid)

@@ -22,7 +22,8 @@ module mkPMUTest(Test);
 
     let pmu_unit <- mkReconfigurablePMU_3META_COMPUTE(
         Location { x: 0, y: 0 },
-        Location { x: 1, y: 0 }
+        Location { x: 1, y: 0 },
+        0
     );
 
     Vector#(NUM_PORTS, FIFOFToSendCommit#(ChannelMessageBits)) input_adapters <- replicateM(mkFIFOFToSendCommit);

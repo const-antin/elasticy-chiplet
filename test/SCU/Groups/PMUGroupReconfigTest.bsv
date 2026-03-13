@@ -42,7 +42,7 @@ module mkPMUGroupReconfigTest(Test);
     Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
 
     let pmu_unit <- mkReconfigurablePMU_3META_COMPUTE(
-        Location { x: 0, y: 0 }, Location { x: 0, y: 0 }
+        Location { x: 0, y: 0 }, Location { x: 0, y: 0 }, 0
     );
 
     // FIFO bridges: inputs → recvs, sends → outputs

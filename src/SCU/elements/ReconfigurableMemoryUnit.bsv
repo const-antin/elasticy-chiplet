@@ -116,13 +116,15 @@ module mkMemoryUnit#(
 
             if (is_for_ref_in) begin 
                 pmu.token_in.datain(input_fifos[i].first);
-            end else if (is_for_tile_in) begin 
+            end else if (is_for_tile_in && rank_count[1] <= storage_limit) begin 
                 pmu.data_in.datain(input_fifos[i].first);
             end
         end 
     endrule 
 
     rule dequeue_and_pass if (!reconfiguring);
+        UInt#(32) new_rank_count = rank_count[2];
+    
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             let is_for_ref_in = (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
             let is_for_tile_in = (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
@@ -132,10 +134,14 @@ module mkMemoryUnit#(
 
             if (is_for_ref_in || is_for_tile_in || has_ref_out || has_tile_out) begin 
                 
-                if (is_for_ref_in && pmu.token_in.accept) begin 
+                if (is_for_tile_in && pmu.data_in.accept) begin 
+                    ChannelMessage cm = unpack(input_fifos[i].first);
+                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& zeroExtend(st) >= rank_count[2]) begin 
+                        new_rank_count = new_rank_count + 1;
+                    end 
                     input_fifos[i].deq;
-                end 
-                else if (is_for_tile_in && pmu.data_in.accept) begin 
+                end else if (is_for_ref_in && pmu.token_in.accept) begin 
+                    new_rank_count = new_rank_count - 1;
                     input_fifos[i].deq;
                 end 
                 
@@ -166,6 +172,8 @@ module mkMemoryUnit#(
                 end 
             end
         end
+
+        rank_count[2] <= new_rank_count;
     endrule
 
     // ================================================================

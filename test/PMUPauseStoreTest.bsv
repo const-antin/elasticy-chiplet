@@ -7,12 +7,9 @@ import Configs::*;
 import Types::*;
 import Parameters::*;
 import ReconfigurableMemoryUnit::*;
-import CPMUGrid::*;
 import PMU::*;
 
 module mkPMUPauseStoreTest(Empty);
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) input_fifos <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) output_fifos <- replicateM(mkPipelineFIFOF);
     FIFOF#(ChannelMessageBits) neighbor_in <- mkPipelineFIFOF;

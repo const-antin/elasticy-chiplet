@@ -169,7 +169,7 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
     Vector#(3, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (YLoc i = 0; i < 3; i = i + 1) begin
         pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
-            Location { x: 0, y: i + 1 }
+            Location { x: 0, y: i + 1 }, Location { x: 0, y: i }, 0
         );
     end
     

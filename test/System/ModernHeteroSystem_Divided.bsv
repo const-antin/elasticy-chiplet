@@ -75,7 +75,7 @@ module mkModernHeteroSystemTest (Test);
 
     Vector#(4, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (YLoc i = 0; i < 4; i = i + 1) begin
-        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 4, y: i });
+        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 4, y: i }, Location { x: truncate(i % 2), y: truncate(i / 2) }, 0);
     end
     
     // Multi-port preemption table (paged storage)

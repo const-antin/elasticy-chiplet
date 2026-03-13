@@ -29,6 +29,16 @@ typedef struct {
     PMUFrameId idx;
 } PMUStorageLoc deriving (Bits, Eq, FShow);
 
+typedef struct {
+    LocKind    kind;
+    PMUCoord   x;
+    PMUCoord   y;
+    PMUSetId   set;
+    PMUFrameId idx;
+    Bool       dealloc;
+    StopToken  st;
+} PMUReadReq deriving (Bits, Eq, FShow);
+
 function PMUStorageLoc makeLoc(LocKind kind, PMUCoord x, PMUCoord y,
                                PMUSetId set, PMUFrameId idx);
     return PMUStorageLoc { kind: kind, x: x, y: y, set: set, idx: idx };
@@ -156,8 +166,6 @@ typedef struct {
 
 typedef struct {
     PMUStorageLoc loc;
-    Bool            dealloc;
-    StopToken       st;
     UInt#(32)       epoch;
 } MsgReqLoad deriving (Bits, Eq, FShow);
 
@@ -299,12 +307,11 @@ function PMUUpdMsg msgUpdNext(PMUCoord ox, PMUCoord oy,
 endfunction
 
 function PMUReqDataMsg msgReqLoad(PMUCoord ox, PMUCoord oy,
-                                  PMUStorageLoc loc, Bool dealloc,
-                                  StopToken st, UInt#(32) epoch,
+                                  PMUStorageLoc loc, UInt#(32) epoch,
                                   PMUCoord tx, PMUCoord ty);
     return PMUReqDataMsg {
         hdr: mkHdr(ox, oy, tx, ty),
-        body: MsgReqLoad { loc: loc, dealloc: dealloc, st: st, epoch: epoch }
+        body: MsgReqLoad { loc: loc, epoch: epoch }
     };
 endfunction
 
@@ -314,14 +321,10 @@ endfunction
 
 typedef struct {
     Maybe#(PMUStorageLoc) last_written;
-    Maybe#(PMUStorageLoc) next_to_dequeue;
+    Maybe#(PMUReadReq)    next_to_dequeue;
     Maybe#(PMUStorageLoc) head;
-    Maybe#(PMUStorageLoc) next_free;
-    UInt#(32)               rank;
-    StopToken               input_token_st;
-    Bool                    input_token_dealloc;
-    UInt#(32)               epoch;
-    Maybe#(TokenOut)        pending_token_out;
+    UInt#(32)             rank;
+    Maybe#(TokenOut)      pending_token_out;
 } PMUSavedState deriving (Bits, Eq, FShow);
 
 endpackage
