@@ -321,6 +321,7 @@ typedef struct {
     StopToken               input_token_st;
     Bool                    input_token_dealloc;
     UInt#(32)               epoch;
+    Maybe#(TokenOut)        pending_token_out;
 } PMUSavedState deriving (Bits, Eq, FShow);
 
 endpackage

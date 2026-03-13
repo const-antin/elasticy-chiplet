@@ -34,6 +34,7 @@ import ModernHeteroSystemImports::*;
 import CPMUGridV2::*;
 import PMU::*;
 import TestBase::*;
+import PMUTypes::*;
 
 typedef 512 NUM_MAX_INSTRUCTIONS;
 
@@ -95,7 +96,13 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     for (UInt#(32) i = 0; i < 4; i = i + 1) begin
         XLoc neighbor_x = truncate(i % 2);
         YLoc neighbor_y = truncate(i / 2);
-        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 4, y: truncate(i) }, Location { x: neighbor_x, y: neighbor_y });
+        Bool has_n = neighbor_y < fromInteger(valueOf(NUM_PMUS_Y) - 1);
+        Bool has_s = neighbor_y > 0;
+        Bool has_w = neighbor_x > 0;
+        Bool has_e = neighbor_x < fromInteger(valueOf(NUM_PMUS_X) - 1);
+        Vector#(NUM_DIRS, Bool) nflags = newVector;
+        nflags[0] = has_n; nflags[1] = has_s; nflags[2] = has_w; nflags[3] = has_e;
+        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 4, y: truncate(i) }, Location { x: neighbor_x, y: neighbor_y }, pack(nflags));
     end
 
     // Activity registers for each type
@@ -328,6 +335,61 @@ module mkModernHeteroSystem (ModernHeteroSystem);
             mkConnection(pmu_units[idx].neighbor_in,  neighbor_interconnect.get[grid_y][grid_x]);
         end
     end
+
+    // Wire BFS channels between adjacent PMU units in the 2x2 grid
+    // DIR_N=0, DIR_S=1, DIR_W=2, DIR_E=3
+    for (Integer gy = 0; gy < valueOf(NUM_PMUS_Y); gy = gy + 1) begin
+        for (Integer gx = 0; gx < valueOf(NUM_PMUS_X); gx = gx + 1) begin
+            Integer idx = gy * valueOf(NUM_PMUS_X) + gx;
+            if (gx + 1 < valueOf(NUM_PMUS_X)) begin
+                Integer n_idx = gy * valueOf(NUM_PMUS_X) + (gx + 1);
+                mkConnection(pmu_units[idx].bfs_out_req_space[3], pmu_units[n_idx].bfs_in_req_space[2]);
+                mkConnection(pmu_units[n_idx].bfs_out_req_space[2], pmu_units[idx].bfs_in_req_space[3]);
+                mkConnection(pmu_units[idx].bfs_out_rsp_space[3], pmu_units[n_idx].bfs_in_rsp_space[2]);
+                mkConnection(pmu_units[n_idx].bfs_out_rsp_space[2], pmu_units[idx].bfs_in_rsp_space[3]);
+                mkConnection(pmu_units[idx].bfs_out_dealloc[3], pmu_units[n_idx].bfs_in_dealloc[2]);
+                mkConnection(pmu_units[n_idx].bfs_out_dealloc[2], pmu_units[idx].bfs_in_dealloc[3]);
+                mkConnection(pmu_units[idx].bfs_out_upd[3], pmu_units[n_idx].bfs_in_upd[2]);
+                mkConnection(pmu_units[n_idx].bfs_out_upd[2], pmu_units[idx].bfs_in_upd[3]);
+                mkConnection(pmu_units[idx].bfs_out_req_data[3], pmu_units[n_idx].bfs_in_req_data[2]);
+                mkConnection(pmu_units[n_idx].bfs_out_req_data[2], pmu_units[idx].bfs_in_req_data[3]);
+            end
+            if (gy + 1 < valueOf(NUM_PMUS_Y)) begin
+                Integer n_idx = (gy + 1) * valueOf(NUM_PMUS_X) + gx;
+                mkConnection(pmu_units[idx].bfs_out_req_space[0], pmu_units[n_idx].bfs_in_req_space[1]);
+                mkConnection(pmu_units[n_idx].bfs_out_req_space[1], pmu_units[idx].bfs_in_req_space[0]);
+                mkConnection(pmu_units[idx].bfs_out_rsp_space[0], pmu_units[n_idx].bfs_in_rsp_space[1]);
+                mkConnection(pmu_units[n_idx].bfs_out_rsp_space[1], pmu_units[idx].bfs_in_rsp_space[0]);
+                mkConnection(pmu_units[idx].bfs_out_dealloc[0], pmu_units[n_idx].bfs_in_dealloc[1]);
+                mkConnection(pmu_units[n_idx].bfs_out_dealloc[1], pmu_units[idx].bfs_in_dealloc[0]);
+                mkConnection(pmu_units[idx].bfs_out_upd[0], pmu_units[n_idx].bfs_in_upd[1]);
+                mkConnection(pmu_units[n_idx].bfs_out_upd[1], pmu_units[idx].bfs_in_upd[0]);
+                mkConnection(pmu_units[idx].bfs_out_req_data[0], pmu_units[n_idx].bfs_in_req_data[1]);
+                mkConnection(pmu_units[n_idx].bfs_out_req_data[1], pmu_units[idx].bfs_in_req_data[0]);
+            end
+        end
+    end
+
+    // NoC routing: shared bus with per-destination delivery
+    FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);
+    Vector#(4, FIFOF#(PMUNocBits)) noc_dst <- replicateM(mkSizedFIFOF(8));
+
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        mkConnection(toGet(noc_dst[i]), pmu_units[i].bfs_noc_in);
+        rule noc_src;
+            let b <- pmu_units[i].bfs_noc_out.get();
+            noc_bus.enq(b);
+        endrule
+    end
+
+    rule noc_deliver (noc_bus.notEmpty);
+        PMUNocMsg msg = unpack(noc_bus.first);
+        Bit#(2) idx = {pack(msg.hdr.target_y)[0], pack(msg.hdr.target_x)[0]};
+        if (noc_dst[idx].notFull) begin
+            noc_bus.deq;
+            noc_dst[idx].enq(noc_bus.first);
+        end
+    endrule
 
     rule meta_has_something;
         if (stp_sr_mu[0].notEmpty) begin
