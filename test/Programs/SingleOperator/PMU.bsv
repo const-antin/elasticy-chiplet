@@ -1,6 +1,5 @@
 // Expected output: 128 elements, all of ST=3, and the last one of ST=4
 
-package PackedConfigs;
 import Reconfigurable_Any::*;
 import SerDesInstruction::*;
 import Types::*; import Parameters::*; import Configs::*; import Operation::*;
@@ -90,4 +89,3 @@ ReconfigurablePMU_3META_COMPUTE_Config config_1 = ReconfigurablePMU_3META_COMPUT
     action $display("PackedConfigs: touched all configs (0..7)"); $finish(0); endaction
   endseq);
 endmodule
-endpackage

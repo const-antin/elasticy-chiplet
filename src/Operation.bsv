@@ -5,6 +5,7 @@ import FIFO::*;
 import Vector::*;
 import Assert::*;
 import Types::*;
+import PMUTypes::*;
 import FileReader::*;
 import RamulatorArbiter::*;
 import StmtFSM::*;
@@ -51,7 +52,7 @@ function Action enq(Put#(ChannelMessage) x, ChannelMessage d, String m, UInt#(32
 endfunction
 
 module mkTileReader#(UInt#(32) id, Integer num_entries, String filename, Bit#(8) port_id, RamulatorArbiterIO arbiter) (Empty);
-    FileReader_IFC#(TaggedTile) reader <- mkFileReader(num_entries, filename, port_id, arbiter);
+    FileReader_IFC#(PMUTaggedTile) reader <- mkFileReader(num_entries, filename, port_id, arbiter);
 endmodule
 
 endpackage

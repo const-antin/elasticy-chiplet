@@ -2,17 +2,13 @@ import Parameters::*;
 import Vector::*;
 import FloatingPoint::*;
 import Reconfigurable_Any::*;
+import PMUTypes::*;
 // #include "src/C_PMU/types.h";
 
 // THIS MUST BE CHANGED IN SYNC WITH CPMUGrid.bsv AND grid.c AND types.h
 typedef Bit#(CmsgBitsWidth) CMsgBits; 
 
 typedef Vector#(TILE_SIZE, Vector#(TILE_SIZE, FloatingPoint#(8, 7))) BF16Tile;
-
-// function Tile scalar_to_tile(Scalar s);
-//     Vector#(TMul#(TILE_SIZE, TILE_SIZE), Scalar) v = replicate(s);
-//     return unpack(pack(v));
-// endfunction
 
 typedef 16 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
 typedef 8 STOPTOKEN_W;    // bits in StopToken
@@ -116,27 +112,6 @@ function Tile matmul_t_tile(Tile a, Tile b);
   return out;
 endfunction
 
-// import "BDPI" function Tile matmul_t_tile_c(Tile a, Tile b, Int#(32) tile_size);
-// import "BDPI" function Tile add_tile_c(Tile a, Tile b, Int#(32) tile_size);
-// import "BDPI" function Tile sub_tile_c(Tile a, Tile b, Int#(32) tile_size);
-// import "BDPI" function Tile mul_tile_c(Tile a, Tile b, Int#(32) tile_size);
-// import "BDPI" function Tile div_tile_c(Tile a, Tile b, Int#(32) tile_size);
-// import "BDPI" function Tile silu_tile_c(Tile a, Int#(32) tile_size);
-
-/*
-function Tile matmul_tile (Tile a, Tile b);
-    Tile result = replicate(replicate(0));
-    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
-        for (Integer j = 0; j < valueOf(TILE_SIZE); j = j + 1) begin
-            for (Integer k = 0; k < valueOf(TILE_SIZE); k = k + 1) begin
-                result[i][j] = result[i][j] + a[i][k] * b[k][j];
-            end
-        end
-    end
-    return result;
-endfunction
-*/
-
 function Bit#(m) resize(Bit#(n) x);
     // TMax#(m,n) is a type‐level max(m,n)
     Bit#(TMax#(m,n)) x_ext = zeroExtend(x);
@@ -147,12 +122,7 @@ endfunction
 typedef Bit#(64) Ref_Inner; // packed StorageLocation (was Bit#(32) token ID)
 typedef Tuple2#(Ref_Inner, Bool) Ref; // packed location + deallocate flag
 
-typedef struct {
-    Tile t;
-    StopToken st;
-} TaggedTile deriving (Bits, Eq, FShow);
-
-typedef SizeOf#(TaggedTile) TaggedTileSize;
+typedef SizeOf#(PMUTaggedTile) PMUTaggedTileSize;
 
 typedef union tagged {
     Tile Tag_Tile;
@@ -161,19 +131,11 @@ typedef union tagged {
     void Tag_EndToken;
 } Data deriving (Bits, FShow, Eq);
 
-// typedef enum {
-//     ComputeType_Output,
-//     ComputeType_PCU,
-//     ComputeType_PMU
-// } ComputeType deriving (Bits, Eq, FShow);
-
-// typedef Bit#(0) EndToken;
-
 typedef struct {
   UInt#(32)       tag;
   Coords       origin;
   Coords       target;
-  TaggedTile   data;
+  PMUTaggedTile   data;
   StorageAddr  loc;
   Bool         has_next;
   StorageAddr  next;
@@ -219,51 +181,6 @@ typedef enum {
     West
 } Direction deriving(Bits, Eq, FShow);
 
-typedef struct {
-    TaggedTile data;
-    StorageAddr loc;
-    Maybe#(StorageAddr) next;
-} DataWithNext deriving(Bits, Eq, FShow);
-
-typedef struct {
-    StorageAddr loc;
-    Bool deallocate;
-} RequestStorageAddr deriving(Bits, Eq, FShow);
-
-typedef struct {
-    StorageAddr prev;
-    StorageAddr next;
-} PrevToNextTag deriving(Bits, Eq, FShow);
-
-typedef union tagged {
-    // TODO: Add message types like free space no, free space request, request_data, maybe others?
-    StorageAddr Tag_FreeSpaceYes;
-    void Tag_FreeSpaceNo;
-    DataWithNext Tag_Store;
-    DataWithNext Tag_Load;
-    void Tag_EndToken;
-    StorageAddr Tag_Deallocate;
-    RequestStorageAddr Tag_Request_Data;
-    PrevToNextTag Tag_Update_Next_Table;
-} MessageType deriving(Bits, Eq, FShow);
-
-typedef enum { FromReq, FromLoad } RespTag deriving (Bits, Eq);
-
-typedef struct {
-  Dir                 idx;
-  StorageAddr         loc;
-  Maybe#(StorageAddr) next;
-  Bool                deallocate;
-} PendingReq deriving (Bits, Eq);
-
-typedef struct {
-  StorageAddr         loc;
-  Maybe#(StorageAddr) next;
-  Bool                deallocate;
-  StopToken           st;
-  TokID               orig_token;
-} LoadMeta deriving (Bits, Eq);
-
 typedef UInt#(8) MessageCtr;
 
 typedef struct { 
@@ -273,9 +190,3 @@ typedef struct {
 } ChannelMessage deriving (Bits, FShow, Eq);
 
 typedef Bit#(SizeOf#(ChannelMessage)) ChannelMessageBits;
-
-typedef struct {
-    SET_INDEX set;
-    FRAME_INDEX frame;
-    Bool valid;
-} StorageLocation deriving(Bits, Eq);

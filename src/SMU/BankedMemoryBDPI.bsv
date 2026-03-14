@@ -2,6 +2,7 @@
 package BankedMemoryBDPI;
 
 import Types::*;
+import PMUTypes::*;
 import Parameters::*;
 import FIFOF::*;
 import SpecialFIFOs::*;          // mkBypassFIFOF, mkPipelineFIFOF
@@ -64,7 +65,7 @@ module mkBankedMemoryBDPI(BankedMemory_IFC);
   // ---------------------------------------------------------------------------
   // Writes
   // ---------------------------------------------------------------------------
-  method Action write(SET_INDEX set, FRAME_INDEX frame, TaggedTile tile) if (inited);
+  method Action write(SET_INDEX set, FRAME_INDEX frame, PMUTaggedTile tile) if (inited);
     EntryBits eb = pack(tuple2(tile.st, tile.t));
     c_mem_write(hid, zeroExtend(flatAddr(set, frame)), eb);
   endmethod
@@ -79,10 +80,10 @@ module mkBankedMemoryBDPI(BankedMemory_IFC);
   endmethod
 
   // Consume response (can be same cycle as stage1 completes, bypass FIFO)
-  method ActionValue#(TaggedTile) readRsp if (rsp_q.notEmpty);
+  method ActionValue#(PMUTaggedTile) readRsp if (rsp_q.notEmpty);
     let e = rsp_q.first; rsp_q.deq;
     Tuple2#(StopToken, Tile) tup = unpack(e);
-    return TaggedTile { t: tpl_2(tup), st: tpl_1(tup) };
+    return PMUTaggedTile { t: tpl_2(tup), st: tpl_1(tup) };
   endmethod
 
 endmodule

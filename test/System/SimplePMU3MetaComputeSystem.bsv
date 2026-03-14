@@ -2,6 +2,7 @@ import Interconnect::*;
 import NeighborInterconnect::*;
 import Scheduler::*;
 import Types::*;
+import PMUTypes::*;
 import InterconnectTypes::*;
 import Vector::*;
 import PreemptionTable::*;
@@ -330,7 +331,7 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
                     tag: 0,
                     origin: origin,
                     target: target,
-                    data: TaggedTile { t: 0, st: 0 },
+                    data: PMUTaggedTile { t: 0, st: 0 },
                     loc: loc,
                     has_next: False,
                     next: loc
@@ -351,7 +352,7 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
                     tag: 0,
                     origin: origin,
                     target: target2,
-                    data: TaggedTile { t: 0, st: 0 },
+                    data: PMUTaggedTile { t: 0, st: 0 },
                     loc: loc2,
                     has_next: False,
                     next: loc2

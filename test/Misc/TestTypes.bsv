@@ -2,6 +2,7 @@ package TestTypes;
 
 import Vector::*;
 import Types::*;
+import PMUTypes::*;
 import Parameters::*;
 
 // Test result types
@@ -57,8 +58,8 @@ function Tile create_test_tile(Int#(32) base_value);
     return tile;
 endfunction
 
-function TaggedTile create_tagged_tile(Int#(32) base_value, StopToken st);
-    return TaggedTile { t: create_test_tile(base_value), st: st };
+function PMUTaggedTile create_tagged_tile(Int#(32) base_value, StopToken st);
+    return PMUTaggedTile { t: create_test_tile(base_value), st: st };
 endfunction
 
 // Test utilities

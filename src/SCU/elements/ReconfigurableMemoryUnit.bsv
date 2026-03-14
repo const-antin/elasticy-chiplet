@@ -66,16 +66,6 @@ module mkMemoryUnit#(
 
     InnerPosition my_stage = unpack(zeroExtend(stage_position));
 
-    function Bool isMyInner(ChannelMessage cm);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}
-            &&& isValid(my_id)
-            &&& cm.id.sid == fromMaybe(?, my_id).sid
-            &&& ic == my_stage)
-            return True;
-        else
-            return False;
-    endfunction
-
     function Bool isMyTile(ChannelMessage cm);
         if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}
             &&& isValid(my_id)
@@ -96,10 +86,6 @@ module mkMemoryUnit#(
             return True;
         else
             return False;
-    endfunction
-
-    function Bool isDealloc(ChannelMessage cm);
-        return tpl_2(tpl_1(cm.body.Tag_Inner).Tag_Ref);
     endfunction
 
     // ================================================================

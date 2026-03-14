@@ -3,6 +3,7 @@ package BankedMemoryBRAM;
 import BRAM::*;
 import BRAMCore::*;
 import Types::*;
+import PMUTypes::*;
 import Parameters::*;
 import BankedMemoryIfc::*;
 
@@ -27,7 +28,7 @@ module mkBankedMemoryBRAM(BankedMemory_IFC);
 
   BRAM2Port#(BankAddr, EntryBits) ram <- mkBRAM2Server(cfg);
 
-  method Action write(SET_INDEX set, FRAME_INDEX frame, TaggedTile tile);
+  method Action write(SET_INDEX set, FRAME_INDEX frame, PMUTaggedTile tile);
     ram.portA.request.put(BRAMRequest{
       write: True, responseOnWrite: False,
       address: flatAddr(set, frame),
@@ -43,10 +44,10 @@ module mkBankedMemoryBRAM(BankedMemory_IFC);
     });
   endmethod
 
-  method ActionValue#(TaggedTile) readRsp;
+  method ActionValue#(PMUTaggedTile) readRsp;
     EntryBits e <- ram.portB.response.get;
     EntryT tup = unpack(e); // EntryT
-    return TaggedTile { t: tpl_2(tup), st: tpl_1(tup) };
+    return PMUTaggedTile { t: tpl_2(tup), st: tpl_1(tup) };
   endmethod
 endmodule
 
