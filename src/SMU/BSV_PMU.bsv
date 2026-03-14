@@ -178,7 +178,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             partial = True;
         return data_pending || partial;
     endfunction
-    
+
     // ================================================================
     // Apply link updates
     // ================================================================
@@ -508,7 +508,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                          $time, px, py, m.hdr.origin_x, m.hdr.origin_y, loc.set, loc.idx, sl.data.t, sl.data.st);
                 mem_data.upd(onAddr(loc.set, loc.idx), sl.data);
                 mem_nk.upd(onAddr(loc.set, loc.idx), NEXT_NONE);
-                if (loc.idx > 0 && link_upd_fifo.notFull)
+                if (loc.idx > 0)
                     link_upd_fifo.enq(pack(LinkUpd {
                         prev: makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx - 1),
                         next_loc: loc, kind: NEXT_FRAME
@@ -563,15 +563,14 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             end
         endrule
 
-        rule phase4_transit_upd (fifo_in_upd[d].notEmpty);
+        rule phase4_transit_upd;
             PMUUpdMsg m = unpack(fifo_in_upd[d].first);
             if (m.hdr.target_x == px && m.hdr.target_y == py) begin
                 fifo_in_upd[d].deq;
-                if (link_upd_fifo.notFull)
-                    link_upd_fifo.enq(pack(LinkUpd { prev: m.body.prev, next_loc: m.body.next_loc, kind: NEXT_SET }));
+                link_upd_fifo.enq(pack(LinkUpd { prev: m.body.prev, next_loc: m.body.next_loc, kind: NEXT_SET }));
             end else begin
                 let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
-                if (next_dir matches tagged Valid .dd &&& fifo_out_upd[pack(dd)].notFull) begin
+                if (next_dir matches tagged Valid .dd) begin
                     fifo_in_upd[d].deq;
                     fifo_out_upd[pack(dd)].enq(pack(m));
                 end
@@ -614,7 +613,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 end
             end else begin
                 let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
-                if (next_dir matches tagged Valid .dd &&& fifo_out_req_data[pack(dd)].notFull) begin
+                if (next_dir matches tagged Valid .dd) begin
                     fifo_in_req_data[d].deq;
                     fifo_out_req_data[pack(dd)].enq(pack(m));
                 end
@@ -638,6 +637,18 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     //     end
     // endrule
 
+    function UInt#(8) distance(PMUCoord x1, PMUCoord y1, PMUCoord x2, PMUCoord y2);
+        return extend((x1 > x2) ? (x1 - x2) : (x2 - x1)) + extend((y1 > y2) ? (y1 - y2) : (y2 - y1));
+    endfunction
+
+    function Bool other_is_further(
+        PMUCoord me_x, PMUCoord me_y,
+        PMUCoord other_x, PMUCoord other_y,
+        PMUCoord source_x, PMUCoord source_y
+    );
+        // Return true if (other_x, other_y) is further from (source_x, source_y) than (me_x, me_y) (by Manhattan distance)
+        return distance(other_x, other_y, source_x, source_y) > distance(me_x, me_y, source_x, source_y);
+    endfunction
 
     // ================================================================
     // Handle incoming space requests (depth-1 only, no forwarding)
@@ -652,16 +663,18 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
         if (found_dir matches tagged Valid .d) begin
             fifo_in_req_space[d].deq;
+            PMUReqSpaceMsg request = unpack(fifo_in_req_space[d].first);
 
             if (isBusyStoring()) begin
                 $display("[%0t] PMU[%0d,%0d] SPACE_REQ: busy storing, NO to dir %0d",
                          $time, px, py, d);
                 fifo_out_rsp_space[d].enq(pack(msgRspNo(px, py)));
 
-            end else if (rg_next_free matches tagged Valid .nf &&& nf.idx == 0 &&& nf.kind == LOC_ONCHIP) begin
-                Bool anti_thrash = isValid(rg_space_found_dir) && fromMaybe(0, rg_space_found_dir) == d;
-                
-                if (!anti_thrash) begin
+            end else if (rg_next_free matches tagged Valid .nf &&& nf.idx == 0 &&& nf.kind == LOC_ONCHIP) begin                
+                if (other_is_further(
+                    px, py, 
+                    request.hdr.origin_x, request.hdr.origin_y, 
+                    nf.x, nf.y)) begin
                     if (locIsLocal(nf, px, py))
                         $display("[%0t] PMU[%0d,%0d] SPACE_REQ: giving local set=%0d to dir %0d",
                                 $time, px, py, nf.set, d);
@@ -684,7 +697,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             end
         end
     endrule
-
+    
     // ================================================================
     // Handle space responses (self-request only, no forwarding)
     // Process ALL pending responses in one cycle and pick the nearest YES.
@@ -765,7 +778,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
         if (dealloc_loc_0 matches tagged Valid .loc0) begin
             let ddir = routingDirection(px, py, loc0.x, loc0.y);
-            if (ddir matches tagged Valid .dd &&& fifo_out_dealloc[pack(dd)].notFull) begin
+            if (ddir matches tagged Valid .dd) begin
                 fifo_out_dealloc[pack(dd)].enq(pack(
                     msgDealloc(px, py, loc0, loc0.x, loc0.y)));
                 if (dealloc_loc_1 matches tagged Valid .loc1) begin
@@ -861,6 +874,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endrule
 
     (* preempts = "phase7_store, phase6e_repoll" *)
+    (* preempts = "phase7_store, phase6d_handle_space_rsp" *)
     (* preempts = "phase6_alloc, phase6e_repoll" *)
     (* preempts = "phase6e_repoll, phase6c_space_req" *)
     rule phase6e_repoll (rg_next_free matches tagged Valid .nf
@@ -1006,6 +1020,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Wire#(Bool) w_data_out_activity <- mkDWire(False);
     Wire#(Bool) w_token_out_activity <- mkDWire(False);
 
+    rule print_data_in;
+        if (w_data_in_msg matches tagged Valid .msg) begin
+            $display("[%0t] PMU[%0d,%0d] ATTACHED_DATA_IN: %s", $time, px, py, fshow(msg.body));
+        end
+    endrule 
+
     // ================================================================
     // CommitIFC interfaces
     // ================================================================
@@ -1118,7 +1138,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endmethod
 
     method Bool is_active();
-        return w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity;
+        return w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity || isValid(w_data_in_msg) || isValid(w_data_in_msg);
     endmethod
 
 endmodule

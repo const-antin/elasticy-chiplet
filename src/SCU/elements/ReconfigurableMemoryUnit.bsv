@@ -106,6 +106,15 @@ module mkMemoryUnit#(
     // Data_in: present data to PMU (fires first)
     // ================================================================
 
+    rule debug_reset_rank_count;
+        UInt#(32) r = 0;
+        r = r - 1;
+        if (rank_count[0] == r) begin 
+            rank_count[0] <= 0;
+            $display("ERROR: Rank count underflow. Resetting to 0");
+        end 
+    endrule 
+
     rule attach_inputs if (!reconfiguring);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             let is_for_ref_in = (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
@@ -141,7 +150,10 @@ module mkMemoryUnit#(
                     end 
                     input_fifos[i].deq;
                 end else if (is_for_ref_in && pmu.token_in.accept) begin 
-                    new_rank_count = new_rank_count - 1;
+                    ChannelMessage cm = unpack(input_fifos[i].first);
+                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
+                        new_rank_count = new_rank_count - 1;
+                    end 
                     input_fifos[i].deq;
                 end 
                 
