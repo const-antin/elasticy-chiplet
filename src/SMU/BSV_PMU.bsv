@@ -127,7 +127,62 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     FIFOF#(PMUDeallocMsg) fifo_pending_remote_dealloc <- mkFIFOF;
     FIFOF#(PMUDeallocMsg) fifo_ack_remote_dealloc    <- mkFIFOF;
 
-    FIFOF#(Tuple2#(LocKind, PMUSetId))      fifo_pending_ack_dealloc  <- mkFIFOF;
+    FIFOF#(Tuple2#(LocKind, PMUSetId))      fifo_pending_ack_dealloc  <- mkSizedFIFOF(16);
+
+
+    rule display_any_fifo_full;
+    // Print if any FIFO is full (for all FIFOs defined above)
+    if (!load_buf.notFull) 
+        $display("[%0t] PMU[%0d,%0d] FIFO FULL: load_buf", $time, px, py);
+
+    if (!link_upd_fifo.notFull) 
+        $display("[%0t] PMU[%0d,%0d] FIFO FULL: link_upd_fifo", $time, px, py);
+
+    for (Integer dir = 0; dir < valueOf(NUM_DIRS); dir = dir + 1) begin
+        if (!fifo_in_req_space[dir].notFull) 
+            $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_in_req_space[%0d]", $time, px, py, dir);
+        if (!fifo_in_rsp_space[dir].notFull) 
+            $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_in_rsp_space[%0d]", $time, px, py, dir);
+        if (!fifo_in_dealloc[dir].notFull) 
+            $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_in_dealloc[%0d]", $time, px, py, dir);
+        if (!fifo_in_upd[dir].notFull) 
+            $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_in_upd[%0d]", $time, px, py, dir);
+        if (!fifo_in_req_data[dir].notFull) 
+            $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_in_req_data[%0d]", $time, px, py, dir);
+
+        if (!fifo_out_req_space[dir].notFull) 
+            $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_out_req_space[%0d]", $time, px, py, dir);
+        if (!fifo_out_rsp_space[dir].notFull) 
+            $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_out_rsp_space[%0d]", $time, px, py, dir);
+        if (!fifo_out_dealloc[dir].notFull) 
+            $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_out_dealloc[%0d]", $time, px, py, dir);
+        if (!fifo_out_upd[dir].notFull) 
+            $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_out_upd[%0d]", $time, px, py, dir);
+        if (!fifo_out_req_data[dir].notFull) 
+            $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_out_req_data[%0d]", $time, px, py, dir);
+    end
+
+    if (!noc_in_fifo.notFull) 
+        $display("[%0t] PMU[%0d,%0d] FIFO FULL: noc_in_fifo", $time, px, py);
+    if (!noc_out_fifo.notFull) 
+        $display("[%0t] PMU[%0d,%0d] FIFO FULL: noc_out_fifo", $time, px, py);
+
+    if (!fifo_pending_remote_dealloc.notFull) 
+        $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_pending_remote_dealloc", $time, px, py);
+    if (!fifo_ack_remote_dealloc.notFull) 
+        $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_ack_remote_dealloc", $time, px, py);
+
+    if (!fifo_pending_ack_dealloc.notFull)
+        $display("[%0t] PMU[%0d,%0d] FIFO FULL: fifo_pending_ack_dealloc", $time, px, py);
+
+
+    endrule 
+
+    rule display_regs;
+        // Display the value of rg_next_to_dequeue and rg_next_pending_load
+        $display("[%0t] PMU[%0d,%0d] REG: rg_next_to_dequeue = %s, rg_next_pending_load = %s", 
+                $time, px, py, fshow(rg_next_to_dequeue), fshow(rg_next_pending_load));
+    endrule 
 
     Reg#(UInt#(8)) rg_space_resps_pending     <- mkReg(0);
     Reg#(Bool)     rg_got_space_yes           <- mkConfigReg(False);
@@ -940,8 +995,20 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         $display("[%0t] PMU[%0d,%0d] DATA_OUT: set=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d",
         $time, px, py, e.loc.set, e.loc.idx, e.loc.x, e.loc.y, e.data.t, e.data.st);
         
-        rg_next_to_dequeue <= isValid(e.next) ? tagged Valid PMUReadReq { kind: e.loc.kind, x: e.loc.x, y: e.loc.y, set: e.loc.set, idx: e.loc.idx, dealloc: rg_next_to_dequeue.Valid.dealloc, st: rg_next_to_dequeue.Valid.st } : tagged Invalid;
-        
+        if (e.next matches tagged Valid .nloc) begin
+            PMUReadReq nreq = PMUReadReq { 
+                kind: nloc.kind, 
+                x: nloc.x, 
+                y: nloc.y, 
+                set: nloc.set, 
+                idx: nloc.idx, 
+                dealloc: rg_next_to_dequeue.Valid.dealloc, 
+                st: rg_next_to_dequeue.Valid.st };
+            rg_next_to_dequeue <= tagged Valid nreq;
+        end else begin
+            rg_next_to_dequeue <= tagged Invalid;
+        end
+
         // If we are at the last position of a set, we want to issue a load for the next set.
         // Only update if phase8/phase9 haven't already set rg_next_pending_load.
         $display("[%0t] PMU[%0d,%0d] do_ack DIAG: whas=%b nxt_valid=%b loc_kind=%0d nxt_kind=%0d loc_set=%0d nxt_set=%0d pend_valid=%b",
@@ -1008,6 +1075,13 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         rg_pending_token_out[1] <= tagged Invalid;
         w_token_out_activity <= True;
     endrule
+
+    rule display_pending_token_in;
+        $display("[%0t] PMU[%0d,%0d] PENDING_TOKEN_IN: %s", $time, px, py, fshow(w_token_in_msg));
+    endrule
+    rule display_pending_data_in;
+        $display("[%0t] PMU[%0d,%0d] PENDING_DATA_IN: %s", $time, px, py, fshow(w_data_in_msg));
+    endrule 
 
     // ================================================================
     // CommitIFC interfaces
@@ -1123,7 +1197,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endmethod
 
     method Bool is_active();
-        return w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity || isValid(w_data_in_msg) || isValid(w_data_in_msg);
+        return w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity;
     endmethod
 
 endmodule

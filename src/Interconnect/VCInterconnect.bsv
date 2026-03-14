@@ -352,7 +352,7 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
     YLoc yl = unpack(truncate(pack(y)));
 
     FIFOF#(VCCreditFlit) credit_fifo <- mkPipelineFIFOF;
-    FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 5);
+    FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 10);
     PulseWire ack_pulse <- mkPulseWire;
 
     `ifdef DEBUG_INTERCONNECT
