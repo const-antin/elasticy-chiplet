@@ -994,6 +994,21 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end
     endrule 
 
+    PulseWire ack_data_out <- mkPulseWire;
+    (* fire_when_enabled *)
+    rule do_ack_data_out if (ack_data_out);
+        rg_pending_ack_data[0] <= True;
+        w_data_out_activity <= True;
+    endrule
+
+    
+    PulseWire ack_token_out <- mkPulseWire;
+    (* fire_when_enabled *)
+    rule do_ack_token_out if (ack_token_out);
+        rg_pending_token_out[1] <= tagged Invalid;
+        w_token_out_activity <= True;
+    endrule
+
     // ================================================================
     // CommitIFC interfaces
     // ================================================================
@@ -1016,12 +1031,14 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endinterface
 
     interface SendCommit data_out;
-        method Maybe#(ChannelMessageBits) dataout() if (!rg_pending_ack_data[0]);
-            return w_data_out_msg;
+        method Maybe#(ChannelMessageBits) dataout();
+            Maybe#(ChannelMessageBits) result = tagged Invalid;
+            if (!rg_pending_ack_data[0])
+                result = w_data_out_msg;
+            return result;
         endmethod
         method Action ack();
-            rg_pending_ack_data[0] <= True;
-            w_data_out_activity <= True;
+            ack_data_out.send();
         endmethod
     endinterface
 
@@ -1041,8 +1058,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 return tagged Invalid;
         endmethod
         method Action ack();
-            rg_pending_token_out[1] <= tagged Invalid;
-            w_token_out_activity <= True;
+            ack_token_out.send();
         endmethod
     endinterface
 
