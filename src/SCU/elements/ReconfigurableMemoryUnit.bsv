@@ -145,7 +145,7 @@ module mkMemoryUnit#(
                 
                 if (is_for_tile_in && pmu.data_in.accept) begin 
                     ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& zeroExtend(st) >= rank_count[2]) begin 
+                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& zeroExtend(st) >= rank) begin 
                         new_rank_count = new_rank_count + 1;
                     end 
                     input_fifos[i].deq;
