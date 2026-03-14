@@ -34,8 +34,8 @@ endfunction
 // ============================================================================
 
 interface VCDebugDisplayIfc;
-    method Action log_cu_to_ic(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) x, Int#(32) y);
-    method Action log_ic_to_cu(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) x, Int#(32) y);
+    method Action log_cu_to_ic(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) src_x, Int#(32) src_y, Int#(32) x, Int#(32) y);
+    method Action log_ic_to_cu(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) src_x, Int#(32) src_y, Int#(32) x, Int#(32) y);
     method Action log_cannot_enqueue(UInt#(64) cc, Int#(32) x, Int#(32) y, Bit#(4) port_id);
 endinterface
 
@@ -289,16 +289,16 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
     VCDebugDisplayIfc dbg <- mkVCDebugDisplay;
 
     Bool is_non_zero_dest = (data_attached.x != 0 || data_attached.y != 0);
-    Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_cancel(data_attached.data);
+    Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_credit_free(data_attached.data);
 
     Bool is_new_target = False;
     if (is_credit_relevant &&& last_target matches tagged Valid {.lx, .ly})
         is_new_target = (lx != data_attached.x || ly != data_attached.y);
 
-    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_cancel(data_attached.data) || is_new_target);
+    rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_credit_free(data_attached.data) || is_new_target);
         // `ifdef DEBUG_INTERCONNECT
         let t <- get_time();
-        dbg.log_cu_to_ic(data_attached.data, t, port_id, x, y);
+        dbg.log_cu_to_ic(data_attached.data, t, port_id, x, y, unpack(zeroExtend(pack(data_attached.x))), unpack(zeroExtend(pack(data_attached.y))));
         // `endif
         if (is_credit_relevant) begin
             if (is_new_target) begin
