@@ -1,5 +1,6 @@
 package CPMUGridV2;
 import Types::*;
+import PMUTypes::*;
 import PMU::*;
 import Vector::*;
 import Parameters::*;
@@ -135,7 +136,7 @@ function NoCPayload decodeNoCPayloadV2(NocChBits bits);
     Integer hdrBits = valueOf(NOC_CH_HEADER_WORDS) * 32;
     Bit#(TILE_SIZE_PMU) tileBits = bits[hdrBits + valueOf(TILE_SIZE_PMU) - 1 : hdrBits];
     Tile t = unpack(tileBits);
-    p.data = TaggedTile{ t: t, st: st };
+    p.data = PMUTaggedTile{ t: t, st: st };
 
     return p;
 endfunction

@@ -1,6 +1,7 @@
 package FileReader;
 
 import Types::*;
+import PMUTypes::*;
 import Vector::*;
 import FShow::*;
 import FIFOF::*;
@@ -38,7 +39,7 @@ module mkFileReader#(
     // Actual data
     RegFile#(Bit#(64), Bit#(entry_size)) entry_regfile <- mkRegFileLoad(filename, 0, fromInteger(num_entries));
 
-    rule send_read_request if (read_ptr + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) / 8 < fromInteger(num_entries) * fromInteger(valueOf(TaggedTileSize)) / 8);
+    rule send_read_request if (read_ptr + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) / 8 < fromInteger(num_entries) * fromInteger(valueOf(PMUTaggedTileSize)) / 8);
         arbiter.send_request(index, truncate(read_ptr), False);
         read_ptr <= read_ptr + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) / 8;
         `DEBUG_FILEREADER_DISPLAY(("Request!"));
@@ -50,17 +51,17 @@ module mkFileReader#(
     endrule
 
     // There is a new response, but we dont have enough data for the next tile yet.
-    rule dequeue_response if (ramulator_response.first * 8 + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) < entry_idx * fromInteger(valueOf(TaggedTileSize)));
+    rule dequeue_response if (ramulator_response.first * 8 + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) < entry_idx * fromInteger(valueOf(PMUTaggedTileSize)));
         ramulator_response.deq;
     endrule
 
-    rule dequeue_and_send_tile if (ramulator_response.first * 8 + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) >= entry_idx * fromInteger(valueOf(TaggedTileSize)));
+    rule dequeue_and_send_tile if (ramulator_response.first * 8 + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) >= entry_idx * fromInteger(valueOf(PMUTaggedTileSize)));
         let new_entry_idx = entry_idx + 1;
         entry_idx <= new_entry_idx;
         output_fifo.enq(unpack(entry_regfile.sub(pack(entry_idx))));
 
         // If we dont have enought data for the tile afterwards this one, dequeue the response
-        if (ramulator_response.first * 8 + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) < new_entry_idx * fromInteger(valueOf(TaggedTileSize))) begin
+        if (ramulator_response.first * 8 + fromInteger(valueOf(RAMULATOR_BITS_PER_REQUEST)) < new_entry_idx * fromInteger(valueOf(PMUTaggedTileSize))) begin
             ramulator_response.deq;
         end
     endrule
@@ -77,7 +78,7 @@ endmodule
 
 module mkFileReaderTest(Empty);
     RamulatorArbiter_IFC#(1) arbiter <- mkRamulatorArbiter(1);
-    FileReader_IFC#(TaggedTile) reader <- mkFileReader(32, "step_paper_0/address_reader_12.hex", 0, arbiter.ports);
+    FileReader_IFC#(PMUTaggedTile) reader <- mkFileReader(32, "step_paper_0/address_reader_12.hex", 0, arbiter.ports);
 
     Reg#(Bit#(64)) cycle_count <- mkReg(0);
 

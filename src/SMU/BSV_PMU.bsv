@@ -70,21 +70,20 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
     InnerPosition my_stage = unpack(zeroExtend(stage_position));
 
-    Reg#(Maybe#(PMUStorageLoc)) rg_last_written      <- mkConfigReg(tagged Invalid);
-    Reg#(Maybe#(PMUReadReq)) rg_next_to_dequeue    <- mkConfigReg(tagged Invalid);
-    Reg#(Maybe#(PMUStorageLoc)) rg_next_pending_load  <- mkConfigReg(tagged Invalid);
-    Reg#(Maybe#(PMUStorageLoc)) rg_next_neighbor_load <- mkConfigReg(tagged Invalid);
-    Reg#(Bit#(TLog#(NUM_DIRS)))  rg_neighbor_load_dir  <- mkConfigReg(0);
-    Reg#(Maybe#(PMUStorageLoc)) rg_oc_nbr_loc          <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(PMUStorageLoc)) rg_last_written         <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(PMUReadReq))    rg_next_to_dequeue      <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(PMUStorageLoc)) rg_next_pending_load    <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(PMUStorageLoc)) rg_next_neighbor_load   <- mkConfigReg(tagged Invalid);
+    Reg#(Bit#(TLog#(NUM_DIRS))) rg_neighbor_load_dir    <- mkConfigReg(0);
+    Reg#(Maybe#(PMUStorageLoc)) rg_oc_nbr_loc           <- mkConfigReg(tagged Invalid);
     Reg#(PMUCoord)              rg_oc_nbr_ox            <- mkConfigReg(0);
     Reg#(PMUCoord)              rg_oc_nbr_oy            <- mkConfigReg(0);
     Reg#(UInt#(32))             rg_oc_nbr_epoch         <- mkConfigReg(0);
-    Reg#(Maybe#(TokenOut))      rg_pending_token_out[2]  <- mkCReg(2, tagged Invalid);
-    Reg#(Maybe#(PMUStorageLoc)) rg_next_free          <- mkConfigReg(tagged Invalid);
-    Reg#(Maybe#(PMUStorageLoc)) rg_head               <- mkConfigReg(tagged Invalid);
-    Reg#(Bool)                  rg_space_req_in_flight <- mkConfigReg(False);
-
-    Reg#(Bool)                  rg_pending_ack_data[2]      <- mkCReg(2, False);
+    Reg#(Maybe#(TokenOut))      rg_pending_token_out[2] <- mkCReg(2, tagged Invalid);
+    Reg#(Maybe#(PMUStorageLoc)) rg_next_free            <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(PMUStorageLoc)) rg_head                 <- mkConfigReg(tagged Invalid);
+    Reg#(Bool)                  rg_space_req_in_flight  <- mkConfigReg(False);
+    Reg#(Bool)                  rg_pending_ack_data[2]  <- mkCReg(2, False);
 
     Reg#(UInt#(32)) rg_rank  <- mkConfigReg(1);
     Reg#(UInt#(32)) rg_epoch <- mkConfigReg(0);
