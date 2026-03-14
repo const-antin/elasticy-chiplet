@@ -185,6 +185,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     rule apply_link_update (link_upd_fifo.notEmpty);
         LinkUpd u = unpack(link_upd_fifo.first);
         link_upd_fifo.deq;
+        $display("[%0t] PMU[%0d,%0d] APPLY_LINK_UPDATE: NEXT_SET: prev=%0d next=%0d", $time, px, py, u.prev.set, u.next_loc.set);
         if (u.prev.kind == LOC_OFFCHIP) begin
             oc_nk.upd(ocAddr(u.prev.set, u.prev.idx), u.kind);
             if (u.kind == NEXT_SET)
@@ -192,7 +193,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end else begin
             mem_nk.upd(onAddr(u.prev.set, u.prev.idx), u.kind);
             if (u.kind == NEXT_SET) begin 
-                $display("[%0t] PMU[%0d,%0d] APPLY_LINK_UPDATE: NEXT_SET: prev=%0d next=%0d", $time, px, py, u.prev.set, u.next_loc.set);
                 mem_np.upd(truncate(pack(u.prev.set)), u.next_loc);
             end 
         end
@@ -299,7 +299,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                      && noc_out_fifo.notFull && remote_upd_ok) begin
             $display("[%0t] PMU[%0d,%0d] SENDING TO NEIGHBOR: (%0d,%0d) set=%0d idx=%0d tile=%h st=%0d",
                      $time, px, py, loc.x, loc.y, loc.set, loc.idx, tt.t, st_val);
-            noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y)));
+            noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit)));
 
             if (rg_last_written matches tagged Valid .pv &&& !locEq(pv, loc)) begin
                 Bool same_set = pv.set == loc.set && pv.kind == loc.kind
@@ -507,7 +507,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 $display("[%0t] PMU[%0d,%0d] STORE NEIGHBOR: from (%0d,%0d) set=%0d idx=%0d tile=%h st=%0d",
                          $time, px, py, m.hdr.origin_x, m.hdr.origin_y, loc.set, loc.idx, sl.data.t, sl.data.st);
                 mem_data.upd(onAddr(loc.set, loc.idx), sl.data);
-                mem_nk.upd(onAddr(loc.set, loc.idx), NEXT_NONE);
+                if (sl.eos) 
+                    mem_nk.upd(onAddr(loc.set, loc.idx), NEXT_NONE);
                 if (loc.idx > 0)
                     link_upd_fifo.enq(pack(LinkUpd {
                         prev: makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx - 1),
@@ -553,6 +554,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                     oc_freelist.free_safe(m.body.loc.set);
                 else begin
                     freelist.free_safe(m.body.loc.set);
+                    mem_nk.upd(onAddr(m.body.loc.set, 0), NEXT_PENDING);
                 end
             end else begin
                 let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
@@ -948,10 +950,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endrule
 
     rule drain_pending_ack_dealloc if (tpl_1(fifo_pending_ack_dealloc.first) == LOC_OFFCHIP || tpl_1(fifo_pending_ack_dealloc.first) == LOC_ONCHIP);
-        if (tpl_1(fifo_pending_ack_dealloc.first) == LOC_OFFCHIP)
+        if (tpl_1(fifo_pending_ack_dealloc.first) == LOC_OFFCHIP) begin
             oc_freelist.free_safe(tpl_2(fifo_pending_ack_dealloc.first));
-        else begin
+            oc_nk.upd(ocAddr(tpl_2(fifo_pending_ack_dealloc.first), 0), NEXT_PENDING);
+        end else begin
             freelist.free_safe(tpl_2(fifo_pending_ack_dealloc.first));
+            mem_nk.upd(onAddr(tpl_2(fifo_pending_ack_dealloc.first), 0), NEXT_PENDING);
         end
         fifo_pending_ack_dealloc.deq;
     endrule
