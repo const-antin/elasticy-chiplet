@@ -100,7 +100,7 @@ targets_pmu_3[0] = tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:
 targets_pmu_3[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 1 };
 ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(0), token_output_idx: fromInteger(1), token_input_idx: fromInteger(1), data_output_idx: fromInteger(0), storage_limit: 9999},
-    mu1: tagged Invalid, // Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(2)}, // Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 128, my_id: GlobalPortID {sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0}} /* no meta node in group */,,
+    mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)}, // Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 128, my_id: GlobalPortID {sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0}} /* no meta node in group */,,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid,
