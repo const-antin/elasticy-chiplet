@@ -72,6 +72,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
             let new_output_wire = tagged Valid DataWithPTarget { data: pack(ChannelMessage { body: tagged Tag_Terminate ChannelMessageRequestType {location: target, ctr: request_ctr - 1}, id: cfg}), x: target.x, y: target.y };
             output_wire <= new_output_wire;
             `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Attached from pending reconfigure: ", fshow(new_output_wire)));
+            if (input_wire matches tagged Valid .in &&& tpl_2(in))
+                `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("WARNING: pending_reconfigure is blocking credit-free input (e.g. Unblock) from OutputUnit: ", fshow(tpl_1(in))));
         end else if (input_wire matches tagged Valid .in &&& tpl_2(in)) begin
             let new_output_wire = tagged Valid DataWithPTarget { data: pack(tpl_1(in)), x: 0, y: 0 };
             output_wire <= new_output_wire;
@@ -210,7 +212,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     state[1] <= Idle;
                     deq_from_response_fifo.send();
                 end else if (may_deq_from_reconfigure) begin
-                    pending_reconfigure[1] <= tagged Invalid; // TODO: I recently changed this one, hoping that it's correct.
+                    `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Ack consumed by pending_reconfigure (accept_wire NOT propagated to OutputUnit)"));
+                    pending_reconfigure[1] <= tagged Invalid;
                 end else begin
                     accept_wire <= True;
                 end
@@ -237,7 +240,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     state[1] <= Idle;
                     deq_from_response_fifo.send();
                 end else if (may_deq_from_reconfigure) begin
-                    pending_reconfigure[1] <= tagged Invalid; // TODO: I recently changed this one, hoping that it's correct.
+                    `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Ack consumed by pending_reconfigure (accept_wire NOT propagated to OutputUnit)"));
+                    pending_reconfigure[1] <= tagged Invalid;
                 end else begin
                     accept_wire <= True;
                 end

@@ -1,4 +1,4 @@
-#include "C_PMU/common_types.h"
+#include "C_PMU_v2/common_types.h"
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
@@ -132,4 +132,9 @@ typedef struct {
     XLoc x;
     YLoc y;
 } Location deriving (Bits, Eq, FShow);
+
+typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
+typedef OFFCHIP_SETS_C    OFFCHIP_SETS;
+typedef BFS_DEPTH_C       BFS_DEPTH;
+typedef OFFCHIP_LATENCY_C OFFCHIP_LATENCY;
 

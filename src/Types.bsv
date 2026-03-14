@@ -144,8 +144,8 @@ function Bit#(m) resize(Bit#(n) x);
     return y;
 endfunction
 
-typedef Bit#(32) Ref_Inner;
-typedef Tuple2#(Ref_Inner, Bool) Ref; // Reference, deallocate
+typedef Bit#(64) Ref_Inner; // packed StorageLocation (was Bit#(32) token ID)
+typedef Tuple2#(Ref_Inner, Bool) Ref; // packed location + deallocate flag
 
 typedef struct {
     Tile t;

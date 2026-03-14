@@ -12,7 +12,7 @@ function Tile unwrapTile(Data d);
     return fromMaybe(?, result);
 endfunction
 
-function Tuple2#(Bit#(32), Bool) unwrapRef(Data d);
+function Tuple2#(Ref_Inner, Bool) unwrapRef(Data d);
     let result = case (d) matches
         tagged Tag_Ref {.r, .deallocate} : tagged Valid tuple2(r, deallocate);
         default : return tagged Invalid;

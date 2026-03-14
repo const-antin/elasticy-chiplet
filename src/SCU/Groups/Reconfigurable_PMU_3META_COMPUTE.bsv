@@ -17,6 +17,8 @@ import HandshakeOutput::*;
 import ConfigReg::*;
 import Connectable::*;
 import CommitToFIFO_DataPTarget::*;
+import PMUTypes::*;
+import GetPut::*;
 // State typedef moved to Reconfigurable_Any.bsv
 
 `include "DebugFlags.bsv"
@@ -89,11 +91,26 @@ interface ReconfigurablePMU_3META_COMPUTE;
     interface RecvCommit#(ChannelMessageBits) neighbor_in;
     interface SendCommit#(DataWithPTarget) neighbor_out;
 
+    interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) bfs_out_req_space;
+    interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) bfs_out_rsp_space;
+    interface Vector#(NUM_DIRS, Get#(PMUDeallocBits))  bfs_out_dealloc;
+    interface Vector#(NUM_DIRS, Get#(PMUUpdBits))      bfs_out_upd;
+    interface Vector#(NUM_DIRS, Get#(PMUReqDataBits))  bfs_out_req_data;
+    interface Vector#(NUM_DIRS, Put#(PMUReqSpaceBits)) bfs_in_req_space;
+    interface Vector#(NUM_DIRS, Put#(PMURspSpaceBits)) bfs_in_rsp_space;
+    interface Vector#(NUM_DIRS, Put#(PMUDeallocBits))  bfs_in_dealloc;
+    interface Vector#(NUM_DIRS, Put#(PMUUpdBits))      bfs_in_upd;
+    interface Vector#(NUM_DIRS, Put#(PMUReqDataBits))  bfs_in_req_data;
+    interface Get#(PMUNocBits) bfs_noc_out;
+    interface Put#(PMUNocBits) bfs_noc_in;
+
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
 endinterface 
 
 (* synthesize *)
-module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_location) (ReconfigurablePMU_3META_COMPUTE);
+module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_location, Bit#(4) neighbor_flags_bits) (ReconfigurablePMU_3META_COMPUTE);
+
+    Vector#(NUM_DIRS, Bool) neighbor_flags = unpack(neighbor_flags_bits);
 
     /****** Internal Pipeline ******/
     // Data in internal pipeline
@@ -148,7 +165,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     SendCommitToFIFOF#(DataWithPTarget) neighborOutAdapter <- mkFIFOFToSendCommitDataWithPTarget;
 
     // Stages (always instantiated)
-    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0, neighborInAdapter.fifof, neighborOutAdapter.fifof);
+    let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0, neighborInAdapter.fifof, neighborOutAdapter.fifof, neighbor_flags);
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
@@ -380,8 +397,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
 
         Vector#(NUM_PORTS, Bool) blocked_units = replicate(False);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            let not_blocked <- output_units[i].reconfigure(new_id.sid, incoming_config.targets[i], blocked[i]);
-            blocked_units[i] = !not_blocked;
+            let was_blocked <- output_units[i].reconfigure(new_id.sid, incoming_config.targets[i], blocked[i]);
+            blocked_units[i] = was_blocked;
             output_handshakes[i].reconfigure(incoming_config.targets[i]);
         end
 
@@ -411,6 +428,19 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
         method Bool accept() = neighborInAdapter.recv.accept();
     endinterface
     interface neighbor_out = neighborOutAdapter.send;
+
+    interface bfs_out_req_space = pmu1.pmu_out_req_space;
+    interface bfs_out_rsp_space = pmu1.pmu_out_rsp_space;
+    interface bfs_out_dealloc   = pmu1.pmu_out_dealloc;
+    interface bfs_out_upd       = pmu1.pmu_out_upd;
+    interface bfs_out_req_data  = pmu1.pmu_out_req_data;
+    interface bfs_in_req_space = pmu1.pmu_in_req_space;
+    interface bfs_in_rsp_space = pmu1.pmu_in_rsp_space;
+    interface bfs_in_dealloc   = pmu1.pmu_in_dealloc;
+    interface bfs_in_upd       = pmu1.pmu_in_upd;
+    interface bfs_in_req_data  = pmu1.pmu_in_req_data;
+    interface bfs_noc_out = pmu1.pmu_noc_out;
+    interface bfs_noc_in  = pmu1.pmu_noc_in;
 
     method NodeState get_activity() = activity;
 

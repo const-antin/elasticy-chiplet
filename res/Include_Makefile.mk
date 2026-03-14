@@ -40,7 +40,7 @@ BDPI_C_SRC ?=              # e.g. src/BankedMemory/c_mem.c
 BDPI_OBJ ?=                # e.g. c_mem.o
 
 BDPI := 1
-BDPI_SRCS := $(wildcard src/C_PMU/*.c) $(wildcard dpi/*.c)
+BDPI_SRCS := $(wildcard src/C_PMU/*.c) $(wildcard src/C_PMU_v2/*.c) $(wildcard dpi/*.c)
 
 # Extra defs passed to bsc compile/link (for -D BDPI_MEM)
 BSC_DEFS :=
@@ -150,8 +150,8 @@ B_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_b_sim
 
 # BDPI objects and flags (must be after build directories are defined)
 BDPI_OBJS := $(patsubst %.c,$(B_SIM_BUILD_DIR)/%.o,$(BDPI_SRCS))
-BDPI_CFLAGS ?= -fPIC -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Idpi
-C_PMU_HEADERS := $(wildcard src/C_PMU/*.h)
+BDPI_CFLAGS ?= -fPIC -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Isrc/C_PMU_v2 -Idpi
+C_PMU_HEADERS := $(wildcard src/C_PMU/*.h) $(wildcard src/C_PMU_v2/*.h)
 
 # BDPI object compilation pattern rule
 ifeq ($(BDPI),1)
@@ -230,7 +230,7 @@ V_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_v_sim
 # Verilog sim also needs the BDPI/DPI C objects linked (e.g. for `import "BDPI" ...`),
 # otherwise the external simulator link step fails with undefined symbols.
 V_DPI_OBJS := $(patsubst %.c,$(V_BUILD_DIR)/%.o,$(BDPI_SRCS))
-V_DPI_CFLAGS ?= -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Idpi
+V_DPI_CFLAGS ?= -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Isrc/C_PMU_v2 -Idpi
 
 ifeq ($(BDPI),1)
 $(V_BUILD_DIR)/%.o : %.c

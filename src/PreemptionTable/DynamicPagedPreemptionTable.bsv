@@ -229,7 +229,8 @@ module mkDynamicPagedPreemptionTable#(
                             into_preempt_recv.fifof.deq();
                         end else begin
                             let t <- get_time();
-                            `DEBUG_DPT_DISPLAY(("FATAL ERROR: [CC: %d] DynPT: Port %0d: Got request but not in draining state: %s", t, loc, fshow(in)));
+                            ChannelMessage cm = unpack(in);
+                            `DEBUG_DPT_DISPLAY(("FATAL ERROR: [CC: %d] DynPT: Port %0d: Got request but not in draining state: %s", t, loc, fshow(cm)));
                             $fatal(-1);
                         end
                     end
@@ -412,6 +413,10 @@ module mkDynamicPagedPreemptionTable#(
         let t <- get_time();
         `DEBUG_DPT_DISPLAY(("[CC: %d] DynPT: BYPASS: Sent bypassed message to output", t));
     endrule
+
+    rule preempt_is_full if (!from_preempt_send.fifof.notFull());
+        $display("[CC: %d] DynPT: Preempt is full: %d", cc, !from_preempt_send.fifof.notFull());
+    endrule 
 
     // ----------------------------------------------------------------
     // handle_output (storage.deq @ CReg port 0)

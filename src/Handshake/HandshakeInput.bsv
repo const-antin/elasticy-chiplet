@@ -120,8 +120,7 @@ module mkInputHandshake#(
                     response_fifo.enq(tagged Tag_Response Response {request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr}, location: location});
                     state <= Active;
                     input_data.deq();
-                end else if (state == Resuming) begin
-                    // Request arrived before Divider; buffer it for processing after Divider
+                end else if (state == Resuming || state == Preempting) begin
                     `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request before divider, buffering. Request details: %s", fshow(rq)));
                     buffered_request <= tagged Valid pack(data);
                     buffered_request_killed <= False;
