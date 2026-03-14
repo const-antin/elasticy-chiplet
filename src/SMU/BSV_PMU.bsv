@@ -936,8 +936,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         $display("[%0t] PMU[%0d,%0d] DATA_OUT: deq failed", $time, px, py);
     endrule 
 
-    rule do_ack if (rg_pending_ack_data[1]);
-        LoadBufEntry e = fromMaybe(?, w_load_buf_entry);
+    rule do_ack if (rg_pending_ack_data[1] &&& w_load_buf_entry matches tagged Valid .e);
         $display("[%0t] PMU[%0d,%0d] DATA_OUT: set=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d",
         $time, px, py, e.loc.set, e.loc.idx, e.loc.x, e.loc.y, e.data.t, e.data.st);
         
@@ -945,12 +944,23 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         
         // If we are at the last position of a set, we want to issue a load for the next set.
         // Only update if phase8/phase9 haven't already set rg_next_pending_load.
+        $display("[%0t] PMU[%0d,%0d] do_ack DIAG: whas=%b nxt_valid=%b loc_kind=%0d nxt_kind=%0d loc_set=%0d nxt_set=%0d pend_valid=%b",
+            $time, px, py,
+            isValid(w_load_buf_entry),
+            isValid(e.next),
+            pack(e.loc.kind),
+            isValid(e.next) ? pack(fromMaybe(?, e.next).kind) : 1'b0,
+            e.loc.set,
+            isValid(e.next) ? fromMaybe(?, e.next).set : 0,
+            isValid(rg_next_pending_load));
         if (e.next matches tagged Valid .nloc
             &&& (nloc.set != e.loc.set || nloc.kind != e.loc.kind
                     || nloc.x != e.loc.x || nloc.y != e.loc.y)
             &&& !isValid(rg_next_pending_load)) begin
             $display("[%0t] PMU[%0d,%0d] NEXT_PENDING_LOAD (do_ack): %s", $time, px, py, fshow(e.next));
             rg_next_pending_load <= e.next;
+        end else begin
+            $display("[%0t] PMU[%0d,%0d] do_ack NO_PENDING: %s", $time, px, py, fshow(e));
         end
 
         if (e.dealloc) begin
