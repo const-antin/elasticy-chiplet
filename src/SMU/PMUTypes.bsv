@@ -162,6 +162,7 @@ typedef struct {
     PMUStorageLoc         loc;
     Maybe#(PMUStorageLoc) next;
     UInt#(32)               epoch;
+    Bool         eos; // end of substream
 } MsgStoreLoad deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -250,10 +251,10 @@ endfunction
 function PMUNocMsg msgStore(PMUCoord ox, PMUCoord oy,
                             PMUStorageLoc loc, PMUTaggedTile data,
                             Maybe#(PMUStorageLoc) next,
-                            PMUCoord tx, PMUCoord ty);
+                            PMUCoord tx, PMUCoord ty, Bool eos);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: False,
-        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: 0 }
+        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: 0, eos: eos }
     };
 endfunction
 
