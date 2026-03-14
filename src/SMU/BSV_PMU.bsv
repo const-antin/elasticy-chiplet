@@ -246,6 +246,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end
 
         Bool link_blocked = need_local_link && !link_upd_fifo.notFull;
+        
+        Bool updated_mem = False;
 
         if (!token_blocked && !link_blocked && locIsLocal(loc, px, py)) begin
             $display("[%0t] PMU[%0d,%0d] STORE %s: set=%0d idx=%0d tile=%h st=%0d emit=%0d",
@@ -257,64 +259,30 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 oc_data.upd(ocAddr(loc.set, loc.idx), tt);
                 oc_nk.upd(ocAddr(loc.set, loc.idx), NEXT_NONE);
             end
-
-            if (rg_last_written matches tagged Valid .pv
-                &&& !locEq(pv, loc)) begin
-                if (pv.set == loc.set && pv.kind == loc.kind
-                    && pv.x == loc.x && pv.y == loc.y) begin
-                        link_upd_fifo.enq(pack(LinkUpd { prev: pv, next_loc: loc, kind: NEXT_FRAME }));
-                end else if (locIsLocal(pv, px, py)) begin
-                        link_upd_fifo.enq(pack(LinkUpd { prev: pv, next_loc: loc, kind: NEXT_SET }));
-                end else begin
-                    let udir = routingDirection(px, py, pv.x, pv.y);
-                    if (udir matches tagged Valid .udd)
-                        fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, pv, loc, pv.x, pv.y)));
-                end
-            end
-
-            w_data_in_accept <= True;
-
-            PMUStorageLoc cur_head = isValid(rg_head) ? fromMaybe(?, rg_head) : loc;
-            Bool had_head = isValid(rg_head);
-
-            PMUFrameId max_idx = frpsMaxIdx(loc.kind);
-            if (se.emit) begin
-                $display("[%0t] PMU[%0d,%0d] TOKEN_OUT: head kind=%0d set=%0d idx=%0d st=%0d",
-                         $time, px, py, cur_head.kind, cur_head.set, cur_head.idx, se.new_st);
-                rg_pending_token_out[0] <= tagged Valid TokenOut { head: cur_head, st: se.new_st };
-                rg_head <= tagged Invalid;
-                rg_last_written <= tagged Invalid;
-                rg_next_free <= tagged Invalid;
-            end else begin
-                if (!had_head)
-                    rg_head <= tagged Valid loc;
-                rg_last_written <= tagged Valid loc;
-                if (loc.idx >= max_idx)
-                    rg_next_free <= tagged Invalid;
-                else
-                    rg_next_free <= tagged Valid makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx + 1);
-            end
+            updated_mem = True;
 
         end else if (!token_blocked && !link_blocked && !locIsLocal(loc, px, py)
                      && noc_out_fifo.notFull && remote_upd_ok) begin
             $display("[%0t] PMU[%0d,%0d] SENDING TO NEIGHBOR: (%0d,%0d) set=%0d idx=%0d tile=%h st=%0d",
                      $time, px, py, loc.x, loc.y, loc.set, loc.idx, tt.t, st_val);
             noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit)));
+            updated_mem = True;
+        end
 
-            if (rg_last_written matches tagged Valid .pv &&& !locEq(pv, loc)) begin
-                Bool same_set = pv.set == loc.set && pv.kind == loc.kind
-                                && pv.x == loc.x && pv.y == loc.y;
-                if (!same_set) begin
-                    if (locIsLocal(pv, px, py)) begin
-                        link_upd_fifo.enq(pack(LinkUpd { prev: pv, next_loc: loc, kind: NEXT_SET }));
-                    end else begin
-                        let udir = routingDirection(px, py, pv.x, pv.y);
-                        if (udir matches tagged Valid .udd)
-                            fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, pv, loc, pv.x, pv.y)));
-                    end
-                end
+        if (updated_mem && rg_last_written matches tagged Valid .pv &&& !locEq(pv, loc)) begin
+            Bool same_set = pv.set == loc.set && pv.kind == loc.kind
+                            && pv.x == loc.x && pv.y == loc.y;
+            if (same_set && locIsLocal(loc, px, py)) begin
+                link_upd_fifo.enq(pack(LinkUpd { prev: pv, next_loc: loc, kind: NEXT_FRAME }));
+            end else if (!same_set && locIsLocal(pv, px, py)) begin
+                link_upd_fifo.enq(pack(LinkUpd { prev: pv, next_loc: loc, kind: NEXT_SET }));
+            end else if (!same_set) begin
+                let udir = routingDirection(px, py, pv.x, pv.y);
+                if (udir matches tagged Valid .udd)
+                    fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, pv, loc, pv.x, pv.y)));
             end
-
+        end
+        if (updated_mem) begin
             w_data_in_accept <= True;
 
             PMUStorageLoc cur_head = isValid(rg_head) ? fromMaybe(?, rg_head) : loc;
@@ -340,7 +308,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end
     endrule
 
-
     // ================================================================
     // Issue local load
     // ================================================================
@@ -361,7 +328,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Wire#(Bool) start_offchip_latency <- mkDWire(False);
     rule phase8_issue_load (isValid(rg_next_pending_load)
                             &&& load_buf.notFull &&& !w_reconfiguring &&& !oc_read_active);
-
 
         $display("Issue load: %0d", $time);
         PMUStorageLoc loc = fromMaybe(?, rg_next_pending_load);
