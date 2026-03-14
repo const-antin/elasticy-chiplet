@@ -269,7 +269,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             updated_mem = True;
         end
 
-        if (updated_mem && rg_last_written matches tagged Valid .pv &&& !locEq(pv, loc)) begin
+        if (updated_mem &&& rg_last_written matches tagged Valid .pv &&& !locEq(pv, loc)) begin
             Bool same_set = pv.set == loc.set && pv.kind == loc.kind
                             && pv.x == loc.x && pv.y == loc.y;
             if (same_set && locIsLocal(loc, px, py)) begin
@@ -347,8 +347,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 if (nk_val == NEXT_NONE)
                     tt.st = unpack(truncate(pack(rg_rank))) + rg_next_to_dequeue.Valid.st;
                 else
-                    $display("[%0t] PMU[%0d,%0d] ELSE-CASE LOAD: set=%0d idx=%0d tile=%h st=%0d nk=%0d",
-                             $time, px, py, loc.set, loc.idx, tt.t, tt.st, nk_val);
+                    $display("[%0t] PMU[%0d,%0d] ELSE-CASE LOAD: set=%0d idx=%0d tile=%h st=%0d nk=%0d, nxt=%s",
+                             $time, px, py, loc.set, loc.idx, tt.t, tt.st, nk_val, fshow(nxt));
                 LoadBufEntry entry = LoadBufEntry {
                     data: tt, loc: loc, next: nxt,
                     epoch: rg_epoch,
@@ -421,8 +421,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             nxt = tagged Valid makeLoc(loc.kind, loc.x, loc.y, loc.set, loc.idx + 1);
             next_pending_load = nxt;
         end else begin
-            if (nk_val == NEXT_SET)
+            if (nk_val == NEXT_SET) begin
                 nxt = tagged Valid oc_np.sub(truncate(pack(loc.set)));
+            end
             oc_read_active <= False;
         end
 
@@ -437,6 +438,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         load_buf.enq(pack(entry));
         
         rg_next_pending_load <= next_pending_load;
+        $display("[%0t] PMU[%0d,%0d] OFFCHIP READ: next location is %s", $time, px, py, fshow(nxt));
     endrule
 
     // ================================================================
@@ -959,11 +961,15 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         
         rg_next_to_dequeue <= isValid(e.next) ? tagged Valid PMUReadReq { kind: e.loc.kind, x: e.loc.x, y: e.loc.y, set: e.loc.set, idx: e.loc.idx, dealloc: rg_next_to_dequeue.Valid.dealloc, st: rg_next_to_dequeue.Valid.st } : tagged Invalid;
         
-        // If we are at the last position of a set, we want to issue a load for the next set
+        // If we are at the last position of a set, we want to issue a load for the next set.
+        // Only update if phase8/phase9 haven't already set rg_next_pending_load.
         if (e.next matches tagged Valid .nloc
             &&& (nloc.set != e.loc.set || nloc.kind != e.loc.kind
-                    || nloc.x != e.loc.x || nloc.y != e.loc.y))
+                    || nloc.x != e.loc.x || nloc.y != e.loc.y)
+            &&& !isValid(rg_next_pending_load)) begin
+            $display("[%0t] PMU[%0d,%0d] NEXT_PENDING_LOAD (do_ack): %s", $time, px, py, fshow(e.next));
             rg_next_pending_load <= e.next;
+        end
 
         if (e.dealloc) begin
             PMUFrameId max_idx = frpsMaxIdx(e.loc.kind);
