@@ -34,8 +34,9 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method ActionValue#(PMUSavedState) reconfigure(UInt#(32) new_rank);
+    method ActionValue#(PMUSavedState) reconfigure(Maybe#(UInt#(32)) new_rank);
     method Action restore(PMUSavedState state);
+    method Action set_default();
     method Action set_rank(UInt#(32) r);
     method Bool is_active();
 endinterface
@@ -64,6 +65,8 @@ function Bit#(ON_ADDR_W) onAddr(PMUSetId s, PMUFrameId idx);
 endfunction
 
 module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, Bit#(4) stage_position)(BSV_PMU_IFC);
+
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
     InnerPosition my_stage = unpack(zeroExtend(stage_position));
 
@@ -338,9 +341,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
     Wire#(Bool) start_offchip_latency <- mkDWire(False);
     rule phase8_issue_load (isValid(rg_next_pending_load)
-                            &&& load_buf.notFull &&& !w_reconfiguring &&& !oc_read_active);
+                            &&& load_buf.notFull &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
 
-        $display("Issue load: %0d", $time);
+        $display("[%0t] PMU[%0d,%0d] ISSUE LOAD", $time, px, py);
         PMUStorageLoc loc = fromMaybe(?, rg_next_pending_load);
 
         if (locIsLocal(loc, px, py) && loc.kind == LOC_ONCHIP) begin
@@ -386,6 +389,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             let dir = routingDirection(px, py, loc.x, loc.y);
             if (dir matches tagged Valid .dd) begin
                 if (fifo_out_req_data[pack(dd)].notFull) begin
+                    $display("[%0t] PMU[%0d,%0d] ENQING REQ_LOAD: %s", $time, px, py, fshow(loc));
                     fifo_out_req_data[pack(dd)].enq(pack(
                         msgReqLoad(px, py, loc, rg_epoch, loc.x, loc.y)));
                     rg_next_pending_load <= tagged Invalid;
@@ -586,6 +590,15 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             end
         endrule
 
+        rule display_pending_neighbor_in_req;
+            $display("[%0t] PMU[%0d,%0d] PENDING_NEIGHBOR_IN_REQ: %s", $time, px, py, fshow(fifo_in_req_data[d].first));
+        endrule 
+
+        rule display_rg_next_neighbor_load;
+            $display("[%0t] PMU[%0d,%0d] RG_NEXT_NEIGHBOR_LOAD: %s  RG_OC_NBR_LOC: %s  OC_READ_ACTIVE: %b",
+                     $time, px, py, fshow(rg_next_neighbor_load), fshow(rg_oc_nbr_loc), oc_read_active);
+        endrule 
+
         rule phase4_handle_req_data (fifo_in_req_data[d].notEmpty
                                      &&& (!isValid(rg_next_neighbor_load)
                                           || rg_neighbor_load_dir == fromInteger(d))
@@ -621,6 +634,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
                         rg_next_neighbor_load <= nxt_in_set;
                         rg_neighbor_load_dir <= fromInteger(d);
+                    end else begin
+                        $display("[%0t] PMU[%0d,%0d] NEIGHBOR_REQ_BLOCKED: NEXT_PENDING at set=%0d idx=%0d for (%0d,%0d)",
+                                 $time, px, py, loc.set, loc.idx, m.hdr.origin_x, m.hdr.origin_y);
                     end
                 end else if (!oc_read_active) begin
                     $display("[%0t] PMU[%0d,%0d] OC_NEIGHBOR_READ_START: for (%0d,%0d) set=%0d idx=%0d",
@@ -1087,7 +1103,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // CommitIFC interfaces
     // ================================================================
     interface RecvCommit data_in;
-        method Action datain(ChannelMessageBits bits);
+        method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
             w_data_in_msg <= tagged Valid unpack(bits);
         endmethod
         method Bool accept();
@@ -1096,7 +1112,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endinterface
 
     interface RecvCommit token_in;
-        method Action datain(ChannelMessageBits bits);
+        method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
             w_token_in_msg <= tagged Valid unpack(bits);
         endmethod
         method Bool accept();
@@ -1151,8 +1167,16 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method ActionValue#(PMUSavedState) reconfigure(UInt#(32) new_rank) if (!rg_pending_ack_data[0]);
+    method ActionValue#(PMUSavedState) reconfigure(Maybe#(UInt#(32)) new_rank) if (!rg_pending_ack_data[0]);
         w_reconfiguring.send();
+
+
+        if (new_rank matches tagged Valid .r) begin
+            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            rg_rank <= r;
+        end else begin 
+            configured <= NOT_SELECTED;
+        end 
 
         PMUSavedState st = PMUSavedState {
             last_written: rg_last_written,
@@ -1175,22 +1199,34 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         if (rg_next_free matches tagged Valid .loc &&& loc.idx != 0) begin
             rg_next_free <= tagged Invalid;
         end
-        oc_read_active <= False;
-        rg_oc_nbr_loc <= tagged Invalid;
         rg_pending_token_out[0] <= tagged Invalid;
-        rg_rank <= new_rank;
+        
         return st;
     endmethod
 
     method Action restore(PMUSavedState st);
         w_restoring.send();
-        rg_last_written <= st.last_written;
-        rg_next_to_dequeue <= st.next_to_dequeue;
-        rg_head <= st.head;
-        rg_rank <= st.rank;
-        rg_next_pending_load <= isValid(st.next_to_dequeue) ? tagged Valid PMUStorageLoc { kind: st.next_to_dequeue.Valid.kind, x: st.next_to_dequeue.Valid.x, y: st.next_to_dequeue.Valid.y, set: st.next_to_dequeue.Valid.set, idx: st.next_to_dequeue.Valid.idx }: tagged Invalid;
-        rg_pending_token_out[0] <= st.pending_token_out;
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            rg_last_written <= st.last_written;
+            rg_next_to_dequeue <= st.next_to_dequeue;
+            rg_head <= st.head;
+            rg_rank <= st.rank;
+            rg_next_pending_load <= isValid(st.next_to_dequeue) ? tagged Valid PMUStorageLoc { kind: st.next_to_dequeue.Valid.kind, x: st.next_to_dequeue.Valid.x, y: st.next_to_dequeue.Valid.y, set: st.next_to_dequeue.Valid.set, idx: st.next_to_dequeue.Valid.idx }: tagged Invalid;
+            rg_pending_token_out[0] <= st.pending_token_out;
+            configured <= CONFIGURED;
+        end 
     endmethod
+
+    method Action set_default();
+        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            rg_last_written <= tagged Invalid;
+            rg_next_to_dequeue <= tagged Invalid;
+            rg_head <= tagged Invalid;
+            rg_next_pending_load <= tagged Invalid;
+            rg_pending_token_out[0] <= tagged Invalid;
+            configured <= CONFIGURED;
+        end 
+    endmethod 
 
     method Action set_rank(UInt#(32) r);
         rg_rank <= r;

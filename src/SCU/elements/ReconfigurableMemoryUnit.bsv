@@ -57,7 +57,7 @@ module mkMemoryUnit#(
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_out_idx  <- mkReg(1);
 
     PulseWire reconfiguring <- mkPulseWire;
-    Reg#(UInt#(32)) rank_count[3] <- mkCReg(3, 0);
+    Reg#(Int#(32)) rank_count[3] <- mkCReg(3, 0);
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
 
@@ -106,15 +106,6 @@ module mkMemoryUnit#(
     // Data_in: present data to PMU (fires first)
     // ================================================================
 
-    rule debug_reset_rank_count;
-        UInt#(32) r = 0;
-        r = r - 1;
-        if (rank_count[0] == r) begin 
-            rank_count[0] <= 0;
-            $display("ERROR: Rank count underflow. Resetting to 0");
-        end 
-    endrule 
-
     rule attach_inputs if (!reconfiguring);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             let is_for_ref_in = (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
@@ -125,14 +116,14 @@ module mkMemoryUnit#(
 
             if (is_for_ref_in) begin 
                 pmu.token_in.datain(input_fifos[i].first);
-            end else if (is_for_tile_in && rank_count[1] <= storage_limit) begin 
+            end else if (is_for_tile_in && rank_count[1] <= unpack(zeroExtend(pack(storage_limit)))) begin 
                 pmu.data_in.datain(input_fifos[i].first);
             end
         end 
     endrule 
 
     rule dequeue_and_pass if (!reconfiguring);
-        UInt#(32) new_rank_count = rank_count[2];
+        Int#(32) new_rank_count = rank_count[2];
     
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             let is_for_ref_in = (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
@@ -147,12 +138,14 @@ module mkMemoryUnit#(
                     ChannelMessage cm = unpack(input_fifos[i].first);
                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& zeroExtend(st) >= rank) begin 
                         new_rank_count = new_rank_count + 1;
+                        $display("Incrementing rank_count for channelmessage %s", fshow(cm));
                     end 
                     input_fifos[i].deq;
                 end else if (is_for_ref_in && pmu.token_in.accept) begin 
                     ChannelMessage cm = unpack(input_fifos[i].first);
                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
                         new_rank_count = new_rank_count - 1;
+                        $display("Decrementing rank_count for channelmessage %s", fshow(cm));
                     end 
                     input_fifos[i].deq;
                 end 
@@ -188,6 +181,10 @@ module mkMemoryUnit#(
         rank_count[2] <= new_rank_count;
     endrule
 
+    rule display_rank_count if (my_id matches tagged Valid .id);
+        $display("For SID: %d, rank_count: %d", id.sid.id, rank_count[2]);
+    endrule 
+
     // ================================================================
     // Configuration methods
     // ================================================================
@@ -195,6 +192,7 @@ module mkMemoryUnit#(
         reconfiguring.send();
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
+        Maybe#(UInt#(32)) new_rank = tagged Invalid;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
@@ -205,21 +203,24 @@ module mkMemoryUnit#(
                     rg_data_out_idx  <= buff.data_output_idx;
                     storage_limit    <= buff.storage_limit;
                     rank             <= buff.rank;
-
-                    PMUSavedState pmu_st <- pmu.reconfigure(unpack(extend(pack(buff.rank))));
-
-                    BufferizeState paused_st = BufferizeState {
-                        rank_count: rank_count[0],
-                        pmu_state: pmu_st
-                    };
+                    new_rank          = tagged Valid unpack(extend(pack(buff.rank)));
 
                     rank_count[0] <= 0;
-                    state = tagged Valid (tagged Tag_Bufferize paused_st);
                     configured <= SELECTED_BUT_NOT_CONFIGURED;
                 end
             endcase
         end else
             configured <= NOT_SELECTED;
+
+        
+        PMUSavedState pmu_st <- pmu.reconfigure(new_rank);
+
+        if (configured == CONFIGURED) begin
+            state = tagged Valid tagged Tag_Bufferize BufferizeState {
+                rank_count: rank_count[0],
+                pmu_state: pmu_st
+            };
+        end 
 
         return state;
     endmethod
@@ -244,6 +245,7 @@ module mkMemoryUnit#(
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             rank_count[0] <= 0;
             configured <= CONFIGURED;
+            pmu.set_default();
         end
     endmethod
 

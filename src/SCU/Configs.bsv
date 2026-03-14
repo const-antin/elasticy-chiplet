@@ -569,6 +569,6 @@ typedef struct {
 } BufferizeConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
-    UInt#(32) rank_count;
+    Int#(32) rank_count;
     PMUSavedState pmu_state;  // includes next_free
 } BufferizeState deriving (Bits, FShow, Eq);
