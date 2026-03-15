@@ -12,6 +12,7 @@ interface Stack#(numeric type depth, type t);
     method Action push(t item);
     method Action pop();
     method t top();
+    method Maybe#(t) topMaybe();
     method Bool notFull();
     method Bool notEmpty();
 endinterface 
@@ -29,6 +30,10 @@ module mkStack#(Integer depth) (Stack#(depth, t)) provisos (Bits#(t, a__));
 
     method t top() if (stack[0] matches tagged Valid .item);
         return item;
+    endmethod
+
+    method Maybe#(t) topMaybe();
+        return stack[0];
     endmethod
 
     method Bool notFull();

@@ -46,8 +46,7 @@ module mkScheduler#(
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table, // Tag_Request/Tag_Terminate forwarding with destination, per port
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table, // Tag_StartReading, per port
 
-    // Reg#(Maybe#(Entry)) response_to_ic, // This is where to route the packages to. This one has to be combinational on the other side!
-    FIFOF#(GlobalPortID) invalidate_target, // This is where to route the packages to. This one has to be combinational on the other side!
+    FIFOF#(GlobalPortID) invalidate_target,
 
     Integer unit_base_offset, // Global unit index offset for this compute type
     Integer num_resource_types, // Global interconnect width
@@ -61,30 +60,26 @@ module mkScheduler#(
     Add#(b__, TLog#(num_resources), 32), 
     FShow#(config_type), 
     Bits#(config_type, c__), 
-    HasStreamID#(config_type));
+    HasStreamID#(config_type),
+    HasPlacement#(config_type));
 
-    // function Entry idxToGlobalEntry(StreamID sid, UInt#(TLog#(num_resources)) local_idx); 
-    //     // Map linear local_idx across this compute type's grid using its per-type X dimension,
-    //     // then embed into global coords using the compute-type stride and base offset.
-    //     UInt#(32) li = extend(local_idx);
-    //     UInt#(32) lx = li % fromInteger(num_x_for_this_type);
-    //     UInt#(32) ly = li / fromInteger(num_x_for_this_type);
-    //     UInt#(32) x_val = fromInteger(unit_base_offset) + fromInteger(num_resource_types) * lx;
-    //     UInt#(32) y_val = ly;
-    //     return Entry { 
-    //         sid: sid, 
-    //         x: unpack(resize(pack(x_val))), 
-    //         y: unpack(resize(pack(y_val)))
-    //     };
-    // endfunction
-// 
     function Tuple2#(XLoc, YLoc) idToGlobalCoords(UInt#(TLog#(num_resources)) idx);
         UInt#(32) li = extend(idx);
-        UInt#(32) lx = li % fromInteger(num_x_for_this_type); // Column within this compute type (0 or 1)
-        UInt#(32) ly = li / fromInteger(num_x_for_this_type); // Row (0, 1, or 2)
+        UInt#(32) lx = li % fromInteger(num_x_for_this_type);
+        UInt#(32) ly = li / fromInteger(num_x_for_this_type);
         UInt#(32) x_val = fromInteger(unit_base_offset) + fromInteger(num_resource_types) * lx;
-        UInt#(32) y_val = fromInteger(unit_y_offset) + ly; // Add y_offset to account for units not starting at y=0
+        UInt#(32) y_val = fromInteger(unit_y_offset) + ly;
         return tuple2(unpack(resize(pack(x_val))), unpack(resize(pack(y_val))));
+    endfunction
+
+    function Maybe#(UInt#(TLog#(num_resources))) locationToResourceIdx(Location loc);
+        Maybe#(UInt#(TLog#(num_resources))) res = tagged Invalid;
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+            let coords = idToGlobalCoords(fromInteger(i));
+            if (!isValid(res) && coords.fst == loc.x && coords.snd == loc.y)
+                res = tagged Valid fromInteger(i);
+        end
+        return res;
     endfunction
     
     Reg#(Bool) started <- mkReg(False);
@@ -92,9 +87,18 @@ module mkScheduler#(
     RegFile#(UInt#(TLog#(num_slots)), config_type) configs <- mkRegFile(0, fromInteger(valueOf(num_slots)));
     RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)));
     RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFile(0, fromInteger(valueOf(num_slots)));
+    RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location)) placements <- mkRegFile(0, fromInteger(valueOf(num_slots)));
 
-    // (node_to_schedule, needs_response_on_interconnect_bus, requestor_location_if_any)
-    Stack#(num_slots, Tuple3#(GlobalPortID, Bool, Maybe#(Location))) ready <- mkStack(valueOf(num_slots));
+    // Per-resource ready stacks for location-tagged instructions
+    // Entry: (node_id, needs_response, requestor_loc, ready_timestamp)
+    Vector#(num_resources, Stack#(num_slots, Tuple4#(GlobalPortID, Bool, Maybe#(Location), UInt#(16)))) per_resource_ready
+        <- replicateM(mkStack(valueOf(num_slots)));
+
+    // Global ready stack for untagged instructions
+    Stack#(num_slots, Tuple4#(GlobalPortID, Bool, Maybe#(Location), UInt#(16))) global_ready
+        <- mkStack(valueOf(num_slots));
+
+    Reg#(UInt#(16)) ready_counter <- mkReg(0);
 
     Reg#(Vector#(num_resources, Bit#(NUM_PORTS))) last_blocked <- mkReg(replicate(0));
     Reg#(Vector#(num_resources, Maybe#(GlobalPortID))) presently_mapped <- mkReg(replicate(tagged Invalid));
@@ -115,8 +119,6 @@ module mkScheduler#(
     function is_zero(x) = x == 0;
     function find_inactive(x) = findIndex(is_zero, x);
     
-    // If a requestor location is provided, avoid scheduling onto a resource at the same physical location.
-    // Two-pass selection: prefer unmapped slots to avoid unnecessary evictions.
     function Maybe#(UInt#(TLog#(num_resources))) find_inactive_avoiding_location(
         Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) act,
         Maybe#(Location) avoid_m
@@ -144,7 +146,22 @@ module mkScheduler#(
             return isValid(unmapped_res) ? unmapped_res : mapped_res;
         end
     endfunction
+
     function Bool already_allocated(GlobalPortID id, Maybe#(GlobalPortID) mapped) = isValid(mapped) &&& mapped.Valid.sid == id.sid;
+
+    function Bool all_stacks_not_full();
+        Bool ok = global_ready.notFull;
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
+            ok = ok && per_resource_ready[i].notFull;
+        return ok;
+    endfunction
+
+    function Bool any_stack_not_empty();
+        Bool ne = global_ready.notEmpty;
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
+            ne = ne || per_resource_ready[i].notEmpty;
+        return ne;
+    endfunction
 
     rule display_activity if (started);
         `DEBUG_SCHEDULER_DISPLAY(("Activity for compute type: ", fshow(my_compute_type), fshow(activity)));
@@ -163,107 +180,200 @@ module mkScheduler#(
     endrule
 
     rule display_ready if (started);
-        `DEBUG_SCHEDULER_DISPLAY(("Next ready node for compute type %s: %s", fshow(my_compute_type), fshow(ready.top)));
+        `DEBUG_SCHEDULER_DISPLAY(("Ready stacks for compute type %s: global_empty=%d", fshow(my_compute_type), !global_ready.notEmpty));
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+            `DEBUG_SCHEDULER_DISPLAY(("  per_resource_ready[%d] empty=%d", i, !per_resource_ready[i].notEmpty));
+        end
     endrule 
 
-    // (* fire_when_enabled *)  // Commented out due to scheduling conflicts
-    rule schedule_it if (started &&&
-        find_inactive_avoiding_location(activity, tpl_3(ready.top)) matches tagged Valid .idx
-    );
-        `DEBUG_SCHEDULER_DISPLAY(("chose %d as the inactive node in scheduler for compute type %s", idx, fshow(my_compute_type)));
-        `DEBUG_SCHEDULER_DISPLAY(("All nodes: ", fshow(activity)));
+    // Location-aware scheduling with timestamp-based cross-stack priority.
+    // Phase 1: find the best tagged candidate (most recent top among per-resource stacks of inactive resources).
+    // Phase 2: find the global candidate (top of global stack, if an inactive resource is available).
+    // Phase 3: compare timestamps and dispatch the more recent one.
+    rule schedule_it if (started);
+        // Phase 1: best tagged candidate
+        Maybe#(UInt#(TLog#(num_resources))) best_tagged_ri = tagged Invalid;
+        UInt#(16) best_tagged_ts = 0;
+        GlobalPortID best_tagged_node = ?;
+        Bool best_tagged_needs_resp = ?;
+        Maybe#(Location) best_tagged_req_loc = tagged Invalid;
 
-        let entry = ready.top; // (next_node, needs_response, requestor_location_if_any)
-        let next_node = tpl_1(entry);
-        let needs_response = tpl_2(entry);
-        let requestor_loc_m = tpl_3(entry);
-        `DEBUG_SCHEDULER_DISPLAY(("Allocating the new node %s", fshow(next_node)));
-        `DEBUG_SCHEDULER_DISPLAY(("Requestor location constraint: %s", fshow(requestor_loc_m)));
-        let coords = idToGlobalCoords(idx);
-
-        let allocated = findIndex(already_allocated(next_node), presently_mapped);
-
-        if (allocated matches tagged Valid .v) begin 
-            // Mark the node as utilized by updating activity
-            next_activity[v].send();
-            `DEBUG_SCHEDULER_DISPLAY(("Node %d is already allocated", next_node));
-            `DEBUG_SCHEDULER_DISPLAY(("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase."));
-        end else begin
-            Bool fifos_ready = startreading_to_preemption_table[0].notFull;
-            for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
-                fifos_ready = fifos_ready && requests_to_preemption_table[i].notFull;
-
-            if (fifos_ready) begin
-                ready.pop;
-                marked_as_ready.upd(truncate(next_node.sid.id), False);
-
-                presently_mapped[idx] <= tagged Valid next_node;
-                let next_config = configs.sub(truncate(next_node.sid.id));
-                `DEBUG_SCHEDULER_DISPLAY(("Next config: %s", fshow(next_config)));
-                let old_is_blocked <- allocate[idx](next_config, last_blocked[idx]);
-                let reason = activity_in[idx];
-
-                if (old_is_blocked != last_blocked[idx]) begin 
-                    `DEBUG_SCHEDULER_DISPLAY(("BLOCKED DOES NOT MATCH!"));
-                    `DEBUG_SCHEDULER_DISPLAY(("Old is blocked: %d", old_is_blocked));
-                    `DEBUG_SCHEDULER_DISPLAY(("Last blocked: %d", last_blocked[idx]));
-                end 
-
-                let seen_as_blocked = old_is_blocked != 0 || pack(last_blocked[idx]) != 0; // TODO: Check which one is sufficient
-
-                if (presently_mapped[idx] matches tagged Valid .g) begin 
-                    let v = g.sid;
-                    invalidate_target.enq(GlobalPortID { sid: g.sid, pid: 0 });
-                    blocked.upd(truncate(v.id), seen_as_blocked);
-                    if (seen_as_blocked) begin 
-                        `DEBUG_SCHEDULER_DISPLAY(("Prior node %d is seen as blocked", v.id));
-                    end else begin 
-                        `DEBUG_SCHEDULER_DISPLAY(("Prior node %d is seen as idling", v.id));
-                    end 
-                end 
-
-                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-                    let node = next_node;
-                    node.pid = fromInteger(i);
-                    startreading_to_preemption_table[i].enq(tagged Tag_StartReading StartReading { request_id: node, x: coords.fst, y: coords.snd });
-                end
-
-                let sid_slot = truncate(next_node.sid.id);
-                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-                    if (pending_request[i].sub(sid_slot) matches tagged Valid .rq) begin
-                        `DEBUG_SCHEDULER_DISPLAY(("Pending: forwarding buffered request for %s to (%d,%d)", fshow(rq.request_id), coords.fst, coords.snd));
-                        request_dest[i].upd(sid_slot, tagged Valid Location { x: coords.fst, y: coords.snd });
-                        requests_to_preemption_table[i].enq(SchedulerToPreemptionWithDest {
-                            stp: tagged Tag_Request rq,
-                            dest_x: coords.fst,
-                            dest_y: coords.snd
-                        });
-                        pending_request[i].upd(sid_slot, tagged Invalid);
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+            if (activity[i] == 0) begin
+                if (per_resource_ready[i].topMaybe matches tagged Valid .entry) begin
+                    let ts = tpl_4(entry);
+                    if (!isValid(best_tagged_ri) || ts > best_tagged_ts) begin
+                        best_tagged_ri = tagged Valid fromInteger(i);
+                        best_tagged_ts = ts;
+                        best_tagged_node = tpl_1(entry);
+                        best_tagged_needs_resp = tpl_2(entry);
+                        best_tagged_req_loc = tpl_3(entry);
                     end
                 end
-
-                w_new <= tagged Valid idx;
-            end else begin 
-                `DEBUG_SCHEDULER_DISPLAY(("FIFOs to preemption table are full"));
-                `DEBUG_SCHEDULER_DISPLAY(("Cannot schedule node yet."));
             end
-        end 
+        end
+
+        // Phase 2: global candidate
+        Maybe#(UInt#(TLog#(num_resources))) global_target_ri = tagged Invalid;
+        UInt#(16) global_ts = 0;
+        GlobalPortID global_node = ?;
+        Bool global_needs_resp = ?;
+        Maybe#(Location) global_req_loc = tagged Invalid;
+
+        if (global_ready.topMaybe matches tagged Valid .entry) begin
+            global_ts = tpl_4(entry);
+            global_node = tpl_1(entry);
+            global_needs_resp = tpl_2(entry);
+            global_req_loc = tpl_3(entry);
+            global_target_ri = find_inactive_avoiding_location(activity, tpl_3(entry));
+        end
+
+        // Phase 3: compare and decide
+        Bool use_global = False;
+        Maybe#(UInt#(TLog#(num_resources))) chosen_ri = tagged Invalid;
+        GlobalPortID next_node = ?;
+        Bool needs_response = ?;
+        Maybe#(Location) requestor_loc_m = tagged Invalid;
+
+        if (isValid(global_target_ri) && isValid(best_tagged_ri)) begin
+            if (global_ts > best_tagged_ts) begin
+                use_global = True;
+                chosen_ri = global_target_ri;
+                next_node = global_node;
+                needs_response = global_needs_resp;
+                requestor_loc_m = global_req_loc;
+            end else begin
+                chosen_ri = best_tagged_ri;
+                next_node = best_tagged_node;
+                needs_response = best_tagged_needs_resp;
+                requestor_loc_m = best_tagged_req_loc;
+            end
+        end else if (isValid(global_target_ri)) begin
+            use_global = True;
+            chosen_ri = global_target_ri;
+            next_node = global_node;
+            needs_response = global_needs_resp;
+            requestor_loc_m = global_req_loc;
+        end else if (isValid(best_tagged_ri)) begin
+            chosen_ri = best_tagged_ri;
+            next_node = best_tagged_node;
+            needs_response = best_tagged_needs_resp;
+            requestor_loc_m = best_tagged_req_loc;
+        end
+
+        // Phase 4: dispatch the winner
+        if (chosen_ri matches tagged Valid .idx) begin
+            `DEBUG_SCHEDULER_DISPLAY(("chose %d as the inactive node in scheduler for compute type %s (use_global=%d)", idx, fshow(my_compute_type), use_global));
+            `DEBUG_SCHEDULER_DISPLAY(("All nodes: ", fshow(activity)));
+            `DEBUG_SCHEDULER_DISPLAY(("Allocating the new node %s", fshow(next_node)));
+            `DEBUG_SCHEDULER_DISPLAY(("Requestor location constraint: %s", fshow(requestor_loc_m)));
+            let coords = idToGlobalCoords(idx);
+
+            let allocated = findIndex(already_allocated(next_node), presently_mapped);
+
+            if (allocated matches tagged Valid .v) begin 
+                next_activity[v].send();
+                `DEBUG_SCHEDULER_DISPLAY(("Node %d is already allocated", next_node));
+                `DEBUG_SCHEDULER_DISPLAY(("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase."));
+            end else begin
+                Bool fifos_ready = startreading_to_preemption_table[0].notFull;
+                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+                    fifos_ready = fifos_ready && requests_to_preemption_table[i].notFull;
+
+                if (fifos_ready) begin
+                    // Pop from the winning stack
+                    if (use_global) begin
+                        global_ready.pop;
+                    end else begin
+                        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+                            if (idx == fromInteger(i))
+                                per_resource_ready[i].pop;
+                        end
+                    end
+                    marked_as_ready.upd(truncate(next_node.sid.id), False);
+
+                    presently_mapped[idx] <= tagged Valid next_node;
+                    let next_config = configs.sub(truncate(next_node.sid.id));
+                    `DEBUG_SCHEDULER_DISPLAY(("Next config: %s", fshow(next_config)));
+                    let old_is_blocked <- allocate[idx](next_config, last_blocked[idx]);
+                    let reason = activity_in[idx];
+
+                    if (old_is_blocked != last_blocked[idx]) begin 
+                        `DEBUG_SCHEDULER_DISPLAY(("BLOCKED DOES NOT MATCH!"));
+                        `DEBUG_SCHEDULER_DISPLAY(("Old is blocked: %d", old_is_blocked));
+                        `DEBUG_SCHEDULER_DISPLAY(("Last blocked: %d", last_blocked[idx]));
+                    end 
+
+                    let seen_as_blocked = old_is_blocked != 0 || pack(last_blocked[idx]) != 0;
+
+                    if (presently_mapped[idx] matches tagged Valid .g) begin 
+                        let v = g.sid;
+                        invalidate_target.enq(GlobalPortID { sid: g.sid, pid: 0 });
+                        blocked.upd(truncate(v.id), seen_as_blocked);
+                        if (seen_as_blocked) begin 
+                            `DEBUG_SCHEDULER_DISPLAY(("Prior node %d is seen as blocked", v.id));
+                        end else begin 
+                            `DEBUG_SCHEDULER_DISPLAY(("Prior node %d is seen as idling", v.id));
+                        end 
+                    end 
+
+                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
+                        let node = next_node;
+                        node.pid = fromInteger(i);
+                        startreading_to_preemption_table[i].enq(tagged Tag_StartReading StartReading { request_id: node, x: coords.fst, y: coords.snd });
+                    end
+
+                    let sid_slot = truncate(next_node.sid.id);
+                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+                        if (pending_request[i].sub(sid_slot) matches tagged Valid .rq) begin
+                            `DEBUG_SCHEDULER_DISPLAY(("Pending: forwarding buffered request for %s to (%d,%d)", fshow(rq.request_id), coords.fst, coords.snd));
+                            request_dest[i].upd(sid_slot, tagged Valid Location { x: coords.fst, y: coords.snd });
+                            requests_to_preemption_table[i].enq(SchedulerToPreemptionWithDest {
+                                stp: tagged Tag_Request rq,
+                                dest_x: coords.fst,
+                                dest_y: coords.snd
+                            });
+                            pending_request[i].upd(sid_slot, tagged Invalid);
+                        end
+                    end
+
+                    w_new <= tagged Valid idx;
+                end else begin 
+                    `DEBUG_SCHEDULER_DISPLAY(("FIFOs to preemption table are full"));
+                    `DEBUG_SCHEDULER_DISPLAY(("Cannot schedule node yet."));
+                end
+            end 
+        end
     endrule
 
     (* descending_urgency = "handle_unblock, schedule_it" *)
-    rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& ready.notFull &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == True);
+    rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& all_stacks_not_full() &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == True);
         `DEBUG_SCHEDULER_DISPLAY(("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type)));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
         let still_mapped = findIndex(already_allocated(x), presently_mapped);
         if (still_mapped matches tagged Valid .v) begin
-            // Stream is still running at its CU -- just refresh activity, don't reschedule
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is still mapped at slot %d, refreshing activity only", x.sid.id, v));
             next_activity[v].send();
         end else if (!marked_as_ready.sub(truncate(x.sid.id))) begin 
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is marked as ready", x.sid.id));
             marked_as_ready.upd(truncate(x.sid.id), True);
-            ready.push(tuple3(x, False, tagged Invalid));
+            let placement = placements.sub(truncate(x.sid.id));
+            let entry = tuple4(x, False, tagged Invalid, ready_counter);
+            ready_counter <= ready_counter + 1;
+            if (placement matches tagged Valid .loc) begin
+                let maybe_ri = locationToResourceIdx(loc);
+                if (maybe_ri matches tagged Valid .ri) begin
+                    for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+                        if (ri == fromInteger(i))
+                            per_resource_ready[i].push(entry);
+                    end
+                end else begin
+                    global_ready.push(entry);
+                end
+            end else begin
+                global_ready.push(entry);
+            end
         end else begin 
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is already marked as ready", x.sid.id));
         end 
@@ -324,7 +434,7 @@ module mkScheduler#(
 
     (* descending_urgency = "handle_unblock, handle_request" *)
     (* descending_urgency = "drain_stale_unblock, handle_request" *)
-    (* descending_urgency = "schedule_it, handle_request" *)
+    (* descending_urgency = "handle_request, schedule_it" *)
     rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
         `DEBUG_SCHEDULER_DISPLAY( ("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type)) );
         let req_tup = request_from_ic.first;
@@ -356,9 +466,24 @@ module mkScheduler#(
                     request_from_ic.deq;
                     pending_request[id.pid].upd(sid_slot, tagged Valid rq_type);
                     request_dest[id.pid].upd(sid_slot, tagged Invalid);
-                    if (!is_ready &&& ready.notFull) begin
+                    if (!is_ready &&& all_stacks_not_full()) begin
                         marked_as_ready.upd(truncate(id.sid.id), True);
-                        ready.push(tuple3(id, True, tagged Valid requestor_loc));
+                        let placement = placements.sub(truncate(id.sid.id));
+                        let entry = tuple4(id, True, tagged Valid requestor_loc, ready_counter);
+                        ready_counter <= ready_counter + 1;
+                        if (placement matches tagged Valid .loc) begin
+                            let maybe_ri = locationToResourceIdx(loc);
+                            if (maybe_ri matches tagged Valid .ri) begin
+                                for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+                                    if (ri == fromInteger(i))
+                                        per_resource_ready[i].push(entry);
+                                end
+                            end else begin
+                                global_ready.push(entry);
+                            end
+                        end else begin
+                            global_ready.push(entry);
+                        end
                     end
                 end
             end
@@ -395,21 +520,17 @@ module mkScheduler#(
             if (next_activity[i]) begin 
                 new_activity[i] = activity[i] << 1 | 1;
             end else if (activity_in[i] == tagged Tag_Active) begin 
-                // $display("Node %d is active", i);
                 new_activity[i] = activity[i] << 1 | 1;
             end else if (w_new matches tagged Valid .v &&& extend(v) == i) begin 
-                // $display("Node %d is being reallocated", i);
                 new_activity[i] = activity[i] << 1 | 1;
             end  
             else begin 
-                // $display("Node %d is inactive", i);
                 new_activity[i] = activity[i] << 1 | 0;
                 if (activity_in[i] matches tagged Tag_Blocked .blocked) begin 
                     new_blocked[i] = blocked;
                 end 
             end
         end 
-        // $display("Ready: ", fshow(ready.notEmpty));
         activity <= new_activity;
         last_blocked <= new_blocked;
     endrule
@@ -420,12 +541,30 @@ module mkScheduler#(
         configs.upd(id, cfg);
         blocked.upd(id, False);
         marked_as_ready.upd(id, is_ready);
+        let placement = getPlacement(cfg);
+        placements.upd(id, placement);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             request_dest[i].upd(id, tagged Invalid);
             pending_request[i].upd(id, tagged Invalid);
         end
-        if (is_ready)
-            ready.push(tuple3(GlobalPortID {sid: getStreamID(cfg), pid: 0}, False, tagged Invalid));
+        if (is_ready) begin
+            let gpid = GlobalPortID {sid: getStreamID(cfg), pid: 0};
+            let entry = tuple4(gpid, False, tagged Invalid, ready_counter);
+            ready_counter <= ready_counter + 1;
+            if (placement matches tagged Valid .loc) begin
+                let maybe_ri = locationToResourceIdx(loc);
+                if (maybe_ri matches tagged Valid .ri) begin
+                    for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+                        if (ri == fromInteger(i))
+                            per_resource_ready[i].push(entry);
+                    end
+                end else begin
+                    global_ready.push(entry);
+                end
+            end else begin
+                global_ready.push(entry);
+            end
+        end
     endmethod
 
     method Action start();
@@ -446,7 +585,7 @@ module mkScheduler#(
     endmethod 
 
     method Bool is_finished();
-        return started &&& pack(activity) == 0 &&& !ready.notEmpty;
+        return started &&& pack(activity) == 0 &&& !any_stack_not_empty();
     endmethod 
 
 endmodule
