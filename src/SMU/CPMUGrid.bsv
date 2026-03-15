@@ -230,7 +230,6 @@ import "BDPI" function Bool     c_grid_can_put      (int x,int y,int port);
 import "BDPI" function ActionValue#(Bit#(CmsgBitsWidth)) c_grid_get_bits (int x,int y,int port);
 import "BDPI" function Action   c_grid_tick();
 import "BDPI" function Action   c_grid_set_pmu_rank (int y, int x, int rank);
-import "BDPI" function Action   c_grid_reset_store_state (int y, int x);
 
 // Pause/Resume support (BDPI): compactly encode Maybe#(StorageAddr)
 // Each 64-bit word packs one Maybe#(StorageAddr):

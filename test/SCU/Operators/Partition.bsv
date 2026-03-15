@@ -51,7 +51,7 @@ module mkPartitionTest (Test);
             $display("Starting partition test");
         endaction 
         action
-            let x <- partition.set_new_config(tagged Valid tagged Tag_Partition PartitionConfig { min_sel_idx: 0, output_idx: cons(tagged Valid 0, cons(tagged Valid 1, cons(tagged Valid 2, cons(tagged Valid 3, nil))))});
+            let x <- partition.set_new_config(tagged Valid tagged Tag_Partition PartitionConfig { min_sel_idx: 0, output_idx: cons(tagged Valid 0, cons(tagged Valid 1, cons(tagged Valid 2, cons(tagged Valid 3, nil)))), hold_rank: 0});
             $display("Set config: %s", fshow(x));
         endaction 
         action
@@ -134,7 +134,7 @@ module mkPartitionSkewedInputTest (Test);
 
     mkAutoFSM(seq
         action
-            let _ <- partition.set_new_config(tagged Valid tagged Tag_Partition PartitionConfig { min_sel_idx: 0, output_idx: cons(tagged Valid 0, cons(tagged Valid 1, cons(tagged Valid 2, cons(tagged Valid 3, nil))))});
+            let _ <- partition.set_new_config(tagged Valid tagged Tag_Partition PartitionConfig { min_sel_idx: 0, output_idx: cons(tagged Valid 0, cons(tagged Valid 1, cons(tagged Valid 2, cons(tagged Valid 3, nil)))), hold_rank: 0});
         endaction
         action partition.set_default_config(); endaction
 

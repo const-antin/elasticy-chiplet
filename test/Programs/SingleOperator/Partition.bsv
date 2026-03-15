@@ -44,7 +44,7 @@ targets[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:Comput
  ReconfigurableMETA_CHAIN_3_Config config_0 = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(0), max: fromInteger(3)} /* no meta node in group */,
     mu2: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(1), max: fromInteger(4)} /* no meta node in group */,
-    mu3: tagged Valid tagged Tag_Partition PartitionConfig {input_idx: fromInteger(0), sel_idx: fromInteger(1), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Nil)), tagged Invalid), min_sel_idx: fromInteger(0)} /* no meta node in group */,
+    mu3: tagged Valid tagged Tag_Partition PartitionConfig {input_idx: fromInteger(0), sel_idx: fromInteger(1), output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Nil)), tagged Invalid), min_sel_idx: fromInteger(0), hold_rank: 0} /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_MU },
     targets: targets,
     ready: True

@@ -41,6 +41,7 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) sel_idx;
     Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
     UInt#(TLog#(MAX_PARTITION)) min_sel_idx;
+    StopToken hold_rank;
 } PartitionConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -120,6 +121,29 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
 } PrinterConfig deriving (Bits, FShow, Eq);
 
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) output_idx;
+} ParallelHelperConfig deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) output_idx;
+} ParallelSyncConfig deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+} DeparallelizeConfig deriving (Bits, FShow, Eq);
+
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) data_output_idx;
+    UInt#(TLog#(NUM_PORTS)) pred_output_idx;
+    StopToken rank;
+    UInt#(32) threshold;
+} ThresholdConfig deriving (Bits, FShow, Eq);
+
 typedef union tagged {
     AccumRetileConfig Tag_AccumRetile;
     BroadcastConfig Tag_Broadcast;
@@ -136,8 +160,11 @@ typedef union tagged {
     TiledReshapeConfig Tag_TiledReshape;
     TiledRetileStreamifyConfig Tag_RetileStreamify;
     CounterConfig Tag_Counter;
-
     PrinterConfig Tag_Printer;
+    ParallelHelperConfig Tag_ParallelHelper;
+    ParallelSyncConfig Tag_ParallelSync;
+    DeparallelizeConfig Tag_Deparallelize;
+    ThresholdConfig Tag_Threshold;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
 // Definition of Meta-Node State 
@@ -200,6 +227,21 @@ typedef struct {
     UInt#(TAdd#(TLog#(TILE_SIZE), 1)) col_idx;
 } TiledRetileStreamifyState deriving (Bits, FShow, Eq);
 
+typedef struct {
+    Bool flip;
+} ParallelHelperState deriving (Bits, FShow, Eq);
+
+typedef struct {} ParallelSyncState deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Bool do_a;
+} DeparallelizeState deriving (Bits, FShow, Eq);
+
+typedef struct {
+    UInt#(32) cur_count;
+    Bool last_pred;
+} ThresholdState deriving (Bits, FShow, Eq);
+
 typedef union tagged {
     AccumRetileState Tag_AccumRetile;
     BroadcastState Tag_Broadcast;
@@ -216,8 +258,11 @@ typedef union tagged {
     TiledReshapeState Tag_TiledReshape;
     TiledRetileStreamifyState Tag_RetileStreamify;
     CounterState Tag_Counter;
-
     PrinterState Tag_Printer;
+    ParallelHelperState Tag_ParallelHelper;
+    ParallelSyncState Tag_ParallelSync;
+    DeparallelizeState Tag_Deparallelize;
+    ThresholdState Tag_Threshold;
 } ReconfigurableMetaUnitState deriving (Bits, FShow, Eq);
 
 // All data required to preempt/resume a meta-node
@@ -305,6 +350,27 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         tagged Tag_Printer .x: begin
             // Printer has no output, only input
             input_indices[0] = tagged Valid x.input_idx;
+        end
+        tagged Tag_ParallelHelper .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx[0];
+            output_indices[1] = tagged Valid x.output_idx[1];
+        end
+        tagged Tag_ParallelSync .x: begin
+            input_indices[0] = tagged Valid x.input_idx[0];
+            input_indices[1] = tagged Valid x.input_idx[1];
+            output_indices[0] = tagged Valid x.output_idx[0];
+            output_indices[1] = tagged Valid x.output_idx[1];
+        end
+        tagged Tag_Deparallelize .x: begin
+            input_indices[0] = tagged Valid x.input_idx[0];
+            input_indices[1] = tagged Valid x.input_idx[1];
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Threshold .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices[0] = tagged Valid x.data_output_idx;
+            output_indices[1] = tagged Valid x.pred_output_idx;
         end
     endcase
 

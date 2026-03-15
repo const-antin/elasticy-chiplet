@@ -90,7 +90,8 @@ ReconfigurableMETA_CHAIN_3_Config config_2 = ReconfigurableMETA_CHAIN_3_Config {
         input_idx: fromInteger(0),
         sel_idx: fromInteger(1),
         output_idx: vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Nil)), tagged Invalid),
-        min_sel_idx: fromInteger(0)
+        min_sel_idx: fromInteger(0),
+        hold_rank: 0
     },
     mu2: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
     mu3: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(1)},

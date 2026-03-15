@@ -79,7 +79,8 @@ module mkPartitionRotatePromoteOuterTest (Test);
             input_idx: 0,
             sel_idx: 0,
             min_sel_idx: 0,
-            output_idx: output_idx
+            output_idx: output_idx,
+            hold_rank: 0
         });
 
 
