@@ -57,8 +57,6 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     // Column 3: Matmul at (3,0)..(3,5)
     // Column 4: PMU at (4,0)..(4,5)
 
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
     VCInterconnectIfc#(5, 6, NUM_PORTS) interconnect <- mkVCInterconnect_ModernHeteroSystem;
     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
 
@@ -90,8 +88,8 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         matmul_units[i] <- mkReconfigurableMATMUL_0PRE_0POST(Location { x: 3, y: i });
     end
 
-    // PMU at (4, 0..3)
-    Vector#(4, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
+    // PMU at (4, 0..5)
+    Vector#(6, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (UInt#(32) i = 0; i < 6; i = i + 1) begin
         XLoc neighbor_x = truncate(i % 3);
         YLoc neighbor_y = truncate(i / 3);
@@ -335,7 +333,7 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         end
     end
 
-    // Wire BFS channels between adjacent PMU units in the 2x2 grid
+    // Wire BFS channels between adjacent PMU units in the 3x2 grid
     // DIR_N=0, DIR_S=1, DIR_W=2, DIR_E=3
     for (Integer gy = 0; gy < valueOf(NUM_PMUS_Y); gy = gy + 1) begin
         for (Integer gx = 0; gx < valueOf(NUM_PMUS_X); gx = gx + 1) begin
@@ -369,11 +367,11 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         end
     end
 
-    // NoC routing: shared bus with per-destination delivery
+    // TODO: This is still kind of cheap. NoC routing: shared bus with per-destination delivery (3x2 PMU grid)
     FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);
-    Vector#(4, FIFOF#(PMUNocBits)) noc_dst <- replicateM(mkSizedFIFOF(8));
+    Vector#(TMul#(NUM_PMUS_X, NUM_PMUS_Y), FIFOF#(PMUNocBits)) noc_dst <- replicateM(mkSizedFIFOF(8));
 
-    for (Integer i = 0; i < 4; i = i + 1) begin
+    for (Integer i = 0; i < valueOf(NUM_PMUS_X) * valueOf(NUM_PMUS_Y); i = i + 1) begin
         mkConnection(toGet(noc_dst[i]), pmu_units[i].bfs_noc_in);
         rule noc_src;
             let b <- pmu_units[i].bfs_noc_out.get();
@@ -383,7 +381,7 @@ module mkModernHeteroSystem (ModernHeteroSystem);
 
     rule noc_deliver (noc_bus.notEmpty);
         PMUNocMsg msg = unpack(noc_bus.first);
-        Bit#(2) idx = {pack(msg.hdr.target_y)[0], pack(msg.hdr.target_x)[0]};
+        UInt#(4) idx = extend(msg.hdr.target_y) * fromInteger(valueOf(NUM_PMUS_X)) + extend(msg.hdr.target_x);
         if (noc_dst[idx].notFull) begin
             noc_bus.deq;
             noc_dst[idx].enq(noc_bus.first);
