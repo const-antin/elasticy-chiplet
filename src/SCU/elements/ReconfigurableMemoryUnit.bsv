@@ -122,7 +122,7 @@ module mkMemoryUnit#(
                 
                 if (is_for_tile_in && pmu.data_in.accept) begin 
                     ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& zeroExtend(st) >= rank) begin 
+                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& st >= rank) begin 
                         new_rank_count = new_rank_count + 1;
                         $display("Incrementing rank_count for channelmessage %s", fshow(cm));
                     end 
@@ -178,7 +178,7 @@ module mkMemoryUnit#(
         reconfiguring.send();
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
-        Maybe#(UInt#(32)) new_rank = tagged Invalid;
+        Maybe#(StopToken) new_rank = tagged Invalid;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
@@ -189,7 +189,7 @@ module mkMemoryUnit#(
                     rg_data_out_idx  <= buff.data_output_idx;
                     storage_limit    <= buff.storage_limit;
                     rank             <= buff.rank;
-                    new_rank          = tagged Valid unpack(extend(pack(buff.rank)));
+                    new_rank          = tagged Valid buff.rank;
 
                     rank_count[0] <= 0;
                     configured <= SELECTED_BUT_NOT_CONFIGURED;

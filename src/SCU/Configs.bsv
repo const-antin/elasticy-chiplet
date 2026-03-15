@@ -30,7 +30,7 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_data;
     UInt#(TLog#(NUM_PORTS)) input_ref;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    UInt#(8) rank;
+    StopToken rank;
 } ExpandRefConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -86,7 +86,7 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_data;
     UInt#(TLog#(NUM_PORTS)) input_ref;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    UInt#(8) rank;
+    StopToken rank;
 } RepeatRefConfig deriving (Bits, FShow, Eq);
 
 typedef struct {

@@ -324,7 +324,7 @@ typedef struct {
     Maybe#(PMUStorageLoc) last_written;
     Maybe#(PMUReadReq)    next_to_dequeue;
     Maybe#(PMUStorageLoc) head;
-    UInt#(32)             rank;
+    StopToken             rank;
     Maybe#(TokenOut)      pending_token_out;
 } PMUSavedState deriving (Bits, Eq, FShow);
 

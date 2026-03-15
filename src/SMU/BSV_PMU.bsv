@@ -34,10 +34,10 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method ActionValue#(PMUSavedState) reconfigure(Maybe#(UInt#(32)) new_rank);
+    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank);
     method Action restore(PMUSavedState state);
     method Action set_default();
-    method Action set_rank(UInt#(32) r);
+    method Action set_rank(StopToken r);
     method Bool is_active();
 endinterface
 
@@ -85,7 +85,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Reg#(Bool)                  rg_space_req_in_flight  <- mkConfigReg(False);
     Reg#(Bool)                  rg_pending_ack_data[2]  <- mkCReg(2, False);
 
-    Reg#(UInt#(32)) rg_rank  <- mkConfigReg(1);
+    Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(UInt#(32)) rg_epoch <- mkConfigReg(0);
 
     // On-chip storage: RegFile (flat indexed)
@@ -248,7 +248,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                        &&& !w_reconfiguring &&& !w_restoring);
         PMUStorageLoc loc = fromMaybe(?, rg_next_free);
         PMUTaggedTile tt = PMUTaggedTile { t: tile_data, st: st_val };
-        StopEval se = processStopToken(st_val, unpack(truncate(pack(rg_rank))));
+        StopEval se = processStopToken(st_val, rg_rank);
         tt.st = se.new_st;
 
         Bool token_blocked = se.emit && isValid(rg_pending_token_out[0]);
@@ -358,7 +358,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                     nxt = tagged Valid mem_np.sub(truncate(pack(loc.set)));
 
                 if (nk_val == NEXT_NONE)
-                    tt.st = unpack(truncate(pack(rg_rank))) + rg_next_to_dequeue.Valid.st;
+                    tt.st = rg_rank + rg_next_to_dequeue.Valid.st;
                 else
                     $display("[%0t] PMU[%0d,%0d] ELSE-CASE LOAD: set=%0d idx=%0d tile=%h st=%0d nk=%0d, nxt=%s",
                              $time, px, py, loc.set, loc.idx, tt.t, tt.st, nk_val, fshow(nxt));
@@ -442,7 +442,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         $display("[%0t] PMU[%0d,%0d] OFFCHIP READ: epoch=%0d set=%0d idx=%0d nk=%0d",
                  $time, px, py, rg_epoch, loc.set, loc.idx, nk_val);
         if (nk_val == NEXT_NONE)
-            tt.st = unpack(truncate(pack(rg_rank))) + rg_next_to_dequeue.Valid.st;
+            tt.st = rg_rank + rg_next_to_dequeue.Valid.st;
         LoadBufEntry entry = LoadBufEntry {
             data: tt, loc: loc, next: nxt,
             epoch: rg_epoch,
@@ -533,7 +533,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                              m.hdr.origin_x, m.hdr.origin_y);
                     PMUTaggedTile rsp_data = sl.data;
                     if (!isValid(sl.next))
-                        rsp_data.st = unpack(truncate(pack(rg_rank))) + rg_next_to_dequeue.Valid.st;
+                        rsp_data.st = rg_rank + rg_next_to_dequeue.Valid.st;
                     LoadBufEntry entry = LoadBufEntry {
                         data: rsp_data, loc: sl.loc, next: sl.next,
                         epoch: sl.epoch,
@@ -1166,7 +1166,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method ActionValue#(PMUSavedState) reconfigure(Maybe#(UInt#(32)) new_rank) if (!rg_pending_ack_data[0]);
+    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank) if (!rg_pending_ack_data[0]);
         w_reconfiguring.send();
 
 
@@ -1227,7 +1227,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end 
     endmethod 
 
-    method Action set_rank(UInt#(32) r);
+    method Action set_rank(StopToken r);
         rg_rank <= r;
     endmethod
 
