@@ -140,7 +140,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
         let loading_configuration = isValid(id) && !configured || draining;
         let active = mu1.active || mu2.active || mu3.active || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
-        `DEBUG_META_CHAIN_3_DISPLAY(("Setting activity to ", r));
+        // `DEBUG_META_CHAIN_3_DISPLAY(("Setting activity to ", r));
         activity <= r;
     endrule 
 

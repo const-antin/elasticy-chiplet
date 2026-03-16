@@ -114,11 +114,11 @@ module mkGemmNode#(
                     };
                     loading_passthrough_ran.send();
                     loading_cur_wire <= cur;
-                    `DEBUG_GEMMNODE_DISPLAY(("GemmNode: loading passthrough, cur=%0d", cur));
+                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: loading passthrough, cur=%0d", cur));
                 end else begin
                     loading_store_ran.send();
                     store_tile_wire <= b_tile;
-                    `DEBUG_GEMMNODE_DISPLAY(("GemmNode: loading store (last weight)"));
+                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: loading store (last weight)"));
                 end
             end
         end
@@ -152,7 +152,7 @@ module mkGemmNode#(
                 drain_wire <= (compute_count + 1 >= size_reg);
                 compute_count_wire <= compute_count;
 
-                `DEBUG_GEMMNODE_DISPLAY(("GemmNode: compute_left, count=%0d", compute_count));
+                // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: compute_left, count=%0d", compute_count));
             end
         end
     endrule
@@ -189,7 +189,7 @@ module mkGemmNode#(
                 drain_wire <= (compute_count + 1 >= size_reg);
                 compute_count_wire <= compute_count;
 
-                `DEBUG_GEMMNODE_DISPLAY(("GemmNode: compute_right, count=%0d", compute_count));
+                // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: compute_right, count=%0d", compute_count));
             end
         end
     endrule
@@ -211,10 +211,10 @@ module mkGemmNode#(
                         ctr: 0
                     };
                     prefetch_passthrough_ran.send();
-                    `DEBUG_GEMMNODE_DISPLAY(("GemmNode: prefetch passthrough, count=%0d", prefetch_count));
+                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: prefetch passthrough, count=%0d", prefetch_count));
                 end else begin
                     prefetch_store_ran.send();
-                    `DEBUG_GEMMNODE_DISPLAY(("GemmNode: prefetch store (last weight seen)"));
+                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: prefetch store (last weight seen)"));
                 end
             end
         end
@@ -241,14 +241,14 @@ module mkGemmNode#(
             npc = 0;
             npd = False;
             b_accept = True;
-            `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept loading store -> COMPUTING"));
+            // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept loading store -> COMPUTING"));
 
         end else if (loading_passthrough_ran || b_dequeued) begin
             if (new_b_acked || b_dequeued) begin
                 np = tagged GemmPhase_LoadingWeights (loading_cur_wire + 1);
                 nbd = False;
                 b_accept = True;
-                `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept loading passthrough"));
+                // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept loading passthrough"));
             end
 
         end else begin
@@ -259,13 +259,13 @@ module mkGemmNode#(
             if (prefetch_store_ran) begin
                 npc = prefetch_count + 1;
                 npd = True;
-                `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept prefetch done (weight held at FIFO)"));
+                // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept prefetch done (weight held at FIFO)"));
             end else if (prefetch_passthrough_ran) begin
                 if (new_b_acked || b_dequeued) begin
                     npc = prefetch_count + 1;
                     nbd = False;
                     b_accept = True;
-                    `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept prefetch passthrough"));
+                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept prefetch passthrough"));
                 end
             end
 
@@ -291,10 +291,10 @@ module mkGemmNode#(
                             np = tagged GemmPhase_Computing 0;
                             npc = 0;
                             npd = False;
-                            `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept swap -> COMPUTING 0"));
+                            // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept swap -> COMPUTING 0"));
                         end else begin
                             np = tagged GemmPhase_LoadingWeights 0;
-                            `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept drain -> LOADING_WEIGHTS"));
+                            // `DEBUG_GEMMNODE_DISPLAY(("GemmNode: accept drain -> LOADING_WEIGHTS"));
                         end
                     end else begin
                         np = tagged GemmPhase_Computing (compute_count_wire + 1);

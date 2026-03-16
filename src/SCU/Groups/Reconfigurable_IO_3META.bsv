@@ -132,7 +132,7 @@ module mkReconfigurableIO_3META#(Location location) (ReconfigurableIO_3META);
         let loading_configuration = isValid(id) && !configured || draining;
         let active = io1.active() || mu1.active() || mu2.active() || mu3.active() || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
-        `DEBUG_RECONFIGURABLE_IO_3META_DISPLAY(("Setting activity to ", r));
+        // `DEBUG_RECONFIGURABLE_IO_3META_DISPLAY(("Setting activity to ", r));
         activity <= r;
     endrule 
 

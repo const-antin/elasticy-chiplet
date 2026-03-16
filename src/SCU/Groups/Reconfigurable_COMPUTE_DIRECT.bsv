@@ -135,7 +135,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
         let loading_configuration = isValid(id) && !configured || draining;
         let active = cu1.active || cu2.active || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
-        `DEBUG_RECONFIGURABLE_COMPUTE_DIRECT_DISPLAY(("Setting activity to ", r));
+        // `DEBUG_RECONFIGURABLE_COMPUTE_DIRECT_DISPLAY(("Setting activity to ", r));
         activity <= r;
     endrule 
 

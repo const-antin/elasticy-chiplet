@@ -111,7 +111,7 @@ module mkBroadcast#(
         function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
             return (interface SendCommit;
                 method Action ack();
-                    `DEBUG_BROADCAST_DISPLAY(("Acking output %d", i));
+                    // `DEBUG_BROADCAST_DISPLAY(("Acking output %d", i));
                     new_dequeued[i] <= True;
                 endmethod
 

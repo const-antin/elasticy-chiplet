@@ -131,7 +131,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
 
                     end else if (input_wire matches tagged Valid .in &&& !tpl_2(in)) begin
                         output_wire <= tagged Valid DataWithPTarget { data: pack(tpl_1(in)), x: location.x, y: location.y };
-                        `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued data for target %d", as_channel_message(tpl_1(in)).id));
+                        // `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued data for target %d", as_channel_message(tpl_1(in)).id));
                     end
                 end
             endcase
@@ -204,7 +204,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     interface SendCommit snd_maybe;
         method Action ack();
             if (output_wire matches tagged Valid .data) begin
-                `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Acking output."));
+                // `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Acking output."));
                 if (may_deq_from_response_fifo) begin
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("De-queuing from response FIFO."));
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Configured -> Idle"));
@@ -232,7 +232,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     interface SendCommit snd;
         method Action ack();
             if (output_wire matches tagged Valid .data) begin
-                `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Acking output."));
+                // `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Acking output."));
                 if (may_deq_from_response_fifo) begin
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("De-queuing from response FIFO."));
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Configured -> Idle"));

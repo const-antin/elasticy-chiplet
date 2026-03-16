@@ -155,7 +155,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
         let loading_configuration = !configured &&& isValid(id) || draining;
         let active = mmu1.active() || cu1.active() || dequeueing_any || loading_configuration;
         NodeState r = active ? tagged Tag_Active : (blocked_wire != 0 ? tagged Tag_Blocked blocked_wire : tagged Tag_Idle);
-        `DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(("Setting activity to ", r));
+        // `DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(("Setting activity to ", r));
         activity <= r;
     endrule 
 

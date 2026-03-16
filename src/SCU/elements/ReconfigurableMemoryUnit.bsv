@@ -169,10 +169,6 @@ module mkMemoryUnit#(
         rank_count[2] <= new_rank_count;
     endrule
 
-    rule display_rank_count if (my_id matches tagged Valid .id);
-        $display("For SID: %d, rank_count: %d", id.sid.id, rank_count[2]);
-    endrule 
-
     // ================================================================
     // Configuration methods
     // ================================================================

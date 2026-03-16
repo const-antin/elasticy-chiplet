@@ -112,7 +112,7 @@ module mkInputHandshake#(
     (* descending_urgency = "process_buffered_request, handle_request" *)
     rule handle_request if (input_data.notEmpty &&& !reconfigure_pulse &&& pause_requested matches tagged Invalid);
         ChannelMessage data = unpack(input_data.first);
-        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Handling data: ", fshow(data)));
+        // `DEBUG_HANDSHAKEINPUT_DISPLAY(("Handling data: ", fshow(data)));
         case (data.body) matches
             tagged Tag_Request .rq: begin
                 if (state == Paused) begin

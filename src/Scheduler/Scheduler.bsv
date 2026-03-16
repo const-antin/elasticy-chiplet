@@ -75,10 +75,10 @@ module mkScheduler#(
     
     Reg#(Bool) started <- mkReg(False);
 
-    RegFile#(UInt#(TLog#(num_slots)), config_type) configs <- mkRegFile(0, fromInteger(valueOf(num_slots)));
-    RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFile(0, fromInteger(valueOf(num_slots)));
-    RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFile(0, fromInteger(valueOf(num_slots)));
-    RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location)) placements <- mkRegFile(0, fromInteger(valueOf(num_slots)));
+    RegFile#(UInt#(TLog#(num_slots)), config_type) configs <- mkRegFileFull;
+    RegFile#(UInt#(TLog#(num_slots)), Bool) blocked <- mkRegFileFull;
+    RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFileFull;
+    RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location)) placements <- mkRegFileFull;
 
     // Per-resource ready stacks for location-tagged instructions
     // Entry: (node_id, needs_response, requestor_loc, ready_timestamp)
@@ -101,11 +101,11 @@ module mkScheduler#(
 
     // Per-port routing table: maps SID slot -> destination where a Request was forwarded
     Vector#(NUM_PORTS, RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location))) request_dest
-        <- replicateM(mkRegFile(0, fromInteger(valueOf(num_slots) - 1)));
+        <- replicateM(mkRegFileFull);
 
     // Per-port pending buffer: maps SID slot -> buffered Request for unallocated targets
     Vector#(NUM_PORTS, RegFile#(UInt#(TLog#(num_slots)), Maybe#(RequestType))) pending_request
-        <- replicateM(mkRegFile(0, fromInteger(valueOf(num_slots) - 1)));
+        <- replicateM(mkRegFileFull);
 
     function is_zero(x) = x == 0;
     function find_inactive(x) = findIndex(is_zero, x);
@@ -154,28 +154,28 @@ module mkScheduler#(
         return ne;
     endfunction
 
-    rule display_activity if (started);
-        `DEBUG_SCHEDULER_DISPLAY(("Activity for compute type: ", fshow(my_compute_type), fshow(activity)));
-    endrule
+    // rule display_activity if (started);
+    //     `DEBUG_SCHEDULER_DISPLAY(("Activity for compute type: ", fshow(my_compute_type), fshow(activity)));
+    // endrule
 
-    rule display_current_mapping if (started);
-        `DEBUG_SCHEDULER_DISPLAY(("Current resource mapping for compute type %s:", fshow(my_compute_type)));
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            let mapped = presently_mapped[i];
-            if (mapped matches tagged Valid .gpid) begin
-                `DEBUG_SCHEDULER_DISPLAY(("  Slot %d: %s", i, fshow(gpid)));
-            end else begin
-                `DEBUG_SCHEDULER_DISPLAY(("  Slot %d: (unmapped)", i));
-            end
-        end
-    endrule
+    // rule display_current_mapping if (started);
+    //     `DEBUG_SCHEDULER_DISPLAY(("Current resource mapping for compute type %s:", fshow(my_compute_type)));
+    //     for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+    //         let mapped = presently_mapped[i];
+    //         if (mapped matches tagged Valid .gpid) begin
+    //             `DEBUG_SCHEDULER_DISPLAY(("  Slot %d: %s", i, fshow(gpid)));
+    //         end else begin
+    //             `DEBUG_SCHEDULER_DISPLAY(("  Slot %d: (unmapped)", i));
+    //         end
+    //     end
+    // endrule
 
-    rule display_ready if (started);
-        `DEBUG_SCHEDULER_DISPLAY(("Ready stacks for compute type %s: global_empty=%d", fshow(my_compute_type), !global_ready.notEmpty));
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            `DEBUG_SCHEDULER_DISPLAY(("  per_resource_ready[%d] empty=%d", i, !per_resource_ready[i].notEmpty));
-        end
-    endrule 
+    // rule display_ready if (started);
+    //     `DEBUG_SCHEDULER_DISPLAY(("Ready stacks for compute type %s: global_empty=%d", fshow(my_compute_type), !global_ready.notEmpty));
+    //     for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+    //         `DEBUG_SCHEDULER_DISPLAY(("  per_resource_ready[%d] empty=%d", i, !per_resource_ready[i].notEmpty));
+    //     end
+    // endrule 
 
     // Location-aware scheduling with timestamp-based cross-stack priority.
     // Phase 1: find the best tagged candidate (most recent top among per-resource stacks of inactive resources).

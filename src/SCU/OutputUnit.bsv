@@ -81,7 +81,7 @@ module mkOutputUnit (OutputUnit_IFC);
     interface RecvCommit recv;
         method Action datain(Tuple2#(ChannelMessageBits, Bool) msg);
             if (!isValid(block_token) &&& !reconfiguring &&& !sent_block) begin
-                `DEBUG_OUTPUTUNIT_DISPLAY(("Current data in: ", fshow(msg)));
+                // `DEBUG_OUTPUTUNIT_DISPLAY(("Current data in: ", fshow(msg)));
                 recent_input <= msg;
             end
         endmethod

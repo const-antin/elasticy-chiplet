@@ -199,17 +199,17 @@ module mkInputUnit#(
 
         if (is_credit_relevant) begin
             if (is_new_target) begin
-                `DEBUG_INTERCONNECT_DISPLAY(("New target detected, resetting credits to %d", fromInteger(initial_credit) - 1));
+                // `DEBUG_INTERCONNECT_DISPLAY(("New target detected, resetting credits to %d", fromInteger(initial_credit) - 1));
                 credit_reg[1] <= fromInteger(initial_credit) - 1;
                 last_target <= tagged Valid tuple2(data_attached.x, data_attached.y);
             end else begin
-                `DEBUG_INTERCONNECT_DISPLAY(("Consuming credit"));
+                // `DEBUG_INTERCONNECT_DISPLAY(("Consuming credit"));
                 credit_reg[1] <= credit_reg[1] - 1;
                 last_target <= tagged Valid tuple2(data_attached.x, data_attached.y);
             end
         end
 
-        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1]));
+        // `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[1]));
         data_in.enq(data_attached);
         accepted <= True;
     endrule
@@ -231,10 +231,10 @@ module mkInputUnit#(
             end
             if (accept_credit) begin
                 credit_reg[0] <= credit_reg[0] + 1;
-                `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) received credit from (%d, %d)", fromInteger(x), fromInteger(y), port_id, credit.src_x, credit.src_y));
-                `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[0] + 1));
+                // `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) received credit from (%d, %d)", fromInteger(x), fromInteger(y), port_id, credit.src_x, credit.src_y));
+                // `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) has %d credits left", fromInteger(x), fromInteger(y), port_id, credit_reg[0] + 1));
             end else begin
-                `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) dropping phantom credit from (%d, %d), current target is (%d, %d)", fromInteger(x), fromInteger(y), port_id, credit.src_x, credit.src_y, tpl_1(last_target.Valid), tpl_2(last_target.Valid)));
+                // `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) dropping phantom credit from (%d, %d), current target is (%d, %d)", fromInteger(x), fromInteger(y), port_id, credit.src_x, credit.src_y, tpl_1(last_target.Valid), tpl_2(last_target.Valid)));
             end
         end
     endmethod
