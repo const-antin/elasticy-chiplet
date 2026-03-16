@@ -35,6 +35,8 @@ interface MemoryUnit;
 
     interface Get#(PMUNocBits) pmu_noc_out;
     interface Put#(PMUNocBits) pmu_noc_in;
+
+    method Action print_stats();
 endinterface
 
 module mkMemoryUnit#(
@@ -253,6 +255,10 @@ module mkMemoryUnit#(
 
     interface pmu_noc_out = pmu.noc_out;
     interface pmu_noc_in  = pmu.noc_in;
+
+    method Action print_stats();
+        pmu.print_stats();
+    endmethod
 endmodule
 
 endpackage

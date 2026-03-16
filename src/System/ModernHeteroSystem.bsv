@@ -46,6 +46,7 @@ interface ModernHeteroSystem;
     interface Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config) sched_matmul;
     interface Scheduler#(6, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) sched_pmu;
     method Bool is_initialized;
+    method Action print_all_pmu_stats();
 endinterface
 
 (* synthesize *)
@@ -703,6 +704,11 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     interface sched_pmu = scheduler_pmu;
     method Bool is_initialized = preemption_table.is_initialized;
 
+    method Action print_all_pmu_stats();
+        for (Integer i = 0; i < 6; i = i + 1)
+            pmu_units[i].print_pmu_stats();
+    endmethod
+
 endmodule
 
 // [timeout_minutes=0.00001]
@@ -744,6 +750,11 @@ module mkModernHeteroSystemTest (Test);
            && sys.sched_pmu.is_finished);
 
         repeat (1000) noAction;
+
+        action
+            sys.print_all_pmu_stats();
+        endaction
+
         $display("Test complete");
 
         test_success();

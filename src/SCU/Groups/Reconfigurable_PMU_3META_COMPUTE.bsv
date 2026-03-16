@@ -105,6 +105,7 @@ interface ReconfigurablePMU_3META_COMPUTE;
     interface Put#(PMUNocBits) bfs_noc_in;
 
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
+    method Action print_pmu_stats();
 endinterface 
 
 (* synthesize *)
@@ -443,6 +444,10 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     interface bfs_noc_in  = pmu1.pmu_noc_in;
 
     method NodeState get_activity() = activity;
+
+    method Action print_pmu_stats();
+        pmu1.print_stats();
+    endmethod
 
 endmodule
 endpackage

@@ -11,7 +11,7 @@ function ActionValue#(UInt#(64)) get_time();
     endactionvalue;
 endfunction
 
-`define DEBUG_PREEMPTIONTABLE 1
+`define DEBUG_PREEMPTIONTABLE 0
 `define DEBUG_TILEDRETILESTREAMIFY 0
 `define DEBUG_ACCUMRETILE 0
 `define DEBUG_ACCUM 0
@@ -54,10 +54,10 @@ endfunction
 `define DEBUG_PRINTER 1
 `define DEBUG_BROADCAST 0
 `define DEBUG_OUTPUTUNIT 0
-`define DEBUG_HANDSHAKEOUTPUT 1
-`define DEBUG_HANDSHAKEINPUT 1
+`define DEBUG_HANDSHAKEOUTPUT 0
+`define DEBUG_HANDSHAKEINPUT 0
 `define DEBUG_STACK 0
-`define DEBUG_SCHEDULER 1
+`define DEBUG_SCHEDULER 0
 `define DEBUG_META_CHAIN_3 0
 `define DEBUG_ACCUMBIGTILE 0
 `define DEBUG_REPEATREF 0
@@ -65,5 +65,12 @@ endfunction
 `define DEBUG_PARALLELSYNC 0
 `define DEBUG_DEPARALLELIZE 0
 `define DEBUG_THRESHOLD 0
+
+// PMU debug levels: define L1 for bare minimum, L2 for verbose
+// Level 0 (both undefined): no PMU prints
+// Level 1 (L1 defined): data in, storing, token out, token in, loading, data out
+// Level 2 (L1+L2 defined): everything
+`define DEBUG_PMU_L1 1
+// `define DEBUG_PMU_L2 1
 
 `endif // __HWSIM_BLUESPEC_DEBUGFLAGS_BSV__
