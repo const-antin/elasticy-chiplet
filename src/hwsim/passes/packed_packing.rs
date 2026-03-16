@@ -477,9 +477,57 @@ fn footprint_for_pack(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize]) -> P
     PortFootprint { in_ports: in_edges.len(), out_ports: out_edges.len() }
 }
 
+/// Compute the maximum number of FIFO slots occupied at any point during
+/// sequential execution of the group's nodes. Meta nodes execute in order
+/// and can reuse ports after a value is consumed, so the constraint is
+/// max liveness, not total unique channels.
+fn max_liveness_for_pack(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize]) -> usize {
+    let pos_of: HashMap<usize, usize> = pack_nodes_in_order
+        .iter()
+        .enumerate()
+        .map(|(pos, &nid)| (nid, pos))
+        .collect();
+
+    // Initially live: channels whose producers are outside the group or
+    // are back-edges (producer position >= consumer position).
+    let mut live = HashSet::<ChannelID>::new();
+    for &nid in pack_nodes_in_order {
+        for ch in ctx.graph[nid].get_inputs() {
+            let is_forward_internal = ctx.channel_producers.get(&ch).map_or(false, |&pidx| {
+                match (pos_of.get(&pidx), pos_of.get(&nid)) {
+                    (Some(&ppos), Some(&cpos)) => ppos < cpos,
+                    _ => false,
+                }
+            });
+            if !is_forward_internal {
+                live.insert(ch);
+            }
+        }
+    }
+
+    let mut max_live = live.len();
+
+    for &nid in pack_nodes_in_order {
+        for ch in ctx.graph[nid].get_inputs() {
+            live.remove(&ch);
+        }
+        for ch in ctx.graph[nid].get_outputs() {
+            live.insert(ch);
+        }
+        max_live = max_live.max(live.len());
+    }
+
+    max_live
+}
+
 fn pack_ports_ok(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize], max_ports: usize) -> bool {
+    // External/back-edge port check (original constraint)
     let fp = footprint_for_pack(ctx, pack_nodes_in_order);
-    fp.in_ports <= max_ports && fp.out_ports <= max_ports
+    if fp.in_ports > max_ports || fp.out_ports > max_ports {
+        return false;
+    }
+    // Liveness check: max simultaneously occupied FIFOs must fit in max_ports
+    max_liveness_for_pack(ctx, pack_nodes_in_order) <= max_ports
 }
 
 // ============================================================================

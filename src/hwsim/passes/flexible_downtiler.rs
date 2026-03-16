@@ -4,7 +4,7 @@ use crate::hwsim::graph::{
     function::Operation,
     nodes::{
         next_id, AddressReader, AddressWriter, Broadcast, Bufferize, Deparallelize, Map, Node,
-        ParallelHelper, Partition, Reassemble, Threshold,
+        ParallelHelper, ParallelSync, Partition, Reassemble, RepeatStatic, Threshold,
     },
     tile::SymTileDim,
 };
@@ -215,20 +215,27 @@ fn build_flexible_gemm(
         config.threshold_value,
     );
 
-    // PMU (Bufferize) on the Threshold data output path with token backedge
-    let buf_token_loop = ChannelID::new();
+    // PMU (Bufferize + RepeatStatic) on the Threshold data output path
+    let buf_token_out = ChannelID::new();
+    let buf_token_in = ChannelID::new();
     let buf_data_out = ChannelID::new();
     let tile_size = ar_a.tile_size.clone().unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
     let pmu = Bufferize::new_inlined_streamify_with_tile_size(
         vec![thresh_data],
-        vec![buf_token_loop],
-        vec![buf_token_loop],
+        vec![buf_token_out],
+        vec![buf_token_in],
         vec![buf_data_out],
         config.threshold_rank,
         vec![],
         false,
         None,
         next_id(),
+        tile_size.clone(),
+    );
+    let pmu_rpt = RepeatStatic::new_with_tile_size(
+        buf_token_out,
+        1,
+        buf_token_in,
         tile_size,
     );
 
@@ -280,6 +287,7 @@ fn build_flexible_gemm(
         Box::new(top_ar_b),
         Box::new(threshold),
         Box::new(pmu),
+        Box::new(pmu_rpt),
         Box::new(bc_pred),
         Box::new(part_a),
         Box::new(part_b),
@@ -322,7 +330,9 @@ fn extract_subgraph(
     (a_ins, b_ins, c_outs, internal)
 }
 
-/// Build a ParallelHelper tree that splits 1 stream into N targets.
+/// Build a ParallelHelper + ParallelSync tree that splits 1 stream into N targets.
+/// Each level produces a ParallelHelper (round-robin 1→2 splitter) followed by
+/// a ParallelSync (2→2 synchronization barrier, BSV `mkParallelize`).
 /// For N=1, uses a Broadcast(1→1) to create the channel connection.
 fn build_split_tree(input: ChannelID, targets: &[ChannelID]) -> Vec<Box<dyn Node>> {
     let n = targets.len();
@@ -331,18 +341,25 @@ fn build_split_tree(input: ChannelID, targets: &[ChannelID]) -> Vec<Box<dyn Node
         return vec![Box::new(Broadcast::new(input, vec![targets[0]]))];
     }
     if n == 2 {
-        return vec![Box::new(ParallelHelper::new(
-            input, targets[0], targets[1],
-        ))];
+        let ph_a = ChannelID::new();
+        let ph_b = ChannelID::new();
+        return vec![
+            Box::new(ParallelHelper::new(input, ph_a, ph_b)),
+            Box::new(ParallelSync::new(ph_a, ph_b, targets[0], targets[1])),
+        ];
     }
-    let lo_out = ChannelID::new();
-    let hi_out = ChannelID::new();
-    let mut nodes: Vec<Box<dyn Node>> =
-        vec![Box::new(ParallelHelper::new(input, lo_out, hi_out))];
+    let ph_a = ChannelID::new();
+    let ph_b = ChannelID::new();
+    let sync_a = ChannelID::new();
+    let sync_b = ChannelID::new();
+    let mut nodes: Vec<Box<dyn Node>> = vec![
+        Box::new(ParallelHelper::new(input, ph_a, ph_b)),
+        Box::new(ParallelSync::new(ph_a, ph_b, sync_a, sync_b)),
+    ];
     let even: Vec<ChannelID> = targets.iter().step_by(2).copied().collect();
     let odd: Vec<ChannelID> = targets.iter().skip(1).step_by(2).copied().collect();
-    nodes.extend(build_split_tree(lo_out, &even));
-    nodes.extend(build_split_tree(hi_out, &odd));
+    nodes.extend(build_split_tree(sync_a, &even));
+    nodes.extend(build_split_tree(sync_b, &odd));
     nodes
 }
 

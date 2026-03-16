@@ -317,50 +317,127 @@ pub fn assign_ports(
         ch_to_dst.insert(ch.clone(), (e.v, port));
     }
 
-    // Internal forward edges: assign per-producer-node output ports (0..k-1),
-    // distinct per node among *all* its outgoing channels (including those already colored as group edges).
-    let mut node_used_out: HashMap<usize, HashSet<u32>> = HashMap::new();
-
-    // Seed with ports already used by that producer node (group edges)
-    for (ch, &port) in &ch_to_port {
-        let &pidx = ch_producer.get(ch).expect("colored channel missing producer");
-        node_used_out.entry(pidx).or_default().insert(port);
-    }
-
-    // Now allocate ports for same-group forward edges (ppos < cpos)
-    for (pidx, n) in nodes.iter().enumerate() {
-        for ch in n.get_outputs() {
-            let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
-
-            let pgid = *node_to_group.get(&pidx).expect("producer not in any group");
-            let cgid = *node_to_group.get(&cidx).expect("consumer not in any group");
-            if pgid != cgid {
-                continue; // already handled as group edge
-            }
-
-            let ppos = *node_to_pos.get(&pidx).expect("missing producer pos");
-            let cpos = *node_to_pos.get(&cidx).expect("missing consumer pos");
-            if ppos >= cpos {
-                continue; // backedge, already handled as group edge
-            }
-
-            if ch_to_port.contains_key(&ch) {
-                continue;
-            }
-
-            let used = node_used_out.entry(pidx).or_default();
-            let mut chosen = None;
-            for port in 0..k {
-                if !used.contains(&port) {
-                    chosen = Some(port);
-                    used.insert(port);
-                    break;
+    // Internal forward edges: simulate sequential execution per group
+    // to assign ports without liveness conflicts.
+    //
+    // A forward internal value on port X must survive from the producer
+    // to the consumer. No intermediate node may read from or write to
+    // port X (group-level I/O), otherwise the value is consumed or
+    // overwritten. We pre-compute which ports each position "touches"
+    // via group-level edges and forbid those for forward internal edges
+    // that span across them.
+    for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
+        // Pre-compute group-level I/O ports per position within the group.
+        // These are ports committed by the bipartite coloring that cannot
+        // be moved. A forward internal edge from pos P to pos C must not
+        // use a port that any node at positions (P, C) exclusive touches.
+        let mut group_level_ports: Vec<HashSet<u32>> = Vec::with_capacity(node_ids.len());
+        for &nid in node_ids {
+            let mut ports = HashSet::new();
+            for ch in nodes[nid].get_outputs() {
+                if let Some(&port) = ch_to_port.get(&ch) {
+                    ports.insert(port);
                 }
             }
-            let port = chosen.expect("node exceeded usable output ports; violates constraints");
+            for ch in nodes[nid].get_inputs() {
+                if let Some(&port) = ch_to_port.get(&ch) {
+                    let prod_gid = ch_producer.get(&ch).map(|&p| node_to_group[&p]);
+                    let is_cross = prod_gid.map_or(true, |pg| pg != gid);
+                    let is_backedge = !is_cross && {
+                        let ppos = node_to_pos[ch_producer.get(&ch).unwrap()];
+                        let cpos = node_to_pos[&nid];
+                        ppos >= cpos
+                    };
+                    if is_cross || is_backedge {
+                        ports.insert(port);
+                    }
+                }
+            }
+            group_level_ports.push(ports);
+        }
 
-            ch_to_port.insert(ch.clone(), port);
-            ch_to_dst.insert(ch.clone(), (pgid, port));
+        // occupied: port -> channel currently in that FIFO slot
+        let mut occupied: HashMap<u32, ChannelID> = HashMap::new();
+
+        // Load group-level inputs (external + backedge) into their ports
+        for &nid in node_ids {
+            for ch in nodes[nid].get_inputs() {
+                if let Some(&port) = ch_to_port.get(&ch) {
+                    let prod_gid = ch_producer.get(&ch).map(|&p| node_to_group[&p]);
+                    let is_cross = prod_gid.map_or(true, |pg| pg != gid);
+                    let is_backedge = !is_cross && {
+                        let ppos = node_to_pos[ch_producer.get(&ch).unwrap()];
+                        let cpos = node_to_pos[&nid];
+                        ppos >= cpos
+                    };
+                    if is_cross || is_backedge {
+                        occupied.insert(port, ch);
+                    }
+                }
+            }
+        }
+
+        // Simulate execution in group order
+        for (cur_pos, &nid) in node_ids.iter().enumerate() {
+            // Consume inputs: free those ports
+            for ch in nodes[nid].get_inputs() {
+                if let Some(&port) = ch_to_port.get(&ch) {
+                    if occupied.get(&port) == Some(&ch) {
+                        occupied.remove(&port);
+                    }
+                }
+            }
+
+            // Collect which ports this node already has assigned (group edges)
+            let mut node_ports_used: HashSet<u32> = HashSet::new();
+            for ch in nodes[nid].get_outputs() {
+                if let Some(&port) = ch_to_port.get(&ch) {
+                    node_ports_used.insert(port);
+                }
+            }
+
+            for ch in nodes[nid].get_outputs() {
+                if ch_to_port.contains_key(&ch) {
+                    let port = ch_to_port[&ch];
+                    occupied.insert(port, ch);
+                    continue;
+                }
+
+                let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
+                let cgid = node_to_group[&cidx];
+                if cgid != gid { continue; }
+
+                let ppos = cur_pos;
+                let cpos = node_to_pos[&cidx];
+                if ppos >= cpos { continue; }
+
+                // Collect ports that intermediate nodes touch via group-level I/O
+                let mut forbidden = HashSet::<u32>::new();
+                for s in (ppos + 1)..cpos {
+                    for &p in &group_level_ports[s] {
+                        forbidden.insert(p);
+                    }
+                }
+
+                let mut chosen = None;
+                for port in 0..k {
+                    if !occupied.contains_key(&port)
+                        && !node_ports_used.contains(&port)
+                        && !forbidden.contains(&port)
+                    {
+                        chosen = Some(port);
+                        break;
+                    }
+                }
+                let port = chosen.expect(
+                    &format!("node {} in group {} exceeded usable ports during simulation", nid, gid)
+                );
+
+                ch_to_port.insert(ch.clone(), port);
+                ch_to_dst.insert(ch.clone(), (gid, port));
+                occupied.insert(port, ch);
+                node_ports_used.insert(port);
+            }
         }
     }
 
