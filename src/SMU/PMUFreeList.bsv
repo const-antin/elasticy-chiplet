@@ -22,15 +22,13 @@ module mkPMUFreeList(PMUFreeList#(maxSets))
     Reg#(Bit#(maxSets)) free_bits <- mkReg(~0);
     Reg#(PMUSetCount) rg_num_free <- mkReg(fromInteger(valueOf(maxSets)));
 
+    function Bool isTrue(Bool b) = b;
+
     method ActionValue#(Maybe#(PMUSetId)) alloc();
-        PMUSetId idx = ?;
-        Bool found = False;
-        for (Integer i = valueOf(maxSets) - 1; i >= 0; i = i - 1)
-            if (free_bits[i] == 1) begin
-                idx = fromInteger(i);
-                found = True;
-            end
-        if (found) begin
+        Vector#(maxSets, Bool) v = unpack(free_bits);
+        let maybeIdx = findIndex(isTrue, v);
+        if (maybeIdx matches tagged Valid .i) begin
+            PMUSetId idx = unpack(zeroExtend(pack(i)));
             free_bits <= free_bits & ~(1 << pack(idx));
             rg_num_free <= rg_num_free - 1;
             return tagged Valid idx;

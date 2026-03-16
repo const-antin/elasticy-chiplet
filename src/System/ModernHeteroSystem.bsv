@@ -5,6 +5,7 @@ import Scheduler::*;
 import Types::*;
 import InterconnectTypes::*;
 import Vector::*;
+import BuildVector::*;
 import PreemptionTable::*;
 import PagedPreemptionTable::*;
 import FIFOF::*;
