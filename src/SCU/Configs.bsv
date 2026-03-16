@@ -591,7 +591,14 @@ typedef Tuple2#(Maybe#(ReconfigurableMemoryUnitConfig), Maybe#(ReconfigurableMem
     ReconfigurableMemoryUnitSnapshot;
 
 // Per-mode cfgs
-typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_LinearCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID output_idx; 
+Vector#(8, UInt#(32)) tensor_shape; 
+Vector#(8, UInt#(32)) out_shape; 
+Vector#(8, UInt#(32)) stride; 
+Bool transposed; 
+Int#(32) file_path_id;
+Vector#(8, Bool) ragged;
+} AR_LinearCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
 typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);

@@ -117,6 +117,7 @@ module mkAR_Linear#(
     Reg#(Vector#(8, UInt#(32))) tensor_shape <- mkReg(replicate(0));
     Reg#(Vector#(8, UInt#(32))) out_shape <- mkReg(replicate(0));
     Reg#(Vector#(8, UInt#(32))) stride <- mkReg(replicate(0));
+    Reg#(Vector#(8, Bool)) ragged <- mkReg(replicate(False));
     Reg#(Bool) transposed <- mkReg(False);
     Reg#(Int#(32)) file_path_id <- mkReg(0);
     Reg#(GlobalPortID) id <- mkRegU;
@@ -142,7 +143,7 @@ module mkAR_Linear#(
         return a;
     endfunction
 
-    function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+    function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV);
         StopToken st = 0;
         Bool carry = True;  // pretend we add +1 to innermost dim (7) after this emit
         UInt#(4) activeDimsSeen = 0;  // count active dims from innermost
@@ -150,7 +151,12 @@ module mkAR_Linear#(
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d]) begin
                 activeDimsSeen = activeDimsSeen + 1;
-                Bool end_d = (iV[d] + 1 == extV[d]);
+                // ragged: if outer dim d-1 is ragged, cap this dim's extent
+                UInt#(32) effExt = extV[d];
+                if (d > 0) begin
+                    if (raggedV[d-1]) effExt = min(effExt, iV[d-1] + 1);
+                end
+                Bool end_d = (iV[d] + 1 == effExt);
                 if (carry && end_d) st = unpack(zeroExtend(pack(activeDimsSeen)));
                 carry = carry && end_d;
             end
@@ -158,19 +164,24 @@ module mkAR_Linear#(
         return st;
     endfunction
 
-    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV);
         Vector#(8, UInt#(32)) o = iV;
         Bool carry = True;
         // PyTorch order: bump innermost (7) first, carry to outermost (0)
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d] && carry) begin
-            if (o[d] + 1 < extV[d]) begin
-                o[d]  = o[d] + 1;
-                carry = False;
-            end
-            else begin
-                o[d]  = 0; // roll and keep carry
-            end
+                // ragged: if outer dim d-1 is ragged, cap this dim's extent
+                UInt#(32) effExt = extV[d];
+                if (d > 0) begin
+                    if (raggedV[d-1]) effExt = min(effExt, o[d-1] + 1);
+                end
+                if (o[d] + 1 < effExt) begin
+                    o[d]  = o[d] + 1;
+                    carry = False;
+                end
+                else begin
+                    o[d]  = 0; // roll and keep carry
+                end
             end
         end
         return o;
@@ -213,7 +224,7 @@ module mkAR_Linear#(
         Tile inc_tile = zeroExtend(pack(tile_counter));
         let mt = tagged Valid inc_tile;
         if (mt matches tagged Valid .tile) begin
-            let st = stopOf(idxV, extent, activeReg);
+            let st = stopOf(idxV, extent, activeReg, ragged);
 
             let t = transposed ? transpose_tile(tile) : tile;
 
@@ -224,7 +235,11 @@ module mkAR_Linear#(
             Bool atFinalPos = True;
             for (Integer d = 0; d < 8; d = d + 1) begin
                 if (activeReg[d]) begin
-                    atFinalPos = atFinalPos && (idxV[d] + 1 == extent[d]);
+                    UInt#(32) effExt = extent[d];
+                    if (d > 0) begin
+                        if (ragged[d-1]) effExt = min(effExt, idxV[d-1] + 1);
+                    end
+                    atFinalPos = atFinalPos && (idxV[d] + 1 == effExt);
                 end
             end
 
@@ -240,7 +255,7 @@ module mkAR_Linear#(
                 doneStaged <= tagged Valid True;
             end
             else begin
-                let nextIdxV = bump(idxV, extent, activeReg);
+                let nextIdxV = bump(idxV, extent, activeReg, ragged);
                 // Safety check: if bump wrapped around (all indices back to 0), we should stop
                 Bool wrappedAround = True;
                 for (Integer d = 0; d < 8; d = d + 1) begin
@@ -288,6 +303,7 @@ module mkAR_Linear#(
             stride <= x.stride;
             transposed <= x.transposed;
             file_path_id <= x.file_path_id;
+            ragged <= x.ragged;
             metaReady <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
             configured <= SELECTED_BUT_NOT_CONFIGURED;
@@ -394,7 +410,8 @@ module mkAR_Dynamic#(
     // StopToken = how many innermost active dims roll over when we increment dim 7
     function StopToken stopOf(Vector#(8, UInt#(32)) iV,
                               Vector#(8, UInt#(32)) extV,
-                              Vector#(8, Bool)      actV);
+                              Vector#(8, Bool)      actV,
+                              Vector#(8, Bool)      raggedV);
         StopToken st = 0;
         Bool      carry = True;
         UInt#(4)  activeDimsSeen = 0;
@@ -402,7 +419,11 @@ module mkAR_Dynamic#(
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d]) begin
                 activeDimsSeen = activeDimsSeen + 1;
-                Bool end_d = (iV[d] + 1 == extV[d]);
+                UInt#(32) effExt = extV[d];
+                if (d > 0) begin
+                    if (raggedV[d-1]) effExt = min(effExt, iV[d-1] + 1);
+                end
+                Bool end_d = (iV[d] + 1 == effExt);
                 if (carry && end_d) st = unpack(zeroExtend(pack(activeDimsSeen)));
                 carry = carry && end_d;
             end
@@ -413,12 +434,17 @@ module mkAR_Dynamic#(
     // N-D counter in PyTorch order: dim 7 fastest
     function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV,
                                         Vector#(8, UInt#(32)) extV,
-                                        Vector#(8, Bool)      actV);
+                                        Vector#(8, Bool)      actV,
+                                        Vector#(8, Bool)      raggedV);
         Vector#(8, UInt#(32)) o = iV;
         Bool carry = True;
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d] && carry) begin
-                if (o[d] + 1 < extV[d]) begin
+                UInt#(32) effExt = extV[d];
+                if (d > 0) begin
+                    if (raggedV[d-1]) effExt = min(effExt, o[d-1] + 1);
+                end
+                if (o[d] + 1 < effExt) begin
                     o[d]  = o[d] + 1;
                     carry = False;
                 end
@@ -474,7 +500,7 @@ module mkAR_Dynamic#(
         let addr = addrOf(base_addr, stride, idxV);
         let mt = tagged Valid mkHelloIOTile(); // stubbed tile
         if (mt matches tagged Valid .tile) begin
-            let st = stopOf(idxV, extent, activeReg);
+            let st = stopOf(idxV, extent, activeReg, replicate(False));
             let t  = transposed ? transpose_tile(tile) : tile;
             let newEmitted = emitted + 1;
             Bool isLast = (newEmitted == totalTiles);
@@ -504,7 +530,7 @@ module mkAR_Dynamic#(
             emitted <= emitted + 1;
             let newEmitted = emitted + 1;
             Bool isLast = (newEmitted == totalTiles);
-            let st = stopOf(idxV, extent, activeReg);
+            let st = stopOf(idxV, extent, activeReg, replicate(False));
 
             `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AR_Dyn: emitted=%0d / %0d, idxV=%v, ST=%0d",
                         newEmitted, totalTiles, idxV, st));
@@ -516,7 +542,7 @@ module mkAR_Dynamic#(
                 doneReading <= True;
             end
             else begin
-                let nextIdxV = bump(idxV, extent, activeReg);
+                let nextIdxV = bump(idxV, extent, activeReg, replicate(False));
                 idxV <= nextIdxV;
             end
         endmethod

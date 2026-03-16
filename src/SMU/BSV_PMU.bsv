@@ -60,7 +60,7 @@ function Bit#(OC_ADDR_W) ocAddr(PMUSetId s, PMUFrameId idx);
 endfunction
 
 function Bit#(ON_ADDR_W) onAddr(PMUSetId s, PMUFrameId idx);
-    UInt#(ON_ADDR_W) addr = truncate(s) * fromInteger(valueOf(FRAMES_PER_SET)) + truncate(idx);
+    UInt#(ON_ADDR_W) addr = extend(s) * fromInteger(valueOf(FRAMES_PER_SET)) + extend(idx);
     return pack(addr);
 endfunction
 

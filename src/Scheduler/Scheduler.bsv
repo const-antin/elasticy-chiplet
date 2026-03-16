@@ -48,11 +48,7 @@ module mkScheduler#(
 
     FIFOF#(GlobalPortID) invalidate_target,
 
-    Integer unit_base_offset, // Global unit index offset for this compute type
-    Integer num_resource_types, // Global interconnect width
-    Integer num_x_resources_total, // Global interconnect width
-    Integer num_x_for_this_type, // X dimension (count) of units for THIS compute type
-    Integer unit_y_offset, // Y coordinate offset for this compute type (e.g., IO units start at y=1)
+    Vector#(num_resources, Tuple2#(XLoc, YLoc)) unit_coords,
 
     ComputeType my_compute_type
 ) (Scheduler#(num_resources, num_slots, config_type)) provisos 
@@ -64,12 +60,7 @@ module mkScheduler#(
     HasPlacement#(config_type));
 
     function Tuple2#(XLoc, YLoc) idToGlobalCoords(UInt#(TLog#(num_resources)) idx);
-        UInt#(32) li = extend(idx);
-        UInt#(32) lx = li % fromInteger(num_x_for_this_type);
-        UInt#(32) ly = li / fromInteger(num_x_for_this_type);
-        UInt#(32) x_val = fromInteger(unit_base_offset) + fromInteger(num_resource_types) * lx;
-        UInt#(32) y_val = fromInteger(unit_y_offset) + ly;
-        return tuple2(unpack(resize(pack(x_val))), unpack(resize(pack(y_val))));
+        return unit_coords[idx];
     endfunction
 
     function Maybe#(UInt#(TLog#(num_resources))) locationToResourceIdx(Location loc);

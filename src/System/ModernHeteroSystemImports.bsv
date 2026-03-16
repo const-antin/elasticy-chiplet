@@ -33,7 +33,7 @@ import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
 
 
-typedef 29 NUM_RESOURCES;  // 5 IO + 6 Compute + 6 Meta + 6 Matmul + 6 PMU
+typedef 24 NUM_RESOURCES;  // 6 IO + 4 MMU + 6 PMU + 4 MU + 4 CU
 typedef 4  NUM_PAGE_SIZE;          // elements per page
 typedef 800 NUM_TOTAL_PAGES;       // shared page pool (800 * 4 = 3200 total element slots)
 typedef 20 MAX_STREAM_IDS_PER_TYPE;  // Maximum stream IDs per compute type (IO, CU, MU, MMU, PMU)
@@ -48,48 +48,51 @@ module mkInstructionDecoder_AnyGroupConfig_NUM_INSTRUCTIONS(InstructionDecoder#(
 endmodule
 
 // Layout: 5 columns x 6 rows
-// Column 0: p-table at (0,0), IO at (0,1)..(0,5)
-// Column 1: ComputeDirect at (1,0)..(1,5)
-// Column 2: Meta at (2,0)..(2,5)
-// Column 3: Matmul at (3,0)..(3,5)
-// Column 4: PMU at (4,0)..(4,5)
 //
-// Visual layout:
+//          x=0        x=1    x=2     x=3    x=4
+//   y=0 | P-Table  | IO   |  --   | IO   |  --
+//   y=1 | IO       | MMU  | PMU   | MMU  | PMU
+//   y=2 |  --      | MU   | CU    | MU   | CU
+//   y=3 | IO       | MMU  | PMU   | MMU  | PMU
+//   y=4 |  --      | MU   | CU    | MU   | CU
+//   y=5 |  --      | IO   | PMU   | IO   | PMU
 //
-//         1           2              3         4        5
-//       ----------------------------------------------------
-//   1 | p-table   | ComputeDirect | Meta    | Matmul | PMU
-//   2 | IO        | ComputeDirect | Meta    | Matmul | PMU
-//   3 | IO        | ComputeDirect | Meta    | Matmul | PMU
-//   4 | IO        | ComputeDirect | Meta    | Matmul | PMU
-//   5 | IO        | ComputeDirect | Meta    | Matmul | PMU
-//   6 | IO        | ComputeDirect | Meta    | Matmul | PMU
-
-// Preemption table locationToLinear: map (x,y) to linear index across all types
-// IO: (0,1)->0, (0,2)->1, (0,3)->2, (0,4)->3, (0,5)->4
-// ComputeDirect: (1,0)->5, (1,1)->6, ..., (1,5)->10
-// Meta: (2,0)->11, (2,1)->12, ..., (2,5)->16
-// Matmul: (3,0)->17, (3,1)->18, ..., (3,5)->22
-// PMU: (4,0)->23, (4,1)->24, ..., (4,5)->28
+// PMUs form a 2x3 neighbor grid (NUM_PMUS_X=2, NUM_PMUS_Y=3).
+//
+// locationToLinear: map (x,y) to linear index across all types
+// IO:  (1,0)->0  (3,0)->1  (0,1)->2  (0,3)->3  (1,5)->4  (3,5)->5
+// MMU: (1,1)->6  (3,1)->7  (1,3)->8  (3,3)->9
+// PMU: (2,1)->10 (4,1)->11 (2,3)->12 (4,3)->13 (2,5)->14 (4,5)->15
+// MU:  (1,2)->16 (3,2)->17 (1,4)->18 (3,4)->19
+// CU:  (2,2)->20 (4,2)->21 (2,4)->22 (4,4)->23
 function UInt#(32) locationToLinear(XLoc x, YLoc y);
-    UInt#(32) x_val = extend(unpack(pack(x)));
-    UInt#(32) y_val = extend(unpack(pack(y)));
-    if (x_val == 0) begin
-        // IO units: y=1->0, y=2->1, ..., y=5->4
-        return y_val - 1;
-    end else if (x_val == 1) begin
-        // ComputeDirect: y=0->5, y=1->6, ..., y=5->10
-        return 5 + y_val;
-    end else if (x_val == 2) begin
-        // Meta: y=0->11, y=1->12, ..., y=5->16
-        return 11 + y_val;
-    end else if (x_val == 3) begin
-        // Matmul: y=0->17, y=1->18, ..., y=5->22
-        return 17 + y_val;
-    end else begin // x_val == 4
-        // PMU: y=0->23, y=1->24, ..., y=5->28
-        return 23 + y_val;
-    end
+    UInt#(32) xv = extend(unpack(pack(x)));
+    UInt#(32) yv = extend(unpack(pack(y)));
+    if      (xv == 1 && yv == 0) return 0;
+    else if (xv == 3 && yv == 0) return 1;
+    else if (xv == 0 && yv == 1) return 2;
+    else if (xv == 0 && yv == 3) return 3;
+    else if (xv == 1 && yv == 5) return 4;
+    else if (xv == 3 && yv == 5) return 5;
+    else if (xv == 1 && yv == 1) return 6;
+    else if (xv == 3 && yv == 1) return 7;
+    else if (xv == 1 && yv == 3) return 8;
+    else if (xv == 3 && yv == 3) return 9;
+    else if (xv == 2 && yv == 1) return 10;
+    else if (xv == 4 && yv == 1) return 11;
+    else if (xv == 2 && yv == 3) return 12;
+    else if (xv == 4 && yv == 3) return 13;
+    else if (xv == 2 && yv == 5) return 14;
+    else if (xv == 4 && yv == 5) return 15;
+    else if (xv == 1 && yv == 2) return 16;
+    else if (xv == 3 && yv == 2) return 17;
+    else if (xv == 1 && yv == 4) return 18;
+    else if (xv == 3 && yv == 4) return 19;
+    else if (xv == 2 && yv == 2) return 20;
+    else if (xv == 4 && yv == 2) return 21;
+    else if (xv == 2 && yv == 4) return 22;
+    else if (xv == 4 && yv == 4) return 23;
+    else return 0;
 endfunction
 
 function UInt#(TLog#(NUM_ENTRIES)) idToStorageLocation(GlobalPortID x);
