@@ -173,7 +173,7 @@ module mkInputHandshake#(
                         output_data.enq(pack(data));
                         input_data.deq();
                     end else begin 
-                        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Cannot pass data, output data is full right now."));
+                        // `DEBUG_HANDSHAKEINPUT_DISPLAY(("Cannot pass data, output data is full right now."));
                     end 
                 end else begin
                     `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got data but state is ", fshow(state)));

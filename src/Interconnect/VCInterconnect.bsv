@@ -313,12 +313,12 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
         accepted <= True;
     endrule
 
-    rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0) && !is_new_target);
-        `ifdef DEBUG_INTERCONNECT
-        let t <- get_time();
-        dbg.log_cannot_enqueue(t, x, y, port_id);
-        `endif
-    endrule
+    // rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0) && !is_new_target);
+    //     `ifdef DEBUG_INTERCONNECT
+    //     let t <- get_time();
+    //     dbg.log_cannot_enqueue(t, x, y, port_id);
+    //     `endif
+    // endrule
 
     method ActionValue#(VCDataFlit) get_next();
         data_in.deq;

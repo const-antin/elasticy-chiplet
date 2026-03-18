@@ -74,8 +74,8 @@ module mkOutputUnit (OutputUnit_IFC);
     rule get_out_was_full if (staged_message_pulse && !dequeue_staged);
         out_was_full <= True;
         Tuple2#(ChannelMessage, Bool) staged_message_tuple = tuple2(unpack(truncate(tpl_1(staged_message))), tpl_2(staged_message));
-        `DEBUG_OUTPUTUNIT_DISPLAY(("Out was full! Tried to enqueue message: ", fshow(staged_message_tuple),
-            " | from_block_token: %b | has_block_token: %b", sent_block, isValid(block_token)));
+        // `DEBUG_OUTPUTUNIT_DISPLAY(("Out was full! Tried to enqueue message: ", fshow(staged_message_tuple),
+        //     " | from_block_token: %b | has_block_token: %b", sent_block, isValid(block_token)));
     endrule
 
     interface RecvCommit recv;
