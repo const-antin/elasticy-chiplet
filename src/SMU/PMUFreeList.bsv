@@ -61,4 +61,16 @@ module mkPMUFreeList(PMUFreeList#(maxSets))
     endmethod
 endmodule
 
+(* synthesize *)
+module mkPMUOnChipFreeList (PMUFreeList#(SETS));
+    let l <- mkPMUFreeList;
+    return l;
+endmodule
+
+(* synthesize *)
+module mkPMUOffChipFreeList (PMUFreeList#(OFFCHIP_SETS));
+    let l <- mkPMUFreeList;
+    return l;
+endmodule
+
 endpackage

@@ -105,13 +105,13 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     RegFile#(Bit#(ON_ADDR_W), PMUTaggedTile) mem_data <- mkRegFileFull;
     RegFile#(Bit#(ON_ADDR_W), NextKind)      mem_nk   <- mkRegFileFull;
     RegFile#(Bit#(TLog#(SETS)), PMUStorageLoc) mem_np <- mkRegFileFull;
-    PMUFreeList#(SETS) freelist <- mkPMUFreeList;
+    PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
 
     // Off-chip storage: RegFile (flat indexed)
     RegFile#(Bit#(OC_ADDR_W), PMUTaggedTile) oc_data <- mkRegFileFull;
     RegFile#(Bit#(OC_ADDR_W), NextKind)      oc_nk   <- mkRegFileFull;
     RegFile#(Bit#(TLog#(OFFCHIP_SETS)), PMUStorageLoc) oc_np <- mkRegFileFull;
-    PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUFreeList;
+    PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
 
     PulseWire w_restoring    <- mkPulseWire;
     PulseWire w_reconfiguring <- mkPulseWire;
