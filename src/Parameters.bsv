@@ -121,6 +121,8 @@ typedef struct {
     Coords coords;
 } StorageAddr deriving(Bits, Eq, FShow);
 
+typedef 20 MAX_STREAM_IDS_PER_TYPE;
+
 // Interconnect Parameters
 typedef 20 IC_MAX_WIDTH;
 typedef 5 IC_MAX_HEIGHT;

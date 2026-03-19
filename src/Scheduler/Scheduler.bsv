@@ -11,6 +11,7 @@ import InterconnectTypes::*;
 import ActivityTypes::*;
 import DReg::*;
 import Stack::*;
+import SchedulerStack::*;
 import Configs::*;
 import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
@@ -57,7 +58,9 @@ module mkScheduler#(
     FShow#(config_type), 
     Bits#(config_type, c__), 
     HasStreamID#(config_type),
-    HasPlacement#(config_type));
+    HasPlacement#(config_type),
+    Add#(1, d__, num_slots),
+    Add#(0, num_slots, MAX_STREAM_IDS_PER_TYPE));
 
     function Tuple2#(XLoc, YLoc) idToGlobalCoords(UInt#(TLog#(num_resources)) idx);
         return unit_coords[idx];
@@ -82,14 +85,16 @@ module mkScheduler#(
 
     // Per-resource ready stacks for location-tagged instructions
     // Entry: (node_id, needs_response, requestor_loc, ready_timestamp)
-    Vector#(num_resources, Stack#(num_slots, Tuple4#(GlobalPortID, Bool, Maybe#(Location), UInt#(16)))) per_resource_ready
-        <- replicateM(mkStack(valueOf(num_slots)));
+    Vector#(num_resources, Stack#(num_slots, SchedulerStackEntry)) per_resource_ready
+        <- replicateM(mkSchedulerStack);
 
     // Global ready stack for untagged instructions
-    Stack#(num_slots, Tuple4#(GlobalPortID, Bool, Maybe#(Location), UInt#(16))) global_ready
-        <- mkStack(valueOf(num_slots));
+    Stack#(num_slots, SchedulerStackEntry) global_ready
+        <- mkSchedulerStack;
 
     Reg#(UInt#(16)) ready_counter <- mkReg(0);
+
+    RegFile#(UInt#(TLog#(num_slots)), Maybe#(UInt#(TLog#(num_resources)))) stream_to_resource <- mkRegFileFull;
 
     Reg#(Vector#(num_resources, Bit#(NUM_PORTS))) last_blocked <- mkReg(replicate(0));
     Reg#(Vector#(num_resources, Maybe#(GlobalPortID))) presently_mapped <- mkReg(replicate(tagged Invalid));
@@ -139,6 +144,13 @@ module mkScheduler#(
     endfunction
 
     function Bool already_allocated(GlobalPortID id, Maybe#(GlobalPortID) mapped) = isValid(mapped) &&& mapped.Valid.sid == id.sid;
+    function Maybe#(UInt#(TLog#(num_resources))) lookup_allocation(GlobalPortID id);
+        let raw = stream_to_resource.sub(truncate(id.sid.id));
+        if (raw matches tagged Valid .ri &&& presently_mapped[ri] matches tagged Valid .mapped &&& mapped.sid == id.sid)
+            return tagged Valid ri;
+        else
+            return tagged Invalid;
+    endfunction
 
     function Bool all_stacks_not_full();
         Bool ok = global_ready.notFull;
@@ -260,7 +272,7 @@ module mkScheduler#(
             `DEBUG_SCHEDULER_DISPLAY(("Requestor location constraint: %s", fshow(requestor_loc_m)));
             let coords = idToGlobalCoords(idx);
 
-            let allocated = findIndex(already_allocated(next_node), presently_mapped);
+            let allocated = lookup_allocation(next_node);
 
             if (allocated matches tagged Valid .v) begin 
                 next_activity[v].send();
@@ -284,6 +296,7 @@ module mkScheduler#(
                     marked_as_ready.upd(truncate(next_node.sid.id), False);
 
                     presently_mapped[idx] <= tagged Valid next_node;
+                    stream_to_resource.upd(truncate(next_node.sid.id), tagged Valid idx);
                     let next_config = configs.sub(truncate(next_node.sid.id));
                     `DEBUG_SCHEDULER_DISPLAY(("Next config: %s", fshow(next_config)));
                     let old_is_blocked <- allocate[idx](next_config, last_blocked[idx]);
@@ -342,7 +355,7 @@ module mkScheduler#(
         `DEBUG_SCHEDULER_DISPLAY(("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type)));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
-        let still_mapped = findIndex(already_allocated(x), presently_mapped);
+        let still_mapped = lookup_allocation(x);
         if (still_mapped matches tagged Valid .v) begin
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is still mapped at slot %d, refreshing activity only", x.sid.id, v));
             next_activity[v].send();
@@ -379,7 +392,7 @@ module mkScheduler#(
         `DEBUG_SCHEDULER_DISPLAY(("Draining stale unblock token %s for unit of type %s (stream not marked as blocked)", fshow(unblock_token_in.first), fshow(my_compute_type)));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
-        let still_mapped = findIndex(already_allocated(x), presently_mapped);
+        let still_mapped = lookup_allocation(x);
         if (still_mapped matches tagged Valid .v) begin
             next_activity[v].send();
             `DEBUG_SCHEDULER_DISPLAY(("Stale unblock: node %d still mapped at slot %d, refreshing activity", x.sid.id, v));
@@ -435,7 +448,7 @@ module mkScheduler#(
         case (rq) matches
             tagged Tag_Request .rq_type: begin
                 let id = rq_type.request_id;
-                let allocated = findIndex(already_allocated(id), presently_mapped);
+                let allocated = lookup_allocation(id);
                 let is_ready = marked_as_ready.sub(truncate(id.sid.id));
                 UInt#(TLog#(num_slots)) sid_slot = truncate(id.sid.id);
 
@@ -507,12 +520,12 @@ module mkScheduler#(
     rule accept_active if (started);
         Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) new_activity = activity;
         Vector#(num_resources, Bit#(NUM_PORTS)) new_blocked = replicate(0);
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(num_resources)); i = i + 1) begin 
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin 
             if (next_activity[i]) begin 
                 new_activity[i] = activity[i] << 1 | 1;
             end else if (activity_in[i] == tagged Tag_Active) begin 
                 new_activity[i] = activity[i] << 1 | 1;
-            end else if (w_new matches tagged Valid .v &&& extend(v) == i) begin 
+            end else if (w_new matches tagged Valid .v &&& v == fromInteger(i)) begin 
                 new_activity[i] = activity[i] << 1 | 1;
             end  
             else begin 
@@ -532,6 +545,7 @@ module mkScheduler#(
         configs.upd(id, cfg);
         blocked.upd(id, False);
         marked_as_ready.upd(id, is_ready);
+        stream_to_resource.upd(id, tagged Invalid);
         let placement = getPlacement(cfg);
         placements.upd(id, placement);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin

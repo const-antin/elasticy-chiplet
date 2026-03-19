@@ -1,4 +1,5 @@
 import Vector::*;
+import RegFile::*;
 import StmtFSM::*;
 
 `include "DebugFlags.bsv"
@@ -17,30 +18,43 @@ interface Stack#(numeric type depth, type t);
     method Bool notEmpty();
 endinterface 
 
-module mkStack#(Integer depth) (Stack#(depth, t)) provisos (Bits#(t, a__));
-    Reg#(Vector#(depth, Maybe#(t))) stack <- mkReg(replicate(tagged Invalid));
+module mkStack#(Integer depth) (Stack#(depth, t)) provisos (Bits#(t, a__), Add#(1, b__, depth));
+    RegFile#(UInt#(TLog#(depth)), t) storage <- mkRegFileFull;
+    Reg#(UInt#(TLog#(depth))) sp <- mkReg(0);
+    Reg#(Bool) empty <- mkReg(True);
 
-    method Action push(t item) if (stack[depth-1] matches tagged Invalid);
-        stack <= shiftInAt0(stack, tagged Valid item);
+    method Action push(t item) if (empty || sp < fromInteger(depth - 1));
+        if (empty) begin
+            storage.upd(0, item);
+            sp <= 0;
+        end else begin
+            storage.upd(sp + 1, item);
+            sp <= sp + 1;
+        end
+        empty <= False;
     endmethod
 
-    method Action pop() if (stack[0] matches tagged Valid .item);
-        stack <= shiftInAtN(stack, tagged Invalid);
+    method Action pop() if (!empty);
+        if (sp == 0)
+            empty <= True;
+        else
+            sp <= sp - 1;
     endmethod
 
-    method t top() if (stack[0] matches tagged Valid .item);
-        return item;
+    method t top() if (!empty);
+        return storage.sub(sp);
     endmethod
 
     method Maybe#(t) topMaybe();
-        return stack[0];
+        if (empty) return tagged Invalid;
+        else return tagged Valid storage.sub(sp);
     endmethod
 
     method Bool notFull();
-        return !isValid(stack[depth-1]);
+        return empty || sp < fromInteger(depth - 1);
     endmethod
 
     method Bool notEmpty();
-        return isValid(stack[0]);
+        return !empty;
     endmethod
 endmodule
