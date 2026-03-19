@@ -1,5 +1,7 @@
 import Scheduler::*;
+import Stack::*;
 import Vector::*;
+import BuildVector::*;
 import FIFO::*;
 import ActivityTypes::*;
 import Types::*;
@@ -16,17 +18,6 @@ import HandshakeTypes::*;
 
 typedef 4 NUM_TEST_RESOURCES;
 typedef 10 NUM_TEST_SLOTS;
-
-interface SchedulerLocationTestHelper;
-    method ActionValue#(Bit#(NUM_PORTS)) configure(ReconfigurableMETA_CHAIN_3_Config s, Bit#(NUM_PORTS) blocked);
-endinterface 
-
-module mkSchedulerLocationTestHelper#(Integer resource_id) (SchedulerLocationTestHelper);
-    method ActionValue#(Bit#(NUM_PORTS)) configure(ReconfigurableMETA_CHAIN_3_Config s, Bit#(NUM_PORTS) blocked);
-        $display("[%0t] ALLOC: stream %0d -> resource %0d (placement=%s)", $time, s.id.id, resource_id, fshow(s.placement));
-        return 0;
-    endmethod
-endmodule
 
 // Test: Location-aware scheduling with per-resource stacks and timestamp priority.
 //
@@ -46,59 +37,34 @@ endmodule
 //   3. slot 3 (tagged, ts=3, resource 2, no global left) -> resource 2
 //   4. slot 2 or slot 1 depending on which resources are inactive
 //   ... after ~32 cycles of inactivity, remaining tagged instructions schedule on their resources
-//
-// Key properties verified:
-//   - Untagged (global) instructions with higher timestamps beat tagged ones
-//   - Tagged instructions go to their designated resources
-//   - No head-of-line blocking: slot 2 (resource 1) is not blocked by slot 1 (resource 0)
 
 module mkSchedulerLocationTest (Test);
 
-    FIFOF#(GlobalPortID) unblock_token_in <- mkFIFOF;
-
-    Vector#(NUM_TEST_RESOURCES, Reg#(NodeState)) activity_in <- replicateM(mkDReg(Tag_Idle));
-    
-    FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic <- mkFIFOF;
-
-    Vector#(NUM_TEST_RESOURCES, SchedulerLocationTestHelper) helpers = newVector;
-    for (Integer i = 0; i < valueOf(NUM_TEST_RESOURCES); i = i + 1)
-        helpers[i] <- mkSchedulerLocationTestHelper(i);
-
-    function ActionValue#(Bit#(NUM_PORTS)) m_configure(SchedulerLocationTestHelper x, ReconfigurableMETA_CHAIN_3_Config y, Bit#(NUM_PORTS) blocked) = x.configure(y, blocked);
-
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) stp_fwd <- replicateM(mkFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr <- replicateM(mkFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) inv <- replicateM(mkFIFOF);
-
     // 4 META resources at column 2, rows 0-3: (2,0), (2,1), (2,2), (2,3)
     Scheduler#(NUM_TEST_RESOURCES, NUM_TEST_SLOTS, ReconfigurableMETA_CHAIN_3_Config) scheduler <- mkScheduler(
-        unblock_token_in,
-        activity_in,
-        map(m_configure, helpers),
-        request_from_ic,
-        stp_fwd,
-        stp_sr,
-        inv,
-        2,  // unit_base_offset (column 2)
-        5,  // num_resource_types
-        5,  // num_x_resources_total
-        1,  // num_x_for_this_type (1 column of 4 rows)
-        0,  // unit_y_offset
+        vec(tuple2(2, 0), tuple2(2, 1), tuple2(2, 2), tuple2(2, 3)),
         ComputeType_MU
     );
 
-    // Drain startreading and invalidation FIFOs so they don't block scheduling
-    for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
-        rule drain_stp_sr;
-            stp_sr[p].deq;
-        endrule
-        rule drain_stp_fwd;
-            stp_fwd[p].deq;
-        endrule
-        rule drain_inv;
-            inv[p].deq;
+    // Drain allocation, startreading, invalidation, and preemption FIFOs
+    for (Integer i = 0; i < valueOf(NUM_TEST_RESOURCES); i = i + 1) begin
+        rule drain_alloc;
+            let t = scheduler.requests_to_allocate_fifos[i].first;
+            scheduler.requests_to_allocate_fifos[i].deq;
+            $display("[%0t] ALLOC: stream %0d -> resource %0d", $time, tpl_1(t).id.id, i);
         endrule
     end
+    for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
+        rule drain_stp_sr;
+            scheduler.startreading_to_preemption_table_fifos[p].deq;
+        endrule
+        rule drain_stp_fwd;
+            scheduler.requests_to_preemption_table_fifos[p].deq;
+        endrule
+    end
+    rule drain_inv;
+        scheduler.invalidate_target_fifo.deq;
+    endrule
 
     Reg#(UInt#(32)) cycle_count <- mkReg(0);
     rule count_cycles;
@@ -175,9 +141,6 @@ module mkSchedulerLocationTest (Test);
             $display("          No head-of-line blocking across different resources.");
             $display("");
 
-            // Wait long enough for all instructions to be scheduled
-            // (4 resources, 32-cycle activity window, 6 instructions)
-            // Need ~3 rounds: 4 in round 1, wait 32 cycles, 2 more
             repeat(200) noAction;
 
             $display("");
@@ -187,7 +150,6 @@ module mkSchedulerLocationTest (Test);
             else
                 $display("INFO: Scheduler not yet finished (may need more cycles)");
 
-            // Give more time if needed
             repeat(100) noAction;
 
             action

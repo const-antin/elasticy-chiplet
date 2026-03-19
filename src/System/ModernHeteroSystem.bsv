@@ -35,6 +35,7 @@ import ModernHeteroSystemImports::*;
 import PMU::*;
 import TestBase::*;
 import PMUTypes::*;
+import SchedulerImport::*;
 
 typedef 512 NUM_MAX_INSTRUCTIONS;
 
@@ -148,27 +149,11 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         );
     end
 
-    // Activity registers for each type
-    Vector#(6, Reg#(NodeState)) activity_io <- replicateM(mkConfigRegU);
-    Vector#(4, Reg#(NodeState)) activity_compute <- replicateM(mkConfigRegU);
-    Vector#(4, Reg#(NodeState)) activity_meta <- replicateM(mkConfigRegU);
-    Vector#(4, Reg#(NodeState)) activity_matmul <- replicateM(mkConfigRegU);
-    Vector#(6, Reg#(NodeState)) activity_pmu <- replicateM(mkConfigRegU);
-
-    // Scheduler request/unblock FIFOs
+    // Scheduler request inputs (from output handshakes), demuxed by target compute type
     FIFOF#(Tuple2#(Location, RequestChannel)) requests_all <- mkPipelineFIFOF;
-    FIFOF#(Tuple2#(Location, RequestChannel)) requests_io <- mkPipelineFIFOF;
-    FIFOF#(Tuple2#(Location, RequestChannel)) requests_cu <- mkPipelineFIFOF;
-    FIFOF#(Tuple2#(Location, RequestChannel)) requests_mu <- mkPipelineFIFOF;
-    FIFOF#(Tuple2#(Location, RequestChannel)) requests_mmu <- mkPipelineFIFOF;
-    FIFOF#(Tuple2#(Location, RequestChannel)) requests_pmu <- mkPipelineFIFOF;
 
+    // Unblock token inputs (from input handshakes), demuxed by compute type
     FIFOF#(GlobalPortID) unblock_all <- mkPipelineFIFOF;
-    FIFOF#(GlobalPortID) unblock_io <- mkPipelineFIFOF;
-    FIFOF#(GlobalPortID) unblock_cu <- mkPipelineFIFOF;
-    FIFOF#(GlobalPortID) unblock_mu <- mkPipelineFIFOF;
-    FIFOF#(GlobalPortID) unblock_mmu <- mkPipelineFIFOF;
-    FIFOF#(GlobalPortID) unblock_pmu <- mkPipelineFIFOF;
 
     function GlobalPortID request_id_of(RequestChannel rc);
         GlobalPortID p = ?;
@@ -188,151 +173,77 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         return l;
     endfunction
 
+    // Synthesized schedulers (each owns its internal FIFOs/registers)
+    Scheduler#(6, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) scheduler_io <- mkIOScheduler;
+    Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config) scheduler_compute <- mkComputeDirectScheduler;
+    Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMETA_CHAIN_3_Config) scheduler_meta <- mkMetaScheduler;
+    Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config) scheduler_matmul <- mkMatmulScheduler;
+    Scheduler#(6, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) scheduler_pmu <- mkPMUScheduler;
+
     rule demux_requests if (requests_all.notEmpty);
         let t = requests_all.first;
         let rc = tpl_2(t);
         let id = request_id_of(rc);
+        requests_all.deq;
         case (id.sid.compute_type) matches
-            ComputeType_IO: begin if (requests_io.notFull) begin requests_io.enq(t); requests_all.deq; end end
-            ComputeType_CU: begin if (requests_cu.notFull) begin requests_cu.enq(t); requests_all.deq; end end
-            ComputeType_MU: begin if (requests_mu.notFull) begin requests_mu.enq(t); requests_all.deq; end end
-            ComputeType_MMU: begin if (requests_mmu.notFull) begin requests_mmu.enq(t); requests_all.deq; end end
-            ComputeType_PMU: begin if (requests_pmu.notFull) begin requests_pmu.enq(t); requests_all.deq; end end
-            default: begin requests_all.deq; end
+            ComputeType_IO:  scheduler_io.request_from_ic_fifo.enq(t);
+            ComputeType_CU:  scheduler_compute.request_from_ic_fifo.enq(t);
+            ComputeType_MU:  scheduler_meta.request_from_ic_fifo.enq(t);
+            ComputeType_MMU: scheduler_matmul.request_from_ic_fifo.enq(t);
+            ComputeType_PMU: scheduler_pmu.request_from_ic_fifo.enq(t);
+            default: noAction;
         endcase
     endrule
 
     rule demux_unblock if (unblock_all.notEmpty);
         let gpid = unblock_all.first;
+        unblock_all.deq;
         case (gpid.sid.compute_type) matches
-            ComputeType_IO: begin if (unblock_io.notFull) begin unblock_io.enq(gpid); unblock_all.deq; end end
-            ComputeType_CU: begin if (unblock_cu.notFull) begin unblock_cu.enq(gpid); unblock_all.deq; end end
-            ComputeType_MU: begin if (unblock_mu.notFull) begin unblock_mu.enq(gpid); unblock_all.deq; end end
-            ComputeType_MMU: begin if (unblock_mmu.notFull) begin unblock_mmu.enq(gpid); unblock_all.deq; end end
-            ComputeType_PMU: begin if (unblock_pmu.notFull) begin unblock_pmu.enq(gpid); unblock_all.deq; end end
-            default: begin unblock_all.deq; end
+            ComputeType_IO:  scheduler_io.unblock_token_in_fifo.enq(gpid);
+            ComputeType_CU:  scheduler_compute.unblock_token_in_fifo.enq(gpid);
+            ComputeType_MU:  scheduler_meta.unblock_token_in_fifo.enq(gpid);
+            ComputeType_MMU: scheduler_matmul.unblock_token_in_fifo.enq(gpid);
+            ComputeType_PMU: scheduler_pmu.unblock_token_in_fifo.enq(gpid);
+            default: noAction;
         endcase
     endrule
 
-    function get_reconfigure_io(ReconfigurableIO_3META x);
-        ReconfigurableIO_3META y = x;
-        return y.reconfigure_me;
-    endfunction
-    function get_reconfigure_compute(ReconfigurableCOMPUTE_DIRECT x);
-        ReconfigurableCOMPUTE_DIRECT y = x;
-        return y.reconfigure_me;
-    endfunction
-    function get_reconfigure_meta(ReconfigurableMETA_CHAIN_3 x);
-        ReconfigurableMETA_CHAIN_3 y = x;
-        return y.reconfigure_me;
-    endfunction
-    function get_reconfigure_matmul(ReconfigurableMATMUL_0PRE_0POST x);
-        ReconfigurableMATMUL_0PRE_0POST y = x;
-        return y.reconfigure_me;
-    endfunction
-    function get_reconfigure_pmu(ReconfigurablePMU_3META_COMPUTE x);
-        ReconfigurablePMU_3META_COMPUTE y = x;
-        return y.reconfigure_me;
-    endfunction
-
-    // Per-scheduler outputs
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) stp_io <- replicateM(mkPipelineFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) stp_cu <- replicateM(mkPipelineFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) stp_mu <- replicateM(mkPipelineFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) stp_mmu <- replicateM(mkPipelineFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) stp_pmu <- replicateM(mkPipelineFIFOF);
-
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr_io <- replicateM(mkPipelineFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr_cu <- replicateM(mkPipelineFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr_mu <- replicateM(mkPipelineFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr_mmu <- replicateM(mkPipelineFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) stp_sr_pmu <- replicateM(mkPipelineFIFOF);
-
-    FIFOF#(GlobalPortID) inv_io <- mkPipelineFIFOF;
-    FIFOF#(GlobalPortID) inv_cu <- mkPipelineFIFOF;
-    FIFOF#(GlobalPortID) inv_mu <- mkPipelineFIFOF;
-    FIFOF#(GlobalPortID) inv_mmu <- mkPipelineFIFOF;
-    FIFOF#(GlobalPortID) inv_pmu <- mkPipelineFIFOF;
-
-    // Scheduler coordinate vectors
-    Vector#(6, Tuple2#(XLoc, YLoc)) io_coords = vec(
-        tuple2(1, 0), tuple2(3, 0), tuple2(0, 1),
-        tuple2(0, 3), tuple2(1, 5), tuple2(3, 5)
-    );
-    Vector#(4, Tuple2#(XLoc, YLoc)) cu_coords = vec(
-        tuple2(2, 2), tuple2(4, 2), tuple2(2, 4), tuple2(4, 4)
-    );
-    Vector#(4, Tuple2#(XLoc, YLoc)) mu_coords = vec(
-        tuple2(1, 2), tuple2(3, 2), tuple2(1, 4), tuple2(3, 4)
-    );
-    Vector#(4, Tuple2#(XLoc, YLoc)) mmu_coords = vec(
-        tuple2(1, 1), tuple2(3, 1), tuple2(1, 3), tuple2(3, 3)
-    );
-    Vector#(6, Tuple2#(XLoc, YLoc)) pmu_coords = vec(
-        tuple2(2, 1), tuple2(4, 1), tuple2(2, 3),
-        tuple2(4, 3), tuple2(2, 5), tuple2(4, 5)
-    );
-
-    // Schedulers
-    Scheduler#(6, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) scheduler_io <- mkScheduler(
-        unblock_io,
-        activity_io,
-        map(get_reconfigure_io, io_units),
-        requests_io,
-        stp_io,
-        stp_sr_io,
-        inv_io,
-        io_coords,
-        ComputeType_IO
-    );
-
-    Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config) scheduler_compute <- mkScheduler(
-        unblock_cu,
-        activity_compute,
-        map(get_reconfigure_compute, compute_units),
-        requests_cu,
-        stp_cu,
-        stp_sr_cu,
-        inv_cu,
-        cu_coords,
-        ComputeType_CU
-    );
-
-    Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMETA_CHAIN_3_Config) scheduler_meta <- mkScheduler(
-        unblock_mu,
-        activity_meta,
-        map(get_reconfigure_meta, meta_units),
-        requests_mu,
-        stp_mu,
-        stp_sr_mu,
-        inv_mu,
-        mu_coords,
-        ComputeType_MU
-    );
-
-    Scheduler#(4, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config) scheduler_matmul <- mkScheduler(
-        unblock_mmu,
-        activity_matmul,
-        map(get_reconfigure_matmul, matmul_units),
-        requests_mmu,
-        stp_mmu,
-        stp_sr_mmu,
-        inv_mmu,
-        mmu_coords,
-        ComputeType_MMU
-    );
-
-    Scheduler#(6, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) scheduler_pmu <- mkScheduler(
-        unblock_pmu,
-        activity_pmu,
-        map(get_reconfigure_pmu, pmu_units),
-        requests_pmu,
-        stp_pmu,
-        stp_sr_pmu,
-        inv_pmu,
-        pmu_coords,
-        ComputeType_PMU
-    );
+    // Drain allocation requests from schedulers and reconfigure the compute units
+    for (Integer i = 0; i < 6; i = i + 1) begin
+        rule drain_allocate_io;
+            let t = scheduler_io.requests_to_allocate_fifos[i].first;
+            scheduler_io.requests_to_allocate_fifos[i].deq;
+            let _ <- io_units[i].reconfigure_me(tpl_1(t), tpl_2(t));
+        endrule
+    end
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        rule drain_allocate_compute;
+            let t = scheduler_compute.requests_to_allocate_fifos[i].first;
+            scheduler_compute.requests_to_allocate_fifos[i].deq;
+            let _ <- compute_units[i].reconfigure_me(tpl_1(t), tpl_2(t));
+        endrule
+    end
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        rule drain_allocate_meta;
+            let t = scheduler_meta.requests_to_allocate_fifos[i].first;
+            scheduler_meta.requests_to_allocate_fifos[i].deq;
+            let _ <- meta_units[i].reconfigure_me(tpl_1(t), tpl_2(t));
+        endrule
+    end
+    for (Integer i = 0; i < 4; i = i + 1) begin
+        rule drain_allocate_matmul;
+            let t = scheduler_matmul.requests_to_allocate_fifos[i].first;
+            scheduler_matmul.requests_to_allocate_fifos[i].deq;
+            let _ <- matmul_units[i].reconfigure_me(tpl_1(t), tpl_2(t));
+        endrule
+    end
+    for (Integer i = 0; i < 6; i = i + 1) begin
+        rule drain_allocate_pmu;
+            let t = scheduler_pmu.requests_to_allocate_fifos[i].first;
+            scheduler_pmu.requests_to_allocate_fifos[i].deq;
+            let _ <- pmu_units[i].reconfigure_me(tpl_1(t), tpl_2(t));
+        endrule
+    end
 
     // Wire units into the VC interconnect
     for (UInt#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
@@ -428,43 +339,42 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         end
     endrule
 
-    rule meta_has_something;
-        if (stp_sr_mu[0].notEmpty) begin
-            $display("Meta scheduler has something");
-        end
-    endrule
-
     // Merge scheduler->preemption Tag_StartReading traffic
+    // Bridge through local FIFOs to avoid synthesis-boundary scheduling conflicts (G0005)
     Vector#(NUM_PORTS, Commit_Nto1_IFC#(5, SchedulerToPreemption)) stp_sr_arbs <- replicateM(mkSchedulerToPreemptionArbiter);
-    for (UInt#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        mkConnection(stp_sr_io[p], stp_sr_arbs[p].inputs[0]);
-        mkConnection(stp_sr_cu[p], stp_sr_arbs[p].inputs[1]);
-        mkConnection(stp_sr_mu[p], stp_sr_arbs[p].inputs[2]);
-        mkConnection(stp_sr_mmu[p], stp_sr_arbs[p].inputs[3]);
-        mkConnection(stp_sr_pmu[p], stp_sr_arbs[p].inputs[4]);
+    for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
+        Vector#(5, FIFOF#(SchedulerToPreemption)) sr_bridges <- replicateM(mkPipelineFIFOF);
+        rule drain_sr_io;   sr_bridges[0].enq(scheduler_io.startreading_to_preemption_table_fifos[p].first);      scheduler_io.startreading_to_preemption_table_fifos[p].deq;      endrule
+        rule drain_sr_cu;   sr_bridges[1].enq(scheduler_compute.startreading_to_preemption_table_fifos[p].first); scheduler_compute.startreading_to_preemption_table_fifos[p].deq; endrule
+        rule drain_sr_mu;   sr_bridges[2].enq(scheduler_meta.startreading_to_preemption_table_fifos[p].first);    scheduler_meta.startreading_to_preemption_table_fifos[p].deq;    endrule
+        rule drain_sr_mmu;  sr_bridges[3].enq(scheduler_matmul.startreading_to_preemption_table_fifos[p].first);  scheduler_matmul.startreading_to_preemption_table_fifos[p].deq;  endrule
+        rule drain_sr_pmu;  sr_bridges[4].enq(scheduler_pmu.startreading_to_preemption_table_fifos[p].first);     scheduler_pmu.startreading_to_preemption_table_fifos[p].deq;     endrule
+        for (Integer s = 0; s < 5; s = s + 1)
+            mkConnection(sr_bridges[s], stp_sr_arbs[p].inputs[s]);
     end
 
-    for (UInt#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+    for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
         rule forward_req if (stp_sr_arbs[p].out.notEmpty);
             let req = stp_sr_arbs[p].out.first();
             preemption_table.preempt_request[p].datain(req);
-            $display("forwarded request to preemption table port %0d", p);
         endrule
 
         rule forward_deq if (preemption_table.preempt_request[p].accept());
-            $display("Accepted request from port %0d", p);
             stp_sr_arbs[p].out.deq();
         endrule
     end
 
     // Merge scheduler->preemption Tag_Request/Tag_Terminate traffic (with dest)
     Vector#(NUM_PORTS, Commit_Nto1_IFC#(5, SchedulerToPreemptionWithDest)) stp_fwd_arbs <- replicateM(mkSchedulerToPreemptionWithDestArbiter);
-    for (UInt#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        mkConnection(stp_io[p], stp_fwd_arbs[p].inputs[0]);
-        mkConnection(stp_cu[p], stp_fwd_arbs[p].inputs[1]);
-        mkConnection(stp_mu[p], stp_fwd_arbs[p].inputs[2]);
-        mkConnection(stp_mmu[p], stp_fwd_arbs[p].inputs[3]);
-        mkConnection(stp_pmu[p], stp_fwd_arbs[p].inputs[4]);
+    for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
+        Vector#(5, FIFOF#(SchedulerToPreemptionWithDest)) fwd_bridges <- replicateM(mkPipelineFIFOF);
+        rule drain_fwd_io;   fwd_bridges[0].enq(scheduler_io.requests_to_preemption_table_fifos[p].first);      scheduler_io.requests_to_preemption_table_fifos[p].deq;      endrule
+        rule drain_fwd_cu;   fwd_bridges[1].enq(scheduler_compute.requests_to_preemption_table_fifos[p].first); scheduler_compute.requests_to_preemption_table_fifos[p].deq; endrule
+        rule drain_fwd_mu;   fwd_bridges[2].enq(scheduler_meta.requests_to_preemption_table_fifos[p].first);    scheduler_meta.requests_to_preemption_table_fifos[p].deq;    endrule
+        rule drain_fwd_mmu;  fwd_bridges[3].enq(scheduler_matmul.requests_to_preemption_table_fifos[p].first);  scheduler_matmul.requests_to_preemption_table_fifos[p].deq;  endrule
+        rule drain_fwd_pmu;  fwd_bridges[4].enq(scheduler_pmu.requests_to_preemption_table_fifos[p].first);     scheduler_pmu.requests_to_preemption_table_fifos[p].deq;     endrule
+        for (Integer s = 0; s < 5; s = s + 1)
+            mkConnection(fwd_bridges[s], stp_fwd_arbs[p].inputs[s]);
         mkConnection(preemption_table.preempt_request_fwd[p], toGet(stp_fwd_arbs[p].out));
     end
 
@@ -555,13 +465,16 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         req_arb.out.deq;
     endrule
 
-    // Invalidation arbiter
+    // Invalidation arbiter - bridge through local FIFOs to avoid G0005
     Commit_Nto1_IFC#(5, GlobalPortID) inv_arb <- mkInvalidationArbiter;
-    mkConnection(inv_io,  inv_arb.inputs[0]);
-    mkConnection(inv_cu,  inv_arb.inputs[1]);
-    mkConnection(inv_mu,  inv_arb.inputs[2]);
-    mkConnection(inv_mmu, inv_arb.inputs[3]);
-    mkConnection(inv_pmu, inv_arb.inputs[4]);
+    Vector#(5, FIFOF#(GlobalPortID)) inv_bridges <- replicateM(mkPipelineFIFOF);
+    rule drain_inv_io;   inv_bridges[0].enq(scheduler_io.invalidate_target_fifo.first);      scheduler_io.invalidate_target_fifo.deq;      endrule
+    rule drain_inv_cu;   inv_bridges[1].enq(scheduler_compute.invalidate_target_fifo.first); scheduler_compute.invalidate_target_fifo.deq; endrule
+    rule drain_inv_mu;   inv_bridges[2].enq(scheduler_meta.invalidate_target_fifo.first);    scheduler_meta.invalidate_target_fifo.deq;    endrule
+    rule drain_inv_mmu;  inv_bridges[3].enq(scheduler_matmul.invalidate_target_fifo.first);  scheduler_matmul.invalidate_target_fifo.deq;  endrule
+    rule drain_inv_pmu;  inv_bridges[4].enq(scheduler_pmu.invalidate_target_fifo.first);     scheduler_pmu.invalidate_target_fifo.deq;     endrule
+    for (Integer s = 0; s < 5; s = s + 1)
+        mkConnection(inv_bridges[s], inv_arb.inputs[s]);
 
     // Response collection (N-to-1)
     FIFO_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), ResponseChannel) resp_arb <- mkFIFO_Nto1;
@@ -685,15 +598,15 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     (* no_implicit_conditions *)
     rule save_activity;
         for (UInt#(4) i = 0; i < 6; i = i + 1)
-            activity_io[i] <= io_units[i].get_activity();
+            scheduler_io.activity_in_registers[i] <= io_units[i].get_activity();
         for (UInt#(4) i = 0; i < 4; i = i + 1)
-            activity_compute[i] <= compute_units[i].get_activity();
+            scheduler_compute.activity_in_registers[i] <= compute_units[i].get_activity();
         for (UInt#(4) i = 0; i < 4; i = i + 1)
-            activity_meta[i] <= meta_units[i].get_activity();
+            scheduler_meta.activity_in_registers[i] <= meta_units[i].get_activity();
         for (UInt#(4) i = 0; i < 4; i = i + 1)
-            activity_matmul[i] <= matmul_units[i].get_activity();
+            scheduler_matmul.activity_in_registers[i] <= matmul_units[i].get_activity();
         for (UInt#(4) i = 0; i < 6; i = i + 1)
-            activity_pmu[i] <= pmu_units[i].get_activity();
+            scheduler_pmu.activity_in_registers[i] <= pmu_units[i].get_activity();
     endrule
 
     interface decoder = instruction_decoder;

@@ -36,7 +36,6 @@ import SchedulerToPreemptionTypes::*;
 typedef 24 NUM_RESOURCES;  // 6 IO + 4 MMU + 6 PMU + 4 MU + 4 CU
 typedef 4  NUM_PAGE_SIZE;          // elements per page
 typedef 800 NUM_TOTAL_PAGES;       // shared page pool (800 * 4 = 3200 total element slots)
-typedef 20 MAX_STREAM_IDS_PER_TYPE;  // Maximum stream IDs per compute type (IO, CU, MU, MMU, PMU)
 typedef 5 NUM_COMPUTE_TYPES; // IO, CU, MU, MMU, PMU
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_INSTRUCTIONS;  // Number of instructions that can be stored
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_ENTRIES;  // Preemption table entries (should be >= 5 * MAX_STREAM_IDS_PER_TYPE)

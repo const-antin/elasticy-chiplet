@@ -1,6 +1,7 @@
 import Vector::*;
 import FIFO::*;
 import FIFOF::*;
+import SpecialFIFOs::*;
 import GetPut::*;
 import RegFile::*;
 import Types::*;
@@ -35,22 +36,18 @@ interface Scheduler#(numeric type num_resources, numeric type num_slots, type co
     method Action start();
     method Bool is_allocated(StreamID sid); 
     method Bool is_finished;
+
+    interface FIFOF#(GlobalPortID) unblock_token_in_fifo;
+    interface Vector#(num_resources, Reg#(NodeState)) activity_in_registers;
+    interface FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic_fifo;
+    interface Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table_fifos;
+    interface Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table_fifos;
+    interface FIFOF#(GlobalPortID) invalidate_target_fifo;
+    interface Vector#(num_resources, FIFOF#(Tuple2#(config_type, Bit#(NUM_PORTS)))) requests_to_allocate_fifos;
 endinterface
 
 module mkScheduler#(
-    FIFOF#(GlobalPortID) unblock_token_in, // This comes from compute units that received unblock tokens
-
-    Vector#(num_resources, Reg#(NodeState)) activity_in, // Is a compute unit active rn? If no, why not?
-    Vector#(num_resources, function ActionValue#(Bit#(NUM_PORTS)) configure(config_type s, Bit#(NUM_PORTS) blocked)) allocate, // Methods to change allocation on the compute units
-    
-    FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic, // Interconnect enqueues lookup requests here
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table, // Tag_Request/Tag_Terminate forwarding with destination, per port
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table, // Tag_StartReading, per port
-
-    FIFOF#(GlobalPortID) invalidate_target,
-
     Vector#(num_resources, Tuple2#(XLoc, YLoc)) unit_coords,
-
     ComputeType my_compute_type
 ) (Scheduler#(num_resources, num_slots, config_type)) provisos 
     (Add#(a__, TLog#(num_slots), 16), 
@@ -75,7 +72,15 @@ module mkScheduler#(
         end
         return res;
     endfunction
-    
+
+    FIFOF#(GlobalPortID) unblock_token_in <- mkFIFOF;
+    Vector#(num_resources, Reg#(NodeState)) activity_in <- replicateM(mkDReg(Tag_Idle));
+    FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic <- mkFIFOF;
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table <- replicateM(mkPipelineFIFOF);
+    FIFOF#(GlobalPortID) invalidate_target <- mkPipelineFIFOF;
+    Vector#(num_resources, FIFOF#(Tuple2#(config_type, Bit#(NUM_PORTS)))) requests_to_allocate <- replicateM(mkPipelineFIFOF);
+
     Reg#(Bool) started <- mkReg(False);
 
     RegFile#(UInt#(TLog#(num_slots)), config_type) configs <- mkRegFileFull;
@@ -94,6 +99,7 @@ module mkScheduler#(
 
     Reg#(UInt#(16)) ready_counter <- mkReg(0);
 
+    // Reverse mapping: stream slot ID -> resource index where it's allocated (O(1) lookup)
     RegFile#(UInt#(TLog#(num_slots)), Maybe#(UInt#(TLog#(num_resources)))) stream_to_resource <- mkRegFileFull;
 
     Reg#(Vector#(num_resources, Bit#(NUM_PORTS))) last_blocked <- mkReg(replicate(0));
@@ -282,6 +288,8 @@ module mkScheduler#(
                 Bool fifos_ready = startreading_to_preemption_table[0].notFull;
                 for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
                     fifos_ready = fifos_ready && requests_to_preemption_table[i].notFull;
+                for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
+                    fifos_ready = fifos_ready && requests_to_allocate[i].notFull;
 
                 if (fifos_ready) begin
                     // Pop from the winning stack
@@ -299,16 +307,9 @@ module mkScheduler#(
                     stream_to_resource.upd(truncate(next_node.sid.id), tagged Valid idx);
                     let next_config = configs.sub(truncate(next_node.sid.id));
                     `DEBUG_SCHEDULER_DISPLAY(("Next config: %s", fshow(next_config)));
-                    let old_is_blocked <- allocate[idx](next_config, last_blocked[idx]);
-                    let reason = activity_in[idx];
+                    requests_to_allocate[idx].enq(tuple2(next_config, last_blocked[idx]));
 
-                    if (old_is_blocked != last_blocked[idx]) begin 
-                        `DEBUG_SCHEDULER_DISPLAY(("BLOCKED DOES NOT MATCH!"));
-                        `DEBUG_SCHEDULER_DISPLAY(("Old is blocked: %d", old_is_blocked));
-                        `DEBUG_SCHEDULER_DISPLAY(("Last blocked: %d", last_blocked[idx]));
-                    end 
-
-                    let seen_as_blocked = old_is_blocked != 0 || pack(last_blocked[idx]) != 0;
+                    let seen_as_blocked = pack(last_blocked[idx]) != 0;
 
                     if (presently_mapped[idx] matches tagged Valid .g) begin 
                         let v = g.sid;
@@ -576,21 +577,24 @@ module mkScheduler#(
         started <= True;
     endmethod 
 
-    method Bool is_allocated(StreamID sid); 
-        function Bool eq(StreamID x, Maybe#(GlobalPortID) y);
-            Bool p = False;
-            if (y matches tagged Valid .g) begin 
-                let v = g.sid;
-                p = x == v;
-            end 
-            return p;
-        endfunction 
-
-        return pack(map(eq(sid), presently_mapped)) > 0;
-    endmethod 
+    method Bool is_allocated(StreamID sid);
+        let raw = stream_to_resource.sub(truncate(sid.id));
+        if (raw matches tagged Valid .ri &&& presently_mapped[ri] matches tagged Valid .mapped &&& mapped.sid == sid)
+            return True;
+        else
+            return False;
+    endmethod
 
     method Bool is_finished();
         return started &&& pack(activity) == 0 &&& !any_stack_not_empty();
     endmethod 
+
+    interface unblock_token_in_fifo = unblock_token_in;
+    interface activity_in_registers = activity_in;
+    interface request_from_ic_fifo = request_from_ic;
+    interface requests_to_preemption_table_fifos = requests_to_preemption_table;
+    interface startreading_to_preemption_table_fifos = startreading_to_preemption_table;
+    interface invalidate_target_fifo = invalidate_target;
+    interface requests_to_allocate_fifos = requests_to_allocate;
 
 endmodule

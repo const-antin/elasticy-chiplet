@@ -1,5 +1,7 @@
 import Scheduler::*;
+import Stack::*;
 import Vector::*;
+import BuildVector::*;
 import FIFO::*;
 import ActivityTypes::*;
 import Types::*;
@@ -17,42 +19,11 @@ import HandshakeTypes::*;
 typedef 4 NUM_RESOURCES;
 typedef 10 NUM_SLOTS;
 
-interface SchedulerTestHelper;
-    method ActionValue#(Bit#(NUM_PORTS)) configure(ReconfigurableMETA_CHAIN_3_Config s, Bit#(NUM_PORTS) blocked);
-endinterface
-
-module mkSchedulerTestHelper(SchedulerTestHelper);
-    method ActionValue#(Bit#(NUM_PORTS)) configure(ReconfigurableMETA_CHAIN_3_Config s, Bit#(NUM_PORTS) blocked);
-        return 0;
-    endmethod
-endmodule
-
 (* synthesize *)
 module mkSchedulerRequestRoutingTest(Test);
 
-    FIFOF#(GlobalPortID) unblock_token_in <- mkFIFOF;
-    Vector#(NUM_RESOURCES, Reg#(NodeState)) activity_in <- replicateM(mkDReg(Tag_Idle));
-    FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic <- mkFIFOF;
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) req_to_pt <- replicateM(mkFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) sr_to_pt <- replicateM(mkFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) invalidate_target <- replicateM(mkFIFOF);
-
-    function ActionValue#(Bit#(NUM_PORTS)) m_configure(SchedulerTestHelper x, ReconfigurableMETA_CHAIN_3_Config y, Bit#(NUM_PORTS) blocked) = x.configure(y, blocked);
-    Vector#(NUM_RESOURCES, SchedulerTestHelper) allocate <- replicateM(mkSchedulerTestHelper);
-
     Scheduler#(NUM_RESOURCES, NUM_SLOTS, ReconfigurableMETA_CHAIN_3_Config) scheduler <- mkScheduler(
-        unblock_token_in,
-        activity_in,
-        map(m_configure, allocate),
-        request_from_ic,
-        req_to_pt,
-        sr_to_pt,
-        invalidate_target,
-        0,   // unit_base_offset
-        1,   // num_resource_types
-        1,   // num_x_resources_total
-        1,   // num_x_for_this_type
-        0,   // unit_y_offset
+        vec(tuple2(0, 0), tuple2(0, 1), tuple2(0, 2), tuple2(0, 3)),
         ComputeType_MU
     );
 
@@ -65,17 +36,18 @@ module mkSchedulerRequestRoutingTest(Test);
         end
     endrule
 
-    // Drain invalidate_target to avoid blocking
-    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-        rule drain_invalidate;
-            invalidate_target[i].deq;
+    // Drain allocation, invalidation, and startreading FIFOs
+    for (Integer i = 0; i < valueOf(NUM_RESOURCES); i = i + 1) begin
+        rule drain_alloc;
+            scheduler.requests_to_allocate_fifos[i].deq;
         endrule
     end
-
-    // Drain StartReading messages
+    rule drain_invalidate;
+        scheduler.invalidate_target_fifo.deq;
+    endrule
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         rule drain_startreading;
-            sr_to_pt[i].deq;
+            scheduler.startreading_to_preemption_table_fifos[i].deq;
         endrule
     end
 
@@ -109,14 +81,14 @@ module mkSchedulerRequestRoutingTest(Test);
                 location: loc_requestor,
                 ctr: 0
             };
-            request_from_ic.enq(tuple2(loc_requestor, tagged Tag_Request rq));
+            scheduler.request_from_ic_fifo.enq(tuple2(loc_requestor, tagged Tag_Request rq));
             $display("Enqueued Request for SID 0 port 0");
         endaction
 
-        // Should appear on req_to_pt[0] with valid destination
+        // Should appear on requests_to_preemption_table_fifos[0] with valid destination
         action
-            let msg = req_to_pt[0].first;
-            req_to_pt[0].deq;
+            let msg = scheduler.requests_to_preemption_table_fifos[0].first;
+            scheduler.requests_to_preemption_table_fifos[0].deq;
             $display("Got forwarded request: ", fshow(msg));
             if (msg.stp matches tagged Tag_Request .r) begin
                 $display("PASS: Request forwarded to (%d, %d)", msg.dest_x, msg.dest_y);
@@ -134,13 +106,13 @@ module mkSchedulerRequestRoutingTest(Test);
                 location: loc_requestor,
                 ctr: 0
             };
-            request_from_ic.enq(tuple2(loc_requestor, tagged Tag_Terminate rq));
+            scheduler.request_from_ic_fifo.enq(tuple2(loc_requestor, tagged Tag_Terminate rq));
             $display("Enqueued Terminate for SID 0 port 0");
         endaction
 
         action
-            let msg = req_to_pt[0].first;
-            req_to_pt[0].deq;
+            let msg = scheduler.requests_to_preemption_table_fifos[0].first;
+            scheduler.requests_to_preemption_table_fifos[0].deq;
             $display("Got forwarded terminate: ", fshow(msg));
             if (msg.stp matches tagged Tag_Terminate .r) begin
                 $display("PASS: Terminate forwarded to (%d, %d)", msg.dest_x, msg.dest_y);
@@ -154,28 +126,20 @@ module mkSchedulerRequestRoutingTest(Test);
         while (!scheduler.is_allocated(sid1)) noAction;
         $display("SID 1 allocated at cycle %d", cycle);
 
-        // All configured SIDs are allocated. Test passes for basic routing.
-
         $display("=== Test 4: Terminate kills pending request (no routing entry) ===");
-        // We'll send a Request for a SID that isn't allocated (simulate by having no slot)
-        // Since we can't easily make a SID unallocated with this setup,
-        // let's verify the Terminate-without-routing-entry path by sending
-        // Terminate for a (SID, port) combo that was never requested.
         action
             let rq = RequestType {
                 request_id: GlobalPortID { sid: sid0, pid: 1 },
                 location: loc_requestor,
                 ctr: 0
             };
-            request_from_ic.enq(tuple2(loc_requestor, tagged Tag_Terminate rq));
+            scheduler.request_from_ic_fifo.enq(tuple2(loc_requestor, tagged Tag_Terminate rq));
             $display("Enqueued Terminate for SID 0 port 1 (never requested)");
         endaction
-        // This should be consumed without forwarding (no routing entry, no pending to kill)
         repeat(5) noAction;
 
-        // Verify req_to_pt[1] is empty (Terminate was silently consumed)
         action
-            if (req_to_pt[1].notEmpty) begin
+            if (scheduler.requests_to_preemption_table_fifos[1].notEmpty) begin
                 $display("FAIL: Terminate for unrequested (SID,port) should not be forwarded");
                 test_failure();
             end else begin

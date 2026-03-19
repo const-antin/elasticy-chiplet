@@ -1,5 +1,7 @@
 import Scheduler::*;
+import Stack::*;
 import Vector::*;
+import BuildVector::*;
 import FIFO::*;
 import ActivityTypes::*;
 import Types::*;
@@ -34,57 +36,34 @@ module mkEncode(Test);
     );
 endmodule
 
-interface SchedulerTestHelper;
-    method ActionValue#(Bit#(NUM_PORTS)) configure(ReconfigurableMETA_CHAIN_3_Config s, Bit#(NUM_PORTS) blocked);
-endinterface 
-
-module mkSchedulerTestHelper(SchedulerTestHelper);
-    method ActionValue#(Bit#(NUM_PORTS)) configure(ReconfigurableMETA_CHAIN_3_Config s, Bit#(NUM_PORTS) blocked);
-        return 0;
-    endmethod
-endmodule
-
 module mkSchedulerTest (Test); 
 
-    FIFOF#(GlobalPortID) unblock_token_in <- mkFIFOF;
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) block_token_out <- replicateM(mkFIFOF);
-
-    Vector#(NUM_ENTRIES, Reg#(NodeState)) activity_in <- replicateM(mkDReg(Tag_Idle));
-    
-    FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic <- mkFIFOF;
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) invalidate_target <- replicateM(mkFIFOF);
-
-    function ActionValue#(Bit#(NUM_PORTS)) m_configure(SchedulerTestHelper x, ReconfigurableMETA_CHAIN_3_Config y, Bit#(NUM_PORTS) blocked) = x.configure(y, blocked);
-    Vector#(NUM_ENTRIES, SchedulerTestHelper) allocate <- replicateM(mkSchedulerTestHelper);
-
-    // mkScheduler expects 12 parameters; adding dummies/defaults for unused ones
-    // Note: You may want to replace the dummy integer and ComputeType values based on your actual test intent
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) dummy_requests_to_preemption_table <- replicateM(mkFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) dummy_startreading_to_preemption_table <- replicateM(mkFIFOF);
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) dummy_invalidate_target <- replicateM(mkFIFOF);
-
-    Integer dummy_unit_base_offset = 0;
-    Integer dummy_num_resource_types = 1;
-    Integer dummy_num_x_resources_total = 1;
-    Integer dummy_num_x_for_this_type = 1;
-    Integer dummy_unit_y_offset = 0;
-    ComputeType dummy_compute_type = ComputeType_MU;
+    Vector#(NUM_ENTRIES, Tuple2#(XLoc, YLoc)) test_coords = newVector;
+    for (Integer i = 0; i < valueOf(NUM_ENTRIES); i = i + 1)
+        test_coords[i] = tuple2(0, fromInteger(i));
 
     Scheduler#(NUM_ENTRIES, NUM_ENTRIES, ReconfigurableMETA_CHAIN_3_Config) scheduler <- mkScheduler(
-        unblock_token_in,                    // FIFOF#(GlobalPortID)
-        activity_in,                         // Vector#(num_resources, Reg#(NodeState))
-        map(m_configure, allocate),          // Vector#(num_resources, (config_type, Bit#(NUM_PORTS)) -> ActionValue#(Bit#(NUM_PORTS)))
-        request_from_ic,                     // FIFOF#(Tuple2#(Location, RequestChannel))
-        dummy_requests_to_preemption_table,  // Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest))
-        dummy_startreading_to_preemption_table,  // Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption))
-        dummy_invalidate_target,             // Vector#(NUM_PORTS, FIFOF#(GlobalPortID))
-        dummy_unit_base_offset,              // Integer
-        dummy_num_resource_types,            // Integer
-        dummy_num_x_resources_total,         // Integer
-        dummy_num_x_for_this_type,           // Integer
-        dummy_unit_y_offset,                 // Integer
-        dummy_compute_type                   // ComputeType
+        test_coords,
+        ComputeType_MU
     );
+
+    // Drain allocation, startreading, invalidation, and requests_to_preemption FIFOs
+    for (Integer i = 0; i < valueOf(NUM_ENTRIES); i = i + 1) begin
+        rule drain_alloc;
+            scheduler.requests_to_allocate_fifos[i].deq;
+        endrule
+    end
+    for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
+        rule drain_sr;
+            scheduler.startreading_to_preemption_table_fifos[p].deq;
+        endrule
+        rule drain_stp;
+            scheduler.requests_to_preemption_table_fifos[p].deq;
+        endrule
+    end
+    rule drain_inv;
+        scheduler.invalidate_target_fifo.deq;
+    endrule
 
     InstructionDecoder#(ReconfigurableMETA_CHAIN_3_Config, 512) decoder <- mkInstructionDecoder;
     mkAutoFSM( 
