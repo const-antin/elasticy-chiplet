@@ -16,20 +16,12 @@ import SchedulerStack::*;
 import Configs::*;
 import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
+import BankedSchedulerStacks::*;
+import ActivityTracker::*;
+import AllocationTracker::*;
+import AllocateFIFOs::*;
 
-typedef 32 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
-`include "DebugFlags.bsv"
-
-`ifdef DEBUG_SCHEDULER
-    // Single-arg macro trick: pass the *entire* $display argument list as one
-    // parenthesized token, e.g.:
-    //   `DEBUG_SCHEDULER_DISPLAY(("msg", arg1, arg2, ...));
-    // This avoids needing variadic macros.
-    `define DEBUG_SCHEDULER_DISPLAY(args) $display args
-`else
-    // Keep argument parsing/typing intact, but never execute.
-    `define DEBUG_SCHEDULER_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_SCHEDULER_DISPLAY(args) if (False) $display args
 
 interface Scheduler#(numeric type num_resources, numeric type num_slots, type config_type);
     method Action write_config(config_type cfg, Bool ready);
@@ -48,7 +40,11 @@ endinterface
 
 module mkScheduler#(
     Vector#(num_resources, Tuple2#(XLoc, YLoc)) unit_coords,
-    ComputeType my_compute_type
+    ComputeType my_compute_type,
+    module#(BankedSchedulerStacks#(num_resources)) mkStacks,
+    module#(ActivityTracker#(num_resources)) mkActivity,
+    module#(AllocationTracker#(num_resources, num_slots)) mkAlloc,
+    module#(AllocateFIFOs#(num_resources, Tuple2#(config_type, Bit#(NUM_PORTS)))) mkAllocFIFOs
 ) (Scheduler#(num_resources, num_slots, config_type)) provisos 
     (Add#(a__, TLog#(num_slots), 16), 
     Add#(b__, TLog#(num_resources), 32), 
@@ -64,22 +60,17 @@ module mkScheduler#(
     endfunction
 
     function Maybe#(UInt#(TLog#(num_resources))) locationToResourceIdx(Location loc);
-        Maybe#(UInt#(TLog#(num_resources))) res = tagged Invalid;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            let coords = idToGlobalCoords(fromInteger(i));
-            if (!isValid(res) && coords.fst == loc.x && coords.snd == loc.y)
-                res = tagged Valid fromInteger(i);
-        end
-        return res;
+        function Bool coordMatch(Tuple2#(XLoc, YLoc) c);
+            return tpl_1(c) == loc.x && tpl_2(c) == loc.y;
+        endfunction
+        return findIndex(coordMatch, unit_coords);
     endfunction
 
     FIFOF#(GlobalPortID) unblock_token_in <- mkFIFOF;
-    Vector#(num_resources, Reg#(NodeState)) activity_in <- replicateM(mkDReg(Tag_Idle));
     FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic <- mkFIFOF;
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table <- replicateM(mkPipelineFIFOF);
     FIFOF#(GlobalPortID) invalidate_target <- mkPipelineFIFOF;
-    Vector#(num_resources, FIFOF#(Tuple2#(config_type, Bit#(NUM_PORTS)))) requests_to_allocate <- replicateM(mkPipelineFIFOF);
 
     Reg#(Bool) started <- mkReg(False);
 
@@ -88,151 +79,81 @@ module mkScheduler#(
     RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFileFull;
     RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location)) placements <- mkRegFileFull;
 
-    // Per-resource ready stacks for location-tagged instructions
-    // Entry: (node_id, needs_response, requestor_loc, ready_timestamp)
-    Vector#(num_resources, Stack#(num_slots, SchedulerStackEntry)) per_resource_ready
-        <- replicateM(mkSchedulerStack);
-
-    // Global ready stack for untagged instructions
-    Stack#(num_slots, SchedulerStackEntry) global_ready
-        <- mkSchedulerStack;
+    BankedSchedulerStacks#(num_resources) banked_stacks <- mkStacks;
+    ActivityTracker#(num_resources) activity_tracker <- mkActivity;
+    AllocationTracker#(num_resources, num_slots) alloc_tracker <- mkAlloc;
+    AllocateFIFOs#(num_resources, Tuple2#(config_type, Bit#(NUM_PORTS))) allocate_fifos <- mkAllocFIFOs;
 
     Reg#(UInt#(16)) ready_counter <- mkReg(0);
-
-    // Reverse mapping: stream slot ID -> resource index where it's allocated (O(1) lookup)
-    RegFile#(UInt#(TLog#(num_slots)), Maybe#(UInt#(TLog#(num_resources)))) stream_to_resource <- mkRegFileFull;
-
-    Vector#(num_resources, Reg#(Bit#(NUM_PORTS))) last_blocked <- replicateM(mkReg(0));
-    Vector#(num_resources, Reg#(Maybe#(GlobalPortID))) presently_mapped <- replicateM(mkReg(tagged Invalid));
-
-    Vector#(num_resources, PulseWire) next_activity <- replicateM(mkPulseWire);
-    Vector#(num_resources, Reg#(UInt#(NO_CYCLES_IS_INACTIVE))) activity <- replicateM(mkReg(0));
-
-    Wire#(Maybe#(UInt#(TLog#(num_resources)))) w_new <- mkDWire(tagged Invalid);
 
     Reg#(Bool) candidate_valid <- mkReg(False);
     Reg#(UInt#(TLog#(num_resources))) candidate_idx <- mkReg(0);
     Reg#(Bool) candidate_use_global <- mkReg(False);
 
-    // Per-port routing table: maps SID slot -> destination where a Request was forwarded
+    // Pipeline registers: dispatch_resolve -> dispatch_execute
+    Reg#(Bool) dispatch_pending <- mkReg(False);
+    Reg#(UInt#(TLog#(num_resources))) dispatch_idx <- mkRegU;
+    Reg#(GlobalPortID) dispatch_next_node <- mkRegU;
+    Reg#(Tuple2#(XLoc, YLoc)) dispatch_coords <- mkRegU;
+    Reg#(config_type) dispatch_config <- mkRegU;
+    Reg#(Bit#(NUM_PORTS)) dispatch_last_blocked <- mkReg(0);
+
     Vector#(NUM_PORTS, RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location))) request_dest
         <- replicateM(mkRegFileFull);
 
-    // Per-port pending buffer: maps SID slot -> buffered Request for unallocated targets
     Vector#(NUM_PORTS, RegFile#(UInt#(TLog#(num_slots)), Maybe#(RequestType))) pending_request
         <- replicateM(mkRegFileFull);
-
-    function Maybe#(UInt#(TLog#(num_resources))) find_inactive();
-        Maybe#(UInt#(TLog#(num_resources))) res = tagged Invalid;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            if (!isValid(res) && activity[i] == 0)
-                res = tagged Valid fromInteger(i);
-        end
-        return res;
-    endfunction
 
     function Maybe#(UInt#(TLog#(num_resources))) find_inactive_avoiding_location(
         Maybe#(Location) avoid_m
     );
-        if (!isValid(avoid_m)) begin
-            return find_inactive();
-        end else begin
-            let avoid = avoid_m.Valid;
-            Maybe#(UInt#(TLog#(num_resources))) unmapped_res = tagged Invalid;
-            Maybe#(UInt#(TLog#(num_resources))) mapped_res   = tagged Invalid;
-            for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                UInt#(TLog#(num_resources)) idx = fromInteger(i);
-                let coords = idToGlobalCoords(idx);
-                Bool same_loc = (coords.fst == avoid.x) && (coords.snd == avoid.y);
-                if (activity[i] == 0 &&& !same_loc) begin
-                    if (!isValid(presently_mapped[i])) begin
-                        if (!isValid(unmapped_res))
-                            unmapped_res = tagged Valid idx;
-                    end else begin
-                        if (!isValid(mapped_res))
-                            mapped_res = tagged Valid idx;
-                    end
-                end
-            end
-            return isValid(unmapped_res) ? unmapped_res : mapped_res;
-        end
+        let inactive = activity_tracker.allInactive();
+        let mapped_valid = alloc_tracker.allMappedValid();
+
+        function Bool isEligible(Integer i);
+            if (avoid_m matches tagged Valid .avoid) begin
+                let coords = unit_coords[i];
+                return inactive[i] && !(tpl_1(coords) == avoid.x && tpl_2(coords) == avoid.y);
+            end else
+                return inactive[i];
+        endfunction
+
+        function Bool isEligUnmapped(Integer i) = isEligible(i) && !mapped_valid[i];
+        function Bool isEligMapped(Integer i)   = isEligible(i) &&  mapped_valid[i];
+
+        function Bool isTrue(Bool x) = x;
+        Vector#(num_resources, Bool) unmapped_vec = genWith(isEligUnmapped);
+        Vector#(num_resources, Bool) mapped_vec   = genWith(isEligMapped);
+        let unmapped_res = findIndex(isTrue, unmapped_vec);
+        let mapped_res   = findIndex(isTrue, mapped_vec);
+        return isValid(unmapped_res) ? unmapped_res : mapped_res;
     endfunction
 
-    function Bool already_allocated(GlobalPortID id, Maybe#(GlobalPortID) mapped) = isValid(mapped) &&& mapped.Valid.sid == id.sid;
-    function Maybe#(UInt#(TLog#(num_resources))) lookup_allocation(GlobalPortID id);
-        let raw = stream_to_resource.sub(truncate(id.sid.id));
-        if (raw matches tagged Valid .ri) begin
-            Maybe#(GlobalPortID) pm = tagged Invalid;
-            for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-                if (ri == fromInteger(i)) pm = presently_mapped[i];
-            if (pm matches tagged Valid .mapped &&& mapped.sid == id.sid)
-                return tagged Valid ri;
-            else
-                return tagged Invalid;
-        end else
-            return tagged Invalid;
-    endfunction
+    function Bool all_stacks_not_full() = banked_stacks.allNotFull();
+    function Bool any_stack_not_empty() = banked_stacks.anyNotEmpty();
 
-    function Bool all_stacks_not_full();
-        Bool ok = global_ready.notFull;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            ok = ok && per_resource_ready[i].notFull;
-        return ok;
-    endfunction
-
-    function Bool any_stack_not_empty();
-        Bool ne = global_ready.notEmpty;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            ne = ne || per_resource_ready[i].notEmpty;
-        return ne;
-    endfunction
-
-    // rule display_activity if (started);
-    //     `DEBUG_SCHEDULER_DISPLAY(("Activity for compute type: ", fshow(my_compute_type), fshow(activity)));
-    // endrule
-
-    // rule display_current_mapping if (started);
-    //     `DEBUG_SCHEDULER_DISPLAY(("Current resource mapping for compute type %s:", fshow(my_compute_type)));
-    //     for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-    //         let mapped = presently_mapped[i];
-    //         if (mapped matches tagged Valid .gpid) begin
-    //             `DEBUG_SCHEDULER_DISPLAY(("  Slot %d: %s", i, fshow(gpid)));
-    //         end else begin
-    //             `DEBUG_SCHEDULER_DISPLAY(("  Slot %d: (unmapped)", i));
-    //         end
-    //     end
-    // endrule
-
-    // rule display_ready if (started);
-    //     `DEBUG_SCHEDULER_DISPLAY(("Ready stacks for compute type %s: global_empty=%d", fshow(my_compute_type), !global_ready.notEmpty));
-    //     for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-    //         `DEBUG_SCHEDULER_DISPLAY(("  per_resource_ready[%d] empty=%d", i, !per_resource_ready[i].notEmpty));
-    //     end
-    // endrule 
-
-    // Pipeline stage 1: find the best scheduling candidate.
-    // Scans all per-resource stacks and the global stack, picks the winner,
-    // and stores the result in pipeline registers for dispatch_candidate.
-    rule find_candidate if (started && !candidate_valid);
-        Maybe#(UInt#(TLog#(num_resources))) best_tagged_ri = tagged Invalid;
+    // ================================================================
+    // Stage 1: find_candidate
+    // ================================================================
+    rule find_candidate if (started && !candidate_valid && !dispatch_pending);
         UInt#(16) best_tagged_ts = 0;
 
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            if (activity[i] == 0) begin
-                if (per_resource_ready[i].topMaybe matches tagged Valid .entry) begin
-                    let ts = tpl_4(entry);
-                    if (!isValid(best_tagged_ri) || ts > best_tagged_ts) begin
-                        best_tagged_ri = tagged Valid fromInteger(i);
-                        best_tagged_ts = ts;
-                    end
-                end
-            end
-        end
+        let all_tops = banked_stacks.allTopMaybe();
+        let inactive = activity_tracker.allInactive();
+
+        Vector#(num_resources, Bool) ready_vec = ?;
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
+            ready_vec[i] = inactive[i] && isValid(all_tops[i]);
+
+        Maybe#(UInt#(TLog#(num_resources))) best_tagged_ri = findElem(True, ready_vec);
+
+        if (best_tagged_ri matches tagged Valid .ri &&& all_tops[ri] matches tagged Valid .entry)
+            best_tagged_ts = tpl_4(entry);
 
         Maybe#(UInt#(TLog#(num_resources))) global_target_ri = tagged Invalid;
         UInt#(16) global_ts = 0;
 
-        if (global_ready.topMaybe matches tagged Valid .entry) begin
+        if (banked_stacks.globalTopMaybe() matches tagged Valid .entry) begin
             global_ts = tpl_4(entry);
             global_target_ri = find_inactive_avoiding_location(tpl_3(entry));
         end
@@ -258,59 +179,50 @@ module mkScheduler#(
         end
     endrule
 
-    // Pipeline stage 2: dispatch the candidate found by find_candidate.
-    // Re-reads the stack top to get current entry data, then performs
-    // all scheduling actions (pop, allocate, route).
-    (* descending_urgency = "dispatch_candidate, find_candidate" *)
-    rule dispatch_candidate if (started && candidate_valid);
+    // ================================================================
+    // Stage 2: dispatch_resolve
+    // Decision side: read stacks, lookup allocation, pop, update trackers.
+    // Fills pipeline registers for dispatch_execute.
+    // ================================================================
+    (* descending_urgency = "dispatch_resolve, find_candidate" *)
+    rule dispatch_resolve if (started && candidate_valid);
         let idx = candidate_idx;
         let use_global = candidate_use_global;
 
         Maybe#(SchedulerStackEntry) entry_m = tagged Invalid;
         if (use_global)
-            entry_m = global_ready.topMaybe;
-        else begin
-            for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                if (idx == fromInteger(i))
-                    entry_m = per_resource_ready[i].topMaybe;
-            end
-        end
+            entry_m = banked_stacks.globalTopMaybe();
+        else
+            entry_m = banked_stacks.allTopMaybe()[idx];
 
         if (entry_m matches tagged Valid .entry) begin
             let next_node = tpl_1(entry);
             let coords = idToGlobalCoords(idx);
-            let allocated = lookup_allocation(next_node);
+            let allocated = alloc_tracker.lookup(next_node);
 
             if (allocated matches tagged Valid .v) begin
-                next_activity[v].send();
+                activity_tracker.signalActivity(v);
             end else begin
                 Bool fifos_ready = startreading_to_preemption_table[0].notFull;
                 for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
                     fifos_ready = fifos_ready && requests_to_preemption_table[i].notFull;
-                for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-                    fifos_ready = fifos_ready && requests_to_allocate[i].notFull;
+                fifos_ready = fifos_ready && allocate_fifos.allNotFull();
 
                 if (fifos_ready) begin
                     if (use_global) begin
-                        global_ready.pop;
+                        banked_stacks.globalPop();
                     end else begin
-                        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                            if (idx == fromInteger(i))
-                                per_resource_ready[i].pop;
-                        end
+                        banked_stacks.pop(idx);
                     end
                     marked_as_ready.upd(truncate(next_node.sid.id), False);
 
-                    Maybe#(GlobalPortID) old_mapped = tagged Invalid;
-                    for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-                        if (idx == fromInteger(i)) old_mapped = presently_mapped[i];
-                    for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-                        if (idx == fromInteger(i)) presently_mapped[i] <= tagged Valid next_node;
-                    stream_to_resource.upd(truncate(next_node.sid.id), tagged Valid idx);
+                    let old_mapped = alloc_tracker.getMapping(idx);
+                    alloc_tracker.setMapping(idx, tagged Valid next_node);
+                    alloc_tracker.updateStreamToResource(truncate(next_node.sid.id), tagged Valid idx);
                     let next_config = configs.sub(truncate(next_node.sid.id));
-                    requests_to_allocate[idx].enq(tuple2(next_config, last_blocked[idx]));
+                    let cur_last_blocked = activity_tracker.getLastBlocked(idx);
 
-                    let seen_as_blocked = pack(last_blocked[idx]) != 0;
+                    let seen_as_blocked = pack(cur_last_blocked) != 0;
 
                     if (old_mapped matches tagged Valid .g) begin
                         let v = g.sid;
@@ -318,26 +230,14 @@ module mkScheduler#(
                         blocked.upd(truncate(v.id), seen_as_blocked);
                     end
 
-                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-                        let node = next_node;
-                        node.pid = fromInteger(i);
-                        startreading_to_preemption_table[i].enq(tagged Tag_StartReading StartReading { request_id: node, x: coords.fst, y: coords.snd });
-                    end
+                    activity_tracker.signalNew(idx);
 
-                    let sid_slot = truncate(next_node.sid.id);
-                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-                        if (pending_request[i].sub(sid_slot) matches tagged Valid .rq) begin
-                            request_dest[i].upd(sid_slot, tagged Valid Location { x: coords.fst, y: coords.snd });
-                            requests_to_preemption_table[i].enq(SchedulerToPreemptionWithDest {
-                                stp: tagged Tag_Request rq,
-                                dest_x: coords.fst,
-                                dest_y: coords.snd
-                            });
-                            pending_request[i].upd(sid_slot, tagged Invalid);
-                        end
-                    end
-
-                    w_new <= tagged Valid idx;
+                    dispatch_idx <= idx;
+                    dispatch_next_node <= next_node;
+                    dispatch_coords <= coords;
+                    dispatch_config <= next_config;
+                    dispatch_last_blocked <= cur_last_blocked;
+                    dispatch_pending <= True;
                 end
             end
         end
@@ -345,15 +245,52 @@ module mkScheduler#(
         candidate_valid <= False;
     endrule
 
+    // ================================================================
+    // Stage 3: dispatch_execute
+    // Output side: enqueue to allocate FIFOs, preemption tables, handle pending requests.
+    // ================================================================
+    rule dispatch_execute if (dispatch_pending);
+        let idx = dispatch_idx;
+        let next_node = dispatch_next_node;
+        let coords = dispatch_coords;
+
+        allocate_fifos.enq(idx, tuple2(dispatch_config, dispatch_last_blocked));
+
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            let node = next_node;
+            node.pid = fromInteger(i);
+            startreading_to_preemption_table[i].enq(tagged Tag_StartReading StartReading { request_id: node, x: tpl_1(coords), y: tpl_2(coords) });
+        end
+
+        let sid_slot = truncate(next_node.sid.id);
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if (pending_request[i].sub(sid_slot) matches tagged Valid .rq) begin
+                request_dest[i].upd(sid_slot, tagged Valid Location { x: tpl_1(coords), y: tpl_2(coords) });
+                requests_to_preemption_table[i].enq(SchedulerToPreemptionWithDest {
+                    stp: tagged Tag_Request rq,
+                    dest_x: tpl_1(coords),
+                    dest_y: tpl_2(coords)
+                });
+                pending_request[i].upd(sid_slot, tagged Invalid);
+            end
+        end
+
+        dispatch_pending <= False;
+    endrule
+
+    // ================================================================
+    // handle_unblock / drain_stale_unblock
+    // ================================================================
+    (* descending_urgency = "dispatch_resolve, handle_unblock" *)
     (* descending_urgency = "handle_unblock, find_candidate" *)
     rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& all_stacks_not_full() &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == True);
         `DEBUG_SCHEDULER_DISPLAY(("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type)));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
-        let still_mapped = lookup_allocation(x);
+        let still_mapped = alloc_tracker.lookup2(x);
         if (still_mapped matches tagged Valid .v) begin
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is still mapped at slot %d, refreshing activity only", x.sid.id, v));
-            next_activity[v].send();
+            activity_tracker.signalActivity2(v);
         end else if (!marked_as_ready.sub(truncate(x.sid.id))) begin 
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is marked as ready", x.sid.id));
             marked_as_ready.upd(truncate(x.sid.id), True);
@@ -363,15 +300,12 @@ module mkScheduler#(
             if (placement matches tagged Valid .loc) begin
                 let maybe_ri = locationToResourceIdx(loc);
                 if (maybe_ri matches tagged Valid .ri) begin
-                    for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                        if (ri == fromInteger(i))
-                            per_resource_ready[i].push(entry);
-                    end
+                    banked_stacks.push(ri, entry);
                 end else begin
-                    global_ready.push(entry);
+                    banked_stacks.globalPush(entry);
                 end
             end else begin
-                global_ready.push(entry);
+                banked_stacks.globalPush(entry);
             end
         end else begin 
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is already marked as ready", x.sid.id));
@@ -387,13 +321,16 @@ module mkScheduler#(
         `DEBUG_SCHEDULER_DISPLAY(("Draining stale unblock token %s for unit of type %s (stream not marked as blocked)", fshow(unblock_token_in.first), fshow(my_compute_type)));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
-        let still_mapped = lookup_allocation(x);
+        let still_mapped = alloc_tracker.lookup3(x);
         if (still_mapped matches tagged Valid .v) begin
-            next_activity[v].send();
+            activity_tracker.signalActivity3(v);
             `DEBUG_SCHEDULER_DISPLAY(("Stale unblock: node %d still mapped at slot %d, refreshing activity", x.sid.id, v));
         end
     endrule
 
+    // ================================================================
+    // handle_request
+    // ================================================================
     rule has_request if (started &&& request_from_ic.notEmpty &&&
         tpl_2(request_from_ic.first) matches tagged Tag_Request .rq &&&
         rq.request_id.sid.compute_type == my_compute_type
@@ -430,7 +367,9 @@ module mkScheduler#(
         return p;
     endfunction 
 
-
+    (* descending_urgency = "dispatch_resolve, handle_request" *)
+    (* descending_urgency = "dispatch_resolve, drain_stale_unblock" *)
+    (* descending_urgency = "dispatch_execute, handle_request" *)
     (* descending_urgency = "handle_unblock, handle_request" *)
     (* descending_urgency = "drain_stale_unblock, handle_request" *)
     (* descending_urgency = "handle_request, find_candidate" *)
@@ -443,12 +382,12 @@ module mkScheduler#(
         case (rq) matches
             tagged Tag_Request .rq_type: begin
                 let id = rq_type.request_id;
-                let allocated = lookup_allocation(id);
+                let allocated = alloc_tracker.lookup4(id);
                 let is_ready = marked_as_ready.sub(truncate(id.sid.id));
                 UInt#(TLog#(num_slots)) sid_slot = truncate(id.sid.id);
 
                 if (allocated matches tagged Valid .v) begin
-                    next_activity[v].send();
+                    activity_tracker.signalActivity4(v);
                     `DEBUG_SCHEDULER_DISPLAY(("Request: target %s allocated at resource %d", fshow(id), v));
                     if (requests_to_preemption_table[id.pid].notFull) begin
                         request_from_ic.deq;
@@ -473,15 +412,12 @@ module mkScheduler#(
                         if (placement matches tagged Valid .loc) begin
                             let maybe_ri = locationToResourceIdx(loc);
                             if (maybe_ri matches tagged Valid .ri) begin
-                                for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                                    if (ri == fromInteger(i))
-                                        per_resource_ready[i].push(entry);
-                                end
+                                banked_stacks.push(ri, entry);
                             end else begin
-                                global_ready.push(entry);
+                                banked_stacks.globalPush(entry);
                             end
                         end else begin
-                            global_ready.push(entry);
+                            banked_stacks.globalPush(entry);
                         end
                     end
                 end
@@ -512,38 +448,16 @@ module mkScheduler#(
         endcase
     endrule
 
-    (* descending_urgency = "dispatch_candidate, handle_unblock" *)
-    (* descending_urgency = "dispatch_candidate, drain_stale_unblock" *)
-    (* descending_urgency = "dispatch_candidate, handle_request" *)
-
-    rule accept_active if (started);
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            if (next_activity[i]) begin
-                activity[i] <= activity[i] << 1 | 1;
-                last_blocked[i] <= 0;
-            end else if (activity_in[i] == tagged Tag_Active) begin
-                activity[i] <= activity[i] << 1 | 1;
-                last_blocked[i] <= 0;
-            end else if (w_new matches tagged Valid .v &&& v == fromInteger(i)) begin
-                activity[i] <= activity[i] << 1 | 1;
-                last_blocked[i] <= 0;
-            end else begin
-                activity[i] <= activity[i] << 1;
-                if (activity_in[i] matches tagged Tag_Blocked .b)
-                    last_blocked[i] <= b;
-                else
-                    last_blocked[i] <= 0;
-            end
-        end
-    endrule
-
+    // ================================================================
+    // Methods
+    // ================================================================
     method Action write_config(config_type cfg, Bool is_ready) if (!started);
         UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
         `DEBUG_SCHEDULER_DISPLAY(("Writing to id %d: Instruction", id, fshow(cfg)));
         configs.upd(id, cfg);
         blocked.upd(id, False);
         marked_as_ready.upd(id, is_ready);
-        stream_to_resource.upd(id, tagged Invalid);
+        alloc_tracker.updateStreamToResource(id, tagged Invalid);
         let placement = getPlacement(cfg);
         placements.upd(id, placement);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -557,50 +471,35 @@ module mkScheduler#(
             if (placement matches tagged Valid .loc) begin
                 let maybe_ri = locationToResourceIdx(loc);
                 if (maybe_ri matches tagged Valid .ri) begin
-                    for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                        if (ri == fromInteger(i))
-                            per_resource_ready[i].push(entry);
-                    end
+                    banked_stacks.push(ri, entry);
                 end else begin
-                    global_ready.push(entry);
+                    banked_stacks.globalPush(entry);
                 end
             end else begin
-                global_ready.push(entry);
+                banked_stacks.globalPush(entry);
             end
         end
     endmethod
 
     method Action start();
         started <= True;
+        activity_tracker.start();
     endmethod 
 
-    method Bool is_allocated(StreamID sid);
-        let raw = stream_to_resource.sub(truncate(sid.id));
-        if (raw matches tagged Valid .ri) begin
-            Maybe#(GlobalPortID) pm = tagged Invalid;
-            for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-                if (ri == fromInteger(i)) pm = presently_mapped[i];
-            if (pm matches tagged Valid .mapped &&& mapped.sid == sid)
-                return True;
-            else
-                return False;
-        end else
-            return False;
-    endmethod
+    method Bool is_allocated(StreamID sid) = alloc_tracker.isAllocated(sid);
 
     method Bool is_finished();
-        Bool all_inactive = True;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            all_inactive = all_inactive && (activity[i] == 0);
-        return started && all_inactive && !any_stack_not_empty();
+        let inactive = activity_tracker.allInactive2();
+        function Bool isTrue(Bool x) = x;
+        return started && all(isTrue, inactive) && !any_stack_not_empty();
     endmethod 
 
     interface unblock_token_in_fifo = unblock_token_in;
-    interface activity_in_registers = activity_in;
+    interface activity_in_registers = activity_tracker.activity_in_regs;
     interface request_from_ic_fifo = request_from_ic;
     interface requests_to_preemption_table_fifos = requests_to_preemption_table;
     interface startreading_to_preemption_table_fifos = startreading_to_preemption_table;
     interface invalidate_target_fifo = invalidate_target;
-    interface requests_to_allocate_fifos = requests_to_allocate;
+    interface requests_to_allocate_fifos = allocate_fifos.fifos;
 
 endmodule

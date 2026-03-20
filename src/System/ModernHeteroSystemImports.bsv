@@ -69,14 +69,16 @@ endmodule
 // MU  (48..63): odd x, even y in center
 // CU  (64..79): even x, even y in center
 function UInt#(32) locationToLinear(XLoc x, YLoc y);
-    UInt#(32) xv = extend(unpack(pack(x)));
-    UInt#(32) yv = extend(unpack(pack(y)));
+    Bit#(32) xb = extend(pack(x));
+    Bit#(32) yb = extend(pack(y));
+    UInt#(32) xv = unpack(xb);
+    UInt#(32) yv = unpack(yb);
     if      (yv == 0)                        return (xv - 1) >> 1;
     else if (xv == 0)                        return 4 + ((yv - 1) >> 1);
-    else if (yv == 9 && xv[0] == 1)          return 8 + ((xv - 1) >> 1);
-    else if (yv[0] == 1 && xv[0] == 1)       return 12 + ((yv - 1) >> 1) * 4 + ((xv - 1) >> 1);
-    else if (yv[0] == 1 && xv[0] == 0)       return 28 + ((yv - 1) >> 1) * 4 + ((xv - 2) >> 1);
-    else if (yv[0] == 0 && xv[0] == 1)       return 48 + ((yv - 2) >> 1) * 4 + ((xv - 1) >> 1);
+    else if (yv == 9 && xb[0] == 1)          return 8 + ((xv - 1) >> 1);
+    else if (yb[0] == 1 && xb[0] == 1)       return 12 + ((yv - 1) >> 1) * 4 + ((xv - 1) >> 1);
+    else if (yb[0] == 1 && xb[0] == 0)       return 28 + ((yv - 1) >> 1) * 4 + ((xv - 2) >> 1);
+    else if (yb[0] == 0 && xb[0] == 1)       return 48 + ((yv - 2) >> 1) * 4 + ((xv - 1) >> 1);
     else                                     return 64 + ((yv - 2) >> 1) * 4 + ((xv - 2) >> 1);
 endfunction
 
