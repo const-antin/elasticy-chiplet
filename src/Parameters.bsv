@@ -2,8 +2,8 @@
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
-typedef 2 NUM_PMUS_X;
-typedef 3 NUM_PMUS_Y;
+typedef 4 NUM_PMUS_X;
+typedef 5 NUM_PMUS_Y;
 typedef CMsgBitsWidth_C CmsgBitsWidth;
 typedef NOC_CH_HEADER_WORDS_C NOC_CH_HEADER_WORDS;
 
@@ -125,7 +125,7 @@ typedef 20 MAX_STREAM_IDS_PER_TYPE;
 
 // Interconnect Parameters
 typedef 20 IC_MAX_WIDTH;
-typedef 5 IC_MAX_HEIGHT;
+typedef 10 IC_MAX_HEIGHT;
 
 typedef UInt#(TLog#(IC_MAX_WIDTH)) XLoc;
 typedef UInt#(TLog#(IC_MAX_HEIGHT)) YLoc;

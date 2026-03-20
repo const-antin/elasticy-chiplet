@@ -33,7 +33,7 @@ import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
 
 
-typedef 24 NUM_RESOURCES;  // 6 IO + 4 MMU + 6 PMU + 4 MU + 4 CU
+typedef 80 NUM_RESOURCES;  // 12 IO + 16 MMU + 20 PMU + 16 MU + 16 CU
 typedef 4  NUM_PAGE_SIZE;          // elements per page
 typedef 800 NUM_TOTAL_PAGES;       // shared page pool (800 * 4 = 3200 total element slots)
 typedef 5 NUM_COMPUTE_TYPES; // IO, CU, MU, MMU, PMU
@@ -46,52 +46,38 @@ module mkInstructionDecoder_AnyGroupConfig_NUM_INSTRUCTIONS(InstructionDecoder#(
     return d;
 endmodule
 
-// Layout: 5 columns x 6 rows
+// Layout: 9 columns x 10 rows (4x4 chunk-cell grid)
 //
-//          x=0        x=1    x=2     x=3    x=4
-//   y=0 | P-Table  | IO   |  --   | IO   |  --
-//   y=1 | IO       | MMU  | PMU   | MMU  | PMU
-//   y=2 |  --      | MU   | CU    | MU   | CU
-//   y=3 | IO       | MMU  | PMU   | MMU  | PMU
-//   y=4 |  --      | MU   | CU    | MU   | CU
-//   y=5 |  --      | IO   | PMU   | IO   | PMU
+//          x=0       x=1    x=2    x=3    x=4    x=5    x=6    x=7    x=8
+//   y=0 | P-Table | IO   |  --  | IO   |  --  | IO   |  --  | IO   |  --
+//   y=1 | IO      | MMU  | PMU  | MMU  | PMU  | MMU  | PMU  | MMU  | PMU
+//   y=2 |  --     | MU   | CU   | MU   | CU   | MU   | CU   | MU   | CU
+//   y=3 | IO      | MMU  | PMU  | MMU  | PMU  | MMU  | PMU  | MMU  | PMU
+//   y=4 |  --     | MU   | CU   | MU   | CU   | MU   | CU   | MU   | CU
+//   y=5 | IO      | MMU  | PMU  | MMU  | PMU  | MMU  | PMU  | MMU  | PMU
+//   y=6 |  --     | MU   | CU   | MU   | CU   | MU   | CU   | MU   | CU
+//   y=7 | IO      | MMU  | PMU  | MMU  | PMU  | MMU  | PMU  | MMU  | PMU
+//   y=8 |  --     | MU   | CU   | MU   | CU   | MU   | CU   | MU   | CU
+//   y=9 |  --     | IO   | PMU  | IO   | PMU  | IO   | PMU  | IO   | PMU
 //
-// PMUs form a 2x3 neighbor grid (NUM_PMUS_X=2, NUM_PMUS_Y=3).
+// PMUs form a 4x5 neighbor grid (NUM_PMUS_X=4, NUM_PMUS_Y=5).
 //
 // locationToLinear: map (x,y) to linear index across all types
-// IO:  (1,0)->0  (3,0)->1  (0,1)->2  (0,3)->3  (1,5)->4  (3,5)->5
-// MMU: (1,1)->6  (3,1)->7  (1,3)->8  (3,3)->9
-// PMU: (2,1)->10 (4,1)->11 (2,3)->12 (4,3)->13 (2,5)->14 (4,5)->15
-// MU:  (1,2)->16 (3,2)->17 (1,4)->18 (3,4)->19
-// CU:  (2,2)->20 (4,2)->21 (2,4)->22 (4,4)->23
+// IO  (0..11):  top (y=0, odd x), left (x=0, odd y), bottom (y=9, odd x)
+// MMU (12..27): odd x, odd y in center
+// PMU (28..47): even x, odd y in center + even x at y=9
+// MU  (48..63): odd x, even y in center
+// CU  (64..79): even x, even y in center
 function UInt#(32) locationToLinear(XLoc x, YLoc y);
     UInt#(32) xv = extend(unpack(pack(x)));
     UInt#(32) yv = extend(unpack(pack(y)));
-    if      (xv == 1 && yv == 0) return 0;
-    else if (xv == 3 && yv == 0) return 1;
-    else if (xv == 0 && yv == 1) return 2;
-    else if (xv == 0 && yv == 3) return 3;
-    else if (xv == 1 && yv == 5) return 4;
-    else if (xv == 3 && yv == 5) return 5;
-    else if (xv == 1 && yv == 1) return 6;
-    else if (xv == 3 && yv == 1) return 7;
-    else if (xv == 1 && yv == 3) return 8;
-    else if (xv == 3 && yv == 3) return 9;
-    else if (xv == 2 && yv == 1) return 10;
-    else if (xv == 4 && yv == 1) return 11;
-    else if (xv == 2 && yv == 3) return 12;
-    else if (xv == 4 && yv == 3) return 13;
-    else if (xv == 2 && yv == 5) return 14;
-    else if (xv == 4 && yv == 5) return 15;
-    else if (xv == 1 && yv == 2) return 16;
-    else if (xv == 3 && yv == 2) return 17;
-    else if (xv == 1 && yv == 4) return 18;
-    else if (xv == 3 && yv == 4) return 19;
-    else if (xv == 2 && yv == 2) return 20;
-    else if (xv == 4 && yv == 2) return 21;
-    else if (xv == 2 && yv == 4) return 22;
-    else if (xv == 4 && yv == 4) return 23;
-    else return 0;
+    if      (yv == 0)                        return (xv - 1) >> 1;
+    else if (xv == 0)                        return 4 + ((yv - 1) >> 1);
+    else if (yv == 9 && xv[0] == 1)          return 8 + ((xv - 1) >> 1);
+    else if (yv[0] == 1 && xv[0] == 1)       return 12 + ((yv - 1) >> 1) * 4 + ((xv - 1) >> 1);
+    else if (yv[0] == 1 && xv[0] == 0)       return 28 + ((yv - 1) >> 1) * 4 + ((xv - 2) >> 1);
+    else if (yv[0] == 0 && xv[0] == 1)       return 48 + ((yv - 2) >> 1) * 4 + ((xv - 1) >> 1);
+    else                                     return 64 + ((yv - 2) >> 1) * 4 + ((xv - 2) >> 1);
 endfunction
 
 function UInt#(TLog#(NUM_ENTRIES)) idToStorageLocation(GlobalPortID x);
@@ -173,7 +159,7 @@ module mkHeteroPreemptionTable(PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, N
 endmodule
 
 (* synthesize *)
-module mkVCInterconnect_ModernHeteroSystem(VCInterconnectIfc#(5, 6, NUM_PORTS));
+module mkVCInterconnect_ModernHeteroSystem(VCInterconnectIfc#(9, 10, NUM_PORTS));
     let i <- mkVCInterconnect(valueOf(INTERCONNECT_CREDIT_SLOTS));
     return i;
 endmodule
