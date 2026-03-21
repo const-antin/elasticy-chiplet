@@ -555,16 +555,12 @@ typedef struct {
     Bool is_top;
 } GemmNodeConfig deriving (Bits, FShow, Eq);
 
-typedef union tagged {
-    UInt#(8) GemmPhase_LoadingWeights;
-    UInt#(8) GemmPhase_Computing;
-} GemmNodePhase deriving (Bits, FShow, Eq);
-
 typedef struct {
-    GemmNodePhase phase;
+    UInt#(8) phase;
     Maybe#(Tile) stored_weight;
-    UInt#(8) prefetch_count;
-    Bool prefetch_done;
+    UInt#(8) load_weights_ctr;
+    Bool a_dequeued;
+    Bool c_dequeued;
 } GemmNodeState deriving (Bits, FShow, Eq);
 
 typedef union tagged {

@@ -45,7 +45,12 @@ endfunction
 // Systolic grid: MMU:0(1,1)-MMU:1(3,1) / MMU:2(1,3)-MMU:3(3,3)
 // Each PMU buffer 1 hop from its MMU; CU:0/CU:1 near output MMUs
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: fromInteger(3), tensor_shape: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(2), Cons(fromInteger(1), Nil))), fromInteger(0)), out_shape: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), stride: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(32), Cons(fromInteger(1), Nil))), fromInteger(0)), transposed: False, file_path_id: fromInteger(0), ragged: replicate(False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ 
+      output_idx: fromInteger(3), 
+      tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
+      out_shape:    vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
+      stride:       vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
+      transposed: False, file_path_id: fromInteger(0), ragged: replicate(False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -55,7 +60,10 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(3) }
  };
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: fromInteger(1), tensor_shape: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(2), Cons(fromInteger(1), Nil))), fromInteger(0)), out_shape: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), stride: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(32), Cons(fromInteger(1), Nil))), fromInteger(0)), transposed: False, file_path_id: fromInteger(0), ragged: replicate(False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: fromInteger(1), 
+    tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
+    out_shape:    vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
+    stride:       vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), transposed: False, file_path_id: fromInteger(0), ragged: replicate(False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -65,7 +73,11 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
     placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(5) }
  };
 ReconfigurableIO_3META_Config config_2 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: fromInteger(0), tensor_shape: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(2), Cons(fromInteger(1), Nil))), fromInteger(0)), out_shape: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), stride: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(32), Cons(fromInteger(1), Nil))), fromInteger(0)), transposed: False, file_path_id: fromInteger(1), ragged: replicate(False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ 
+      output_idx: fromInteger(0), 
+      tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
+      out_shape:    vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
+      stride:       vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), transposed: False, file_path_id: fromInteger(1), ragged: replicate(False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -75,7 +87,11 @@ ReconfigurableIO_3META_Config config_2 = ReconfigurableIO_3META_Config {
     placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(1) }
  };
 ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: fromInteger(2), tensor_shape: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(2), Cons(fromInteger(1), Nil))), fromInteger(0)), out_shape: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(1), Cons(fromInteger(1), Nil))), fromInteger(0)), stride: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(32), Cons(fromInteger(1), Nil))), fromInteger(0)), transposed: False, file_path_id: fromInteger(1), ragged: replicate(False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ 
+      output_idx: fromInteger(2), 
+      tensor_shape: vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
+      out_shape:    vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
+      stride:       vecFromListPad(Cons(fromInteger(4), Cons(fromInteger(4), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), transposed: False, file_path_id: fromInteger(1), ragged: replicate(False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -85,8 +101,8 @@ ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
     placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(0) }
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(1), data_input_idx: fromInteger(3), token_output_idx: fromInteger(0), token_input_idx: fromInteger(1), data_output_idx: fromInteger(2), storage_limit: fromInteger(5) }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(1), num_repeats: fromInteger(2) }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(3), data_input_idx: fromInteger(3), token_output_idx: fromInteger(0), token_input_idx: fromInteger(1), data_output_idx: fromInteger(2), storage_limit: fromInteger(5) }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(1), num_repeats: fromInteger(4) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
@@ -96,8 +112,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUT
     placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(3) }
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_5 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(1), data_input_idx: fromInteger(1), token_output_idx: fromInteger(0), token_input_idx: fromInteger(0), data_output_idx: fromInteger(3), storage_limit: fromInteger(5) }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(2) }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(3), data_input_idx: fromInteger(1), token_output_idx: fromInteger(0), token_input_idx: fromInteger(0), data_output_idx: fromInteger(3), storage_limit: fromInteger(5) }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(4) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
@@ -107,8 +123,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_5 = ReconfigurablePMU_3META_COMPUT
     placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(3) }
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_6 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(0), token_output_idx: fromInteger(0), token_input_idx: fromInteger(3), data_output_idx: fromInteger(1), storage_limit: fromInteger(5) }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(3), num_repeats: fromInteger(2) }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(4), data_input_idx: fromInteger(0), token_output_idx: fromInteger(0), token_input_idx: fromInteger(3), data_output_idx: fromInteger(1), storage_limit: fromInteger(5) }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(3), num_repeats: fromInteger(4) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
@@ -118,8 +134,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_6 = ReconfigurablePMU_3META_COMPUT
     placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(1) }
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_7 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(2), token_output_idx: fromInteger(1), token_input_idx: fromInteger(1), data_output_idx: fromInteger(0), storage_limit: fromInteger(5) }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(1), output_idx: fromInteger(1), num_repeats: fromInteger(2) }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(4), data_input_idx: fromInteger(2), token_output_idx: fromInteger(1), token_input_idx: fromInteger(1), data_output_idx: fromInteger(0), storage_limit: fromInteger(5) }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(1), output_idx: fromInteger(1), num_repeats: fromInteger(4) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
