@@ -266,6 +266,18 @@ module mkVCCreditRouter#(UInt#(32) x, UInt#(32) y) (VCRouterIfc#(Credit, 4));
     return r;
 endmodule
 
+(* synthesize *)
+module mkVCInputUnit_Synth#(Int#(32) x, Int#(32) y, VCID vc_id, Bit#(4) port_id) (VCInputUnitIfc);
+    let m <- mkVCInputUnit(valueOf(INTERCONNECT_CREDIT_SLOTS), x, y, vc_id, port_id);
+    return m;
+endmodule
+
+(* synthesize *)
+module mkVCOutputUnit_Synth#(Int#(32) x, Int#(32) y, VCID vc_id, Bit#(4) port_id) (VCOutputUnitIfc);
+    let m <- mkVCOutputUnit(x, y, valueOf(INTERCONNECT_CREDIT_SLOTS), vc_id, port_id);
+    return m;
+endmodule
+
 // ============================================================================
 // VCInputUnit
 // ============================================================================
@@ -446,8 +458,8 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
             for (Int#(32) p = 0; p < nports; p = p + 1) begin
                 VCID vc = truncate(pack(p));
                 Bit#(4) pid = truncate(pack(p));
-                input_units[y][x][p] <- mkVCInputUnit(initial_credit, x, y, vc, pid);
-                output_units[y][x][p] <- mkVCOutputUnit(x, y, initial_credit, vc, pid);
+                input_units[y][x][p] <- mkVCInputUnit_Synth(x, y, vc, pid);
+                output_units[y][x][p] <- mkVCOutputUnit_Synth(x, y, vc, pid);
 
                 // InputUnit -> data router ext_in[p] (enq)
                 rule connect_iu_to_dr;
