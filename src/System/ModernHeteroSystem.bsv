@@ -379,94 +379,99 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         mkConnection(preemption_table.preempt_request_fwd[p], toGet(stp_fwd_arbs[p].out));
     end
 
-    // Unblock token arbiter
-    Commit_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblk_arb <- mkUnblockArbiter;
-    UInt#(16) np = fromInteger(n_ports);
-    for (UInt#(16) i = 0; i < fromInteger(n_io); i = i + 1) begin
-        for (UInt#(16) p = 0; p < np; p = p + 1) begin
-            UInt#(16) idx = fromInteger(base_io) * np + i * np + p;
-            mkConnection(io_units[i].unblock_token_out_fifo[p], unblk_arb.inputs[idx]);
-        end
-    end
-    for (UInt#(16) i = 0; i < fromInteger(n_cu); i = i + 1) begin
-        for (UInt#(16) p = 0; p < np; p = p + 1) begin
-            UInt#(16) idx = fromInteger(base_cu) * np + i * np + p;
-            mkConnection(compute_units[i].unblock_token_out_fifo[p], unblk_arb.inputs[idx]);
-        end
-    end
-    for (UInt#(16) i = 0; i < fromInteger(n_mu); i = i + 1) begin
-        for (UInt#(16) p = 0; p < np; p = p + 1) begin
-            UInt#(16) idx = fromInteger(base_mu) * np + i * np + p;
-            mkConnection(meta_units[i].unblock_token_out_fifo[p], unblk_arb.inputs[idx]);
-        end
-    end
-    for (UInt#(16) i = 0; i < fromInteger(n_mmu); i = i + 1) begin
-        for (UInt#(16) p = 0; p < np; p = p + 1) begin
-            UInt#(16) idx = fromInteger(base_mmu) * np + i * np + p;
-            mkConnection(matmul_units[i].unblock_token_out_fifo[p], unblk_arb.inputs[idx]);
-        end
-    end
-    for (UInt#(16) i = 0; i < fromInteger(n_pmu); i = i + 1) begin
-        for (UInt#(16) p = 0; p < np; p = p + 1) begin
-            UInt#(16) idx = fromInteger(base_pmu) * np + i * np + p;
-            mkConnection(pmu_units[i].unblock_token_out_fifo[p], unblk_arb.inputs[idx]);
-        end
-    end
+    // Hierarchical unblock token arbiter: per-type sub-arbiters + 5-input top
+    Commit_Nto1_IFC#(TMul#(NUM_IO, NUM_PORTS), StreamID)  unblk_arb_io  <- mkUnblockArbiter_IO;
+    Commit_Nto1_IFC#(TMul#(NUM_CU, NUM_PORTS), StreamID)  unblk_arb_cu  <- mkUnblockArbiter_CU;
+    Commit_Nto1_IFC#(TMul#(NUM_MU, NUM_PORTS), StreamID)  unblk_arb_mu  <- mkUnblockArbiter_MU;
+    Commit_Nto1_IFC#(TMul#(NUM_MMU, NUM_PORTS), StreamID) unblk_arb_mmu <- mkUnblockArbiter_MMU;
+    Commit_Nto1_IFC#(TMul#(NUM_PMU, NUM_PORTS), StreamID) unblk_arb_pmu <- mkUnblockArbiter_PMU;
+    FIFO_Nto1_IFC#(5, StreamID) unblk_arb_top <- mkUnblockArbiter_Top;
 
-    rule convert_unblock_streamid if (unblk_arb.out.notEmpty &&& unblock_all.notFull);
-        let sid = unblk_arb.out.first;
-        unblk_arb.out.deq;
+    UInt#(16) np = fromInteger(n_ports);
+    for (UInt#(16) i = 0; i < fromInteger(n_io); i = i + 1)
+        for (UInt#(16) p = 0; p < np; p = p + 1)
+            mkConnection(io_units[i].unblock_token_out_fifo[p], unblk_arb_io.inputs[i * np + p]);
+    for (UInt#(16) i = 0; i < fromInteger(n_cu); i = i + 1)
+        for (UInt#(16) p = 0; p < np; p = p + 1)
+            mkConnection(compute_units[i].unblock_token_out_fifo[p], unblk_arb_cu.inputs[i * np + p]);
+    for (UInt#(16) i = 0; i < fromInteger(n_mu); i = i + 1)
+        for (UInt#(16) p = 0; p < np; p = p + 1)
+            mkConnection(meta_units[i].unblock_token_out_fifo[p], unblk_arb_mu.inputs[i * np + p]);
+    for (UInt#(16) i = 0; i < fromInteger(n_mmu); i = i + 1)
+        for (UInt#(16) p = 0; p < np; p = p + 1)
+            mkConnection(matmul_units[i].unblock_token_out_fifo[p], unblk_arb_mmu.inputs[i * np + p]);
+    for (UInt#(16) i = 0; i < fromInteger(n_pmu); i = i + 1)
+        for (UInt#(16) p = 0; p < np; p = p + 1)
+            mkConnection(pmu_units[i].unblock_token_out_fifo[p], unblk_arb_pmu.inputs[i * np + p]);
+
+    rule drain_unblk_io  if (unblk_arb_io.out.notEmpty);  unblk_arb_top.inputs_fifo[0].enq(unblk_arb_io.out.first);  unblk_arb_io.out.deq;  endrule
+    rule drain_unblk_cu  if (unblk_arb_cu.out.notEmpty);  unblk_arb_top.inputs_fifo[1].enq(unblk_arb_cu.out.first);  unblk_arb_cu.out.deq;  endrule
+    rule drain_unblk_mu  if (unblk_arb_mu.out.notEmpty);  unblk_arb_top.inputs_fifo[2].enq(unblk_arb_mu.out.first);  unblk_arb_mu.out.deq;  endrule
+    rule drain_unblk_mmu if (unblk_arb_mmu.out.notEmpty); unblk_arb_top.inputs_fifo[3].enq(unblk_arb_mmu.out.first); unblk_arb_mmu.out.deq; endrule
+    rule drain_unblk_pmu if (unblk_arb_pmu.out.notEmpty); unblk_arb_top.inputs_fifo[4].enq(unblk_arb_pmu.out.first); unblk_arb_pmu.out.deq; endrule
+
+    rule convert_unblock_streamid if (unblk_arb_top.out.notEmpty &&& unblock_all.notFull);
+        let sid = unblk_arb_top.out.first;
+        unblk_arb_top.out.deq;
         unblock_all.enq(GlobalPortID { sid: sid, pid: 0 });
     endrule
 
-    // Collect handshake requests from all units/ports
-    FIFO_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), Tuple2#(Location, RequestChannel)) req_arb <- mkRequestArbiter;
-    for (UInt#(32) i = 0; i < fromInteger(n_io); i = i + 1) begin
+    // Hierarchical request arbiter: per-type sub-arbiters + 5-input top
+    FIFO_Nto1_IFC#(TMul#(NUM_IO, NUM_PORTS), Tuple2#(Location, RequestChannel))  req_arb_io  <- mkRequestArbiter_IO;
+    FIFO_Nto1_IFC#(TMul#(NUM_CU, NUM_PORTS), Tuple2#(Location, RequestChannel))  req_arb_cu  <- mkRequestArbiter_CU;
+    FIFO_Nto1_IFC#(TMul#(NUM_MU, NUM_PORTS), Tuple2#(Location, RequestChannel))  req_arb_mu  <- mkRequestArbiter_MU;
+    FIFO_Nto1_IFC#(TMul#(NUM_MMU, NUM_PORTS), Tuple2#(Location, RequestChannel)) req_arb_mmu <- mkRequestArbiter_MMU;
+    FIFO_Nto1_IFC#(TMul#(NUM_PMU, NUM_PORTS), Tuple2#(Location, RequestChannel)) req_arb_pmu <- mkRequestArbiter_PMU;
+    FIFO_Nto1_IFC#(5, Tuple2#(Location, RequestChannel)) req_arb_top <- mkRequestArbiter_Top;
+
+    for (UInt#(32) i = 0; i < fromInteger(n_io); i = i + 1)
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule collect_req_io;
                 let rc <- io_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
-                req_arb.inputs_fifo[fromInteger(n_ports) * (fromInteger(base_io) + i) + p].enq(tuple2(request_loc_of(rc), rc));
+                req_arb_io.inputs_fifo[fromInteger(n_ports) * i + p].enq(tuple2(request_loc_of(rc), rc));
             endrule
         end
-    end
-    for (UInt#(32) i = 0; i < fromInteger(n_cu); i = i + 1) begin
+    for (UInt#(32) i = 0; i < fromInteger(n_cu); i = i + 1)
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule collect_req_compute;
                 let rc <- compute_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
-                req_arb.inputs_fifo[fromInteger(n_ports) * (fromInteger(base_cu) + i) + p].enq(tuple2(request_loc_of(rc), rc));
+                req_arb_cu.inputs_fifo[fromInteger(n_ports) * i + p].enq(tuple2(request_loc_of(rc), rc));
             endrule
         end
-    end
-    for (UInt#(32) i = 0; i < fromInteger(n_mu); i = i + 1) begin
+    for (UInt#(32) i = 0; i < fromInteger(n_mu); i = i + 1)
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule collect_req_meta;
                 let rc <- meta_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
-                req_arb.inputs_fifo[fromInteger(n_ports) * (fromInteger(base_mu) + i) + p].enq(tuple2(request_loc_of(rc), rc));
+                req_arb_mu.inputs_fifo[fromInteger(n_ports) * i + p].enq(tuple2(request_loc_of(rc), rc));
             endrule
         end
-    end
-    for (UInt#(32) i = 0; i < fromInteger(n_mmu); i = i + 1) begin
+    for (UInt#(32) i = 0; i < fromInteger(n_mmu); i = i + 1)
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule collect_req_matmul;
                 let rc <- matmul_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
-                req_arb.inputs_fifo[fromInteger(n_ports) * (fromInteger(base_mmu) + i) + p].enq(tuple2(request_loc_of(rc), rc));
+                req_arb_mmu.inputs_fifo[fromInteger(n_ports) * i + p].enq(tuple2(request_loc_of(rc), rc));
             endrule
         end
-    end
-    for (UInt#(32) i = 0; i < fromInteger(n_pmu); i = i + 1) begin
+    for (UInt#(32) i = 0; i < fromInteger(n_pmu); i = i + 1)
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule collect_req_pmu;
                 let rc <- pmu_units[i].public_output_handshakes[p].get_next_request_to_scheduler();
-                req_arb.inputs_fifo[fromInteger(n_ports) * (fromInteger(base_pmu) + i) + p].enq(tuple2(request_loc_of(rc), rc));
+                req_arb_pmu.inputs_fifo[fromInteger(n_ports) * i + p].enq(tuple2(request_loc_of(rc), rc));
             endrule
         end
-    end
+
+    rule drain_req_io  if (req_arb_io.out.notEmpty);  req_arb_top.inputs_fifo[0].enq(req_arb_io.out.first);  req_arb_io.out.deq;  endrule
+    rule drain_req_cu  if (req_arb_cu.out.notEmpty);  req_arb_top.inputs_fifo[1].enq(req_arb_cu.out.first);  req_arb_cu.out.deq;  endrule
+    rule drain_req_mu  if (req_arb_mu.out.notEmpty);  req_arb_top.inputs_fifo[2].enq(req_arb_mu.out.first);  req_arb_mu.out.deq;  endrule
+    rule drain_req_mmu if (req_arb_mmu.out.notEmpty); req_arb_top.inputs_fifo[3].enq(req_arb_mmu.out.first); req_arb_mmu.out.deq; endrule
+    rule drain_req_pmu if (req_arb_pmu.out.notEmpty); req_arb_top.inputs_fifo[4].enq(req_arb_pmu.out.first); req_arb_pmu.out.deq; endrule
+
     rule fwd_requests;
-        requests_all.enq(req_arb.out.first);
-        req_arb.out.deq;
+        requests_all.enq(req_arb_top.out.first);
+        req_arb_top.out.deq;
     endrule
 
-    // Invalidation arbiter
+    // Invalidation arbiter (already 5-input, unchanged)
     Commit_Nto1_IFC#(5, GlobalPortID) inv_arb <- mkInvalidationArbiter;
     Vector#(5, FIFOF#(GlobalPortID)) inv_bridges <- replicateM(mkPipelineFIFOF);
     rule drain_inv_io;   inv_bridges[0].enq(scheduler_io.invalidate_target_fifo.first);      scheduler_io.invalidate_target_fifo.deq;      endrule
@@ -477,75 +482,101 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     for (Integer s = 0; s < 5; s = s + 1)
         mkConnection(inv_bridges[s], inv_arb.inputs[s]);
 
-    // Response collection (N-to-1)
-    FIFO_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), ResponseChannel) resp_arb <- mkResponseArbiter;
-    for (UInt#(32) i = 0; i < fromInteger(n_io); i = i + 1) begin
+    // Hierarchical response arbiter: per-type sub-arbiters + 5-input top
+    FIFO_Nto1_IFC#(TMul#(NUM_IO, NUM_PORTS), ResponseChannel)  resp_arb_io  <- mkResponseArbiter_IO;
+    FIFO_Nto1_IFC#(TMul#(NUM_CU, NUM_PORTS), ResponseChannel)  resp_arb_cu  <- mkResponseArbiter_CU;
+    FIFO_Nto1_IFC#(TMul#(NUM_MU, NUM_PORTS), ResponseChannel)  resp_arb_mu  <- mkResponseArbiter_MU;
+    FIFO_Nto1_IFC#(TMul#(NUM_MMU, NUM_PORTS), ResponseChannel) resp_arb_mmu <- mkResponseArbiter_MMU;
+    FIFO_Nto1_IFC#(TMul#(NUM_PMU, NUM_PORTS), ResponseChannel) resp_arb_pmu <- mkResponseArbiter_PMU;
+    FIFO_Nto1_IFC#(5, ResponseChannel) resp_arb_top <- mkResponseArbiter_Top;
+
+    for (UInt#(32) i = 0; i < fromInteger(n_io); i = i + 1)
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule collect_resp_io if (io_units[i].get_port_responses[p].has_port_response());
                 let r <- io_units[i].get_port_responses[p].get_port_response();
-                resp_arb.inputs_fifo[fromInteger(n_ports) * (fromInteger(base_io) + i) + p].enq(r);
+                resp_arb_io.inputs_fifo[fromInteger(n_ports) * i + p].enq(r);
             endrule
         end
-    end
-    for (UInt#(32) i = 0; i < fromInteger(n_cu); i = i + 1) begin
+    for (UInt#(32) i = 0; i < fromInteger(n_cu); i = i + 1)
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule collect_resp_compute if (compute_units[i].get_port_responses[p].has_port_response());
                 let r <- compute_units[i].get_port_responses[p].get_port_response();
-                resp_arb.inputs_fifo[fromInteger(n_ports) * (fromInteger(base_cu) + i) + p].enq(r);
+                resp_arb_cu.inputs_fifo[fromInteger(n_ports) * i + p].enq(r);
             endrule
         end
-    end
-    for (UInt#(32) i = 0; i < fromInteger(n_mu); i = i + 1) begin
+    for (UInt#(32) i = 0; i < fromInteger(n_mu); i = i + 1)
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule collect_resp_meta if (meta_units[i].get_port_responses[p].has_port_response());
                 let r <- meta_units[i].get_port_responses[p].get_port_response();
-                resp_arb.inputs_fifo[fromInteger(n_ports) * (fromInteger(base_mu) + i) + p].enq(r);
+                resp_arb_mu.inputs_fifo[fromInteger(n_ports) * i + p].enq(r);
             endrule
         end
-    end
-    for (UInt#(32) i = 0; i < fromInteger(n_mmu); i = i + 1) begin
+    for (UInt#(32) i = 0; i < fromInteger(n_mmu); i = i + 1)
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule collect_resp_matmul if (matmul_units[i].get_port_responses[p].has_port_response());
                 let r <- matmul_units[i].get_port_responses[p].get_port_response();
-                resp_arb.inputs_fifo[fromInteger(n_ports) * (fromInteger(base_mmu) + i) + p].enq(r);
+                resp_arb_mmu.inputs_fifo[fromInteger(n_ports) * i + p].enq(r);
             endrule
         end
-    end
-    for (UInt#(32) i = 0; i < fromInteger(n_pmu); i = i + 1) begin
+    for (UInt#(32) i = 0; i < fromInteger(n_pmu); i = i + 1)
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule collect_resp_pmu if (pmu_units[i].get_port_responses[p].has_port_response());
                 let r <- pmu_units[i].get_port_responses[p].get_port_response();
-                resp_arb.inputs_fifo[fromInteger(n_ports) * (fromInteger(base_pmu) + i) + p].enq(r);
+                resp_arb_pmu.inputs_fifo[fromInteger(n_ports) * i + p].enq(r);
             endrule
         end
-    end
 
-    // Broadcast 1-to-N for responses and invalidations
-    Broadcast_1toN_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), ResponseChannel) resp_bcast <- mkResponseBroadcast;
-    Broadcast_1toN_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), GlobalPortID) inv_bcast <- mkInvalidationBroadcast;
+    rule drain_resp_io  if (resp_arb_io.out.notEmpty);  resp_arb_top.inputs_fifo[0].enq(resp_arb_io.out.first);  resp_arb_io.out.deq;  endrule
+    rule drain_resp_cu  if (resp_arb_cu.out.notEmpty);  resp_arb_top.inputs_fifo[1].enq(resp_arb_cu.out.first);  resp_arb_cu.out.deq;  endrule
+    rule drain_resp_mu  if (resp_arb_mu.out.notEmpty);  resp_arb_top.inputs_fifo[2].enq(resp_arb_mu.out.first);  resp_arb_mu.out.deq;  endrule
+    rule drain_resp_mmu if (resp_arb_mmu.out.notEmpty); resp_arb_top.inputs_fifo[3].enq(resp_arb_mmu.out.first); resp_arb_mmu.out.deq; endrule
+    rule drain_resp_pmu if (resp_arb_pmu.out.notEmpty); resp_arb_top.inputs_fifo[4].enq(resp_arb_pmu.out.first); resp_arb_pmu.out.deq; endrule
+
+    // Hierarchical broadcasts: per-type sub-broadcasts with fork replication
+    Broadcast_1toN_IFC#(TMul#(NUM_IO, NUM_PORTS), ResponseChannel)  resp_bcast_io  <- mkResponseBroadcast_IO;
+    Broadcast_1toN_IFC#(TMul#(NUM_CU, NUM_PORTS), ResponseChannel)  resp_bcast_cu  <- mkResponseBroadcast_CU;
+    Broadcast_1toN_IFC#(TMul#(NUM_MU, NUM_PORTS), ResponseChannel)  resp_bcast_mu  <- mkResponseBroadcast_MU;
+    Broadcast_1toN_IFC#(TMul#(NUM_MMU, NUM_PORTS), ResponseChannel) resp_bcast_mmu <- mkResponseBroadcast_MMU;
+    Broadcast_1toN_IFC#(TMul#(NUM_PMU, NUM_PORTS), ResponseChannel) resp_bcast_pmu <- mkResponseBroadcast_PMU;
+
+    Broadcast_1toN_IFC#(TMul#(NUM_IO, NUM_PORTS), GlobalPortID)  inv_bcast_io  <- mkInvalidationBroadcast_IO;
+    Broadcast_1toN_IFC#(TMul#(NUM_CU, NUM_PORTS), GlobalPortID)  inv_bcast_cu  <- mkInvalidationBroadcast_CU;
+    Broadcast_1toN_IFC#(TMul#(NUM_MU, NUM_PORTS), GlobalPortID)  inv_bcast_mu  <- mkInvalidationBroadcast_MU;
+    Broadcast_1toN_IFC#(TMul#(NUM_MMU, NUM_PORTS), GlobalPortID) inv_bcast_mmu <- mkInvalidationBroadcast_MMU;
+    Broadcast_1toN_IFC#(TMul#(NUM_PMU, NUM_PORTS), GlobalPortID) inv_bcast_pmu <- mkInvalidationBroadcast_PMU;
 
     rule broadcast_one_port_response;
-        resp_bcast.in.enq(resp_arb.out.first);
-        resp_arb.out.deq;
+        let item = resp_arb_top.out.first;
+        resp_arb_top.out.deq;
+        resp_bcast_io.in.enq(item);
+        resp_bcast_cu.in.enq(item);
+        resp_bcast_mu.in.enq(item);
+        resp_bcast_mmu.in.enq(item);
+        resp_bcast_pmu.in.enq(item);
     endrule
 
     rule broadcast_invalidate;
-        inv_bcast.in.enq(inv_arb.out.first);
+        let item = inv_arb.out.first;
         inv_arb.out.deq;
+        inv_bcast_io.in.enq(item);
+        inv_bcast_cu.in.enq(item);
+        inv_bcast_mu.in.enq(item);
+        inv_bcast_mmu.in.enq(item);
+        inv_bcast_pmu.in.enq(item);
     endrule
 
-    // Delivery: one rule per unit/port, inv priority over resp
+    // Delivery: one rule per unit/port, inv priority over resp (local indices)
     for (UInt#(32) i = 0; i < fromInteger(n_io); i = i + 1) begin
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule deliver_io;
-                UInt#(32) idx = fromInteger(n_ports) * (fromInteger(base_io) + i) + p;
+                UInt#(32) idx = fromInteger(n_ports) * i + p;
                 PortID port_id = unpack(truncate(pack(p)));
-                if (inv_bcast.outputs[idx].dataout matches tagged Valid .id) begin
+                if (inv_bcast_io.outputs[idx].dataout matches tagged Valid .id) begin
                     io_units[i].public_output_handshakes[p].put_response(tagged Tag_Reject GlobalPortID { sid: id.sid, pid: port_id });
-                    inv_bcast.outputs[idx].ack;
-                end else if (resp_bcast.outputs[idx].dataout matches tagged Valid .resp) begin
+                    inv_bcast_io.outputs[idx].ack;
+                end else if (resp_bcast_io.outputs[idx].dataout matches tagged Valid .resp) begin
                     io_units[i].public_output_handshakes[p].put_response(resp);
-                    resp_bcast.outputs[idx].ack;
+                    resp_bcast_io.outputs[idx].ack;
                 end
             endrule
         end
@@ -553,14 +584,14 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     for (UInt#(32) i = 0; i < fromInteger(n_cu); i = i + 1) begin
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule deliver_compute;
-                UInt#(32) idx = fromInteger(n_ports) * (fromInteger(base_cu) + i) + p;
+                UInt#(32) idx = fromInteger(n_ports) * i + p;
                 PortID port_id = unpack(truncate(pack(p)));
-                if (inv_bcast.outputs[idx].dataout matches tagged Valid .id) begin
+                if (inv_bcast_cu.outputs[idx].dataout matches tagged Valid .id) begin
                     compute_units[i].public_output_handshakes[p].put_response(tagged Tag_Reject GlobalPortID { sid: id.sid, pid: port_id });
-                    inv_bcast.outputs[idx].ack;
-                end else if (resp_bcast.outputs[idx].dataout matches tagged Valid .resp) begin
+                    inv_bcast_cu.outputs[idx].ack;
+                end else if (resp_bcast_cu.outputs[idx].dataout matches tagged Valid .resp) begin
                     compute_units[i].public_output_handshakes[p].put_response(resp);
-                    resp_bcast.outputs[idx].ack;
+                    resp_bcast_cu.outputs[idx].ack;
                 end
             endrule
         end
@@ -568,14 +599,14 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     for (UInt#(32) i = 0; i < fromInteger(n_mu); i = i + 1) begin
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule deliver_meta;
-                UInt#(32) idx = fromInteger(n_ports) * (fromInteger(base_mu) + i) + p;
+                UInt#(32) idx = fromInteger(n_ports) * i + p;
                 PortID port_id = unpack(truncate(pack(p)));
-                if (inv_bcast.outputs[idx].dataout matches tagged Valid .id) begin
+                if (inv_bcast_mu.outputs[idx].dataout matches tagged Valid .id) begin
                     meta_units[i].public_output_handshakes[p].put_response(tagged Tag_Reject GlobalPortID { sid: id.sid, pid: port_id });
-                    inv_bcast.outputs[idx].ack;
-                end else if (resp_bcast.outputs[idx].dataout matches tagged Valid .resp) begin
+                    inv_bcast_mu.outputs[idx].ack;
+                end else if (resp_bcast_mu.outputs[idx].dataout matches tagged Valid .resp) begin
                     meta_units[i].public_output_handshakes[p].put_response(resp);
-                    resp_bcast.outputs[idx].ack;
+                    resp_bcast_mu.outputs[idx].ack;
                 end
             endrule
         end
@@ -583,14 +614,14 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     for (UInt#(32) i = 0; i < fromInteger(n_mmu); i = i + 1) begin
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule deliver_matmul;
-                UInt#(32) idx = fromInteger(n_ports) * (fromInteger(base_mmu) + i) + p;
+                UInt#(32) idx = fromInteger(n_ports) * i + p;
                 PortID port_id = unpack(truncate(pack(p)));
-                if (inv_bcast.outputs[idx].dataout matches tagged Valid .id) begin
+                if (inv_bcast_mmu.outputs[idx].dataout matches tagged Valid .id) begin
                     matmul_units[i].public_output_handshakes[p].put_response(tagged Tag_Reject GlobalPortID { sid: id.sid, pid: port_id });
-                    inv_bcast.outputs[idx].ack;
-                end else if (resp_bcast.outputs[idx].dataout matches tagged Valid .resp) begin
+                    inv_bcast_mmu.outputs[idx].ack;
+                end else if (resp_bcast_mmu.outputs[idx].dataout matches tagged Valid .resp) begin
                     matmul_units[i].public_output_handshakes[p].put_response(resp);
-                    resp_bcast.outputs[idx].ack;
+                    resp_bcast_mmu.outputs[idx].ack;
                 end
             endrule
         end
@@ -598,14 +629,14 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     for (UInt#(32) i = 0; i < fromInteger(n_pmu); i = i + 1) begin
         for (UInt#(32) p = 0; p < fromInteger(n_ports); p = p + 1) begin
             rule deliver_pmu;
-                UInt#(32) idx = fromInteger(n_ports) * (fromInteger(base_pmu) + i) + p;
+                UInt#(32) idx = fromInteger(n_ports) * i + p;
                 PortID port_id = unpack(truncate(pack(p)));
-                if (inv_bcast.outputs[idx].dataout matches tagged Valid .id) begin
+                if (inv_bcast_pmu.outputs[idx].dataout matches tagged Valid .id) begin
                     pmu_units[i].public_output_handshakes[p].put_response(tagged Tag_Reject GlobalPortID { sid: id.sid, pid: port_id });
-                    inv_bcast.outputs[idx].ack;
-                end else if (resp_bcast.outputs[idx].dataout matches tagged Valid .resp) begin
+                    inv_bcast_pmu.outputs[idx].ack;
+                end else if (resp_bcast_pmu.outputs[idx].dataout matches tagged Valid .resp) begin
                     pmu_units[i].public_output_handshakes[p].put_response(resp);
-                    resp_bcast.outputs[idx].ack;
+                    resp_bcast_pmu.outputs[idx].ack;
                 end
             endrule
         end
