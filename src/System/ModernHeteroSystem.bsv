@@ -63,7 +63,7 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     //
     // PMUs form a 2x3 neighbor grid (NUM_PMUS_X=2, NUM_PMUS_Y=3).
 
-    VCInterconnectIfc#(5, 6, NUM_PORTS) interconnect <- mkVCInterconnect_ModernHeteroSystem;
+    VCInterconnectIfc#(5, 6, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem;
     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
 
     PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES, NUM_PORTS) preemption_table <- mkHeteroPreemptionTable;
@@ -337,31 +337,31 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     // Wire units into the VC interconnect
     for (UInt#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
         for (UInt#(4) i = 0; i < 6; i = i + 1) begin
-            mkConnection(io_units[i].sends[p], interconnect.recv[io_y(i)][io_x(i)][p]);
-            mkConnection(io_units[i].recvs[p], interconnect.get[io_y(i)][io_x(i)][p]);
+            mkConnection(io_units[i].sends[p], vc_interconnect.recv[io_y(i)][io_x(i)][p]);
+            mkConnection(io_units[i].recvs[p], vc_interconnect.get[io_y(i)][io_x(i)][p]);
         end
         for (UInt#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(compute_units[i].sends[p], interconnect.recv[cu_y(i)][cu_x(i)][p]);
-            mkConnection(compute_units[i].recvs[p], interconnect.get[cu_y(i)][cu_x(i)][p]);
+            mkConnection(compute_units[i].sends[p], vc_interconnect.recv[cu_y(i)][cu_x(i)][p]);
+            mkConnection(compute_units[i].recvs[p], vc_interconnect.get[cu_y(i)][cu_x(i)][p]);
         end
         for (UInt#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(meta_units[i].sends[p], interconnect.recv[mu_y(i)][mu_x(i)][p]);
-            mkConnection(interconnect.get[mu_y(i)][mu_x(i)][p], meta_units[i].recvs[p]);
+            mkConnection(meta_units[i].sends[p], vc_interconnect.recv[mu_y(i)][mu_x(i)][p]);
+            mkConnection(vc_interconnect.get[mu_y(i)][mu_x(i)][p], meta_units[i].recvs[p]);
         end
         for (UInt#(4) i = 0; i < 4; i = i + 1) begin
-            mkConnection(matmul_units[i].sends[p], interconnect.recv[mmu_y(i)][mmu_x(i)][p]);
-            mkConnection(interconnect.get[mmu_y(i)][mmu_x(i)][p], matmul_units[i].recvs[p]);
+            mkConnection(matmul_units[i].sends[p], vc_interconnect.recv[mmu_y(i)][mmu_x(i)][p]);
+            mkConnection(vc_interconnect.get[mmu_y(i)][mmu_x(i)][p], matmul_units[i].recvs[p]);
         end
         for (UInt#(4) i = 0; i < 6; i = i + 1) begin
-            mkConnection(pmu_units[i].sends[p], interconnect.recv[pmu_gy(i)][pmu_gx(i)][p]);
-            mkConnection(pmu_units[i].recvs[p], interconnect.get[pmu_gy(i)][pmu_gx(i)][p]);
+            mkConnection(pmu_units[i].sends[p], vc_interconnect.recv[pmu_gy(i)][pmu_gx(i)][p]);
+            mkConnection(pmu_units[i].recvs[p], vc_interconnect.get[pmu_gy(i)][pmu_gx(i)][p]);
         end
     end
 
     // Preemption table at (0,0)
     for (UInt#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        mkConnection(preemption_table.from_preempt[p], interconnect.recv[0][0][p]);
-        mkConnection(preemption_table.into_preempt[p], interconnect.get[0][0][p]);
+        mkConnection(preemption_table.from_preempt[p], vc_interconnect.recv[0][0][p]);
+        mkConnection(preemption_table.into_preempt[p], vc_interconnect.get[0][0][p]);
     end
 
     // Wire PMU neighbor ports into the neighbor interconnect (2x3 grid)

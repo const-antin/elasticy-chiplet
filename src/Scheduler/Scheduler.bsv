@@ -254,10 +254,10 @@ module mkScheduler#(
 
         // Phase 4: dispatch the winner
         if (chosen_ri matches tagged Valid .idx) begin
-            `DEBUG_SCHEDULER_DISPLAY(("chose %d as the inactive node in scheduler for compute type %s (use_global=%d)", idx, fshow(my_compute_type), use_global));
+            `DEBUG_SCHEDULER_DISPLAY(("chose ", idx, " as the inactive node in scheduler for compute type ", fshow(my_compute_type), " (use_global=", use_global, ")"));
             `DEBUG_SCHEDULER_DISPLAY(("All nodes: ", fshow(activity)));
-            `DEBUG_SCHEDULER_DISPLAY(("Allocating the new node %s", fshow(next_node)));
-            `DEBUG_SCHEDULER_DISPLAY(("Requestor location constraint: %s", fshow(requestor_loc_m)));
+            `DEBUG_SCHEDULER_DISPLAY(("Allocating the new node ", fshow(next_node)));
+            `DEBUG_SCHEDULER_DISPLAY(("Requestor location constraint: ", fshow(requestor_loc_m)));
             let coords = idToGlobalCoords(idx);
 
             let allocated = findIndex(already_allocated(next_node), presently_mapped);
@@ -285,7 +285,7 @@ module mkScheduler#(
 
                     presently_mapped[idx] <= tagged Valid next_node;
                     let next_config = configs.sub(truncate(next_node.sid.id));
-                    `DEBUG_SCHEDULER_DISPLAY(("Next config: %s", fshow(next_config)));
+                    `DEBUG_SCHEDULER_DISPLAY(("Next config: ", fshow(next_config)));
                     let old_is_blocked <- allocate[idx](next_config, last_blocked[idx]);
                     let reason = activity_in[idx];
 
@@ -317,7 +317,7 @@ module mkScheduler#(
                     let sid_slot = truncate(next_node.sid.id);
                     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
                         if (pending_request[i].sub(sid_slot) matches tagged Valid .rq) begin
-                            `DEBUG_SCHEDULER_DISPLAY(("Pending: forwarding buffered request for %s to (%d,%d)", fshow(rq.request_id), coords.fst, coords.snd));
+                            `DEBUG_SCHEDULER_DISPLAY(("Pending: forwarding buffered request for ", fshow(rq.request_id), " to (", coords.fst, ",", coords.snd, ")"));
                             request_dest[i].upd(sid_slot, tagged Valid Location { x: coords.fst, y: coords.snd });
                             requests_to_preemption_table[i].enq(SchedulerToPreemptionWithDest {
                                 stp: tagged Tag_Request rq,
@@ -339,7 +339,7 @@ module mkScheduler#(
 
     (* descending_urgency = "handle_unblock, schedule_it" *)
     rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& all_stacks_not_full() &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == True);
-        `DEBUG_SCHEDULER_DISPLAY(("Got unblock token from interconnect %s for unit of type %s", fshow(unblock_token_in.first), fshow(my_compute_type)));
+        `DEBUG_SCHEDULER_DISPLAY(("Got unblock token from interconnect ", fshow(unblock_token_in.first), " for unit of type ", fshow(my_compute_type)));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
         let still_mapped = findIndex(already_allocated(x), presently_mapped);
@@ -376,7 +376,7 @@ module mkScheduler#(
     (* descending_urgency = "handle_unblock, drain_stale_unblock" *)
     (* descending_urgency = "drain_stale_unblock, schedule_it" *)
     rule drain_stale_unblock if (started &&& unblock_token_in.notEmpty &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == False);
-        `DEBUG_SCHEDULER_DISPLAY(("Draining stale unblock token %s for unit of type %s (stream not marked as blocked)", fshow(unblock_token_in.first), fshow(my_compute_type)));
+        `DEBUG_SCHEDULER_DISPLAY(("Draining stale unblock token ", fshow(unblock_token_in.first), " for unit of type ", fshow(my_compute_type), " (stream not marked as blocked)"));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
         let still_mapped = findIndex(already_allocated(x), presently_mapped);
@@ -427,7 +427,7 @@ module mkScheduler#(
     (* descending_urgency = "drain_stale_unblock, handle_request" *)
     (* descending_urgency = "handle_request, schedule_it" *)
     rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
-        `DEBUG_SCHEDULER_DISPLAY( ("Got new address request from interconnect %s for unit of type %s", fshow(request_from_ic.first), fshow(my_compute_type)) );
+        `DEBUG_SCHEDULER_DISPLAY( ("Got new address request from interconnect ", fshow(request_from_ic.first), " for unit of type ", fshow(my_compute_type)) );
         let req_tup = request_from_ic.first;
         let requestor_loc = tpl_1(req_tup);
         let rq = tpl_2(req_tup);
@@ -441,7 +441,7 @@ module mkScheduler#(
 
                 if (allocated matches tagged Valid .v) begin
                     next_activity[v].send();
-                    `DEBUG_SCHEDULER_DISPLAY(("Request: target %s allocated at resource %d", fshow(id), v));
+                    `DEBUG_SCHEDULER_DISPLAY(("Request: target ", fshow(id), " allocated at resource ", v));
                     if (requests_to_preemption_table[id.pid].notFull) begin
                         request_from_ic.deq;
                         let coords = idToGlobalCoords(v);
@@ -453,7 +453,7 @@ module mkScheduler#(
                         });
                     end
                 end else begin
-                    `DEBUG_SCHEDULER_DISPLAY(("Request: target %s not allocated, buffering", fshow(id)));
+                    `DEBUG_SCHEDULER_DISPLAY(("Request: target ", fshow(id), " not allocated, buffering"));
                     request_from_ic.deq;
                     pending_request[id.pid].upd(sid_slot, tagged Valid rq_type);
                     request_dest[id.pid].upd(sid_slot, tagged Invalid);
@@ -486,7 +486,7 @@ module mkScheduler#(
 
                 if (dest matches tagged Valid .loc) begin
                     if (requests_to_preemption_table[id.pid].notFull) begin
-                        `DEBUG_SCHEDULER_DISPLAY(("Terminate: routing to stored dest %s", fshow(loc)));
+                        `DEBUG_SCHEDULER_DISPLAY(("Terminate: routing to stored dest ", fshow(loc)));
                         request_from_ic.deq;
                         request_dest[id.pid].upd(sid_slot, tagged Invalid);
                         requests_to_preemption_table[id.pid].enq(SchedulerToPreemptionWithDest {
@@ -496,7 +496,7 @@ module mkScheduler#(
                         });
                     end
                 end else begin
-                    `DEBUG_SCHEDULER_DISPLAY(("Terminate: no routing entry, killing pending for %s", fshow(id)));
+                    `DEBUG_SCHEDULER_DISPLAY(("Terminate: no routing entry, killing pending for ", fshow(id)));
                     request_from_ic.deq;
                     pending_request[id.pid].upd(sid_slot, tagged Invalid);
                 end
@@ -528,7 +528,7 @@ module mkScheduler#(
 
     method Action write_config(config_type cfg, Bool is_ready) if (!started);
         UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
-        `DEBUG_SCHEDULER_DISPLAY(("Writing to id %d: Instruction", id, fshow(cfg)));
+        `DEBUG_SCHEDULER_DISPLAY(("Writing to id ", id, ": Instruction ", fshow(cfg)));
         configs.upd(id, cfg);
         blocked.upd(id, False);
         marked_as_ready.upd(id, is_ready);
