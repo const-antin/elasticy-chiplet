@@ -88,7 +88,7 @@ module mkFileReaderTest(Empty);
 
     rule read_tile;
         let tile <- reader.readNext;
-        `DEBUG_FILEREADER_DISPLAY(("Read tile at cycle %d:", cycle_count, fshow(tile)));
+        `DEBUG_FILEREADER_DISPLAY(("Read tile at cycle ", cycle_count, ":", fshow(tile)));
         // $finish(0);
     endrule
 

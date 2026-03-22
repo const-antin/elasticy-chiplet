@@ -42,8 +42,8 @@ typedef TAdd#(TMul#(2, GRID_N), 1) HETERO_IC_WIDTH;
 typedef TAdd#(TMul#(2, GRID_N), 2) HETERO_IC_HEIGHT;
 
 typedef TAdd#(NUM_IO, TAdd#(NUM_CU, TAdd#(NUM_MU, TAdd#(NUM_MMU, NUM_PMU)))) NUM_RESOURCES;
-typedef 4  NUM_PAGE_SIZE;          // elements per page
-typedef 800 NUM_TOTAL_PAGES;       // shared page pool
+typedef 4  NUM_PAGE_SIZE;
+typedef 800 NUM_TOTAL_PAGES;
 typedef 5 NUM_COMPUTE_TYPES; // IO, CU, MU, MMU, PMU
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_INSTRUCTIONS;  // Number of instructions that can be stored
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_ENTRIES;  // Preemption table entries (should be >= 5 * MAX_STREAM_IDS_PER_TYPE)
@@ -78,6 +78,8 @@ function UInt#(32) locationToLinear(XLoc x, YLoc y);
 endfunction
 
 function UInt#(TLog#(NUM_ENTRIES)) idToStorageLocation(GlobalPortID x);
+    // Account for compute_type to avoid collisions between different compute types
+    // Use offsets based on MAX_STREAM_IDS_PER_TYPE
     UInt#(32) max_per_type = fromInteger(valueOf(MAX_STREAM_IDS_PER_TYPE));
     UInt#(32) base_offset = case (x.sid.compute_type) matches
         ComputeType_IO: return 0;
@@ -91,6 +93,7 @@ function UInt#(TLog#(NUM_ENTRIES)) idToStorageLocation(GlobalPortID x);
 endfunction
 
 function GlobalPortID storageLocationToId(UInt#(TLog#(NUM_ENTRIES)) x);
+    // Reverse mapping - determine compute_type from storage location
     UInt#(32) loc = extend(x);
     UInt#(32) max_per_type = fromInteger(valueOf(MAX_STREAM_IDS_PER_TYPE));
     ComputeType ct = (loc < max_per_type) ? ComputeType_IO :
@@ -103,3 +106,9 @@ function GlobalPortID storageLocationToId(UInt#(TLog#(NUM_ENTRIES)) x);
                             (loc < 4 * max_per_type) ? 3 * max_per_type : 4 * max_per_type;
     return GlobalPortID {sid: StreamID {id: truncate(loc - base_offset), compute_type: ct}, pid: 0};
 endfunction
+
+(* synthesize *)
+module mkUnblockArbiter(Commit_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID));
+    let m <- mkCommit_Nto1_CommitToFIFOF;
+    return m;
+endmodule

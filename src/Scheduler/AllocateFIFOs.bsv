@@ -16,16 +16,12 @@ module mkAllocateFIFOs(AllocateFIFOs#(num_resources, elem_type))
     Vector#(num_resources, FIFOF#(elem_type)) internal_fifos <- replicateM(mkPipelineFIFOF);
 
     method Bool allNotFull();
-        Bool ok = True;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            ok = ok && internal_fifos[i].notFull;
-        return ok;
+        function Bool isTrue(Bool x) = x;
+        return all(isTrue, map(notFull, internal_fifos));
     endmethod
 
     method Action enq(UInt#(TLog#(num_resources)) idx, elem_type data);
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            if (idx == fromInteger(i))
-                internal_fifos[i].enq(data);
+        select(internal_fifos, idx).enq(data);
     endmethod
 
     interface fifos = internal_fifos;

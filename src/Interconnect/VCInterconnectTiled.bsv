@@ -10,7 +10,6 @@ import InterconnectTypes::*;
 import Types::*;
 import CommitIfc::*;
 import VCInterconnect::*;
-import Parameters::*;
 
 // ============================================================================
 // VCTile2x2: 2x2 interconnect with coordinate offsets and exposed edge links.
@@ -41,10 +40,12 @@ interface VCTile2x2Ifc#(numeric type num_ports);
     interface Vector#(2, Put#(VCCreditFlit)) credit_bottom_in;
 endinterface
 
-(* synthesize *)
-module mkVCTile2x2#(Int#(32) x_offset, Int#(32) y_offset)
+module mkVCTile2x2#(Integer initial_credit, Integer x_offset, Integer y_offset)
     (VCTile2x2Ifc#(4))
     provisos (Add#(1, _a, 4), Add#(4, 0, 4));
+
+    Int#(32) x_off = fromInteger(x_offset);
+    Int#(32) y_off = fromInteger(y_offset);
 
     Vector#(2, Vector#(2, Vector#(4, VCInputUnitIfc))) input_units = newVector;
     Vector#(2, Vector#(2, Vector#(4, VCOutputUnitIfc))) output_units = newVector;
@@ -53,16 +54,16 @@ module mkVCTile2x2#(Int#(32) x_offset, Int#(32) y_offset)
 
     for (Int#(32) y = 0; y < 2; y = y + 1) begin
         for (Int#(32) x = 0; x < 2; x = x + 1) begin
-            Int#(32) gx = x_offset + x;
-            Int#(32) gy = y_offset + y;
+            Int#(32) gx = x_off + x;
+            Int#(32) gy = y_off + y;
             data_routers[y][x] <- mkVCChannelMessageRouter(unpack(pack(gx)), unpack(pack(gy)));
             credit_routers[y][x] <- mkVCCreditRouter(unpack(pack(gx)), unpack(pack(gy)));
 
             for (Int#(32) p = 0; p < 4; p = p + 1) begin
                 VCID vc = truncate(pack(p));
                 Bit#(4) pid = truncate(pack(p));
-                input_units[y][x][p] <- mkVCInputUnit_Synth(gx, gy, vc, pid);
-                output_units[y][x][p] <- mkVCOutputUnit_Synth(gx, gy, vc, pid);
+                input_units[y][x][p] <- mkVCInputUnit(initial_credit, gx, gy, vc, pid);
+                output_units[y][x][p] <- mkVCOutputUnit(gx, gy, initial_credit, vc, pid);
 
                 rule connect_iu_to_dr;
                     let flit <- input_units[y][x][p].get_next();
@@ -188,15 +189,15 @@ endmodule
 // mkTiledVCInterconnect2x2: Assemble 2x2 tiles into a 4x4 grid.
 // ============================================================================
 
-module mkTiledVCInterconnect2x2 (VCInterconnectIfc#(4, 4, 4))
+module mkTiledVCInterconnect2x2#(Integer initial_credit) (VCInterconnectIfc#(4, 4, 4))
     provisos (Add#(1, _a, 4), Add#(4, 0, 4));
 
     Vector#(2, Vector#(2, VCTile2x2Ifc#(4))) tiles = newVector;
 
-    tiles[0][0] <- mkVCTile2x2(0, 0);
-    tiles[0][1] <- mkVCTile2x2(2, 0);
-    tiles[1][0] <- mkVCTile2x2(0, 2);
-    tiles[1][1] <- mkVCTile2x2(2, 2);
+    tiles[0][0] <- mkVCTile2x2(initial_credit, 0, 0);
+    tiles[0][1] <- mkVCTile2x2(initial_credit, 2, 0);
+    tiles[1][0] <- mkVCTile2x2(initial_credit, 0, 2);
+    tiles[1][1] <- mkVCTile2x2(initial_credit, 2, 2);
 
     for (Int#(32) ty = 0; ty < 2; ty = ty + 1) begin
         for (Int#(32) k = 0; k < 2; k = k + 1) begin
@@ -265,15 +266,15 @@ endmodule
 // Produces VCInterconnectIfc#(5, 4, 4) for use in ModernHeteroSystem.
 // ============================================================================
 
-module mkTiledVCInterconnect5x4 (VCInterconnectIfc#(5, 4, 4))
+module mkTiledVCInterconnect5x4#(Integer initial_credit) (VCInterconnectIfc#(5, 4, 4))
     provisos (Add#(1, _a, 4), Add#(4, 0, 4));
 
     // 2x2 grid of tiles covering columns 0-3, rows 0-3
     Vector#(2, Vector#(2, VCTile2x2Ifc#(4))) tiles = newVector;
-    tiles[0][0] <- mkVCTile2x2(0, 0);
-    tiles[0][1] <- mkVCTile2x2(2, 0);
-    tiles[1][0] <- mkVCTile2x2(0, 2);
-    tiles[1][1] <- mkVCTile2x2(2, 2);
+    tiles[0][0] <- mkVCTile2x2(initial_credit, 0, 0);
+    tiles[0][1] <- mkVCTile2x2(initial_credit, 2, 0);
+    tiles[1][0] <- mkVCTile2x2(initial_credit, 0, 2);
+    tiles[1][1] <- mkVCTile2x2(initial_credit, 2, 2);
 
     // Inter-tile horizontal connections
     for (Int#(32) ty = 0; ty < 2; ty = ty + 1) begin
@@ -308,8 +309,8 @@ module mkTiledVCInterconnect5x4 (VCInterconnectIfc#(5, 4, 4))
         for (Int#(32) p = 0; p < 4; p = p + 1) begin
             VCID vc = truncate(pack(p));
             Bit#(4) pid = truncate(pack(p));
-            col4_iu[y][p] <- mkVCInputUnit_Synth(4, y, vc, pid);
-            col4_ou[y][p] <- mkVCOutputUnit_Synth(4, y, vc, pid);
+            col4_iu[y][p] <- mkVCInputUnit(initial_credit, 4, y, vc, pid);
+            col4_ou[y][p] <- mkVCOutputUnit(4, y, initial_credit, vc, pid);
 
             rule connect_iu_to_dr;
                 let flit <- col4_iu[y][p].get_next();
@@ -419,184 +420,6 @@ module mkTiledVCInterconnect5x4 (VCInterconnectIfc#(5, 4, 4))
         return genWith(fn);
     endfunction
     function Vector#(5, Vector#(4, SendCommit#(Maybe#(ChannelMessageBits)))) get_send_maybe_mat(Integer gy);
-        function Vector#(4, SendCommit#(Maybe#(ChannelMessageBits))) fn(Integer gx);
-            return get_send_maybe_row(gy, gx);
-        endfunction
-        return genWith(fn);
-    endfunction
-
-    interface recv = genWith(get_recv_mat);
-    interface get = genWith(get_send_mat);
-    interface get_maybe = genWith(get_send_maybe_mat);
-endmodule
-
-// ============================================================================
-// mkTiledVCInterconnect_GridN: Parameterized tiled interconnect for GRID_N.
-// Tiles a (2N+1) x (2N+2) grid using N x (N+1) tiles of 2x2, plus an extra
-// column of individual routers at x = 2N.
-// ============================================================================
-
-module mkTiledVCInterconnect_GridN
-    (VCInterconnectIfc#(TAdd#(TMul#(2, GRID_N), 1),
-                        TAdd#(TMul#(2, GRID_N), 2), 4))
-    provisos (Add#(1, _a, 4), Add#(4, 0, 4));
-
-    Integer n = valueOf(GRID_N);
-    Integer tiles_x = n;
-    Integer tiles_y = n + 1;
-    Integer extra_x = 2 * n;
-    Integer grid_h = 2 * n + 2;
-
-    // Tile grid: GRID_N columns x (GRID_N+1) rows of 2x2 tiles
-    Vector#(TAdd#(GRID_N, 1), Vector#(GRID_N, VCTile2x2Ifc#(4))) tiles = newVector;
-    for (Integer ty = 0; ty < tiles_y; ty = ty + 1)
-        for (Integer tx = 0; tx < tiles_x; tx = tx + 1)
-            tiles[ty][tx] <- mkVCTile2x2(fromInteger(2*tx), fromInteger(2*ty));
-
-    // Inter-tile horizontal connections
-    for (Integer ty = 0; ty < tiles_y; ty = ty + 1)
-        for (Integer tx = 0; tx < tiles_x - 1; tx = tx + 1)
-            for (Integer k = 0; k < 2; k = k + 1) begin
-                mkConnection(tiles[ty][tx].data_right_out[k], tiles[ty][tx+1].data_left_in[k]);
-                mkConnection(tiles[ty][tx+1].data_left_out[k], tiles[ty][tx].data_right_in[k]);
-                mkConnection(tiles[ty][tx].credit_right_out[k], tiles[ty][tx+1].credit_left_in[k]);
-                mkConnection(tiles[ty][tx+1].credit_left_out[k], tiles[ty][tx].credit_right_in[k]);
-            end
-
-    // Inter-tile vertical connections
-    for (Integer tx = 0; tx < tiles_x; tx = tx + 1)
-        for (Integer ty = 0; ty < tiles_y - 1; ty = ty + 1)
-            for (Integer k = 0; k < 2; k = k + 1) begin
-                mkConnection(tiles[ty][tx].data_bottom_out[k], tiles[ty+1][tx].data_top_in[k]);
-                mkConnection(tiles[ty+1][tx].data_top_out[k], tiles[ty][tx].data_bottom_in[k]);
-                mkConnection(tiles[ty][tx].credit_bottom_out[k], tiles[ty+1][tx].credit_top_in[k]);
-                mkConnection(tiles[ty+1][tx].credit_top_out[k], tiles[ty][tx].credit_bottom_in[k]);
-            end
-
-    // Extra column at x = 2*GRID_N: individual routers + I/O units
-    Vector#(TAdd#(TMul#(2, GRID_N), 2), VCRouterIfc#(ChannelMessageBits, 4)) extra_dr = newVector;
-    Vector#(TAdd#(TMul#(2, GRID_N), 2), VCRouterIfc#(Credit, 4)) extra_cr = newVector;
-    Vector#(TAdd#(TMul#(2, GRID_N), 2), Vector#(4, VCInputUnitIfc)) extra_iu = newVector;
-    Vector#(TAdd#(TMul#(2, GRID_N), 2), Vector#(4, VCOutputUnitIfc)) extra_ou = newVector;
-
-    for (Integer y = 0; y < grid_h; y = y + 1) begin
-        extra_dr[y] <- mkVCChannelMessageRouter(fromInteger(extra_x), fromInteger(y));
-        extra_cr[y] <- mkVCCreditRouter(fromInteger(extra_x), fromInteger(y));
-
-        for (Integer p = 0; p < 4; p = p + 1) begin
-            VCID vc = fromInteger(p);
-            Bit#(4) pid = fromInteger(p);
-            extra_iu[y][p] <- mkVCInputUnit_Synth(fromInteger(extra_x), fromInteger(y), vc, pid);
-            extra_ou[y][p] <- mkVCOutputUnit_Synth(fromInteger(extra_x), fromInteger(y), vc, pid);
-
-            rule connect_iu_to_dr;
-                let flit <- extra_iu[y][p].get_next();
-                extra_dr[y].ext_in[p].enq(flit);
-            endrule
-
-            rule connect_credit_out;
-                let cr <- extra_ou[y][p].get_credit();
-                extra_cr[y].ext_in[p].enq(cr);
-            endrule
-        end
-
-        rule dr_to_ou_0; let f <- extra_dr[y].into_ext_0(); extra_ou[y][0].put(f); endrule
-        rule dr_to_ou_1; let f <- extra_dr[y].into_ext_1(); extra_ou[y][1].put(f); endrule
-        rule dr_to_ou_2; let f <- extra_dr[y].into_ext_2(); extra_ou[y][2].put(f); endrule
-        rule dr_to_ou_3; let f <- extra_dr[y].into_ext_3(); extra_ou[y][3].put(f); endrule
-
-        rule cr_to_iu_0; let f <- extra_cr[y].into_ext_0(); extra_iu[y][0].put_credit(f); endrule
-        rule cr_to_iu_1; let f <- extra_cr[y].into_ext_1(); extra_iu[y][1].put_credit(f); endrule
-        rule cr_to_iu_2; let f <- extra_cr[y].into_ext_2(); extra_iu[y][2].put_credit(f); endrule
-        rule cr_to_iu_3; let f <- extra_cr[y].into_ext_3(); extra_iu[y][3].put_credit(f); endrule
-    end
-
-    // Tile-to-extra-column horizontal connections
-    for (Integer y = 0; y < grid_h; y = y + 1) begin
-        Integer ty = y / 2;
-        Integer k = y % 2;
-
-        rule connect_tile_data_right_to_extra;
-            let f <- tiles[ty][tiles_x-1].data_right_out[k].get();
-            extra_dr[y].put_left(f);
-        endrule
-        rule connect_extra_data_left_to_tile;
-            let f <- extra_dr[y].into_left();
-            tiles[ty][tiles_x-1].data_right_in[k].put(f);
-        endrule
-        rule connect_tile_credit_right_to_extra;
-            let f <- tiles[ty][tiles_x-1].credit_right_out[k].get();
-            extra_cr[y].put_left(f);
-        endrule
-        rule connect_extra_credit_left_to_tile;
-            let f <- extra_cr[y].into_left();
-            tiles[ty][tiles_x-1].credit_right_in[k].put(f);
-        endrule
-    end
-
-    // Extra column vertical connections
-    for (Integer y = 0; y < grid_h - 1; y = y + 1) begin
-        rule connect_extra_data_down;
-            let f <- extra_dr[y].into_bottom();
-            extra_dr[y+1].put_top(f);
-        endrule
-        rule connect_extra_data_up;
-            let f <- extra_dr[y+1].into_top();
-            extra_dr[y].put_bottom(f);
-        endrule
-        rule connect_extra_credit_down;
-            let f <- extra_cr[y].into_bottom();
-            extra_cr[y+1].put_top(f);
-        endrule
-        rule connect_extra_credit_up;
-            let f <- extra_cr[y+1].into_top();
-            extra_cr[y].put_bottom(f);
-        endrule
-    end
-
-    // Interface mapping: route (gy, gx, p) to tile or extra column
-    function Vector#(4, RecvCommit#(DataWithTarget)) get_recv_row(Integer gy, Integer gx);
-        function RecvCommit#(DataWithTarget) fn(Integer p);
-            if (gx < extra_x)
-                return tiles[gy/2][gx/2].recv[gy%2][gx%2][p];
-            else
-                return extra_iu[gy][p].recv;
-        endfunction
-        return genWith(fn);
-    endfunction
-    function Vector#(TAdd#(TMul#(2, GRID_N), 1), Vector#(4, RecvCommit#(DataWithTarget))) get_recv_mat(Integer gy);
-        function Vector#(4, RecvCommit#(DataWithTarget)) fn(Integer gx);
-            return get_recv_row(gy, gx);
-        endfunction
-        return genWith(fn);
-    endfunction
-
-    function Vector#(4, SendCommit#(ChannelMessageBits)) get_send_row(Integer gy, Integer gx);
-        function SendCommit#(ChannelMessageBits) fn(Integer p);
-            if (gx < extra_x)
-                return tiles[gy/2][gx/2].get[gy%2][gx%2][p];
-            else
-                return extra_ou[gy][p].send;
-        endfunction
-        return genWith(fn);
-    endfunction
-    function Vector#(TAdd#(TMul#(2, GRID_N), 1), Vector#(4, SendCommit#(ChannelMessageBits))) get_send_mat(Integer gy);
-        function Vector#(4, SendCommit#(ChannelMessageBits)) fn(Integer gx);
-            return get_send_row(gy, gx);
-        endfunction
-        return genWith(fn);
-    endfunction
-
-    function Vector#(4, SendCommit#(Maybe#(ChannelMessageBits))) get_send_maybe_row(Integer gy, Integer gx);
-        function SendCommit#(Maybe#(ChannelMessageBits)) fn(Integer p);
-            if (gx < extra_x)
-                return tiles[gy/2][gx/2].get_maybe[gy%2][gx%2][p];
-            else
-                return extra_ou[gy][p].send_maybe;
-        endfunction
-        return genWith(fn);
-    endfunction
-    function Vector#(TAdd#(TMul#(2, GRID_N), 1), Vector#(4, SendCommit#(Maybe#(ChannelMessageBits)))) get_send_maybe_mat(Integer gy);
         function Vector#(4, SendCommit#(Maybe#(ChannelMessageBits))) fn(Integer gx);
             return get_send_maybe_row(gy, gx);
         endfunction

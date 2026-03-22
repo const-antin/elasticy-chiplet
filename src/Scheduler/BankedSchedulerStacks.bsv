@@ -31,36 +31,28 @@ module mkBankedSchedulerStacks(BankedSchedulerStacks#(num_resources))
         <- mkSchedulerStack;
 
     method Vector#(num_resources, Maybe#(SchedulerStackEntry)) allTopMaybe();
-        Vector#(num_resources, Maybe#(SchedulerStackEntry)) result = ?;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            result[i] = stacks[i].topMaybe;
-        return result;
+        function Maybe#(SchedulerStackEntry) getTop(Stack#(MAX_STREAM_IDS_PER_TYPE, SchedulerStackEntry) s) = s.topMaybe;
+        return map(getTop, stacks);
     endmethod
 
     method Action pop(UInt#(TLog#(num_resources)) idx);
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            if (idx == fromInteger(i))
-                stacks[i].pop;
+        select(stacks, idx).pop;
     endmethod
 
     method Action push(UInt#(TLog#(num_resources)) idx, SchedulerStackEntry item);
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            if (idx == fromInteger(i))
-                stacks[i].push(item);
+        select(stacks, idx).push(item);
     endmethod
 
     method Bool allNotFull();
-        Bool ok = global_stack.notFull;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            ok = ok && stacks[i].notFull;
-        return ok;
+        function Bool getNF(Stack#(MAX_STREAM_IDS_PER_TYPE, SchedulerStackEntry) s) = s.notFull;
+        function Bool isTrue(Bool x) = x;
+        return all(isTrue, map(getNF, stacks)) && global_stack.notFull;
     endmethod
 
     method Bool anyNotEmpty();
-        Bool ne = global_stack.notEmpty;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            ne = ne || stacks[i].notEmpty;
-        return ne;
+        function Bool getNE(Stack#(MAX_STREAM_IDS_PER_TYPE, SchedulerStackEntry) s) = s.notEmpty;
+        function Bool isTrue(Bool x) = x;
+        return any(isTrue, map(getNE, stacks)) || global_stack.notEmpty;
     endmethod
 
     method Maybe#(SchedulerStackEntry) globalTopMaybe() = global_stack.topMaybe;

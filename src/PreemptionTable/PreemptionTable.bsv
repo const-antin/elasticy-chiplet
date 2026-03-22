@@ -174,7 +174,7 @@ module mkPreemptionTable#(
                         into_preempt_recv.fifof.deq();
                     end else begin 
                         let t <- get_time();
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got request but not in draining state: %s", t, loc, fshow(in)));
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL ERROR: [CC: ", t, "] PreemptionTable: Port ", loc, ": Got request but not in draining state: ", fshow(in)));
                         $fatal(-1);
                     end 
                 end
@@ -187,7 +187,7 @@ module mkPreemptionTable#(
                         into_preempt_recv.fifof.deq();
                     end else begin 
                         let t <- get_time();
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL ERROR: [CC: %d] PreemptionTable: Port %0d: Got cancel but not in draining state: %s", t, loc, fshow(in)));
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("FATAL ERROR: [CC: ", t, "] PreemptionTable: Port ", loc, ": Got cancel but not in draining state: ", fshow(in)));
                         $fatal(-1);
                     end 
                 end
@@ -213,13 +213,13 @@ module mkPreemptionTable#(
                         storage.enq(loc, tagged Tag_ChannelMessage in);
                         into_preempt_recv.fifof.deq();
                         let t <- get_time();
-                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Stored message to FIFO %0d, msg: %s", t, loc, fshow(in)));
+                        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: ", t, "] PreemptionTable: Stored message to FIFO ", loc, ", msg: ", fshow(in)));
                     end
                 end 
             endcase
         end else begin 
             let t <- get_time();
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Storage full, cannot enqueue: %s", t, loc, fshow(in)));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: ", t, "] PreemptionTable: Port ", loc, ": Storage full, cannot enqueue: ", fshow(in)));
         end 
     endrule
 
@@ -235,7 +235,7 @@ module mkPreemptionTable#(
 
         if (req matches tagged Tag_StartReading .sr &&& states[storage_loc] == Draining &&& active_read[1][active_read_loc] matches tagged Invalid) begin
             let t <- get_time();
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Handling request from port %d for %s", t, active_read_loc, fshow(req)));        
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: ", t, "] PreemptionTable: Handling request from port ", active_read_loc, " for ", fshow(req)));        
 
             `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Request received while in draining state. It is now active", t, active_read_loc));
             preempt_request_recv.fifof.deq();
@@ -350,7 +350,7 @@ module mkPreemptionTable#(
         `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sending output", t, next_output_index));
         let dbg_loc = idToStorageLocation(tpl_3(active_read[0][next_output_index].Valid));
         `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: The location is %0d", t, dbg_loc));
-        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: The state is %s", t, fshow(states[dbg_loc])));
+        `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: ", t, "] PreemptionTable: The state is ", fshow(states[dbg_loc])));
 
         let {x, y, id} = active_read[0][next_output_index].Valid;
         let loc = idToStorageLocation(id);
@@ -360,9 +360,9 @@ module mkPreemptionTable#(
 
         if (next matches tagged Tag_ChannelMessage .msg) begin
             from_preempt_send.fifof.enq(DataWithTarget {data: msg, x: x, y: y});
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", t, next_output_index, loc, fshow(next)));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: ", t, "] PreemptionTable: Port ", next_output_index, ": Sent message from FIFO ", loc, ", Message: ", fshow(next)));
         end else begin 
-            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: %d] PreemptionTable: Port %0d: Next would be %s, so we invalidate the active read", t, next_output_index, fshow(next)));
+            `DEBUG_PREEMPTIONTABLE_DISPLAY(("[CC: ", t, "] PreemptionTable: Port ", next_output_index, ": Next would be ", fshow(next), ", so we invalidate the active read"));
             let new_active_read = active_read[0];
             new_active_read[next_output_index] = tagged Invalid;
             active_read[0] <= new_active_read;

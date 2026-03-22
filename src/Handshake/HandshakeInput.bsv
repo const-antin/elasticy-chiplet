@@ -92,7 +92,7 @@ module mkInputHandshake#(
         let rq_body = cm.body;
         case (rq_body) matches
             tagged Tag_Request .rq: begin
-                `DEBUG_HANDSHAKEINPUT_DISPLAY(("Processing buffered request, moving from Paused to Active. Request details: %s", fshow(rq)));
+                `DEBUG_HANDSHAKEINPUT_DISPLAY(("Processing buffered request, moving from Paused to Active. Request details: ", fshow(rq)));
                 response_fifo.enq(tagged Tag_Response Response {request: RequestType {request_id: cm.id, location: rq.location, ctr: rq.ctr}, location: location});
                 state <= Active;
                 buffered_request <= tagged Invalid;
@@ -116,17 +116,17 @@ module mkInputHandshake#(
         case (data.body) matches
             tagged Tag_Request .rq: begin
                 if (state == Paused) begin
-                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request, moving from Paused to Active. Request details: %s", fshow(rq)));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request, moving from Paused to Active. Request details: ", fshow(rq)));
                     response_fifo.enq(tagged Tag_Response Response {request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr}, location: location});
                     state <= Active;
                     input_data.deq();
                 end else if (state == Resuming || state == Preempting) begin
-                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request before divider, buffering. Request details: %s", fshow(rq)));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request before divider, buffering. Request details: ", fshow(rq)));
                     buffered_request <= tagged Valid pack(data);
                     buffered_request_killed <= False;
                     input_data.deq();
                 end else begin
-                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request for %s but state is %s, dropping as stale", fshow(rq), fshow(state)));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request for ", fshow(rq), " but state is ", fshow(state), ", dropping as stale"));
                     input_data.deq();
                 end
             end
@@ -135,7 +135,7 @@ module mkInputHandshake#(
                     state <= Paused;
                     input_data.deq();
                 end else begin
-                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got divider for %d but state is not resuming", fshow(state)));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got divider but state is not resuming: ", fshow(state)));
                     $fatal(-1);
                 end
             end
@@ -163,7 +163,7 @@ module mkInputHandshake#(
                     buffered_request_killed <= True;
                     input_data.deq();
                 end else begin
-                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got cancel for %s but state is %s, dropping as stale", fshow(data.id), fshow(state)));
+                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got cancel for ", fshow(data.id), " but state is ", fshow(state), ", dropping as stale"));
                     input_data.deq();
                 end 
             end 
@@ -173,7 +173,7 @@ module mkInputHandshake#(
                         output_data.enq(pack(data));
                         input_data.deq();
                     end else begin 
-                        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Cannot pass data, output data is full right now."));
+                        // `DEBUG_HANDSHAKEINPUT_DISPLAY(("Cannot pass data, output data is full right now."));
                     end 
                 end else begin
                     `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got data but state is ", fshow(state)));

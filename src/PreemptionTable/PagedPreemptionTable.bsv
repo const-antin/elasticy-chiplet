@@ -192,7 +192,7 @@ module mkPagedPreemptionTable#(
                         into_preempt_recv.fifof.deq();
                     end else begin
                         let t <- get_time();
-                        `DEBUG_PT_DISPLAY(("FATAL ERROR: [CC: %d] PagedPreemptionTable: Port %0d: Got request but not in draining state: %s", t, loc, fshow(in)));
+                        `DEBUG_PT_DISPLAY(("FATAL ERROR: [CC: ", t, "] PagedPreemptionTable: Port ", loc, ": Got request but not in draining state: ", fshow(in)));
                         $fatal(-1);
                     end
                 end
@@ -205,7 +205,7 @@ module mkPagedPreemptionTable#(
                         into_preempt_recv.fifof.deq();
                     end else begin
                         let t <- get_time();
-                        `DEBUG_PT_DISPLAY(("FATAL ERROR: [CC: %d] PagedPreemptionTable: Port %0d: Got cancel but not in draining state: %s", t, loc, fshow(in)));
+                        `DEBUG_PT_DISPLAY(("FATAL ERROR: [CC: ", t, "] PagedPreemptionTable: Port ", loc, ": Got cancel but not in draining state: ", fshow(in)));
                         $fatal(-1);
                     end
                 end
@@ -227,13 +227,13 @@ module mkPagedPreemptionTable#(
                         storage.enq(loc, tagged Tag_ChannelMessage in);
                         into_preempt_recv.fifof.deq();
                         let t <- get_time();
-                        `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Stored message to FIFO %0d, msg: %s", t, loc, fshow(in)));
+                        `DEBUG_PT_DISPLAY(("[CC: ", t, "] PagedPreemptionTable: Stored message to FIFO ", loc, ", msg: ", fshow(in)));
                     end
                 end
             endcase
         end else begin
             let t <- get_time();
-            `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Storage full, cannot enqueue: %s", t, loc, fshow(in)));
+            `DEBUG_PT_DISPLAY(("[CC: ", t, "] PagedPreemptionTable: Port ", loc, ": Storage full, cannot enqueue: ", fshow(in)));
         end
     endrule
 
@@ -245,7 +245,7 @@ module mkPagedPreemptionTable#(
     rule has_request;
         $display("has_request");
         let req = preempt_request_recv.fifof.first();
-        $display("req: %s", fshow(req));
+        $display("req: ", fshow(req));
     endrule 
 
     rule handle_startreading if (initialized);
@@ -256,7 +256,7 @@ module mkPagedPreemptionTable#(
 
         if (req matches tagged Tag_StartReading .sr &&& states[storage_loc] == Draining &&& active_read[1][active_read_loc] matches tagged Invalid) begin
             let t <- get_time();
-            `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Handling request from port %d for %s", t, active_read_loc, fshow(req)));
+            `DEBUG_PT_DISPLAY(("[CC: ", t, "] PagedPreemptionTable: Handling request from port ", active_read_loc, " for ", fshow(req)));
             `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Request received while in draining state. It is now active", t, active_read_loc));
             preempt_request_recv.fifof.deq();
             let new_active_read = active_read[1];
@@ -368,7 +368,7 @@ module mkPagedPreemptionTable#(
         `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Sending output", t, next_output_index));
         let dbg_loc = idToStorageLocation(tpl_3(active_read[0][next_output_index].Valid));
         `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: The location is %0d", t, dbg_loc));
-        `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: The state is %s", t, fshow(states[dbg_loc])));
+        `DEBUG_PT_DISPLAY(("[CC: ", t, "] PagedPreemptionTable: The state is ", fshow(states[dbg_loc])));
 
         let {x, y, id} = active_read[0][next_output_index].Valid;
         let loc = idToStorageLocation(id);
@@ -378,9 +378,9 @@ module mkPagedPreemptionTable#(
 
         if (next matches tagged Tag_ChannelMessage .msg) begin
             from_preempt_send.fifof.enq(DataWithTarget {data: msg, x: x, y: y});
-            `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Sent message from FIFO %0d, Message: %s", t, next_output_index, loc, fshow(next)));
+            `DEBUG_PT_DISPLAY(("[CC: ", t, "] PagedPreemptionTable: Port ", next_output_index, ": Sent message from FIFO ", loc, ", Message: ", fshow(next)));
         end else begin
-            `DEBUG_PT_DISPLAY(("[CC: %d] PagedPreemptionTable: Port %0d: Next would be %s, so we invalidate the active read", t, next_output_index, fshow(next)));
+            `DEBUG_PT_DISPLAY(("[CC: ", t, "] PagedPreemptionTable: Port ", next_output_index, ": Next would be ", fshow(next), ", so we invalidate the active read"));
             let new_active_read = active_read[0];
             new_active_read[next_output_index] = tagged Invalid;
             active_read[0] <= new_active_read;

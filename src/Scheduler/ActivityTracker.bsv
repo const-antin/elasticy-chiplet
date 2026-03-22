@@ -63,17 +63,13 @@ module mkActivityTracker(ActivityTracker#(num_resources))
     endrule
 
     method Vector#(num_resources, Bool) allInactive();
-        Vector#(num_resources, Bool) result = ?;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            result[i] = (activity[i] == 0);
-        return result;
+        function Bool isZero(UInt#(NO_CYCLES_IS_INACTIVE) x) = (x == 0);
+        return map(isZero, readVReg(activity));
     endmethod
 
     method Vector#(num_resources, Bool) allInactive2();
-        Vector#(num_resources, Bool) result = ?;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            result[i] = (activity[i] == 0);
-        return result;
+        function Bool isZero(UInt#(NO_CYCLES_IS_INACTIVE) x) = (x == 0);
+        return map(isZero, readVReg(activity));
     endmethod
 
     method Action signalActivity(UInt#(TLog#(num_resources)) idx);
@@ -97,10 +93,7 @@ module mkActivityTracker(ActivityTracker#(num_resources))
     endmethod
 
     method Bit#(NUM_PORTS) getLastBlocked(UInt#(TLog#(num_resources)) idx);
-        Bit#(NUM_PORTS) result = 0;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            if (idx == fromInteger(i)) result = last_blocked[i];
-        return result;
+        return select(readVReg(last_blocked), idx);
     endmethod
 
     method Action start();

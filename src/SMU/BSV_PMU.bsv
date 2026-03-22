@@ -463,7 +463,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             let dir = routingDirection(px, py, loc.x, loc.y);
             if (dir matches tagged Valid .dd) begin
                 if (fifo_out_req_data[pack(dd)].notFull) begin
-                    `PMU_L2(("[%0t] PMU[%0d,%0d] ENQING REQ_LOAD: %s", $time, px, py, fshow(loc)));
+                    `PMU_L2(("[%0t] PMU[%0d,%0d] ENQING REQ_LOAD: ", $time, px, py, fshow(loc)));
                     fifo_out_req_data[pack(dd)].enq(pack(
                         msgReqLoad(px, py, loc, rg_epoch, loc.x, loc.y)));
                     rg_next_pending_load <= tagged Invalid;
@@ -685,12 +685,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
     `ifdef DEBUG_PMU_L2
         rule display_pending_neighbor_in_req;
-            `PMU_L2(("[%0t] PMU[%0d,%0d] PENDING_NEIGHBOR_IN_REQ: %s", $time, px, py, fshow(fifo_in_req_data[d].first)));
+            `PMU_L2(("[%0t] PMU[%0d,%0d] PENDING_NEIGHBOR_IN_REQ: ", $time, px, py, fshow(fifo_in_req_data[d].first)));
         endrule 
 
         rule display_rg_next_neighbor_load;
-            `PMU_L2(("[%0t] PMU[%0d,%0d] RG_NEXT_NEIGHBOR_LOAD: %s  RG_OC_NBR_LOC: %s  OC_READ_ACTIVE: %b",
-                     $time, px, py, fshow(rg_next_neighbor_load), fshow(rg_oc_nbr_loc), oc_read_active));
+            `PMU_L2(("[%0t] PMU[%0d,%0d] RG_NEXT_NEIGHBOR_LOAD: ", $time, px, py, fshow(rg_next_neighbor_load),
+                     "  RG_OC_NBR_LOC: ", fshow(rg_oc_nbr_loc), "  OC_READ_ACTIVE: ", oc_read_active));
         endrule 
     `endif
 
@@ -1142,10 +1142,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             &&& (nloc.set != e.loc.set || nloc.kind != e.loc.kind
                     || nloc.x != e.loc.x || nloc.y != e.loc.y)
             &&& !isValid(rg_next_pending_load)) begin
-            `PMU_L2(("[%0t] PMU[%0d,%0d] NEXT_PENDING_LOAD (do_ack): %s", $time, px, py, fshow(e.next)));
+            `PMU_L2(("[%0t] PMU[%0d,%0d] NEXT_PENDING_LOAD (do_ack): ", $time, px, py, fshow(e.next)));
             rg_next_pending_load <= e.next;
         end else begin
-            `PMU_L2(("[%0t] PMU[%0d,%0d] do_ack NO_PENDING: %s", $time, px, py, fshow(e)));
+            `PMU_L2(("[%0t] PMU[%0d,%0d] do_ack NO_PENDING: ", $time, px, py, fshow(e)));
         end
 
         if (e.dealloc) begin
@@ -1176,7 +1176,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 `ifdef DEBUG_PMU_L1
     rule print_data_in;
         if (w_data_in_msg matches tagged Valid .msg) begin
-            `PMU_L1(("[%0t] PMU[%0d,%0d] ATTACHED_DATA_IN: %s", $time, px, py, fshow(msg.body)));
+            `PMU_L1(("[%0t] PMU[%0d,%0d] ATTACHED_DATA_IN: ", $time, px, py, fshow(msg.body)));
         end
     endrule 
 `endif
@@ -1198,10 +1198,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
 `ifdef DEBUG_PMU_L2
     rule display_pending_token_in;
-        `PMU_L2(("[%0t] PMU[%0d,%0d] PENDING_TOKEN_IN: %s", $time, px, py, fshow(w_token_in_msg)));
+        `PMU_L2(("[%0t] PMU[%0d,%0d] PENDING_TOKEN_IN: ", $time, px, py, fshow(w_token_in_msg)));
     endrule
     rule display_pending_data_in;
-        `PMU_L2(("[%0t] PMU[%0d,%0d] PENDING_DATA_IN: %s", $time, px, py, fshow(w_data_in_msg)));
+        `PMU_L2(("[%0t] PMU[%0d,%0d] PENDING_DATA_IN: ", $time, px, py, fshow(w_data_in_msg)));
     endrule 
 `endif
 

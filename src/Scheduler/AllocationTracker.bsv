@@ -28,9 +28,7 @@ module mkAllocationTracker(AllocationTracker#(num_resources, num_slots))
     function Maybe#(UInt#(TLog#(num_resources))) do_lookup(GlobalPortID id);
         let raw = stream_to_resource.sub(truncate(id.sid.id));
         if (raw matches tagged Valid .ri) begin
-            Maybe#(GlobalPortID) pm = tagged Invalid;
-            for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-                if (ri == fromInteger(i)) pm = presently_mapped[i];
+            let pm = select(readVReg(presently_mapped), ri);
             if (pm matches tagged Valid .mapped &&& mapped.sid == id.sid)
                 return tagged Valid ri;
             else
@@ -45,22 +43,15 @@ module mkAllocationTracker(AllocationTracker#(num_resources, num_slots))
     method Maybe#(UInt#(TLog#(num_resources))) lookup4(GlobalPortID id) = do_lookup(id);
 
     method Vector#(num_resources, Bool) allMappedValid();
-        Vector#(num_resources, Bool) result = ?;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            result[i] = isValid(presently_mapped[i]);
-        return result;
+        return map(isValid, readVReg(presently_mapped));
     endmethod
 
     method Maybe#(GlobalPortID) getMapping(UInt#(TLog#(num_resources)) idx);
-        Maybe#(GlobalPortID) result = tagged Invalid;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            if (idx == fromInteger(i)) result = presently_mapped[i];
-        return result;
+        return select(readVReg(presently_mapped), idx);
     endmethod
 
     method Action setMapping(UInt#(TLog#(num_resources)) idx, Maybe#(GlobalPortID) val);
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            if (idx == fromInteger(i)) presently_mapped[i] <= val;
+        select(presently_mapped, idx) <= val;
     endmethod
 
     method Action updateStreamToResource(UInt#(TLog#(num_slots)) slot, Maybe#(UInt#(TLog#(num_resources))) val);
@@ -70,9 +61,7 @@ module mkAllocationTracker(AllocationTracker#(num_resources, num_slots))
     method Bool isAllocated(StreamID sid);
         let raw = stream_to_resource.sub(truncate(sid.id));
         if (raw matches tagged Valid .ri) begin
-            Maybe#(GlobalPortID) pm = tagged Invalid;
-            for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-                if (ri == fromInteger(i)) pm = presently_mapped[i];
+            let pm = select(readVReg(presently_mapped), ri);
             if (pm matches tagged Valid .mapped &&& mapped.sid == sid)
                 return True;
             else
