@@ -154,26 +154,38 @@ module mkScheduler#(
         let inactive = activity_tracker.allInactive();
         let all_tops = banked_stacks.allTopMaybe();
 
-        // Phase 1: best tagged candidate (max-timestamp search across inactive resources)
+        // Phase 1: best tagged candidate (tree-reduced max-timestamp search across inactive resources)
+        function SchedulerStackEntry getEntry(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry) p) = tpl_2(p);
+        function UInt#(16) entryTs(SchedulerStackEntry e) = tpl_4(e);
+
+        function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry)) mkTaggedCandidate(Integer i) =
+            (inactive[i] && isValid(all_tops[i]))
+                ? tagged Valid tuple2(fromInteger(i), validValue(all_tops[i]))
+                : tagged Invalid;
+
+        function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry)) maxByTimestamp(
+            Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry)) a,
+            Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry)) b
+        ) = !isValid(a) ? b :
+            !isValid(b) ? a :
+            (entryTs(getEntry(validValue(a))) >= entryTs(getEntry(validValue(b)))) ? a : b;
+
+        Vector#(num_resources, Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry))) tagged_candidates = genWith(mkTaggedCandidate);
+        let best_candidate = fold(maxByTimestamp, tagged_candidates);
+
         Maybe#(UInt#(TLog#(num_resources))) best_tagged_ri = tagged Invalid;
         UInt#(16) best_tagged_ts = 0;
         GlobalPortID best_tagged_node = ?;
         Bool best_tagged_needs_resp = ?;
         Maybe#(Location) best_tagged_req_loc = tagged Invalid;
 
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            if (inactive[i]) begin
-                if (all_tops[i] matches tagged Valid .entry) begin
-                    let ts = tpl_4(entry);
-                    if (!isValid(best_tagged_ri) || ts > best_tagged_ts) begin
-                        best_tagged_ri = tagged Valid fromInteger(i);
-                        best_tagged_ts = ts;
-                        best_tagged_node = tpl_1(entry);
-                        best_tagged_needs_resp = tpl_2(entry);
-                        best_tagged_req_loc = tpl_3(entry);
-                    end
-                end
-            end
+        if (best_candidate matches tagged Valid .winner) begin
+            SchedulerStackEntry win_entry = getEntry(winner);
+            best_tagged_ri = tagged Valid tpl_1(winner);
+            best_tagged_ts = entryTs(win_entry);
+            best_tagged_node = tpl_1(win_entry);
+            best_tagged_needs_resp = tpl_2(win_entry);
+            best_tagged_req_loc = tpl_3(win_entry);
         end
 
         // Phase 2: global candidate

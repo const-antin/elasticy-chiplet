@@ -2,7 +2,7 @@
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
-typedef 2 GRID_N;
+typedef 4 GRID_N;
 typedef GRID_N NUM_PMUS_X;
 typedef TAdd#(GRID_N, 1) NUM_PMUS_Y;
 typedef CMsgBitsWidth_C CmsgBitsWidth;
