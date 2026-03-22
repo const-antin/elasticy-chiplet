@@ -100,7 +100,7 @@ BSC_VERILOG_FLAGS = -aggressive-conditions -no-warn-action-shadowing \
 # NOTE: some tests keep helper packages under `test/` (e.g. `MultipleMetaNodes_Imports.bsv`),
 # so include `test/` in the package search path as well.
 # We include all `test/**` directories so tests can live in a tree mirroring `src/`.
-BSC_PATHS = -p $(shell find src test -type d | tr '\n' ':'):$(RESOURCES_DIR):+
+BSC_PATHS = -p $(shell find src test -type d | tr '\n' ':'):$(shell find bsc-contrib/Libraries -type d 2>/dev/null | tr '\n' ':'):$(RESOURCES_DIR):+
 V_SIM ?= verilator
 
 # ================================================================
