@@ -4,7 +4,7 @@
 
 // Grid and tile dimensions
 #define TILE_SIZE_C   4
-#define SETS_C        2048
+#define SETS_C        128
 #define FRPS_C        8
 #define NUM_PMUS_C    2
 #define SCALAR_C      16
@@ -24,7 +24,7 @@
 
 // Off-chip storage dimensions (may differ from on-chip)
 #define OFFCHIP_FRPS_C  8
-#define OFFCHIP_SETS_C  4096
+#define OFFCHIP_SETS_C  256
 
 // BFS depth for space allocation
 #define BFS_DEPTH_C     2

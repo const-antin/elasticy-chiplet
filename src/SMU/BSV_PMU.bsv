@@ -158,6 +158,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Reg#(UInt#(32)) cnt_local_lines_read      <- mkReg(0);
     Reg#(UInt#(32)) cnt_offchip_lines_written <- mkReg(0);
     Reg#(UInt#(32)) cnt_offchip_lines_read    <- mkReg(0);
+    Reg#(UInt#(32)) cnt_offchip_tiles_written <- mkReg(0);
+    Reg#(UInt#(32)) cnt_offchip_tiles_read    <- mkReg(0);
     Reg#(UInt#(32)) cnt_neighbor_lines_written <- mkReg(0);
     Reg#(UInt#(32)) cnt_neighbor_lines_read    <- mkReg(0);
 
@@ -166,6 +168,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Reg#(UInt#(32)) cnt_sets_freed        <- mkReg(0);
     Reg#(UInt#(32)) cnt_oc_sets_allocated <- mkReg(0);
     Reg#(UInt#(32)) cnt_oc_sets_freed     <- mkReg(0);
+    Reg#(UInt#(32)) cnt_oc_sets_freed_repoll <- mkReg(0);
 
     Reg#(UInt#(32)) cnt_tokens_in         <- mkReg(0);
     Reg#(UInt#(32)) cnt_tokens_out        <- mkReg(0);
@@ -337,6 +340,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             end else begin
                 oc_data.upd(ocAddr(loc.set, loc.idx), tt);
                 oc_nk.upd(ocAddr(loc.set, loc.idx), NEXT_NONE);
+                cnt_offchip_tiles_written <= cnt_offchip_tiles_written + 1;
             end
             cnt_tiles_stored <= cnt_tiles_stored + 1;
             updated_mem = True;
@@ -518,6 +522,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         `PMU_L2(("[%0t] PMU[%0d,%0d] OFFCHIP READ: epoch=%0d set=%0d idx=%0d nk=%0d",
                  $time, px, py, rg_epoch, loc.set, loc.idx, nk_val));
         cnt_tiles_loaded <= cnt_tiles_loaded + 1;
+        cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
         if (nk_val == NEXT_NONE)
             tt.st = rg_rank + rg_next_to_dequeue.Valid.st;
         LoadBufEntry entry = LoadBufEntry {
@@ -551,6 +556,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
         `PMU_L2(("[%0t] PMU[%0d,%0d] OFFCHIP READ NEIGHBOR: for (%0d,%0d) set=%0d idx=%0d tile=%h nk=%0d",
                  $time, px, py, rg_oc_nbr_ox, rg_oc_nbr_oy, loc.set, loc.idx, tt.t, nk_val));
+        cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
         noc_out_fifo.enq(pack(
             msgLoad(px, py, loc, tt, nxt,
                     rg_oc_nbr_ox, rg_oc_nbr_oy,
@@ -1036,6 +1042,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 rg_space_resps_pending <= num_sent;
                 rg_got_space_yes <= False;
                 oc_freelist.free_safe(nf.set);
+                cnt_oc_sets_freed_repoll <= cnt_oc_sets_freed_repoll + 1;
                 rg_next_free <= tagged Invalid;
                 rg_space_found_dir <= tagged Invalid;
             end
@@ -1355,13 +1362,14 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                  cnt_lines_read, cnt_local_lines_read, cnt_offchip_lines_read, cnt_neighbor_lines_read);
         $display("| Tiles stored:     %0d", cnt_tiles_stored);
         $display("| Tiles loaded:     %0d", cnt_tiles_loaded);
+        $display("| Off-chip tiles:   %0d written, %0d read", cnt_offchip_tiles_written, cnt_offchip_tiles_read);
         $display("| Data out (acks):  %0d", cnt_data_out);
         $display("+--");
         $display("| On-chip sets allocated: %0d   freed: %0d   in-use (now): %0d   peak: %0d / %0d",
                  cnt_sets_allocated, cnt_sets_freed, onchip_in_use,
                  cnt_peak_onchip_sets, valueOf(SETS));
         $display("| Off-chip sets allocated: %0d  freed: %0d   in-use (now): %0d   peak: %0d / %0d",
-                 cnt_oc_sets_allocated, cnt_oc_sets_freed, offchip_in_use,
+                 cnt_oc_sets_allocated, cnt_oc_sets_freed + cnt_oc_sets_freed_repoll, offchip_in_use,
                  cnt_peak_offchip_sets, valueOf(OFFCHIP_SETS));
         $display("| Total cycles: %0d", cnt_total_cycles);
         $display("+----------------------------------------------------------");
