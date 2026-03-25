@@ -43,14 +43,14 @@ endinterface
 module mkVCDebugDisplay(VCDebugDisplayIfc);
     method Action log_cu_to_ic(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) src_x, Int#(32) src_y, Int#(32) x, Int#(32) y);
         ChannelMessage cm = unpack(data);
-        $display("[CC: %d] CU -> VC Interconnect [Port %d] (%0d, %0d) to (%0d, %0d): Flit: ", cc, port_id, src_x, src_y, x, y, fshow(cm));
+        // $display("[CC: %d] CU -> VC Interconnect [Port %d] (%0d, %0d) to (%0d, %0d): Flit: ", cc, port_id, src_x, src_y, x, y, fshow(cm));
     endmethod
     method Action log_ic_to_cu(ChannelMessageBits data, UInt#(64) cc, Bit#(4) port_id, Int#(32) src_x, Int#(32) src_y, Int#(32) x, Int#(32) y);
         ChannelMessage cm = unpack(data);
-        $display("[CC: %d] VC Interconnect -> CU [Port %d] (%0d, %0d) to (%0d, %0d): Flit: ", cc, port_id, src_x, src_y, x, y, fshow(cm));
+        // $display("[CC: %d] VC Interconnect -> CU [Port %d] (%0d, %0d) to (%0d, %0d): Flit: ", cc, port_id, src_x, src_y, x, y, fshow(cm));
     endmethod
     method Action log_cannot_enqueue(UInt#(64) cc, Int#(32) x, Int#(32) y, Bit#(4) port_id);
-        $display("[CC: %d] VC Input Unit at (%0d, %0d, %0d) cannot enqueue", cc, x, y, port_id);
+        // $display("[CC: %d] VC Input Unit at (%0d, %0d, %0d) cannot enqueue", cc, x, y, port_id);
     endmethod
 endmodule
 

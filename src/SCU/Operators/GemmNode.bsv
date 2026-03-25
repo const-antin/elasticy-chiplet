@@ -102,12 +102,12 @@ module mkGemmNode#(
                         id: b_msg.id,
                         ctr: 0
                     };
-                    `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: loading PASSTHROUGH cur=%0d tile=%0h st=%0d", stage_position, load_weights_ctr[0], b_tile, st));
+                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: loading PASSTHROUGH cur=%0d tile=%0h st=%0d", stage_position, load_weights_ctr[0], b_tile, st));
                 end else if (!isValid(stored_weight)) begin
                     stored_weight <= tagged Valid b_tile;
                     dequeue_b.send();
                     load_weights_ctr[0] <= 0;
-                    `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: loading STORE cur=%0d tile=%0h st=%0d", stage_position, load_weights_ctr[0], b_tile, st));
+                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: loading STORE cur=%0d tile=%0h st=%0d", stage_position, load_weights_ctr[0], b_tile, st));
                 end
             end
         end
@@ -169,7 +169,7 @@ module mkGemmNode#(
             if (phase + 1 >= size_reg) begin
                 stored_weight <= tagged Invalid;
                 phase <= 0;
-                `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: DRAIN phase=%0d -> 0", stage_position, phase));
+                // `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: DRAIN phase=%0d -> 0", stage_position, phase));
             end else begin
                 phase <= phase + 1;
             end

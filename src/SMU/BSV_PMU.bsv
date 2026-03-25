@@ -147,8 +147,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // ================================================================
     // Performance counters
     // ================================================================
-    // Tile-level counters
-    Reg#(UInt#(32)) cnt_tiles_stored      <- mkReg(0);
+    // Tile-level counters (each written by exactly one rule to avoid conflicts)
+    Reg#(UInt#(32)) cnt_tiles_stored_onchip    <- mkReg(0);  // phase7_store: local on-chip
+    Reg#(UInt#(32)) cnt_tiles_sent_neighbor     <- mkReg(0);  // phase7_store: forwarded to neighbor
+    Reg#(UInt#(32)) cnt_tiles_recv_neighbor     <- mkReg(0);  // phase5_noc_receive: stored on behalf of neighbor
     Reg#(UInt#(32)) cnt_tiles_loaded      <- mkReg(0);
 
     // Line-level (set-level) counters — this is the primary traffic metric
@@ -185,6 +187,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             cnt_peak_onchip_sets <= onchip_in_use;
         if (offchip_in_use > cnt_peak_offchip_sets)
             cnt_peak_offchip_sets <= offchip_in_use;
+        if (pack(cnt_total_cycles)[6:0] == 0)
+            $display("PMU_SNAP[%0d,%0d] cc=%0d onchip=%0d/%0d oc_tiles_w=%0d oc_tiles_r=%0d",
+                     px, py, cnt_total_cycles, onchip_in_use, valueOf(SETS),
+                     cnt_offchip_tiles_written, cnt_offchip_tiles_read);
     endrule
 
 `ifdef DEBUG_PMU_L2
@@ -337,12 +343,14 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             if (loc.kind == LOC_ONCHIP) begin
                 mem_data.upd(onAddr(loc.set, loc.idx), tt);
                 mem_nk.upd(onAddr(loc.set, loc.idx), NEXT_NONE);
+                cnt_tiles_stored_onchip <= cnt_tiles_stored_onchip + 1;
             end else begin
                 oc_data.upd(ocAddr(loc.set, loc.idx), tt);
                 oc_nk.upd(ocAddr(loc.set, loc.idx), NEXT_NONE);
                 cnt_offchip_tiles_written <= cnt_offchip_tiles_written + 1;
+                if (loc.idx == 0)
+                    $display("PMU_OC_STORE[%0d,%0d] t=%0t set=%0d", px, py, $time, loc.set);
             end
-            cnt_tiles_stored <= cnt_tiles_stored + 1;
             updated_mem = True;
 
         end else if (!token_blocked && !link_blocked && !locIsLocal(loc, px, py)
@@ -350,7 +358,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             `PMU_L2(("[%0t] PMU[%0d,%0d] SENDING TO NEIGHBOR: (%0d,%0d) set=%0d idx=%0d tile=%h st=%0d",
                      $time, px, py, loc.x, loc.y, loc.set, loc.idx, tt.t, st_val));
             noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit)));
-            cnt_tiles_stored <= cnt_tiles_stored + 1;
+            cnt_tiles_sent_neighbor <= cnt_tiles_sent_neighbor + 1;
             updated_mem = True;
         end
 
@@ -604,7 +612,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 `PMU_L2(("[%0t] PMU[%0d,%0d] STORE NEIGHBOR: from (%0d,%0d) set=%0d idx=%0d tile=%h st=%0d",
                          $time, px, py, m.hdr.origin_x, m.hdr.origin_y, loc.set, loc.idx, sl.data.t, sl.data.st));
                 mem_data.upd(onAddr(loc.set, loc.idx), sl.data);
-                cnt_tiles_stored <= cnt_tiles_stored + 1;
+                cnt_tiles_recv_neighbor <= cnt_tiles_recv_neighbor + 1;
                 if (sl.eos)
                     mem_nk.upd(onAddr(loc.set, loc.idx), NEXT_NONE);
                 if (loc.idx > 0)
@@ -1001,7 +1009,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         rg_repoll_timer <= rg_repoll_timer - 1;
     endrule
 
-    (* preempts = "phase7_store, phase6e_repoll" *)
+    (* preempts = "phase6e_repoll, phase7_store" *)
     (* preempts = "phase7_store, phase6d_handle_space_rsp" *)
     (* preempts = "phase6_alloc, phase6e_repoll" *)
     (* preempts = "phase6e_repoll, phase6c_space_req" *)
@@ -1023,7 +1031,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 rg_next_free <= tagged Valid makeLoc(LOC_ONCHIP, px, py, s, 0);
                 rg_space_found_dir <= tagged Invalid;
             end 
-        end else if (rg_next_free.Valid.kind == LOC_OFFCHIP) begin 
+        end else if (rg_next_free.Valid.kind == LOC_OFFCHIP && valueOf(BFS_DEPTH) > 0) begin 
             Bool s0 = neighbors[0] && fifo_out_req_space[0].notFull;
             Bool s1 = neighbors[1] && fifo_out_req_space[1].notFull;
             Bool s2 = neighbors[2] && fifo_out_req_space[2].notFull;
@@ -1047,7 +1055,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 rg_space_found_dir <= tagged Invalid;
             end
         end 
-        rg_repoll_timer <= 32;
+        rg_repoll_timer <= 16;
     endrule
 
     // ================================================================
@@ -1360,7 +1368,11 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                  cnt_lines_written, cnt_local_lines_written, cnt_offchip_lines_written, cnt_neighbor_lines_written);
         $display("| Lines read:       %0d  (local: %0d, offchip: %0d, neighbor: %0d)",
                  cnt_lines_read, cnt_local_lines_read, cnt_offchip_lines_read, cnt_neighbor_lines_read);
-        $display("| Tiles stored:     %0d", cnt_tiles_stored);
+        UInt#(32) total_stored = cnt_tiles_stored_onchip + cnt_offchip_tiles_written
+                               + cnt_tiles_sent_neighbor + cnt_tiles_recv_neighbor;
+        $display("| Tiles stored:     %0d  (onchip: %0d, offchip: %0d, sent_nbr: %0d, recv_nbr: %0d)",
+                 total_stored, cnt_tiles_stored_onchip, cnt_offchip_tiles_written,
+                 cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor);
         $display("| Tiles loaded:     %0d", cnt_tiles_loaded);
         $display("| Off-chip tiles:   %0d written, %0d read", cnt_offchip_tiles_written, cnt_offchip_tiles_read);
         $display("| Data out (acks):  %0d", cnt_data_out);

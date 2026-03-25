@@ -195,7 +195,7 @@ module mkInputUnit#(
 
     rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || data_is_cancel(data_attached.data) || is_new_target);
         let t <- get_time();
-        `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] CU -> Interconnect [Port %d]: Flit: ", t, port_id, fshow(data_attached)));
+        // `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] CU -> Interconnect [Port %d]: Flit: ", t, port_id, fshow(data_attached)));
 
         if (is_credit_relevant) begin
             if (is_new_target) begin
@@ -215,7 +215,7 @@ module mkInputUnit#(
     endrule
 
     rule cannot_enqueue if (credit_reg[1] == 0 && (x != 0 || y != 0) && !is_new_target);
-        `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) cannot enqueue", fromInteger(x), fromInteger(y), port_id));
+        // `DEBUG_INTERCONNECT_DISPLAY(("Input unit at (%d, %d, %d) cannot enqueue", fromInteger(x), fromInteger(y), port_id));
     endrule
 
     method ActionValue#(DataFlit) get_next();        
@@ -300,7 +300,7 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
                 let data <- toGet(data_out).get;
                 let t <- get_time();
                 ChannelMessage cm = unpack(data.data);
-                `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> CU [Port %d]: Flit: ", t, port_id, fshow(cm)));
+                // `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> CU [Port %d]: Flit: ", t, port_id, fshow(cm)));
                 if (!data_is_cancel(data.data)) begin
                     credit_fifo.enq(CreditFlit {
                         src_x: fromInteger(x),
@@ -326,7 +326,7 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
             if (data_out.notEmpty && credit_fifo.notFull) begin
                 let data <- toGet(data_out).get;
                 let t <- get_time();
-                `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> CU [Port %d]: Flit: ", t, port_id, fshow(data)));
+                // `DEBUG_INTERCONNECT_DISPLAY(("[CC: %d] Interconnect -> CU [Port %d]: Flit: ", t, port_id, fshow(data)));
                 if (!data_is_cancel(data.data)) begin
                     credit_fifo.enq(CreditFlit {
                         src_x: fromInteger(x),
