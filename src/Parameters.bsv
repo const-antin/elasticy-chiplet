@@ -2,8 +2,9 @@
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
-typedef 2 NUM_PMUS_X;
-typedef 3 NUM_PMUS_Y;
+typedef 4 GRID_N;
+typedef GRID_N NUM_PMUS_X;
+typedef TAdd#(GRID_N, 1) NUM_PMUS_Y;
 typedef CMsgBitsWidth_C CmsgBitsWidth;
 typedef NOC_CH_HEADER_WORDS_C NOC_CH_HEADER_WORDS;
 
@@ -123,7 +124,7 @@ typedef struct {
 
 // Interconnect Parameters
 typedef 20 IC_MAX_WIDTH;
-typedef 5 IC_MAX_HEIGHT;
+typedef 20 IC_MAX_HEIGHT;
 
 typedef UInt#(TLog#(IC_MAX_WIDTH)) XLoc;
 typedef UInt#(TLog#(IC_MAX_HEIGHT)) YLoc;
@@ -132,6 +133,8 @@ typedef struct {
     XLoc x;
     YLoc y;
 } Location deriving (Bits, Eq, FShow);
+
+typedef 20 MAX_STREAM_IDS_PER_TYPE;
 
 typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
 typedef OFFCHIP_SETS_C    OFFCHIP_SETS;

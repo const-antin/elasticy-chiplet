@@ -100,7 +100,7 @@ BSC_VERILOG_FLAGS = -aggressive-conditions -no-warn-action-shadowing \
 # NOTE: some tests keep helper packages under `test/` (e.g. `MultipleMetaNodes_Imports.bsv`),
 # so include `test/` in the package search path as well.
 # We include all `test/**` directories so tests can live in a tree mirroring `src/`.
-BSC_PATHS = -p $(shell find src test -type d | tr '\n' ':'):$(RESOURCES_DIR):+
+BSC_PATHS = -p $(shell find src test -type d | tr '\n' ':'):$(shell find bsc-contrib/Libraries -type d 2>/dev/null | tr '\n' ':'):$(RESOURCES_DIR):+
 V_SIM ?= verilator
 
 # ================================================================
@@ -163,8 +163,22 @@ endif
 .PHONY: b_all
 b_all: b_compile b_link b_sim
 
+BSC_BASE = bsc -Xcpp -Wno-invalid-pp-token -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS)
+
 .PHONY: b_compile
 b_compile:
+	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
+	@echo "=== Generating dependency graph ==="
+	@python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src > $(B_SIM_BUILD_DIR)/bsv_deps.mk
+	@echo "=== Dependency graph written to $(B_SIM_BUILD_DIR)/bsv_deps.mk ==="
+	@echo "=== Compiling with dependency-aware parallelism ==="
+	@$(MAKE) -j$(NPROC) -f $(B_SIM_BUILD_DIR)/bsv_deps.mk 'BSC_CMD=$(BSC_BASE)' all
+	@echo "=== Top-level: $(TOPMODULE) ==="
+	$(BSC_BASE) -g $(TOPMODULE) $(TOPFILE)
+	@echo "Compiling finished"
+
+.PHONY: b_compile_mono
+b_compile_mono:
 	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
 	@echo Compiling for Bluesim ...
 	bsc -Xcpp -Wno-invalid-pp-token -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS) -g $(TOPMODULE) $(TOPFILE)

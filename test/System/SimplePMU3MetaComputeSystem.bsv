@@ -1,6 +1,7 @@
 import Interconnect::*;
 import NeighborInterconnect::*;
 import Scheduler::*;
+import BuildVector::*;
 import Types::*;
 import PMUTypes::*;
 import InterconnectTypes::*;
@@ -87,7 +88,6 @@ typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= MAX_STREAM_ID
 typedef 30 NUM_DEPTH;
 typedef 3 NUM_RESOURCES;  // 3 PMU_3META_COMPUTE units
 typedef 80 NUM_INSTRUCTIONS;  // Number of instructions that can be stored
-typedef 20 MAX_STREAM_IDS_PER_TYPE;  // Maximum stream IDs per compute type
 
 (* synthesize *)
 module mkInterconnect_1x4_5#(Bit#(4) port_id)(InterconnectIfc#(1, 4));
@@ -188,56 +188,42 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
         mkConnection(unblock_token_in_n.inputs[i], unblock_tokens[i]);
     end
     
-    // Convert StreamID to GlobalPortID for scheduler (pid=0 since we don't care about port ID for unblock tokens)
-    FIFOF#(GlobalPortID) unblock_token_global <- mkPipelineFIFOF;
-    rule convert_streamid_to_globalportid;
-        let sid = unblock_token_in_n.out.first;
-        unblock_token_in_n.out.deq;
-        unblock_token_global.enq(GlobalPortID {sid: sid, pid: 0});
-    endrule
-    
-    // Activity registers for units
-    Vector#(3, Reg#(NodeState)) activity_pmu <- replicateM(mkConfigRegU);
-    
     // Request FIFOs for units - per unit per port
     Vector#(TMul#(3, NUM_PORTS), FIFOF#(Tuple2#(Location, RequestChannel))) request_pmu <- replicateM(mkPipelineFIFOF());
-    
-    // FIFONto1 arbiter for units
     FIFONto1_IFC#(TMul#(3, NUM_PORTS), Tuple2#(Location, RequestChannel)) request_pmu_n <- mkFIFONto1;
-
     for (Int#(32) i = 0; i < 3 * fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
         mkConnection(request_pmu[i], request_pmu_n.inputs[i]);
     end
 
-    // Combined request to preemption table
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table <- replicateM(mkPipelineFIFOF());
-    
     Vector#(NUM_PORTS, FIFOF#(ResponseChannel)) lookup_response <- replicateM(mkBypassFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) invalidate_target <- replicateM(mkPipelineFIFOF());
 
-    // Helper function to get reconfigure_me for units
-    function get_reconfigure_pmu(ReconfigurablePMU_3META_COMPUTE x);
-        ReconfigurablePMU_3META_COMPUTE y = x;
-        return y.reconfigure_me;
-    endfunction
-
-    // Scheduler: 3 units, column 0, y_offset=1 (units start at y=1)
+    // Scheduler: 3 units at (0,1), (0,2), (0,3)
     Scheduler#(3, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) scheduler_pmu <- mkScheduler(
-        unblock_token_global,
-        activity_pmu,
-        map(get_reconfigure_pmu, pmu_units),
-        request_pmu_n.out,
-        requests_to_preemption_table,
-        startreading_to_preemption_table,
-        invalidate_target,
-        0,  // unit_base_offset (column 0)
-        1,  // num_resource_types (1 type)
-        1,  // num_x_resources_total (1 column)
-        1,  // num_x_for_this_type (1 column)
-        1,  // unit_y_offset (units start at y=1, not y=0)
+        vec(tuple2(0, 1), tuple2(0, 2), tuple2(0, 3)),
         ComputeType_PMU
     );
+
+    // Forward unblock tokens to scheduler
+    rule convert_streamid_to_globalportid;
+        let sid = unblock_token_in_n.out.first;
+        unblock_token_in_n.out.deq;
+        scheduler_pmu.unblock_token_in_fifo.enq(GlobalPortID {sid: sid, pid: 0});
+    endrule
+
+    // Forward requests from arbiter to scheduler
+    rule fwd_requests_to_scheduler;
+        scheduler_pmu.request_from_ic_fifo.enq(request_pmu_n.out.first);
+        request_pmu_n.out.deq;
+    endrule
+
+    // Drain allocation requests from scheduler to units
+    for (Integer i = 0; i < 3; i = i + 1) begin
+        rule drain_allocate_pmu;
+            let t = scheduler_pmu.requests_to_allocate_fifos[i].first;
+            scheduler_pmu.requests_to_allocate_fifos[i].deq;
+            let _ <- pmu_units[i].reconfigure_me(tpl_1(t), tpl_2(t));
+        endrule
+    end
 
 
     // Wire units at (0,1), (0,2), (0,3) - all NUM_PORTS
@@ -290,8 +276,8 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
     for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
         mkConnection(preemption_table.from_preempt[i], interconnect[i].recv[0][0]);
         mkConnection(interconnect[i].get[0][0], preemption_table.into_preempt[i]);
-        mkConnection(preemption_table.preempt_request[i], startreading_to_preemption_table[i]);
-        mkConnection(preemption_table.preempt_request_fwd[i], toGet(requests_to_preemption_table[i]));
+        mkConnection(preemption_table.preempt_request[i], toGet(scheduler_pmu.startreading_to_preemption_table_fifos[i]));
+        mkConnection(preemption_table.preempt_request_fwd[i], toGet(scheduler_pmu.requests_to_preemption_table_fifos[i]));
     end
 
     // Connect unblock_token_out from each unit to unblock_tokens FIFOs
@@ -399,24 +385,31 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
             end
         end
 
+    // Broadcast invalidation to all units on all ports (priority over responses)
+    (* descending_urgency = "broadcast_invalidate, put_addr_response_channel" *)
+    rule broadcast_invalidate;
+        let inv = scheduler_pmu.invalidate_target_fifo.first;
+        scheduler_pmu.invalidate_target_fifo.deq;
+        $display("Broadcasting invalidate: ", fshow(inv));
+        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
+            for (Integer i = 0; i < 3; i = i + 1) begin
+                pmu_units[i].public_output_handshakes[j].put_response(
+                    tagged Tag_Reject GlobalPortID { sid: inv.sid, pid: fromInteger(j) }
+                );
+            end
+        end
+    endrule
+
     // Pass lookup response to units
     rule put_addr_response_channel;
         for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
-            Maybe#(ResponseChannel) response = tagged Invalid;
-
-            if (invalidate_target[j].notEmpty) begin
-                response = tagged Valid tagged Tag_Reject invalidate_target[j].first;
-                $display("Passing invalidate target: ", fshow(invalidate_target[j].first));
-                invalidate_target[j].deq;
-            end else if (lookup_response[j].notEmpty) begin
-                response = tagged Valid lookup_response[j].first;
-                $display("Passing lookup response: ", fshow(lookup_response[j].first));
+            if (lookup_response[j].notEmpty) begin
+                let r = lookup_response[j].first;
                 lookup_response[j].deq;
-            end 
-            if (response matches tagged Valid .r) begin 
+                $display("Passing lookup response: ", fshow(r));
                 for (Int#(32) i = 0; i < 3; i = i + 1) begin
                     pmu_units[i].public_output_handshakes[j].put_response(r);
-                end 
+                end
             end
         end
     endrule 
@@ -425,12 +418,8 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
     (* no_implicit_conditions *)
     rule save_activity_pmu;
         for (Int#(32) i = 0; i < 3; i = i + 1) begin
-            activity_pmu[i] <= pmu_units[i].get_activity();
+            scheduler_pmu.activity_in_registers[i] <= pmu_units[i].get_activity();
         end
-    endrule 
-
-    rule print_activity_pmu;
-        $display("Current activity for PMU_3META_COMPUTE units: ", fshow(readVReg(activity_pmu)));
     endrule 
 endmodule
 

@@ -79,12 +79,6 @@ ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
       tensor_shape: vecFromListPad(Cons(fromInteger(16), Cons(fromInteger(16), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
       out_shape:    vecFromListPad(Cons(fromInteger(16), Cons(fromInteger(16), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
       stride:       vecFromListPad(Cons(fromInteger(16), Cons(fromInteger(16), Cons(fromInteger(2), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
-    transposed: False, file_path_id: fromInteger(1)}),
-    mu1: tagged Invalid /* no meta node in group */,
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
-    id: StreamID{ id:3, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(5) }
  };

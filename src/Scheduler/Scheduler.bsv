@@ -14,8 +14,10 @@ import Stack::*;
 import Configs::*;
 import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
-
-typedef 32 NO_CYCLES_IS_INACTIVE; // A node is marked as inactive if it does not indicate activity for this many cycles
+import BankedSchedulerStacks::*;
+import SchedulerStack::*;
+import ActivityTracker::*;
+import AllocationTracker::*;
 `include "DebugFlags.bsv"
 
 `ifdef DEBUG_SCHEDULER
@@ -57,20 +59,17 @@ module mkScheduler#(
     FShow#(config_type), 
     Bits#(config_type, c__), 
     HasStreamID#(config_type),
-    HasPlacement#(config_type));
+    HasPlacement#(config_type),
+    Add#(1, d__, num_resources),
+    Add#(1, e__, num_slots));
 
     function Tuple2#(XLoc, YLoc) idToGlobalCoords(UInt#(TLog#(num_resources)) idx);
         return unit_coords[idx];
     endfunction
 
     function Maybe#(UInt#(TLog#(num_resources))) locationToResourceIdx(Location loc);
-        Maybe#(UInt#(TLog#(num_resources))) res = tagged Invalid;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            let coords = idToGlobalCoords(fromInteger(i));
-            if (!isValid(res) && coords.fst == loc.x && coords.snd == loc.y)
-                res = tagged Valid fromInteger(i);
-        end
-        return res;
+        function Bool coordsMatch(Tuple2#(XLoc, YLoc) c) = (tpl_1(c) == loc.x && tpl_2(c) == loc.y);
+        return findIndex(coordsMatch, unit_coords);
     endfunction
     
     Reg#(Bool) started <- mkReg(False);
@@ -80,24 +79,11 @@ module mkScheduler#(
     RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFileFull;
     RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location)) placements <- mkRegFileFull;
 
-    // Per-resource ready stacks for location-tagged instructions
-    // Entry: (node_id, needs_response, requestor_loc, ready_timestamp)
-    Vector#(num_resources, Stack#(num_slots, Tuple4#(GlobalPortID, Bool, Maybe#(Location), UInt#(16)))) per_resource_ready
-        <- replicateM(mkStack(valueOf(num_slots)));
-
-    // Global ready stack for untagged instructions
-    Stack#(num_slots, Tuple4#(GlobalPortID, Bool, Maybe#(Location), UInt#(16))) global_ready
-        <- mkStack(valueOf(num_slots));
+    BankedSchedulerStacks#(num_resources) banked_stacks <- mkBankedSchedulerStacks;
+    ActivityTracker#(num_resources) activity_tracker <- mkActivityTracker;
+    AllocationTracker#(num_resources, num_slots) alloc_tracker <- mkAllocationTracker;
 
     Reg#(UInt#(16)) ready_counter <- mkReg(0);
-
-    Reg#(Vector#(num_resources, Bit#(NUM_PORTS))) last_blocked <- mkReg(replicate(0));
-    Reg#(Vector#(num_resources, Maybe#(GlobalPortID))) presently_mapped <- mkReg(replicate(tagged Invalid));
-
-    Vector#(num_resources, PulseWire) next_activity <- replicateM(mkPulseWire);
-    Reg#(Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE))) activity <- mkReg(replicate(0));
-
-    Wire#(Maybe#(UInt#(TLog#(num_resources)))) w_new <- mkDWire(tagged Invalid);
 
     // Per-port routing table: maps SID slot -> destination where a Request was forwarded
     Vector#(NUM_PORTS, RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location))) request_dest
@@ -107,51 +93,34 @@ module mkScheduler#(
     Vector#(NUM_PORTS, RegFile#(UInt#(TLog#(num_slots)), Maybe#(RequestType))) pending_request
         <- replicateM(mkRegFileFull);
 
-    function is_zero(x) = x == 0;
-    function find_inactive(x) = findIndex(is_zero, x);
-    
+    rule wire_activity_in;
+        writeVReg(activity_tracker.activity_in_regs, readVReg(activity_in));
+    endrule
+
     function Maybe#(UInt#(TLog#(num_resources))) find_inactive_avoiding_location(
-        Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) act,
+        Vector#(num_resources, Bool) inactive,
         Maybe#(Location) avoid_m
     );
+        function Bool isTrue(Bool x) = x;
         if (!isValid(avoid_m)) begin
-            return find_inactive(act);
+            return findIndex(isTrue, inactive);
         end else begin
             let avoid = avoid_m.Valid;
-            Maybe#(UInt#(TLog#(num_resources))) unmapped_res = tagged Invalid;
-            Maybe#(UInt#(TLog#(num_resources))) mapped_res   = tagged Invalid;
-            for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                UInt#(TLog#(num_resources)) idx = fromInteger(i);
-                let coords = idToGlobalCoords(idx);
-                Bool same_loc = (coords.fst == avoid.x) && (coords.snd == avoid.y);
-                if (act[idx] == 0 &&& !same_loc) begin
-                    if (!isValid(presently_mapped[idx])) begin
-                        if (!isValid(unmapped_res))
-                            unmapped_res = tagged Valid idx;
-                    end else begin
-                        if (!isValid(mapped_res))
-                            mapped_res = tagged Valid idx;
-                    end
-                end
-            end
+            Vector#(num_resources, Bool) mapped_valid = alloc_tracker.allMappedValid();
+            function Bool candidateUnmapped(Integer i);
+                let coords = unit_coords[i];
+                return inactive[i] && !mapped_valid[i] && !(tpl_1(coords) == avoid.x && tpl_2(coords) == avoid.y);
+            endfunction
+            function Bool candidateMapped(Integer i);
+                let coords = unit_coords[i];
+                return inactive[i] && mapped_valid[i] && !(tpl_1(coords) == avoid.x && tpl_2(coords) == avoid.y);
+            endfunction
+            Vector#(num_resources, Bool) unmapped_v = genWith(candidateUnmapped);
+            Vector#(num_resources, Bool) mapped_v = genWith(candidateMapped);
+            let unmapped_res = findIndex(isTrue, unmapped_v);
+            let mapped_res = findIndex(isTrue, mapped_v);
             return isValid(unmapped_res) ? unmapped_res : mapped_res;
         end
-    endfunction
-
-    function Bool already_allocated(GlobalPortID id, Maybe#(GlobalPortID) mapped) = isValid(mapped) &&& mapped.Valid.sid == id.sid;
-
-    function Bool all_stacks_not_full();
-        Bool ok = global_ready.notFull;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            ok = ok && per_resource_ready[i].notFull;
-        return ok;
-    endfunction
-
-    function Bool any_stack_not_empty();
-        Bool ne = global_ready.notEmpty;
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
-            ne = ne || per_resource_ready[i].notEmpty;
-        return ne;
     endfunction
 
     // rule display_activity if (started);
@@ -182,26 +151,41 @@ module mkScheduler#(
     // Phase 2: find the global candidate (top of global stack, if an inactive resource is available).
     // Phase 3: compare timestamps and dispatch the more recent one.
     rule schedule_it if (started);
-        // Phase 1: best tagged candidate
+        let inactive = activity_tracker.allInactive();
+        let all_tops = banked_stacks.allTopMaybe();
+
+        // Phase 1: best tagged candidate (tree-reduced max-timestamp search across inactive resources)
+        function SchedulerStackEntry getEntry(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry) p) = tpl_2(p);
+        function UInt#(16) entryTs(SchedulerStackEntry e) = tpl_4(e);
+
+        function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry)) mkTaggedCandidate(Integer i) =
+            (inactive[i] && isValid(all_tops[i]))
+                ? tagged Valid tuple2(fromInteger(i), validValue(all_tops[i]))
+                : tagged Invalid;
+
+        function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry)) maxByTimestamp(
+            Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry)) a,
+            Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry)) b
+        ) = !isValid(a) ? b :
+            !isValid(b) ? a :
+            (entryTs(getEntry(validValue(a))) >= entryTs(getEntry(validValue(b)))) ? a : b;
+
+        Vector#(num_resources, Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerStackEntry))) tagged_candidates = genWith(mkTaggedCandidate);
+        let best_candidate = fold(maxByTimestamp, tagged_candidates);
+
         Maybe#(UInt#(TLog#(num_resources))) best_tagged_ri = tagged Invalid;
         UInt#(16) best_tagged_ts = 0;
         GlobalPortID best_tagged_node = ?;
         Bool best_tagged_needs_resp = ?;
         Maybe#(Location) best_tagged_req_loc = tagged Invalid;
 
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            if (activity[i] == 0) begin
-                if (per_resource_ready[i].topMaybe matches tagged Valid .entry) begin
-                    let ts = tpl_4(entry);
-                    if (!isValid(best_tagged_ri) || ts > best_tagged_ts) begin
-                        best_tagged_ri = tagged Valid fromInteger(i);
-                        best_tagged_ts = ts;
-                        best_tagged_node = tpl_1(entry);
-                        best_tagged_needs_resp = tpl_2(entry);
-                        best_tagged_req_loc = tpl_3(entry);
-                    end
-                end
-            end
+        if (best_candidate matches tagged Valid .winner) begin
+            SchedulerStackEntry win_entry = getEntry(winner);
+            best_tagged_ri = tagged Valid tpl_1(winner);
+            best_tagged_ts = entryTs(win_entry);
+            best_tagged_node = tpl_1(win_entry);
+            best_tagged_needs_resp = tpl_2(win_entry);
+            best_tagged_req_loc = tpl_3(win_entry);
         end
 
         // Phase 2: global candidate
@@ -211,12 +195,12 @@ module mkScheduler#(
         Bool global_needs_resp = ?;
         Maybe#(Location) global_req_loc = tagged Invalid;
 
-        if (global_ready.topMaybe matches tagged Valid .entry) begin
+        if (banked_stacks.globalTopMaybe matches tagged Valid .entry) begin
             global_ts = tpl_4(entry);
             global_node = tpl_1(entry);
             global_needs_resp = tpl_2(entry);
             global_req_loc = tpl_3(entry);
-            global_target_ri = find_inactive_avoiding_location(activity, tpl_3(entry));
+            global_target_ri = find_inactive_avoiding_location(inactive, tpl_3(entry));
         end
 
         // Phase 3: compare and decide
@@ -254,50 +238,49 @@ module mkScheduler#(
 
         // Phase 4: dispatch the winner
         if (chosen_ri matches tagged Valid .idx) begin
-            `DEBUG_SCHEDULER_DISPLAY(("chose ", idx, " as the inactive node in scheduler for compute type ", fshow(my_compute_type), " (use_global=", use_global, ")"));
-            `DEBUG_SCHEDULER_DISPLAY(("All nodes: ", fshow(activity)));
-            `DEBUG_SCHEDULER_DISPLAY(("Allocating the new node ", fshow(next_node)));
-            `DEBUG_SCHEDULER_DISPLAY(("Requestor location constraint: ", fshow(requestor_loc_m)));
+            // `DEBUG_SCHEDULER_DISPLAY(("chose ", idx, " as the inactive node in scheduler for compute type ", fshow(my_compute_type), " (use_global=", use_global, ")"));
+            // `DEBUG_SCHEDULER_DISPLAY(("All nodes inactive: ", fshow(inactive)));
+            // `DEBUG_SCHEDULER_DISPLAY(("Allocating the new node ", fshow(next_node)));
+            // `DEBUG_SCHEDULER_DISPLAY(("Requestor location constraint: ", fshow(requestor_loc_m)));
             let coords = idToGlobalCoords(idx);
 
-            let allocated = findIndex(already_allocated(next_node), presently_mapped);
+            let allocated = alloc_tracker.lookup(next_node);
 
             if (allocated matches tagged Valid .v) begin 
-                next_activity[v].send();
-                `DEBUG_SCHEDULER_DISPLAY(("Node %d is already allocated", next_node));
-                `DEBUG_SCHEDULER_DISPLAY(("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase."));
+                activity_tracker.signalActivity(v);
+                // `DEBUG_SCHEDULER_DISPLAY(("Node %d is already allocated", next_node));
+                // `DEBUG_SCHEDULER_DISPLAY(("FATAL: This should not happen, since duplicate requests are filtered in the schedule_it phase."));
             end else begin
                 Bool fifos_ready = startreading_to_preemption_table[0].notFull;
                 for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
                     fifos_ready = fifos_ready && requests_to_preemption_table[i].notFull;
 
                 if (fifos_ready) begin
-                    // Pop from the winning stack
                     if (use_global) begin
-                        global_ready.pop;
+                        banked_stacks.globalPop;
                     end else begin
-                        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                            if (idx == fromInteger(i))
-                                per_resource_ready[i].pop;
-                        end
+                        banked_stacks.pop(idx);
                     end
                     marked_as_ready.upd(truncate(next_node.sid.id), False);
 
-                    presently_mapped[idx] <= tagged Valid next_node;
+                    let cur_last_blocked = activity_tracker.getLastBlocked(idx);
+                    let old_mapping = alloc_tracker.getMapping(idx);
+                    alloc_tracker.setMapping(idx, tagged Valid next_node);
+                    alloc_tracker.updateStreamToResource(truncate(next_node.sid.id), tagged Valid idx);
                     let next_config = configs.sub(truncate(next_node.sid.id));
                     `DEBUG_SCHEDULER_DISPLAY(("Next config: ", fshow(next_config)));
-                    let old_is_blocked <- allocate[idx](next_config, last_blocked[idx]);
+                    let old_is_blocked <- allocate[idx](next_config, cur_last_blocked);
                     let reason = activity_in[idx];
 
-                    if (old_is_blocked != last_blocked[idx]) begin 
+                    if (old_is_blocked != cur_last_blocked) begin 
                         `DEBUG_SCHEDULER_DISPLAY(("BLOCKED DOES NOT MATCH!"));
                         `DEBUG_SCHEDULER_DISPLAY(("Old is blocked: %d", old_is_blocked));
-                        `DEBUG_SCHEDULER_DISPLAY(("Last blocked: %d", last_blocked[idx]));
+                        `DEBUG_SCHEDULER_DISPLAY(("Last blocked: %d", cur_last_blocked));
                     end 
 
-                    let seen_as_blocked = old_is_blocked != 0 || pack(last_blocked[idx]) != 0;
+                    let seen_as_blocked = old_is_blocked != 0 || pack(cur_last_blocked) != 0;
 
-                    if (presently_mapped[idx] matches tagged Valid .g) begin 
+                    if (old_mapping matches tagged Valid .g) begin 
                         let v = g.sid;
                         invalidate_target.enq(GlobalPortID { sid: g.sid, pid: 0 });
                         blocked.upd(truncate(v.id), seen_as_blocked);
@@ -328,7 +311,7 @@ module mkScheduler#(
                         end
                     end
 
-                    w_new <= tagged Valid idx;
+                    activity_tracker.signalNew(idx);
                 end else begin 
                     `DEBUG_SCHEDULER_DISPLAY(("FIFOs to preemption table are full"));
                     `DEBUG_SCHEDULER_DISPLAY(("Cannot schedule node yet."));
@@ -338,14 +321,14 @@ module mkScheduler#(
     endrule
 
     (* descending_urgency = "handle_unblock, schedule_it" *)
-    rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& all_stacks_not_full() &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == True);
+    rule handle_unblock if (started &&& unblock_token_in.notEmpty &&& banked_stacks.allNotFull() &&& unblock_token_in.first.sid.compute_type == my_compute_type &&& blocked.sub(truncate(unblock_token_in.first.sid.id)) == True);
         `DEBUG_SCHEDULER_DISPLAY(("Got unblock token from interconnect ", fshow(unblock_token_in.first), " for unit of type ", fshow(my_compute_type)));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
-        let still_mapped = findIndex(already_allocated(x), presently_mapped);
+        let still_mapped = alloc_tracker.lookup2(x);
         if (still_mapped matches tagged Valid .v) begin
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is still mapped at slot %d, refreshing activity only", x.sid.id, v));
-            next_activity[v].send();
+            activity_tracker.signalActivity2(v);
         end else if (!marked_as_ready.sub(truncate(x.sid.id))) begin 
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is marked as ready", x.sid.id));
             marked_as_ready.upd(truncate(x.sid.id), True);
@@ -355,15 +338,12 @@ module mkScheduler#(
             if (placement matches tagged Valid .loc) begin
                 let maybe_ri = locationToResourceIdx(loc);
                 if (maybe_ri matches tagged Valid .ri) begin
-                    for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                        if (ri == fromInteger(i))
-                            per_resource_ready[i].push(entry);
-                    end
+                    banked_stacks.push(ri, entry);
                 end else begin
-                    global_ready.push(entry);
+                    banked_stacks.globalPush(entry);
                 end
             end else begin
-                global_ready.push(entry);
+                banked_stacks.globalPush(entry);
             end
         end else begin 
             `DEBUG_SCHEDULER_DISPLAY(("Node %d is already marked as ready", x.sid.id));
@@ -379,9 +359,9 @@ module mkScheduler#(
         `DEBUG_SCHEDULER_DISPLAY(("Draining stale unblock token ", fshow(unblock_token_in.first), " for unit of type ", fshow(my_compute_type), " (stream not marked as blocked)"));
         let x = unblock_token_in.first;
         unblock_token_in.deq;
-        let still_mapped = findIndex(already_allocated(x), presently_mapped);
+        let still_mapped = alloc_tracker.lookup3(x);
         if (still_mapped matches tagged Valid .v) begin
-            next_activity[v].send();
+            activity_tracker.signalActivity3(v);
             `DEBUG_SCHEDULER_DISPLAY(("Stale unblock: node %d still mapped at slot %d, refreshing activity", x.sid.id, v));
         end
     endrule
@@ -435,12 +415,12 @@ module mkScheduler#(
         case (rq) matches
             tagged Tag_Request .rq_type: begin
                 let id = rq_type.request_id;
-                let allocated = findIndex(already_allocated(id), presently_mapped);
+                let allocated = alloc_tracker.lookup4(id);
                 let is_ready = marked_as_ready.sub(truncate(id.sid.id));
                 UInt#(TLog#(num_slots)) sid_slot = truncate(id.sid.id);
 
                 if (allocated matches tagged Valid .v) begin
-                    next_activity[v].send();
+                    activity_tracker.signalActivity4(v);
                     `DEBUG_SCHEDULER_DISPLAY(("Request: target ", fshow(id), " allocated at resource ", v));
                     if (requests_to_preemption_table[id.pid].notFull) begin
                         request_from_ic.deq;
@@ -457,7 +437,7 @@ module mkScheduler#(
                     request_from_ic.deq;
                     pending_request[id.pid].upd(sid_slot, tagged Valid rq_type);
                     request_dest[id.pid].upd(sid_slot, tagged Invalid);
-                    if (!is_ready &&& all_stacks_not_full()) begin
+                    if (!is_ready &&& banked_stacks.allNotFull()) begin
                         marked_as_ready.upd(truncate(id.sid.id), True);
                         let placement = placements.sub(truncate(id.sid.id));
                         let entry = tuple4(id, True, tagged Valid requestor_loc, ready_counter);
@@ -465,15 +445,12 @@ module mkScheduler#(
                         if (placement matches tagged Valid .loc) begin
                             let maybe_ri = locationToResourceIdx(loc);
                             if (maybe_ri matches tagged Valid .ri) begin
-                                for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                                    if (ri == fromInteger(i))
-                                        per_resource_ready[i].push(entry);
-                                end
+                                banked_stacks.push(ri, entry);
                             end else begin
-                                global_ready.push(entry);
+                                banked_stacks.globalPush(entry);
                             end
                         end else begin
-                            global_ready.push(entry);
+                            banked_stacks.globalPush(entry);
                         end
                     end
                 end
@@ -504,28 +481,6 @@ module mkScheduler#(
         endcase
     endrule
 
-    rule accept_active if (started);
-        Vector#(num_resources, UInt#(NO_CYCLES_IS_INACTIVE)) new_activity = activity;
-        Vector#(num_resources, Bit#(NUM_PORTS)) new_blocked = replicate(0);
-        for (UInt#(32) i = 0; i < fromInteger(valueOf(num_resources)); i = i + 1) begin 
-            if (next_activity[i]) begin 
-                new_activity[i] = activity[i] << 1 | 1;
-            end else if (activity_in[i] == tagged Tag_Active) begin 
-                new_activity[i] = activity[i] << 1 | 1;
-            end else if (w_new matches tagged Valid .v &&& extend(v) == i) begin 
-                new_activity[i] = activity[i] << 1 | 1;
-            end  
-            else begin 
-                new_activity[i] = activity[i] << 1 | 0;
-                if (activity_in[i] matches tagged Tag_Blocked .blocked) begin 
-                    new_blocked[i] = blocked;
-                end 
-            end
-        end 
-        activity <= new_activity;
-        last_blocked <= new_blocked;
-    endrule
-
     method Action write_config(config_type cfg, Bool is_ready) if (!started);
         UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
         `DEBUG_SCHEDULER_DISPLAY(("Writing to id ", id, ": Instruction ", fshow(cfg)));
@@ -545,38 +500,29 @@ module mkScheduler#(
             if (placement matches tagged Valid .loc) begin
                 let maybe_ri = locationToResourceIdx(loc);
                 if (maybe_ri matches tagged Valid .ri) begin
-                    for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-                        if (ri == fromInteger(i))
-                            per_resource_ready[i].push(entry);
-                    end
+                    banked_stacks.push(ri, entry);
                 end else begin
-                    global_ready.push(entry);
+                    banked_stacks.globalPush(entry);
                 end
             end else begin
-                global_ready.push(entry);
+                banked_stacks.globalPush(entry);
             end
         end
     endmethod
 
     method Action start();
         started <= True;
+        activity_tracker.start();
     endmethod 
 
     method Bool is_allocated(StreamID sid); 
-        function Bool eq(StreamID x, Maybe#(GlobalPortID) y);
-            Bool p = False;
-            if (y matches tagged Valid .g) begin 
-                let v = g.sid;
-                p = x == v;
-            end 
-            return p;
-        endfunction 
-
-        return pack(map(eq(sid), presently_mapped)) > 0;
+        return alloc_tracker.isAllocated(sid);
     endmethod 
 
     method Bool is_finished();
-        return started &&& pack(activity) == 0 &&& !any_stack_not_empty();
+        let inactive = activity_tracker.allInactive2();
+        function Bool isTrue(Bool x) = x;
+        return started &&& all(isTrue, inactive) &&& !banked_stacks.anyNotEmpty();
     endmethod 
 
 endmodule

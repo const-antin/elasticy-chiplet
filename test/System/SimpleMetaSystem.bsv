@@ -1,5 +1,6 @@
 import Interconnect::*;
 import Scheduler::*;
+import BuildVector::*;
 import Types::*;
 import InterconnectTypes::*;
 import Vector::*;
@@ -28,7 +29,6 @@ typedef 80 NUM_ENTRIES;  // Preemption table entries (should be >= MAX_STREAM_ID
 typedef 30 NUM_DEPTH;
 typedef 3 NUM_RESOURCES;  // 3 Meta units
 typedef 80 NUM_INSTRUCTIONS;  // Number of instructions that can be stored
-typedef 20 MAX_STREAM_IDS_PER_TYPE;  // Maximum stream IDs per compute type
 
 (* synthesize *)
 module mkInterconnect_1x4_5#(Bit#(4) port_id)(InterconnectIfc#(1, 4));
@@ -123,58 +123,42 @@ module mkSimpleMetaSystemTest (Test);
         mkConnection(unblock_token_in_n.inputs[i], unblock_tokens[i]);
     end
     
-    // Convert StreamID to GlobalPortID for scheduler (pid=0 since we don't care about port ID for unblock tokens)
-    FIFOF#(GlobalPortID) unblock_token_global <- mkPipelineFIFOF;
-    rule convert_streamid_to_globalportid;
-        let sid = unblock_token_in_n.out.first;
-        unblock_token_in_n.out.deq;
-        unblock_token_global.enq(GlobalPortID {sid: sid, pid: 0});
-    endrule
-    
-    // Activity registers for meta units
-    Vector#(3, Reg#(NodeState)) activity_meta <- replicateM(mkConfigRegU);
-    
     // Request FIFOs for meta units - per unit per port
     Vector#(TMul#(3, NUM_PORTS), FIFOF#(Tuple2#(Location, RequestChannel))) request_meta <- replicateM(mkPipelineFIFOF());
-    
-    // FIFONto1 arbiter for meta units
     FIFONto1_IFC#(TMul#(3, NUM_PORTS), Tuple2#(Location, RequestChannel)) request_meta_n <- mkFIFONto1;
-
     for (Integer i = 0; i < 3 * fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
         mkConnection(request_meta[i], request_meta_n.inputs[i]);
     end
 
-    // Combined request to preemption table
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemptionWithDest)) requests_to_preemption_table <- replicateM(mkPipelineFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(SchedulerToPreemption)) startreading_to_preemption_table <- replicateM(mkPipelineFIFOF());
-    
-    Reg#(Maybe#(GlobalPortID)) request_broadcast_to_nodes <- mkReg(tagged Invalid);
-    
     Vector#(NUM_PORTS, FIFOF#(ResponseChannel)) lookup_response <- replicateM(mkBypassFIFOF());
-    Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) invalidate_target <- replicateM(mkPipelineFIFOF());
 
-    // Helper function to get reconfigure_me for meta units
-    function get_reconfigure_meta(ReconfigurableMETA_CHAIN_3 x);
-        ReconfigurableMETA_CHAIN_3 y = x;
-        return y.reconfigure_me;
-    endfunction
-
-    // Meta scheduler: 3 units, column 0, y_offset=1 (units start at y=1)
+    // Meta scheduler: 3 units at (0,1), (0,2), (0,3)
     Scheduler#(3, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMETA_CHAIN_3_Config) scheduler_meta <- mkScheduler(
-        unblock_token_global,
-        activity_meta,
-        map(get_reconfigure_meta, meta_units),
-        request_meta_n.out,
-        requests_to_preemption_table,
-        startreading_to_preemption_table,
-        invalidate_target,
-        0,  // unit_base_offset (column 0)
-        1,  // num_resource_types (1 type: Meta)
-        1,  // num_x_resources_total (1 column)
-        1,  // num_x_for_this_type (1 column)
-        1,  // unit_y_offset (Meta units start at y=1, not y=0)
+        vec(tuple2(0, 1), tuple2(0, 2), tuple2(0, 3)),
         ComputeType_MU
     );
+
+    // Forward unblock tokens to scheduler
+    rule convert_streamid_to_globalportid;
+        let sid = unblock_token_in_n.out.first;
+        unblock_token_in_n.out.deq;
+        scheduler_meta.unblock_token_in_fifo.enq(GlobalPortID {sid: sid, pid: 0});
+    endrule
+
+    // Forward requests from arbiter to scheduler
+    rule fwd_requests_to_scheduler;
+        scheduler_meta.request_from_ic_fifo.enq(request_meta_n.out.first);
+        request_meta_n.out.deq;
+    endrule
+
+    // Drain allocation requests from scheduler to meta units
+    for (Integer i = 0; i < 3; i = i + 1) begin
+        rule drain_allocate_meta;
+            let t = scheduler_meta.requests_to_allocate_fifos[i].first;
+            scheduler_meta.requests_to_allocate_fifos[i].deq;
+            let _ <- meta_units[i].reconfigure_me(tpl_1(t), tpl_2(t));
+        endrule
+    end
 
 
     // Helper functions to get x,y coordinates for meta units
@@ -199,8 +183,8 @@ module mkSimpleMetaSystemTest (Test);
     for (Integer i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
         mkConnection(preemption_table.from_preempt[i], interconnect[i].recv[0][0]);
         mkConnection(interconnect[i].get[0][0], preemption_table.into_preempt[i]);
-        mkConnection(preemption_table.preempt_request[i], startreading_to_preemption_table[i]);
-        mkConnection(preemption_table.preempt_request_fwd[i], toGet(requests_to_preemption_table[i]));
+        mkConnection(preemption_table.preempt_request[i], toGet(scheduler_meta.startreading_to_preemption_table_fifos[i]));
+        mkConnection(preemption_table.preempt_request_fwd[i], toGet(scheduler_meta.requests_to_preemption_table_fifos[i]));
     end
 
     // Connect unblock_token_out from each meta unit to unblock_tokens FIFOs
@@ -259,39 +243,41 @@ module mkSimpleMetaSystemTest (Test);
             end
         end
 
-    // Pass lookup response to meta units
-    rule put_addr_response_channel;
-        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin 
-            Maybe#(ResponseChannel) response = tagged Invalid;
-
-            if (invalidate_target[j].notEmpty) begin 
-                response = tagged Valid tagged Tag_Reject invalidate_target[j].first;
-                $display("Passing invalidate target: ", fshow(invalidate_target[j].first));
-                invalidate_target[j].deq;
-            end else if (lookup_response[j].notEmpty) begin 
-                response = tagged Valid lookup_response[j].first;
-                $display("Passing lookup response: ", fshow(lookup_response[j].first));
-                lookup_response[j].deq;
-            end 
-            if (response matches tagged Valid .r) begin 
-                for (Integer i = 0; i < 3; i = i + 1) begin     
-                    meta_units[i].public_output_handshakes[j].put_response(r);
-                end 
+    // Broadcast invalidation to all units on all ports (priority over responses)
+    (* descending_urgency = "broadcast_invalidate, put_addr_response_channel" *)
+    rule broadcast_invalidate;
+        let inv = scheduler_meta.invalidate_target_fifo.first;
+        scheduler_meta.invalidate_target_fifo.deq;
+        $display("Broadcasting invalidate: ", fshow(inv));
+        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
+            for (Integer i = 0; i < 3; i = i + 1) begin
+                meta_units[i].public_output_handshakes[j].put_response(
+                    tagged Tag_Reject GlobalPortID { sid: inv.sid, pid: fromInteger(j) }
+                );
             end
         end
-    endrule 
+    endrule
+
+    // Pass lookup response to meta units
+    rule put_addr_response_channel;
+        for (Integer j = 0; j < fromInteger(valueOf(NUM_PORTS)); j = j + 1) begin
+            if (lookup_response[j].notEmpty) begin
+                let r = lookup_response[j].first;
+                lookup_response[j].deq;
+                $display("Passing lookup response: ", fshow(r));
+                for (Integer i = 0; i < 3; i = i + 1) begin
+                    meta_units[i].public_output_handshakes[j].put_response(r);
+                end
+            end
+        end
+    endrule
 
     /////////// ACTIVITY UPDATE RULES ///////////
-    // Activity update rules
     (* no_implicit_conditions *)
     rule save_activity_meta;
         for (Integer i = 0; i < 3; i = i + 1) begin 
-            activity_meta[i] <= meta_units[i].get_activity();
+            scheduler_meta.activity_in_registers[i] <= meta_units[i].get_activity();
         end
-    endrule 
-
-    rule print_activity_meta;
-        $display("Current activity for Meta units: ", fshow(readVReg(activity_meta)));
     endrule 
 endmodule
 
