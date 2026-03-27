@@ -137,7 +137,7 @@ module mkBSVPMUL2DeallocTest(Test);
 
         while (tiles_stored < total_tiles) action
             StopToken st = (tiles_stored == total_tiles - 1)
-                ? unpack(truncate(pack(total_tiles))) : 0;
+                ? 1 : 0;
             Tile t = extend(pack(tiles_stored + 100));
             if (input_fifos[0].notFull) begin
                 input_fifos[0].enq(pack(makeTileMsg(gid, t, st)));

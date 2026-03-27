@@ -207,7 +207,7 @@ module mkBSVPMUL3NeighborStoreLoadTest(Test);
         action
             my_id <= tagged Valid gid;
             Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize BufferizeConfig {
-                rank: truncate(total_tiles),
+                rank: 1,
                 data_input_idx: 0, token_input_idx: 1,
                 token_output_idx: 1, data_output_idx: 0,
                 storage_limit: 4096
@@ -220,7 +220,7 @@ module mkBSVPMUL3NeighborStoreLoadTest(Test);
 
         while (tiles_stored < total_tiles) action
             StopToken st = (tiles_stored == total_tiles - 1)
-                ? truncate(total_tiles) : 0;
+                ? 1 : 0;
             Tile t = extend(pack(tiles_stored));
             if (input_fifos[0].notFull) begin
                 input_fifos[0].enq(pack(makeTileMsg(gid, t, st)));

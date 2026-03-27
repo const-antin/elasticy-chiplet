@@ -79,15 +79,9 @@ module mkAccumBigTile#(
                 next_state <= AccumBigTile_Drain;
             end
 
-<<<<<<< HEAD
             // `DEBUG_ACCUMBIGTILE_DISPLAY(("Input 1: ", fshow(tpl_1(cur_inner))));
             // `DEBUG_ACCUMBIGTILE_DISPLAY(("Input 2: ", fshow(tpl_1(acc_inner))));
             // `DEBUG_ACCUMBIGTILE_DISPLAY(("Accumulating: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, tpl_3(cur_inner) + 1, tpl_4(cur_inner)), id: cur.id})));
-=======
-            `DEBUG_ACCUMBIGTILE_DISPLAY(("Input 1: ", fshow(tpl_1(cur_inner))));
-            `DEBUG_ACCUMBIGTILE_DISPLAY(("Input 2: ", fshow(tpl_1(acc_inner))));
-            `DEBUG_ACCUMBIGTILE_DISPLAY(("Accumulating: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, tpl_3(cur_inner) + 1, tpl_4(cur_inner)), id: cur.id})));
->>>>>>> remotes/origin/scheduler-opt
             output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, tpl_3(cur_inner) + 1, tpl_4(cur_inner)), id: cur.id};
         end // drain
         else if (

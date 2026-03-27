@@ -126,22 +126,14 @@ module mkMemoryUnit#(
                     ChannelMessage cm = unpack(input_fifos[i].first);
                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& st >= rank) begin 
                         new_rank_count = new_rank_count + 1;
-<<<<<<< HEAD
                         // $display("Incrementing rank_count for channelmessage ", fshow(cm));
-=======
-                        $display("Incrementing rank_count for channelmessage ", fshow(cm));
->>>>>>> remotes/origin/scheduler-opt
                     end 
                     input_fifos[i].deq;
                 end else if (is_for_ref_in && pmu.token_in.accept) begin 
                     ChannelMessage cm = unpack(input_fifos[i].first);
                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
                         new_rank_count = new_rank_count - 1;
-<<<<<<< HEAD
                         // $display("Decrementing rank_count for channelmessage ", fshow(cm));
-=======
-                        $display("Decrementing rank_count for channelmessage ", fshow(cm));
->>>>>>> remotes/origin/scheduler-opt
                     end 
                     input_fifos[i].deq;
                 end 
