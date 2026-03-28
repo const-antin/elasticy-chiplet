@@ -1,7 +1,8 @@
 import torch
-from step_py.ops import *
+from step_py.ops import Bufferize, Streamify, OffChipStore
+from step_py.ops import LinearOffChipLoad as OffChipLoad
 from step_py.functions import map_fn
-from sim import simulate, HBMConfig
+from sim import SimConfig, simulate, HBMConfig
 from utils.shape_checking import is_valid_view
 from utils.gold_checking import check_gold_tensor
 from utils.draw_graph import save_graph_format
@@ -50,18 +51,24 @@ def test_buff_streamify():
     print(f"Output shape: {output.get_untiled_shape()}")
 
     # ================ Rewrite passes ================
-    step_graph = infer_broadcast(step_graph)
+    # step_graph = infer_broadcast(step_graph)
 
     # ================ Print the STeP Graph ================
-    OUTPUT_FILENAME = "buff_streamify_step"
-    save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
+    # OUTPUT_FILENAME = "buff_streamify_step"
+    # save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
 
     # ================ Simulate & Check the output ================
-    simulate(
+    hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
+    sim_config = SimConfig(
+        channel_depth=2, functional_sim=True, mock_bf16=False
+    )
+
+    cycles, duration_ms, duration_s = simulate(
         step_graph,
         False,  # logging
-        HBMConfig(64, 8, 2, 2, 1, 14),
-        "/home/ginasohn/step_tl/graph.pb",
+        hbm_config,
+        sim_config,
+        "graph.pb",
     )
 
     check_gold_tensor("output", gold)

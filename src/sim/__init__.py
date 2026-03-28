@@ -320,29 +320,29 @@ def to_pb_datatype(
             if isinstance(dtype.buff_dtype.tile_dtype, Float32):
                 f32_pb = datatype_pb2.F32()
 
-                if isinstance(dtype.shape[0], DynDim):
-                    f32_pb.row_dynamic = str(dtype.shape[0].expr)
+                if isinstance(dtype.buff_dtype.shape[0], DynDim):
+                    f32_pb.row_dynamic = str(dtype.buff_dtype.shape[0].expr)
                 else:
-                    f32_pb.row_static = dtype.shape[0]
+                    f32_pb.row_static = dtype.buff_dtype.shape[0]
 
-                if isinstance(dtype.shape[1], DynDim):
-                    f32_pb.col_dynamic = str(dtype.shape[1].expr)
+                if isinstance(dtype.buff_dtype.shape[1], DynDim):
+                    f32_pb.col_dynamic = str(dtype.buff_dtype.shape[1].expr)
                 else:
-                    f32_pb.col_static = dtype.shape[1]
+                    f32_pb.col_static = dtype.buff_dtype.shape[1]
 
                 buff_pb.f32.CopyFrom(f32_pb)
             elif isinstance(dtype.buff_dtype.tile_dtype, Float16):
                 f16_pb = datatype_pb2.F16()
 
-                if isinstance(dtype.shape[0], DynDim):
-                    f16_pb.row_dynamic = str(dtype.shape[0].expr)
+                if isinstance(dtype.buff_dtype.shape[0], DynDim):
+                    f16_pb.row_dynamic = str(dtype.buff_dtype.shape[0].expr)
                 else:
-                    f16_pb.row_static = dtype.shape[0]
+                    f16_pb.row_static = dtype.buff_dtype.shape[0]
 
-                if isinstance(dtype.shape[1], DynDim):
+                if isinstance(dtype.buff_dtype.shape[1], DynDim):
                     f16_pb.col_dynamic = str(dtype.shape[1].expr)
                 else:
-                    f16_pb.col_static = dtype.shape[1]
+                    f16_pb.col_static = dtype.buff_dtype.shape[1]
 
                 buff_pb.f16.CopyFrom(f16_pb)
             else:
@@ -854,7 +854,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                     to_pb_datatype(op.ref.stream.stream_dtype)
                 )
 
-            repeatref_pb.rank = op.stream.rank
+            repeatref_pb.rank = 0 if op.trigger_rank is None else op.trigger_rank
 
             operator.repeat_ref.CopyFrom(repeatref_pb)
         elif isinstance(op, Broadcast):
