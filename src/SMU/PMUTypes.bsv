@@ -381,7 +381,6 @@ typedef struct {
     Maybe#(VPStorageLoc) last_written;
     Maybe#(PMUReadReq)   next_to_dequeue;
     Maybe#(VPReference)  head;
-    StopToken            rank;
     Maybe#(TokenOut)     pending_token_out;
 } PMUSavedState deriving (Bits, Eq, FShow);
 

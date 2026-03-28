@@ -177,6 +177,7 @@ module mkMemoryUnit#(
         Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
         Maybe#(StopToken) new_rank = tagged Invalid;
+        Maybe#(UInt#(8)) new_evict_priority = tagged Invalid;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
@@ -187,6 +188,7 @@ module mkMemoryUnit#(
                     rg_data_out_idx  <= buff.data_output_idx;
                     storage_limit    <= buff.storage_limit;
                     rank             <= buff.rank;
+                    new_evict_priority = buff.evict_priority;
                     new_rank          = tagged Valid buff.rank;
 
                     rank_count[0] <= 0;
@@ -197,7 +199,7 @@ module mkMemoryUnit#(
             configured <= NOT_SELECTED;
 
         
-        PMUSavedState pmu_st <- pmu.reconfigure(new_rank);
+        PMUSavedState pmu_st <- pmu.reconfigure(new_rank, new_evict_priority);
 
         if (configured == CONFIGURED) begin
             state = tagged Valid tagged Tag_Bufferize BufferizeState {

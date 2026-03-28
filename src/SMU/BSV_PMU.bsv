@@ -47,10 +47,9 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank);
+    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority);
     method Action restore(PMUSavedState state);
     method Action set_default();
-    method Action set_rank(StopToken r);
     method Bool is_active();
     method Action print_stats();
 endinterface
@@ -107,6 +106,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Reg#(Maybe#(VPReference))  rg_current_vp_ref       <- mkConfigReg(tagged Invalid);
 
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
+    Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
     Reg#(UInt#(32)) rg_epoch <- mkConfigReg(0);
 
     // On-chip storage: RegFile (flat indexed)
@@ -348,7 +348,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endrule
 
     // If we allocated off-chip but local on-chip space is now available, swap back
-    (* preempts = "phase7_store, phase6b_prefer_onchip" *)
     rule phase6b_prefer_onchip (rg_next_free matches tagged Valid .nf
                                 &&& nf.idx == 0
                                 &&& vpLocIsLocal(nf, px, py)
@@ -365,9 +364,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         fifo_pending_vp_free.enq(nf.vp);
     endrule
 
+    function StopToken effectiveEvictRank() = isValid(rg_priority) ? fromMaybe(0, rg_priority) : rg_rank;
+
     // ================================================================
     // Store tile
     // ================================================================
+    (* preempts = "phase7_store, phase6b_prefer_onchip" *)
     (* preempts = "phase7_store, apply_evict_remove" *)
     (* preempts = "phase7_store, apply_nbr_evict_insert" *)
     rule phase7_store (w_data_in_msg matches tagged Valid .cm
@@ -438,7 +440,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
             updated_mem = True;
         end else if (!token_blocked && !link_blocked && remote_upd_ok && !is_local && noc_out_fifo.notFull) begin
-            noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit, rg_rank)));
+            noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit, effectiveEvictRank())));
             if (loc.idx == 0 &&& rg_last_written matches tagged Valid .lw) begin
                 if (vpLocIsLocal(lw, px, py))
                     link_upd_fifo.enq(pack(LinkUpd {
@@ -500,7 +502,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             end
 
             if (set_complete && is_local && loc_map.kind == LOC_ONCHIP) begin
-                StopToken evict_rank = rg_rank;
+                StopToken evict_rank = effectiveEvictRank();
                 if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
                     evict_chain[loc_map.set] <= EvictListEntry {
                         vp: loc.vp,
@@ -1183,9 +1185,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // ================================================================
 
     function Maybe#(PMUSetId) findEvictCandidate();
+        StopToken my_evict_rank = effectiveEvictRank();
         Maybe#(PMUSetId) candidate = tagged Invalid;
         for (Integer r = valueOf(NUM_EVICT_RANKS) - 1; r >= 0; r = r - 1) begin
-            if (!isValid(candidate) && fromInteger(r) > rg_rank) begin
+            if (!isValid(candidate) && fromInteger(r) > my_evict_rank) begin
                 if (evict_head[r] matches tagged Valid .phys_set) begin
                     EvictListEntry entry = evict_chain[phys_set];
                     VPMapping vp_map = resolveVP(entry.vp);
@@ -1484,12 +1487,13 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank) if (!rg_pending_ack_data[0]);
+    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority) if (!rg_pending_ack_data[0]);
         w_reconfiguring.send();
 
         if (new_rank matches tagged Valid .r) begin
             configured <= SELECTED_BUT_NOT_CONFIGURED;
             rg_rank <= r;
+            rg_priority <= new_evict_priority;
         end else begin
             configured <= NOT_SELECTED;
         end
@@ -1498,7 +1502,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             last_written: rg_last_written,
             next_to_dequeue: rg_next_to_dequeue,
             head: rg_head,
-            rank: rg_rank,
             pending_token_out: rg_pending_token_out[0]
         };
 
@@ -1523,7 +1526,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             rg_last_written <= st.last_written;
             rg_next_to_dequeue <= st.next_to_dequeue;
             rg_head <= st.head;
-            rg_rank <= st.rank;
             if (isValid(st.next_to_dequeue)) begin
                 let req = st.next_to_dequeue.Valid;
                 rg_next_pending_load <= tagged Valid makeVPLoc(req.x, req.y, req.vp, req.idx);
@@ -1540,12 +1542,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             rg_next_to_dequeue <= tagged Invalid;
             rg_head <= tagged Invalid;
             rg_next_pending_load <= tagged Invalid;
+            rg_priority <= tagged Invalid;
             configured <= CONFIGURED;
         end
-    endmethod
-
-    method Action set_rank(StopToken r);
-        rg_rank <= r;
     endmethod
 
     method Bool is_active();
