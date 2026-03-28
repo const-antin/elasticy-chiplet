@@ -107,3 +107,7 @@ test_bsv_pmu_l3_cross_pmu:
 
 .PHONY: test_bsv_pmu_l3_all
 test_bsv_pmu_l3_all: test_bsv_pmu_l3_store_load test_bsv_pmu_l3_dealloc test_bsv_pmu_l3_preempt_store test_bsv_pmu_l3_preempt_load test_bsv_pmu_l3_full_spill test_bsv_pmu_l3_cross_pmu
+
+.PHONY: test_evict
+test_evict:
+	$(MAKE) TOPFILE=test/EvictTest.bsv TOPMODULE=mkEvictTest b_all

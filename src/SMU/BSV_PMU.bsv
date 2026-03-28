@@ -132,6 +132,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Vector#(NUM_EVICT_RANKS, Reg#(Maybe#(PMUSetId))) evict_head <- replicateM(mkReg(tagged Invalid));
     FIFOF#(Tuple2#(PMUSetId, Maybe#(PMUSetId))) fifo_evict_prev_upd <- mkSizedFIFOF(4);
     FIFOF#(PMUSetId)                            fifo_evict_remove   <- mkSizedFIFOF(4);
+    FIFOF#(Tuple3#(PMUSetId, StopToken, VirtualPointer)) fifo_nbr_evict_insert <- mkSizedFIFOF(4);
 
     // Eviction state machine
     Reg#(Bool)           rg_evicting       <- mkReg(False);
@@ -312,10 +313,35 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endrule
 
     // ================================================================
+    // Insert neighbor-stored sets into eviction chain (deferred)
+    // ================================================================
+    rule apply_nbr_evict_insert (fifo_nbr_evict_insert.notEmpty);
+        let tup = fifo_nbr_evict_insert.first;
+        fifo_nbr_evict_insert.deq;
+        PMUSetId phys_set = tpl_1(tup);
+        StopToken evict_rank = tpl_2(tup);
+        VirtualPointer vp = tpl_3(tup);
+        if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
+            evict_chain[phys_set] <= EvictListEntry {
+                vp: vp,
+                rank: evict_rank,
+                next_set: evict_head[evict_rank],
+                prev_set: tagged Invalid
+            };
+            if (evict_head[evict_rank] matches tagged Valid .old_head)
+                fifo_evict_prev_upd.enq(tuple2(old_head, tagged Valid phys_set));
+            evict_head[evict_rank] <= tagged Valid phys_set;
+        end
+    endrule
+
+    // ================================================================
     // Free pending VPs
     // ================================================================
-    rule drain_pending_vp_free (fifo_pending_vp_free.notEmpty);
+    rule drain_pending_vp_free (fifo_pending_vp_free.notEmpty
+                               &&& (!isValid(rg_next_free) ||
+                                    fromMaybe(?, rg_next_free).vp != fifo_pending_vp_free.first));
         VirtualPointer vp = fifo_pending_vp_free.first;
+        $display("[%0t] DBG PMU[%0d,%0d] VP_FREE: vp=%0d", $time, px, py, vp);
         vp_freelist.free_safe(vp);
         virtual_to_physical[vp] <= tagged Invalid; 
         fifo_pending_vp_free.deq;
@@ -335,6 +361,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         oc_freelist.free_safe(nf_map.set);
         rg_next_free <= tagged Invalid;
         rg_current_vp_ref <= tagged Invalid;
+        $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(prefer_onchip): vp=%0d", $time, px, py, nf.vp);
         fifo_pending_vp_free.enq(nf.vp);
     endrule
 
@@ -342,6 +369,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // Store tile
     // ================================================================
     (* preempts = "phase7_store, apply_evict_remove" *)
+    (* preempts = "phase7_store, apply_nbr_evict_insert" *)
     rule phase7_store (w_data_in_msg matches tagged Valid .cm
                        &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
                        &&& inner_data matches tagged Tag_Tile .tile_data
@@ -410,7 +438,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
             updated_mem = True;
         end else if (!token_blocked && !link_blocked && remote_upd_ok && !is_local && noc_out_fifo.notFull) begin
-            noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit)));
+            noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit, rg_rank)));
             if (loc.idx == 0 &&& rg_last_written matches tagged Valid .lw) begin
                 if (vpLocIsLocal(lw, px, py))
                     link_upd_fifo.enq(pack(LinkUpd {
@@ -472,7 +500,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             end
 
             if (set_complete && is_local && loc_map.kind == LOC_ONCHIP) begin
-                StopToken evict_rank = truncate(st_val);
+                StopToken evict_rank = rg_rank;
                 if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
                     evict_chain[loc_map.set] <= EvictListEntry {
                         vp: loc.vp,
@@ -695,6 +723,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                         prev: makeVPLoc(loc.x, loc.y, loc.vp, loc.idx - 1),
                         next_ref: vpLocToRef(loc), kind: NEXT_FRAME
                     }));
+                Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
+                if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
+                    fifo_nbr_evict_insert.enq(tuple3(loc_map.set, sl.store_rank, loc.vp));
             end else if (load_buf.notFull) begin
                 noc_in_fifo.deq;
                 MsgStoreLoad sl = m.body;
@@ -741,6 +772,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                     freelist.free_safe(dref_map.set);
                     mem_nk.upd(onAddr(dref_map.set, 0), NEXT_PENDING);
                 end
+                $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(dealloc): vp=%0d", $time, px, py, dref.vp);
                 fifo_pending_vp_free.enq(dref.vp);
             end else begin
                 let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
@@ -1107,6 +1139,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                         VPMapping nf_map = resolveVP(nf.vp);
                         if (nf_map.kind == LOC_OFFCHIP)
                             oc_freelist.free_safe(nf_map.set);
+                        $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_local): vp=%0d", $time, px, py, nf.vp);
                         fifo_pending_vp_free.enq(nf.vp);
                     end else begin
                         fifo_pending_remote_dealloc.enq(msgDealloc(px, py, vpLocToRef(nf), nf.x, nf.y));
@@ -1135,6 +1168,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 VPMapping nf_map = resolveVP(nf.vp);
                 oc_freelist.free_safe(nf_map.set);
                 cnt_oc_sets_freed_repoll <= cnt_oc_sets_freed_repoll + 1;
+                $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_bfs): vp=%0d", $time, px, py, nf.vp);
                 fifo_pending_vp_free.enq(nf.vp);
                 rg_next_free <= tagged Invalid;
                 rg_current_vp_ref <= tagged Invalid;
@@ -1165,6 +1199,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
     (* preempts = "start_eviction, phase7_store" *)
     (* preempts = "start_eviction, apply_evict_remove" *)
+    (* preempts = "start_eviction, phase6e_repoll" *)
+    (* preempts = "start_eviction, phase6b_prefer_onchip" *)
+    (* preempts = "start_eviction, apply_nbr_evict_insert" *)
     rule start_eviction (rg_next_free matches tagged Valid .nf
                          &&& nf.idx == 0
                          &&& vpLocIsLocal(nf, px, py)
@@ -1223,6 +1260,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end else begin
             virtual_to_physical[rg_evict_vp] <= tagged Valid VPMapping { kind: LOC_OFFCHIP, set: rg_evict_dst_set };
             freelist.free_safe(rg_evict_src_set);
+            $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(eviction): nf_vp=%0d evict_vp=%0d src=%0d->dst=%0d",
+                     $time, px, py, rg_evict_nf_vp, rg_evict_vp, rg_evict_src_set, rg_evict_dst_set);
             fifo_pending_vp_free.enq(rg_evict_nf_vp);
             cnt_evictions <= cnt_evictions + 1;
             rg_evicting <= False;
@@ -1284,6 +1323,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             fifo_evict_remove.enq(vp_map.set);
             cnt_sets_freed <= cnt_sets_freed + 1;
         end
+        $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(ack_dealloc): vp=%0d", $time, px, py, vp);
         fifo_pending_vp_free.enq(vp);
         fifo_pending_ack_dealloc.deq;
     endrule

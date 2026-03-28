@@ -225,6 +225,7 @@ typedef struct {
     Maybe#(VPStorageLoc) next;
     UInt#(32)            epoch;
     Bool                 eos;
+    StopToken            store_rank;
 } MsgStoreLoad deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -306,10 +307,11 @@ endfunction
 function PMUNocMsg msgStore(PMUCoord ox, PMUCoord oy,
                             VPStorageLoc loc, PMUTaggedTile data,
                             Maybe#(VPStorageLoc) next,
-                            PMUCoord tx, PMUCoord ty, Bool eos);
+                            PMUCoord tx, PMUCoord ty, Bool eos,
+                            StopToken rank);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: False,
-        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: 0, eos: eos }
+        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: 0, eos: eos, store_rank: rank }
     };
 endfunction
 
@@ -319,7 +321,7 @@ function PMUNocMsg msgLoad(PMUCoord ox, PMUCoord oy,
                            PMUCoord tx, PMUCoord ty, UInt#(32) epoch);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: True,
-        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: epoch }
+        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: epoch, eos: False, store_rank: 0 }
     };
 endfunction
 
