@@ -870,25 +870,38 @@ class RepeatRef(StepOps):
     _input: Union[StepOps, Tuple[StepOps, int]]
     ref: Union[StepOps, Tuple[StepOps, int]]
     _stream: Stream
+    trigger_rank: int
 
     def __init__(
         self,
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
         ref: Union[StepOps, Tuple[StepOps, int]],
+        trigger_rank: int = None,
     ):
         super().__init__()
+
+        self.trigger_rank = trigger_rank
 
         in_stream_shape = get_stream(input).shape
         ref_stream_shape = get_stream(ref).shape
 
-        assert in_stream_shape == ref_stream_shape[:-1]
-
         self._input = input
         self.ref = ref
-        self._stream = Stream(
-            stream_dtype=get_stream(input).stream_dtype, shape=get_stream(ref).shape
-        )
+
+        if trigger_rank is None:
+            assert in_stream_shape == ref_stream_shape[:-1]
+            self._stream = Stream(
+                stream_dtype=get_stream(input).stream_dtype, shape=get_stream(ref).shape
+            )
+        else:
+            assert in_stream_shape == ref_stream_shape[:-trigger_rank-1], f"in_stream_shape: {in_stream_shape} != ref_stream_shape[:-trigger_rank-1]: {ref_stream_shape[:-trigger_rank-1]}"
+            self._stream = Stream(
+                stream_dtype=get_stream(input).stream_dtype, shape=get_stream(ref).shape[:-trigger_rank]
+            )
+
+        
+        
 
         input_node = input if isinstance(input, StepOps) else input[0]
         ref_node = ref if isinstance(ref, StepOps) else ref[0]
