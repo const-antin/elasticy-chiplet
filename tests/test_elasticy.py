@@ -331,20 +331,167 @@ def test_attention():
         compute_bw=1024,
     )
 
-    output = OffChipStore(step_graph, matmul_qkt_vT, 4)
-    # print(f"repeat_streamify_vT shape: {repeat_streamify_vT.stream.shape}")
-    # ========================= z =========================
+    # ========================= LayerNorm =========================
+    # ------- z ----------
+    # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
+    # out: [1, n//tile_n] (buff: [d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
+    z_buff = Bufferize(step_graph, matmul_qkt_vT, 1)
+    # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
+    z_streamify = Streamify(step_graph, z_buff, [], 1)
 
-    # gold calculation
+    # ------- E(x) ----------
+    # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
+    # out: [1, n//tile_n] (tile: [tile_n, tile_d_qkv])
+    accum_z = Accum(
+        graph=step_graph,
+        input=matmul_qkt_vT,
+        output_stream_dtype=Tile(tile_dtype=Float32(), shape=(tile_n, tile_d_qkv)),
+        fn=accum_fn.Add(),
+        init_fn=init_fn.Zero(shape=(tile_n, tile_d_qkv), dtype=Float32()),
+        accum_rank=1,
+        write_back_mu=False,
+        compute_bw=1024,
+    )
+    # in: [1, n//tile_n] (tile: [tile_n, tile_d_qkv])
+    # out: [1, n//tile_n] (tile: [tile_n, 1])
+    rowsum_z = UnaryMap(
+        step_graph, accum_z, map_fn.RowWiseSum(), write_back_mu=False, compute_bw=1024
+    )
+    mean_z = UnaryMap(
+        step_graph,
+        rowsum_z,
+        map_fn.MulImmediate(constant=1 / d_qkv),
+        write_back_mu=False,
+        compute_bw=1024,
+    )
+
+    # in: [1, n//tile_n] (tile: [tile_n, 1])
+    # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, 1])
+    mean_z_repeat = RepeatStatic(
+        graph=step_graph, input=mean_z, repeat_factor=d_qkv // tile_d_qkv
+    )
+
+    # ------- E(x^2) ----------
+    # x^2
+    # in:  [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
+    # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
+    square_z = BinaryMap(
+        step_graph,
+        matmul_qkt_vT,
+        matmul_qkt_vT,
+        map_fn.Mul(),
+        write_back_mu=False,
+        compute_bw=1024,
+    )
+
+    # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
+    # out: [1, n//tile_n] (tile: [tile_n, tile_d_qkv])
+    accum_square_z = Accum(
+        graph=step_graph,
+        input=square_z,
+        output_stream_dtype=Tile(tile_dtype=Float32(), shape=(tile_n, tile_d_qkv)),
+        fn=accum_fn.Add(),
+        init_fn=init_fn.Zero(shape=(tile_n, tile_d_qkv), dtype=Float32()),
+        accum_rank=1,
+        write_back_mu=False,
+        compute_bw=1024,
+    )
+
+    # in: [1, n//tile_n] (tile: [tile_n, tile_d_qkv])
+    # out: [1, n//tile_n] (tile: [tile_n, 1])
+    rowsum_square_z = UnaryMap(
+        step_graph,
+        accum_square_z,
+        map_fn.RowWiseSum(),
+        write_back_mu=False,
+        compute_bw=1024,
+    )
+    mean_square_z = UnaryMap(
+        step_graph,
+        rowsum_square_z,
+        map_fn.MulImmediate(constant=1 / d_qkv),
+        write_back_mu=False,
+        compute_bw=1024,
+    )
+
+    # in: [1, n//tile_n] (tile: [tile_n, 1])
+    # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, 1])
+    mean_square_z_repeat = RepeatStatic(
+        graph=step_graph, input=mean_square_z, repeat_factor=d_qkv // tile_d_qkv
+    )
+
+    # ------- x - E(x) ----------
+    # in1: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
+    # in2: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, 1])
+    # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
+    sub_z_mean = BinaryMap(
+        step_graph,
+        z_streamify,
+        mean_z_repeat,
+        map_fn.Add(),  # placeholder for now (should be sub)
+        write_back_mu=False,
+        compute_bw=1024,
+    )
+
+    # ------- √(E(x^2) - E(x)^2) ----------
+    # in1: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, 1])
+    # in2: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, 1])
+    # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, 1])
+    # E(x)^2
+    mean_z_repeat_square = BinaryMap(
+        step_graph,
+        mean_z_repeat,
+        mean_z_repeat,
+        map_fn.Mul(),
+        write_back_mu=False,
+        compute_bw=1024,
+    )
+
+    # E(x^2) - E(x)^2
+    e_x_square_minus_e_x_square = BinaryMap(
+        step_graph,
+        mean_square_z_repeat,
+        mean_z_repeat_square,
+        map_fn.Add(),  # placeholder for now (should be sub)
+        write_back_mu=False,
+        compute_bw=1024,
+    )
+
+    # 1 / √(E(x^2) - E(x)^2)
+    sqrt_e_x_square_minus_e_x_square = UnaryMap(
+        step_graph,
+        e_x_square_minus_e_x_square,
+        map_fn.Rsqrt(),
+        write_back_mu=False,
+        compute_bw=1024,
+    )
+
+    # ------- (x - E(x)) * (1 / √(E(x^2) - E(x)^2)) ----------
+    # in1: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
+    # in2: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, 1])
+    # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
+    div_z_mean = BinaryMap(
+        step_graph,
+        sub_z_mean,
+        sqrt_e_x_square_minus_e_x_square,
+        map_fn.Mul(),
+        write_back_mu=True,
+        compute_bw=1024,
+    )
+
+    output = OffChipStore(step_graph, div_z_mean, 4)
+
+    # ========================= gold calculation =========================
     # q_tensor = torch.mm(x_tensor, w_q_tensor)  # [n, d_qkv]
     # k_tensor = torch.mm(x_tensor, w_k_tensor)  # [n, d_qkv]
     # qkt = torch.mm(q_tensor, k_tensor.T)  # [n, n]
 
     # softmax = nn.Softmax(dim=1)
     # gold = softmax(qkt)
-    # ================ Check whether the shapes match ================
 
     # print(f"Gold shape: {gold.shape}")
+
+    # ================ Check whether the shapes match ================
     # print(f"Output shape: {output.get_untiled_shape()}")
 
     # ================ Rewrite passes ================
