@@ -42,6 +42,9 @@ def test_attention():
         par_dispatch=4,
     )
 
+    x_buff = Bufferize(step_graph, x, 2)
+    x_streamify = Streamify(step_graph, x_buff, [], 2)
+
     # ========================= q =========================
     # Load w_qT
     # underlying tensor: [d, d_qkv]
@@ -66,7 +69,7 @@ def test_attention():
     # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     q = BinaryMapAccum(
         graph=step_graph,
-        in1=x,
+        in1=x_streamify,
         in2=w_qT,
         fn=map_accum_fn.Matmul(weight_transposed=True),
         init_fn=init_fn.Zero(shape=(tile_n, tile_d_qkv), dtype=Float32()),
@@ -105,7 +108,7 @@ def test_attention():
     # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     k = BinaryMapAccum(
         graph=step_graph,
-        in1=x,
+        in1=x_streamify,
         in2=w_kT,
         fn=map_accum_fn.Matmul(weight_transposed=True),
         init_fn=init_fn.Zero(shape=(tile_n, tile_d_qkv), dtype=Float32()),
@@ -113,6 +116,7 @@ def test_attention():
         write_back_mu=True,
         compute_bw=1024,
     )
+
     # bufferzie k
     # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # out: [1] (buffer: [n//tile_n, d_qkv // tile_d_qkv])
@@ -134,6 +138,7 @@ def test_attention():
     # in: [1, n//tile_n] (buffer: [n//tile_n, d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     k_repeat_streamify = Streamify(step_graph, k_repeat, [], 2)
+
     # bufferize 1d for tensor broadcasting
     # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n] (buff: [d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
@@ -154,10 +159,14 @@ def test_attention():
     # q: [1, n//tile_n, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # k: [1, n//tile_n, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
+
+    k_buff_1d = Bufferize(step_graph, k_repeat_streamify, 1)
+    k_streamify_1d = Streamify(step_graph, k_buff_1d, [], 1)
+
     qkt = BinaryMapAccum(
         graph=step_graph,
         in1=q_repeat_streamify,
-        in2=k_repeat_streamify,
+        in2=k_streamify_1d,
         fn=map_accum_fn.Matmul(weight_transposed=True),
         init_fn=init_fn.Zero(shape=(tile_n, tile_n), dtype=Float32()),
         rank=1,
@@ -498,13 +507,13 @@ def test_attention():
     step_graph = infer_broadcast(step_graph)
 
     # ================ Print the STeP Graph ================
-    OUTPUT_FILENAME = "elasticy_attention"
+    OUTPUT_FILENAME = "elasticy_attention_layernorm"
     save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"])
 
     # ================ Simulate & Check the output ================
 
     hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
-    sim_config = SimConfig(channel_depth=None, functional_sim=False, mock_bf16=False)
+    sim_config = SimConfig(channel_depth=1, functional_sim=False, mock_bf16=False)
 
     cycles, duration_ms, duration_s = simulate(
         step_graph,
